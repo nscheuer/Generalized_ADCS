@@ -534,6 +534,7 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/bdot.cpp
     hardware/ADCS_subsystem/controllers/bcross.cpp
     hardware/ADCS_subsystem/controllers/lovera.cpp
+    hardware/ADCS_subsystem/controllers/magspin.cpp
     hardware/ADCS_subsystem/controllers/wisniewski.cpp
     hardware/ADCS_subsystem/controllers/attitude_controller.cpp
     hardware/ADCS_subsystem/controllers/runtime.cpp
@@ -561,6 +562,7 @@ if(BUILD_TESTING)
         test_bdot
         test_bcross
         test_lovera
+        test_magspin
         test_wisniewski
         test_attitudecontroller
         feedforward/test_passthrough
@@ -577,6 +579,10 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
         )
         target_link_libraries(cpp_controllers_${ctrl_test_name} PRIVATE controllers_native_core)
+        if(ctrl_test STREQUAL "test_magspin")
+            target_sources(cpp_controllers_${ctrl_test_name} PRIVATE hardware/ADCS_subsystem/state_machine.cpp)
+            target_link_libraries(cpp_controllers_${ctrl_test_name} PRIVATE goals_native_core)
+        endif()
         add_test(NAME cpp_controllers_${ctrl_test_name} COMMAND cpp_controllers_${ctrl_test_name})
     endforeach()
 endif()

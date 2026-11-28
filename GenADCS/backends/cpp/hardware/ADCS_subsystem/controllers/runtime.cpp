@@ -4,6 +4,7 @@
 #include "bcross.hpp"
 #include "bdot.hpp"
 #include "lovera.hpp"
+#include "magspin.hpp"
 #include "wisniewski.hpp"
 
 #include <Eigen/SVD>
@@ -289,6 +290,22 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
       const Eigen::Vector3d tau_des = wisniewski_step(
           q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx],
           ctrl_rt.kd[ctrl_idx], readings, sensor_config, ctrl_rt.mtq_axes,
+          ctrl_rt.mtq_max_dipole, dipole_commands);
+      return {nan_3, q_goal, w_goal, tau_des};
+    }
+    return {nan_3, q_goal, w_goal, nan_3};
+  }
+
+  if (kind == CTRL_MAGSPIN) {
+    wheel_commands.setZero();
+    if (dipole_commands.size() > 0) {
+      const Eigen::Vector3d axis =
+          ctrl_rt.params.block<1, 3>(idx, 0).transpose();
+      const Eigen::Vector3d tau_des = magspin_step(
+          q, omega, q_goal, ctrl_rt.total_inertia, axis,
+          ctrl_rt.params(idx, 3), ctrl_rt.params(idx, 4),
+          ctrl_rt.params(idx, 5), ctrl_rt.params(idx, 6),
+          ctrl_rt.params(idx, 7), readings, sensor_config, ctrl_rt.mtq_axes,
           ctrl_rt.mtq_max_dipole, dipole_commands);
       return {nan_3, q_goal, w_goal, tau_des};
     }

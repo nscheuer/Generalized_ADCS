@@ -181,6 +181,11 @@ ADCSMode::ADCSMode(std::string name_val, std::shared_ptr<goals::Goal> goal_val,
   if (name.empty()) {
     throw std::invalid_argument("ADCSMode name must be nonempty");
   }
+  if (controller && controller->kind() == controllers::CTRL_MAGSPIN &&
+      dynamic_cast<const goals::QuaternionGoal *>(goal.get()) != nullptr) {
+    throw std::invalid_argument(
+        "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
+  }
 }
 
 ADCSStateMachine::ADCSStateMachine(std::string initial_val,

@@ -156,7 +156,7 @@ pub(super) fn simulate_uncoupled(
                     let tick = (t / sensor_interval).round() as u64;
                     sampler.sample(state, t, tick, rt)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.step_control(t, state, &sampler, rt);
+                        ctx.step_control(t, state, &sampler, rt)?;
                     }
                 }
                 if recorded {

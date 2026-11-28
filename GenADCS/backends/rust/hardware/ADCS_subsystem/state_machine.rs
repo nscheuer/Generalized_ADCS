@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use crate::controllers::{Controller, ControllerTable, NoController};
+use crate::controllers::{Controller, ControllerTable, NoController, CTRL_MAGSPIN};
 use crate::goals::{Goal, NoGoal, DEFAULT_MU};
 
 pub const GOAL_NONE: i32 = 0;
@@ -170,13 +170,20 @@ impl ADCSMode {
         if name.is_empty() {
             return Err("ADCSMode name must be nonempty".into());
         }
+        let ctrl = controller.unwrap_or_else(|| Arc::new(NoController));
+        if ctrl.kind() == CTRL_MAGSPIN && goal_kind == GOAL_QUATERNION {
+            return Err(
+                "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+                    .into(),
+            );
+        }
         Ok(Self {
             name,
             goal: goal.unwrap_or_else(|| Arc::new(NoGoal)),
             goal_kind,
             goal_params,
             goal_label,
-            controller: controller.unwrap_or_else(|| Arc::new(NoController)),
+            controller: ctrl,
             sensors,
             actuators,
         })

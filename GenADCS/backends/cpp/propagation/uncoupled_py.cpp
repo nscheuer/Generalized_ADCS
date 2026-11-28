@@ -6,6 +6,7 @@
 #include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
 #include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
 #include "../hardware/ADCS_subsystem/controllers/lovera.hpp"
+#include "../hardware/ADCS_subsystem/controllers/magspin.hpp"
 #include "../hardware/ADCS_subsystem/controllers/wisniewski.hpp"
 #include "../hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.hpp"
 #include "../hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
@@ -138,6 +139,17 @@ extract_controller(const py::handle &obj) {
     return std::make_shared<c::Wisniewski>(
         obj.attr("kp").cast<Eigen::Matrix3d>(),
         obj.attr("kd").cast<Eigen::Matrix3d>());
+  if (tname == "MagSpin") {
+    std::optional<double> max_dip;
+    if (!obj.attr("max_dipole").is_none()) {
+      max_dip = obj.attr("max_dipole").cast<double>();
+    }
+    return std::make_shared<c::MagSpin>(
+        obj.attr("axis").cast<Eigen::Vector3d>(),
+        obj.attr("target_momentum").cast<double>(),
+        obj.attr("tol_ss").cast<double>(), obj.attr("tol_p").cast<double>(),
+        obj.attr("k").cast<double>(), max_dip);
+  }
   if (tname == "AttitudeController") {
     const py::object fb_obj = obj.attr("feedback");
     const py::object ff_obj = obj.attr("feedforward");

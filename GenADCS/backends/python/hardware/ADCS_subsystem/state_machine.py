@@ -205,6 +205,13 @@ class ADCSMode:
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("ADCSMode name must be nonempty")
+        if (
+            type(self.controller).__name__ == "MagSpin"
+            and type(self.goal).__name__ == "QuaternionGoal"
+        ):
+            raise ValueError(
+                "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+            )
 
 
 @dataclass(slots=True)

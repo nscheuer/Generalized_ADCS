@@ -9,7 +9,7 @@ from .desaturation import Desaturation, HoganSchaubManagement, NoDesaturation
 from .feedback import Feedback, MRPFeedbackLinearized
 from .feedforward import Feedforward, Passthrough
 from .lovera import Lovera
-from .sunmagspin import SunMagSpin
+from .magspin import MagSpin
 from .wisniewski import Wisniewski
 
 __all__ = [
@@ -18,7 +18,7 @@ __all__ = [
     "BDot",
     "BCross",
     "Lovera",
-    "SunMagSpin",
+    "MagSpin",
     "Wisniewski",
     "AttitudeController",
     "Feedforward",

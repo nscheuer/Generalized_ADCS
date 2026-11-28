@@ -1,4 +1,4 @@
-"""Tests for SunMagSpin Lyapunov magnetorquer-only Sun-pointing controller."""
+"""Tests for MagSpin Lyapunov magnetorquer-only vector-pointing controller."""
 
 import numpy as np
 import pytest
@@ -10,12 +10,15 @@ from GenADCS.backends.python.hardware import (
     ADCSStateMachine,
     ADCSSubsystem,
     Controller,
+    MagSpin,
     Magnetorquer,
     Satellite,
     SatelliteGeometry,
-    SunMagSpin,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import SunGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    QuaternionGoal,
+    SunGoal,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 from GenADCS.backends.python.propagation import (
     KeplerianOrbitalPropagator,
@@ -45,18 +48,25 @@ def _make_mtqs() -> list[Magnetorquer]:
     ]
 
 
-def test_sunmagspin_validation_and_requires_magnetometer() -> None:
-    assert issubclass(SunMagSpin, Controller)
+def test_magspin_validation_and_requires_magnetometer() -> None:
+    assert issubclass(MagSpin, Controller)
     with pytest.raises(ValueError):
-        SunMagSpin(axis=(0.0, 0.0, 0.0), target_momentum=1e-3)
+        MagSpin(axis=(0.0, 0.0, 0.0), target_momentum=1e-3)
     with pytest.raises(ValueError):
-        SunMagSpin(axis=(0.0, 0.0, 1.0), target_momentum=0.0)
+        MagSpin(axis=(0.0, 0.0, 1.0), target_momentum=0.0)
     with pytest.raises(ValueError):
-        SunMagSpin(axis=(0.0, 0.0, 1.0), target_momentum=1e-3, tol_ss=0.0)
+        MagSpin(axis=(0.0, 0.0, 1.0), target_momentum=1e-3, tol_ss=0.0)
     with pytest.raises(ValueError):
-        SunMagSpin(axis=(0.0, 0.0, 1.0), target_momentum=1e-3, tol_p=0.0)
+        MagSpin(axis=(0.0, 0.0, 1.0), target_momentum=1e-3, tol_p=0.0)
     with pytest.raises(ValueError):
-        SunMagSpin(axis=(0.0, 0.0, 1.0), target_momentum=1e-3, k=0.0)
+        MagSpin(axis=(0.0, 0.0, 1.0), target_momentum=1e-3, k=0.0)
+
+    with pytest.raises(ValueError, match="QuaternionGoal"):
+        ADCSMode(
+            "bad",
+            goal=QuaternionGoal((1.0, 0.0, 0.0, 0.0)),
+            controller=MagSpin(axis=(0.0, 0.0, 1.0), target_momentum=7e-4),
+        )
 
     geometry = SatelliteGeometry(
         mass=4.0, inertia=np.diag((8.3e-3, 8.3e-3, 3.3e-3)), panels=[]
@@ -79,14 +89,14 @@ def test_sunmagspin_validation_and_requires_magnetometer() -> None:
         adcs=ADCSSubsystem(
             magnetorquers=_make_mtqs(),
             sensors=[],
-            controller=SunMagSpin(axis=(0.0, 0.0, 1.0), target_momentum=7e-4),
+            controller=MagSpin(axis=(0.0, 0.0, 1.0), target_momentum=7e-4),
         ),
     )
     with pytest.raises(ValueError, match="Magnetometer"):
         simulate(sat_no_mag, env, DynamicsConfig([], []), state, solver)
 
 
-def test_sunmagspin_stabilizes_spin_and_points_momentum_at_sun() -> None:
+def test_magspin_stabilizes_spin_and_points_momentum_at_sun() -> None:
     inertia = np.diag((8.3e-3, 8.3e-3, 3.3e-3))
     geometry = SatelliteGeometry(mass=4.0, inertia=inertia, panels=[])
     env = Environment(planetary_body=Earth(), ephemeris=DE421(), magnetic_field=IGRF14())
@@ -106,7 +116,7 @@ def test_sunmagspin_stabilizes_spin_and_points_momentum_at_sun() -> None:
                 ADCSMode(
                     "sun_pointing",
                     goal=SunGoal(),
-                    controller=SunMagSpin(
+                    controller=MagSpin(
                         axis=(0.0, 0.0, 1.0),
                         target_momentum=7.0e-4,
                         tol_ss=0.26,

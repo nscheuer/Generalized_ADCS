@@ -7,7 +7,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::controllers::{Controller, NoController};
 use super::controllers::controllers_py::{
-    PyAttitudeController, PyBCross, PyBDot, PyLovera, PyNoController, PyWisniewski,
+    PyAttitudeController, PyBCross, PyBDot, PyLovera, PyMagSpin, PyNoController, PyWisniewski,
 };
 use super::goals::{Goal, NoGoal};
 use super::state_machine::{
@@ -68,10 +68,18 @@ impl PyADCSMode {
                     || c_ref.extract::<PyRef<PyBCross>>().is_ok()
                     || c_ref.extract::<PyRef<PyLovera>>().is_ok()
                     || c_ref.extract::<PyRef<PyWisniewski>>().is_ok()
+                    || c_ref.extract::<PyRef<PyMagSpin>>().is_ok()
                     || c_ref.extract::<PyRef<PyAttitudeController>>().is_ok();
                 if !is_ctrl {
                     return Err(PyTypeError::new_err(
                         "ADCSMode controller must be a Controller instance",
+                    ));
+                }
+                if c_ref.extract::<PyRef<PyMagSpin>>().is_ok()
+                    && goal_py.as_ref(py).get_type().name()? == "QuaternionGoal"
+                {
+                    return Err(PyValueError::new_err(
+                        "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal",
                     ));
                 }
                 c

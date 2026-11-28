@@ -6,6 +6,7 @@
 #include <pybind11/stl.h>
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -162,6 +163,26 @@ void bind_controllers(py::module_ &module) {
            py::arg("kp"), py::arg("kd"))
       .def_property_readonly("kp", &ctrl::Wisniewski::kp)
       .def_property_readonly("kd", &ctrl::Wisniewski::kd);
+
+  py::class_<ctrl::MagSpin, ctrl::Controller, std::shared_ptr<ctrl::MagSpin>>(
+      module, "MagSpin")
+      .def(py::init([](const Eigen::Vector3d &axis, double target_momentum,
+                       double tol_ss, double tol_p, double k,
+                       std::optional<double> max_dipole) {
+             return std::make_shared<ctrl::MagSpin>(
+                 axis, target_momentum, tol_ss, tol_p, k, max_dipole);
+           }),
+           py::arg("axis") = Eigen::Vector3d(0.0, 0.0, 1.0),
+           py::arg("target_momentum") = 7e-4, py::arg("tol_ss") = 0.26,
+           py::arg("tol_p") = 0.15, py::arg("k") = 1e5,
+           py::arg("max_dipole") = std::nullopt)
+      .def_property_readonly("axis", &ctrl::MagSpin::axis)
+      .def_property_readonly("target_momentum",
+                             &ctrl::MagSpin::target_momentum)
+      .def_property_readonly("tol_ss", &ctrl::MagSpin::tol_ss)
+      .def_property_readonly("tol_p", &ctrl::MagSpin::tol_p)
+      .def_property_readonly("k", &ctrl::MagSpin::k)
+      .def_property_readonly("max_dipole", &ctrl::MagSpin::max_dipole);
 
   py::class_<ctrl::AttitudeController, ctrl::Controller,
              std::shared_ptr<ctrl::AttitudeController>>(module,

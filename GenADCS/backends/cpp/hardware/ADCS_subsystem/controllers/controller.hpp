@@ -14,6 +14,7 @@ inline constexpr int CTRL_BCROSS = 2;
 inline constexpr int CTRL_ATTITUDE = 3;
 inline constexpr int CTRL_LOVERA = 4;
 inline constexpr int CTRL_WISNIEWSKI = 5;
+inline constexpr int CTRL_MAGSPIN = 6;
 
 struct SensorEntry {
   int code = -1; // 0 = gyroscope, 1 = magnetometer

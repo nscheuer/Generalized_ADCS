@@ -1,9 +1,10 @@
+use adcs_subsystem::controllers::controller::CTRL_MAGSPIN;
 use adcs_subsystem::controllers::runtime::{
     init_controller_work, step_controller, sync_actuator_enable, ControllerRuntime,
 };
 use adcs_subsystem::estimator::attitude_estimator::attitude_mekf::SensorConfig as AdcsSensorConfig;
 use adcs_subsystem::state_machine::{
-    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
+    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, GOAL_QUATERNION,
 };
 use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
 
@@ -412,7 +413,7 @@ impl ControlLoopContext {
         y: &[f64],
         sampler: &SimulationSampler,
         runtime: &mut Runtime,
-    ) {
+    ) -> Result<(), String> {
         let jd = self.epoch_jd + t / 86400.0;
         let dt_step = if t > self.last_ctrl_time {
             t - self.last_ctrl_time
@@ -459,6 +460,22 @@ impl ControlLoopContext {
             if ctrl_idx as i64 != self.prev_ctrl_idx {
                 self.ctrl_work = [0.0; 4];
                 self.prev_ctrl_idx = ctrl_idx as i64;
+            }
+
+            if self.ctrl_rt.kinds.get(ctrl_idx).copied() == Some(CTRL_MAGSPIN)
+                && self.has_adcs_sm
+                && self.active_adcs_goal >= 0
+                && self
+                    .adcs_sm_rt
+                    .goal_kinds
+                    .get(self.active_adcs_goal as usize)
+                    .copied()
+                    == Some(GOAL_QUATERNION)
+            {
+                return Err(
+                    "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+                        .to_string(),
+                );
             }
 
             let mut q_est = [y[0], y[1], y[2], y[3]];
@@ -517,6 +534,7 @@ impl ControlLoopContext {
             let n_mtq = runtime.dipole_commands.len().min(self.dipole_commands.len());
             runtime.dipole_commands[..n_mtq].copy_from_slice(&self.dipole_commands[..n_mtq]);
         }
+        Ok(())
     }
 
     pub fn record(&mut self, sampled_this_step: bool) {

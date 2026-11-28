@@ -7,6 +7,7 @@ _CONTROLLER_NAMES = {
     "BCross",
     "Lovera",
     "Wisniewski",
+    "MagSpin",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

@@ -15,6 +15,7 @@
 #include "feedforward/feedforward.hpp"
 #include "feedforward/passthrough.hpp"
 #include "lovera.hpp"
+#include "magspin.hpp"
 #include "runtime.hpp"
 #include "wisniewski.hpp"
 

@@ -451,6 +451,44 @@ def _quaternion_rotation_error_deg(
     return out
 
 
+def _vector_pointing_error_deg(
+    first: np.ndarray, second: np.ndarray, axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
+) -> np.ndarray:
+    """Compute angle in degrees between body ``axis`` (under ``first``) and goal +Z (under ``second``)."""
+    axis_vec = np.asarray(axis, dtype=np.float64)
+    axis_norm = float(np.linalg.norm(axis_vec))
+    if axis_vec.shape != (3,) or not np.all(np.isfinite(axis_vec)) or axis_norm <= 0.0:
+        raise ValueError("axis must be a finite non-zero 3-vector")
+    axis_unit = axis_vec / axis_norm
+
+    valid = np.all(np.isfinite(first), axis=1) & np.all(np.isfinite(second), axis=1)
+    out = np.full((first.shape[0], 1), np.nan, dtype=np.float64)
+    if not np.any(valid):
+        return out
+
+    q1 = first[valid]
+    q2 = second[valid]
+    q1 = q1 / np.linalg.norm(q1, axis=1, keepdims=True)
+    q2 = q2 / np.linalg.norm(q2, axis=1, keepdims=True)
+
+    # q1, q2 are body-from-inertial: R(q)^T maps body vectors to inertial.
+    # For body axis a, R(q1)^T a = a_x row0 + a_y row1 + a_z row2.
+    w1, x1, y1, z1 = q1[:, 0], q1[:, 1], q1[:, 2], q1[:, 3]
+    r1_row0 = np.stack((w1 * w1 + x1 * x1 - y1 * y1 - z1 * z1, 2.0 * (x1 * y1 - w1 * z1), 2.0 * (x1 * z1 + w1 * y1)), axis=1)
+    r1_row1 = np.stack((2.0 * (x1 * y1 + w1 * z1), w1 * w1 - x1 * x1 + y1 * y1 - z1 * z1, 2.0 * (y1 * z1 - w1 * x1)), axis=1)
+    r1_row2 = np.stack((2.0 * (x1 * z1 - w1 * y1), 2.0 * (y1 * z1 + w1 * x1), w1 * w1 - x1 * x1 - y1 * y1 + z1 * z1), axis=1)
+    v_body_inertial = axis_unit[0] * r1_row0 + axis_unit[1] * r1_row1 + axis_unit[2] * r1_row2
+
+    w2, x2, y2, z2 = q2[:, 0], q2[:, 1], q2[:, 2], q2[:, 3]
+    v_goal_inertial = np.stack(
+        (2.0 * (x2 * z2 - w2 * y2), 2.0 * (y2 * z2 + w2 * x2), w2 * w2 - x2 * x2 - y2 * y2 + z2 * z2),
+        axis=1,
+    )
+    dots = np.clip(np.sum(v_body_inertial * v_goal_inertial, axis=1), -1.0, 1.0)
+    out[valid, 0] = np.rad2deg(np.arccos(dots))
+    return out
+
+
 class AbsoluteKnowledgeErrorQuaternionPlot(Subplot):
     """Attitude estimation error as a rotation vector or its magnitude."""
 
@@ -475,13 +513,21 @@ class AbsoluteKnowledgeErrorQuaternionPlot(Subplot):
 class AbsolutePointingErrorPlot(Subplot):
     """Absolute Pointing Error (APE): truth attitude vs. goal attitude."""
 
-    def __init__(self, option="individual", **kwargs):
-        if option not in ("individual", "magnitude"):
-            raise ValueError("option must be 'individual' or 'magnitude'")
+    def __init__(self, option="individual", axis=(0.0, 0.0, 1.0), **kwargs):
+        if option not in ("individual", "magnitude", "vector"):
+            raise ValueError("option must be 'individual', 'magnitude', or 'vector'")
         self.option = option
+        self.axis = axis
         kwargs.setdefault("title", "Absolute Pointing Error (APE)")
-        kwargs.setdefault("ylabel", "Error [deg]" if option == "individual" else "Magnitude [deg]")
-        kwargs.setdefault("labels", ("x", "y", "z") if option == "individual" else ("magnitude",))
+        if option == "individual":
+            kwargs.setdefault("ylabel", "Error [deg]")
+            kwargs.setdefault("labels", ("x", "y", "z"))
+        elif option == "magnitude":
+            kwargs.setdefault("ylabel", "Magnitude [deg]")
+            kwargs.setdefault("labels", ("magnitude",))
+        else:
+            kwargs.setdefault("ylabel", "Vector Error [deg]")
+            kwargs.setdefault("labels", ("vector",))
         super().__init__("goal_attitude", **kwargs)
 
     def _series(self, run):
@@ -490,19 +536,29 @@ class AbsolutePointingErrorPlot(Subplot):
         goal = satellite.goal_attitude
         if truth is None or goal is None:
             raise ValueError("satellite_attitude and goal_attitude must be recorded for APE")
+        if self.option == "vector":
+            return satellite.times_s, _vector_pointing_error_deg(truth, goal, self.axis)
         return satellite.times_s, _quaternion_rotation_error_deg(truth, goal, self.option)
 
 
 class AttitudeControlErrorPlot(Subplot):
     """Attitude Control Error (ACE): estimated attitude vs. goal attitude (requires estimator)."""
 
-    def __init__(self, option="individual", **kwargs):
-        if option not in ("individual", "magnitude"):
-            raise ValueError("option must be 'individual' or 'magnitude'")
+    def __init__(self, option="individual", axis=(0.0, 0.0, 1.0), **kwargs):
+        if option not in ("individual", "magnitude", "vector"):
+            raise ValueError("option must be 'individual', 'magnitude', or 'vector'")
         self.option = option
+        self.axis = axis
         kwargs.setdefault("title", "Attitude Control Error (ACE)")
-        kwargs.setdefault("ylabel", "Error [deg]" if option == "individual" else "Magnitude [deg]")
-        kwargs.setdefault("labels", ("x", "y", "z") if option == "individual" else ("magnitude",))
+        if option == "individual":
+            kwargs.setdefault("ylabel", "Error [deg]")
+            kwargs.setdefault("labels", ("x", "y", "z"))
+        elif option == "magnitude":
+            kwargs.setdefault("ylabel", "Magnitude [deg]")
+            kwargs.setdefault("labels", ("magnitude",))
+        else:
+            kwargs.setdefault("ylabel", "Vector Error [deg]")
+            kwargs.setdefault("labels", ("vector",))
         super().__init__("goal_attitude", **kwargs)
 
     def _series(self, run):
@@ -513,6 +569,8 @@ class AttitudeControlErrorPlot(Subplot):
             raise ValueError(
                 "estimated_attitude and goal_attitude must be recorded (ACE requires an estimator)"
             )
+        if self.option == "vector":
+            return satellite.times_s, _vector_pointing_error_deg(estimated, goal, self.axis)
         return satellite.times_s, _quaternion_rotation_error_deg(estimated, goal, self.option)
 
 

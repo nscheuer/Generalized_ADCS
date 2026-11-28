@@ -3,6 +3,7 @@
 #include "../helpers/math/time/conversions.hpp"
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace omni::propagation {
 
@@ -161,14 +162,24 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
   if (sensor_every > 0) {
     sampler.sample(y, 0.0, 0);
     if (ctrl_rt.enabled) {
-      const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
       const std::size_t ctrl_idx =
           adcs_sm_rt.enabled
               ? static_cast<std::size_t>(
                     adcs_sm_rt.mode_default_controller[static_cast<std::size_t>(
                         active_adcs_mode)])
               : default_ctrl_idx;
+      if (ctrl_idx < ctrl_rt.kinds.size() &&
+          ctrl_rt.kinds[ctrl_idx] == omni::hardware::controllers::CTRL_MAGSPIN &&
+          active_adcs_goal >= 0 &&
+          static_cast<std::size_t>(active_adcs_goal) <
+              adcs_sm_rt.goal_kinds.size() &&
+          adcs_sm_rt.goal_kinds[static_cast<std::size_t>(active_adcs_goal)] ==
+              omni::hardware::GOAL_QUATERNION) {
+        throw std::invalid_argument(
+            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
+      }
+      const auto [gq, gw] = omni::hardware::evaluate_goal(
+          active_adcs_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
       if (static_cast<int>(ctrl_idx) != prev_ctrl_idx) {
         ctrl_work.setZero();
         prev_ctrl_idx = static_cast<int>(ctrl_idx);
@@ -251,14 +262,24 @@ void ControlLoopContext::on_step_pre_record(
     sampler.sample(y, elapsed_now,
                    completed / static_cast<std::size_t>(sensor_every));
     if (ctrl_rt.enabled) {
-      const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
       const std::size_t ctrl_idx =
           adcs_sm_rt.enabled
               ? static_cast<std::size_t>(
                     adcs_sm_rt.mode_default_controller[static_cast<std::size_t>(
                         active_adcs_mode)])
               : default_ctrl_idx;
+      if (ctrl_idx < ctrl_rt.kinds.size() &&
+          ctrl_rt.kinds[ctrl_idx] == omni::hardware::controllers::CTRL_MAGSPIN &&
+          active_adcs_goal >= 0 &&
+          static_cast<std::size_t>(active_adcs_goal) <
+              adcs_sm_rt.goal_kinds.size() &&
+          adcs_sm_rt.goal_kinds[static_cast<std::size_t>(active_adcs_goal)] ==
+              omni::hardware::GOAL_QUATERNION) {
+        throw std::invalid_argument(
+            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
+      }
+      const auto [gq, gw] = omni::hardware::evaluate_goal(
+          active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
       if (static_cast<int>(ctrl_idx) != prev_ctrl_idx) {
         ctrl_work.setZero();
         prev_ctrl_idx = static_cast<int>(ctrl_idx);

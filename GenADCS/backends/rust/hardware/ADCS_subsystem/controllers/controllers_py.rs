@@ -15,7 +15,7 @@ use super::bcross::BCross as NativeBCross;
 use super::bdot::BDot as NativeBDot;
 use super::controller::{
     Controller as NativeControllerTrait, NoController as NativeNoController, CTRL_ATTITUDE,
-    CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_NONE, CTRL_WISNIEWSKI,
+    CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
 };
 use super::desaturation::{
     hogan_schaub_u0 as native_hogan_schaub_u0, Desaturation as NativeDesaturationTrait,
@@ -32,6 +32,7 @@ use super::feedforward::{
     Passthrough as NativePassthrough, FF_PASSTHROUGH,
 };
 use super::lovera::Lovera as NativeLovera;
+use super::magspin::MagSpin as NativeMagSpin;
 use super::wisniewski::Wisniewski as NativeWisniewski;
 
 fn extract_gain_input(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<GainInput> {
@@ -502,6 +503,98 @@ impl PyWisniewski {
     }
 }
 
+#[pyclass(name = "MagSpin", extends = PyController)]
+#[derive(Clone)]
+pub struct PyMagSpin {
+    inner: NativeMagSpin,
+}
+
+#[pymethods]
+impl PyMagSpin {
+    #[new]
+    #[pyo3(signature = (axis=None, target_momentum=7e-4, tol_ss=0.26, tol_p=0.15, k=1e5, max_dipole=None))]
+    fn new(
+        py: Python<'_>,
+        axis: Option<&PyAny>,
+        target_momentum: f64,
+        tol_ss: f64,
+        tol_p: f64,
+        k: f64,
+        max_dipole: Option<f64>,
+    ) -> PyResult<(Self, PyController)> {
+        let axis_arr = match axis {
+            Some(v) => {
+                let arr = py.import("numpy")?.call_method1("asarray", (v, "float64"))?;
+                let ndim: usize = arr.getattr("ndim")?.extract()?;
+                if ndim != 1 {
+                    return Err(PyValueError::new_err(
+                        "MagSpin axis must be a finite 3-vector",
+                    ));
+                }
+                let ro = arr.extract::<PyReadonlyArray1<f64>>()?;
+                let sl = ro.as_slice()?;
+                if sl.len() != 3 {
+                    return Err(PyValueError::new_err(
+                        "MagSpin axis must be a finite 3-vector",
+                    ));
+                }
+                [sl[0], sl[1], sl[2]]
+            }
+            None => [0.0, 0.0, 1.0],
+        };
+        let inner = NativeMagSpin::new(axis_arr, target_momentum, tol_ss, tol_p, k, max_dipole)
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        CTRL_MAGSPIN
+    }
+
+    #[getter]
+    fn axis<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        self.inner.axis.to_pyarray(py)
+    }
+
+    #[getter]
+    fn target_momentum(&self) -> f64 {
+        self.inner.target_momentum
+    }
+
+    #[getter]
+    fn tol_ss(&self) -> f64 {
+        self.inner.tol_ss
+    }
+
+    #[getter]
+    fn tol_p(&self) -> f64 {
+        self.inner.tol_p
+    }
+
+    #[getter]
+    fn k(&self) -> f64 {
+        self.inner.k
+    }
+
+    #[getter]
+    fn max_dipole(&self) -> Option<f64> {
+        self.inner.max_dipole
+    }
+
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let names = extract_sensor_names(sensors)?;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.inner
+            .validate_sensors(&refs)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        self.inner.to_params().to_pyarray(py)
+    }
+}
+
 #[pyclass(name = "AttitudeController", extends = PyController)]
 pub struct PyAttitudeController {
     inner: NativeAttitudeController,
@@ -787,6 +880,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyBCross>()?;
     module.add_class::<PyLovera>()?;
     module.add_class::<PyWisniewski>()?;
+    module.add_class::<PyMagSpin>()?;
     module.add_class::<PyAttitudeController>()?;
     module.add_function(wrap_pyfunction!(passthrough_step, module)?)?;
     module.add_function(wrap_pyfunction!(mrp_feedback_linearized_step, module)?)?;

@@ -24,11 +24,11 @@ from .controllers import (
     L2Allocator as L2Allocator,
     LInfinityAllocator as LInfinityAllocator,
     Lovera as Lovera,
+    MagSpin as MagSpin,
     MRPFeedbackLinearized as MRPFeedbackLinearized,
     NoController as NoController,
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
-    SunMagSpin as SunMagSpin,
     Wisniewski as Wisniewski,
 )
 from .state_machine import ADCSMode as ADCSMode, ADCSStateMachine as ADCSStateMachine

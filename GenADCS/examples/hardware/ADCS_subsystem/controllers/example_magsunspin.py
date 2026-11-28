@@ -1,4 +1,4 @@
-"""Single-state Sun-pointing example using SunMagSpin with full coupled dynamics.
+"""Single-state Sun-pointing example using MagSpin with full coupled dynamics.
 
 Uses ``CoupledSolver`` (``CoupledRK4Propagator``) with atmospheric drag,
 solar radiation pressure, zonal harmonics, lunisolar gravity, gravity gradient,
@@ -9,6 +9,7 @@ Run from the repository root with:
 ``venv/bin/python GenADCS/examples/hardware/ADCS_subsystem/controllers/example_magsunspin.py``
 """
 
+from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -16,40 +17,52 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 
-from GenADCS.backends.python.config import DynamicsConfig
-from GenADCS.backends.python.dynamics import (
-    LunisolarForceModel,
-    ProjectedAreaDragForceModel,
-    ProjectedAreaDragTorqueModel,
-    ProjectedAreaSRPForceModel,
-    ProjectedAreaSRPTorqueModel,
-    StaticGravityGradientModel,
-    StaticResidualDipoleModel,
-    ZonalForceModel,
-)
-from GenADCS.backends.python.environment import (
-    DE421,
-    Earth,
-    Environment,
-    IGRF14,
-    NRLMSISE00,
-)
-from GenADCS.backends.python.hardware import (
-    ADCSMode,
-    ADCSStateMachine,
-    ADCSSubsystem,
-    Magnetorquer,
-    Satellite,
-    SatelliteGeometry,
-    SatellitePanel,
-    SunMagSpin,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import SunGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
-from GenADCS.backends.python.propagation import CoupledRK4Propagator
-from GenADCS.backends.python.simulate import ResultsFormat, simulate
-from GenADCS.backends.python.solver import CoupledSolver
-from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
+BACKEND = "C"  # "Python", "C", or "Rust"
+_BACKEND_PKG = {"Python": "python", "C": "cpp", "Rust": "rust"}[BACKEND]
+
+_config = import_module(f"GenADCS.backends.{_BACKEND_PKG}.config")
+_dynamics = import_module(f"GenADCS.backends.{_BACKEND_PKG}.dynamics")
+_environment = import_module(f"GenADCS.backends.{_BACKEND_PKG}.environment")
+_hardware = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware")
+_goals = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware.ADCS_subsystem.goals")
+_sensors = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware.ADCS_subsystem.sensors")
+_propagation = import_module(f"GenADCS.backends.{_BACKEND_PKG}.propagation")
+_simulate = import_module(f"GenADCS.backends.{_BACKEND_PKG}.simulate")
+_solver = import_module(f"GenADCS.backends.{_BACKEND_PKG}.solver")
+_state = import_module(f"GenADCS.backends.{_BACKEND_PKG}.state")
+
+DynamicsConfig = _config.DynamicsConfig
+LunisolarForceModel = _dynamics.LunisolarForceModel
+ProjectedAreaDragForceModel = _dynamics.ProjectedAreaDragForceModel
+ProjectedAreaDragTorqueModel = _dynamics.ProjectedAreaDragTorqueModel
+ProjectedAreaSRPForceModel = _dynamics.ProjectedAreaSRPForceModel
+ProjectedAreaSRPTorqueModel = _dynamics.ProjectedAreaSRPTorqueModel
+StaticGravityGradientModel = _dynamics.StaticGravityGradientModel
+StaticResidualDipoleModel = _dynamics.StaticResidualDipoleModel
+ZonalForceModel = _dynamics.ZonalForceModel
+DE421 = _environment.DE421
+Earth = _environment.Earth
+Environment = _environment.Environment
+IGRF14 = _environment.IGRF14
+NRLMSISE00 = _environment.NRLMSISE00
+ADCSMode = _hardware.ADCSMode
+ADCSStateMachine = _hardware.ADCSStateMachine
+ADCSSubsystem = _hardware.ADCSSubsystem
+MagSpin = _hardware.MagSpin
+Magnetorquer = _hardware.Magnetorquer
+Satellite = _hardware.Satellite
+SatelliteGeometry = _hardware.SatelliteGeometry
+SatellitePanel = _hardware.SatellitePanel
+SunGoal = _goals.SunGoal
+Magnetometer = _sensors.Magnetometer
+CoupledRK4Propagator = _propagation.CoupledRK4Propagator
+ResultsFormat = _simulate.ResultsFormat
+simulate = _simulate.simulate
+CoupledSolver = _solver.CoupledSolver
+AttitudeState = _state.AttitudeState
+OrbitalState = _state.OrbitalState
+State = _state.State
+
 from GenADCS.backends.shared.plotting import (
     AbsolutePointingErrorPlot,
     AerodynamicTorquePlot,
@@ -97,7 +110,7 @@ def main(show: bool = True):
             ADCSMode(
                 name="sun_pointing",
                 goal=SunGoal(),
-                controller=SunMagSpin(
+                controller=MagSpin(
                     axis=(0.0, 0.0, 1.0),
                     target_momentum=7.0e-4,
                     tol_ss=0.26,
@@ -156,7 +169,7 @@ def main(show: bool = True):
         dynamics,
         state,
         solver,
-        backend="Python",
+        backend=BACKEND,
         resultsformat=ResultsFormat(
             N=20,
             satellite_attitude=True,
@@ -172,16 +185,20 @@ def main(show: bool = True):
     plot(
         result,
         SatelliteAttitudeQuaternionPlot(),
-        AbsolutePointingErrorPlot(option="magnitude"),
+        AbsolutePointingErrorPlot(option="vector"),
         BodyAngularRatePlot(),
         CommandedMagneticDipolePlot(),
         AerodynamicTorquePlot(),
         SRPTorquePlot(),
         GravityGradientTorquePlot(),
         MagneticTorquePlot(),
-        title="SunMagSpin Sun-Pointing (Python, Coupled Full Dynamics)",
+        title=f"MagSpin Sun-Pointing ({BACKEND}, Coupled Full Dynamics)",
         show=show,
     )
+    if show:
+        import matplotlib.pyplot as plt
+
+        plt.show()
     return result
 
 

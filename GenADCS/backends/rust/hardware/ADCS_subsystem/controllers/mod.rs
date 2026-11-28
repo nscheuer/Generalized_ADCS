@@ -8,6 +8,7 @@ pub mod desaturation;
 pub mod feedback;
 pub mod feedforward;
 pub mod lovera;
+pub mod magspin;
 pub mod runtime;
 pub mod wisniewski;
 
@@ -20,7 +21,8 @@ pub use bcross::BCross;
 pub use bdot::BDot;
 pub use controller::{
     allocate_dipoles, magnetic_attitude_error, read_first_sensor_body, Controller, NoController,
-    SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_NONE, CTRL_WISNIEWSKI,
+    SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE,
+    CTRL_WISNIEWSKI,
 };
 pub use desaturation::{
     hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, HoganSchaubManagement, NoDesaturation,
@@ -32,6 +34,7 @@ pub use feedback::{
 };
 pub use feedforward::{passthrough_step, Feedforward, Passthrough, FF_PASSTHROUGH};
 pub use lovera::Lovera;
+pub use magspin::MagSpin;
 pub use runtime::{
     init_controller_work, prepare_controllers, step_controller, sync_actuator_enable,
     ControllerRuntime, ControllerTable, CTRL_PARAM_WIDTH,
@@ -53,6 +56,9 @@ mod test_lovera;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_wisniewski.rs"]
 mod test_wisniewski;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/test_magspin.rs"]
+mod test_magspin;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/feedforward/test_passthrough.rs"]
 mod test_passthrough;

@@ -7,13 +7,14 @@ use super::bcross::step as bcross_step;
 use super::bdot::step as bdot_step;
 use super::controller::{
     Controller, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA,
-    CTRL_NONE, CTRL_WISNIEWSKI,
+    CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
 };
 use super::feedback::Mat3;
 use super::lovera::step as lovera_step;
+use super::magspin::step as magspin_step;
 use super::wisniewski::step as wisniewski_step;
 
-pub const CTRL_PARAM_WIDTH: usize = 7;
+pub const CTRL_PARAM_WIDTH: usize = 8;
 
 fn compute_allocation_matrices(
     a_mat: &DMatrix<f64>,
@@ -359,6 +360,32 @@ pub fn step_controller(
                 w_goal,
                 &ctrl_rt.kp[ctrl_idx],
                 &ctrl_rt.kd[ctrl_idx],
+                readings,
+                sensor_config,
+                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+            );
+            return (nan_3, q_goal, w_goal, tau_des);
+        }
+        return (nan_3, q_goal, w_goal, nan_3);
+    }
+
+    if kind == CTRL_MAGSPIN {
+        wheel_commands.fill(0.0);
+        if !dipole_commands.is_empty() {
+            let p = &ctrl_rt.params[ctrl_idx];
+            let tau_des = magspin_step(
+                q,
+                omega,
+                q_goal,
+                &ctrl_rt.total_inertia,
+                [p[0], p[1], p[2]],
+                p[3],
+                p[4],
+                p[5],
+                p[6],
+                p[7],
                 readings,
                 sensor_config,
                 &ctrl_rt.mtq_axes,

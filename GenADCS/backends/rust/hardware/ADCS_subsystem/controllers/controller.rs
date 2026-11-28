@@ -8,6 +8,7 @@ pub const CTRL_BCROSS: i32 = 2;
 pub const CTRL_ATTITUDE: i32 = 3;
 pub const CTRL_LOVERA: i32 = 4;
 pub const CTRL_WISNIEWSKI: i32 = 5;
+pub const CTRL_MAGSPIN: i32 = 6;
 
 pub(super) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [

@@ -10,6 +10,7 @@ use adcs_subsystem::controllers::desaturation::{Desaturation, HoganSchaubManagem
 use adcs_subsystem::controllers::feedback::{Feedback, GainInput, MRPFeedbackLinearized, Mat3};
 use adcs_subsystem::controllers::feedforward::{Feedforward, Passthrough};
 use adcs_subsystem::controllers::lovera::Lovera;
+use adcs_subsystem::controllers::magspin::MagSpin;
 use adcs_subsystem::controllers::runtime::{prepare_controllers, ControllerTable};
 use adcs_subsystem::controllers::wisniewski::Wisniewski;
 use adcs_subsystem::goals::{
@@ -238,6 +239,18 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             let kd = gain_input_from_py(obj.getattr("kd")?)?;
             Ok(Some(Arc::new(
                 Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?,
+            )))
+        }
+        "MagSpin" => {
+            let axis = vec3_from_py(obj.getattr("axis")?)?;
+            let target_momentum: f64 = obj.getattr("target_momentum")?.extract()?;
+            let tol_ss: f64 = obj.getattr("tol_ss")?.extract()?;
+            let tol_p: f64 = obj.getattr("tol_p")?.extract()?;
+            let k: f64 = obj.getattr("k")?.extract()?;
+            let max_dipole: Option<f64> = obj.getattr("max_dipole")?.extract()?;
+            Ok(Some(Arc::new(
+                MagSpin::new(axis, target_momentum, tol_ss, tol_p, k, max_dipole)
+                    .map_err(PyValueError::new_err)?,
             )))
         }
         "AttitudeController" => {

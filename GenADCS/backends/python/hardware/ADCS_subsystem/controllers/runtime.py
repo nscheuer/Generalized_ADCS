@@ -17,16 +17,16 @@ from .controller import (
     CTRL_BCROSS,
     CTRL_BDOT,
     CTRL_LOVERA,
+    CTRL_MAGSPIN,
     CTRL_NONE,
-    CTRL_SUNMAGSPIN,
     CTRL_WISNIEWSKI,
     Controller,
     NoController,
 )
 from .lovera import Lovera
 from .lovera import step as lovera_step
-from .sunmagspin import SunMagSpin
-from .sunmagspin import step as sunmagspin_step
+from .magspin import MagSpin
+from .magspin import step as magspin_step
 from .wisniewski import Wisniewski
 from .wisniewski import step as wisniewski_step
 
@@ -328,11 +328,11 @@ def step_controller(
             return nan_3, q_goal, w_goal, tau_des
         return nan_3, q_goal, w_goal, nan_3
 
-    if kind == CTRL_SUNMAGSPIN:
+    if kind == CTRL_MAGSPIN:
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
         if dipole_commands.size > 0:
-            tau_des = sunmagspin_step(
+            tau_des = magspin_step(
                 q,
                 omega,
                 q_goal,

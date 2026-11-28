@@ -8,7 +8,7 @@ from numba import njit
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
     CTRL_LOVERA,
-    CTRL_SUNMAGSPIN,
+    CTRL_MAGSPIN,
     CTRL_WISNIEWSKI,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
@@ -288,7 +288,14 @@ def step_control_and_sm(
         if ctrl_idx != prev_ctrl_idx:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
-        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_SUNMAGSPIN):
+        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN):
+            if (
+                ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
+                and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
+            ):
+                raise ValueError(
+                    "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+                )
             q_g, w_g = evaluate_goal(
                 active_adcs_goal,
                 adcs_sm_runtime.goal_kinds,

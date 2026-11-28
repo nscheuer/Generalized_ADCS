@@ -12,7 +12,7 @@
 
 namespace omni::hardware::controllers {
 
-inline constexpr int CTRL_PARAM_WIDTH = 7;
+inline constexpr int CTRL_PARAM_WIDTH = 8;
 
 class ControllerTable {
 public:

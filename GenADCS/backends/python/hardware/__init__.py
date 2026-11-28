@@ -14,11 +14,11 @@ from .ADCS_subsystem import (
     L2Allocator as L2Allocator,
     LInfinityAllocator as LInfinityAllocator,
     Lovera as Lovera,
+    MagSpin as MagSpin,
     MRPFeedbackLinearized as MRPFeedbackLinearized,
     NoController as NoController,
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
-    SunMagSpin as SunMagSpin,
     Wisniewski as Wisniewski,
 )
 from .ADCS_subsystem import (

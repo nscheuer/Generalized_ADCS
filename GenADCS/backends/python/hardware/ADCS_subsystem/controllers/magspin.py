@@ -1,4 +1,4 @@
-"""Lyapunov-based magnetorquer-only spin-stabilized Sun-pointing controller.
+"""Lyapunov-based magnetorquer-only spin-stabilized vector-pointing controller.
 
 Implements Algorithm 1 from Fisch, Cachim, Holliday, Ventura, Lourenco, and
 Manchester (IEEE Aerospace Conference, 2026).
@@ -20,7 +20,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 )
 
 from .controller import (
-    CTRL_SUNMAGSPIN,
+    CTRL_MAGSPIN,
     Controller,
     allocate_dipoles,
     read_first_sensor_body,
@@ -50,7 +50,7 @@ def step(
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
 ) -> np.ndarray:
-    """Compute Lyapunov spin-stabilized Sun-pointing dipole command."""
+    """Compute Lyapunov spin-stabilized vector-pointing dipole command."""
     ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
     if not ok_mag or np.dot(b_body, b_body) <= 1e-18:
         for i in range(dipole_commands.size):
@@ -67,15 +67,15 @@ def step(
             dipole_commands[i] = 0.0
         return np.full(3, np.nan, dtype=np.float64)
 
-    # Goal quaternion is body-from-inertial with body +Z aligned to the Sun.
-    sun_inertial = quaternion_to_dcm(q_goal)[2, :]
-    sun_body = quaternion_to_dcm(q) @ sun_inertial
-    sun_norm = np.sqrt(np.dot(sun_body, sun_body))
-    if sun_norm <= 1e-12:
+    # Goal quaternion is body-from-inertial with body +Z aligned to the target vector.
+    target_inertial = quaternion_to_dcm(q_goal)[2, :]
+    target_body = quaternion_to_dcm(q) @ target_inertial
+    target_norm = np.sqrt(np.dot(target_body, target_body))
+    if target_norm <= 1e-12:
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         return np.full(3, np.nan, dtype=np.float64)
-    s = sun_body / sun_norm
+    s = target_body / target_norm
 
     h = inertia @ omega
     h_norm = np.sqrt(np.dot(h, h))
@@ -122,12 +122,12 @@ def step(
 
 
 @dataclass(slots=True)
-class SunMagSpin(Controller):
-    """Lyapunov-based magnetorquer-only spin-stabilized Sun-pointing controller.
+class MagSpin(Controller):
+    """Lyapunov-based magnetorquer-only spin-stabilized vector-pointing controller.
 
     Switches between spin stabilization along principal axis ``axis`` with
     angular momentum magnitude ``target_momentum`` and angular-momentum
-    Sun-pointing toward ``SunGoal``.
+    pointing toward a vector goal (not ``QuaternionGoal``).
 
     Requires a ``Magnetometer`` onboard ``satellite.adcs.sensors``.
     """
@@ -139,43 +139,43 @@ class SunMagSpin(Controller):
     k: float = 1e5
     max_dipole: float | None = None
     _axis_unit: np.ndarray = field(init=False, repr=False)
-    kind: ClassVar[int] = CTRL_SUNMAGSPIN
+    kind: ClassVar[int] = CTRL_MAGSPIN
     kernel = staticmethod(step)
 
     def __post_init__(self) -> None:
         arr = np.asarray(self.axis, dtype=np.float64)
         if arr.shape != (3,) or not np.all(np.isfinite(arr)):
-            raise ValueError("SunMagSpin axis must be a finite 3-vector")
+            raise ValueError("MagSpin axis must be a finite 3-vector")
         norm = float(np.linalg.norm(arr))
         if norm <= 0.0:
-            raise ValueError("SunMagSpin axis must be non-zero")
+            raise ValueError("MagSpin axis must be non-zero")
         self._axis_unit = arr / norm
 
         self.target_momentum = float(self.target_momentum)
         if not math.isfinite(self.target_momentum) or self.target_momentum <= 0.0:
-            raise ValueError("SunMagSpin target_momentum must be finite and positive")
+            raise ValueError("MagSpin target_momentum must be finite and positive")
 
         self.tol_ss = float(self.tol_ss)
         if not math.isfinite(self.tol_ss) or self.tol_ss <= 0.0:
-            raise ValueError("SunMagSpin tol_ss must be finite and positive")
+            raise ValueError("MagSpin tol_ss must be finite and positive")
 
         self.tol_p = float(self.tol_p)
         if not math.isfinite(self.tol_p) or self.tol_p <= 0.0:
-            raise ValueError("SunMagSpin tol_p must be finite and positive")
+            raise ValueError("MagSpin tol_p must be finite and positive")
 
         self.k = float(self.k)
         if math.isnan(self.k) or self.k <= 0.0:
-            raise ValueError("SunMagSpin k must be positive (or inf)")
+            raise ValueError("MagSpin k must be positive (or inf)")
 
         if self.max_dipole is not None:
             self.max_dipole = float(self.max_dipole)
             if not math.isfinite(self.max_dipole) or self.max_dipole <= 0.0:
-                raise ValueError("SunMagSpin max_dipole must be finite and positive")
+                raise ValueError("MagSpin max_dipole must be finite and positive")
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
         if not any(type(s).__name__ == "Magnetometer" for s in sensors):
             raise ValueError(
-                "SunMagSpin controller requires a Magnetometer onboard the satellite"
+                "MagSpin controller requires a Magnetometer onboard the satellite"
             )
 
     def to_params(self) -> np.ndarray:
