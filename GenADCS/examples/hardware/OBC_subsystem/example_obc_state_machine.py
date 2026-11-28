@@ -409,7 +409,7 @@ def main(show: bool = True) -> None:
         ADCSModePlot(),
         BodyAngularRatePlot(),
         WheelMomentumPlot(),
-        AbsolutePointingErrorPlot(),
+        AbsolutePointingErrorPlot(option="magnitude"),
         layout=(3, 2),
         title="Multi-Day Mission: OBC & ADCS State Machines",
         figure_kwargs={"figsize": (15, 10)},

@@ -18,12 +18,15 @@ from .controller import (
     CTRL_BDOT,
     CTRL_LOVERA,
     CTRL_NONE,
+    CTRL_SUNMAGSPIN,
     CTRL_WISNIEWSKI,
     Controller,
     NoController,
 )
 from .lovera import Lovera
 from .lovera import step as lovera_step
+from .sunmagspin import SunMagSpin
+from .sunmagspin import step as sunmagspin_step
 from .wisniewski import Wisniewski
 from .wisniewski import step as wisniewski_step
 
@@ -32,7 +35,7 @@ if TYPE_CHECKING:
         SensorConfig,
     )
 
-_CTRL_PARAM_WIDTH = 7
+_CTRL_PARAM_WIDTH = 8
 
 
 class ControllerTable:
@@ -316,6 +319,30 @@ def step_controller(
                 w_goal,
                 ctrl_rt.kp[ctrl_idx],
                 ctrl_rt.kd[ctrl_idx],
+                readings,
+                sensor_config,
+                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+            )
+            return nan_3, q_goal, w_goal, tau_des
+        return nan_3, q_goal, w_goal, nan_3
+
+    if kind == CTRL_SUNMAGSPIN:
+        for i in range(wheel_commands.size):
+            wheel_commands[i] = 0.0
+        if dipole_commands.size > 0:
+            tau_des = sunmagspin_step(
+                q,
+                omega,
+                q_goal,
+                ctrl_rt.total_inertia,
+                ctrl_rt.params[ctrl_idx, :3],
+                ctrl_rt.params[ctrl_idx, 3],
+                ctrl_rt.params[ctrl_idx, 4],
+                ctrl_rt.params[ctrl_idx, 5],
+                ctrl_rt.params[ctrl_idx, 6],
+                ctrl_rt.params[ctrl_idx, 7],
                 readings,
                 sensor_config,
                 ctrl_rt.mtq_axes,

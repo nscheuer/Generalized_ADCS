@@ -308,26 +308,69 @@ SeparateSimulation simulate_coupled(
     const omni::hardware::estimator::AttitudeEstimator *estimator,
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     bool adaptive, double rtol, Vector atol, double max_step, double min_step,
-    bool progress, std::size_t chunk_steps) {
+    bool progress, std::size_t chunk_steps,
+    ControlLoopContext *ctrl_ctx) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid coupled simulation interval");
-  const int stride = std::gcd(record_every, sensor_every);
+  int stride = std::gcd(record_every, sensor_every);
+  if (ctrl_ctx && ctrl_ctx->active) {
+    if (ctrl_ctx->obc_every > 0)
+      stride = std::gcd(stride, ctrl_ctx->obc_every);
+    if (ctrl_ctx->adcs_sm_every > 0)
+      stride = std::gcd(stride, ctrl_ctx->adcs_sm_every);
+  }
+  const Eigen::Index alloc_rows =
+      static_cast<Eigen::Index>(std::ceil(tf / (dt * stride))) + 2;
+  if (ctrl_ctx && ctrl_ctx->active) {
+    ctrl_ctx->allocate(alloc_rows, runtime.wheel_commands.size(),
+                       runtime.dipole_commands.size(), fields);
+  }
   SimulationSampler sampler(runtime, std::move(sensors), estimator, epoch,
                             seed, std::move(fields));
-  sampler.allocate(static_cast<Eigen::Index>(std::ceil(tf / (dt * stride))) + 2);
+  sampler.allocate(alloc_rows);
+  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
   Eigen::Index row = 0;
   long long last_tick = -1;
   Observer observe = [&](double time, const Vector &state, bool recorded) {
+    if (row == 0 && last_tick == -1) {
+      if (ctrl_ctx && ctrl_ctx->active) {
+        ctrl_ctx->on_init(state, epoch, dt, sensor_every, runtime, sampler);
+        ctrl_ctx->record_row(0, state, epoch, runtime);
+      } else {
+        sampler.sample(state, 0.0, 0);
+      }
+      last_tick = 0;
+      if (recorded) {
+        sampler.record(row);
+        ++row;
+      }
+      return;
+    }
     const double position = time / (dt * sensor_every);
     const auto tick = static_cast<long long>(std::llround(position));
-    const bool sensor_tick = std::abs(position - tick) <= 1e-9;
-    if (sensor_tick && tick != last_tick) {
-      sampler.sample(state, time, static_cast<std::uint64_t>(tick));
+    const bool is_sensor_grid = std::abs(position - tick) <= 1e-9;
+    const bool sensor_tick = is_sensor_grid && (tick != last_tick) &&
+                             (time <= static_cast<double>(full_steps) * dt + 1e-9);
+    if (sensor_tick) {
       last_tick = tick;
     }
+    if (ctrl_ctx && ctrl_ctx->active) {
+      const double step_pos = time / dt;
+      const auto completed = static_cast<std::size_t>(std::llround(step_pos));
+      if (std::abs(step_pos - static_cast<double>(completed)) <= 1e-9) {
+        ctrl_ctx->on_step_pre_record(state, completed, full_steps, dt, epoch,
+                                     sensor_every, sensor_tick, runtime,
+                                     sampler);
+      }
+    } else if (sensor_tick) {
+      sampler.sample(state, time, static_cast<std::uint64_t>(tick));
+    }
     if (recorded) {
-      if (sensor_tick) sampler.record(row);
+      if (is_sensor_grid) sampler.record(row);
+      if (ctrl_ctx && ctrl_ctx->active) {
+        ctrl_ctx->record_row(row, state, epoch + time / 86400.0, runtime);
+      }
       ++row;
     }
   };
@@ -356,6 +399,12 @@ SeparateSimulation simulate_coupled(
   for (Eigen::Index i = 0; i < states.rows(); ++i)
     states.row(i) = trajectory.states[i].transpose();
   for (auto &[name, values] : sampler.output) values.conservativeResize(row, Eigen::NoChange);
+  if (ctrl_ctx && ctrl_ctx->active) {
+    for (auto &[k, v] : ctrl_ctx->output) {
+      v.conservativeResize(row, Eigen::NoChange);
+      sampler.output[k] = std::move(v);
+    }
+  }
   return {std::move(trajectory.times), std::move(states), std::move(sampler.output)};
 }
 } // namespace omni::propagation

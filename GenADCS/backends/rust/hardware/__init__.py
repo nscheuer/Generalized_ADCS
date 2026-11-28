@@ -5,6 +5,8 @@ _CONTROLLER_NAMES = {
     "NoController",
     "BDot",
     "BCross",
+    "Lovera",
+    "Wisniewski",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

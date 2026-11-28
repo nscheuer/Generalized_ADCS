@@ -5,6 +5,8 @@
 #include "../hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
 #include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
 #include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
+#include "../hardware/ADCS_subsystem/controllers/lovera.hpp"
+#include "../hardware/ADCS_subsystem/controllers/wisniewski.hpp"
 #include "../hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.hpp"
 #include "../hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
 #include "../hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
@@ -127,6 +129,15 @@ extract_controller(const py::handle &obj) {
     return std::make_shared<c::BDot>(obj.attr("gain").cast<double>());
   if (tname == "BCross")
     return std::make_shared<c::BCross>(obj.attr("gain").cast<double>());
+  if (tname == "Lovera")
+    return std::make_shared<c::Lovera>(
+        obj.attr("kp").cast<Eigen::Matrix3d>(),
+        obj.attr("kd").cast<Eigen::Matrix3d>(),
+        obj.attr("epsilon").cast<double>());
+  if (tname == "Wisniewski")
+    return std::make_shared<c::Wisniewski>(
+        obj.attr("kp").cast<Eigen::Matrix3d>(),
+        obj.attr("kd").cast<Eigen::Matrix3d>());
   if (tname == "AttitudeController") {
     const py::object fb_obj = obj.attr("feedback");
     const py::object ff_obj = obj.attr("feedforward");
@@ -560,7 +571,7 @@ void bind_uncoupled(py::module_ &module) {
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          bool adaptive, double rtol, Eigen::VectorXd atol, double max_step, double min_step,
-         bool progress, std::size_t chunk_steps) {
+         bool progress, std::size_t chunk_steps, py::object obc) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
@@ -571,16 +582,20 @@ void bind_uncoupled(py::module_ &module) {
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
+        std::unique_ptr<omni::environment::DE421> own_eph;
+        auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu,
+                                              native_runtime, sensors, own_eph);
         py::gil_scoped_release release;
         return omni::propagation::simulate_coupled(initial, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
-            sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps);
+            sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps, &ctrl_ctx);
       }, py::arg("initial"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
       py::arg("adaptive"), py::arg("rtol"), py::arg("atol"),
       py::arg("max_step"), py::arg("min_step"),
-      py::arg("progress") = false, py::arg("progress_chunk_steps") = 500);
+      py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
+      py::arg("obc") = py::none());
   module.def("integrate_separate_reference",
              [](const Eigen::VectorXd &initial, double mu, double epoch,
                 double dt, double tf, int record_every,

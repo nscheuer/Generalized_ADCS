@@ -9,7 +9,9 @@ use adcs_subsystem::controllers::controller::{Controller, NoController};
 use adcs_subsystem::controllers::desaturation::{Desaturation, HoganSchaubManagement, NoDesaturation};
 use adcs_subsystem::controllers::feedback::{Feedback, GainInput, MRPFeedbackLinearized, Mat3};
 use adcs_subsystem::controllers::feedforward::{Feedforward, Passthrough};
+use adcs_subsystem::controllers::lovera::Lovera;
 use adcs_subsystem::controllers::runtime::{prepare_controllers, ControllerTable};
+use adcs_subsystem::controllers::wisniewski::Wisniewski;
 use adcs_subsystem::goals::{
     AlongTrackGoal, AngularRateGoal, CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal,
     NadirGoal, NoGoal, QuaternionGoal, SunGoal, TwoVectorGoal, VectorGoal, VelocityGoal,
@@ -221,6 +223,21 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             let gain: f64 = obj.getattr("gain")?.extract()?;
             Ok(Some(Arc::new(
                 BCross::new(gain).map_err(PyValueError::new_err)?,
+            )))
+        }
+        "Lovera" => {
+            let kp = gain_input_from_py(obj.getattr("kp")?)?;
+            let kd = gain_input_from_py(obj.getattr("kd")?)?;
+            let epsilon: f64 = obj.getattr("epsilon")?.extract()?;
+            Ok(Some(Arc::new(
+                Lovera::new(kp, kd, epsilon).map_err(PyValueError::new_err)?,
+            )))
+        }
+        "Wisniewski" => {
+            let kp = gain_input_from_py(obj.getattr("kp")?)?;
+            let kd = gain_input_from_py(obj.getattr("kd")?)?;
+            Ok(Some(Arc::new(
+                Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?,
             )))
         }
         "AttitudeController" => {

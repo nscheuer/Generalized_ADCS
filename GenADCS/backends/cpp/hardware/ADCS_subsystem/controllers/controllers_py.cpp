@@ -139,6 +139,30 @@ void bind_controllers(py::module_ &module) {
       .def(py::init<double>(), py::arg("gain"))
       .def_property_readonly("gain", &ctrl::BCross::gain);
 
+  py::class_<ctrl::Lovera, ctrl::Controller, std::shared_ptr<ctrl::Lovera>>(
+      module, "Lovera")
+      .def(py::init([](const py::handle &kp, const py::handle &kd,
+                       double epsilon) {
+             auto kp_mat = parse_gain_matrix(kp, "kp", true);
+             auto kd_mat = parse_gain_matrix(kd, "kd", false);
+             return std::make_shared<ctrl::Lovera>(kp_mat, kd_mat, epsilon);
+           }),
+           py::arg("kp"), py::arg("kd"), py::arg("epsilon") = 1.0)
+      .def_property_readonly("kp", &ctrl::Lovera::kp)
+      .def_property_readonly("kd", &ctrl::Lovera::kd)
+      .def_property_readonly("epsilon", &ctrl::Lovera::epsilon);
+
+  py::class_<ctrl::Wisniewski, ctrl::Controller,
+             std::shared_ptr<ctrl::Wisniewski>>(module, "Wisniewski")
+      .def(py::init([](const py::handle &kp, const py::handle &kd) {
+             auto kp_mat = parse_gain_matrix(kp, "kp", true);
+             auto kd_mat = parse_gain_matrix(kd, "kd", false);
+             return std::make_shared<ctrl::Wisniewski>(kp_mat, kd_mat);
+           }),
+           py::arg("kp"), py::arg("kd"))
+      .def_property_readonly("kp", &ctrl::Wisniewski::kp)
+      .def_property_readonly("kd", &ctrl::Wisniewski::kd);
+
   py::class_<ctrl::AttitudeController, ctrl::Controller,
              std::shared_ptr<ctrl::AttitudeController>>(module,
                                                         "AttitudeController")

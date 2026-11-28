@@ -140,6 +140,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             propagator.max_step if adaptive else dt,
             propagator.min_step if adaptive else 1e-6,
             solver.progress, solver.progress_chunk_steps,
+            getattr(satellite, "obc", None),
         )
     times = np.asarray(times, dtype=float)
     vectors = np.asarray(vectors, dtype=float)

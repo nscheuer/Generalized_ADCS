@@ -3,6 +3,8 @@
 #include "attitude_controller.hpp"
 #include "bcross.hpp"
 #include "bdot.hpp"
+#include "lovera.hpp"
+#include "wisniewski.hpp"
 
 #include <Eigen/SVD>
 #include <algorithm>
@@ -75,6 +77,14 @@ std::size_t ControllerTable::register_controller(
   if (const auto *att =
           dynamic_cast<const AttitudeController *>(controller.get())) {
     std::tie(kp_mat, kd_mat) = att->feedback()->to_matrices();
+  } else if (const auto *lov =
+                 dynamic_cast<const Lovera *>(controller.get())) {
+    kp_mat = lov->kp();
+    kd_mat = lov->kd();
+  } else if (const auto *wis =
+                 dynamic_cast<const Wisniewski *>(controller.get())) {
+    kp_mat = wis->kp();
+    kd_mat = wis->kd();
   }
 
   const std::size_t idx = kinds.size();
@@ -258,6 +268,31 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
                   ctrl_rt.mtq_axes, ctrl_rt.mtq_max_dipole, dipole_commands);
     }
     return {nan_3, nan_q, nan_3, nan_3};
+  }
+
+  if (kind == CTRL_LOVERA) {
+    wheel_commands.setZero();
+    if (dipole_commands.size() > 0) {
+      const Eigen::Vector3d tau_des = lovera_step(
+          q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx],
+          ctrl_rt.kd[ctrl_idx], ctrl_rt.params(idx, 0), readings,
+          sensor_config, ctrl_rt.mtq_axes, ctrl_rt.mtq_max_dipole,
+          dipole_commands);
+      return {nan_3, q_goal, w_goal, tau_des};
+    }
+    return {nan_3, q_goal, w_goal, nan_3};
+  }
+
+  if (kind == CTRL_WISNIEWSKI) {
+    wheel_commands.setZero();
+    if (dipole_commands.size() > 0) {
+      const Eigen::Vector3d tau_des = wisniewski_step(
+          q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx],
+          ctrl_rt.kd[ctrl_idx], readings, sensor_config, ctrl_rt.mtq_axes,
+          ctrl_rt.mtq_max_dipole, dipole_commands);
+      return {nan_3, q_goal, w_goal, tau_des};
+    }
+    return {nan_3, q_goal, w_goal, nan_3};
   }
 
   if (kind == CTRL_ATTITUDE) {

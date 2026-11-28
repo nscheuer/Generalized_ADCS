@@ -28,6 +28,7 @@ CTRL_BCROSS = 2
 CTRL_ATTITUDE = 3
 CTRL_LOVERA = 4
 CTRL_WISNIEWSKI = 5
+CTRL_SUNMAGSPIN = 6
 
 
 @njit(cache=True, inline="always")

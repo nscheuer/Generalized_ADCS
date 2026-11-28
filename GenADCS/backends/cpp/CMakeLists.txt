@@ -533,6 +533,8 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/controller.cpp
     hardware/ADCS_subsystem/controllers/bdot.cpp
     hardware/ADCS_subsystem/controllers/bcross.cpp
+    hardware/ADCS_subsystem/controllers/lovera.cpp
+    hardware/ADCS_subsystem/controllers/wisniewski.cpp
     hardware/ADCS_subsystem/controllers/attitude_controller.cpp
     hardware/ADCS_subsystem/controllers/runtime.cpp
     hardware/ADCS_subsystem/controllers/feedforward/passthrough.cpp
@@ -558,6 +560,8 @@ if(BUILD_TESTING)
     foreach(ctrl_test
         test_bdot
         test_bcross
+        test_lovera
+        test_wisniewski
         test_attitudecontroller
         feedforward/test_passthrough
         feedback/test_mrpfeedbacklinearization

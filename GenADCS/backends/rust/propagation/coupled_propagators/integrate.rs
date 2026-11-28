@@ -115,6 +115,20 @@ impl NativeProgress {
         }
     }
 }
+enum RuntimeRef<'a> {
+    Shared(&'a Runtime),
+    Mut(&'a mut Runtime),
+}
+
+impl<'a> RuntimeRef<'a> {
+    fn as_ref(&self) -> &Runtime {
+        match self {
+            Self::Shared(r) => r,
+            Self::Mut(r) => r,
+        }
+    }
+}
+
 /// Integrate an already constructed Rust runtime without entering Python.
 pub fn integrate_rk4_native<E, F>(
     y: Vec<f64>,
@@ -130,27 +144,62 @@ pub fn integrate_rk4_native<E, F>(
 where
     F: FnMut() -> Result<(), E>,
 {
-    integrate_rk4_observed(
+    integrate_rk4_core(
         y,
         jd,
         dt,
         tf,
-        runtime,
+        RuntimeRef::Shared(runtime),
         progress,
         progress_chunk_steps,
         record_every,
         poll,
-        |_, _, _| Ok(()),
+        |_, _, _, _| Ok(()),
     )
 }
 
 /// Integrate RK4 in pure Rust with an in-loop per-step observer.
+#[allow(clippy::too_many_arguments)]
 pub fn integrate_rk4_observed<E, F, O>(
+    y: Vec<f64>,
+    jd: f64,
+    dt: f64,
+    tf: f64,
+    runtime: &mut Runtime,
+    progress: bool,
+    progress_chunk_steps: usize,
+    record_every: usize,
+    poll: F,
+    mut observe: O,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+where
+    F: FnMut() -> Result<(), E>,
+    O: FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+{
+    integrate_rk4_core(
+        y,
+        jd,
+        dt,
+        tf,
+        RuntimeRef::Mut(runtime),
+        progress,
+        progress_chunk_steps,
+        record_every,
+        poll,
+        |t, state, recorded, rt| match rt {
+            RuntimeRef::Mut(r) => observe(t, state, recorded, r),
+            RuntimeRef::Shared(_) => Ok(()),
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn integrate_rk4_core<E, F, O>(
     mut y: Vec<f64>,
     jd: f64,
     dt: f64,
     tf: f64,
-    runtime: &Runtime,
+    mut runtime: RuntimeRef<'_>,
     progress: bool,
     progress_chunk_steps: usize,
     record_every: usize,
@@ -159,9 +208,9 @@ pub fn integrate_rk4_observed<E, F, O>(
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
-    O: FnMut(f64, &[f64], bool) -> Result<(), String>,
+    O: FnMut(f64, &[f64], bool, &mut RuntimeRef<'_>) -> Result<(), String>,
 {
-    runtime.validate()?;
+    runtime.as_ref().validate()?;
     if record_every == 0 {
         return Err(IntegrationError::Native(
             "record_every must be positive".to_owned(),
@@ -177,17 +226,17 @@ where
             "dt must be finite and positive seconds".to_owned(),
         ));
     }
-    let expected = runtime.state_len();
+    let expected = runtime.as_ref().state_len();
     if y.len() != expected {
         return Err(IntegrationError::Native(format!(
             "coupled state must contain {expected} values"
         )));
     }
     normalize_q(&mut y)?;
-    if !runtime.wheel_commands.is_empty() {
-        project_wheel_momentum(&mut y, runtime)?;
+    if !runtime.as_ref().wheel_commands.is_empty() {
+        project_wheel_momentum(&mut y, runtime.as_ref())?;
     }
-    observe(0.0, &y, true).map_err(IntegrationError::Native)?;
+    observe(0.0, &y, true, &mut runtime).map_err(IntegrationError::Native)?;
     let mut times = vec![0.];
     let mut states = vec![y.clone()];
     let full = (tf / dt).floor() as usize;
@@ -213,14 +262,14 @@ where
         }
         let elapsed = i as f64 * dt;
         let h = if i == full { remainder } else { dt };
-        y = rk4_vec(&y, jd + elapsed / 86400., h, runtime)?;
+        y = rk4_vec(&y, jd + elapsed / 86400., h, runtime.as_ref())?;
         let recorded = (i + 1) % record_every == 0 || i + 1 == total_steps;
         let t_now = if i + 1 == total_steps {
             tf
         } else {
             ((i + 1) as f64 * dt).min(tf)
         };
-        observe(t_now, &y, recorded).map_err(IntegrationError::Native)?;
+        observe(t_now, &y, recorded, &mut runtime).map_err(IntegrationError::Native)?;
         if recorded {
             times.push(t_now);
             states.push(y.clone());
@@ -255,12 +304,12 @@ pub fn integrate_dop853_native<E, F>(
 where
     F: FnMut() -> Result<(), E>,
 {
-    integrate_dop853_observed(
+    integrate_dop853_core(
         y,
         jd,
         dt,
         tf,
-        runtime,
+        RuntimeRef::Shared(runtime),
         rtol,
         atol,
         max_step,
@@ -269,17 +318,60 @@ where
         progress_chunk_steps,
         record_every,
         poll,
-        |_, _, _| Ok(()),
+        |_, _, _, _| Ok(()),
     )
 }
 
 /// Adaptive DOP853 propagation in pure Rust with an in-loop per-step observer.
+#[allow(clippy::too_many_arguments)]
 pub fn integrate_dop853_observed<E, F, O>(
+    y: Vec<f64>,
+    jd: f64,
+    dt: f64,
+    tf: f64,
+    runtime: &mut Runtime,
+    rtol: f64,
+    atol: Vec<f64>,
+    max_step: f64,
+    min_step: f64,
+    progress: bool,
+    progress_chunk_steps: usize,
+    record_every: usize,
+    poll: F,
+    mut observe: O,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+where
+    F: FnMut() -> Result<(), E>,
+    O: FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+{
+    integrate_dop853_core(
+        y,
+        jd,
+        dt,
+        tf,
+        RuntimeRef::Mut(runtime),
+        rtol,
+        atol,
+        max_step,
+        min_step,
+        progress,
+        progress_chunk_steps,
+        record_every,
+        poll,
+        |t, state, recorded, rt| match rt {
+            RuntimeRef::Mut(r) => observe(t, state, recorded, r),
+            RuntimeRef::Shared(_) => Ok(()),
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn integrate_dop853_core<E, F, O>(
     mut y: Vec<f64>,
     jd: f64,
     dt: f64,
     tf: f64,
-    runtime: &Runtime,
+    mut runtime: RuntimeRef<'_>,
     rtol: f64,
     mut atol: Vec<f64>,
     max_step: f64,
@@ -292,9 +384,9 @@ pub fn integrate_dop853_observed<E, F, O>(
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
-    O: FnMut(f64, &[f64], bool) -> Result<(), String>,
+    O: FnMut(f64, &[f64], bool, &mut RuntimeRef<'_>) -> Result<(), String>,
 {
-    runtime.validate()?;
+    runtime.as_ref().validate()?;
     if !tf.is_finite() || tf < 0. {
         return Err(IntegrationError::Native(
             "tf must be finite and nonnegative seconds".to_owned(),
@@ -320,15 +412,15 @@ where
             "step limits must be positive and ordered; min_step must be finite".to_owned(),
         ));
     }
-    let expected = runtime.state_len();
+    let expected = runtime.as_ref().state_len();
     if y.len() != expected {
         return Err(IntegrationError::Native(format!(
             "coupled state must contain {expected} values"
         )));
     }
     normalize_q(&mut y)?;
-    if !runtime.wheel_commands.is_empty() {
-        project_wheel_momentum(&mut y, runtime)?;
+    if !runtime.as_ref().wheel_commands.is_empty() {
+        project_wheel_momentum(&mut y, runtime.as_ref())?;
     }
     if atol.len() == 1 {
         atol = vec![atol[0]; y.len()];
@@ -338,7 +430,7 @@ where
             "atol length differs from state size".to_owned(),
         ));
     }
-    observe(0.0, &y, true).map_err(IntegrationError::Native)?;
+    observe(0.0, &y, true, &mut runtime).map_err(IntegrationError::Native)?;
     let mut times = vec![0.];
     let mut states = vec![y.clone()];
     if tf == 0. {
@@ -352,7 +444,7 @@ where
     };
     let mut next_sample = sample_interval;
     let mut h = dt.min(max_step);
-    let mut f = derivative_vec(&y, jd, runtime)?;
+    let mut f = derivative_vec(&y, jd, runtime.as_ref())?;
     let mut trials = 0usize;
     let mut bar = if progress {
         Some(NativeProgress::new(
@@ -393,7 +485,7 @@ where
             ));
         }
         let (candidate, next_f, error) =
-            dop853_vec(&y, &f, jd + t / 86400., step, runtime, rtol, &atol)?;
+            dop853_vec(&y, &f, jd + t / 86400., step, runtime.as_ref(), rtol, &atol)?;
         if !error.is_finite() {
             return Err(IntegrationError::Native(
                 "DOP853 produced a nonfinite error estimate".to_owned(),
@@ -405,7 +497,7 @@ where
             f = next_f;
             let recorded =
                 sample_interval == 0. || (t - next_sample).abs() <= 1e-10 * next_sample.max(1.);
-            observe(t, &y, recorded).map_err(IntegrationError::Native)?;
+            observe(t, &y, recorded, &mut runtime).map_err(IntegrationError::Native)?;
             if recorded {
                 times.push(t);
                 states.push(y.clone());
@@ -433,7 +525,7 @@ where
         bar.finish();
     }
     if sample_interval > 0. && (times.last().unwrap() - tf).abs() > 1e-10 * tf.max(1.) {
-        observe(tf, &y, true).map_err(IntegrationError::Native)?;
+        observe(tf, &y, true, &mut runtime).map_err(IntegrationError::Native)?;
         times.push(tf);
         states.push(y);
     }

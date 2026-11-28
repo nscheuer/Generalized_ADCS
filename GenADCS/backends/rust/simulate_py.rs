@@ -151,6 +151,39 @@ pub fn simulate(
         .getattr("pack_state")?
         .call1((state.as_ref(py), wheel_count))?;
 
+    let fmt_ref = format.as_ref(py);
+    let mut ctrl_log_flags: u32 = 0;
+    for (attr, bit) in [
+        ("goal_attitude", 1u32),
+        ("goal_rate", 2u32),
+        ("feedforward_torque", 4u32),
+        ("feedforward_attitude", 8u32),
+        ("feedforward_rate", 16u32),
+        ("reference_torque", 32u32),
+        ("commanded_wheel_torque", 64u32),
+        ("commanded_magnetic_dipole", 128u32),
+        ("mode_transitions", 256u32),
+    ] {
+        if fmt_ref.hasattr(attr)? && fmt_ref.getattr(attr)?.extract::<bool>().unwrap_or(false) {
+            ctrl_log_flags |= bit;
+        }
+    }
+    let mu: f64 = if environment_for_record.as_ref(py).hasattr("gravity")? {
+        let grav = environment_for_record.as_ref(py).getattr("gravity")?;
+        if !grav.is_none() && grav.hasattr("mu")? {
+            grav.getattr("mu")?.extract::<f64>().unwrap_or(3.986004418e14)
+        } else {
+            3.986004418e14
+        }
+    } else {
+        3.986004418e14
+    };
+    let eff_sensor_every = if has_sensor || !estimator.is_none(py) || has_control_or_sm {
+        sensor_n
+    } else {
+        0
+    };
+
     let (dt, result): (f64, &PyAny) = if mode == "coupled" {
         let propagator = solver_ref.getattr("propagator")?;
         let prop_name = propagator.get_type().name()?;
@@ -197,7 +230,7 @@ pub fn simulate(
                 dt.into_py(py),
                 tf.into_py(py),
                 stride.into_py(py),
-                sensor_every.into_py(py),
+                eff_sensor_every.into_py(py),
                 prepared.into_py(py),
                 adcs.getattr("sensors")?.into_py(py),
                 environment_for_record.clone_ref(py),
@@ -211,6 +244,10 @@ pub fn simulate(
                 min_step.into_py(py),
                 progress.into_py(py),
                 progress_chunk_steps.into_py(py),
+                adcs.into_py(py),
+                obc.into_py(py),
+                ctrl_log_flags.into_py(py),
+                mu.into_py(py),
             ],
         );
         let res = coupled_mod.getattr("simulate_coupled")?.call1(args)?;
@@ -249,38 +286,6 @@ pub fn simulate(
             return Err(PyTypeError::new_err(
                 "Rust split simulation requires RK4AttitudePropagator or ReferenceAttitudePropagator",
             ));
-        };
-        let fmt_ref = format.as_ref(py);
-        let mut ctrl_log_flags: u32 = 0;
-        for (attr, bit) in [
-            ("goal_attitude", 1u32),
-            ("goal_rate", 2u32),
-            ("feedforward_torque", 4u32),
-            ("feedforward_attitude", 8u32),
-            ("feedforward_rate", 16u32),
-            ("reference_torque", 32u32),
-            ("commanded_wheel_torque", 64u32),
-            ("commanded_magnetic_dipole", 128u32),
-            ("mode_transitions", 256u32),
-        ] {
-            if fmt_ref.hasattr(attr)? && fmt_ref.getattr(attr)?.extract::<bool>().unwrap_or(false) {
-                ctrl_log_flags |= bit;
-            }
-        }
-        let mu: f64 = if environment_for_record.as_ref(py).hasattr("gravity")? {
-            let grav = environment_for_record.as_ref(py).getattr("gravity")?;
-            if !grav.is_none() && grav.hasattr("mu")? {
-                grav.getattr("mu")?.extract::<f64>().unwrap_or(3.986004418e14)
-            } else {
-                3.986004418e14
-            }
-        } else {
-            3.986004418e14
-        };
-        let eff_sensor_every = if has_sensor || !estimator.is_none(py) || has_control_or_sm {
-            sensor_n
-        } else {
-            0
         };
         let args = PyTuple::new(
             py,

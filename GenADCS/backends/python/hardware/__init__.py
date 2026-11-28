@@ -18,6 +18,7 @@ from .ADCS_subsystem import (
     NoController as NoController,
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
+    SunMagSpin as SunMagSpin,
     Wisniewski as Wisniewski,
 )
 from .ADCS_subsystem import (

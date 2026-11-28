@@ -12,10 +12,12 @@ from .._adcs_subsystem import (
     HoganSchaubManagement,
     L2Allocator,
     LInfinityAllocator,
+    Lovera,
     MRPFeedbackLinearized,
     NoController,
     NoDesaturation,
     Passthrough,
+    Wisniewski,
 )
 
 __all__ = [
@@ -23,6 +25,8 @@ __all__ = [
     "NoController",
     "BDot",
     "BCross",
+    "Lovera",
+    "Wisniewski",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

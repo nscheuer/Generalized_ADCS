@@ -15,7 +15,7 @@ use super::bcross::BCross as NativeBCross;
 use super::bdot::BDot as NativeBDot;
 use super::controller::{
     Controller as NativeControllerTrait, NoController as NativeNoController, CTRL_ATTITUDE,
-    CTRL_BCROSS, CTRL_BDOT, CTRL_NONE,
+    CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA, CTRL_NONE, CTRL_WISNIEWSKI,
 };
 use super::desaturation::{
     hogan_schaub_u0 as native_hogan_schaub_u0, Desaturation as NativeDesaturationTrait,
@@ -31,6 +31,8 @@ use super::feedforward::{
     passthrough_step as native_passthrough_step, Feedforward as NativeFeedforwardTrait,
     Passthrough as NativePassthrough, FF_PASSTHROUGH,
 };
+use super::lovera::Lovera as NativeLovera;
+use super::wisniewski::Wisniewski as NativeWisniewski;
 
 fn extract_gain_input(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<GainInput> {
     let arr = py
@@ -406,6 +408,100 @@ impl PyBCross {
     }
 }
 
+#[pyclass(name = "Lovera", extends = PyController)]
+#[derive(Clone)]
+pub struct PyLovera {
+    inner: NativeLovera,
+}
+
+#[pymethods]
+impl PyLovera {
+    #[new]
+    #[pyo3(signature = (kp, kd, epsilon=1.0))]
+    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny, epsilon: f64) -> PyResult<(Self, PyController)> {
+        let kp_in = extract_gain_input(py, kp, "kp")?;
+        let kd_in = extract_gain_input(py, kd, "kd")?;
+        let inner = NativeLovera::new(kp_in, kd_in, epsilon).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        CTRL_LOVERA
+    }
+
+    #[getter]
+    fn kp<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.kp)
+    }
+
+    #[getter]
+    fn kd<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.kd)
+    }
+
+    #[getter]
+    fn epsilon(&self) -> f64 {
+        self.inner.epsilon
+    }
+
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let names = extract_sensor_names(sensors)?;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.inner
+            .validate_sensors(&refs)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        self.inner.to_params().to_pyarray(py)
+    }
+}
+
+#[pyclass(name = "Wisniewski", extends = PyController)]
+#[derive(Clone)]
+pub struct PyWisniewski {
+    inner: NativeWisniewski,
+}
+
+#[pymethods]
+impl PyWisniewski {
+    #[new]
+    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyController)> {
+        let kp_in = extract_gain_input(py, kp, "kp")?;
+        let kd_in = extract_gain_input(py, kd, "kd")?;
+        let inner = NativeWisniewski::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyController))
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        CTRL_WISNIEWSKI
+    }
+
+    #[getter]
+    fn kp<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.kp)
+    }
+
+    #[getter]
+    fn kd<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.kd)
+    }
+
+    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+        let names = extract_sensor_names(sensors)?;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.inner
+            .validate_sensors(&refs)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        self.inner.to_params().to_pyarray(py)
+    }
+}
+
 #[pyclass(name = "AttitudeController", extends = PyController)]
 pub struct PyAttitudeController {
     inner: NativeAttitudeController,
@@ -689,6 +785,8 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyNoController>()?;
     module.add_class::<PyBDot>()?;
     module.add_class::<PyBCross>()?;
+    module.add_class::<PyLovera>()?;
+    module.add_class::<PyWisniewski>()?;
     module.add_class::<PyAttitudeController>()?;
     module.add_function(wrap_pyfunction!(passthrough_step, module)?)?;
     module.add_function(wrap_pyfunction!(mrp_feedback_linearized_step, module)?)?;

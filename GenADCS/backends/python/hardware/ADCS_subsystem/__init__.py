@@ -28,6 +28,7 @@ from .controllers import (
     NoController as NoController,
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
+    SunMagSpin as SunMagSpin,
     Wisniewski as Wisniewski,
 )
 from .state_machine import ADCSMode as ADCSMode, ADCSStateMachine as ADCSStateMachine

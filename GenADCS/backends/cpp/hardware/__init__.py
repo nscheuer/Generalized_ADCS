@@ -16,12 +16,14 @@ from .ADCS_subsystem import (
     HoganSchaubManagement,
     L2Allocator,
     LInfinityAllocator,
+    Lovera,
     Magnetorquer,
     MRPFeedbackLinearized,
     NoController,
     NoDesaturation,
     Passthrough,
     ReactionWheel,
+    Wisniewski,
 )
 from .OBC_subsystem import (
     After,
@@ -51,6 +53,8 @@ __all__ = [
     "NoController",
     "BDot",
     "BCross",
+    "Lovera",
+    "Wisniewski",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

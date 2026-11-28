@@ -12,6 +12,8 @@ inline constexpr int CTRL_NONE = 0;
 inline constexpr int CTRL_BDOT = 1;
 inline constexpr int CTRL_BCROSS = 2;
 inline constexpr int CTRL_ATTITUDE = 3;
+inline constexpr int CTRL_LOVERA = 4;
+inline constexpr int CTRL_WISNIEWSKI = 5;
 
 struct SensorEntry {
   int code = -1; // 0 = gyroscope, 1 = magnetometer
@@ -21,6 +23,12 @@ struct SensorEntry {
 };
 
 using SensorConfig = std::vector<SensorEntry>;
+
+std::pair<Eigen::Vector3d, Eigen::Vector3d>
+magnetic_attitude_error(const Eigen::Vector4d &q,
+                        const Eigen::Vector3d &omega,
+                        const Eigen::Vector4d &q_goal,
+                        const Eigen::Vector3d &w_goal);
 
 std::pair<bool, Eigen::Vector3d>
 read_first_sensor_body(int target_code,

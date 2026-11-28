@@ -6,9 +6,12 @@ use super::attitude_controller::{step as attitude_step, AttitudeController};
 use super::bcross::step as bcross_step;
 use super::bdot::step as bdot_step;
 use super::controller::{
-    Controller, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_NONE,
+    Controller, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA,
+    CTRL_NONE, CTRL_WISNIEWSKI,
 };
 use super::feedback::Mat3;
+use super::lovera::step as lovera_step;
+use super::wisniewski::step as wisniewski_step;
 
 pub const CTRL_PARAM_WIDTH: usize = 7;
 
@@ -322,6 +325,49 @@ pub fn step_controller(
             );
         }
         return (nan_3, nan_q, nan_3, nan_3);
+    }
+
+    if kind == CTRL_LOVERA {
+        wheel_commands.fill(0.0);
+        if !dipole_commands.is_empty() {
+            let tau_des = lovera_step(
+                q,
+                omega,
+                q_goal,
+                w_goal,
+                &ctrl_rt.kp[ctrl_idx],
+                &ctrl_rt.kd[ctrl_idx],
+                ctrl_rt.params[ctrl_idx][0],
+                readings,
+                sensor_config,
+                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+            );
+            return (nan_3, q_goal, w_goal, tau_des);
+        }
+        return (nan_3, q_goal, w_goal, nan_3);
+    }
+
+    if kind == CTRL_WISNIEWSKI {
+        wheel_commands.fill(0.0);
+        if !dipole_commands.is_empty() {
+            let tau_des = wisniewski_step(
+                q,
+                omega,
+                q_goal,
+                w_goal,
+                &ctrl_rt.kp[ctrl_idx],
+                &ctrl_rt.kd[ctrl_idx],
+                readings,
+                sensor_config,
+                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+            );
+            return (nan_3, q_goal, w_goal, tau_des);
+        }
+        return (nan_3, q_goal, w_goal, nan_3);
     }
 
     if kind == CTRL_ATTITUDE {

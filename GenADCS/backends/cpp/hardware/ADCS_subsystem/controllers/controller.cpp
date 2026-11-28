@@ -6,6 +6,32 @@
 
 namespace omni::hardware::controllers {
 
+std::pair<Eigen::Vector3d, Eigen::Vector3d>
+magnetic_attitude_error(const Eigen::Vector4d &q,
+                        const Eigen::Vector3d &omega,
+                        const Eigen::Vector4d &q_goal,
+                        const Eigen::Vector3d &w_goal) {
+  Eigen::Vector3d e_q;
+  if (q_goal.array().isNaN().any()) {
+    e_q.setZero();
+  } else {
+    Eigen::Vector4d q_err =
+        omni::rotations::multiply(q, omni::rotations::conjugate(q_goal));
+    if (q_err[0] < 0.0) {
+      q_err = -q_err;
+    }
+    e_q = -q_err.tail<3>();
+  }
+
+  Eigen::Vector3d w_e;
+  if (w_goal.array().isNaN().any()) {
+    w_e = omega;
+  } else {
+    w_e = omega - w_goal;
+  }
+  return {e_q, w_e};
+}
+
 std::pair<bool, Eigen::Vector3d>
 read_first_sensor_body(int target_code,
                        const Eigen::Ref<const Eigen::VectorXd> &readings,

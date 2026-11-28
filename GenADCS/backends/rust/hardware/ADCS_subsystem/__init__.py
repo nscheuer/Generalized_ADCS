@@ -15,10 +15,12 @@ from .controllers import (
     HoganSchaubManagement,
     L2Allocator,
     LInfinityAllocator,
+    Lovera,
     MRPFeedbackLinearized,
     NoController,
     NoDesaturation,
     Passthrough,
+    Wisniewski,
 )
 from .sensors import Sensor
 from .estimator.attitude_estimator import (
@@ -47,6 +49,8 @@ __all__ = [
     "NoController",
     "BDot",
     "BCross",
+    "Lovera",
+    "Wisniewski",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

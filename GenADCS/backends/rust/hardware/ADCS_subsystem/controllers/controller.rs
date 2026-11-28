@@ -1,4 +1,4 @@
-use math_native::quaternion_to_dcm_native;
+use math_native::{conjugate_native, multiply_native, quaternion_to_dcm_native};
 
 pub use crate::estimator::attitude_estimator::attitude_mekf::SensorConfig;
 
@@ -6,6 +6,51 @@ pub const CTRL_NONE: i32 = 0;
 pub const CTRL_BDOT: i32 = 1;
 pub const CTRL_BCROSS: i32 = 2;
 pub const CTRL_ATTITUDE: i32 = 3;
+pub const CTRL_LOVERA: i32 = 4;
+pub const CTRL_WISNIEWSKI: i32 = 5;
+
+pub(super) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+pub(super) fn mat3_vec(m: &super::feedback::Mat3, v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+pub fn magnetic_attitude_error(
+    q: [f64; 4],
+    omega: [f64; 3],
+    q_goal: [f64; 4],
+    w_goal: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    let e_q = if q_goal.iter().any(|v| v.is_nan()) {
+        [0.0; 3]
+    } else {
+        let mut q_err = multiply_native(q, conjugate_native(q_goal));
+        if q_err[0] < 0.0 {
+            q_err = [-q_err[0], -q_err[1], -q_err[2], -q_err[3]];
+        }
+        [-q_err[1], -q_err[2], -q_err[3]]
+    };
+    let w_e = if w_goal.iter().any(|v| v.is_nan()) {
+        omega
+    } else {
+        [
+            omega[0] - w_goal[0],
+            omega[1] - w_goal[1],
+            omega[2] - w_goal[2],
+        ]
+    };
+    (e_q, w_e)
+}
 
 pub fn read_first_sensor_body(
     target_code: i64,

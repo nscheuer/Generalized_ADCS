@@ -14,6 +14,8 @@
 #include "feedback/mrpfeedbacklinearization.hpp"
 #include "feedforward/feedforward.hpp"
 #include "feedforward/passthrough.hpp"
+#include "lovera.hpp"
 #include "runtime.hpp"
+#include "wisniewski.hpp"
 
 #endif

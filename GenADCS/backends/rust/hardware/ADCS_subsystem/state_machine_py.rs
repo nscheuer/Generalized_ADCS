@@ -7,7 +7,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::controllers::{Controller, NoController};
 use super::controllers::controllers_py::{
-    PyAttitudeController, PyBCross, PyBDot, PyNoController,
+    PyAttitudeController, PyBCross, PyBDot, PyLovera, PyNoController, PyWisniewski,
 };
 use super::goals::{Goal, NoGoal};
 use super::state_machine::{
@@ -66,6 +66,8 @@ impl PyADCSMode {
                 let is_ctrl = c_ref.extract::<PyRef<PyNoController>>().is_ok()
                     || c_ref.extract::<PyRef<PyBDot>>().is_ok()
                     || c_ref.extract::<PyRef<PyBCross>>().is_ok()
+                    || c_ref.extract::<PyRef<PyLovera>>().is_ok()
+                    || c_ref.extract::<PyRef<PyWisniewski>>().is_ok()
                     || c_ref.extract::<PyRef<PyAttitudeController>>().is_ok();
                 if !is_ctrl {
                     return Err(PyTypeError::new_err(

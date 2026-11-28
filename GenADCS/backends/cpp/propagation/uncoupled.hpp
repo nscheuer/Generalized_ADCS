@@ -45,5 +45,6 @@ SeparateSimulation simulate_coupled(
     const omni::hardware::estimator::AttitudeEstimator *estimator,
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     bool adaptive, double rtol, Vector atol, double max_step, double min_step,
-    bool progress, std::size_t chunk_steps);
+    bool progress, std::size_t chunk_steps,
+    ControlLoopContext *ctrl_ctx = nullptr);
 } // namespace omni::propagation
