@@ -16,6 +16,12 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     attitude_references,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.python.propagation._control_loop import (
+    init_control_loop_state,
+    prepare_control_loop,
+    record_control_row,
+    step_control_and_sm,
+)
 from GenADCS.backends.python.state import State
 
 from ._coupled_dynamics import (
@@ -78,6 +84,29 @@ def _integrate_chunk(
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
+    ctrl_rt,
+    adcs_sm_runtime,
+    obc_runtime,
+    obc_work: np.ndarray,
+    adcs_work: np.ndarray,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    obc_every: int,
+    adcs_sm_every: int,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+    sm_scalars: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+    ctrl_log_flags: int,
+    sm_trace: np.ndarray,
+    ctrl_log: np.ndarray,
+    cmd_wheel_log: np.ndarray,
+    cmd_dipole_log: np.ndarray,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -126,10 +155,118 @@ def _integrate_chunk(
                         estimates[index, 7:56] = estimate_p.ravel()
                     else:
                         estimates[index, 7:43] = estimate_p.ravel()
+        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+        on_adcs = (
+            adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+        )
+        on_ctrl = (
+            sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
+        )
+        if on_obc or on_adcs or (on_ctrl and ctrl_rt.enabled):
+            r_idx = completed // sensor_every if sensor_every > 0 else 0
+            dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
+            dt_obc = dt * obc_every if obc_every > 0 else dt
+            (
+                sm_scalars[0],
+                sm_scalars[1],
+                sm_scalars[2],
+                sm_scalars[3],
+                sm_scalars[4],
+                sm_scalars[5],
+                ff_t,
+                ff_q,
+                ff_w,
+                ref_t,
+            ) = step_control_and_sm(
+                y,
+                completed * dt,
+                initial_jd + completed * dt / SECONDS_PER_DAY,
+                dt_ctrl,
+                dt_obc,
+                on_obc,
+                on_adcs,
+                on_ctrl,
+                p,
+                sensor_config,
+                reading[r_idx],
+                estimator_kind,
+                estimate_q,
+                estimate_w,
+                ctrl_rt,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                ctrl_work,
+                default_ctrl_idx,
+                int(sm_scalars[0]),
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                int(sm_scalars[4]),
+                int(sm_scalars[5]),
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                last_ff_torque,
+                last_ff_q,
+                last_ff_w,
+                last_ref_torque,
+            )
+            last_ff_torque[:] = ff_t
+            last_ff_q[:] = ff_q
+            last_ff_w[:] = ff_w
+            last_ref_torque[:] = ref_t
         if completed % record_every == 0:
-            output[completed // record_every, :] = y
+            rec_idx = completed // record_every
+            output[rec_idx, :] = y
+            if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
+                record_control_row(
+                    rec_idx,
+                    y,
+                    initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY,
+                    p,
+                    adcs_sm_runtime,
+                    obc_every,
+                    adcs_sm_every,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                )
         elif completed == full_steps + int(remainder > 0.0):
             output[-1, :] = y
+            if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
+                record_control_row(
+                    output.shape[0] - 1,
+                    y,
+                    initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY,
+                    p,
+                    adcs_sm_runtime,
+                    obc_every,
+                    adcs_sm_every,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                )
     return y
 
 
@@ -165,6 +302,7 @@ class CoupledRK4Propagator:
         sensor_every: int = 0,
         seed: int = 0,
         estimator_flags: int = 0,
+        ctrl_log_flags: int = 0,
     ) -> tuple[np.ndarray, ...]:
         """Return elapsed seconds and numeric states for the complete interval.
 
@@ -214,6 +352,86 @@ class CoupledRK4Propagator:
             prepare_estimator(satellite.adcs.estimator)
         )
         estimates = np.full((sensor_rows, 96), np.nan)
+        wheel_torque_limits = np.asarray(
+            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
+        )
+        bus_inertia = runtime.inertia.copy()
+        for w_i in range(runtime.wheel_axes.shape[0]):
+            bus_inertia -= runtime.wheel_inertias[w_i] * np.outer(
+                runtime.wheel_axes[w_i], runtime.wheel_axes[w_i]
+            )
+        (
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            default_ctrl_idx,
+            obc_every,
+            adcs_sm_every,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+        ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
+        (
+            obc_work,
+            adcs_work,
+            ctrl_work,
+            active_obc_mode,
+            active_adcs_mode,
+            active_adcs_goal,
+            pending_cmd_mode,
+            pending_cmd_goal,
+        ) = init_control_loop_state(
+            y,
+            state.orbit.julian_date,
+            self.dt,
+            runtime,
+            sensor_config,
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            obc_every,
+            adcs_sm_every,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+        )
+        sm_scalars = np.array(
+            [
+                -1,
+                active_obc_mode,
+                active_adcs_mode,
+                active_adcs_goal,
+                pending_cmd_mode,
+                pending_cmd_goal,
+            ],
+            dtype=np.int64,
+        )
+        last_ff_torque = np.full(3, np.nan, dtype=np.float64)
+        last_ff_q = np.full(4, np.nan, dtype=np.float64)
+        last_ff_w = np.full(3, np.nan, dtype=np.float64)
+        last_ref_torque = np.full(3, np.nan, dtype=np.float64)
+        sm_trace = (
+            np.full((len(elapsed), 3), -1, dtype=np.int64)
+            if (obc_every > 0 or adcs_sm_every > 0)
+            else np.empty((0, 3), dtype=np.int64)
+        )
+        ctrl_log = (
+            np.full((len(elapsed), 20), np.nan, dtype=np.float64)
+            if (ctrl_log_flags & 31)
+            else np.empty((0, 20), dtype=np.float64)
+        )
+        cmd_wheel_log = (
+            np.full((len(elapsed), runtime.wheel_commands.size), np.nan, dtype=np.float64)
+            if (ctrl_log_flags & 32)
+            else np.empty((0, 0), dtype=np.float64)
+        )
+        cmd_dipole_log = (
+            np.full((len(elapsed), runtime.dipole_commands.size), np.nan, dtype=np.float64)
+            if (ctrl_log_flags & 64)
+            else np.empty((0, 0), dtype=np.float64)
+        )
         if sensor_every:
             sample_sensors(
                 y,
@@ -250,6 +468,81 @@ class CoupledRK4Propagator:
                         estimates[0, 7:56] = estimate_p.ravel()
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
+            if ctrl_rt.enabled:
+                (
+                    sm_scalars[0],
+                    sm_scalars[1],
+                    sm_scalars[2],
+                    sm_scalars[3],
+                    sm_scalars[4],
+                    sm_scalars[5],
+                    ff_t,
+                    ff_q,
+                    ff_w,
+                    ref_t,
+                ) = step_control_and_sm(
+                    y,
+                    0.0,
+                    state.orbit.julian_date,
+                    self.dt * sensor_every,
+                    self.dt * obc_every if obc_every > 0 else self.dt,
+                    False,
+                    False,
+                    True,
+                    runtime,
+                    sensor_config,
+                    reading[0],
+                    estimator_kind,
+                    estimate_q,
+                    estimate_w,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    obc_runtime,
+                    obc_work,
+                    adcs_work,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    int(sm_scalars[0]),
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    int(sm_scalars[4]),
+                    int(sm_scalars[5]),
+                    rw_enabled,
+                    mtq_enabled,
+                    base_wheel_max,
+                    base_mtq_max,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                )
+                last_ff_torque[:] = ff_t
+                last_ff_q[:] = ff_q
+                last_ff_w[:] = ff_w
+                last_ref_torque[:] = ref_t
+        if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
+            record_control_row(
+                0,
+                y,
+                state.orbit.julian_date,
+                runtime,
+                adcs_sm_runtime,
+                obc_every,
+                adcs_sm_every,
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                ctrl_log_flags,
+                sm_trace,
+                ctrl_log,
+                cmd_wheel_log,
+                cmd_dipole_log,
+                last_ff_torque,
+                last_ff_q,
+                last_ff_w,
+                last_ref_torque,
+            )
 
         if progress and step_count:
             from tqdm import tqdm
@@ -278,6 +571,29 @@ class CoupledRK4Propagator:
                     acceleration_psd,
                     estimates,
                     estimator_flags,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    obc_runtime,
+                    obc_work,
+                    adcs_work,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    obc_every,
+                    adcs_sm_every,
+                    rw_enabled,
+                    mtq_enabled,
+                    base_wheel_max,
+                    base_mtq_max,
+                    sm_scalars,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running coupled RK4", unit="step") as bar:
@@ -306,6 +622,29 @@ class CoupledRK4Propagator:
                         acceleration_psd,
                         estimates,
                         estimator_flags,
+                        ctrl_rt,
+                        adcs_sm_runtime,
+                        obc_runtime,
+                        obc_work,
+                        adcs_work,
+                        ctrl_work,
+                        default_ctrl_idx,
+                        obc_every,
+                        adcs_sm_every,
+                        rw_enabled,
+                        mtq_enabled,
+                        base_wheel_max,
+                        base_mtq_max,
+                        sm_scalars,
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                        ctrl_log_flags,
+                        sm_trace,
+                        ctrl_log,
+                        cmd_wheel_log,
+                        cmd_dipole_log,
                     )
                     bar.update(count)
         elif step_count:
@@ -332,14 +671,42 @@ class CoupledRK4Propagator:
                 acceleration_psd,
                 estimates,
                 estimator_flags,
+                ctrl_rt,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                ctrl_work,
+                default_ctrl_idx,
+                obc_every,
+                adcs_sm_every,
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                sm_scalars,
+                last_ff_torque,
+                last_ff_q,
+                last_ff_w,
+                last_ref_torque,
+                ctrl_log_flags,
+                sm_trace,
+                ctrl_log,
+                cmd_wheel_log,
+                cmd_dipole_log,
             )
-        return (
+        base_out = (
             (elapsed, output, clean, reading, estimates)
             if estimator_kind
             else (elapsed, output, clean, reading)
             if sensor_every
             else (elapsed, output)
         )
+        if obc_every > 0 or adcs_sm_every > 0:
+            base_out = (*base_out, sm_trace)
+        if ctrl_log_flags:
+            base_out = (*base_out, ctrl_log, cmd_wheel_log, cmd_dipole_log)
+        return base_out
 
     def step(
         self,

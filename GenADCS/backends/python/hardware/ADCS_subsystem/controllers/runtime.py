@@ -16,10 +16,16 @@ from .controller import (
     CTRL_ATTITUDE,
     CTRL_BCROSS,
     CTRL_BDOT,
+    CTRL_LOVERA,
     CTRL_NONE,
+    CTRL_WISNIEWSKI,
     Controller,
     NoController,
 )
+from .lovera import Lovera
+from .lovera import step as lovera_step
+from .wisniewski import Wisniewski
+from .wisniewski import step as wisniewski_step
 
 if TYPE_CHECKING:
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
@@ -49,6 +55,9 @@ class ControllerTable:
         p[: raw.size] = raw
         if isinstance(controller, AttitudeController):
             kp_mat, kd_mat = controller.feedback.to_matrices()
+        elif isinstance(controller, (Lovera, Wisniewski)):
+            kp_mat = controller._kp_mat.copy()
+            kd_mat = controller._kd_mat.copy()
         else:
             kp_mat = np.zeros((3, 3), dtype=np.float64)
             kd_mat = np.zeros((3, 3), dtype=np.float64)
@@ -274,6 +283,47 @@ def step_controller(
                 dipole_commands,
             )
         return nan_3, nan_q, nan_3, nan_3
+
+    if kind == CTRL_LOVERA:
+        for i in range(wheel_commands.size):
+            wheel_commands[i] = 0.0
+        if dipole_commands.size > 0:
+            tau_des = lovera_step(
+                q,
+                omega,
+                q_goal,
+                w_goal,
+                ctrl_rt.kp[ctrl_idx],
+                ctrl_rt.kd[ctrl_idx],
+                ctrl_rt.params[ctrl_idx, 0],
+                readings,
+                sensor_config,
+                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+            )
+            return nan_3, q_goal, w_goal, tau_des
+        return nan_3, q_goal, w_goal, nan_3
+
+    if kind == CTRL_WISNIEWSKI:
+        for i in range(wheel_commands.size):
+            wheel_commands[i] = 0.0
+        if dipole_commands.size > 0:
+            tau_des = wisniewski_step(
+                q,
+                omega,
+                q_goal,
+                w_goal,
+                ctrl_rt.kp[ctrl_idx],
+                ctrl_rt.kd[ctrl_idx],
+                readings,
+                sensor_config,
+                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+            )
+            return nan_3, q_goal, w_goal, tau_des
+        return nan_3, q_goal, w_goal, nan_3
 
     if kind == CTRL_ATTITUDE:
         return attitude_step(

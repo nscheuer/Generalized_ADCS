@@ -15,6 +15,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
+    CTRL_LOVERA,
+    CTRL_WISNIEWSKI,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
     ControllerRuntime,
@@ -105,7 +107,10 @@ def _simulate_uncoupled_loop(
     cmd_dipole_log: np.ndarray,
     rw_enabled: np.ndarray,
     mtq_enabled: np.ndarray,
+    compile_only: bool = False,
 ) -> None:
+    if compile_only:
+        return
     total_steps = full_steps + int(remainder > 0.0)
     active_obc_mode = int(obc_work[0])
     active_adcs_mode = int(adcs_work[0])
@@ -337,7 +342,7 @@ def _simulate_uncoupled_loop(
                     ctrl_work[:] = 0.0
                     prev_ctrl_idx = ctrl_idx
                 cur_jd_ctrl = initial_jd + completed * dt / SECONDS_PER_DAY
-                if ctrl_rt.kinds[ctrl_idx] == CTRL_ATTITUDE:
+                if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI):
                     q_g, w_g = evaluate_goal(
                         active_adcs_goal,
                         adcs_sm_runtime.goal_kinds,
@@ -588,6 +593,17 @@ def simulate_uncoupled(
     if progress:
         from tqdm import tqdm
 
+        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+            _simulate_uncoupled_loop(
+                *args, progress_chunk_steps, reference_mode,
+                obc_every, obc_runtime, obc_work,
+                adcs_sm_every, adcs_sm_runtime, adcs_work, sm_trace,
+                ctrl_rt, ctrl_work, default_ctrl_idx,
+                ctrl_log_flags, ctrl_log, cmd_wheel_log, cmd_dipole_log,
+                rw_enabled, mtq_enabled, True,
+            )
+            bar.update(1)
+
         finished = Event()
 
         def monitor() -> None:
@@ -613,7 +629,7 @@ def simulate_uncoupled(
                 adcs_sm_every, adcs_sm_runtime, adcs_work, sm_trace,
                 ctrl_rt, ctrl_work, default_ctrl_idx,
                 ctrl_log_flags, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                rw_enabled, mtq_enabled,
+                rw_enabled, mtq_enabled, False,
             )
         finally:
             finished.set()
@@ -625,7 +641,7 @@ def simulate_uncoupled(
             adcs_sm_every, adcs_sm_runtime, adcs_work, sm_trace,
             ctrl_rt, ctrl_work, default_ctrl_idx,
             ctrl_log_flags, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-            rw_enabled, mtq_enabled,
+            rw_enabled, mtq_enabled, False,
         )
     if ctrl_log_flags > 0:
         return (

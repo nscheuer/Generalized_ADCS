@@ -169,6 +169,7 @@ def simulate(
             sensor_every=sensor_every,
             seed=int(seed),
             estimator_flags=estimator_flags,
+            ctrl_log_flags=ctrl_log_flags,
         )
     times_s, state_vectors = integration[:2]
     interval = dt * resultsformat.N
@@ -224,20 +225,18 @@ def simulate(
             sensor_rows[name] = values
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
-        if not separate or satellite.obc is None or satellite.obc.state_machine is None:
-            raise ValueError("obc_mode requires an OBCSubsystem with a state_machine in uncoupled mode")
+        if satellite.obc is None or satellite.obc.state_machine is None:
+            raise ValueError("obc_mode requires an OBCSubsystem with a state_machine")
         sensor_rows["obc_mode"] = integration[sm_idx][on_grid, 0:1].astype(np.float64)
     if getattr(resultsformat, "adcs_mode", False):
-        if not separate or (satellite.adcs.state_machine is None and (satellite.obc is None or satellite.obc.state_machine is None)):
-            raise ValueError("adcs_mode requires an ADCS or OBC state_machine in uncoupled mode")
+        if satellite.adcs.state_machine is None and (satellite.obc is None or satellite.obc.state_machine is None):
+            raise ValueError("adcs_mode requires an ADCS or OBC state_machine")
         sensor_rows["adcs_mode"] = integration[sm_idx][on_grid, 1:2].astype(np.float64)
     if getattr(resultsformat, "adcs_goal", False):
-        if not separate or (satellite.adcs.state_machine is None and (satellite.obc is None or satellite.obc.state_machine is None)):
-            raise ValueError("adcs_goal requires an ADCS or OBC state_machine in uncoupled mode")
+        if satellite.adcs.state_machine is None and (satellite.obc is None or satellite.obc.state_machine is None):
+            raise ValueError("adcs_goal requires an ADCS or OBC state_machine")
         sensor_rows["adcs_goal"] = integration[sm_idx][on_grid, 2:3].astype(np.float64)
     if ctrl_log_flags:
-        if not separate:
-            raise ValueError("control/goal recording is currently supported in uncoupled mode")
         ctrl_log, cmd_wheel_log, cmd_dipole_log = integration[-3:]
         for name, start, stop in (
             ("goal_attitude", 0, 4),

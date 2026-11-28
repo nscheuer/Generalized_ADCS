@@ -13,10 +13,12 @@ from .ADCS_subsystem import (
     HoganSchaubManagement as HoganSchaubManagement,
     L2Allocator as L2Allocator,
     LInfinityAllocator as LInfinityAllocator,
+    Lovera as Lovera,
     MRPFeedbackLinearized as MRPFeedbackLinearized,
     NoController as NoController,
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
+    Wisniewski as Wisniewski,
 )
 from .ADCS_subsystem import (
     Magnetorquer as Magnetorquer,

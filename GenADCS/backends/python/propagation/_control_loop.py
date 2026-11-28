@@ -1,0 +1,385 @@
+"""Shared Numba control-loop and state-machine helpers for uncoupled and coupled propagators."""
+
+from __future__ import annotations
+
+import numpy as np
+from numba import njit
+
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
+    CTRL_ATTITUDE,
+    CTRL_LOVERA,
+    CTRL_WISNIEWSKI,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
+    ControllerRuntime,
+    ControllerTable,
+    init_controller_work,
+    prepare_controllers,
+    step_controller,
+    sync_actuator_enable,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    SensorConfig,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    ADCSSMRuntime,
+    GoalTable,
+    apply_hw_mask,
+    evaluate_goal,
+    init_adcs_work,
+    prepare_adcs_sm,
+    step_adcs_sm,
+)
+from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
+    OBCRuntime,
+    _step_obc_core,
+    init_obc_work,
+    prepare_obc,
+)
+from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+    SECONDS_PER_DAY,
+)
+
+
+def prepare_control_loop(
+    satellite: Satellite,
+    runtime,
+    wheel_torque_limits: np.ndarray,
+    bus_inertia: np.ndarray,
+):
+    """Prepare ADCS state machine, controllers, and OBC runtime for integration."""
+    goal_table = GoalTable()
+    ctrl_table = ControllerTable()
+    adcs_sm_runtime = prepare_adcs_sm(
+        satellite.adcs.state_machine,
+        goal_table,
+        ctrl_table,
+        sensors=satellite.adcs.sensors,
+        reaction_wheels=satellite.adcs.reaction_wheels,
+        magnetorquers=satellite.adcs.magnetorquers,
+    )
+    default_ctrl_idx = (
+        ctrl_table.register(satellite.adcs.controller)
+        if not adcs_sm_runtime.enabled
+        else 0
+    )
+    ctrl_rt = prepare_controllers(
+        (),
+        satellite.adcs.sensors,
+        runtime.mtq_axes,
+        runtime.mtq_max_dipole,
+        ctrl_table,
+        wheel_axes=runtime.wheel_axes,
+        wheel_max_torque=wheel_torque_limits,
+        total_inertia=runtime.inertia,
+        bus_inertia=bus_inertia,
+    )
+    obc_runtime = prepare_obc(
+        satellite.obc,
+        adcs_sm_runtime,
+        goal_table,
+        sensors=satellite.adcs.sensors,
+        reaction_wheels=satellite.adcs.reaction_wheels,
+        magnetorquers=satellite.adcs.magnetorquers,
+    )
+    g_kinds, g_params, g_names = goal_table.to_arrays()
+    adcs_sm_runtime = adcs_sm_runtime._replace(
+        goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
+    )
+    rw_enabled = np.asarray(
+        [w.enabled for w in satellite.adcs.reaction_wheels], dtype=np.bool_
+    )
+    mtq_enabled = np.asarray(
+        [m.enabled for m in satellite.adcs.magnetorquers], dtype=np.bool_
+    )
+    base_wheel_max = ctrl_rt.wheel_max_torque.copy()
+    base_mtq_max = ctrl_rt.mtq_max_dipole.copy()
+    obc_every = (
+        int(satellite.obc.N)
+        if satellite.obc is not None and obc_runtime.enabled
+        else 0
+    )
+    adcs_sm_every = int(satellite.adcs.N) if adcs_sm_runtime.enabled else 0
+    return (
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        default_ctrl_idx,
+        obc_every,
+        adcs_sm_every,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+    )
+
+
+def init_control_loop_state(
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    runtime,
+    sensor_config: SensorConfig,
+    ctrl_rt: ControllerRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    obc_runtime: OBCRuntime,
+    obc_every: int,
+    adcs_sm_every: int,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+):
+    """Initialize OBC, ADCS SM, and controller work arrays and apply t=0 masks."""
+    obc_work = init_obc_work(obc_runtime)
+    adcs_work = init_adcs_work(adcs_sm_runtime)
+    ctrl_work = init_controller_work()
+    active_obc_mode = int(obc_work[0]) if obc_every > 0 else -1
+    active_adcs_mode = int(adcs_work[0]) if adcs_sm_every > 0 else -1
+    active_adcs_goal = int(adcs_work[1]) if adcs_sm_every > 0 else 0
+    pending_cmd_mode = -1
+    pending_cmd_goal = -1
+    if obc_every > 0:
+        init_obc_state = int(obc_work[0])
+        pending_cmd_mode = int(obc_runtime.state_adcs_mode[init_obc_state])
+        pending_cmd_goal = int(obc_runtime.state_adcs_goal[init_obc_state])
+        apply_hw_mask(obc_runtime.state_sensor_mask[init_obc_state], sensor_config[8])
+        apply_hw_mask(obc_runtime.state_rw_mask[init_obc_state], rw_enabled)
+        apply_hw_mask(obc_runtime.state_mtq_mask[init_obc_state], mtq_enabled)
+    if adcs_sm_every > 0:
+        active_adcs_mode, active_adcs_goal = step_adcs_sm(
+            0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
+        )
+        pending_cmd_mode = -1
+        pending_cmd_goal = -1
+        apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
+        apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
+        apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+    if obc_every > 0:
+        active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
+            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work
+        )
+        if entered_0 >= 0:
+            apply_hw_mask(obc_runtime.state_sensor_mask[entered_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.state_rw_mask[entered_0], rw_enabled)
+            apply_hw_mask(obc_runtime.state_mtq_mask[entered_0], mtq_enabled)
+        if fired_tc_0 >= 0:
+            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
+        if cmd_m_0 >= 0:
+            pending_cmd_mode = cmd_m_0
+        if cmd_g_0 >= 0:
+            pending_cmd_goal = cmd_g_0
+    sync_actuator_enable(
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        ctrl_rt,
+        runtime.wheel_commands,
+        runtime.dipole_commands,
+    )
+    return (
+        obc_work,
+        adcs_work,
+        ctrl_work,
+        active_obc_mode,
+        active_adcs_mode,
+        active_adcs_goal,
+        pending_cmd_mode,
+        pending_cmd_goal,
+    )
+
+
+@njit(cache=True)
+def step_control_and_sm(
+    y: np.ndarray,
+    elapsed_s: float,
+    cur_jd: float,
+    dt_ctrl: float,
+    dt_obc: float,
+    on_obc: bool,
+    on_adcs_sm: bool,
+    on_ctrl: bool,
+    runtime,
+    sensor_config: SensorConfig,
+    reading_row: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
+    ctrl_rt: ControllerRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    obc_runtime: OBCRuntime,
+    obc_work: np.ndarray,
+    adcs_work: np.ndarray,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    prev_ctrl_idx: int,
+    active_obc_mode: int,
+    active_adcs_mode: int,
+    active_adcs_goal: int,
+    pending_cmd_mode: int,
+    pending_cmd_goal: int,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+):
+    """Step OBC, ADCS state machine, hardware masks, and controller."""
+    hw_dirty = False
+    if on_obc:
+        active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
+            y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work
+        )
+        if entered_s >= 0:
+            apply_hw_mask(obc_runtime.state_sensor_mask[entered_s], sensor_config[8])
+            apply_hw_mask(obc_runtime.state_rw_mask[entered_s], rw_enabled)
+            apply_hw_mask(obc_runtime.state_mtq_mask[entered_s], mtq_enabled)
+            hw_dirty = True
+        if fired_tc >= 0:
+            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
+            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
+            hw_dirty = True
+        if cmd_m >= 0:
+            pending_cmd_mode = cmd_m
+        if cmd_g >= 0:
+            pending_cmd_goal = cmd_g
+
+    if on_adcs_sm:
+        prev_am = active_adcs_mode
+        active_adcs_mode, active_adcs_goal = step_adcs_sm(
+            elapsed_s, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
+        )
+        pending_cmd_mode = -1
+        pending_cmd_goal = -1
+        if active_adcs_mode != prev_am:
+            apply_hw_mask(
+                adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8]
+            )
+            apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
+            apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+            hw_dirty = True
+
+    if hw_dirty:
+        sync_actuator_enable(
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+            ctrl_rt,
+            runtime.wheel_commands,
+            runtime.dipole_commands,
+        )
+
+    if on_ctrl and ctrl_rt.enabled:
+        ctrl_idx = (
+            adcs_sm_runtime.mode_default_controller[active_adcs_mode]
+            if adcs_sm_runtime.enabled
+            else default_ctrl_idx
+        )
+        if ctrl_idx != prev_ctrl_idx:
+            ctrl_work[:] = 0.0
+            prev_ctrl_idx = ctrl_idx
+        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI):
+            q_g, w_g = evaluate_goal(
+                active_adcs_goal,
+                adcs_sm_runtime.goal_kinds,
+                adcs_sm_runtime.goal_params,
+                y,
+                cur_jd,
+                runtime,
+            )
+        else:
+            q_g = np.full(4, np.nan, dtype=np.float64)
+            w_g = np.full(3, np.nan, dtype=np.float64)
+        ctrl_q = estimate_q if estimator_kind else y[0:4]
+        ctrl_w = estimate_w if estimator_kind else y[4:7]
+        last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
+            ctrl_idx,
+            dt_ctrl,
+            ctrl_q,
+            ctrl_w,
+            q_g,
+            w_g,
+            y[13:],
+            reading_row,
+            sensor_config,
+            ctrl_rt,
+            ctrl_work,
+            runtime.wheel_commands,
+            runtime.dipole_commands,
+        )
+
+    return (
+        prev_ctrl_idx,
+        active_obc_mode,
+        active_adcs_mode,
+        active_adcs_goal,
+        pending_cmd_mode,
+        pending_cmd_goal,
+        last_ff_torque,
+        last_ff_q,
+        last_ff_w,
+        last_ref_torque,
+    )
+
+
+@njit(cache=True)
+def record_control_row(
+    rec_idx: int,
+    y: np.ndarray,
+    cur_jd: float,
+    runtime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    obc_every: int,
+    adcs_sm_every: int,
+    active_obc_mode: int,
+    active_adcs_mode: int,
+    active_adcs_goal: int,
+    ctrl_log_flags: int,
+    sm_trace: np.ndarray,
+    ctrl_log: np.ndarray,
+    cmd_wheel_log: np.ndarray,
+    cmd_dipole_log: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+) -> None:
+    """Record state-machine trace and controller logs for one output row."""
+    if obc_every > 0:
+        sm_trace[rec_idx, 0] = active_obc_mode
+    if adcs_sm_every > 0:
+        sm_trace[rec_idx, 1] = active_adcs_mode
+        sm_trace[rec_idx, 2] = active_adcs_goal
+    if ctrl_log_flags:
+        if ctrl_log_flags & 1:
+            gq, gw = evaluate_goal(
+                active_adcs_goal,
+                adcs_sm_runtime.goal_kinds,
+                adcs_sm_runtime.goal_params,
+                y,
+                cur_jd,
+                runtime,
+            )
+            ctrl_log[rec_idx, 0:4] = gq
+            ctrl_log[rec_idx, 4:7] = gw
+        if ctrl_log_flags & 2:
+            ctrl_log[rec_idx, 7:10] = last_ff_torque
+        if ctrl_log_flags & 4:
+            ctrl_log[rec_idx, 10:14] = last_ff_q
+        if ctrl_log_flags & 8:
+            ctrl_log[rec_idx, 14:17] = last_ff_w
+        if ctrl_log_flags & 16:
+            ctrl_log[rec_idx, 17:20] = last_ref_torque
+        if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
+            cmd_wheel_log[rec_idx, :] = runtime.wheel_commands
+        if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
+            cmd_dipole_log[rec_idx, :] = runtime.dipole_commands

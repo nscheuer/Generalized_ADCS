@@ -1,0 +1,90 @@
+"""Wisniewski-Blanke magnetorquer-only attitude tracking controller."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, ClassVar
+
+import numpy as np
+from numba import njit
+from numpy.typing import ArrayLike
+
+from .controller import (
+    CTRL_WISNIEWSKI,
+    Controller,
+    allocate_dipoles,
+    magnetic_attitude_error,
+    read_first_sensor_body,
+)
+from .feedback.feedback import to_gain_matrix
+
+if TYPE_CHECKING:
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+        SensorConfig,
+    )
+
+
+@njit(cache=True)
+def step(
+    q: np.ndarray,
+    omega: np.ndarray,
+    q_goal: np.ndarray,
+    w_goal: np.ndarray,
+    kp: np.ndarray,
+    kd: np.ndarray,
+    readings: np.ndarray,
+    sensor_config: SensorConfig,
+    mtq_axes: np.ndarray,
+    mtq_max_dipole: np.ndarray,
+    dipole_commands: np.ndarray,
+) -> np.ndarray:
+    """Compute Wisniewski unit-field magnetic dipole: ``m = b_hat x (-Kp e_q - Kd w_e)``."""
+    ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
+    if not ok_mag:
+        for i in range(dipole_commands.size):
+            dipole_commands[i] = 0.0
+        return np.full(3, np.nan, dtype=np.float64)
+    b_norm = np.sqrt(np.dot(b_body, b_body))
+    if b_norm <= 1e-9:
+        for i in range(dipole_commands.size):
+            dipole_commands[i] = 0.0
+        return np.full(3, np.nan, dtype=np.float64)
+
+    b_hat = b_body / b_norm
+    e_q, w_e = magnetic_attitude_error(q, omega, q_goal, w_goal)
+    tau_des = -(kp @ e_q) - (kd @ w_e)
+    dipole_body = np.cross(b_hat, tau_des)
+    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands)
+    return tau_des
+
+
+@dataclass(slots=True)
+class Wisniewski(Controller):
+    """Wisniewski-Blanke constant-gain unit-field magnetorquer-only controller.
+
+    Computes ``tau_des = -(kp @ e_q + kd @ w_e)`` and commands the dipole
+    ``m = (B / ||B||) x tau_des``.
+
+    Requires a ``Magnetometer`` onboard ``satellite.adcs.sensors``.
+    """
+
+    kp: float | ArrayLike
+    kd: float | ArrayLike
+    _kp_mat: np.ndarray = field(init=False, repr=False)
+    _kd_mat: np.ndarray = field(init=False, repr=False)
+    kind: ClassVar[int] = CTRL_WISNIEWSKI
+    kernel = staticmethod(step)
+
+    def __post_init__(self) -> None:
+        self._kp_mat = to_gain_matrix(self.kp, "kp", require_spd=True)
+        self._kd_mat = to_gain_matrix(self.kd, "kd", require_spd=False)
+
+    def validate_sensors(self, sensors: Sequence[object]) -> None:
+        if not any(type(s).__name__ == "Magnetometer" for s in sensors):
+            raise ValueError(
+                "Wisniewski controller requires a Magnetometer onboard the satellite"
+            )
+
+    def to_params(self) -> np.ndarray:
+        return np.zeros(1, dtype=np.float64)

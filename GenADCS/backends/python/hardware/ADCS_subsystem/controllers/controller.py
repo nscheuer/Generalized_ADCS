@@ -9,6 +9,10 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
@@ -22,6 +26,35 @@ CTRL_NONE = 0
 CTRL_BDOT = 1
 CTRL_BCROSS = 2
 CTRL_ATTITUDE = 3
+CTRL_LOVERA = 4
+CTRL_WISNIEWSKI = 5
+
+
+@njit(cache=True, inline="always")
+def magnetic_attitude_error(
+    q: np.ndarray,
+    omega: np.ndarray,
+    q_goal: np.ndarray,
+    w_goal: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute shortest-path quaternion vector error ``e_q`` and rate error ``w_e``."""
+    if (
+        np.isnan(q_goal[0])
+        or np.isnan(q_goal[1])
+        or np.isnan(q_goal[2])
+        or np.isnan(q_goal[3])
+    ):
+        e_q = np.zeros(3, dtype=np.float64)
+    else:
+        q_err = multiply(q, conjugate(q_goal))
+        if q_err[0] < 0.0:
+            q_err = -q_err
+        e_q = -q_err[1:4]
+    if np.isnan(w_goal[0]) or np.isnan(w_goal[1]) or np.isnan(w_goal[2]):
+        w_e = omega.copy()
+    else:
+        w_e = omega - w_goal
+    return e_q, w_e
 
 
 @njit(cache=True, inline="always")

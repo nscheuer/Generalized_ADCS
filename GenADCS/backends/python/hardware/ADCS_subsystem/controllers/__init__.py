@@ -8,12 +8,16 @@ from .controller import Controller, NoController
 from .desaturation import Desaturation, HoganSchaubManagement, NoDesaturation
 from .feedback import Feedback, MRPFeedbackLinearized
 from .feedforward import Feedforward, Passthrough
+from .lovera import Lovera
+from .wisniewski import Wisniewski
 
 __all__ = [
     "Controller",
     "NoController",
     "BDot",
     "BCross",
+    "Lovera",
+    "Wisniewski",
     "AttitudeController",
     "Feedforward",
     "Passthrough",

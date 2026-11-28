@@ -7,6 +7,12 @@ from numpy.typing import ArrayLike
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.propagation._control_loop import (
+    init_control_loop_state,
+    prepare_control_loop,
+    record_control_row,
+    step_control_and_sm,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_estimator,
     update_estimator,
@@ -127,12 +133,64 @@ def _integrate_adaptive_chunk(
     acceleration_psd: np.ndarray | None = None,
     estimates: np.ndarray | None = None,
     estimator_flags: int = 0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float]:
+    ctrl_rt=None,
+    adcs_sm_runtime=None,
+    obc_runtime=None,
+    obc_work: np.ndarray | None = None,
+    adcs_work: np.ndarray | None = None,
+    ctrl_work: np.ndarray | None = None,
+    default_ctrl_idx: int = 0,
+    obc_every: int = 0,
+    adcs_sm_every: int = 0,
+    dt_base: float = 0.0,
+    rw_enabled: np.ndarray | None = None,
+    mtq_enabled: np.ndarray | None = None,
+    base_wheel_max: np.ndarray | None = None,
+    base_mtq_max: np.ndarray | None = None,
+    sm_scalars: np.ndarray | None = None,
+    last_ff_torque: np.ndarray | None = None,
+    last_ff_q: np.ndarray | None = None,
+    last_ff_w: np.ndarray | None = None,
+    last_ref_torque: np.ndarray | None = None,
+    ctrl_log_flags: int = 0,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    float,
+    float,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]:
     """Store accepted states while all adaptive trial steps stay inside Numba."""
     capacity = min(max_accepted_steps + 1, 1024)
     capacity = max(capacity, 1)
     times = np.empty(capacity, dtype=np.float64)
     states = np.empty((capacity, y.size), dtype=np.float64)
+    has_sm = obc_every > 0 or adcs_sm_every > 0
+    sm_trace = (
+        np.full((capacity, 3), -1, dtype=np.int64)
+        if has_sm
+        else np.empty((0, 3), dtype=np.int64)
+    )
+    ctrl_log = (
+        np.full((capacity, 20), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 31)
+        else np.empty((0, 20), dtype=np.float64)
+    )
+    cmd_wheel_log = (
+        np.full((capacity, p.wheel_commands.size), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 32)
+        else np.empty((0, 0), dtype=np.float64)
+    )
+    cmd_dipole_log = (
+        np.full((capacity, p.dipole_commands.size), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 64)
+        else np.empty((0, 0), dtype=np.float64)
+    )
     times[0] = t
     states[0, :] = y
     count = 1
@@ -182,8 +240,26 @@ def _integrate_adaptive_chunk(
                 new_states[:count, :] = states[:count, :]
                 times = new_times
                 states = new_states
+                if has_sm:
+                    new_sm = np.full((new_capacity, 3), -1, dtype=np.int64)
+                    new_sm[:count, :] = sm_trace[:count, :]
+                    sm_trace = new_sm
+                if ctrl_log_flags & 31:
+                    new_cl = np.full((new_capacity, 20), np.nan, dtype=np.float64)
+                    new_cl[:count, :] = ctrl_log[:count, :]
+                    ctrl_log = new_cl
+                if ctrl_log_flags & 32:
+                    new_cw = np.full((new_capacity, p.wheel_commands.size), np.nan, dtype=np.float64)
+                    new_cw[:count, :] = cmd_wheel_log[:count, :]
+                    cmd_wheel_log = new_cw
+                if ctrl_log_flags & 64:
+                    new_cd = np.full((new_capacity, p.dipole_commands.size), np.nan, dtype=np.float64)
+                    new_cd[:count, :] = cmd_dipole_log[:count, :]
+                    cmd_dipole_log = new_cd
                 capacity = new_capacity
             if save:
+                sensor_index = 0
+                on_ctrl = False
                 if sensor_interval > 0.0:
                     assert clean is not None and reading is not None
                     assert sensor_config is not None
@@ -191,6 +267,7 @@ def _integrate_adaptive_chunk(
                     if sensor_index < clean.shape[0] and abs(
                         t - sensor_index * sensor_interval
                     ) < 1e-9 * max(1.0, t):
+                        on_ctrl = True
                         sample_sensors(
                             y,
                             initial_jd + t / SECONDS_PER_DAY,
@@ -229,6 +306,95 @@ def _integrate_adaptive_chunk(
                                     estimates[sensor_index, 7:56] = estimate_p.ravel()
                                 else:
                                     estimates[sensor_index, 7:43] = estimate_p.ravel()
+                obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
+                adcs_sm_interval = (
+                    dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
+                )
+                on_obc = (
+                    obc_interval > 0.0
+                    and abs(t - np.round(t / obc_interval) * obc_interval)
+                    < 1e-9 * max(1.0, t)
+                )
+                on_adcs_sm = (
+                    adcs_sm_interval > 0.0
+                    and abs(t - np.round(t / adcs_sm_interval) * adcs_sm_interval)
+                    < 1e-9 * max(1.0, t)
+                )
+                if on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled):
+                    reading_row = (
+                        reading[sensor_index]
+                        if (sensor_interval > 0.0 and sensor_index < reading.shape[0])
+                        else reading[0]
+                    )
+                    (
+                        sm_scalars[0],
+                        sm_scalars[1],
+                        sm_scalars[2],
+                        sm_scalars[3],
+                        sm_scalars[4],
+                        sm_scalars[5],
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                    ) = step_control_and_sm(
+                        y,
+                        t,
+                        initial_jd + t / SECONDS_PER_DAY,
+                        sensor_interval,
+                        obc_interval,
+                        on_obc,
+                        on_adcs_sm,
+                        on_ctrl,
+                        p,
+                        sensor_config,
+                        reading_row,
+                        estimator_kind,
+                        estimate_q,
+                        estimate_w,
+                        ctrl_rt,
+                        adcs_sm_runtime,
+                        obc_runtime,
+                        obc_work,
+                        adcs_work,
+                        ctrl_work,
+                        default_ctrl_idx,
+                        int(sm_scalars[0]),
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        int(sm_scalars[4]),
+                        int(sm_scalars[5]),
+                        rw_enabled,
+                        mtq_enabled,
+                        base_wheel_max,
+                        base_mtq_max,
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                    )
+                record_control_row(
+                    count,
+                    y,
+                    initial_jd + t / SECONDS_PER_DAY,
+                    p,
+                    adcs_sm_runtime,
+                    obc_every,
+                    adcs_sm_every,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                )
                 times[count] = t
                 states[count, :] = y
                 count += 1
@@ -243,7 +409,18 @@ def _integrate_adaptive_chunk(
             h = step * max(0.2, 0.9 * error ** (-0.125))
             if h < min_step and not boundary_limited:
                 raise ValueError("DOP853 reached min_step before satisfying tolerances")
-    return times[:count], states[:count, :], y, f, t, h
+    return (
+        times[:count],
+        states[:count, :],
+        y,
+        f,
+        t,
+        h,
+        sm_trace[:count, :],
+        ctrl_log[:count, :],
+        cmd_wheel_log[:count, :],
+        cmd_dipole_log[:count, :],
+    )
 
 
 class CoupledDOP853Propagator:
@@ -305,6 +482,7 @@ class CoupledDOP853Propagator:
         sensor_every: int = 0,
         seed: int = 0,
         estimator_flags: int = 0,
+        ctrl_log_flags: int = 0,
     ) -> tuple[np.ndarray, ...]:
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
@@ -372,15 +550,179 @@ class CoupledDOP853Propagator:
                         estimates[0, 7:56] = estimate_p.ravel()
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
-        if tf == 0.0:
-            result = (np.array([0.0]), y.reshape(1, y.size))
-            return (
-                (*result, clean, reading, estimates)
-                if estimator_kind
-                else (*result, clean, reading)
-                if sensor_every
-                else result
+
+        wheel_torque_limits = np.asarray(
+            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
+        )
+        bus_inertia = p.inertia.copy()
+        for w_i in range(p.wheel_axes.shape[0]):
+            bus_inertia -= p.wheel_inertias[w_i] * np.outer(
+                p.wheel_axes[w_i], p.wheel_axes[w_i]
             )
+        (
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            default_ctrl_idx,
+            obc_every,
+            adcs_sm_every,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+        ) = prepare_control_loop(
+            satellite,
+            p,
+            wheel_torque_limits,
+            bus_inertia,
+        )
+        if ctrl_rt.enabled and sensor_every == 0:
+            raise ValueError(
+                "ADCS controller requires sensor sampling (set adcs.N >= 1)"
+            )
+        (
+            obc_work,
+            adcs_work,
+            ctrl_work,
+            active_obc_mode,
+            active_adcs_mode,
+            active_adcs_goal,
+            pending_cmd_mode,
+            pending_cmd_goal,
+        ) = init_control_loop_state(
+            y,
+            state.orbit.julian_date,
+            self.dt,
+            p,
+            sensor_config,
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            obc_every,
+            adcs_sm_every,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+        )
+        sm_scalars = np.array(
+            [
+                -1,
+                active_obc_mode,
+                active_adcs_mode,
+                active_adcs_goal,
+                pending_cmd_mode,
+                pending_cmd_goal,
+            ],
+            dtype=np.int64,
+        )
+        last_ff_torque = np.full(3, np.nan, dtype=np.float64)
+        last_ff_q = np.full(4, np.nan, dtype=np.float64)
+        last_ff_w = np.full(3, np.nan, dtype=np.float64)
+        last_ref_torque = np.full(3, np.nan, dtype=np.float64)
+
+        dt_ctrl = self.dt * sensor_every if sensor_every else 0.0
+        dt_obc = self.dt * obc_every if obc_every else 0.0
+        if obc_every > 0 or adcs_sm_every > 0 or ctrl_rt.enabled:
+            (
+                sm_scalars[0],
+                sm_scalars[1],
+                sm_scalars[2],
+                sm_scalars[3],
+                sm_scalars[4],
+                sm_scalars[5],
+                last_ff_torque,
+                last_ff_q,
+                last_ff_w,
+                last_ref_torque,
+            ) = step_control_and_sm(
+                y,
+                0.0,
+                state.orbit.julian_date,
+                dt_ctrl,
+                dt_obc,
+                obc_every > 0,
+                adcs_sm_every > 0,
+                sensor_every > 0,
+                p,
+                sensor_config,
+                reading[0],
+                estimator_kind,
+                estimate_q,
+                estimate_w,
+                ctrl_rt,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                ctrl_work,
+                default_ctrl_idx,
+                int(sm_scalars[0]),
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                int(sm_scalars[4]),
+                int(sm_scalars[5]),
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                last_ff_torque,
+                last_ff_q,
+                last_ff_w,
+                last_ref_torque,
+            )
+
+        has_sm = obc_every > 0 or adcs_sm_every > 0
+        init_sm_trace = (
+            np.full((1, 3), -1, dtype=np.int64)
+            if has_sm
+            else np.empty((0, 3), dtype=np.int64)
+        )
+        init_ctrl_log = (
+            np.full((1, 20), np.nan, dtype=np.float64)
+            if (ctrl_log_flags & 31)
+            else np.empty((0, 20), dtype=np.float64)
+        )
+        init_cmd_wheel = (
+            np.full((1, p.wheel_commands.size), np.nan, dtype=np.float64)
+            if (ctrl_log_flags & 32)
+            else np.empty((0, 0), dtype=np.float64)
+        )
+        init_cmd_dipole = (
+            np.full((1, p.dipole_commands.size), np.nan, dtype=np.float64)
+            if (ctrl_log_flags & 64)
+            else np.empty((0, 0), dtype=np.float64)
+        )
+        record_control_row(
+            0,
+            y,
+            state.orbit.julian_date,
+            p,
+            adcs_sm_runtime,
+            obc_every,
+            adcs_sm_every,
+            int(sm_scalars[1]),
+            int(sm_scalars[2]),
+            int(sm_scalars[3]),
+            ctrl_log_flags,
+            init_sm_trace,
+            init_ctrl_log,
+            init_cmd_wheel,
+            init_cmd_dipole,
+            last_ff_torque,
+            last_ff_q,
+            last_ff_w,
+            last_ref_torque,
+        )
+
+        if tf == 0.0:
+            result: tuple[np.ndarray, ...] = (np.array([0.0]), y.reshape(1, y.size))
+            if estimator_kind:
+                result = (*result, clean, reading, estimates)
+            elif sensor_every:
+                result = (*result, clean, reading)
+            return (*result, init_sm_trace, init_ctrl_log, init_cmd_wheel, init_cmd_dipole)
 
         if record_every is not None and (
             isinstance(record_every, bool)
@@ -422,10 +764,34 @@ class CoupledDOP853Propagator:
                     acceleration_psd,
                     estimates,
                     estimator_flags,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    obc_runtime,
+                    obc_work.copy(),
+                    adcs_work.copy(),
+                    ctrl_work.copy(),
+                    default_ctrl_idx,
+                    obc_every,
+                    adcs_sm_every,
+                    self.dt,
+                    rw_enabled.copy(),
+                    mtq_enabled.copy(),
+                    base_wheel_max,
+                    base_mtq_max,
+                    sm_scalars.copy(),
+                    last_ff_torque.copy(),
+                    last_ff_q.copy(),
+                    last_ff_w.copy(),
+                    last_ref_torque.copy(),
+                    ctrl_log_flags,
                 )
                 bar.update(1)
             time_parts = [np.array([0.0])]
             state_parts = [y.reshape(1, y.size)]
+            sm_parts = [init_sm_trace] if has_sm else []
+            ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & 31) else []
+            wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & 32) else []
+            dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
             main_step_count = int(np.ceil(tf / self.dt))
             completed_main_steps = 0
             with tqdm(
@@ -437,7 +803,18 @@ class CoupledDOP853Propagator:
                 miniters=1,
             ) as bar:
                 while t < tf:
-                    times, states, y, f, new_t, h = _integrate_adaptive_chunk(
+                    (
+                        times,
+                        states,
+                        y,
+                        f,
+                        new_t,
+                        h,
+                        sm_chunk,
+                        ctrl_chunk,
+                        wheel_chunk,
+                        dipole_chunk,
+                    ) = _integrate_adaptive_chunk(
                         y,
                         f,
                         t,
@@ -463,9 +840,37 @@ class CoupledDOP853Propagator:
                         acceleration_psd,
                         estimates,
                         estimator_flags,
+                        ctrl_rt,
+                        adcs_sm_runtime,
+                        obc_runtime,
+                        obc_work,
+                        adcs_work,
+                        ctrl_work,
+                        default_ctrl_idx,
+                        obc_every,
+                        adcs_sm_every,
+                        self.dt,
+                        rw_enabled,
+                        mtq_enabled,
+                        base_wheel_max,
+                        base_mtq_max,
+                        sm_scalars,
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                        ctrl_log_flags,
                     )
                     time_parts.append(times[1:])
                     state_parts.append(states[1:, :])
+                    if has_sm:
+                        sm_parts.append(sm_chunk[1:, :])
+                    if ctrl_log_flags & 31:
+                        ctrl_parts.append(ctrl_chunk[1:, :])
+                    if ctrl_log_flags & 32:
+                        wheel_parts.append(wheel_chunk[1:, :])
+                    if ctrl_log_flags & 64:
+                        dipole_parts.append(dipole_chunk[1:, :])
                     t = new_t
                     current_main_steps = min(
                         main_step_count, int(np.floor(t / self.dt + 1e-12))
@@ -476,18 +881,40 @@ class CoupledDOP853Propagator:
                     completed_main_steps = current_main_steps
             times = np.concatenate(time_parts)
             states = np.concatenate(state_parts)
+            sm_trace = np.concatenate(sm_parts) if has_sm else init_sm_trace
+            ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & 31) else init_ctrl_log
+            cmd_wheel_log = np.concatenate(wheel_parts) if (ctrl_log_flags & 32) else init_cmd_wheel
+            cmd_dipole_log = np.concatenate(dipole_parts) if (ctrl_log_flags & 64) else init_cmd_dipole
             if sample_interval and abs(times[-1] - tf) > 1e-10 * max(1.0, tf):
                 times = np.append(times, tf)
                 states = np.vstack((states, y))
-            return (
-                (times, states, clean, reading, estimates)
-                if estimator_kind
-                else (times, states, clean, reading)
-                if sensor_every
-                else (times, states)
-            )
+                if has_sm:
+                    sm_trace = np.vstack((sm_trace, sm_trace[-1:]))
+                if ctrl_log_flags & 31:
+                    ctrl_log = np.vstack((ctrl_log, ctrl_log[-1:]))
+                if ctrl_log_flags & 32:
+                    cmd_wheel_log = np.vstack((cmd_wheel_log, cmd_wheel_log[-1:]))
+                if ctrl_log_flags & 64:
+                    cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
+            result = (times, states)
+            if estimator_kind:
+                result = (*result, clean, reading, estimates)
+            elif sensor_every:
+                result = (*result, clean, reading)
+            return (*result, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
 
-        times, states, y, _, _, _ = _integrate_adaptive_chunk(
+        (
+            times,
+            states,
+            y,
+            _,
+            _,
+            _,
+            sm_trace,
+            ctrl_log,
+            cmd_wheel_log,
+            cmd_dipole_log,
+        ) = _integrate_adaptive_chunk(
             y,
             f,
             t,
@@ -513,17 +940,52 @@ class CoupledDOP853Propagator:
             acceleration_psd,
             estimates,
             estimator_flags,
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            obc_work,
+            adcs_work,
+            ctrl_work,
+            default_ctrl_idx,
+            obc_every,
+            adcs_sm_every,
+            self.dt,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+            sm_scalars,
+            last_ff_torque,
+            last_ff_q,
+            last_ff_w,
+            last_ref_torque,
+            ctrl_log_flags,
         )
+        if has_sm:
+            sm_trace[0] = init_sm_trace[0]
+        if ctrl_log_flags & 31:
+            ctrl_log[0] = init_ctrl_log[0]
+        if ctrl_log_flags & 32:
+            cmd_wheel_log[0] = init_cmd_wheel[0]
+        if ctrl_log_flags & 64:
+            cmd_dipole_log[0] = init_cmd_dipole[0]
         if sample_interval and abs(times[-1] - tf) > 1e-10 * max(1.0, tf):
             times = np.append(times, tf)
             states = np.vstack((states, y))
-        return (
-            (times, states, clean, reading, estimates)
-            if estimator_kind
-            else (times, states, clean, reading)
-            if sensor_every
-            else (times, states)
-        )
+            if has_sm:
+                sm_trace = np.vstack((sm_trace, sm_trace[-1:]))
+            if ctrl_log_flags & 31:
+                ctrl_log = np.vstack((ctrl_log, ctrl_log[-1:]))
+            if ctrl_log_flags & 32:
+                cmd_wheel_log = np.vstack((cmd_wheel_log, cmd_wheel_log[-1:]))
+            if ctrl_log_flags & 64:
+                cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
+        result = (times, states)
+        if estimator_kind:
+            result = (*result, clean, reading, estimates)
+        elif sensor_every:
+            result = (*result, clean, reading)
+        return (*result, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
 
     def step(
         self,
