@@ -84,7 +84,7 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Simulate attitude dynamics
 
-      Rigid-body 6-DOF attitude propagation with configurable inertia,
+      Rigid-body attitude propagation with configurable inertia,
       geometry and external disturbances, for underactuated and overactuated
       spacecraft.
 

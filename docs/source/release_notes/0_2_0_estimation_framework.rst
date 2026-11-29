@@ -1,5 +1,5 @@
-0.2.0 New Estimation Framework
-==============================
+0.2.0 New Estimation Framework (2026-09-19)
+===========================================
 
 Release 0.2.0 introduces a new, composable foundation for spacecraft attitude
 estimation. The new APIs make state layouts, uncertainty representations,

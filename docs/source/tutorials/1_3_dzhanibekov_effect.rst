@@ -52,9 +52,8 @@ Choose a visualization:
 
       .. code-block:: python
 
-         import matplotlib.pyplot as plt
-
          ADCS.plot(results, ADCS.plots.AttitudePlot(), layout=(1, 1))
+         ADCS.plot(results, ADCS.plots.AngularVelocityPlotCombined(), layout=(1, 1))
          plt.show()
 
    .. grid-item-card:: Godot animation

@@ -17,7 +17,7 @@ on every push and pull request:
    pytest testing/ -m "not local"
 
 Add ``-v`` to list each test as it runs. Note that running all tests may take
-several minutes (about 3 minutes in the earlier testing notes).
+several minutes.
 
 The pytest settings in ``pyproject.toml`` already set ``testing/`` as the test
 path and exclude ``local`` tests, so a plain ``pytest`` from the repository

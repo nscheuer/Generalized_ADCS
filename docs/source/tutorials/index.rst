@@ -62,8 +62,9 @@ New here? Start with :doc:`0_0_welcome`, and make sure you have
       :footer: 8 tutorials
 
       Estimators combine sensor readings with a dynamics model to infer the
-      spacecraft state. Start with attitude determination, then explore
-      filters and practical measurement limits.
+      spacecraft state. Start with why raw measurements are not enough and
+      with attitude determination, then build up Kalman filters and
+      practical measurement limits.
 
    .. grid-item-card:: 7 · Monte Carlo
       :link: 7_0_monte_carlo

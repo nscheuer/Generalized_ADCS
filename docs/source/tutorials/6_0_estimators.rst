@@ -1,7 +1,7 @@
 Estimators
 ==========
 
-Estimators combine sensor readings with a dynamics model to infer the spacecraft state. Start with attitude determination, then explore filters and practical measurement limits.
+Estimators combine sensor readings with a dynamics model to infer the spacecraft state. Start with why raw measurements are not enough and with attitude determination, then build up Kalman filters and practical measurement limits.
 
 * :doc:`6_1_filter_justification`
 * :doc:`6_2_attitude_determination`

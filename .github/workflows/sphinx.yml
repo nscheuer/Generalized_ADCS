@@ -11,6 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The release tags are needed to build the documentation of each release.
+        fetch-depth: 0
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
@@ -31,7 +34,14 @@ jobs:
     - name: Build HTML documentation
       run: |
         # This step verifies the docs build correctly, regardless of the branch.
-        sphinx-build -b html -W --keep-going docs/source _build/html
+        sphinx-build -b html -W --keep-going -d _build/doctrees docs/source _build/html
+    - name: Build the documentation of each release
+      # Every tag vX.Y.Z is built from its own docs source into _build/html/vX.Y.Z/,
+      # and _build/html/versions.json feeds the version switcher. Only on main,
+      # where the site is deployed.
+      if: github.ref == 'refs/heads/main'
+      run: |
+        python docs/build_historical_versions.py _build/html
     - name: Deploy to GitHub Pages
       if: github.ref == 'refs/heads/main'
       uses: peaceiris/actions-gh-pages@v3

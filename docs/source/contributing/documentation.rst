@@ -18,18 +18,37 @@ documentation from the ``docs`` directory:
 
 .. code-block:: bash
 
-   source venv/bin/activate
+   source .venv/bin/activate
    cd docs/
    make clean
-   sphinx-build -W -b html source build
+   make html SPHINXOPTS="-W --keep-going"
 
-The ``-W`` flag treats all warnings as errors. **The build must complete
-without reStructuredText errors.**
+On Windows, use ``make.bat html``. ``make html`` runs the ``sphinx-apidoc``
+step from `Registering New Modules`_ before building, matching the GitHub
+Actions docs build, so links to the API reference resolve locally. The ``-W``
+flag treats all warnings as errors. **The build must complete without
+reStructuredText errors.**
 
-Alternatively, ``make html SPHINXOPTS="-W --keep-going"`` (``make.bat html`` on
-Windows) runs the ``sphinx-apidoc`` step from `Registering New Modules`_ before
-building, matching the GitHub Actions docs build, so links to the API reference
-resolve locally.
+Documentation for each release
+------------------------------
+
+The published site has a version switcher in the sidebar. The latest
+documentation, built from ``main``, sits at the site root; each release tag
+``vX.Y.Z`` is built from that tag's own ``docs/source`` into ``/vX.Y.Z/``. The
+docs workflow does this on every push to ``main`` with
+``docs/build_historical_versions.py``, which also writes ``versions.json`` for
+the switcher and adds it to the archived pages. A new tag therefore appears in
+the switcher on the next deploy; nothing needs to be edited by hand.
+
+To preview the switcher locally, build the latest docs, add one or more
+releases, and serve the folder over HTTP (the switcher reads
+``versions.json``, which browsers do not load from ``file://`` pages):
+
+.. code-block:: bash
+
+   sphinx-build -b html docs/source _site
+   python docs/build_historical_versions.py _site --tags v0.2.2 v0.2.1
+   python -m http.server -d _site
 
 Viewing the Documentation
 -------------------------

@@ -63,7 +63,7 @@ disturbance torques are configured.
 .. admonition:: Building a controller
    :class: tutorial-tip
 
-   Subclass :class:`ADCS.controller.Controller` and implement ``find_u`` to return
+   Subclass :class:`~ADCS.controller.controller.Controller` and implement ``find_u`` to return
    one command per actuator. Use ``__init__(self, satellite)`` and
    ``super().__init__(satellite)`` when storing setup data. ``simulate()`` passes
    the current state as ``x_hat`` (the true state when no estimator is used).

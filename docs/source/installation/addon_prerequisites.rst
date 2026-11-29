@@ -95,3 +95,14 @@ modules from fixed directories in the repository:
 If a module is missing, the error message names the directory it expected.
 The compiled module must also match the Python version of the environment you
 run Generalized ADCS in.
+
+.. warning::
+
+   ``pysat`` (from the trajectory planner) and ``saltro_py`` both register a
+   pybind11 class named ``Satellite`` in the process-global type registry, so
+   importing **both** into the same Python process raises
+   ``generic_type: type "Satellite" is already registered``. Each add-on works
+   on its own and through the normal ``ADCS.controller`` entry points; only
+   loading both in one process is affected, and rebuilding does not help. Run
+   SALTRO and plan-and-track controllers in separate processes (or separate
+   Monte Carlo runs).

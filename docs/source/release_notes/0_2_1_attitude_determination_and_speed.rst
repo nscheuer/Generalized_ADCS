@@ -1,5 +1,5 @@
-0.2.1 Attitude Determination and Performance
-============================================
+0.2.1 Attitude Determination and Performance (2026-10-21)
+=========================================================
 
 Kalman Filter Warm Starts
 -------------------------

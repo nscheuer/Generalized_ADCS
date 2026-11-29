@@ -5,17 +5,28 @@ Remote execution lets one computer propagate the spacecraft simulation while
 another computes controller commands. The example keeps the environment and
 estimators local and sends controller calls to a remote worker.
 
-Start the worker on the remote computer from the repository root:
+.. admonition:: Run it
+   :class: run-it
 
-.. code-block:: bash
+   From the root of a clone of the repository. The ``examples/`` folder
+   is not part of the pip package; see :doc:`../getting_started/examples`.
 
-   python -m examples.remote.run_remote_universal_augmented --component controller
+   Start the worker on the remote computer:
 
-Set ``ADCS_REMOTE_HOST`` to the worker computer's reachable address and
-``ADCS_REMOTE_PORT`` to its listening port (5000 by default), then run
-``python examples/tutorials/advanced_topics/remote_execution_godot.py`` on the
-simulation computer. For a same-computer trial, the example defaults to
-``127.0.0.1:5000``.
+   .. code-block:: bash
+
+      python -m examples.remote.run_remote_universal_augmented --component controller
+
+   Then, on the simulation computer, set ``ADCS_REMOTE_HOST`` to the worker's
+   reachable address and ``ADCS_REMOTE_PORT`` to its listening port (5000 by
+   default), and run:
+
+   .. code-block:: bash
+
+      python examples/tutorials/advanced_topics/remote_execution_godot.py
+
+   For a same-computer trial, the example defaults to ``127.0.0.1:5000``.
+   Scripts ending in ``_godot.py`` open the 3-D Godot viewer.
 
 .. image:: ../_static/tutorials/advanced_topics/remote_execution.gif
    :alt: Godot animation illustrating the remote controller example.

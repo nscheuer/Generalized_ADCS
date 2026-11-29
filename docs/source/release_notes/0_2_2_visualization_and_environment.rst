@@ -1,5 +1,5 @@
-0.2.2 Visualization, Environment, and Force Modeling
-=====================================================
+0.2.2 Visualization, Environment, and Force Modeling (2026-11-23)
+=================================================================
 
 Animations
 ----------

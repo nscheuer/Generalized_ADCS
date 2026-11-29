@@ -48,6 +48,9 @@ sgp4==2.27
 six==1.17.0
 skyfield==1.55
 Sphinx==9.1.1
+sphinx-copybutton==0.5.2
+sphinx-design==0.8.0
+sphinx-sitemap==2.9.0
 squaternion==2025.3.2
 setuptools==84.2.1
 tqdm==4.70.1

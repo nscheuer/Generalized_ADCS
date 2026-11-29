@@ -172,6 +172,9 @@ from a clone.
    * - ``cpp``
      - Build toolchain for the optional C++ add-ons (source checkout only; see
        below)
+   * - ``poster``
+     - QR-code generation for the SSC26 poster
+       (``papers/SSC26_poster/generate_qr_codes.py``, source checkout only)
 
 For bit-reproducible paper campaigns, install the exact pins from a clone
 instead: ``pip install -r requirements-repro.txt``.

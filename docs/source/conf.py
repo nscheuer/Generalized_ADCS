@@ -48,10 +48,10 @@ exclude_patterns = []
 
 html_theme = 'furo'
 html_title = 'Generalized ADCS'
-html_favicon = '_static/logo-light.svg'
+html_favicon = '_static/favicon.png'
 html_static_path = ['_static']
 html_css_files = ['custom.css']
-html_js_files = ['factory-tables.js']
+html_js_files = ['factory-tables.js', 'version-switcher.js']
 
 # Canonical URL. Needed so that pages linked from print material (the SSC26
 # poster QR codes point at /ssc26/) resolve to absolute URLs in link previews
@@ -60,9 +60,9 @@ html_baseurl = 'https://nscheuer.github.io/Generalized_ADCS/'
 sitemap_url_scheme = "{link}"
 
 html_theme_options = {
-    "sidebar_hide_name": False,
-    "light_logo": "logo-light.svg",
-    "dark_logo": "logo-dark.svg",
+    "sidebar_hide_name": True,
+    "light_logo": "logo-light.png",
+    "dark_logo": "logo-dark.png",
     "top_of_page_button": "edit",
     "navigation_with_keys": True,
     # Brand colours and the palette used by custom.css. Furo applies these for
