@@ -23,6 +23,7 @@ class FineSunSensor:
         noise: np.ndarray,
         bias: np.ndarray,
         fov_half_angles: np.ndarray,
+        estimate_bias: bool = False,
     ) -> None:
         if (
             position.shape != (3,)
@@ -38,6 +39,7 @@ class FineSunSensor:
         self.noise = noise
         self.noise_cholesky = np.linalg.cholesky(noise)
         self.bias = bias
+        self.estimate_bias = bool(estimate_bias)
         self.fov_half_angles = fov_half_angles
         self.enabled = True
 

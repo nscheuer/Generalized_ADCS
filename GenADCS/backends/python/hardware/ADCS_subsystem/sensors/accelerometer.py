@@ -29,9 +29,11 @@ class Accelerometer:
         saturation_value: float,
         noise: np.ndarray,
         bias: np.ndarray,
+        estimate_bias: bool = False,
     ) -> None:
         base = Sensor(
-            position, orientation, misalignment, saturation_value, noise, bias
+            position, orientation, misalignment, saturation_value, noise, bias,
+            estimate_bias=estimate_bias,
         )
         self.position = base.position
         self.orientation = base.orientation
@@ -40,6 +42,7 @@ class Accelerometer:
         self.noise = base.noise
         self.noise_cholesky = np.linalg.cholesky(self.noise)
         self.bias = base.bias
+        self.estimate_bias = base.estimate_bias
         self.enabled = base.enabled
 
     def noiseless_biasfree_measurement(

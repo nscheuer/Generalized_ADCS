@@ -10,6 +10,12 @@ from .attitude_mekf import (
 )
 from .attitude_sequential_srukf import AttitudeSequentialSRUKF
 from .attitude_sequential_ukf import AttitudeSequentialUKF
+from .augmented_attitude_mekf import (
+    AugmentedAttitudeMEKF,
+    correct_augmented,
+    predict_augmented,
+    step_augmented,
+)
 from .base import AttitudeEstimator
 
 __all__ = [
@@ -19,9 +25,13 @@ __all__ = [
     "AttitudeMEKF",
     "AttitudeSequentialSRUKF",
     "AttitudeSequentialUKF",
+    "AugmentedAttitudeMEKF",
     "correct",
+    "correct_augmented",
     "correct_gyro",
     "correct_star_tracker",
     "predict",
+    "predict_augmented",
     "step",
+    "step_augmented",
 ]

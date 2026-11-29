@@ -53,6 +53,10 @@ class ResultsFormat:
     estimated_covariance: bool = False
     estimated_attitude_covariance: bool = False
     estimated_rate_covariance: bool = False
+    estimated_sensor_biases: bool = False
+    estimated_inertia: bool = False
+    estimated_residual_dipole: bool = False
+    estimated_external_torque: bool = False
     measurement_innovation: bool = False
     measurement_innovation_covariance: bool = False
     normalized_innovation_squared: bool = False

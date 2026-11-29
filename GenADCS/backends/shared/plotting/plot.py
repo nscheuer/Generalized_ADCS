@@ -333,6 +333,180 @@ class EstimatedRateCovariancePlot(_EstimatedCovariancePlot):
         super().__init__("estimated_rate_covariance", option=option, **kwargs)
 
 
+class _EstimatedWithTruthPlot(Subplot):
+    """Plot an estimated vector alongside its constant or time-varying real values."""
+
+    def _truth_series(self, run, times, width):
+        raise NotImplementedError
+
+    def draw(self, ax, runs, mode):
+        series = [self._series(run) for run in runs]
+        width = series[0][1].shape[1]
+        if any(values.shape[1] != width for _, values in series):
+            raise ValueError("all runs must have the same number of components")
+        labels = list(self.labels) if self.labels is not None else [f"{self.field} {i}" for i in range(width)]
+        if len(labels) != width:
+            raise ValueError("labels must match the number of components")
+        colors = self.colors or [None] * width
+        if mode == "single":
+            series = series[:1]
+            truth_list = [self._truth_series(runs[0], series[0][0], width)]
+        else:
+            truth_list = [self._truth_series(run, t, width) for run, (t, _) in zip(runs, series)]
+
+        if mode in ("single", "spaghetti"):
+            for index, ((times, values), truth) in enumerate(zip(series, truth_list)):
+                for component in range(width):
+                    style = dict(self.plot_kwargs)
+                    if mode == "spaghetti":
+                        style.setdefault("alpha", max(0.15, 1 / len(series) ** 0.5))
+                    if colors[component] is not None:
+                        style.setdefault("color", colors[component])
+                    line, = ax.plot(
+                        times,
+                        values[:, component],
+                        label=f"{labels[component]} (est)" if index == 0 else None,
+                        **style,
+                    )
+                    if truth is not None and index == 0:
+                        ax.plot(
+                            times,
+                            truth[:, component],
+                            linestyle="--",
+                            color=line.get_color(),
+                            label=f"{labels[component]} (real)",
+                        )
+        else:
+            times = series[0][0]
+            if any(not np.array_equal(t, times) for t, _ in series[1:]):
+                raise ValueError("statistical modes require identical sampled times across runs")
+            samples = np.stack([values for _, values in series])
+            if mode == "1sigma":
+                center = samples.mean(axis=0)
+                spread = samples.std(axis=0)
+                low, high = center - spread, center + spread
+            else:
+                center = np.median(samples, axis=0)
+                low, high = np.percentile(samples, [10, 90], axis=0)
+            truth = truth_list[0]
+            for component in range(width):
+                style = dict(self.plot_kwargs)
+                if colors[component] is not None:
+                    style.setdefault("color", colors[component])
+                line, = ax.plot(times, center[:, component], label=f"{labels[component]} (est)", **style)
+                ax.fill_between(times, low[:, component], high[:, component], color=line.get_color(), alpha=0.2)
+                if truth is not None:
+                    ax.plot(
+                        times,
+                        truth[:, component],
+                        linestyle="--",
+                        color=line.get_color(),
+                        label=f"{labels[component]} (real)",
+                    )
+        ax.set(title=self.title or self.field.replace("_", " ").title(), xlabel="Time [s]", ylabel=self.ylabel)
+        ax.set(**self.axes_kwargs)
+        ax.grid(True, alpha=0.3)
+        ax.legend()
+
+
+class EstimatedBiasPlot(_EstimatedWithTruthPlot):
+    """Plot estimated sensor biases alongside the true configured sensor biases."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("title", "Estimated Sensor Biases")
+        kwargs.setdefault("ylabel", "Bias")
+        super().__init__("estimated_sensor_biases", **kwargs)
+
+    def draw(self, ax, runs, mode):
+        if self.labels is None:
+            sat = runs[0].satellites[self.satellite].to_satellite()
+            auto_labels = []
+            for sensor in sat.adcs.sensors:
+                if not getattr(sensor, "estimate_bias", False):
+                    continue
+                name = type(sensor).__name__
+                if name in ("Gyroscope", "Magnetometer"):
+                    auto_labels.extend([f"{name} x", f"{name} y", f"{name} z"])
+                elif name == "CoarseSunSensor":
+                    auto_labels.append(f"{name}")
+                elif name in ("FineSunSensor", "FineEarthSensor"):
+                    auto_labels.extend([f"{name} x", f"{name} y"])
+            if auto_labels:
+                self.labels = auto_labels
+        super().draw(ax, runs, mode)
+
+    def _truth_series(self, run, times, width):
+        sat = run.satellites[self.satellite].to_satellite()
+        bias_vals = []
+        for sensor in sat.adcs.sensors:
+            if not getattr(sensor, "estimate_bias", False):
+                continue
+            name = type(sensor).__name__
+            if name in ("Gyroscope", "Magnetometer"):
+                bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:3].tolist())
+            elif name == "CoarseSunSensor":
+                bias_vals.append(float(sensor.bias))
+            elif name in ("FineSunSensor", "FineEarthSensor"):
+                bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:2].tolist())
+        if len(bias_vals) != width:
+            return None
+        return np.tile(np.asarray(bias_vals, dtype=float), (len(times), 1))
+
+
+class EstimatedInertiaPlot(_EstimatedWithTruthPlot):
+    """Plot estimated symmetric inertia components alongside the true inertia matrix."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("title", "Estimated Inertia Matrix")
+        kwargs.setdefault("ylabel", "Inertia [kg m²]")
+        kwargs.setdefault("labels", ("Jxx", "Jyy", "Jzz", "Jxy", "Jxz", "Jyz"))
+        super().__init__("estimated_inertia", **kwargs)
+
+    def _truth_series(self, run, times, width):
+        j = np.asarray(run.satellites[self.satellite].satellite_config["geometry"]["inertia"], dtype=float)
+        j6 = np.array([j[0, 0], j[1, 1], j[2, 2], j[0, 1], j[0, 2], j[1, 2]], dtype=float)
+        return np.tile(j6, (len(times), 1))
+
+
+class EstimatedResidualDipolePlot(_EstimatedWithTruthPlot):
+    """Plot estimated residual magnetic dipole alongside the true residual dipole."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("title", "Estimated Residual Magnetic Dipole")
+        kwargs.setdefault("ylabel", "Dipole [A m²]")
+        kwargs.setdefault("labels", ("mx", "my", "mz"))
+        super().__init__("estimated_residual_dipole", **kwargs)
+
+    def _truth_series(self, run, times, width):
+        dipole = run.satellites[self.satellite].satellite_config.get("residual_dipole")
+        if dipole is None:
+            dipole = np.zeros(3, dtype=float)
+        return np.tile(np.asarray(dipole, dtype=float), (len(times), 1))
+
+
+class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
+    """Plot estimated external torque alongside the true external environmental torque."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("title", "Estimated External Torque")
+        kwargs.setdefault("ylabel", "Torque [N m]")
+        kwargs.setdefault("labels", ("tx", "ty", "tz"))
+        super().__init__("estimated_external_torque", **kwargs)
+
+    def _truth_series(self, run, times, width):
+        sat = run.satellites[self.satellite]
+        if sat.total_torque is not None:
+            return np.asarray(sat.total_torque, dtype=float)
+        torque_parts = [
+            getattr(sat, name)
+            for name in ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque")
+            if getattr(sat, name) is not None
+        ]
+        if torque_parts:
+            return sum(torque_parts)
+        return None
+
+
 class MeasurementInnovationPlot(Subplot):
     def __init__(self, *, option="individual", **kwargs):
         if option not in ("individual", "trace"):

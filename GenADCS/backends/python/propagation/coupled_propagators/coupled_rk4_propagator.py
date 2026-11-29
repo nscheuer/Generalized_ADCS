@@ -5,9 +5,20 @@ from numba import njit
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
+from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 import (
+    chaos8_field_inertial_tesla,
+)
+from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
+    igrf14_field_inertial_tesla,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    prepare_augmented_estimator,
     prepare_estimator,
+    update_augmented_estimator,
     update_estimator,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
@@ -61,6 +72,50 @@ def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndar
 
 
 @njit(cache=True)
+def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig, aug_meta: np.ndarray) -> np.ndarray:
+    refs = attitude_references(pos, jd, p, config)
+    if aug_meta[3] == 1 and p.magnetic_kind != 0 and not np.any(config[0] == 1):
+        if p.magnetic_kind == 1:
+            refs[0] = igrf14_field_inertial_tesla(
+                pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
+            )
+        else:
+            refs[0] = chaos8_field_inertial_tesla(
+                pos,
+                jd,
+                p.magnetic_times,
+                p.magnetic_g,
+                p.magnetic_h,
+                p.magnetic_static_g,
+                p.magnetic_static_h,
+                p.magnetic_include_static,
+            )
+    return refs
+
+
+@njit(cache=True)
+def _estimator_actuator_state(
+    y: np.ndarray,
+    q_est: np.ndarray,
+    p: _Runtime,
+    references,
+) -> tuple[np.ndarray, np.ndarray]:
+    applied_torque = np.zeros(3)
+    wheel_momentum = np.zeros(3)
+    for w_i in range(p.wheel_commands.size):
+        applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
+        wheel_momentum += p.wheel_axes[w_i] * y[13 + w_i]
+    if p.dipole_commands.size > 0 and references is not None:
+        mag_i = references[0]
+        if np.all(np.isfinite(mag_i)):
+            mtq_dipole = np.zeros(3)
+            for m_i in range(p.dipole_commands.size):
+                mtq_dipole += p.mtq_axes[m_i] * p.dipole_commands[m_i]
+            applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
+    return applied_torque, wheel_momentum
+
+
+@njit(cache=True)
 def _integrate_chunk(
     y: np.ndarray,
     initial_jd: float,
@@ -107,6 +162,11 @@ def _integrate_chunk(
     ctrl_log: np.ndarray,
     cmd_wheel_log: np.ndarray,
     cmd_dipole_log: np.ndarray,
+    aug_state: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nom_inertia: np.ndarray,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -130,7 +190,39 @@ def _integrate_chunk(
                 seed,
                 index,
             )
-            if estimator_kind:
+            if estimator_kind == 6:
+                refs = _estimator_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config, aug_meta)
+                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, p, refs)
+                update_augmented_estimator(
+                    estimate_q,
+                    estimate_w,
+                    aug_state,
+                    estimate_p,
+                    acceleration_psd,
+                    aug_psd,
+                    aug_meta,
+                    sensor_bias_map,
+                    nom_inertia,
+                    applied_t,
+                    wheel_h,
+                    dt * sensor_every,
+                    reading[index],
+                    sensor_config,
+                    references=refs,
+                )
+                if estimator_flags & 1:
+                    estimates[index, :4] = estimate_q
+                if estimator_flags & 2:
+                    estimates[index, 4:7] = estimate_w
+                if estimator_flags & 1024:
+                    estimates[index, 7:43] = estimate_p[:6, :6].ravel()
+                if estimator_flags & 4:
+                    estimates[index, 78:87] = estimate_p[:3, :3].ravel()
+                if estimator_flags & 8:
+                    estimates[index, 87:96] = estimate_p[3:6, 3:6].ravel()
+                if aug_state.size > 0:
+                    estimates[index, 96 : 96 + aug_state.size] = aug_state
+            elif estimator_kind:
                 update_estimator(
                     estimator_kind,
                     estimate_q,
@@ -351,7 +443,12 @@ class CoupledRK4Propagator:
         estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd = (
             prepare_estimator(satellite.adcs.estimator)
         )
-        estimates = np.full((sensor_rows, 96), np.nan)
+        aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia = (
+            prepare_augmented_estimator(
+                satellite.adcs.estimator, satellite.adcs.sensors, runtime.inertia
+            )
+        )
+        estimates = np.full((sensor_rows, 96 + aug_state.size), np.nan)
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -443,7 +540,39 @@ class CoupledRK4Propagator:
                 seed,
                 0,
             )
-            if estimator_kind:
+            if estimator_kind == 6:
+                refs = _estimator_references(y[7:10], state.orbit.julian_date, runtime, sensor_config, aug_meta)
+                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+                update_augmented_estimator(
+                    estimate_q,
+                    estimate_w,
+                    aug_state,
+                    estimate_p,
+                    acceleration_psd,
+                    aug_psd,
+                    aug_meta,
+                    sensor_bias_map,
+                    nom_inertia,
+                    applied_t,
+                    wheel_h,
+                    0.0,
+                    reading[0],
+                    sensor_config,
+                    references=refs,
+                )
+                if estimator_flags & 1:
+                    estimates[0, :4] = estimate_q
+                if estimator_flags & 2:
+                    estimates[0, 4:7] = estimate_w
+                if estimator_flags & 1024:
+                    estimates[0, 7:43] = estimate_p[:6, :6].ravel()
+                if estimator_flags & 4:
+                    estimates[0, 78:87] = estimate_p[:3, :3].ravel()
+                if estimator_flags & 8:
+                    estimates[0, 87:96] = estimate_p[3:6, 3:6].ravel()
+                if aug_state.size > 0:
+                    estimates[0, 96 : 96 + aug_state.size] = aug_state
+            elif estimator_kind:
                 update_estimator(
                     estimator_kind,
                     estimate_q,
@@ -594,6 +723,11 @@ class CoupledRK4Propagator:
                     ctrl_log,
                     cmd_wheel_log,
                     cmd_dipole_log,
+                    aug_state,
+                    aug_psd,
+                    aug_meta,
+                    sensor_bias_map,
+                    nom_inertia,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running coupled RK4", unit="step") as bar:
@@ -645,6 +779,11 @@ class CoupledRK4Propagator:
                         ctrl_log,
                         cmd_wheel_log,
                         cmd_dipole_log,
+                        aug_state,
+                        aug_psd,
+                        aug_meta,
+                        sensor_bias_map,
+                        nom_inertia,
                     )
                     bar.update(count)
         elif step_count:
@@ -694,6 +833,11 @@ class CoupledRK4Propagator:
                 ctrl_log,
                 cmd_wheel_log,
                 cmd_dipole_log,
+                aug_state,
+                aug_psd,
+                aug_meta,
+                sensor_bias_map,
+                nom_inertia,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)

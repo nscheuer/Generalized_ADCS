@@ -14,12 +14,15 @@ class GNSS:
     (m), then velocity (m/s). Measurement output follows the same ordering.
     """
 
-    def __init__(self, noise: np.ndarray, bias: np.ndarray) -> None:
+    def __init__(
+        self, noise: np.ndarray, bias: np.ndarray, estimate_bias: bool = False
+    ) -> None:
         if noise.shape != (6, 6) or bias.shape != (6,):
             raise ValueError("noise must be 6x6 and bias must have 6 components")
         self.noise = noise
         self.noise_cholesky = np.linalg.cholesky(noise)
         self.bias = bias
+        self.estimate_bias = bool(estimate_bias)
         self.enabled = True
 
     def noiseless_biasfree_measurement(

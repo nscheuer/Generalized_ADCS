@@ -14,7 +14,9 @@ from .plot import (GyroscopePlot, MagnetometerPlot, StarTrackerPlot,
                    GNSSPositionPlot, GNSSVelocityPlot)
 from .plot import AccelerometerPlot
 from .plot import (EstimatedAttitudePlot, EstimatedRatePlot,
-                   EstimatedAttitudeCovariancePlot, EstimatedRateCovariancePlot)
+                   EstimatedAttitudeCovariancePlot, EstimatedRateCovariancePlot,
+                   EstimatedBiasPlot, EstimatedInertiaPlot,
+                   EstimatedResidualDipolePlot, EstimatedExternalTorquePlot)
 from .plot import AbsoluteKnowledgeErrorQuaternionPlot, AbsoluteKnowledgeErrorRatePlot
 from .plot import AbsolutePointingErrorPlot, AttitudeControlErrorPlot
 from .plot import MeasurementInnovationPlot, MeasurementInnovationCovariancePlot
@@ -51,7 +53,9 @@ __all__ += ["GyroscopePlot", "MagnetometerPlot", "StarTrackerPlot",
 __all__ += ["AccelerometerPlot"]
 __all__ += ["ForcePlot", "TorquePlot"]
 __all__ += ["EstimatedAttitudePlot", "EstimatedRatePlot",
-            "EstimatedAttitudeCovariancePlot", "EstimatedRateCovariancePlot"]
+            "EstimatedAttitudeCovariancePlot", "EstimatedRateCovariancePlot",
+            "EstimatedBiasPlot", "EstimatedInertiaPlot",
+            "EstimatedResidualDipolePlot", "EstimatedExternalTorquePlot"]
 __all__ += ["AbsoluteKnowledgeErrorQuaternionPlot", "AbsoluteKnowledgeErrorRatePlot"]
 __all__ += ["AbsolutePointingErrorPlot", "AttitudeControlErrorPlot"]
 __all__ += ["MeasurementInnovationPlot", "MeasurementInnovationCovariancePlot"]

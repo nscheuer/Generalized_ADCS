@@ -10,6 +10,7 @@ from .attitude_estimator import (
     AttitudeMEKF,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
+    AugmentedAttitudeMEKF,
 )
 from .attitude_estimator.attitude_batched_ukf import step as batched_ukf_step
 from .attitude_estimator.attitude_ekf import step as ekf_step
@@ -17,6 +18,7 @@ from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
 from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
 from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
+from .attitude_estimator.augmented_attitude_mekf import step_augmented
 
 
 def prepare_estimator(
@@ -40,7 +42,25 @@ def prepare_estimator(
         return (4, *estimator.prepare())
     if isinstance(estimator, AttitudeBatchedUKF):
         return (5, *estimator.prepare())
+    if isinstance(estimator, AugmentedAttitudeMEKF):
+        return (6, *estimator.prepare())
     raise TypeError(f"unsupported estimator: {type(estimator).__name__}")
+
+
+def prepare_augmented_estimator(
+    estimator: AttitudeEstimator | None,
+    sensors: tuple[object, ...] | list[object] | None = None,
+    satellite_inertia: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    if isinstance(estimator, AugmentedAttitudeMEKF):
+        return estimator.build_augmented_config(sensors, satellite_inertia)
+    return (
+        np.zeros(0, dtype=np.float64),
+        np.zeros(0, dtype=np.float64),
+        np.zeros(8, dtype=np.int64),
+        np.full((len(sensors) if sensors is not None else 0, 2), -1, dtype=np.int64),
+        np.eye(3, dtype=np.float64),
+    )
 
 
 def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
@@ -373,3 +393,44 @@ def update_estimator(
         q[:] = q_new
         w[:] = w_new
         covariance[:, :] = p_new
+
+
+@njit(cache=True)
+def update_augmented_estimator(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    covariance: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references=None,
+) -> None:
+    q_new, w_new, aug_new, p_new = step_augmented(
+        q,
+        w,
+        aug_state,
+        covariance,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        sensor_config,
+        references=references,
+    )
+    q[:] = q_new
+    w[:] = w_new
+    aug_state[:] = aug_new
+    covariance[:, :] = p_new

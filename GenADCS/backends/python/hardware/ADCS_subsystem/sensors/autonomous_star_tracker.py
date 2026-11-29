@@ -32,9 +32,11 @@ class AutonomousStarTracker:
         noise: np.ndarray,
         bias: np.ndarray,
         fov_half_angle: float = np.pi,
+        estimate_bias: bool = False,
     ) -> None:
         base = Sensor(
-            position, orientation, misalignment, saturation_value, noise, bias
+            position, orientation, misalignment, saturation_value, noise, bias,
+            estimate_bias=estimate_bias,
         )
         self.position = base.position
         self.orientation = base.orientation
@@ -43,6 +45,7 @@ class AutonomousStarTracker:
         self.noise = base.noise
         self.noise_cholesky = np.linalg.cholesky(self.noise)
         self.bias = base.bias
+        self.estimate_bias = base.estimate_bias
         self.enabled = base.enabled
         if not np.isfinite(fov_half_angle) or not 0 < fov_half_angle <= np.pi:
             raise ValueError("fov_half_angle must be in (0, pi]")

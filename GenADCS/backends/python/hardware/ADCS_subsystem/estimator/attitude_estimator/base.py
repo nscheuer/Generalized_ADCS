@@ -24,7 +24,7 @@ class AttitudeEstimator:
             "kalman_gain",
         )
     )
-    COVARIANCE_SIZE = 6
+    COVARIANCE_SIZE: int | None = 6
 
     def __init__(
         self,
@@ -44,8 +44,18 @@ class AttitudeEstimator:
         if w.shape != (3,) or not np.all(np.isfinite(w)):
             raise ValueError("rate must be a finite 3-vector")
         size = self.COVARIANCE_SIZE
-        if p.shape != (size, size) or not np.all(np.isfinite(p)) or not np.allclose(p, p.T):
-            raise ValueError(f"covariance must be a finite symmetric {size}x{size} matrix")
+        if size is not None:
+            if p.shape != (size, size) or not np.all(np.isfinite(p)) or not np.allclose(p, p.T):
+                raise ValueError(f"covariance must be a finite symmetric {size}x{size} matrix")
+        else:
+            if (
+                p.ndim != 2
+                or p.shape[0] != p.shape[1]
+                or p.shape[0] < 6
+                or not np.all(np.isfinite(p))
+                or not np.allclose(p, p.T)
+            ):
+                raise ValueError("covariance must be a finite symmetric NxN matrix with N >= 6")
         if np.linalg.eigvalsh(p).min() < -1e-12:
             raise ValueError("covariance must be positive semidefinite")
         if a.ndim == 0:

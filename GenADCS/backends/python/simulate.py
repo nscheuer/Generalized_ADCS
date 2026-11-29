@@ -197,9 +197,17 @@ def simulate(
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
     if satellite.adcs.estimator is not None:
+        from .hardware.ADCS_subsystem.estimator.attitude_estimator.augmented_attitude_mekf import (
+            AugmentedAttitudeMEKF,
+        )
+
         estimates = integration[4]
-        covariance_stop = 7 + satellite.adcs.estimator.covariance.size
-        for name, start, stop in (
+        covariance_stop = (
+            43
+            if isinstance(satellite.adcs.estimator, AugmentedAttitudeMEKF)
+            else 7 + satellite.adcs.estimator.covariance.size
+        )
+        slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
             ("estimated_covariance", 7, covariance_stop),
@@ -211,7 +219,24 @@ def simulate(
             ("normalized_estimation_error_squared", 56, 57),
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
-        ):
+        ]
+        if isinstance(satellite.adcs.estimator, AugmentedAttitudeMEKF):
+            _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
+                satellite.adcs.sensors, satellite.geometry.inertia
+            )
+            n_bias = int(aug_meta[0])
+            if n_bias > 0:
+                slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
+            if aug_meta[1] == 1:
+                idx_j = int(aug_meta[2])
+                slices_est.append(("estimated_inertia", 96 + idx_j, 96 + idx_j + 6))
+            if aug_meta[3] == 1:
+                idx_d = int(aug_meta[4])
+                slices_est.append(("estimated_residual_dipole", 96 + idx_d, 96 + idx_d + 3))
+            if aug_meta[5] == 1:
+                idx_t = int(aug_meta[6])
+                slices_est.append(("estimated_external_torque", 96 + idx_t, 96 + idx_t + 3))
+        for name, start, stop in slices_est:
             if not getattr(resultsformat, name, False):
                 continue
             values = np.full((len(times_s), stop - start), np.nan)

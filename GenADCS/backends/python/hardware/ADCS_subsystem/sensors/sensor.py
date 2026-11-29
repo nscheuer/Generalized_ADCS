@@ -18,6 +18,7 @@ class Sensor:
         saturation_value: float,
         noise: np.ndarray,
         bias: np.ndarray,
+        estimate_bias: bool = False,
     ) -> None:
         if (
             position.shape != (3,)
@@ -35,6 +36,7 @@ class Sensor:
         self.saturation_value = saturation_value
         self.noise = noise
         self.bias = bias
+        self.estimate_bias = bool(estimate_bias)
         self.enabled = True
 
     def availability(self) -> bool:

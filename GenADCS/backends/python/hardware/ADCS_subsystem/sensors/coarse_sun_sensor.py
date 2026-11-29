@@ -32,6 +32,7 @@ class CoarseSunSensor:
         noise_variance: float,
         bias: float,
         fov_half_angle: float,
+        estimate_bias: bool = False,
     ) -> None:
         if position.shape != (3,) or normal.shape != (3,):
             raise ValueError("position and normal must have 3 components")
@@ -57,6 +58,7 @@ class CoarseSunSensor:
         self.noise_variance = noise_variance
         self.noise_std = np.sqrt(noise_variance)
         self.bias = bias
+        self.estimate_bias = bool(estimate_bias)
         self.fov_half_angle = fov_half_angle
         self.enabled = True
 

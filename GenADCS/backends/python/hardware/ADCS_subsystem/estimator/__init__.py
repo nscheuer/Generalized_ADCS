@@ -5,6 +5,7 @@ from .attitude_estimator import (
     AttitudeMEKF,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
+    AugmentedAttitudeMEKF,
 )
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "AttitudeMEKF",
     "AttitudeSequentialSRUKF",
     "AttitudeSequentialUKF",
+    "AugmentedAttitudeMEKF",
 ]

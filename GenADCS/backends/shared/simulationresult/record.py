@@ -31,6 +31,8 @@ def record_samples(
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
     estimate_fields = {"estimated_attitude", "estimated_rate", "estimated_covariance",
                        "estimated_attitude_covariance", "estimated_rate_covariance",
+                       "estimated_sensor_biases", "estimated_inertia",
+                       "estimated_residual_dipole", "estimated_external_torque",
                        "measurement_innovation", "measurement_innovation_covariance",
                        "normalized_innovation_squared", "normalized_estimation_error_squared",
                        "measurement_residual", "kalman_gain"}
@@ -153,5 +155,12 @@ def record_samples(
             for name in diagnostics:
                 output[name].append(values[name])
         fields.update({name: np.asarray(values, dtype=np.float64) for name, values in output.items()})
-    sat = SatelliteResult(times, fields, from_satellite(satellite, backend))
+    sat_config = from_satellite(satellite, backend)
+    dipole_model = next(
+        (m for m in getattr(dynamics, "torques", ()) if type(m).__name__ == "StaticResidualDipoleModel"),
+        None,
+    )
+    if dipole_model is not None and hasattr(dipole_model, "dipole_b"):
+        sat_config["residual_dipole"] = np.asarray(dipole_model.dipole_b, dtype=float).tolist()
+    sat = SatelliteResult(times, fields, sat_config)
     return SimulationResult(epoch_jd, format.N, backend, {"sat_000": sat})
