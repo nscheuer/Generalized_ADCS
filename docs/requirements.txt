@@ -2,5 +2,5 @@ sphinx
 furo
 myst-parser
 sphinx-design
+sphinx-copybutton
 sphinx-sitemap
-sphinx-multiversion

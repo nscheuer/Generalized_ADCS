@@ -14,22 +14,35 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
+        # The release tags are needed to build the documentation of each release.
         fetch-depth: 0
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-    - name: Install project with documentation extras
+    - name: Install project and documentation tools
+      # requirements.txt carries runtime dependencies (such as SciPy) that the
+      # pyproject dependency list does not, so install it first, as INSTALL.md does.
       run: |
         pip install --upgrade pip
-        pip install -e ".[docs]"
-        
+        pip install -r requirements.txt
+        pip install --no-deps -e .
+        pip install -r docs/requirements.txt
     - name: Build HTML documentation
+      # The latest documentation goes to the site root, so existing URLs (and
+      # the /ssc26/ poster QR codes) keep working.
       run: |
-        sphinx-multiversion docs/source _build/html
-        python3 docs/build_historical_versions.py _build/html
-        touch _build/html/.nojekyll
-        printf '%s\n' '<!doctype html><meta http-equiv="refresh" content="0;url=main/"><a href="main/">Current documentation</a>' > _build/html/index.html
+        sphinx-build -b html --keep-going -d _build/doctrees docs/source _build/html
+    - name: Build the documentation of each release
+      # Every tag vX.Y.Z is built from its own docs source into _build/html/vX.Y.Z/,
+      # and _build/html/versions.json feeds the version switcher. Only on main,
+      # where the site is deployed.
+      if: github.ref == 'refs/heads/main'
+      run: |
+        python docs/build_historical_versions.py _build/html
+    - name: Disable Jekyll on GitHub Pages
+      if: github.ref == 'refs/heads/main'
+      run: touch _build/html/.nojekyll
     - name: Deploy to GitHub Pages
       if: github.ref == 'refs/heads/main'
       uses: peaceiris/actions-gh-pages@v3

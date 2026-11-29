@@ -9,6 +9,13 @@ releases remains available through the version selector.
 
 .. toctree::
    :maxdepth: 1
+   :caption: Get Started
+
+   installation/index
+   local_build
+
+.. toctree::
+   :maxdepth: 1
    :caption: Performance
 
    benchmarks/index
@@ -27,6 +34,21 @@ releases remains available through the version selector.
    backends/propagation/index
    backends/solver/index
    backends/state/index
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Reference
+
+   contributing/citations
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Project
+
+   papers/index
+   contributing/index
+   contributing/documentation
+   contributing/about
 
 Indices
 -------
