@@ -334,23 +334,8 @@ def tables(res, outdir):
 
 
 def readme_block(res, outdir):
-    """Summary sentence + table for the README, generated from the data."""
-    runs, meta = res["runs"], res["meta"]
-    coupled = headline(runs, "coupled")
-    ours = {k: v for k, v in coupled.items() if k in OURS}
-    lines = []
-    if ours and "genadcs2" in coupled:
-        best = min(ours, key=lambda k: ours[k]["median_s"])
-        factor = coupled["genadcs2"]["median_s"] / ours[best]["median_s"]
-        period_min = meta["scenario"]["orbit_period_s"] / 60
-        lines.append(
-            f"> One full orbit ({period_min:.0f} simulated minutes, {ours[best]['steps']:,} steps) with attitude "
-            f"takes **{ours[best]['median_s']:.3g} s** on the {LEGEND[best].split('· ')[-1]} backend, "
-            f"**{factor:,.0f}× faster** than Generalized ADCS 2.x "
-            f"({meta['cpu']}, {meta['date_utc'][:10]}).")
-        lines.append("")
-    lines.append((outdir / "table.md").read_text().rstrip())
-    return "\n".join(lines)
+    """Results table for the README, generated from the data (the headline numbers live in the hero image)."""
+    return (outdir / "table.md").read_text().rstrip()
 
 
 def update_readme(res, outdir):

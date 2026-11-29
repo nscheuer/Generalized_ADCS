@@ -3,9 +3,9 @@
   <rect width="1280" height="580" rx="18" fill="#fbfcfe"/>
   <rect width="1280" height="580" rx="18" fill="url(#dots)" opacity="0.6"/>
   <rect x="0.5" y="0.5" width="1279" height="579" rx="18" fill="none" stroke="#dfe5ee"/>
-  <text x="56" y="84" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="2" fill="#0066cc">GENERALIZED ADCS 3.0</text>
-  <text x="56" y="140" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="46" font-weight="800" letter-spacing="-1.5" fill="#14202e">One spacecraft model. Three engines.</text>
-  <text x="56" y="184" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="20" fill="#4f5d6e">The same simulation runs on Python (Numba), C++ and Rust backends; pick one with an import path.</text>
+  <text x="56" y="84" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="2" fill="#0066cc">SPACECRAFT ATTITUDE DETERMINATION AND CONTROL</text>
+  <text x="56" y="140" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="46" font-weight="800" letter-spacing="-1.5" fill="#14202e">Generalized ADCS 3.0</text>
+  <text x="56" y="184" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="20" fill="#4f5d6e">Python (Numba), C++ and Rust backends, tested against each other.</text>
   
   <rect x="56" y="236" width="360" height="150" rx="14" fill="#f3f6fb" stroke="#dfe5ee"/>
   <text x="80" y="302" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="50" font-weight="800" letter-spacing="-1.5" fill="#0066cc">1,555×</text>

@@ -126,9 +126,9 @@ def hero(t, n):
   <rect width="{W}" height="{H}" rx="18" fill="{t['bg']}"/>
   <rect width="{W}" height="{H}" rx="18" fill="url(#dots)" opacity="0.6"/>
   <rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="18" fill="none" stroke="{t['line']}"/>
-  <text x="56" y="84" font-family="{SANS}" font-size="15" font-weight="700" letter-spacing="2" fill="{t['accent']}">GENERALIZED ADCS 3.0</text>
-  <text x="56" y="140" font-family="{SANS}" font-size="46" font-weight="800" letter-spacing="-1.5" fill="{t['fg']}">One spacecraft model. Three engines.</text>
-  <text x="56" y="184" font-family="{SANS}" font-size="20" fill="{t['soft']}">The same simulation runs on Python (Numba), C++ and Rust backends; pick one with an import path.</text>
+  <text x="56" y="84" font-family="{SANS}" font-size="15" font-weight="700" letter-spacing="2" fill="{t['accent']}">SPACECRAFT ATTITUDE DETERMINATION AND CONTROL</text>
+  <text x="56" y="140" font-family="{SANS}" font-size="46" font-weight="800" letter-spacing="-1.5" fill="{t['fg']}">Generalized ADCS 3.0</text>
+  <text x="56" y="184" font-family="{SANS}" font-size="20" fill="{t['soft']}">Python (Numba), C++ and Rust backends, tested against each other.</text>
   {tiles_svg}
   <text x="{bx}" y="{by - 10}" font-family="{SANS}" font-size="13" font-weight="700" letter-spacing="1" fill="{t['faint']}">SIMULATION STEPS PER SECOND · ATTITUDE + ORBIT · LOG SCALE</text>
   {''.join(rows)}
