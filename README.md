@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" width="150" alt="Generalized ADCS logo: Earth, an inclined orbit, and a small satellite pointing its boresight at the planet.">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+    <img src="assets/logo-light.png" width="180" alt="Gen ADCS logo: a damped oscillation settling into a straight line that ends at a small satellite.">
   </picture>
 </p>
 
@@ -72,13 +72,21 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 ## Examples
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/timeline-dark.svg">
-    <img src="assets/timeline-light.svg" width="880" alt="Mode-switching timeline. B-dot detumble from 0 to 20 seconds with no pointing goal; Sun pointing from 20 to 55 seconds, pointing error falling from 85 degrees to 0.27 degrees; nadir tracking from 55 to 90 seconds, error falling from 57 degrees to 0.36 degrees. The body rate spikes at each mode switch and settles near zero.">
-  </picture>
+  <img src="assets/reaction-wheels.gif" width="880" alt="3D viewer: the spacecraft over the sunlit Earth as the on-board computer finishes commissioning, turns on the reaction wheels and starts Sun pointing. Sensor fields of view are drawn around the body and the mode timeline runs along the bottom.">
 </p>
+<p align="center"><sub>Reaction wheels turn on at the end of commissioning and the spacecraft starts Sun pointing.</sub></p>
 
-<p align="center"><sub>B-dot detumble, Sun pointing, then nadir tracking with three reaction wheels (<a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_mode_switching_attitude.py">source</a>). More in <a href="GenADCS/examples">GenADCS/examples</a>.</sub></p>
+<p align="center">
+  <img src="assets/sensors-eclipse.gif" width="880" alt="3D viewer: the spacecraft's sensor fields of view during eclipse over city lights, then sunrise, with the mode timeline along the bottom.">
+</p>
+<p align="center"><sub>Every sensor's field of view through eclipse and sunrise, from a 24-hour mission run.</sub></p>
+
+<p align="center">
+  <img src="assets/state-machine.jpg" width="880" alt="Mode timeline from the viewer. The on-board computer steps through commissioning states: detumble with magnetometer and gyro, sun sensors, fine optical sensors, star tracker, navigation, then wheels on. The ADCS stays in detumble with no goal until about 6 hours, then switches to Sun pointing.">
+</p>
+<p align="center"><sub>On-board-computer and ADCS states through commissioning.</sub></p>
+
+More in [`GenADCS/examples`](GenADCS/examples).
 
 ## Architecture
 

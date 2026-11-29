@@ -5,28 +5,22 @@ Run from the repository root in the GenADCS 3.0 environment::
     .bench/genadcs3/bin/python assets/readme_figures.py
 
 * ``hero-<theme>.svg``         headline numbers, read from benchmarks/results/results.json
-* ``timeline-<theme>.svg``     pointing error and body rate from the bundled
-                               mode-switching example (B-dot -> Sun -> nadir), run here
 * ``architecture-<theme>.svg`` how a GenADCS 3.0 simulation is put together
 
-Every number shown is computed in this script from those two sources.
+Every number shown is read from the benchmark results.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import runpy
-import warnings
 from html import escape
 from pathlib import Path
 
-import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "assets"
 RESULTS = ROOT / "benchmarks" / "results" / "results.json"
-EXAMPLE = ROOT / "GenADCS/examples/hardware/ADCS_subsystem/controllers/example_mode_switching_attitude.py"
 
 THEMES = {
     "light": dict(bg="#fbfcfe", card="#f3f6fb", fg="#14202e", soft="#4f5d6e", faint="#8a96a6",
@@ -63,21 +57,6 @@ def benchmark_numbers():
         "bars": bars,
         "meta": res["meta"],
     }
-
-
-def mission_timeline():
-    warnings.filterwarnings("ignore")
-    ns = runpy.run_path(str(EXAMPLE), run_name="readme_figures")
-    result = ns["main"](show=False)
-    sat = result.satellites["sat_000"]
-    t = np.asarray(sat.times_s)
-    q = np.asarray(sat.satellite_attitude)
-    g = np.asarray(sat.goal_attitude)
-    w = np.asarray(sat.satellite_rate)
-    dot = np.abs(np.sum(q * g, axis=1))
-    err = np.degrees(2.0 * np.arccos(np.clip(dot, -1.0, 1.0)))  # NaN while there is no goal
-    rate = np.degrees(np.linalg.norm(w, axis=1))
-    return t, err, rate
 
 
 # --------------------------------------------------------------------------- hero
@@ -135,54 +114,6 @@ def hero(t, n):
   <text x="56" y="{H - 18}" font-family="{SANS}" font-size="12" fill="{t['faint']}">{escape(foot)}</text>
 </svg>
 """
-
-
-# --------------------------------------------------------------------------- timeline
-def timeline(t, data, out):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    time, err, rate = data
-    plt.rcParams.update({"svg.fonttype": "none", "font.family": "sans-serif",
-                         "font.sans-serif": ["Inter", "Segoe UI", "Helvetica", "Arial", "DejaVu Sans"],
-                         "text.color": t["fg"], "axes.labelcolor": t["soft"], "xtick.color": t["soft"],
-                         "ytick.color": t["faint"], "axes.edgecolor": t["line"],
-                         "figure.facecolor": t["bg"], "axes.facecolor": t["bg"], "savefig.facecolor": t["bg"]})
-    fig, (a1, a2) = plt.subplots(2, 1, figsize=(12.8, 6.2), sharex=True,
-                                 gridspec_kw={"height_ratios": [1.5, 1], "hspace": 0.12})
-    phases = [(0, 20, "B-dot detumble", t["b2"], t["warm"]), (20, 55, "Sun pointing", t["b1"], t["accent"]),
-              (55, 90, "Nadir tracking", t["b3"], t["ok"])]
-    for ax in (a1, a2):
-        for x0, x1, _, fill, _ in phases:
-            ax.axvspan(x0, x1, color=fill, zorder=0, lw=0)
-        for s in ("top", "right"):
-            ax.spines[s].set_visible(False)
-        ax.grid(axis="y", color=t["line"], lw=0.8, zorder=1)
-    for x0, x1, name, _, c in phases:
-        a1.text((x0 + x1) / 2, 1.02, name, transform=a1.get_xaxis_transform(), ha="center", va="bottom",
-                fontsize=12, fontweight="bold", color=c)
-    a1.semilogy(time, err, color=t["accent"], lw=2.6, zorder=3)
-    a1.set_ylabel("Pointing error [deg]")
-    for x0, x1, _, _, c in phases[1:]:
-        # end-exclusive: at t = x1 the next mode's goal is already active
-        m = (time >= x0) & (time < x1 if x1 < time[-1] else time <= x1) & np.isfinite(err)
-        if m.any():
-            a1.annotate(f"{err[m][0]:.0f}° → {err[m][-1]:.2f}°", (time[m][-1], err[m][-1]),
-                        xytext=(-12, 26), textcoords="offset points", ha="right", fontsize=11,
-                        fontweight="bold", color=c, arrowprops=dict(arrowstyle="->", color=c, lw=1.2))
-    a1.text(10, 0.5, "no pointing goal\nwhile detumbling", ha="center", va="center", fontsize=10,
-            color=t["faint"], transform=a1.get_xaxis_transform(), style="italic")
-    a2.plot(time, rate, color=t["accent2"], lw=2.2, zorder=3)
-    a2.set_ylabel("Body rate [deg/s]")
-    a2.set_xlabel("Time [s]")
-    a2.set_xlim(0, 90)
-    fig.text(0.07, 0.95, "One satellite, three ADCS modes", fontsize=16, fontweight="bold", color=t["fg"])
-    fig.text(0.07, 0.915, "ADCSStateMachine timeline from GenADCS/examples/.../example_mode_switching_attitude.py · "
-                          "3 reaction wheels, 3 magnetorquers, IGRF-14", fontsize=10.5, color=t["soft"])
-    fig.subplots_adjust(left=0.07, right=0.985, top=0.84, bottom=0.1)
-    fig.savefig(out)
-    plt.close(fig)
 
 
 # --------------------------------------------------------------------------- architecture
@@ -254,12 +185,10 @@ def architecture(t):
 
 def main():
     numbers = benchmark_numbers()
-    data = mission_timeline()
     for name, t in THEMES.items():
         (OUT / f"hero-{name}.svg").write_text(hero(t, numbers))
         (OUT / f"architecture-{name}.svg").write_text(architecture(t))
-        timeline(t, data, OUT / f"timeline-{name}.svg")
-    print("wrote hero, architecture and timeline SVGs to", OUT.relative_to(ROOT))
+    print("wrote hero and architecture SVGs to", OUT.relative_to(ROOT))
 
 
 if __name__ == "__main__":
