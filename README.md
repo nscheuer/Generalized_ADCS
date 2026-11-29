@@ -31,11 +31,11 @@ Generalized ADCS is an open-source framework for simulating spacecraft attitude 
 
 ## Introduction
 
-Version 3.0 rebuilds the simulation core in Python (compiled with Numba), C++ and Rust. All three backends share one module layout, so you switch backends by changing the import path.
+Version 3.0 rebuilds the simulation core in Python (compiled with Numba), C++ and Rust. You build a simulation once with `from GenADCS import ...` and choose the backend with one argument to `simulate()`.
 
 - **Three backends**: the spacecraft, environment, forces and torques, sensors, actuators, estimators and propagators are implemented in all three.
 - **Cross-checked**: conformance and differential tests compare the backends with each other and with a high-precision reference.
-- **Modular ADCS**: controllers, pointing goals and mission state machines are built from interchangeable parts. They are in the Python backend for now.
+- **Modular ADCS**: controllers, pointing goals and mission state machines are built from interchangeable parts.
 
 ## News
 
@@ -107,10 +107,11 @@ More in [`GenADCS/examples`](GenADCS/examples).
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |
-| **Noise and bias** | white, Gauss-Markov, flicker, quantization and uniform noise; drift, random-walk and scale-factor bias | Python |
-| **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | Python |
-| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | Python |
-| **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | Python |
+| **Bias** | fixed, linear-drift, random-walk and scale-factor bias | ✅ |
+| **Noise** | white, Gauss-Markov, flicker, quantization and uniform noise | Rust; Gaussian only in C++ |
+| **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
+| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |
+| **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |
 
 ## Install
 

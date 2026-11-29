@@ -25,7 +25,7 @@ just -f build.rust.just build   # needs Cargo (rustup) and sccache
 
 ## Choosing a backend
 
-Every backend has the same module layout under `GenADCS.backends.<backend>`, so a simulation moves between them by changing the import path. [`GenADCS/examples/quickstart.py`](GenADCS/examples/quickstart.py) shows this: set `backend` to `"python"`, `"cpp"` or `"rust"`. Controllers, pointing goals and mission logic are currently in the Python backend only.
+Build the simulation with `from GenADCS import ...`, then pass `backend="Python"`, `backend="C"` or `backend="Rust"` to `simulate()`. The C++ and Rust backends must be built first (see above).
 
 ## Tests
 
