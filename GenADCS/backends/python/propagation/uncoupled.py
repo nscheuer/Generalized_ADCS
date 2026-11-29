@@ -729,7 +729,7 @@ def simulate_uncoupled(
 
         with tqdm(
             total=total_steps,
-            desc="Running Keplerian + " + ("RK4" if reference_mode < 0 else "reference"),
+            desc="Running Python (Numba)",
             unit="step",
         ) as bar:
             for start in range(0, total_steps, progress_chunk_steps):

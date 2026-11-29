@@ -8,7 +8,6 @@ Run from the repository root with:
 ``venv/bin/python GenADCS/examples/hardware/ADCS_subsystem/controllers/example_lovera.py``
 """
 
-from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -17,50 +16,41 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 
 BACKEND = "Python"  # "Python", "C", or "Rust"
-_BACKEND_PKG = {"Python": "python", "C": "cpp", "Rust": "rust"}[BACKEND]
 
-_config = import_module(f"GenADCS.backends.{_BACKEND_PKG}.config")
-_dynamics = import_module(f"GenADCS.backends.{_BACKEND_PKG}.dynamics")
-_environment = import_module(f"GenADCS.backends.{_BACKEND_PKG}.environment")
-_hardware = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware")
-_goals = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware.ADCS_subsystem.goals")
-_sensors = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware.ADCS_subsystem.sensors")
-_propagation = import_module(f"GenADCS.backends.{_BACKEND_PKG}.propagation")
-_simulate = import_module(f"GenADCS.backends.{_BACKEND_PKG}.simulate")
-_solver = import_module(f"GenADCS.backends.{_BACKEND_PKG}.solver")
-_state = import_module(f"GenADCS.backends.{_BACKEND_PKG}.state")
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeState,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    IGRF14,
+    Magnetorquer,
+    NRLMSISE00,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    SatellitePanel,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import (
+    LunisolarForceModel,
+    ProjectedAreaDragForceModel,
+    ProjectedAreaDragTorqueModel,
+    ProjectedAreaSRPForceModel,
+    ProjectedAreaSRPTorqueModel,
+    StaticGravityGradientModel,
+    StaticResidualDipoleModel,
+    ZonalForceModel,
+)
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, Lovera
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 
-DynamicsConfig = _config.DynamicsConfig
-LunisolarForceModel = _dynamics.LunisolarForceModel
-ProjectedAreaDragForceModel = _dynamics.ProjectedAreaDragForceModel
-ProjectedAreaDragTorqueModel = _dynamics.ProjectedAreaDragTorqueModel
-ProjectedAreaSRPForceModel = _dynamics.ProjectedAreaSRPForceModel
-ProjectedAreaSRPTorqueModel = _dynamics.ProjectedAreaSRPTorqueModel
-StaticGravityGradientModel = _dynamics.StaticGravityGradientModel
-StaticResidualDipoleModel = _dynamics.StaticResidualDipoleModel
-ZonalForceModel = _dynamics.ZonalForceModel
-DE421 = _environment.DE421
-Earth = _environment.Earth
-Environment = _environment.Environment
-IGRF14 = _environment.IGRF14
-NRLMSISE00 = _environment.NRLMSISE00
-ADCSMode = _hardware.ADCSMode
-ADCSStateMachine = _hardware.ADCSStateMachine
-ADCSSubsystem = _hardware.ADCSSubsystem
-Lovera = _hardware.Lovera
-Magnetorquer = _hardware.Magnetorquer
-Satellite = _hardware.Satellite
-SatelliteGeometry = _hardware.SatelliteGeometry
-SatellitePanel = _hardware.SatellitePanel
-QuaternionGoal = _goals.QuaternionGoal
-Magnetometer = _sensors.Magnetometer
-CoupledRK4Propagator = _propagation.CoupledRK4Propagator
-ResultsFormat = _simulate.ResultsFormat
-simulate = _simulate.simulate
-CoupledSolver = _solver.CoupledSolver
-AttitudeState = _state.AttitudeState
-OrbitalState = _state.OrbitalState
-State = _state.State
 
 from GenADCS.backends.shared.plotting import (
     AbsolutePointingErrorPlot,

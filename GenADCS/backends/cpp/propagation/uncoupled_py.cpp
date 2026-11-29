@@ -622,7 +622,7 @@ void bind_uncoupled(py::module_ &module) {
                  if (completed % chunk_steps == 0 || completed * dt >= tf) {
                    const double seconds = std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - started).count();
-                   std::cerr << "\rRunning Keplerian + reference: " << completed
+                   std::cerr << "\rRunning C++ (native): " << completed
                              << "/" << static_cast<std::size_t>(std::ceil(tf / dt))
                              << " steps (" << completed / std::max(seconds, 1e-9)
                              << " step/s)" << std::flush;

@@ -796,7 +796,7 @@ class CoupledDOP853Propagator:
             completed_main_steps = 0
             with tqdm(
                 total=main_step_count,
-                desc="Running coupled DOP853",
+                desc="Running Python (Numba)",
                 unit="step",
                 dynamic_ncols=True,
                 mininterval=0.1,

@@ -80,7 +80,7 @@ pub(super) fn integrate_uncoupled_observed(
     let mut states = vec![y.clone()];
     let mut bar = if progress {
         Some(NativeProgress::new(
-            "Running Keplerian + attitude",
+            "Running Rust (native)",
             Some(total),
             None,
             dt,

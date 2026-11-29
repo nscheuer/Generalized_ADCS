@@ -13,7 +13,6 @@ backed = os.environ.get("GENADCS_EXAMPLE_BACKEND", "cpp")
 if backed not in ("rust", "cpp", "python"):
     raise ValueError("backed must be rust, cpp, or python")
 
-from importlib import import_module
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -21,50 +20,46 @@ import numpy as np
 import matplotlib.pyplot as plt
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-_config = import_module(f"GenADCS.backends.{backed}.config")
-DynamicsConfig = _config.DynamicsConfig
-_dynamics = import_module(f"GenADCS.backends.{backed}.dynamics")
-ZonalForceModel = _dynamics.ZonalForceModel
-ProjectedAreaDragForceModel = _dynamics.ProjectedAreaDragForceModel
-ProjectedAreaDragTorqueModel = _dynamics.ProjectedAreaDragTorqueModel
-ProjectedAreaSRPForceModel = _dynamics.ProjectedAreaSRPForceModel
-ProjectedAreaSRPTorqueModel = _dynamics.ProjectedAreaSRPTorqueModel
-LunisolarForceModel = _dynamics.LunisolarForceModel
-StaticGravityGradientModel = _dynamics.StaticGravityGradientModel
-StaticResidualDipoleModel = _dynamics.StaticResidualDipoleModel
-_environment = import_module(f"GenADCS.backends.{backed}.environment")
-DE421 = _environment.DE421
-Earth = _environment.Earth
-Environment = _environment.Environment
-IGRF14 = import_module(f"GenADCS.backends.{backed}.environment.magnetic_field_model").IGRF14
-NRLMSISE00 = _environment.NRLMSISE00
-_hardware = import_module(f"GenADCS.backends.{backed}.hardware")
-Satellite = _hardware.Satellite
-SatelliteGeometry = _hardware.SatelliteGeometry
-SatellitePanel = _hardware.SatellitePanel
-_hardware_ADCS_subsystem = import_module(f"GenADCS.backends.{backed}.hardware.ADCS_subsystem")
-ADCSSubsystem = _hardware_ADCS_subsystem.ADCSSubsystem
-_hardware_ADCS_subsystem_sensors = import_module(f"GenADCS.backends.{backed}.hardware.ADCS_subsystem.sensors")
-Gyroscope = _hardware_ADCS_subsystem_sensors.Gyroscope
-Magnetometer = _hardware_ADCS_subsystem_sensors.Magnetometer
-AutonomousStarTracker = _hardware_ADCS_subsystem_sensors.AutonomousStarTracker
-CoarseSunSensor = _hardware_ADCS_subsystem_sensors.CoarseSunSensor
-FineSunSensor = _hardware_ADCS_subsystem_sensors.FineSunSensor
-FineEarthSensor = _hardware_ADCS_subsystem_sensors.FineEarthSensor
-GNSS = _hardware_ADCS_subsystem_sensors.GNSS
-Accelerometer = _hardware_ADCS_subsystem_sensors.Accelerometer
-AttitudeMEKF = _hardware_ADCS_subsystem.AttitudeMEKF
-_propagation = import_module(f"GenADCS.backends.{backed}.propagation")
-CoupledDOP853Propagator = _propagation.CoupledDOP853Propagator
-_simulate = import_module(f"GenADCS.backends.{backed}.simulate")
-ResultsFormat = _simulate.ResultsFormat
-simulate = _simulate.simulate
-_solver = import_module(f"GenADCS.backends.{backed}.solver")
-CoupledSolver = _solver.CoupledSolver
-_state = import_module(f"GenADCS.backends.{backed}.state")
-AttitudeState = _state.AttitudeState
-OrbitalState = _state.OrbitalState
-State = _state.State
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledSolver,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    IGRF14,
+    NRLMSISE00,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    SatellitePanel,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import (
+    LunisolarForceModel,
+    ProjectedAreaDragForceModel,
+    ProjectedAreaDragTorqueModel,
+    ProjectedAreaSRPForceModel,
+    ProjectedAreaSRPTorqueModel,
+    StaticGravityGradientModel,
+    StaticResidualDipoleModel,
+    ZonalForceModel,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Accelerometer,
+    AutonomousStarTracker,
+    CoarseSunSensor,
+    FineEarthSensor,
+    FineSunSensor,
+    GNSS,
+    Gyroscope,
+    Magnetometer,
+)
 from GenADCS.backends.shared.plotting import (
     plot, SatelliteAttitudeQuaternionPlot, BodyAngularRatePlot,
     GyroscopePlot, MagnetometerPlot, StarTrackerPlot, CoarseSunSensorPlot,

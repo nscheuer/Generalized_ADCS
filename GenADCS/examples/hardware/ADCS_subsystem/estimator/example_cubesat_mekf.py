@@ -1,7 +1,6 @@
 """Run and plot the AttitudeMEKF with Keplerian + RK4 propagation."""
 
 import sys
-from importlib import import_module
 from pathlib import Path
 
 import numpy as np
@@ -35,37 +34,35 @@ def run_example(*, backend=backend, progress=False):
 
     if backend not in ("cpp", "python", "rust"):
         raise ValueError("backend must be 'cpp', 'python', or 'rust'")
-    AttitudeMEKF = import_module(
-        f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator"
-    ).AttitudeMEKF
-    config = import_module(f"GenADCS.backends.{backend}.config")
-    environment_backend = import_module(f"GenADCS.backends.{backend}.environment")
-    hardware = import_module(f"GenADCS.backends.{backend}.hardware")
-    adcs_backend = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem")
-    sensors = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.sensors")
-    propagation = import_module(f"GenADCS.backends.{backend}.propagation")
-    simulate_backend = import_module(f"GenADCS.backends.{backend}.simulate")
-    solver_backend = import_module(f"GenADCS.backends.{backend}.solver")
-    state_backend = import_module(f"GenADCS.backends.{backend}.state")
+    from GenADCS import (
+        ADCSSubsystem,
+        AttitudeSolver,
+        AttitudeState,
+        DE421,
+        DynamicsConfig,
+        Earth,
+        Environment,
+        IGRF14,
+        KeplerianOrbitalPropagator,
+        OrbitalSolver,
+        OrbitalState,
+        RK4AttitudePropagator,
+        ResultsFormat,
+        Satellite,
+        SatelliteGeometry,
+        Solver,
+        State,
+        simulate,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+        CoarseSunSensor,
+        FineEarthSensor,
+        FineSunSensor,
+        Gyroscope,
+        Magnetometer,
+    )
 
-    DynamicsConfig = config.DynamicsConfig
-    DE421, Earth, Environment = environment_backend.DE421, environment_backend.Earth, environment_backend.Environment
-    Satellite, SatelliteGeometry = hardware.Satellite, hardware.SatelliteGeometry
-    ADCSSubsystem = adcs_backend.ADCSSubsystem
-    Gyroscope, Magnetometer = sensors.Gyroscope, sensors.Magnetometer
-    CoarseSunSensor, FineSunSensor, FineEarthSensor = (
-        sensors.CoarseSunSensor, sensors.FineSunSensor, sensors.FineEarthSensor
-    )
-    KeplerianOrbitalPropagator, RK4AttitudePropagator = (
-        propagation.KeplerianOrbitalPropagator, propagation.RK4AttitudePropagator
-    )
-    ResultsFormat, simulate = simulate_backend.ResultsFormat, simulate_backend.simulate
-    AttitudeSolver, OrbitalSolver, Solver = (
-        solver_backend.AttitudeSolver, solver_backend.OrbitalSolver, solver_backend.Solver
-    )
-    AttitudeState, OrbitalState, State = (
-        state_backend.AttitudeState, state_backend.OrbitalState, state_backend.State
-    )
 
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     true_rate = np.array([0.01, -0.015, 0.02])
@@ -129,7 +126,7 @@ def run_example(*, backend=backend, progress=False):
     )
     return simulate(
         satellite,
-        Environment(planetary_body=Earth(), ephemeris=DE421(), magnetic_field=import_module(f"GenADCS.backends.{backend}.environment").IGRF14()),
+        Environment(planetary_body=Earth(), ephemeris=DE421(), magnetic_field=IGRF14()),
         DynamicsConfig(forces=[], torques=[]),
         state,
         solver,

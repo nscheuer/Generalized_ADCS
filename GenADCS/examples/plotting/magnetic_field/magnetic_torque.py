@@ -10,7 +10,6 @@ backed = "python"
 if backed not in ("rust", "cpp", "python"):
     raise ValueError("backed must be rust, cpp, or python")
 
-from importlib import import_module
 
 from pathlib import Path
 import sys
@@ -20,29 +19,22 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-_config = import_module(f"GenADCS.backends.{backed}.config")
-DynamicsConfig = _config.DynamicsConfig
-_dynamics = import_module(f"GenADCS.backends.{backed}.dynamics")
-ZonalForceModel = _dynamics.ZonalForceModel
-StaticResidualDipoleModel = _dynamics.StaticResidualDipoleModel
-_environment = import_module(f"GenADCS.backends.{backed}.environment")
-Earth = _environment.Earth
-Environment = _environment.Environment
-IGRF14 = import_module(f"GenADCS.backends.{backed}.environment.magnetic_field_model").IGRF14
-_hardware = import_module(f"GenADCS.backends.{backed}.hardware")
-Satellite = _hardware.Satellite
-SatelliteGeometry = _hardware.SatelliteGeometry
-_propagation = import_module(f"GenADCS.backends.{backed}.propagation")
-CoupledDOP853Propagator = _propagation.CoupledDOP853Propagator
-_simulate = import_module(f"GenADCS.backends.{backed}.simulate")
-ResultsFormat = _simulate.ResultsFormat
-simulate = _simulate.simulate
-_solver = import_module(f"GenADCS.backends.{backed}.solver")
-CoupledSolver = _solver.CoupledSolver
-_state = import_module(f"GenADCS.backends.{backed}.state")
-AttitudeState = _state.AttitudeState
-OrbitalState = _state.OrbitalState
-State = _state.State
+from GenADCS import (
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledSolver,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    IGRF14,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import StaticResidualDipoleModel, ZonalForceModel
 from GenADCS.backends.shared.plotting import MagneticTorquePlot, plot
 
 
@@ -67,6 +59,7 @@ def main():
     result = simulate(
         satellite, environment, dynamics, state, solver,
         resultsformat=ResultsFormat(satellite_attitude=False, satellite_rate=False, satellite_wheel_momenta=False, magnetic_torque=True),
+        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed],
     )
     fig, _ = plot(
         result,

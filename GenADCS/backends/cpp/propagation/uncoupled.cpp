@@ -283,8 +283,7 @@ SeparateSimulation simulate_uncoupled(
     if (completed % chunk_steps == 0 || completed * dt >= tf) {
       const double seconds = std::chrono::duration<double>(
           std::chrono::steady_clock::now() - started).count();
-      std::cerr << "\rRunning Keplerian + "
-                << (attitude_mode == "rk4" ? "RK4" : "reference") << ": " << completed
+      std::cerr << "\rRunning C++ (native): " << completed
                 << "/" << static_cast<std::size_t>(std::ceil(tf / dt))
                 << " steps (" << completed / std::max(seconds, 1e-9)
                 << " step/s)" << std::flush;
@@ -382,7 +381,7 @@ SeparateSimulation simulate_coupled(
     if (completed - reported >= chunk_steps || completed * dt >= tf) {
       const double seconds = std::chrono::duration<double>(
           std::chrono::steady_clock::now() - started).count();
-      std::cerr << "\rRunning coupled " << (adaptive ? "DOP853" : "RK4")
+      std::cerr << "\rRunning C++ (native)"
                 << ": " << completed << "/"
                 << static_cast<std::size_t>(std::ceil(tf / dt))
                 << " steps (" << completed / std::max(seconds, 1e-9)

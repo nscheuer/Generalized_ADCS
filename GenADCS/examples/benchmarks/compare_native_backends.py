@@ -5,36 +5,54 @@ Object construction and warmup are excluded; integration and result recording ar
 """
 import argparse
 import gc
-from importlib import import_module
 import json
 from statistics import median
 from time import perf_counter
 
 import numpy as np
 
+from GenADCS import (
+    AttitudeSolver,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    KeplerianOrbitalPropagator,
+    NRLMSISE00,
+    OrbitalSolver,
+    OrbitalState,
+    RK4AttitudePropagator,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import ZonalForceModel
+from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
+
 
 def workload(backend, case, steps):
-    def module(name):
-        return import_module(f"GenADCS.backends.{backend}.{name}")
-    states, hardware, env = module("state"), module("hardware"), module("environment")
-    config, propagation, solvers = module("config"), module("propagation"), module("solver")
-    geometry = hardware.SatelliteGeometry(mass=12.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
-    satellite = hardware.Satellite(geometry=geometry)
-    environment = env.Environment(planetary_body=env.Earth(), atmosphere=env.NRLMSISE00(), ephemeris=env.DE421())
-    forces = [module("dynamics").ZonalForceModel(geometry, environment, degrees=(2,))] if case.startswith("coupled") else []
-    dynamics = config.DynamicsConfig(forces=forces, torques=[])
-    state = states.State(
-        attitude=states.AttitudeState(orientation=(1., 0., 0., 0.), rates=(.01, -.015, .02)),
-        orbit=states.OrbitalState.from_cartesian(position=(6878137., 0., 0.), velocity=(0., 7612.6, 0.), julian_date=2461000.5),
+    geometry = SatelliteGeometry(mass=12.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
+    satellite = Satellite(geometry=geometry)
+    environment = Environment(planetary_body=Earth(), atmosphere=NRLMSISE00(), ephemeris=DE421())
+    forces = [ZonalForceModel(geometry, environment, degrees=(2,))] if case.startswith("coupled") else []
+    dynamics = DynamicsConfig(forces=forces, torques=[])
+    state = State(
+        attitude=AttitudeState(orientation=(1., 0., 0., 0.), rates=(.01, -.015, .02)),
+        orbit=OrbitalState.from_cartesian(position=(6878137., 0., 0.), velocity=(0., 7612.6, 0.), julian_date=2461000.5),
     )
     dt = .25
     if case.startswith("coupled"):
-        cls = propagation.CoupledRK4Propagator if case == "coupled_rk4" else propagation.CoupledDOP853Propagator
-        solver = solvers.CoupledSolver(cls(dt=dt), tf=steps*dt, progress=False)
+        cls = CoupledRK4Propagator if case == "coupled_rk4" else CoupledDOP853Propagator
+        solver = CoupledSolver(cls(dt=dt), tf=steps*dt, progress=False)
     else:
-        attitude = propagation.RK4AttitudePropagator(dt=dt) if case == "separate_rk4" else propagation.ReferenceAttitudePropagator(dt=dt, mode="sun-pointing")
-        solver = solvers.Solver(orbital=solvers.OrbitalSolver(propagation.KeplerianOrbitalPropagator(dt=dt)), attitude=solvers.AttitudeSolver(attitude), tf=steps*dt, progress=False)
-    simulate = module("simulate").simulate
+        attitude = RK4AttitudePropagator(dt=dt) if case == "separate_rk4" else ReferenceAttitudePropagator(dt=dt, mode="sun-pointing")
+        solver = Solver(orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt=dt)), attitude=AttitudeSolver(attitude), tf=steps*dt, progress=False)
     def run():
         result = simulate(satellite, environment, dynamics, state, solver, backend={"rust": "rust", "cpp": "C"}[backend])
         times = result.satellites["sat_000"].times_s

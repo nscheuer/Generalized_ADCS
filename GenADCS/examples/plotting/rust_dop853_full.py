@@ -13,8 +13,6 @@ backed = "rust"
 if backed not in ("rust", "cpp", "python"):
     raise ValueError("backed must be rust, cpp, or python")
 
-from importlib import import_module
-
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -24,39 +22,34 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-_config = import_module(f"GenADCS.backends.{backed}.config")
-DynamicsConfig = _config.DynamicsConfig
-_dynamics = import_module(f"GenADCS.backends.{backed}.dynamics")
-ZonalForceModel = _dynamics.ZonalForceModel
-ProjectedAreaDragForceModel = _dynamics.ProjectedAreaDragForceModel
-ProjectedAreaDragTorqueModel = _dynamics.ProjectedAreaDragTorqueModel
-ProjectedAreaSRPForceModel = _dynamics.ProjectedAreaSRPForceModel
-ProjectedAreaSRPTorqueModel = _dynamics.ProjectedAreaSRPTorqueModel
-LunisolarForceModel = _dynamics.LunisolarForceModel
-StaticGravityGradientModel = _dynamics.StaticGravityGradientModel
-StaticResidualDipoleModel = _dynamics.StaticResidualDipoleModel
-_environment = import_module(f"GenADCS.backends.{backed}.environment")
-DE421 = _environment.DE421
-Earth = _environment.Earth
-Environment = _environment.Environment
-NRLMSISE00 = _environment.NRLMSISE00
-_environment_magnetic_field_model = import_module(f"GenADCS.backends.{backed}.environment.magnetic_field_model")
-IGRF14 = _environment_magnetic_field_model.IGRF14
-_hardware = import_module(f"GenADCS.backends.{backed}.hardware")
-Satellite = _hardware.Satellite
-SatelliteGeometry = _hardware.SatelliteGeometry
-SatellitePanel = _hardware.SatellitePanel
-_propagation = import_module(f"GenADCS.backends.{backed}.propagation")
-CoupledDOP853Propagator = _propagation.CoupledDOP853Propagator
-_simulate = import_module(f"GenADCS.backends.{backed}.simulate")
-ResultsFormat = _simulate.ResultsFormat
-simulate = _simulate.simulate
-_solver = import_module(f"GenADCS.backends.{backed}.solver")
-CoupledSolver = _solver.CoupledSolver
-_state = import_module(f"GenADCS.backends.{backed}.state")
-AttitudeState = _state.AttitudeState
-OrbitalState = _state.OrbitalState
-State = _state.State
+from GenADCS import (
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledSolver,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    IGRF14,
+    NRLMSISE00,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    SatellitePanel,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import (
+    LunisolarForceModel,
+    ProjectedAreaDragForceModel,
+    ProjectedAreaDragTorqueModel,
+    ProjectedAreaSRPForceModel,
+    ProjectedAreaSRPTorqueModel,
+    StaticGravityGradientModel,
+    StaticResidualDipoleModel,
+    ZonalForceModel,
+)
 from GenADCS.backends.shared.plotting import (
     plot, SatelliteAttitudeQuaternionPlot, BodyAngularRatePlot, PositionPlot,
     VelocityPlot, AltitudePlot, LatLonPlot, SunVectorPlot, EarthVectorPlot,

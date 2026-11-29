@@ -112,7 +112,7 @@ void bind_integrate(py::module_ &m) {
          std::size_t every) {
         auto r = runtime_from_python(p);
         ProgressBar bar(progress, dt > 0 ? std::ceil(tf / dt) : 0,
-                        "Running coupled RK4");
+                        "Running C++ (native)");
         return output(integrate_rk4(y, jd, dt, tf, r, bar.callback(), every));
       },
       py::arg("y"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
@@ -125,7 +125,7 @@ void bind_integrate(py::module_ &m) {
          std::size_t every) {
         auto r = runtime_from_python(p);
         ProgressBar bar(progress, dt > 0 ? std::ceil(tf / dt) : 0,
-                        "Running coupled DOP853");
+                        "Running C++ (native)");
         return output(integrate_dop853(y, jd, dt, tf, r, rtol, atol, max_step,
                                        min_step, bar.callback(), every));
       },

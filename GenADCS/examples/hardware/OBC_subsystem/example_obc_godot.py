@@ -9,7 +9,6 @@ Run from the repository root with:
 ``venv/bin/python GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py``
 """
 
-from importlib import import_module
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -19,72 +18,68 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 BACKEND = "Rust"  # "Python", "C", or "Rust"
-_BACKEND_PKG = {"Python": "python", "C": "cpp", "Rust": "rust"}[BACKEND]
 
-_config = import_module(f"GenADCS.backends.{_BACKEND_PKG}.config")
-_dynamics = import_module(f"GenADCS.backends.{_BACKEND_PKG}.dynamics")
-_environment = import_module(f"GenADCS.backends.{_BACKEND_PKG}.environment")
-_hardware = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware")
-_adcs_sub = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware.ADCS_subsystem")
-_goals = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware.ADCS_subsystem.goals")
-_sensors = import_module(f"GenADCS.backends.{_BACKEND_PKG}.hardware.ADCS_subsystem.sensors")
-_propagation = import_module(f"GenADCS.backends.{_BACKEND_PKG}.propagation")
-_simulate = import_module(f"GenADCS.backends.{_BACKEND_PKG}.simulate")
-_solver = import_module(f"GenADCS.backends.{_BACKEND_PKG}.solver")
-_state = import_module(f"GenADCS.backends.{_BACKEND_PKG}.state")
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeSolver,
+    AttitudeState,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    IGRF14,
+    KeplerianOrbitalPropagator,
+    Magnetorquer,
+    OrbitalSolver,
+    OrbitalState,
+    RK4AttitudePropagator,
+    ReactionWheel,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    SatellitePanel,
+    Solver,
+    State,
+    WheelMomentumState,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import StaticGravityGradientModel
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    AngularRateMonitor,
+    AttitudeController,
+    BDot,
+    Completion,
+    FDIR,
+    InFOV,
+    L2Allocator,
+    MRPFeedbackLinearized,
+    Mode,
+    OBCStateMachine,
+    OBCSubsystem,
+    Passthrough,
+    Telecommand,
+    Transition,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    CoordinateGoal,
+    NadirGoal,
+    NoGoal,
+    SunGoal,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Accelerometer,
+    AutonomousStarTracker,
+    CoarseSunSensor,
+    FineEarthSensor,
+    FineSunSensor,
+    GNSS,
+    Gyroscope,
+    Magnetometer,
+)
 
-DynamicsConfig = _config.DynamicsConfig
-StaticGravityGradientModel = _dynamics.StaticGravityGradientModel
-DE421 = _environment.DE421
-Earth = _environment.Earth
-Environment = _environment.Environment
-IGRF14 = _environment.IGRF14
-ADCSMode = _hardware.ADCSMode
-ADCSStateMachine = _hardware.ADCSStateMachine
-ADCSSubsystem = _hardware.ADCSSubsystem
-AngularRateMonitor = _hardware.AngularRateMonitor
-AttitudeController = _hardware.AttitudeController
-AttitudeMEKF = _adcs_sub.AttitudeMEKF
-BDot = _hardware.BDot
-Completion = _hardware.Completion
-FDIR = _hardware.FDIR
-InFOV = _hardware.InFOV
-L2Allocator = _hardware.L2Allocator
-MRPFeedbackLinearized = _hardware.MRPFeedbackLinearized
-Magnetorquer = _hardware.Magnetorquer
-Mode = _hardware.Mode
-OBCStateMachine = _hardware.OBCStateMachine
-OBCSubsystem = _hardware.OBCSubsystem
-Passthrough = _hardware.Passthrough
-ReactionWheel = _hardware.ReactionWheel
-Satellite = _hardware.Satellite
-SatelliteGeometry = _hardware.SatelliteGeometry
-SatellitePanel = _hardware.SatellitePanel
-Telecommand = _hardware.Telecommand
-Transition = _hardware.Transition
-CoordinateGoal = _goals.CoordinateGoal
-NadirGoal = _goals.NadirGoal
-NoGoal = _goals.NoGoal
-SunGoal = _goals.SunGoal
-Accelerometer = _sensors.Accelerometer
-AutonomousStarTracker = _sensors.AutonomousStarTracker
-CoarseSunSensor = _sensors.CoarseSunSensor
-FineEarthSensor = _sensors.FineEarthSensor
-FineSunSensor = _sensors.FineSunSensor
-GNSS = _sensors.GNSS
-Gyroscope = _sensors.Gyroscope
-Magnetometer = _sensors.Magnetometer
-KeplerianOrbitalPropagator = _propagation.KeplerianOrbitalPropagator
-RK4AttitudePropagator = _propagation.RK4AttitudePropagator
-ResultsFormat = _simulate.ResultsFormat
-simulate = _simulate.simulate
-AttitudeSolver = _solver.AttitudeSolver
-OrbitalSolver = _solver.OrbitalSolver
-Solver = _solver.Solver
-AttitudeState = _state.AttitudeState
-OrbitalState = _state.OrbitalState
-State = _state.State
-WheelMomentumState = _state.WheelMomentumState
 from GenADCS.backends.shared.plotting import (
     ADCSModePlot,
     AbsoluteKnowledgeErrorQuaternionPlot,

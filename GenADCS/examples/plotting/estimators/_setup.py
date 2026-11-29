@@ -6,7 +6,6 @@ backed = "python"
 if backed not in ("rust", "cpp", "python"):
     raise ValueError("backed must be rust, cpp, or python")
 
-from importlib import import_module
 
 import numpy as np
 
@@ -14,32 +13,27 @@ import numpy as np
 def run_example(progress=True, backed=backed):
     if backed not in ("rust", "cpp", "python"):
         raise ValueError("backed must be rust, cpp, or python")
-    _config = import_module(f"GenADCS.backends.{backed}.config")
-    DynamicsConfig = _config.DynamicsConfig
-    _environment = import_module(f"GenADCS.backends.{backed}.environment")
-    DE421 = _environment.DE421
-    Earth = _environment.Earth
-    Environment = _environment.Environment
-    _hardware = import_module(f"GenADCS.backends.{backed}.hardware")
-    Satellite = _hardware.Satellite
-    SatelliteGeometry = _hardware.SatelliteGeometry
-    _hardware_ADCS_subsystem = import_module(f"GenADCS.backends.{backed}.hardware.ADCS_subsystem")
-    ADCSSubsystem = _hardware_ADCS_subsystem.ADCSSubsystem
-    AttitudeMEKF = _hardware_ADCS_subsystem.AttitudeMEKF
-    _hardware_ADCS_subsystem_sensors = import_module(f"GenADCS.backends.{backed}.hardware.ADCS_subsystem.sensors")
-    AutonomousStarTracker = _hardware_ADCS_subsystem_sensors.AutonomousStarTracker
-    Gyroscope = _hardware_ADCS_subsystem_sensors.Gyroscope
-    _propagation = import_module(f"GenADCS.backends.{backed}.propagation")
-    CoupledRK4Propagator = _propagation.CoupledRK4Propagator
-    _simulate = import_module(f"GenADCS.backends.{backed}.simulate")
-    ResultsFormat = _simulate.ResultsFormat
-    simulate = _simulate.simulate
-    _solver = import_module(f"GenADCS.backends.{backed}.solver")
-    CoupledSolver = _solver.CoupledSolver
-    _state = import_module(f"GenADCS.backends.{backed}.state")
-    AttitudeState = _state.AttitudeState
-    OrbitalState = _state.OrbitalState
-    State = _state.State
+    from GenADCS import (
+        ADCSSubsystem,
+        AttitudeState,
+        CoupledRK4Propagator,
+        CoupledSolver,
+        DE421,
+        DynamicsConfig,
+        Earth,
+        Environment,
+        OrbitalState,
+        ResultsFormat,
+        Satellite,
+        SatelliteGeometry,
+        State,
+        simulate,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+        AutonomousStarTracker,
+        Gyroscope,
+    )
 
     identity = np.array([1., 0., 0., 0.])
     rate = np.array([.01, -.015, .02])
@@ -63,4 +57,4 @@ def run_example(progress=True, backed=backed):
                     measurement_innovation_covariance=True,
                     normalized_innovation_squared=True,
                     normalized_estimation_error_squared=True,
-                    measurement_residual=True, kalman_gain=True))
+                    measurement_residual=True, kalman_gain=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed])

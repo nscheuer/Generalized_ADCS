@@ -7,7 +7,6 @@ The default run uses 4,000,000 intervals and the same 0.25 s timestep as
 the coupled benchmark's J2 force is therefore absent from this run.
 """
 
-from importlib import import_module
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -22,30 +21,25 @@ backend = "python"
 if backend not in ("rust", "cpp", "python"):
     raise ValueError("backend must be rust, cpp, or python")
 
-_state = import_module(f"GenADCS.backends.{backend}.state")
-AttitudeState = _state.AttitudeState
-OrbitalState = _state.OrbitalState
-State = _state.State
-_hardware = import_module(f"GenADCS.backends.{backend}.hardware")
-Satellite = _hardware.Satellite
-SatelliteGeometry = _hardware.SatelliteGeometry
-_environment = import_module(f"GenADCS.backends.{backend}.environment")
-DE421 = _environment.DE421
-Earth = _environment.Earth
-Environment = _environment.Environment
-NRLMSISE00 = _environment.NRLMSISE00
-_config = import_module(f"GenADCS.backends.{backend}.config")
-DynamicsConfig = _config.DynamicsConfig
-_propagation = import_module(f"GenADCS.backends.{backend}.propagation")
-KeplerianOrbitalPropagator = _propagation.KeplerianOrbitalPropagator
-ReferenceAttitudePropagator = _propagation.ReferenceAttitudePropagator
-_solver = import_module(f"GenADCS.backends.{backend}.solver")
-AttitudeSolver = _solver.AttitudeSolver
-OrbitalSolver = _solver.OrbitalSolver
-Solver = _solver.Solver
-_simulate = import_module(f"GenADCS.backends.{backend}.simulate")
-simulate = _simulate.simulate
-ResultsFormat = _simulate.ResultsFormat
+from GenADCS import (
+    AttitudeSolver,
+    AttitudeState,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    KeplerianOrbitalPropagator,
+    NRLMSISE00,
+    OrbitalSolver,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
 
 
 def main(steps: int = 4_000_000):

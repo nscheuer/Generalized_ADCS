@@ -3,7 +3,6 @@
 # Select the backend for this example: "rust", "cpp", or "python".
 backend = "python"
 
-from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -22,32 +21,21 @@ from GenADCS.backends.shared.plotting import (
 def run_example(*, multi_sensor: bool = True, show: bool = True, backend: str = backend):
     if backend not in ("rust", "cpp", "python"):
         raise ValueError("backend must be rust, cpp, or python")
-    _config = import_module(f"GenADCS.backends.{backend}.config")
-    DynamicsConfig = _config.DynamicsConfig
-    _environment = import_module(f"GenADCS.backends.{backend}.environment")
+    from GenADCS import CoupledRK4Propagator, CoupledSolver, DynamicsConfig
     DE421, Earth, Environment, IGRF14 = (
         _environment.DE421,
         _environment.Earth,
         _environment.Environment,
         _environment.IGRF14,
     )
-    _hardware = import_module(f"GenADCS.backends.{backend}.hardware")
     Satellite, SatelliteGeometry = _hardware.Satellite, _hardware.SatelliteGeometry
-    _adcs = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem")
     ADCSSubsystem, AugmentedAttitudeSRUKF = _adcs.ADCSSubsystem, _adcs.AugmentedAttitudeSRUKF
-    _sensors = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.sensors")
     AutonomousStarTracker, Gyroscope, Magnetometer = (
         _sensors.AutonomousStarTracker,
         _sensors.Gyroscope,
         _sensors.Magnetometer,
     )
-    _propagation = import_module(f"GenADCS.backends.{backend}.propagation")
-    CoupledRK4Propagator = _propagation.CoupledRK4Propagator
-    _simulate = import_module(f"GenADCS.backends.{backend}.simulate")
     ResultsFormat, simulate = _simulate.ResultsFormat, _simulate.simulate
-    _solver = import_module(f"GenADCS.backends.{backend}.solver")
-    CoupledSolver = _solver.CoupledSolver
-    _state = import_module(f"GenADCS.backends.{backend}.state")
     AttitudeState, OrbitalState, State = (
         _state.AttitudeState,
         _state.OrbitalState,

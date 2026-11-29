@@ -247,7 +247,7 @@ where
     let total_steps = full + usize::from(remainder > 0.);
     let mut bar = if progress {
         Some(NativeProgress::new(
-            "Running coupled RK4",
+            "Running Rust (native)",
             Some(total_steps),
             None,
             dt,
@@ -448,7 +448,7 @@ where
     let mut trials = 0usize;
     let mut bar = if progress {
         Some(NativeProgress::new(
-            "Running coupled DOP853",
+            "Running Rust (native)",
             Some((tf / dt).ceil() as usize),
             None,
             dt,
