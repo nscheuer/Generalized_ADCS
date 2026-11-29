@@ -20,8 +20,10 @@ SimulationSampler::SimulationSampler(
   batched_ukf_ = dynamic_cast<const est::AttitudeBatchedUKF *>(estimator_);
   srukf_ = dynamic_cast<const est::AttitudeSequentialSRUKF *>(estimator_);
   aug_mekf_ = dynamic_cast<const est::AugmentedAttitudeMEKF *>(estimator_);
-  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ &&
-      !dynamic_cast<const est::AttitudeMEKF *>(estimator_))
+  aug_ukf_ = dynamic_cast<const est::AugmentedAttitudeUKF *>(estimator_);
+  aug_srukf_ = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(estimator_);
+  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ && !aug_ukf_ &&
+      !aug_srukf_ && !dynamic_cast<const est::AttitudeMEKF *>(estimator_))
     throw std::invalid_argument("unsupported native attitude estimator");
   estimate_ = estimator_->prepare();
   fields.insert(estimator_->record.begin(), estimator_->record.end());
@@ -110,9 +112,15 @@ SimulationSampler::SimulationSampler(
   }
   readings_.resize(total);
   if (estimator_) {
-    if (aug_mekf_) {
+    const bool is_augmented =
+        (aug_mekf_ != nullptr || aug_ukf_ != nullptr || aug_srukf_ != nullptr);
+    if (is_augmented) {
       aug_config_ =
-          aug_mekf_->build_augmented_config(devices_, runtime_.inertia);
+          aug_mekf_
+              ? aug_mekf_->build_augmented_config(devices_, runtime_.inertia)
+          : aug_ukf_
+              ? aug_ukf_->build_augmented_config(devices_, runtime_.inertia)
+              : aug_srukf_->build_augmented_config(devices_, runtime_.inertia);
       aug_estimate_ = {estimate_.quaternion, estimate_.rate,
                        aug_config_.aug_state, estimate_.covariance};
       if (aug_config_.aug_meta[3] == 1 && runtime_.magnetic_kind != 0 &&
@@ -126,7 +134,7 @@ SimulationSampler::SimulationSampler(
       }
     }
     auto diagnostics =
-        aug_mekf_
+        is_augmented
             ? est::AugmentedAttitudeMEKF::allocate_samples(
                   1, fields, aug_config_.aug_meta[0])
         : ekf_ ? est::AttitudeEKF::allocate_samples(1, fields)
@@ -182,7 +190,7 @@ void SimulationSampler::sample(const Vector &state, double time,
       device.reference = -pos;
   }
   try {
-    if (aug_mekf_) {
+    if (aug_mekf_ || aug_ukf_ || aug_srukf_) {
       Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
       Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
       for (Eigen::Index w_i = 0; w_i < runtime_.wheel_commands.size(); ++w_i) {
@@ -206,10 +214,24 @@ void SimulationSampler::sample(const Vector &state, double time,
         applied_torque +=
             mtq_dipole.cross(q_est.normalized().toRotationMatrix() * field);
       }
-      est::AugmentedAttitudeMEKF::update_sample(
-          aug_estimate_, estimator_->acceleration_psd, aug_config_,
-          applied_torque, wheel_momentum, field, time - previous_time_, state,
-          readings_, devices_, scratch_, 0);
+      if (aug_mekf_) {
+        est::AugmentedAttitudeMEKF::update_sample(
+            aug_estimate_, estimator_->acceleration_psd, aug_config_,
+            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            readings_, devices_, scratch_, 0);
+      } else if (aug_ukf_) {
+        est::AugmentedAttitudeUKF::update_sample(
+            aug_estimate_, estimator_->acceleration_psd, aug_config_,
+            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            readings_, devices_, scratch_, 0, aug_ukf_->alpha, aug_ukf_->beta,
+            aug_ukf_->kappa);
+      } else {
+        est::AugmentedAttitudeSRUKF::update_sample(
+            aug_estimate_, estimator_->acceleration_psd, aug_config_,
+            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            readings_, devices_, scratch_, 0, aug_srukf_->alpha,
+            aug_srukf_->beta, aug_srukf_->kappa);
+      }
       estimate_.quaternion = aug_estimate_.quaternion;
       estimate_.rate = aug_estimate_.rate;
       estimate_.covariance = aug_estimate_.covariance;

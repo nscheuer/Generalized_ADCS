@@ -10,6 +10,10 @@ pub mod attitude_sequential_ukf;
 mod attitude_sequential_ukf_py;
 pub mod augmented_attitude_mekf;
 mod augmented_attitude_mekf_py;
+pub mod augmented_attitude_srukf;
+mod augmented_attitude_srukf_py;
+pub mod augmented_attitude_ukf;
+mod augmented_attitude_ukf_py;
 pub mod base;
 mod base_py;
 pub mod direction_correction;
@@ -20,6 +24,8 @@ pub use attitude_mekf::AttitudeMEKF as NativeAttitudeMEKF;
 pub use attitude_sequential_srukf::AttitudeSequentialSRUKF as NativeAttitudeSequentialSRUKF;
 pub use attitude_sequential_ukf::AttitudeSequentialUKF as NativeAttitudeSequentialUKF;
 pub use augmented_attitude_mekf::AugmentedAttitudeMEKF as NativeAugmentedAttitudeMEKF;
+pub use augmented_attitude_srukf::AugmentedAttitudeSRUKF as NativeAugmentedAttitudeSRUKF;
+pub use augmented_attitude_ukf::AugmentedAttitudeUKF as NativeAugmentedAttitudeUKF;
 pub use base::AttitudeEstimator;
 pub use base::AttitudeEstimator as NativeAttitudeEstimator;
 pub use base_py::PyAttitudeEstimator;
@@ -52,5 +58,7 @@ pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_sequential_ukf_py::register(module)?;
     attitude_batched_ukf_py::register(module)?;
     attitude_sequential_srukf_py::register(module)?;
-    augmented_attitude_mekf_py::register(module)
+    augmented_attitude_mekf_py::register(module)?;
+    augmented_attitude_ukf_py::register(module)?;
+    augmented_attitude_srukf_py::register(module)
 }

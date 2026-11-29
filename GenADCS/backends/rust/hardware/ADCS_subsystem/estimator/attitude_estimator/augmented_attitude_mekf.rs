@@ -455,7 +455,7 @@ fn omega_dot(
     solve3(j, rhs).ok_or("inertia matrix is singular")
 }
 
-fn rk4_propagate_state(
+pub(crate) fn rk4_propagate_state(
     q: [f64; 4],
     w: [f64; 3],
     aug_state: &[f64],
@@ -822,7 +822,7 @@ pub fn correct_augmented(
     Ok((q_next, w_next, aug_next, sym_dyn(&reset_u, n_total)))
 }
 
-fn direction_measurement_with_bias(
+pub(crate) fn direction_measurement_with_bias(
     q: [f64; 4],
     index: usize,
     config: &SensorConfig,
@@ -1151,11 +1151,11 @@ pub fn step_diagnostics(
 
 // --- Math helpers ---
 
-fn norm4(q: [f64; 4]) -> f64 {
+pub(crate) fn norm4(q: [f64; 4]) -> f64 {
     q.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
-fn normalize(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn normalize(q: [f64; 4]) -> [f64; 4] {
     let n = norm4(q);
     if n == 0.0 {
         [1.0, 0.0, 0.0, 0.0]
@@ -1164,11 +1164,11 @@ fn normalize(q: [f64; 4]) -> [f64; 4] {
     }
 }
 
-fn conjugate(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn conjugate(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
 
-fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+pub(crate) fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [
         a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
         a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
@@ -1186,7 +1186,7 @@ fn quaternion_derivative(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
     ]
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -1198,7 +1198,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
+pub(crate) fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
     let angle = dot3(v, v).sqrt();
     if angle < 1e-12 {
         return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
@@ -1212,7 +1212,7 @@ fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
     ]
 }
 
-fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
+pub(crate) fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
     let mut q = normalize(q);
     if q[0] < 0.0 {
         q = q.map(|x| -x);
@@ -1226,7 +1226,7 @@ fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
     [v[0] * scale, v[1] * scale, v[2] * scale]
 }
 
-fn dcm(q: [f64; 4]) -> Mat3 {
+pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
     let q = normalize(q);
     let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
     [
@@ -1248,11 +1248,11 @@ fn dcm(q: [f64; 4]) -> Mat3 {
     ]
 }
 
-fn skew(v: [f64; 3]) -> Mat3 {
+pub(crate) fn skew(v: [f64; 3]) -> Mat3 {
     [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
-fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
     [
         a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
         a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
@@ -1329,7 +1329,7 @@ fn solve3(a: Mat3, b: [f64; 3]) -> Option<[f64; 3]> {
     Some(x)
 }
 
-fn identity_dyn(n: usize) -> Vec<f64> {
+pub(crate) fn identity_dyn(n: usize) -> Vec<f64> {
     let mut m = vec![0.0; n * n];
     for i in 0..n {
         m[i * n + i] = 1.0;
@@ -1337,7 +1337,7 @@ fn identity_dyn(n: usize) -> Vec<f64> {
     m
 }
 
-fn sym_dyn(a: &[f64], n: usize) -> Vec<f64> {
+pub(crate) fn sym_dyn(a: &[f64], n: usize) -> Vec<f64> {
     let mut out = vec![0.0; n * n];
     for i in 0..n {
         for j in 0..n {
@@ -1347,7 +1347,7 @@ fn sym_dyn(a: &[f64], n: usize) -> Vec<f64> {
     out
 }
 
-fn matmul_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], cols_b: usize) -> Vec<f64> {
+pub(crate) fn matmul_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], cols_b: usize) -> Vec<f64> {
     let mut out = vec![0.0; rows_a * cols_b];
     for i in 0..rows_a {
         for k in 0..cols_a {
@@ -1360,7 +1360,7 @@ fn matmul_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], cols_b: usize)
     out
 }
 
-fn matmul_nt_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], rows_b: usize) -> Vec<f64> {
+pub(crate) fn matmul_nt_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], rows_b: usize) -> Vec<f64> {
     let mut out = vec![0.0; rows_a * rows_b];
     for i in 0..rows_a {
         for j in 0..rows_b {
@@ -1374,7 +1374,7 @@ fn matmul_nt_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], rows_b: usi
     out
 }
 
-fn solve_linear_multi(a: &[f64], n: usize, rhs: &[f64], rhs_cols: usize) -> Option<Vec<f64>> {
+pub(crate) fn solve_linear_multi(a: &[f64], n: usize, rhs: &[f64], rhs_cols: usize) -> Option<Vec<f64>> {
     let mut mat = a.to_vec();
     let mut b = rhs.to_vec();
     for col in 0..n {

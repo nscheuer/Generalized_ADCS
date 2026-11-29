@@ -7,9 +7,13 @@ from .attitude_estimator import (
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
     AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
     Sensor,
     sample,
     sample_augmented_mekf,
+    sample_augmented_srukf,
+    sample_augmented_ukf,
     sample_batched_ukf,
     sample_ekf,
     sample_srukf,
@@ -18,7 +22,10 @@ from .attitude_estimator import (
 
 
 def sample_estimator(times, vectors, rows, adcs, interval, format, satellite=None, environment=None):
-    is_augmented = isinstance(adcs.estimator, AugmentedAttitudeMEKF)
+    is_augmented = isinstance(
+        adcs.estimator,
+        (AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
+    )
     if isinstance(adcs.estimator, AttitudeMEKF):
         sampler = sample
     elif isinstance(adcs.estimator, AttitudeEKF):
@@ -29,8 +36,12 @@ def sample_estimator(times, vectors, rows, adcs, interval, format, satellite=Non
         sampler = sample_batched_ukf
     elif isinstance(adcs.estimator, AttitudeSequentialSRUKF):
         sampler = sample_srukf
-    elif is_augmented:
+    elif isinstance(adcs.estimator, AugmentedAttitudeMEKF):
         sampler = sample_augmented_mekf
+    elif isinstance(adcs.estimator, AugmentedAttitudeUKF):
+        sampler = sample_augmented_ukf
+    elif isinstance(adcs.estimator, AugmentedAttitudeSRUKF):
+        sampler = sample_augmented_srukf
     else:
         raise TypeError(f"unsupported estimator: {type(adcs.estimator).__name__}")
     fields = {name for name in (

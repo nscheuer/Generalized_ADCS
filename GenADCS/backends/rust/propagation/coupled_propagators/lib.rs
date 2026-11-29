@@ -46,6 +46,12 @@ mod attitude_sequential_srukf;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf.rs"]
 mod augmented_attitude_mekf;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.rs"]
+mod augmented_attitude_ukf;
+#[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf.rs"]
+mod augmented_attitude_srukf;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
 mod sensor_sampling;

@@ -9,7 +9,7 @@ use super::augmented_attitude_mekf::{
 use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
 use super::base_py::PyAttitudeEstimator;
 
-fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
+pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -25,7 +25,7 @@ fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
         .map_err(|_| PyValueError::new_err(format!("{label} must have shape ({N},)")))
 }
 
-fn dyn_vector(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<f64>> {
+pub(crate) fn dyn_vector(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<f64>> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -38,7 +38,7 @@ fn dyn_vector(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<f64>> 
     arr.call_method0("tolist")?.extract()
 }
 
-fn matrix<const R: usize, const C: usize>(
+pub(crate) fn matrix<const R: usize, const C: usize>(
     py: Python<'_>,
     value: &PyAny,
     label: &str,
@@ -56,7 +56,7 @@ fn matrix<const R: usize, const C: usize>(
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
 
-fn dyn_square_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<Vec<f64>>> {
+pub(crate) fn dyn_square_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<Vec<f64>>> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -69,7 +69,7 @@ fn dyn_square_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec
     arr.call_method0("tolist")?.extract()
 }
 
-fn parse_acc_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
+pub(crate) fn parse_acc_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (acceleration_psd, "float64"))?;
@@ -81,7 +81,7 @@ fn parse_acc_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     }
 }
 
-fn parse_psd_spec(py: Python<'_>, value: Option<&PyAny>) -> PyResult<PsdSpec> {
+pub(crate) fn parse_psd_spec(py: Python<'_>, value: Option<&PyAny>) -> PyResult<PsdSpec> {
     let Some(v) = value else {
         return Ok(PsdSpec::Scalar(0.0));
     };
@@ -99,7 +99,7 @@ fn parse_psd_spec(py: Python<'_>, value: Option<&PyAny>) -> PyResult<PsdSpec> {
     }
 }
 
-fn parse_inertia_vec6(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 6]> {
+pub(crate) fn parse_inertia_vec6(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 6]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -120,7 +120,7 @@ fn parse_inertia_vec6(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 6]> {
     ))
 }
 
-fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+pub(crate) fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -418,7 +418,7 @@ impl PyAugmentedAttitudeMEKF {
     }
 }
 
-fn parse_meta(py: Python<'_>, value: &PyAny) -> PyResult<AugmentedMeta> {
+pub(crate) fn parse_meta(py: Python<'_>, value: &PyAny) -> PyResult<AugmentedMeta> {
     let arr: Vec<i64> = py
         .import("numpy")?
         .call_method1("asarray", (value, "int64"))?
@@ -439,7 +439,7 @@ fn parse_meta(py: Python<'_>, value: &PyAny) -> PyResult<AugmentedMeta> {
     })
 }
 
-fn flat_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<(Vec<f64>, usize)> {
+pub(crate) fn flat_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<(Vec<f64>, usize)> {
     let m = dyn_square_matrix(py, value, label)?;
     let n = m.len();
     let mut flat = Vec::with_capacity(n * n);

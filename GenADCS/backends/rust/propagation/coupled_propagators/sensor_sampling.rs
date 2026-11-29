@@ -9,6 +9,63 @@ use super::{
 use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
+fn extract_augmented_runtime_state(
+    py: Python<'_>,
+    e: &PyAny,
+    sensors: &PyAny,
+    inertia_py: &PyAny,
+) -> PyResult<super::augmented_attitude_mekf::AugmentedRuntimeState> {
+    let q = array::<4>(py, e, "quaternion")?;
+    let w = array::<3>(py, e, "rate")?;
+    let cov_rows: Vec<Vec<f64>> = e
+        .getattr("covariance")?
+        .call_method0("tolist")?
+        .extract()?;
+    let n_total = cov_rows.len();
+    let mut flat_cov = Vec::with_capacity(n_total * n_total);
+    for row in &cov_rows {
+        if row.len() != n_total {
+            return Err(PyValueError::new_err("covariance must be square"));
+        }
+        flat_cov.extend_from_slice(row);
+    }
+    let a = array::<9>(py, e, "acceleration_psd")?;
+    let acc_psd = std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j]));
+    let cfg_tuple = e.call_method1("build_augmented_config", (sensors, inertia_py))?;
+    let aug_state: Vec<f64> = cfg_tuple.get_item(0)?.call_method0("tolist")?.extract()?;
+    let aug_psd: Vec<f64> = cfg_tuple.get_item(1)?.call_method0("tolist")?.extract()?;
+    let meta_vec: Vec<i64> = cfg_tuple.get_item(2)?.call_method0("tolist")?.extract()?;
+    if meta_vec.len() != 8 {
+        return Err(PyValueError::new_err("invalid aug_meta length"));
+    }
+    let aug_meta = super::augmented_attitude_mekf::AugmentedMeta {
+        n_bias: meta_vec[0] as usize,
+        estimate_inertia: meta_vec[1] == 1,
+        idx_inertia: meta_vec[2] as usize,
+        estimate_residual_dipole: meta_vec[3] == 1,
+        idx_dipole: meta_vec[4] as usize,
+        estimate_external_torque: meta_vec[5] == 1,
+        idx_torque: meta_vec[6] as usize,
+        n_aug: meta_vec[7] as usize,
+    };
+    let sbm_rows: Vec<Vec<isize>> = cfg_tuple.get_item(3)?.call_method0("tolist")?.extract()?;
+    let sensor_bias_map: Vec<[isize; 2]> = sbm_rows.into_iter().map(|r| [r[0], r[1]]).collect();
+    let nom_j_rows: Vec<Vec<f64>> = cfg_tuple.get_item(4)?.call_method0("tolist")?.extract()?;
+    let nominal_inertia = std::array::from_fn(|i| std::array::from_fn(|j| nom_j_rows[i][j]));
+    Ok(super::augmented_attitude_mekf::AugmentedRuntimeState {
+        quaternion: q,
+        rate: w,
+        aug_state,
+        covariance: flat_cov,
+        n_total,
+        acceleration_psd: acc_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+    })
+}
+
 pub(super) fn build_sampler_and_runtime(
     py: Python<'_>,
     epoch: f64,
@@ -180,65 +237,38 @@ pub(super) fn build_sampler_and_runtime(
                     .map_err(PyValueError::new_err)?,
                 ))
             }
-            "AugmentedAttitudeMEKF" => {
-                let q = array::<4>(py, e, "quaternion")?;
-                let w = array::<3>(py, e, "rate")?;
-                let cov_rows: Vec<Vec<f64>> = e
-                    .getattr("covariance")?
-                    .call_method0("tolist")?
-                    .extract()?;
-                let n_total = cov_rows.len();
-                let mut flat_cov = Vec::with_capacity(n_total * n_total);
-                for row in &cov_rows {
-                    if row.len() != n_total {
-                        return Err(PyValueError::new_err("covariance must be square"));
-                    }
-                    flat_cov.extend_from_slice(row);
-                }
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let acc_psd = std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j]));
-                let cfg_tuple = e.call_method1(
-                    "build_augmented_config",
-                    (sensors, runtime_py.getattr("inertia")?),
+            "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
+                extract_augmented_runtime_state(py, e, sensors, runtime_py.getattr("inertia")?)?,
+            )),
+            "AugmentedAttitudeUKF" => {
+                let base = extract_augmented_runtime_state(
+                    py,
+                    e,
+                    sensors,
+                    runtime_py.getattr("inertia")?,
                 )?;
-                let aug_state: Vec<f64> = cfg_tuple.get_item(0)?.call_method0("tolist")?.extract()?;
-                let aug_psd: Vec<f64> = cfg_tuple.get_item(1)?.call_method0("tolist")?.extract()?;
-                let meta_vec: Vec<i64> = cfg_tuple.get_item(2)?.call_method0("tolist")?.extract()?;
-                if meta_vec.len() != 8 {
-                    return Err(PyValueError::new_err("invalid aug_meta length"));
-                }
-                let aug_meta = super::augmented_attitude_mekf::AugmentedMeta {
-                    n_bias: meta_vec[0] as usize,
-                    estimate_inertia: meta_vec[1] == 1,
-                    idx_inertia: meta_vec[2] as usize,
-                    estimate_residual_dipole: meta_vec[3] == 1,
-                    idx_dipole: meta_vec[4] as usize,
-                    estimate_external_torque: meta_vec[5] == 1,
-                    idx_torque: meta_vec[6] as usize,
-                    n_aug: meta_vec[7] as usize,
-                };
-                let sbm_rows: Vec<Vec<isize>> =
-                    cfg_tuple.get_item(3)?.call_method0("tolist")?.extract()?;
-                let sensor_bias_map: Vec<[isize; 2]> = sbm_rows
-                    .into_iter()
-                    .map(|r| [r[0], r[1]])
-                    .collect();
-                let nom_j_rows: Vec<Vec<f64>> =
-                    cfg_tuple.get_item(4)?.call_method0("tolist")?.extract()?;
-                let nominal_inertia =
-                    std::array::from_fn(|i| std::array::from_fn(|j| nom_j_rows[i][j]));
-                Some(EstimateState::AugmentedMekf(
-                    super::augmented_attitude_mekf::AugmentedRuntimeState {
-                        quaternion: q,
-                        rate: w,
-                        aug_state,
-                        covariance: flat_cov,
-                        n_total,
-                        acceleration_psd: acc_psd,
-                        aug_psd,
-                        aug_meta,
-                        sensor_bias_map,
-                        nominal_inertia,
+                Some(EstimateState::AugmentedUkf(
+                    super::augmented_attitude_ukf::AugmentedUkfRuntimeState {
+                        base,
+                        alpha: e.getattr("alpha")?.extract()?,
+                        beta: e.getattr("beta")?.extract()?,
+                        kappa: e.getattr("kappa")?.extract()?,
+                    },
+                ))
+            }
+            "AugmentedAttitudeSRUKF" => {
+                let base = extract_augmented_runtime_state(
+                    py,
+                    e,
+                    sensors,
+                    runtime_py.getattr("inertia")?,
+                )?;
+                Some(EstimateState::AugmentedSrukf(
+                    super::augmented_attitude_srukf::AugmentedSrukfRuntimeState {
+                        base,
+                        alpha: e.getattr("alpha")?.extract()?,
+                        beta: e.getattr("beta")?.extract()?,
+                        kappa: e.getattr("kappa")?.extract()?,
                     },
                 ))
             }
@@ -259,10 +289,10 @@ pub(super) fn build_sampler_and_runtime(
                 .map_err(PyValueError::new_err)?,
         );
     }
-    let need_aug_mag = matches!(
-        estimate,
-        Some(EstimateState::AugmentedMekf(ref aug)) if aug.aug_meta.estimate_residual_dipole
-    );
+    let need_aug_mag = estimate
+        .as_ref()
+        .and_then(|e| e.aug_meta())
+        .is_some_and(|m| m.estimate_residual_dipole);
     if (counts[1] > 0 || need_aug_mag) && r.magnetic.is_none() {
         let mag_kind = runtime_py.getattr("magnetic_kind")?.extract::<i32>()?;
         if mag_kind == 1 {
@@ -344,8 +374,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
                     .into_pyarray(py),
             )?;
         }
-        if let EstimateState::AugmentedMekf(ref aug) = est {
-            let m = &aug.aug_meta;
+        if let Some(m) = est.aug_meta() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             if m.n_bias > 0 {
                 aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
@@ -537,6 +566,8 @@ pub fn sample_sensors(
         BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
         Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
         AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
+        AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
+        AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
     }
     let mut estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
@@ -632,65 +663,38 @@ pub fn sample_sensors(
                     .map_err(PyValueError::new_err)?,
                 ))
             }
-            "AugmentedAttitudeMEKF" => {
-                let q = array::<4>(py, e, "quaternion")?;
-                let w = array::<3>(py, e, "rate")?;
-                let cov_rows: Vec<Vec<f64>> = e
-                    .getattr("covariance")?
-                    .call_method0("tolist")?
-                    .extract()?;
-                let n_total = cov_rows.len();
-                let mut flat_cov = Vec::with_capacity(n_total * n_total);
-                for row in &cov_rows {
-                    if row.len() != n_total {
-                        return Err(PyValueError::new_err("covariance must be square"));
-                    }
-                    flat_cov.extend_from_slice(row);
-                }
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let acc_psd = std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j]));
-                let cfg_tuple = e.call_method1(
-                    "build_augmented_config",
-                    (sensors, runtime.getattr("inertia")?),
+            "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
+                extract_augmented_runtime_state(py, e, sensors, runtime.getattr("inertia")?)?,
+            )),
+            "AugmentedAttitudeUKF" => {
+                let base = extract_augmented_runtime_state(
+                    py,
+                    e,
+                    sensors,
+                    runtime.getattr("inertia")?,
                 )?;
-                let aug_state: Vec<f64> = cfg_tuple.get_item(0)?.call_method0("tolist")?.extract()?;
-                let aug_psd: Vec<f64> = cfg_tuple.get_item(1)?.call_method0("tolist")?.extract()?;
-                let meta_vec: Vec<i64> = cfg_tuple.get_item(2)?.call_method0("tolist")?.extract()?;
-                if meta_vec.len() != 8 {
-                    return Err(PyValueError::new_err("invalid aug_meta length"));
-                }
-                let aug_meta = super::augmented_attitude_mekf::AugmentedMeta {
-                    n_bias: meta_vec[0] as usize,
-                    estimate_inertia: meta_vec[1] == 1,
-                    idx_inertia: meta_vec[2] as usize,
-                    estimate_residual_dipole: meta_vec[3] == 1,
-                    idx_dipole: meta_vec[4] as usize,
-                    estimate_external_torque: meta_vec[5] == 1,
-                    idx_torque: meta_vec[6] as usize,
-                    n_aug: meta_vec[7] as usize,
-                };
-                let sbm_rows: Vec<Vec<isize>> =
-                    cfg_tuple.get_item(3)?.call_method0("tolist")?.extract()?;
-                let sensor_bias_map: Vec<[isize; 2]> = sbm_rows
-                    .into_iter()
-                    .map(|r| [r[0], r[1]])
-                    .collect();
-                let nom_j_rows: Vec<Vec<f64>> =
-                    cfg_tuple.get_item(4)?.call_method0("tolist")?.extract()?;
-                let nominal_inertia =
-                    std::array::from_fn(|i| std::array::from_fn(|j| nom_j_rows[i][j]));
-                Some(EstimateState::AugmentedMekf(
-                    super::augmented_attitude_mekf::AugmentedRuntimeState {
-                        quaternion: q,
-                        rate: w,
-                        aug_state,
-                        covariance: flat_cov,
-                        n_total,
-                        acceleration_psd: acc_psd,
-                        aug_psd,
-                        aug_meta,
-                        sensor_bias_map,
-                        nominal_inertia,
+                Some(EstimateState::AugmentedUkf(
+                    super::augmented_attitude_ukf::AugmentedUkfRuntimeState {
+                        base,
+                        alpha: e.getattr("alpha")?.extract()?,
+                        beta: e.getattr("beta")?.extract()?,
+                        kappa: e.getattr("kappa")?.extract()?,
+                    },
+                ))
+            }
+            "AugmentedAttitudeSRUKF" => {
+                let base = extract_augmented_runtime_state(
+                    py,
+                    e,
+                    sensors,
+                    runtime.getattr("inertia")?,
+                )?;
+                Some(EstimateState::AugmentedSrukf(
+                    super::augmented_attitude_srukf::AugmentedSrukfRuntimeState {
+                        base,
+                        alpha: e.getattr("alpha")?.extract()?,
+                        beta: e.getattr("beta")?.extract()?,
+                        kappa: e.getattr("kappa")?.extract()?,
                     },
                 ))
             }
@@ -719,6 +723,8 @@ pub fn sample_sensors(
     let est_width = match &estimate {
         Some(EstimateState::Ekf(_)) => 109,
         Some(EstimateState::AugmentedMekf(aug)) => 96 + aug.aug_state.len(),
+        Some(EstimateState::AugmentedUkf(aug)) => 96 + aug.base.aug_state.len(),
+        Some(EstimateState::AugmentedSrukf(aug)) => 96 + aug.base.aug_state.len(),
         Some(_) => 96,
         None => 0,
     };
@@ -1014,6 +1020,36 @@ pub fn sample_sensors(
                         }
                         EstimateState::AugmentedMekf(aug) => {
                             let values = super::augmented_attitude_mekf::step_diagnostics(
+                                aug,
+                                dt,
+                                &readings,
+                                &estimator_config,
+                                [0.0; 3],
+                                [0.0; 3],
+                                field,
+                            )
+                            .map_err(str::to_owned)?;
+                            for (j, v) in values.into_iter().enumerate() {
+                                estimates.as_mut().unwrap()[[row, j]] = v;
+                            }
+                        }
+                        EstimateState::AugmentedUkf(aug) => {
+                            let values = super::augmented_attitude_ukf::step_diagnostics(
+                                aug,
+                                dt,
+                                &readings,
+                                &estimator_config,
+                                [0.0; 3],
+                                [0.0; 3],
+                                field,
+                            )
+                            .map_err(str::to_owned)?;
+                            for (j, v) in values.into_iter().enumerate() {
+                                estimates.as_mut().unwrap()[[row, j]] = v;
+                            }
+                        }
+                        EstimateState::AugmentedSrukf(aug) => {
+                            let values = super::augmented_attitude_srukf::step_diagnostics(
                                 aug,
                                 dt,
                                 &readings,

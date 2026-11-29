@@ -11,8 +11,28 @@ from .sensors import GNSS
 
 __all__ = ["ADCSMode", "ADCSStateMachine", "ADCSSubsystem", "Accelerometer", "CoarseSunSensor", "FineEarthSensor", "FineSunSensor", "GNSS", "Gyroscope", "Magnetometer", "Magnetorquer", "ReactionWheel"]
 
-from .estimator import AttitudeBatchedUKF, AttitudeEKF, AttitudeEstimator, AttitudeMEKF, AttitudeSequentialSRUKF, AttitudeSequentialUKF, AugmentedAttitudeMEKF
-__all__ += ["AttitudeEstimator", "AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF", "AugmentedAttitudeMEKF"]
+from .estimator import (
+    AttitudeBatchedUKF,
+    AttitudeEKF,
+    AttitudeEstimator,
+    AttitudeMEKF,
+    AttitudeSequentialSRUKF,
+    AttitudeSequentialUKF,
+    AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
+)
+__all__ += [
+    "AttitudeEstimator",
+    "AttitudeMEKF",
+    "AttitudeEKF",
+    "AttitudeSequentialUKF",
+    "AttitudeBatchedUKF",
+    "AttitudeSequentialSRUKF",
+    "AugmentedAttitudeMEKF",
+    "AugmentedAttitudeUKF",
+    "AugmentedAttitudeSRUKF",
+]
 
 from .controllers import (
     Allocator,

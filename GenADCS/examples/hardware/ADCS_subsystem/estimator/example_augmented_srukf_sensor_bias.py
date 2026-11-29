@@ -1,5 +1,9 @@
 """Example: AugmentedAttitudeSRUKF estimating single and multiple sensor biases."""
 
+# Select the backend for this example: "rust", "cpp", or "python".
+backend = "python"
+
+from importlib import import_module
 from pathlib import Path
 import sys
 
@@ -7,22 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 import numpy as np
 
-from GenADCS.backends.python.config import DynamicsConfig
-from GenADCS.backends.python.environment import DE421, Earth, Environment, IGRF14
-from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
-from GenADCS.backends.python.hardware.ADCS_subsystem import (
-    ADCSSubsystem,
-    AugmentedAttitudeSRUKF,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
-    AutonomousStarTracker,
-    Gyroscope,
-    Magnetometer,
-)
-from GenADCS.backends.python.propagation import CoupledRK4Propagator
-from GenADCS.backends.python.simulate import ResultsFormat, simulate
-from GenADCS.backends.python.solver import CoupledSolver
-from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
 from GenADCS.backends.shared.plotting import (
     EstimatedAttitudePlot,
     EstimatedBiasPlot,
@@ -31,7 +19,41 @@ from GenADCS.backends.shared.plotting import (
 )
 
 
-def run_example(*, multi_sensor: bool = True, show: bool = True):
+def run_example(*, multi_sensor: bool = True, show: bool = True, backend: str = backend):
+    if backend not in ("rust", "cpp", "python"):
+        raise ValueError("backend must be rust, cpp, or python")
+    _config = import_module(f"GenADCS.backends.{backend}.config")
+    DynamicsConfig = _config.DynamicsConfig
+    _environment = import_module(f"GenADCS.backends.{backend}.environment")
+    DE421, Earth, Environment, IGRF14 = (
+        _environment.DE421,
+        _environment.Earth,
+        _environment.Environment,
+        _environment.IGRF14,
+    )
+    _hardware = import_module(f"GenADCS.backends.{backend}.hardware")
+    Satellite, SatelliteGeometry = _hardware.Satellite, _hardware.SatelliteGeometry
+    _adcs = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem")
+    ADCSSubsystem, AugmentedAttitudeSRUKF = _adcs.ADCSSubsystem, _adcs.AugmentedAttitudeSRUKF
+    _sensors = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.sensors")
+    AutonomousStarTracker, Gyroscope, Magnetometer = (
+        _sensors.AutonomousStarTracker,
+        _sensors.Gyroscope,
+        _sensors.Magnetometer,
+    )
+    _propagation = import_module(f"GenADCS.backends.{backend}.propagation")
+    CoupledRK4Propagator = _propagation.CoupledRK4Propagator
+    _simulate = import_module(f"GenADCS.backends.{backend}.simulate")
+    ResultsFormat, simulate = _simulate.ResultsFormat, _simulate.simulate
+    _solver = import_module(f"GenADCS.backends.{backend}.solver")
+    CoupledSolver = _solver.CoupledSolver
+    _state = import_module(f"GenADCS.backends.{backend}.state")
+    AttitudeState, OrbitalState, State = (
+        _state.AttitudeState,
+        _state.OrbitalState,
+        _state.State,
+    )
+
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     true_rate = np.array([0.02, -0.015, 0.025])
     true_gyro_bias = np.array([4.0e-3, -3.0e-3, 2.5e-3])
@@ -91,7 +113,7 @@ def run_example(*, multi_sensor: bool = True, show: bool = True):
         env,
         DynamicsConfig(),
         state,
-        CoupledSolver(CoupledRK4Propagator(0.5), tf=120.0, progress=True),
+        CoupledSolver(CoupledRK4Propagator(0.5), tf=120.0, progress=False),
         resultsformat=ResultsFormat(
             estimated_attitude=True,
             estimated_rate=True,
@@ -99,7 +121,7 @@ def run_example(*, multi_sensor: bool = True, show: bool = True):
         ),
     )
     sat_res = result.satellites["sat_000"]
-    print("Final estimated biases:", sat_res.estimated_sensor_biases[-1])
+    print(f"[{backend}] Final estimated biases:", sat_res.estimated_sensor_biases[-1])
     plot(result, EstimatedAttitudePlot(), EstimatedRatePlot(), EstimatedBiasPlot(), layout=(1, 3), show=show)
     if show:
         import matplotlib.pyplot as plt
@@ -108,4 +130,4 @@ def run_example(*, multi_sensor: bool = True, show: bool = True):
 
 
 if __name__ == "__main__":
-    run_example(multi_sensor=True, show=True)
+    run_example(multi_sensor=True, show=True, backend=backend)

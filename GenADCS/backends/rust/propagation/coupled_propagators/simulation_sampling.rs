@@ -50,6 +50,81 @@ pub enum EstimateState {
     BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
     Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
     AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
+    AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
+    AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
+}
+
+impl EstimateState {
+    pub fn aug_meta(&self) -> Option<&super::augmented_attitude_mekf::AugmentedMeta> {
+        match self {
+            EstimateState::AugmentedMekf(aug) => Some(&aug.aug_meta),
+            EstimateState::AugmentedUkf(aug) => Some(&aug.base.aug_meta),
+            EstimateState::AugmentedSrukf(aug) => Some(&aug.base.aug_meta),
+            _ => None,
+        }
+    }
+
+    pub fn aug_state_len(&self) -> Option<usize> {
+        match self {
+            EstimateState::AugmentedMekf(aug) => Some(aug.aug_state.len()),
+            EstimateState::AugmentedUkf(aug) => Some(aug.base.aug_state.len()),
+            EstimateState::AugmentedSrukf(aug) => Some(aug.base.aug_state.len()),
+            _ => None,
+        }
+    }
+}
+
+fn compute_augmented_torques(
+    r: &Runtime,
+    y: &[f64],
+    q_est: [f64; 4],
+    field: [f64; 3],
+) -> ([f64; 3], [f64; 3]) {
+    let mut applied_torque = [0.0; 3];
+    let mut wheel_momentum = [0.0; 3];
+    for (w_i, &cmd) in r.wheel_commands.iter().enumerate() {
+        let ax = r.wheel_axes[w_i];
+        for k_i in 0..3 {
+            applied_torque[k_i] += ax[k_i] * cmd;
+            wheel_momentum[k_i] += ax[k_i] * y[13 + w_i];
+        }
+    }
+    if !r.dipole_commands.is_empty() && field.iter().all(|x| x.is_finite()) {
+        let mut mtq_dipole = [0.0; 3];
+        for (m_i, &cmd) in r.dipole_commands.iter().enumerate() {
+            let ax = r.mtq_axes[m_i];
+            for k_i in 0..3 {
+                mtq_dipole[k_i] += ax[k_i] * cmd;
+            }
+        }
+        let (qw, qx, qy, qz) = (q_est[0], q_est[1], q_est[2], q_est[3]);
+        let r_bi = [
+            [
+                1.0 - 2.0 * (qy * qy + qz * qz),
+                2.0 * (qx * qy - qw * qz),
+                2.0 * (qx * qz + qw * qy),
+            ],
+            [
+                2.0 * (qx * qy + qw * qz),
+                1.0 - 2.0 * (qx * qx + qz * qz),
+                2.0 * (qy * qz - qw * qx),
+            ],
+            [
+                2.0 * (qx * qz - qw * qy),
+                2.0 * (qy * qz + qw * qx),
+                1.0 - 2.0 * (qx * qx + qy * qy),
+            ],
+        ];
+        let b_body = [
+            r_bi[0][0] * field[0] + r_bi[0][1] * field[1] + r_bi[0][2] * field[2],
+            r_bi[1][0] * field[0] + r_bi[1][1] * field[1] + r_bi[1][2] * field[2],
+            r_bi[2][0] * field[0] + r_bi[2][1] * field[1] + r_bi[2][2] * field[2],
+        ];
+        applied_torque[0] += mtq_dipole[1] * b_body[2] - mtq_dipole[2] * b_body[1];
+        applied_torque[1] += mtq_dipole[2] * b_body[0] - mtq_dipole[0] * b_body[2];
+        applied_torque[2] += mtq_dipole[0] * b_body[1] - mtq_dipole[1] * b_body[0];
+    }
+    (applied_torque, wheel_momentum)
 }
 
 pub struct SimulationSampler {
@@ -107,8 +182,7 @@ impl SimulationSampler {
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let est_width = match &estimate {
             Some(EstimateState::Ekf(_)) => 109,
-            Some(EstimateState::AugmentedMekf(aug)) => 96 + aug.aug_state.len(),
-            Some(_) => 96,
+            Some(est) => 96 + est.aug_state_len().unwrap_or(0),
             None => 0,
         };
         let scratch_estimate = if estimate.is_some() {
@@ -169,10 +243,11 @@ impl SimulationSampler {
             sun = super::sub3(sp, pos);
             visible = ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.0).0 > 0.0;
         }
-        let need_aug_mag = matches!(
-            self.estimate,
-            Some(EstimateState::AugmentedMekf(ref aug)) if aug.aug_meta.estimate_residual_dipole
-        );
+        let need_aug_mag = self
+            .estimate
+            .as_ref()
+            .and_then(|e| e.aug_meta())
+            .is_some_and(|m| m.estimate_residual_dipole);
         let field = if self.counts[1] > 0 {
             r.magnetic
                 .as_ref()
@@ -186,7 +261,7 @@ impl SimulationSampler {
             } else {
                 [f64::NAN; 3]
             }
-        } else if matches!(self.estimate, Some(EstimateState::AugmentedMekf(_))) {
+        } else if self.estimate.as_ref().and_then(|e| e.aug_meta()).is_some() {
             [f64::NAN; 3]
         } else {
             [0.0; 3]
@@ -392,56 +467,39 @@ impl SimulationSampler {
                     self.scratch_estimate.copy_from_slice(&values);
                 }
                 EstimateState::AugmentedMekf(aug) => {
-                    let mut applied_torque = [0.0; 3];
-                    let mut wheel_momentum = [0.0; 3];
-                    for (w_i, &cmd) in r.wheel_commands.iter().enumerate() {
-                        let ax = r.wheel_axes[w_i];
-                        for k_i in 0..3 {
-                            applied_torque[k_i] += ax[k_i] * cmd;
-                            wheel_momentum[k_i] += ax[k_i] * y[13 + w_i];
-                        }
-                    }
-                    if !r.dipole_commands.is_empty() && field.iter().all(|x| x.is_finite()) {
-                        let mut mtq_dipole = [0.0; 3];
-                        for (m_i, &cmd) in r.dipole_commands.iter().enumerate() {
-                            let ax = r.mtq_axes[m_i];
-                            for k_i in 0..3 {
-                                mtq_dipole[k_i] += ax[k_i] * cmd;
-                            }
-                        }
-                        let (qw, qx, qy, qz) = (
-                            aug.quaternion[0],
-                            aug.quaternion[1],
-                            aug.quaternion[2],
-                            aug.quaternion[3],
-                        );
-                        let r_bi = [
-                            [
-                                1.0 - 2.0 * (qy * qy + qz * qz),
-                                2.0 * (qx * qy - qw * qz),
-                                2.0 * (qx * qz + qw * qy),
-                            ],
-                            [
-                                2.0 * (qx * qy + qw * qz),
-                                1.0 - 2.0 * (qx * qx + qz * qz),
-                                2.0 * (qy * qz - qw * qx),
-                            ],
-                            [
-                                2.0 * (qx * qz - qw * qy),
-                                2.0 * (qy * qz + qw * qx),
-                                1.0 - 2.0 * (qx * qx + qy * qy),
-                            ],
-                        ];
-                        let b_body = [
-                            r_bi[0][0] * field[0] + r_bi[0][1] * field[1] + r_bi[0][2] * field[2],
-                            r_bi[1][0] * field[0] + r_bi[1][1] * field[1] + r_bi[1][2] * field[2],
-                            r_bi[2][0] * field[0] + r_bi[2][1] * field[1] + r_bi[2][2] * field[2],
-                        ];
-                        applied_torque[0] += mtq_dipole[1] * b_body[2] - mtq_dipole[2] * b_body[1];
-                        applied_torque[1] += mtq_dipole[2] * b_body[0] - mtq_dipole[0] * b_body[2];
-                        applied_torque[2] += mtq_dipole[0] * b_body[1] - mtq_dipole[1] * b_body[0];
-                    }
+                    let (applied_torque, wheel_momentum) =
+                        compute_augmented_torques(r, y, aug.quaternion, field);
                     let values = super::augmented_attitude_mekf::step_diagnostics(
+                        aug,
+                        dt,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        applied_torque,
+                        wheel_momentum,
+                        field,
+                    )
+                    .map_err(str::to_owned)?;
+                    self.scratch_estimate.copy_from_slice(&values);
+                }
+                EstimateState::AugmentedUkf(aug) => {
+                    let (applied_torque, wheel_momentum) =
+                        compute_augmented_torques(r, y, aug.base.quaternion, field);
+                    let values = super::augmented_attitude_ukf::step_diagnostics(
+                        aug,
+                        dt,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        applied_torque,
+                        wheel_momentum,
+                        field,
+                    )
+                    .map_err(str::to_owned)?;
+                    self.scratch_estimate.copy_from_slice(&values);
+                }
+                EstimateState::AugmentedSrukf(aug) => {
+                    let (applied_torque, wheel_momentum) =
+                        compute_augmented_torques(r, y, aug.base.quaternion, field);
+                    let values = super::augmented_attitude_srukf::step_diagnostics(
                         aug,
                         dt,
                         &self.scratch_readings_flat,

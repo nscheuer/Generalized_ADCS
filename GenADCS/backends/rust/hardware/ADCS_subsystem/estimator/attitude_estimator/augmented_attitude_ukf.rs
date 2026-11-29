@@ -1,0 +1,990 @@
+//! Augmented unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
+
+use std::f64::consts::PI;
+
+use super::attitude_mekf::SensorConfig;
+use super::attitude_sequential_ukf::{sensor_noise_matrix, wrap_angle};
+use super::augmented_attitude_mekf::{
+    conjugate, dcm, direction_measurement_with_bias, dot3, identity_dyn, matmul_dyn,
+    matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
+    rotation_to_q, skew, solve_linear_multi, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
+    AugmentedRuntimeState, PsdSpec,
+};
+use super::base::Mat3;
+
+#[inline]
+pub(crate) fn chart_limit_angle() -> f64 {
+    2.0 * 0.95_f64.asin()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AugmentedAttitudeUKF {
+    pub base: AugmentedAttitudeMEKF,
+    pub alpha: f64,
+    pub beta: f64,
+    pub kappa: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AugmentedUkfRuntimeState {
+    pub base: AugmentedRuntimeState,
+    pub alpha: f64,
+    pub beta: f64,
+    pub kappa: f64,
+}
+
+impl AugmentedAttitudeUKF {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        quaternion: [f64; 4],
+        rate: [f64; 3],
+        covariance: Vec<Vec<f64>>,
+        acceleration_psd: Mat3,
+        sensor_bias_psd: PsdSpec,
+        initial_sensor_bias: Option<Vec<f64>>,
+        estimate_inertia: bool,
+        initial_inertia: Option<[f64; 6]>,
+        inertia_psd: PsdSpec,
+        estimate_residual_dipole: bool,
+        initial_residual_dipole: Option<[f64; 3]>,
+        residual_dipole_psd: PsdSpec,
+        estimate_external_torque: bool,
+        initial_external_torque: Option<[f64; 3]>,
+        external_torque_psd: PsdSpec,
+        inertia: Option<Mat3>,
+        alpha: f64,
+        beta: f64,
+        kappa: f64,
+        record: Vec<String>,
+    ) -> Result<Self, String> {
+        let cov_dim = covariance.len();
+        let base = AugmentedAttitudeMEKF::new(
+            quaternion,
+            rate,
+            covariance,
+            acceleration_psd,
+            sensor_bias_psd,
+            initial_sensor_bias,
+            estimate_inertia,
+            initial_inertia,
+            inertia_psd,
+            estimate_residual_dipole,
+            initial_residual_dipole,
+            residual_dipole_psd,
+            estimate_external_torque,
+            initial_external_torque,
+            external_torque_psd,
+            inertia,
+            record,
+        )?;
+        validate_ukf_params_dyn(alpha, beta, kappa, cov_dim).map_err(str::to_owned)?;
+        Ok(Self {
+            base,
+            alpha,
+            beta,
+            kappa,
+        })
+    }
+
+    pub fn ukf_params(&self) -> [f64; 3] {
+        [self.alpha, self.beta, self.kappa]
+    }
+
+    pub fn build_augmented_config(
+        &self,
+        sensors: &[(&str, bool)],
+        satellite_inertia: Option<Mat3>,
+    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+        self.base.build_augmented_config(sensors, satellite_inertia)
+    }
+
+    pub fn into_runtime_state(
+        &self,
+        sensors: &[(&str, bool)],
+        satellite_inertia: Option<Mat3>,
+    ) -> Result<AugmentedUkfRuntimeState, String> {
+        let base = self.base.into_runtime_state(sensors, satellite_inertia)?;
+        Ok(AugmentedUkfRuntimeState {
+            base,
+            alpha: self.alpha,
+            beta: self.beta,
+            kappa: self.kappa,
+        })
+    }
+}
+
+pub(crate) fn validate_ukf_params_dyn(
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    n_total: usize,
+) -> Result<f64, &'static str> {
+    if !alpha.is_finite() || alpha <= 0.0 {
+        return Err("alpha must be finite and positive");
+    }
+    if !beta.is_finite() {
+        return Err("beta must be finite");
+    }
+    if !kappa.is_finite() {
+        return Err("kappa must be finite");
+    }
+    let scale = alpha * alpha * (n_total as f64 + kappa);
+    if scale <= 0.0 {
+        return Err("alpha and kappa must give a positive UKF scale");
+    }
+    Ok(scale)
+}
+
+pub(crate) fn ukf_weights_dyn(
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    n_total: usize,
+) -> Result<(f64, Vec<f64>, Vec<f64>), &'static str> {
+    let scale = validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
+    let n = n_total as f64;
+    let lam = scale - n;
+    let gamma = scale.sqrt();
+    let count = 2 * n_total + 1;
+    let mut w_m = vec![0.5 / scale; count];
+    let mut w_c = vec![0.5 / scale; count];
+    w_m[0] = lam / scale;
+    w_c[0] = lam / scale + (1.0 - alpha * alpha + beta);
+    Ok((gamma, w_m, w_c))
+}
+
+pub(crate) fn jacobi_eigh_dyn(a_in: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut a = a_in.to_vec();
+    let mut v = identity_dyn(n);
+    if n <= 1 {
+        let vals = (0..n).map(|i| a[i * n + i]).collect();
+        return (vals, v);
+    }
+    for _ in 0..(64 * n * n) {
+        let mut p = 0;
+        let mut q = 1;
+        let mut largest = 0.0_f64;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let val = a[i * n + j].abs();
+                if val > largest {
+                    largest = val;
+                    p = i;
+                    q = j;
+                }
+            }
+        }
+        if largest < 1e-15 {
+            break;
+        }
+        let tau = (a[q * n + q] - a[p * n + p]) / (2.0 * a[p * n + q]);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+        let app = a[p * n + p];
+        let aqq = a[q * n + q];
+        let apq = a[p * n + q];
+        a[p * n + p] = app - t * apq;
+        a[q * n + q] = aqq + t * apq;
+        a[p * n + q] = 0.0;
+        a[q * n + p] = 0.0;
+        for k in 0..n {
+            if k != p && k != q {
+                let akp = a[k * n + p];
+                let akq = a[k * n + q];
+                a[k * n + p] = c * akp - s * akq;
+                a[p * n + k] = a[k * n + p];
+                a[k * n + q] = s * akp + c * akq;
+                a[q * n + k] = a[k * n + q];
+            }
+        }
+        for k in 0..n {
+            let vkp = v[k * n + p];
+            let vkq = v[k * n + q];
+            v[k * n + p] = c * vkp - s * vkq;
+            v[k * n + q] = s * vkp + c * vkq;
+        }
+    }
+    let vals = (0..n).map(|i| a[i * n + i]).collect();
+    (vals, v)
+}
+
+pub(crate) fn cholesky_dyn(a: &[f64], n: usize) -> Result<Vec<f64>, &'static str> {
+    let mut l = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..=i {
+            let mut sum = a[i * n + j];
+            for k in 0..j {
+                sum -= l[i * n + k] * l[j * n + k];
+            }
+            if i == j {
+                if sum <= 0.0 || !sum.is_finite() {
+                    return Err("covariance matrix is not positive definite");
+                }
+                l[i * n + j] = sum.sqrt();
+            } else {
+                l[i * n + j] = sum / l[j * n + j];
+            }
+        }
+    }
+    Ok(l)
+}
+
+pub(crate) fn cholesky_psd_dyn(p: &[f64], n: usize) -> Result<Vec<f64>, &'static str> {
+    let p_sym = sym_dyn(p, n);
+    let (mut vals, vecs) = jacobi_eigh_dyn(&p_sym, n);
+    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+    if min_val > 1.0e-15 {
+        return cholesky_dyn(&p_sym, n);
+    }
+    for v in &mut vals {
+        if *v < 0.0 {
+            *v = 0.0;
+        }
+    }
+    let mut reconstructed = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut sum = if i == j { 1.0e-14 } else { 0.0 };
+            for k in 0..n {
+                sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+            }
+            reconstructed[i * n + j] = sum;
+        }
+    }
+    cholesky_dyn(&sym_dyn(&reconstructed, n), n)
+}
+
+pub(crate) fn quaternion_mean_dyn(quaternions: &[[f64; 4]], weights: &[f64]) -> [f64; 4] {
+    let count = quaternions.len();
+    let normalized: Vec<[f64; 4]> = quaternions.iter().map(|&q| normalize(q)).collect();
+    let mut mean = normalized[0];
+    for _ in 0..32 {
+        let mean_conj = conjugate(mean);
+        let mut scale = 0.0;
+        let mut residual = [0.0; 3];
+        for i in 0..count {
+            let dev = quaternion_to_rotation_vector(mul(normalized[i], mean_conj));
+            let dev_norm = dot3(dev, dev).sqrt();
+            scale += weights[i].abs() * dev_norm;
+            residual[0] += weights[i] * dev[0];
+            residual[1] += weights[i] * dev[1];
+            residual[2] += weights[i] * dev[2];
+        }
+        let residual_norm = dot3(residual, residual).sqrt();
+        let tolerance = 1.0e-12 + 64.0 * f64::EPSILON * scale;
+        if residual_norm <= tolerance {
+            return mean;
+        }
+        let factor = 1.0_f64.min((0.5 * PI) / residual_norm.max(1.0e-15));
+        let step = [
+            residual[0] * factor,
+            residual[1] * factor,
+            residual[2] * factor,
+        ];
+        let mut improved = false;
+        let mut alpha = 1.0;
+        for _ in 0..16 {
+            let candidate = normalize(mul(
+                rotation_to_q([alpha * step[0], alpha * step[1], alpha * step[2]]),
+                mean,
+            ));
+            let cand_conj = conjugate(candidate);
+            let mut cand_residual = [0.0; 3];
+            for i in 0..count {
+                let dev = quaternion_to_rotation_vector(mul(normalized[i], cand_conj));
+                cand_residual[0] += weights[i] * dev[0];
+                cand_residual[1] += weights[i] * dev[1];
+                cand_residual[2] += weights[i] * dev[2];
+            }
+            if dot3(cand_residual, cand_residual).sqrt() < residual_norm {
+                mean = candidate;
+                improved = true;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !improved {
+            break;
+        }
+    }
+    mean
+}
+
+#[inline]
+pub(crate) fn clamp_inertia_augmented(aug_state: &mut [f64], aug_meta: &AugmentedMeta) {
+    if aug_meta.estimate_inertia {
+        let idx_j = aug_meta.idx_inertia;
+        for k in 0..3 {
+            if aug_state[idx_j + k] < 1.0e-5 {
+                aug_state[idx_j + k] = 1.0e-5;
+            }
+        }
+    }
+}
+
+pub(crate) struct AugmentedSigmaPoints {
+    pub q_pts: Vec<[f64; 4]>,
+    pub w_pts: Vec<[f64; 3]>,
+    pub aug_pts: Vec<Vec<f64>>,
+    pub w_m: Vec<f64>,
+    pub w_c: Vec<f64>,
+}
+
+pub(crate) fn sigma_points_from_factor_augmented(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    s_mat: &[f64],
+    n_total: usize,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+) -> Result<AugmentedSigmaPoints, &'static str> {
+    let n_aug = aug_state.len();
+    let (gamma, w_m, w_c) = ukf_weights_dyn(alpha, beta, kappa, n_total)?;
+    let count = 2 * n_total + 1;
+    let mut q_pts = vec![[0.0; 4]; count];
+    let mut w_pts = vec![[0.0; 3]; count];
+    let mut aug_pts = vec![vec![0.0; n_aug]; count];
+    q_pts[0] = normalize(q);
+    w_pts[0] = w;
+    if n_aug > 0 {
+        aug_pts[0].copy_from_slice(aug_state);
+    }
+    let limit = chart_limit_angle();
+    let mut offset = vec![0.0; n_total];
+    for i in 0..n_total {
+        for r in 0..n_total {
+            offset[r] = gamma * s_mat[r * n_total + i];
+        }
+        let mut d_theta = [offset[0], offset[1], offset[2]];
+        let theta_norm = dot3(d_theta, d_theta).sqrt();
+        if theta_norm > limit {
+            let scale = limit / theta_norm;
+            d_theta[0] *= scale;
+            d_theta[1] *= scale;
+            d_theta[2] *= scale;
+        }
+        let dq = rotation_to_q(d_theta);
+        q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+        w_pts[1 + i] = [w[0] + offset[3], w[1] + offset[4], w[2] + offset[5]];
+        q_pts[1 + n_total + i] = normalize(mul(conjugate(dq), q_pts[0]));
+        w_pts[1 + n_total + i] = [w[0] - offset[3], w[1] - offset[4], w[2] - offset[5]];
+        if n_aug > 0 {
+            for j in 0..n_aug {
+                aug_pts[1 + i][j] = aug_state[j] + offset[6 + j];
+                aug_pts[1 + n_total + i][j] = aug_state[j] - offset[6 + j];
+            }
+        }
+    }
+    Ok(AugmentedSigmaPoints {
+        q_pts,
+        w_pts,
+        aug_pts,
+        w_m,
+        w_c,
+    })
+}
+
+pub(crate) fn state_deviations_augmented(
+    q_pts: &[[f64; 4]],
+    w_pts: &[[f64; 3]],
+    aug_pts: &[Vec<f64>],
+    q_ref: [f64; 4],
+    w_ref: [f64; 3],
+    aug_ref: &[f64],
+) -> Vec<f64> {
+    let count = q_pts.len();
+    let n_aug = aug_ref.len();
+    let n_total = 6 + n_aug;
+    let mut deviations = vec![0.0; count * n_total];
+    let q_ref_conj = conjugate(q_ref);
+    for k in 0..count {
+        let d_theta = quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj));
+        deviations[k * n_total] = d_theta[0];
+        deviations[k * n_total + 1] = d_theta[1];
+        deviations[k * n_total + 2] = d_theta[2];
+        deviations[k * n_total + 3] = w_pts[k][0] - w_ref[0];
+        deviations[k * n_total + 4] = w_pts[k][1] - w_ref[1];
+        deviations[k * n_total + 5] = w_pts[k][2] - w_ref[2];
+        for j in 0..n_aug {
+            deviations[k * n_total + 6 + j] = aug_pts[k][j] - aug_ref[j];
+        }
+    }
+    deviations
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn propagate_sigma_points_augmented(
+    q_pts: &[[f64; 4]],
+    w_pts: &[[f64; 3]],
+    aug_pts: &[Vec<f64>],
+    w_m: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    let count = q_pts.len();
+    let n_aug = aug_meta.n_aug;
+    let mut q_prop = vec![[0.0; 4]; count];
+    let mut w_prop = vec![[0.0; 3]; count];
+    let mut aug_prop = aug_pts.to_vec();
+    let dynamic_mode = aug_meta.estimate_inertia
+        || aug_meta.estimate_residual_dipole
+        || aug_meta.estimate_external_torque;
+
+    for k in 0..count {
+        clamp_inertia_augmented(&mut aug_prop[k], aug_meta);
+        if !dynamic_mode {
+            let increment = rotation_to_q([-w_pts[k][0] * dt, -w_pts[k][1] * dt, -w_pts[k][2] * dt]);
+            q_prop[k] = normalize(mul(increment, q_pts[k]));
+            w_prop[k] = w_pts[k];
+        } else {
+            let (qp, wp) = rk4_propagate_state(
+                q_pts[k],
+                w_pts[k],
+                &aug_prop[k],
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+                dt,
+            )?;
+            q_prop[k] = qp;
+            w_prop[k] = wp;
+        }
+    }
+
+    let q_mean = quaternion_mean_dyn(&q_prop, w_m);
+    let mut w_mean = [0.0; 3];
+    for k in 0..count {
+        w_mean[0] += w_m[k] * w_prop[k][0];
+        w_mean[1] += w_m[k] * w_prop[k][1];
+        w_mean[2] += w_m[k] * w_prop[k][2];
+    }
+    let mut aug_mean = vec![0.0; n_aug];
+    if n_aug > 0 {
+        for k in 0..count {
+            for j in 0..n_aug {
+                aug_mean[j] += w_m[k] * aug_prop[k][j];
+            }
+        }
+        clamp_inertia_augmented(&mut aug_mean, aug_meta);
+    }
+    let deviations =
+        state_deviations_augmented(&q_prop, &w_prop, &aug_prop, q_mean, w_mean, &aug_mean);
+    Ok((q_mean, w_mean, aug_mean, deviations))
+}
+
+pub(crate) fn build_process_noise_augmented(
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    dt: f64,
+) -> Vec<f64> {
+    let n_aug = aug_psd.len();
+    let n_total = 6 + n_aug;
+    let mut noise = vec![0.0; n_total * n_total];
+    let dt3_3 = dt.powi(3) / 3.0;
+    let dt2_2 = dt.powi(2) / 2.0;
+    for i in 0..3 {
+        for j in 0..3 {
+            noise[i * n_total + j] = acceleration_psd[i][j] * dt3_3;
+            let cross_val = -acceleration_psd[i][j] * dt2_2;
+            noise[i * n_total + 3 + j] = cross_val;
+            noise[(3 + i) * n_total + j] = cross_val;
+            noise[(3 + i) * n_total + 3 + j] = acceleration_psd[i][j] * dt;
+        }
+    }
+    for j in 0..n_aug {
+        noise[(6 + j) * n_total + 6 + j] = aug_psd[j] * dt;
+    }
+    noise
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn predict_augmented_ukf(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    if dt < 0.0 {
+        return Err("dt must be nonnegative");
+    }
+    if dt == 0.0 {
+        return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
+    }
+    let s_mat = cholesky_psd_dyn(p, n_total)?;
+    let pts = sigma_points_from_factor_augmented(
+        q, w, aug_state, &s_mat, n_total, alpha, beta, kappa,
+    )?;
+    let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
+        &pts.q_pts,
+        &pts.w_pts,
+        &pts.aug_pts,
+        &pts.w_m,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+    )?;
+    let noise = build_process_noise_augmented(acceleration_psd, aug_psd, dt);
+    let count = pts.w_c.len();
+    let mut p_pred = noise;
+    for k in 0..count {
+        let wc = pts.w_c[k];
+        let row = &deviations[k * n_total..(k + 1) * n_total];
+        for i in 0..n_total {
+            let w_ri = wc * row[i];
+            for j in 0..n_total {
+                p_pred[i * n_total + j] += w_ri * row[j];
+            }
+        }
+    }
+    Ok((q_mean, w_mean, aug_mean, sym_dyn(&p_pred, n_total)))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn correct_unscented_augmented(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    dx_pts: &[f64],
+    dz_pts: &[f64],
+    m: usize,
+    w_c: &[f64],
+    r_cov: &[f64],
+    residual: &[f64],
+    aug_meta: &AugmentedMeta,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    let count = w_c.len();
+    let mut p_zz = r_cov.to_vec();
+    for k in 0..count {
+        let wc = w_c[k];
+        let dz = &dz_pts[k * m..(k + 1) * m];
+        for i in 0..m {
+            let w_di = wc * dz[i];
+            for j in 0..m {
+                p_zz[i * m + j] += w_di * dz[j];
+            }
+        }
+    }
+    p_zz = sym_dyn(&p_zz, m);
+
+    let mut p_xz = vec![0.0; n_total * m];
+    for k in 0..count {
+        let wc = w_c[k];
+        let dx = &dx_pts[k * n_total..(k + 1) * n_total];
+        let dz = &dz_pts[k * m..(k + 1) * m];
+        for i in 0..n_total {
+            let w_xi = wc * dx[i];
+            for j in 0..m {
+                p_xz[i * m + j] += w_xi * dz[j];
+            }
+        }
+    }
+
+    // p_xz_t is m x n_total; solve p_zz * X = p_xz^T => gain = X^T (n_total x m)
+    let mut p_xz_t = vec![0.0; m * n_total];
+    for i in 0..n_total {
+        for j in 0..m {
+            p_xz_t[j * n_total + i] = p_xz[i * m + j];
+        }
+    }
+    let x = solve_linear_multi(&p_zz, m, &p_xz_t, n_total)
+        .ok_or("innovation covariance is singular")?;
+    let mut gain = vec![0.0; n_total * m];
+    for i in 0..m {
+        for j in 0..n_total {
+            gain[j * m + i] = x[i * n_total + j];
+        }
+    }
+
+    let mut delta = vec![0.0; n_total];
+    for i in 0..n_total {
+        delta[i] = (0..m).map(|j| gain[i * m + j] * residual[j]).sum();
+    }
+
+    let q_next = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
+    let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
+    let mut aug_next = aug_state.to_vec();
+    for i in 0..aug_next.len() {
+        aug_next[i] += delta[6 + i];
+    }
+    clamp_inertia_augmented(&mut aug_next, aug_meta);
+
+    let k_pzz = matmul_dyn(&gain, n_total, m, &p_zz, m);
+    let k_pzz_kt = matmul_nt_dyn(&k_pzz, n_total, m, &gain, n_total);
+    let mut p_raw = vec![0.0; n_total * n_total];
+    for idx in 0..(n_total * n_total) {
+        p_raw[idx] = p[idx] - k_pzz_kt[idx];
+    }
+
+    let mut reset = identity_dyn(n_total);
+    let sk = skew([delta[0], delta[1], delta[2]]);
+    for i in 0..3 {
+        for j in 0..3 {
+            reset[i * n_total + j] += 0.5 * sk[i][j];
+        }
+    }
+    let r_p = matmul_dyn(&reset, n_total, n_total, &p_raw, n_total);
+    let p_next = matmul_nt_dyn(&r_p, n_total, n_total, &reset, n_total);
+    Ok((q_next, w_next, aug_next, sym_dyn(&p_next, n_total)))
+}
+
+pub(crate) fn compute_measurement_sigma_points(
+    kind: i64,
+    i: usize,
+    meas_width: usize,
+    observed: &[f64],
+    pts: &AugmentedSigmaPoints,
+    sensor_config: &SensorConfig,
+    sensor_bias_map: &[[isize; 2]],
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let count = pts.q_pts.len();
+    if kind == 0 {
+        let mount_q = normalize(mul(
+            sensor_config.misalignment[i],
+            sensor_config.orientation[i],
+        ));
+        let mount = dcm(mount_q);
+        let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
+        let mut z_pts = vec![0.0; count * 3];
+        let mut z_mean = [0.0; 3];
+        for k in 0..count {
+            let b_k = if b_off >= 0 {
+                let u = b_off as usize;
+                [pts.aug_pts[k][u], pts.aug_pts[k][u + 1], pts.aug_pts[k][u + 2]]
+            } else {
+                [
+                    sensor_config.bias[i][0],
+                    sensor_config.bias[i][1],
+                    sensor_config.bias[i][2],
+                ]
+            };
+            let mw = [
+                mount[0][0] * pts.w_pts[k][0]
+                    + mount[0][1] * pts.w_pts[k][1]
+                    + mount[0][2] * pts.w_pts[k][2]
+                    + b_k[0],
+                mount[1][0] * pts.w_pts[k][0]
+                    + mount[1][1] * pts.w_pts[k][1]
+                    + mount[1][2] * pts.w_pts[k][2]
+                    + b_k[1],
+                mount[2][0] * pts.w_pts[k][0]
+                    + mount[2][1] * pts.w_pts[k][1]
+                    + mount[2][2] * pts.w_pts[k][2]
+                    + b_k[2],
+            ];
+            z_pts[k * 3] = mw[0];
+            z_pts[k * 3 + 1] = mw[1];
+            z_pts[k * 3 + 2] = mw[2];
+            z_mean[0] += pts.w_m[k] * mw[0];
+            z_mean[1] += pts.w_m[k] * mw[1];
+            z_mean[2] += pts.w_m[k] * mw[2];
+        }
+        let mut dz = vec![0.0; count * 3];
+        for k in 0..count {
+            dz[k * 3] = z_pts[k * 3] - z_mean[0];
+            dz[k * 3 + 1] = z_pts[k * 3 + 1] - z_mean[1];
+            dz[k * 3 + 2] = z_pts[k * 3 + 2] - z_mean[2];
+        }
+        let res = vec![
+            observed[0] - z_mean[0],
+            observed[1] - z_mean[1],
+            observed[2] - z_mean[2],
+        ];
+        Some((dz, res))
+    } else if kind == 2 {
+        let mount_q = normalize(mul(
+            sensor_config.misalignment[i],
+            sensor_config.orientation[i],
+        ));
+        let mut z_pts = Vec::with_capacity(count);
+        for k in 0..count {
+            z_pts.push(normalize(mul(mount_q, pts.q_pts[k])));
+        }
+        let z_mean = quaternion_mean_dyn(&z_pts, &pts.w_m);
+        let z_mean_conj = conjugate(z_mean);
+        let mut dz = vec![0.0; count * 3];
+        for k in 0..count {
+            let d = quaternion_to_rotation_vector(mul(z_pts[k], z_mean_conj));
+            dz[k * 3] = d[0];
+            dz[k * 3 + 1] = d[1];
+            dz[k * 3 + 2] = d[2];
+        }
+        let q_obs = normalize([observed[0], observed[1], observed[2], observed[3]]);
+        let r_vec = quaternion_to_rotation_vector(mul(q_obs, z_mean_conj));
+        Some((dz, vec![r_vec[0], r_vec[1], r_vec[2]]))
+    } else {
+        let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
+        let use_override = b_off >= 0;
+        let mut z_pts = vec![0.0; count * meas_width];
+        for k in 0..count {
+            let b_k: Vec<f64> = if use_override {
+                let u = b_off as usize;
+                pts.aug_pts[k][u..u + meas_width].to_vec()
+            } else {
+                vec![0.0; meas_width]
+            };
+            let Ok((_, z_k)) =
+                direction_measurement_with_bias(pts.q_pts[k], i, sensor_config, &b_k, use_override)
+            else {
+                return None;
+            };
+            if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
+                return None;
+            }
+            for a in 0..meas_width {
+                z_pts[k * meas_width + a] = z_k[a];
+            }
+        }
+        if kind == 4 || kind == 5 {
+            let mut z_mean = vec![0.0; meas_width];
+            for a in 0..meas_width {
+                let mut delta_avg = 0.0;
+                for k in 0..count {
+                    delta_avg += pts.w_m[k] * wrap_angle(z_pts[k * meas_width + a] - z_pts[a]);
+                }
+                z_mean[a] = wrap_angle(z_pts[a] + delta_avg);
+            }
+            let mut dz = vec![0.0; count * meas_width];
+            for k in 0..count {
+                for a in 0..meas_width {
+                    dz[k * meas_width + a] = wrap_angle(z_pts[k * meas_width + a] - z_mean[a]);
+                }
+            }
+            let mut res = vec![0.0; meas_width];
+            for a in 0..meas_width {
+                res[a] = wrap_angle(observed[a] - z_mean[a]);
+            }
+            Some((dz, res))
+        } else {
+            let mut z_mean = vec![0.0; meas_width];
+            for k in 0..count {
+                for a in 0..meas_width {
+                    z_mean[a] += pts.w_m[k] * z_pts[k * meas_width + a];
+                }
+            }
+            let mut dz = vec![0.0; count * meas_width];
+            for k in 0..count {
+                for a in 0..meas_width {
+                    dz[k * meas_width + a] = z_pts[k * meas_width + a] - z_mean[a];
+                }
+            }
+            let mut res = vec![0.0; meas_width];
+            for a in 0..meas_width {
+                res[a] = observed[a] - z_mean[a];
+            }
+            Some((dz, res))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn step_augmented_ukf(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    sensor_bias_map: &[[isize; 2]],
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    let (mut q, mut w, mut aug_state, mut p) = predict_augmented_ukf(
+        q,
+        w,
+        aug_state,
+        p,
+        n_total,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        alpha,
+        beta,
+        kappa,
+    )?;
+
+    for i in 0..sensor_config.code.len() {
+        let kind = sensor_config.code[i];
+        if !sensor_config.enabled[i] || !(0..=5).contains(&kind) {
+            continue;
+        }
+        let obs_width = match kind {
+            2 => 4,
+            0 | 1 => 3,
+            3 => 1,
+            _ => 2,
+        };
+        let off = sensor_config.offsets[i];
+        if off + obs_width > readings.len() {
+            continue;
+        }
+        let observed = &readings[off..off + obs_width];
+        if observed.iter().any(|x| !x.is_finite()) {
+            continue;
+        }
+        if matches!(kind, 1 | 3 | 4 | 5) && sensor_config.reference.get(i).is_none() {
+            continue;
+        }
+
+        let s_mat = match cholesky_psd_dyn(&p, n_total) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let pts = sigma_points_from_factor_augmented(
+            q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
+        )?;
+        let dx_pts = state_deviations_augmented(
+            &pts.q_pts,
+            &pts.w_pts,
+            &pts.aug_pts,
+            q,
+            w,
+            &aug_state,
+        );
+        let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
+        let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
+        let r_mat3 = sensor_noise_matrix(kind, meas_width, &sensor_config.noise_cholesky[i], scalars_i);
+        let mut r_cov = vec![0.0; meas_width * meas_width];
+        for a in 0..meas_width {
+            for b in 0..meas_width {
+                r_cov[a * meas_width + b] = r_mat3[a][b];
+            }
+        }
+
+        let Some((dz_pts, residual)) = compute_measurement_sigma_points(
+            kind,
+            i,
+            meas_width,
+            observed,
+            &pts,
+            sensor_config,
+            sensor_bias_map,
+        ) else {
+            continue;
+        };
+
+        if let Ok((qn, wn, an, pn)) = correct_unscented_augmented(
+            q,
+            w,
+            &aug_state,
+            &p,
+            n_total,
+            &dx_pts,
+            &dz_pts,
+            meas_width,
+            &pts.w_c,
+            &r_cov,
+            &residual,
+            aug_meta,
+        ) {
+            q = qn;
+            w = wn;
+            aug_state = an;
+            p = pn;
+        }
+    }
+
+    Ok((q, w, aug_state, p))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn step_diagnostics(
+    state: &mut AugmentedUkfRuntimeState,
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Result<Vec<f64>, &'static str> {
+    let (qn, wn, an, pn) = step_augmented_ukf(
+        state.base.quaternion,
+        state.base.rate,
+        &state.base.aug_state,
+        &state.base.covariance,
+        state.base.n_total,
+        state.base.acceleration_psd,
+        &state.base.aug_psd,
+        &state.base.aug_meta,
+        &state.base.sensor_bias_map,
+        state.base.nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        readings,
+        sensor_config,
+        state.alpha,
+        state.beta,
+        state.kappa,
+    )?;
+    state.base.quaternion = qn;
+    state.base.rate = wn;
+    state.base.aug_state = an;
+    state.base.covariance = pn;
+
+    let n_aug = state.base.aug_state.len();
+    let n_total = state.base.n_total;
+    let mut out = vec![f64::NAN; 96 + n_aug];
+    out[..4].copy_from_slice(&state.base.quaternion);
+    out[4..7].copy_from_slice(&state.base.rate);
+    for a in 0..6 {
+        for b in 0..6 {
+            out[7 + a * 6 + b] = state.base.covariance[a * n_total + b];
+        }
+    }
+    for a in 0..3 {
+        for b in 0..3 {
+            out[78 + a * 3 + b] = state.base.covariance[a * n_total + b];
+            out[87 + a * 3 + b] = state.base.covariance[(a + 3) * n_total + (b + 3)];
+        }
+    }
+    if n_aug > 0 {
+        out[96..96 + n_aug].copy_from_slice(&state.base.aug_state);
+    }
+    Ok(out)
+}

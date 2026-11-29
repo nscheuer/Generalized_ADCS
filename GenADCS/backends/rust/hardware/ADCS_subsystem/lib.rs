@@ -19,6 +19,8 @@ pub use estimator::attitude_estimator::NativeAttitudeMEKF;
 pub use estimator::attitude_estimator::NativeAttitudeSequentialSRUKF;
 pub use estimator::attitude_estimator::NativeAttitudeSequentialUKF;
 pub use estimator::attitude_estimator::NativeAugmentedAttitudeMEKF;
+pub use estimator::attitude_estimator::NativeAugmentedAttitudeSRUKF;
+pub use estimator::attitude_estimator::NativeAugmentedAttitudeUKF;
 pub use sensors::Sensor as NativeSensor;
 
 include!("actuators/magnetorquer.rs");
