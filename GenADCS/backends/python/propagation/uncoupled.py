@@ -1,7 +1,6 @@
 """Numba coordinator for uncoupled Keplerian orbit and attitude propagation."""
 
 import math
-from threading import Event, Thread
 
 import numpy as np
 from numba import njit
@@ -67,16 +66,12 @@ from GenADCS.backends.python.state import State
 from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
 
 
-@njit(cache=True, nogil=True)
-def _simulate_uncoupled_loop(
+@njit(cache=True)
+def _init_uncoupled_step0(
     y: np.ndarray,
     initial_jd: float,
     dt: float,
-    full_steps: int,
-    remainder: float,
     runtime: RuntimeParameters,
-    output: np.ndarray,
-    record_every: int,
     sensor_every: int,
     sensor_config: SensorConfig,
     clean: np.ndarray,
@@ -89,9 +84,6 @@ def _simulate_uncoupled_loop(
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
-    completed_steps: np.ndarray,
-    progress_every: int,
-    reference_mode: int,
     obc_every: int,
     obc_runtime: OBCRuntime,
     obc_work: np.ndarray,
@@ -100,7 +92,6 @@ def _simulate_uncoupled_loop(
     adcs_work: np.ndarray,
     sm_trace: np.ndarray,
     ctrl_rt: ControllerRuntime,
-    ctrl_work: np.ndarray,
     default_ctrl_idx: int,
     ctrl_log_flags: int,
     ctrl_log: np.ndarray,
@@ -108,19 +99,16 @@ def _simulate_uncoupled_loop(
     cmd_dipole_log: np.ndarray,
     rw_enabled: np.ndarray,
     mtq_enabled: np.ndarray,
-    compile_only: bool = False,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+    sm_scalars: np.ndarray,
 ) -> None:
-    if compile_only:
-        return
-    total_steps = full_steps + int(remainder > 0.0)
+    """Evaluate initial step-0 state machines, hardware masks, sensors, and logs."""
     active_obc_mode = int(obc_work[0])
     active_adcs_mode = int(adcs_work[0])
     active_adcs_goal = int(adcs_work[1])
-    prev_ctrl_idx = -1
     pending_cmd_mode = -1
     pending_cmd_goal = -1
-    base_wheel_max = ctrl_rt.wheel_max_torque.copy()
-    base_mtq_max = ctrl_rt.mtq_max_dipole.copy()
     entered_obc_0 = -1
     fired_tc_0 = -1
     if obc_every > 0:
@@ -183,11 +171,6 @@ def _simulate_uncoupled_loop(
             cmd_wheel_log[0, :] = runtime.wheel_commands
         if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
             cmd_dipole_log[0, :] = runtime.dipole_commands
-
-    last_ff_torque = np.full(3, np.nan, dtype=np.float64)
-    last_ff_q = np.full(4, np.nan, dtype=np.float64)
-    last_ff_w = np.full(3, np.nan, dtype=np.float64)
-    last_ref_torque = np.full(3, np.nan, dtype=np.float64)
     if sensor_every:
         sample_sensors(
             y,
@@ -224,8 +207,73 @@ def _simulate_uncoupled_loop(
                     estimates[0, 7:56] = estimate_p.ravel()
                 else:
                     estimates[0, 7:43] = estimate_p.ravel()
+    sm_scalars[0] = active_obc_mode
+    sm_scalars[1] = active_adcs_mode
+    sm_scalars[2] = active_adcs_goal
+    sm_scalars[3] = -1
+    sm_scalars[4] = pending_cmd_mode
+    sm_scalars[5] = pending_cmd_goal
 
-    for row in range(total_steps):
+
+@njit(cache=True)
+def _simulate_uncoupled_loop(
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    full_steps: int,
+    remainder: float,
+    runtime: RuntimeParameters,
+    output: np.ndarray,
+    start: int,
+    count: int,
+    record_every: int,
+    sensor_every: int,
+    sensor_config: SensorConfig,
+    clean: np.ndarray,
+    reading: np.ndarray,
+    seed: int,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
+    estimate_p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    estimates: np.ndarray,
+    estimator_flags: int,
+    reference_mode: int,
+    obc_every: int,
+    obc_runtime: OBCRuntime,
+    obc_work: np.ndarray,
+    adcs_sm_every: int,
+    adcs_sm_runtime: ADCSSMRuntime,
+    adcs_work: np.ndarray,
+    sm_trace: np.ndarray,
+    ctrl_rt: ControllerRuntime,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    ctrl_log_flags: int,
+    ctrl_log: np.ndarray,
+    cmd_wheel_log: np.ndarray,
+    cmd_dipole_log: np.ndarray,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+    sm_scalars: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+) -> np.ndarray:
+    """Advance consecutive uncoupled steps without returning to Python between them."""
+    total_steps = full_steps + int(remainder > 0.0)
+    active_obc_mode = int(sm_scalars[0])
+    active_adcs_mode = int(sm_scalars[1])
+    active_adcs_goal = int(sm_scalars[2])
+    prev_ctrl_idx = int(sm_scalars[3])
+    pending_cmd_mode = int(sm_scalars[4])
+    pending_cmd_goal = int(sm_scalars[5])
+
+    for row in range(start, start + count):
         elapsed = row * dt
         step_dt = remainder if row == full_steps else dt
         epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
@@ -444,10 +492,13 @@ def _simulate_uncoupled_loop(
                     cmd_wheel_log[-1, :] = runtime.wheel_commands
                 if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
                     cmd_dipole_log[-1, :] = runtime.dipole_commands
-        if progress_every > 0 and (
-            completed % progress_every == 0 or completed == total_steps
-        ):
-            completed_steps[0] = completed
+    sm_scalars[0] = active_obc_mode
+    sm_scalars[1] = active_adcs_mode
+    sm_scalars[2] = active_adcs_goal
+    sm_scalars[3] = prev_ctrl_idx
+    sm_scalars[4] = pending_cmd_mode
+    sm_scalars[5] = pending_cmd_goal
+    return y
 
 
 def simulate_uncoupled(
@@ -466,7 +517,7 @@ def simulate_uncoupled(
     reference_mode: int = -1,
     ctrl_log_flags: int = 0,
 ) -> tuple[np.ndarray, ...]:
-    """Prepare once, execute every step in one JIT call, return numeric samples."""
+    """Prepare once, execute in JIT chunks (or one JIT call when progress=False), return numeric samples."""
     tf = float(tf)
     if not math.isfinite(tf) or tf < 0:
         raise ValueError("tf must be finite and nonnegative seconds")
@@ -508,7 +559,6 @@ def simulate_uncoupled(
         prepare_estimator(satellite.adcs.estimator)
     )
     estimates = np.full((sensor_rows, 96), np.nan)
-    completed_steps = np.zeros(1, dtype=np.int64)
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
     default_ctrl_idx = ctrl_table.register(satellite.adcs.controller)
@@ -575,15 +625,19 @@ def simulate_uncoupled(
         else np.empty((0, 0), dtype=np.float64)
     )
     has_sm = obc_every > 0 or adcs_sm_every > 0
-    args = (
+    base_wheel_max = ctrl_rt.wheel_max_torque.copy()
+    base_mtq_max = ctrl_rt.mtq_max_dipole.copy()
+    sm_scalars = np.zeros(6, dtype=np.int64)
+    last_ff_torque = np.full(3, np.nan, dtype=np.float64)
+    last_ff_q = np.full(4, np.nan, dtype=np.float64)
+    last_ff_w = np.full(3, np.nan, dtype=np.float64)
+    last_ref_torque = np.full(3, np.nan, dtype=np.float64)
+
+    _init_uncoupled_step0(
         y,
         state.orbit.julian_date,
         dt,
-        full_steps,
-        remainder,
         runtime,
-        output,
-        record_every,
         sensor_every,
         sensor_config,
         clean,
@@ -596,61 +650,94 @@ def simulate_uncoupled(
         acceleration_psd,
         estimates,
         estimator_flags,
-        completed_steps,
+        obc_every,
+        obc_runtime,
+        obc_work,
+        adcs_sm_every,
+        adcs_sm_runtime,
+        adcs_work,
+        sm_trace,
+        ctrl_rt,
+        default_ctrl_idx,
+        ctrl_log_flags,
+        ctrl_log,
+        cmd_wheel_log,
+        cmd_dipole_log,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        sm_scalars,
     )
-    if progress:
+
+    def _run_chunk(start: int, count: int) -> np.ndarray:
+        return _simulate_uncoupled_loop(
+            y,
+            state.orbit.julian_date,
+            dt,
+            full_steps,
+            remainder,
+            runtime,
+            output,
+            start,
+            count,
+            record_every,
+            sensor_every,
+            sensor_config,
+            clean,
+            reading,
+            seed,
+            estimator_kind,
+            estimate_q,
+            estimate_w,
+            estimate_p,
+            acceleration_psd,
+            estimates,
+            estimator_flags,
+            reference_mode,
+            obc_every,
+            obc_runtime,
+            obc_work,
+            adcs_sm_every,
+            adcs_sm_runtime,
+            adcs_work,
+            sm_trace,
+            ctrl_rt,
+            ctrl_work,
+            default_ctrl_idx,
+            ctrl_log_flags,
+            ctrl_log,
+            cmd_wheel_log,
+            cmd_dipole_log,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+            sm_scalars,
+            last_ff_torque,
+            last_ff_q,
+            last_ff_w,
+            last_ref_torque,
+        )
+
+    if progress and total_steps:
         from tqdm import tqdm
 
         with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
-            _simulate_uncoupled_loop(
-                *args, progress_chunk_steps, reference_mode,
-                obc_every, obc_runtime, obc_work,
-                adcs_sm_every, adcs_sm_runtime, adcs_work, sm_trace,
-                ctrl_rt, ctrl_work, default_ctrl_idx,
-                ctrl_log_flags, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                rw_enabled, mtq_enabled, True,
-            )
+            _run_chunk(0, 0)
             bar.update(1)
 
-        finished = Event()
-
-        def monitor() -> None:
-            with tqdm(
-                total=total_steps,
-                desc="Running Keplerian + " + ("RK4" if reference_mode < 0 else "reference"),
-                unit="step",
-            ) as bar:
-                while not finished.wait(0.1):
-                    current = int(completed_steps[0])
-                    if current > bar.n:
-                        bar.update(current - bar.n)
-                current = int(completed_steps[0])
-                if current > bar.n:
-                    bar.update(current - bar.n)
-
-        thread = Thread(target=monitor, daemon=True)
-        thread.start()
-        try:
-            _simulate_uncoupled_loop(
-                *args, progress_chunk_steps, reference_mode,
-                obc_every, obc_runtime, obc_work,
-                adcs_sm_every, adcs_sm_runtime, adcs_work, sm_trace,
-                ctrl_rt, ctrl_work, default_ctrl_idx,
-                ctrl_log_flags, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                rw_enabled, mtq_enabled, False,
-            )
-        finally:
-            finished.set()
-            thread.join()
-    else:
-        _simulate_uncoupled_loop(
-            *args, 0, reference_mode,
-            obc_every, obc_runtime, obc_work,
-            adcs_sm_every, adcs_sm_runtime, adcs_work, sm_trace,
-            ctrl_rt, ctrl_work, default_ctrl_idx,
-            ctrl_log_flags, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-            rw_enabled, mtq_enabled, False,
-        )
+        with tqdm(
+            total=total_steps,
+            desc="Running Keplerian + " + ("RK4" if reference_mode < 0 else "reference"),
+            unit="step",
+        ) as bar:
+            for start in range(0, total_steps, progress_chunk_steps):
+                count = min(progress_chunk_steps, total_steps - start)
+                y = _run_chunk(start, count)
+                bar.update(count)
+    elif total_steps:
+        _run_chunk(0, total_steps)
     if ctrl_log_flags > 0:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)

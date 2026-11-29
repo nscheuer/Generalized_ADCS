@@ -1,0 +1,366 @@
+import inspect
+
+import numpy as np
+import pytest
+
+from GenADCS.backends.python import simulate
+from GenADCS.backends.python.config import DynamicsConfig
+from GenADCS.backends.python.dynamics import ZonalForceModel
+from GenADCS.backends.python.environment import Environment
+from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
+from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators import ReactionWheel
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
+    AttitudeController,
+    MRPFeedbackLinearized,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.helpers.input_output.resultsformat import ResultsFormat
+from GenADCS.backends.python.propagation import (
+    CoupledDOP853Propagator,
+    CoupledRK4Propagator,
+    KeplerianOrbitalPropagator,
+    RK4AttitudePropagator,
+    ReferenceAttitudePropagator,
+    uncoupled as uncoupled_mod,
+)
+from GenADCS.backends.python.solver import (
+    AttitudeSolver,
+    CoupledSolver,
+    OrbitalSolver,
+    Solver,
+)
+from GenADCS.backends.python.state import AttitudeState, OrbitalState, State, WheelMomentumState
+
+
+def _make_setup(*, with_adcs: bool = True, with_j2: bool = False):
+    env = Environment()
+    mu = env.planetary_body.gravitational_parameter
+    r = 7_000_000.0
+    v = float(np.sqrt(mu / r))
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    if with_adcs:
+        gyro = Gyroscope(
+            np.zeros(3),
+            identity,
+            identity,
+            10.0,
+            np.eye(3) * 1e-8,
+            np.zeros(3),
+        )
+        estimator = AttitudeMEKF(identity, np.array([0.05, 0.05, 0.05]), np.eye(6) * 0.1, 1e-8)
+        rw = ReactionWheel(
+            position=(0.0, 0.0, 0.0),
+            orientation=(0.0, 0.0, 1.0),
+            rotational_inertia=1e-4,
+            max_torque=0.05,
+            max_momentum=0.5,
+        )
+        ctrl = AttitudeController(feedback=MRPFeedbackLinearized(0.01, 0.05))
+        adcs = ADCSSubsystem(
+            sensors=[gyro],
+            estimator=estimator,
+            controller=ctrl,
+            reaction_wheels=[rw],
+            N=2,
+        )
+    else:
+        adcs = ADCSSubsystem()
+    state = State(
+        AttitudeState(identity, np.array([0.02, -0.01, 0.03])),
+        OrbitalState.from_cartesian([r, 0.0, 0.0], [0.0, v, 0.0], 2461000.5),
+        internal=WheelMomentumState(
+            wheel_momentum=np.array([0.0]) if with_adcs else np.empty(0)
+        ),
+    )
+    geom = SatelliteGeometry(mass=12.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
+    sat = Satellite(geom, adcs=adcs)
+    dyn = (
+        DynamicsConfig(forces=[ZonalForceModel(geom, env, degrees=(2,))], torques=[])
+        if with_j2
+        else DynamicsConfig()
+    )
+    rf = ResultsFormat(
+        N=2,
+        satellite_position=True,
+        satellite_velocity=True,
+        gyroscope_reading=with_adcs,
+        estimated_attitude=with_adcs,
+        estimated_rate=with_adcs,
+        commanded_wheel_torque=with_adcs,
+    )
+    return env, state, sat, dyn, rf
+
+
+def _assert_results_equal(a, b, fields_to_check):
+    sa = a.satellites["sat_000"]
+    sb = b.satellites["sat_000"]
+    np.testing.assert_allclose(sa.times_s, sb.times_s, rtol=0, atol=0)
+    for name in fields_to_check:
+        np.testing.assert_allclose(
+            sa.fields[name], sb.fields[name], rtol=0, atol=0, equal_nan=True
+        )
+
+
+def test_uncoupled_is_single_threaded_chunked() -> None:
+    src = inspect.getsource(uncoupled_mod)
+    assert "Thread" not in src
+    assert "Event(" not in src
+    assert "nogil=True" not in src
+
+
+@pytest.mark.parametrize("chunk_steps", [1, 3, 7, 500])
+def test_uncoupled_progress_matches_non_progress_exact(chunk_steps: int) -> None:
+    env, state, sat, dyn, rf = _make_setup(with_adcs=True)
+    dt = 0.25
+    tf = 2.6  # includes remainder step (10 full + 0.1s)
+
+    base = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(dt)),
+            tf=tf,
+            progress=False,
+        ),
+        resultsformat=rf,
+        seed=42,
+    )
+    chunked = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(dt)),
+            tf=tf,
+            progress=True,
+            progress_chunk_steps=chunk_steps,
+        ),
+        resultsformat=rf,
+        seed=42,
+    )
+    _assert_results_equal(
+        base,
+        chunked,
+        (
+            "satellite_attitude",
+            "satellite_rate",
+            "satellite_position",
+            "satellite_velocity",
+            "gyroscope_reading",
+            "estimated_attitude",
+            "estimated_rate",
+            "commanded_wheel_torque",
+        ),
+    )
+
+
+def test_uncoupled_reference_attitude_and_zero_tf_progress(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    env, state, sat, dyn, _ = _make_setup(with_adcs=False)
+    dt = 0.25
+    rf = ResultsFormat(N=1, satellite_position=True)
+
+    res_zero = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(ReferenceAttitudePropagator(dt, mode="nadir")),
+            tf=0.0,
+            progress=True,
+            progress_chunk_steps=3,
+        ),
+        resultsformat=rf,
+    )
+    np.testing.assert_allclose(res_zero.satellites["sat_000"].times_s, [0.0])
+
+    base_ref = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(ReferenceAttitudePropagator(dt, mode="nadir")),
+            tf=1.5,
+            progress=False,
+        ),
+        resultsformat=rf,
+    )
+    prog_ref = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(ReferenceAttitudePropagator(dt, mode="nadir")),
+            tf=1.5,
+            progress=True,
+            progress_chunk_steps=2,
+        ),
+        resultsformat=rf,
+    )
+    _assert_results_equal(base_ref, prog_ref, ("satellite_attitude", "satellite_position"))
+    err = capfd.readouterr().err
+    assert "Running Keplerian + reference" in err
+    assert "6/6" in err
+
+
+@pytest.mark.parametrize("chunk_steps", [1, 3, 500])
+def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> None:
+    env, state, sat, dyn, rf = _make_setup(with_adcs=True, with_j2=True)
+    dt = 0.25
+    tf = 2.6
+
+    base = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        CoupledSolver(CoupledRK4Propagator(dt), tf=tf, progress=False),
+        resultsformat=rf,
+        seed=42,
+    )
+    chunked = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        CoupledSolver(
+            CoupledRK4Propagator(dt),
+            tf=tf,
+            progress=True,
+            progress_chunk_steps=chunk_steps,
+        ),
+        resultsformat=rf,
+        seed=42,
+    )
+    _assert_results_equal(
+        base,
+        chunked,
+        (
+            "satellite_attitude",
+            "satellite_rate",
+            "satellite_position",
+            "satellite_velocity",
+            "gyroscope_reading",
+            "estimated_attitude",
+            "estimated_rate",
+            "commanded_wheel_torque",
+        ),
+    )
+
+
+def test_coupled_rk4_progress_bar_output(capfd: pytest.CaptureFixture[str]) -> None:
+    env, state, sat, dyn, _ = _make_setup(with_adcs=False, with_j2=True)
+    simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        CoupledSolver(
+            CoupledRK4Propagator(0.25),
+            tf=2.0,
+            progress=True,
+            progress_chunk_steps=3,
+        ),
+        resultsformat=ResultsFormat(N=1),
+    )
+    err = capfd.readouterr().err
+    assert "Compiling Numba kernels" in err
+    assert "Running coupled RK4" in err
+    assert "8/8" in err
+
+
+@pytest.mark.parametrize("chunk_steps", [1, 3, 500])
+def test_coupled_dop853_progress_matches_non_progress_exact(chunk_steps: int) -> None:
+    env, state, sat, dyn, rf = _make_setup(with_adcs=True, with_j2=True)
+    dt = 0.25
+    tf = 2.0
+
+    base = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        CoupledSolver(CoupledDOP853Propagator(dt), tf=tf, progress=False),
+        resultsformat=rf,
+        seed=42,
+    )
+    chunked = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        CoupledSolver(
+            CoupledDOP853Propagator(dt),
+            tf=tf,
+            progress=True,
+            progress_chunk_steps=chunk_steps,
+        ),
+        resultsformat=rf,
+        seed=42,
+    )
+    _assert_results_equal(
+        base,
+        chunked,
+        (
+            "satellite_attitude",
+            "satellite_rate",
+            "satellite_position",
+            "satellite_velocity",
+            "gyroscope_reading",
+            "estimated_attitude",
+            "estimated_rate",
+            "commanded_wheel_torque",
+        ),
+    )
+
+
+def test_coupled_dop853_progress_bar_output(capfd: pytest.CaptureFixture[str]) -> None:
+    env, state, sat, dyn, _ = _make_setup(with_adcs=False, with_j2=True)
+    simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        CoupledSolver(
+            CoupledDOP853Propagator(0.25),
+            tf=2.0,
+            progress=True,
+            progress_chunk_steps=2,
+        ),
+        resultsformat=ResultsFormat(N=1),
+    )
+    err = capfd.readouterr().err
+    assert "Compiling Numba kernels" in err
+    assert "Running coupled DOP853" in err
+    assert "8/8" in err
+
+
+@pytest.mark.parametrize("bad_chunk", [0, -5, True, False, 1.5])
+def test_solver_progress_chunk_steps_validation(bad_chunk) -> None:
+    with pytest.raises(ValueError, match="progress_chunk_steps must be a positive integer"):
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.25)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(0.25)),
+            tf=1.0,
+            progress_chunk_steps=bad_chunk,
+        )
+    with pytest.raises(ValueError, match="progress_chunk_steps must be a positive integer"):
+        CoupledSolver(
+            CoupledRK4Propagator(0.25),
+            tf=1.0,
+            progress_chunk_steps=bad_chunk,
+        )

@@ -25,13 +25,14 @@ fn compute_pinv_3xm(mat: &DMatrix<f64>) -> DMatrix<f64> {
     let u = svd.u.expect("SVD U");
     let v_t = svd.v_t.expect("SVD V^T");
     let s = &svd.singular_values;
-    let tol = if !s.is_empty() {
+    let r_svd = s.len();
+    let tol = if r_svd > 0 {
         1e-15 * (m.max(3) as f64) * s[0]
     } else {
         0.0
     };
-    let mut s_pinv = DMatrix::zeros(m, 3);
-    for i in 0..s.len() {
+    let mut s_pinv = DMatrix::zeros(r_svd, r_svd);
+    for i in 0..r_svd {
         if s[i] > tol {
             s_pinv[(i, i)] = 1.0 / s[i];
         }
@@ -55,14 +56,15 @@ fn compute_allocation_matrices(
     let u = svd.u.expect("SVD U");
     let v_t = svd.v_t.expect("SVD V^T");
     let s = &svd.singular_values;
-    let tol_pinv = if !s.is_empty() {
+    let r_svd = s.len();
+    let tol_pinv = if r_svd > 0 {
         1e-15 * (k.max(3) as f64) * s[0]
     } else {
         0.0
     };
-    let mut s_pinv = DMatrix::zeros(k, 3);
+    let mut s_pinv = DMatrix::zeros(r_svd, r_svd);
     let mut rank = 0usize;
-    for i in 0..s.len() {
+    for i in 0..r_svd {
         if s[i] > tol_pinv {
             s_pinv[(i, i)] = 1.0 / s[i];
         }
@@ -70,11 +72,24 @@ fn compute_allocation_matrices(
             rank += 1;
         }
     }
-    let v = v_t.transpose();
-    let a_pinv = &v * s_pinv * u.transpose();
+    let a_pinv = v_t.transpose() * s_pinv * u.transpose();
     let null_proj = DMatrix::identity(k, k) - &a_pinv * a_mat;
     let null_dim = k - rank;
-    let null_basis = v.columns(rank, null_dim).into_owned();
+    let mut null_basis = DMatrix::zeros(k, null_dim);
+    if null_dim > 0 {
+        let eig = nalgebra::SymmetricEigen::new(null_proj.clone());
+        let mut order: Vec<usize> = (0..k).collect();
+        order.sort_by(|&i, &j| {
+            eig.eigenvalues[j]
+                .partial_cmp(&eig.eigenvalues[i])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (col, &idx) in order.iter().take(null_dim).enumerate() {
+            null_basis
+                .column_mut(col)
+                .copy_from(&eig.eigenvectors.column(idx));
+        }
+    }
     (a_pinv, null_proj, null_basis, null_dim)
 }
 

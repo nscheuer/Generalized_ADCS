@@ -901,7 +901,11 @@ class CoupledDOP853Propagator:
                 result = (*result, clean, reading, estimates)
             elif sensor_every:
                 result = (*result, clean, reading)
-            return (*result, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
+            if has_sm:
+                result = (*result, sm_trace)
+            if ctrl_log_flags:
+                result = (*result, ctrl_log, cmd_wheel_log, cmd_dipole_log)
+            return result
 
         (
             times,
@@ -985,7 +989,11 @@ class CoupledDOP853Propagator:
             result = (*result, clean, reading, estimates)
         elif sensor_every:
             result = (*result, clean, reading)
-        return (*result, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
+        if has_sm:
+            result = (*result, sm_trace)
+        if ctrl_log_flags:
+            result = (*result, ctrl_log, cmd_wheel_log, cmd_dipole_log)
+        return result
 
     def step(
         self,
@@ -995,6 +1003,6 @@ class CoupledDOP853Propagator:
         dynamics: DynamicsConfig,
     ) -> State:
         """Advance by dt seconds using as many adaptive substeps as needed."""
-        _, vectors = self.integrate(state, satellite, environment, dynamics, self.dt)
+        vectors = self.integrate(state, satellite, environment, dynamics, self.dt)[1]
         result = vectors[-1]
         return unpack_state(result, state, self.dt)
