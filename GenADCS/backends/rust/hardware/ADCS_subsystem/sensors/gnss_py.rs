@@ -22,7 +22,8 @@ pub struct PyGNSS {
 #[pymethods]
 impl PyGNSS {
     #[new]
-    fn new(py: Python<'_>, noise: &PyAny, bias: &PyAny) -> PyResult<Self> {
+    #[pyo3(signature=(noise, bias, estimate_bias=false))]
+    fn new(py: Python<'_>, noise: &PyAny, bias: &PyAny, estimate_bias: bool) -> PyResult<Self> {
         let noise: Vec<Vec<f64>> = py
             .import("numpy")?
             .call_method1("asarray", (noise, "float64"))?
@@ -30,7 +31,8 @@ impl PyGNSS {
             .extract()
             .map_err(|_| PyValueError::new_err("noise must be a 6x6 covariance"))?;
         let bias = floats(py, bias)?;
-        let inner = GNSS::new(&noise, &bias).map_err(PyValueError::new_err)?;
+        let mut inner = GNSS::new(&noise, &bias).map_err(PyValueError::new_err)?;
+        inner.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
     #[getter]
@@ -52,6 +54,14 @@ impl PyGNSS {
     #[setter]
     fn set_enabled(&mut self, value: bool) {
         self.inner.enabled = value
+    }
+    #[getter]
+    fn estimate_bias(&self) -> bool {
+        self.inner.estimate_bias
+    }
+    #[setter]
+    fn set_estimate_bias(&mut self, value: bool) {
+        self.inner.estimate_bias = value
     }
     fn availability(&self) -> bool {
         self.inner.availability()

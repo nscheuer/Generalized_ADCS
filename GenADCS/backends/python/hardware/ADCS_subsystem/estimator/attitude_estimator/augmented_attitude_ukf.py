@@ -1,0 +1,623 @@
+"""Augmented unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation."""
+
+import numpy as np
+from numba import njit
+
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+    normalize_quaternion,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_mean,
+    quaternion_to_rotation_vector,
+    rotation_vector_to_quaternion,
+)
+from GenADCS.backends.python.helpers.math.vector import skew
+
+from .attitude_sequential_ukf import (
+    _CHART_LIMIT_ANGLE,
+    _cholesky_psd,
+    _sensor_noise_matrix,
+    _ukf_weights,
+    _wrap_angles,
+)
+from .augmented_attitude_mekf import (
+    _direction_measurement,
+    _rk4_propagate_state,
+    _to_inertia_vec6,
+    _to_psd_vector,
+)
+from .base import AttitudeEstimator
+
+
+class _AugmentedUKFBase(AttitudeEstimator):
+    """Shared configuration and validation for augmented UKF and SRUKF estimators."""
+
+    COVARIANCE_SIZE = None
+    DIAGNOSTIC_FIELDS = AttitudeEstimator.DIAGNOSTIC_FIELDS | frozenset(
+        (
+            "estimated_sensor_biases",
+            "estimated_inertia",
+            "estimated_residual_dipole",
+            "estimated_external_torque",
+        )
+    )
+
+    def __init__(
+        self,
+        quaternion: np.ndarray,
+        rate: np.ndarray,
+        covariance: np.ndarray,
+        acceleration_psd: float | np.ndarray,
+        *,
+        sensor_bias_psd: float | np.ndarray = 0.0,
+        initial_sensor_bias: np.ndarray | None = None,
+        estimate_inertia: bool = False,
+        initial_inertia: np.ndarray | None = None,
+        inertia_psd: float | np.ndarray = 0.0,
+        estimate_residual_dipole: bool = False,
+        initial_residual_dipole: np.ndarray | None = None,
+        residual_dipole_psd: float | np.ndarray = 0.0,
+        estimate_external_torque: bool = False,
+        initial_external_torque: np.ndarray | None = None,
+        external_torque_psd: float | np.ndarray = 0.0,
+        inertia: np.ndarray | None = None,
+        alpha: float = 1.0,
+        beta: float = 2.0,
+        kappa: float = 0.0,
+        record: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(
+            quaternion,
+            rate,
+            covariance,
+            acceleration_psd,
+            record=record,
+        )
+        self.sensor_bias_psd = sensor_bias_psd
+        self.initial_sensor_bias = (
+            None
+            if initial_sensor_bias is None
+            else np.ascontiguousarray(initial_sensor_bias, dtype=np.float64)
+        )
+        self.estimate_inertia = bool(estimate_inertia)
+        if self.estimate_inertia:
+            if initial_inertia is None:
+                raise ValueError("initial_inertia is required when estimate_inertia=True")
+            self.initial_inertia = _to_inertia_vec6(initial_inertia)
+            self.inertia_psd = _to_psd_vector(inertia_psd, 6, "inertia_psd")
+        else:
+            self.initial_inertia = np.zeros(6, dtype=np.float64)
+            self.inertia_psd = np.zeros(6, dtype=np.float64)
+
+        self.estimate_residual_dipole = bool(estimate_residual_dipole)
+        if self.estimate_residual_dipole:
+            d0 = (
+                np.zeros(3, dtype=np.float64)
+                if initial_residual_dipole is None
+                else np.asarray(initial_residual_dipole, dtype=np.float64)
+            )
+            if d0.shape != (3,) or not np.all(np.isfinite(d0)):
+                raise ValueError("initial_residual_dipole must be a finite 3-vector")
+            self.initial_residual_dipole = np.ascontiguousarray(d0)
+            self.residual_dipole_psd = _to_psd_vector(
+                residual_dipole_psd, 3, "residual_dipole_psd"
+            )
+        else:
+            self.initial_residual_dipole = np.zeros(3, dtype=np.float64)
+            self.residual_dipole_psd = np.zeros(3, dtype=np.float64)
+
+        self.estimate_external_torque = bool(estimate_external_torque)
+        if self.estimate_external_torque:
+            t0 = (
+                np.zeros(3, dtype=np.float64)
+                if initial_external_torque is None
+                else np.asarray(initial_external_torque, dtype=np.float64)
+            )
+            if t0.shape != (3,) or not np.all(np.isfinite(t0)):
+                raise ValueError("initial_external_torque must be a finite 3-vector")
+            self.initial_external_torque = np.ascontiguousarray(t0)
+            self.external_torque_psd = _to_psd_vector(
+                external_torque_psd, 3, "external_torque_psd"
+            )
+        else:
+            self.initial_external_torque = np.zeros(3, dtype=np.float64)
+            self.external_torque_psd = np.zeros(3, dtype=np.float64)
+
+        if inertia is not None:
+            j = np.asarray(inertia, dtype=np.float64)
+            if j.shape != (3, 3) or not np.all(np.isfinite(j)) or not np.allclose(j, j.T):
+                raise ValueError("inertia must be a finite symmetric 3x3 matrix")
+            self.inertia: np.ndarray | None = np.ascontiguousarray(j)
+        else:
+            self.inertia = None
+
+        min_aug = (
+            (6 if self.estimate_inertia else 0)
+            + (3 if self.estimate_residual_dipole else 0)
+            + (3 if self.estimate_external_torque else 0)
+        )
+        if self.covariance.shape[0] < 6 + min_aug:
+            raise ValueError(
+                f"covariance must be at least {6 + min_aug}x{6 + min_aug} for configured augmented blocks"
+            )
+
+        alpha_f = float(alpha)
+        beta_f = float(beta)
+        kappa_f = float(kappa)
+        if not np.isfinite(alpha_f) or alpha_f <= 0.0:
+            raise ValueError("alpha must be finite and positive")
+        if not np.isfinite(beta_f):
+            raise ValueError("beta must be finite")
+        if not np.isfinite(kappa_f):
+            raise ValueError("kappa must be finite")
+        if alpha_f * alpha_f * (self.covariance.shape[0] + kappa_f) <= 0.0:
+            raise ValueError("alpha and kappa must give a positive UKF scale")
+        self.alpha = alpha_f
+        self.beta = beta_f
+        self.kappa = kappa_f
+        self.ukf_params = np.array([alpha_f, beta_f, kappa_f], dtype=np.float64)
+
+    def build_augmented_config(
+        self,
+        sensors: tuple[object, ...] | list[object] | None = None,
+        satellite_inertia: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Build numeric augmented state, PSDs, metadata, sensor bias map, and nominal inertia."""
+        bias_widths = {
+            "Gyroscope": 3,
+            "Magnetometer": 3,
+            "CoarseSunSensor": 1,
+            "FineSunSensor": 2,
+            "FineEarthSensor": 2,
+        }
+        sensor_list = list(sensors) if sensors is not None else []
+        sensor_bias_map = np.full((len(sensor_list), 2), -1, dtype=np.int64)
+        n_bias = 0
+        for idx, sensor in enumerate(sensor_list):
+            if getattr(sensor, "estimate_bias", False):
+                w = bias_widths.get(type(sensor).__name__, 0)
+                if w > 0:
+                    sensor_bias_map[idx, 0] = n_bias
+                    sensor_bias_map[idx, 1] = w
+                    n_bias += w
+
+        if self.initial_sensor_bias is not None:
+            if self.initial_sensor_bias.shape != (n_bias,) or not np.all(
+                np.isfinite(self.initial_sensor_bias)
+            ):
+                raise ValueError(f"initial_sensor_bias must have shape ({n_bias},)")
+            bias0 = self.initial_sensor_bias.copy()
+        else:
+            bias0 = np.zeros(n_bias, dtype=np.float64)
+
+        bias_psd = (
+            _to_psd_vector(self.sensor_bias_psd, n_bias, "sensor_bias_psd")
+            if n_bias > 0
+            else np.zeros(0, dtype=np.float64)
+        )
+
+        idx_inertia = n_bias
+        n_inertia = 6 if self.estimate_inertia else 0
+        idx_dipole = idx_inertia + n_inertia
+        n_dipole = 3 if self.estimate_residual_dipole else 0
+        idx_torque = idx_dipole + n_dipole
+        n_torque = 3 if self.estimate_external_torque else 0
+        n_aug = n_bias + n_inertia + n_dipole + n_torque
+
+        expected_dim = 6 + n_aug
+        if self.covariance.shape != (expected_dim, expected_dim):
+            raise ValueError(
+                f"covariance must be {expected_dim}x{expected_dim} (6 physical + {n_aug} augmented), "
+                f"got {self.covariance.shape}"
+            )
+
+        aug_state = np.zeros(n_aug, dtype=np.float64)
+        aug_psd = np.zeros(n_aug, dtype=np.float64)
+        if n_bias > 0:
+            aug_state[:n_bias] = bias0
+            aug_psd[:n_bias] = bias_psd
+        if n_inertia > 0:
+            aug_state[idx_inertia : idx_inertia + 6] = self.initial_inertia
+            aug_psd[idx_inertia : idx_inertia + 6] = self.inertia_psd
+        if n_dipole > 0:
+            aug_state[idx_dipole : idx_dipole + 3] = self.initial_residual_dipole
+            aug_psd[idx_dipole : idx_dipole + 3] = self.residual_dipole_psd
+        if n_torque > 0:
+            aug_state[idx_torque : idx_torque + 3] = self.initial_external_torque
+            aug_psd[idx_torque : idx_torque + 3] = self.external_torque_psd
+
+        aug_meta = np.array(
+            [
+                n_bias,
+                1 if self.estimate_inertia else 0,
+                idx_inertia,
+                1 if self.estimate_residual_dipole else 0,
+                idx_dipole,
+                1 if self.estimate_external_torque else 0,
+                idx_torque,
+                n_aug,
+            ],
+            dtype=np.int64,
+        )
+
+        if self.inertia is not None:
+            nom_inertia = self.inertia.copy()
+        elif satellite_inertia is not None:
+            nom_inertia = np.ascontiguousarray(satellite_inertia, dtype=np.float64)
+        else:
+            nom_inertia = np.eye(3, dtype=np.float64)
+
+        return aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia
+
+
+class AugmentedAttitudeUKF(_AugmentedUKFBase):
+    """Unscented Kalman filter with optional augmented parameter blocks.
+
+    Augmented state layout (each block is optional):
+    1. Sensor biases for all mounted sensors with ``estimate_bias=True``
+    2. Symmetric inertia parameters ``[Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]``
+    3. Residual magnetic dipole ``[mx, my, mz]`` in body frame [A m^2]
+    4. External disturbance torque ``[tx, ty, tz]`` in body frame [N m]
+    """
+
+
+@njit(cache=True)
+def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
+    if aug_meta[1] == 1:
+        idx_j = aug_meta[2]
+        for k in range(3):
+            if aug_state[idx_j + k] < 1.0e-5:
+                aug_state[idx_j + k] = 1.0e-5
+
+
+@njit(cache=True)
+def _sigma_points_from_factor_augmented(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    s_mat: np.ndarray,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    n_total = s_mat.shape[0]
+    n_aug = aug_state.size
+    gamma, w_m, w_c = _ukf_weights(alpha, beta, kappa, n_total)
+    count = 2 * n_total + 1
+    q_pts = np.empty((count, 4))
+    w_pts = np.empty((count, 3))
+    aug_pts = np.empty((count, n_aug))
+    q_pts[0] = normalize_quaternion(q)
+    w_pts[0] = w
+    if n_aug > 0:
+        aug_pts[0] = aug_state
+    for i in range(n_total):
+        offset = gamma * s_mat[:, i]
+        d_theta = offset[:3]
+        theta_norm = np.sqrt(np.dot(d_theta, d_theta))
+        if theta_norm > _CHART_LIMIT_ANGLE:
+            d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
+        dq = rotation_vector_to_quaternion(d_theta)
+        q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
+        w_pts[1 + i] = w + offset[3:6]
+        q_pts[1 + n_total + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
+        w_pts[1 + n_total + i] = w - offset[3:6]
+        if n_aug > 0:
+            aug_pts[1 + i] = aug_state + offset[6:]
+            aug_pts[1 + n_total + i] = aug_state - offset[6:]
+    return q_pts, w_pts, aug_pts, w_m, w_c
+
+
+@njit(cache=True)
+def _state_deviations_augmented(
+    q_pts: np.ndarray,
+    w_pts: np.ndarray,
+    aug_pts: np.ndarray,
+    q_ref: np.ndarray,
+    w_ref: np.ndarray,
+    aug_ref: np.ndarray,
+) -> np.ndarray:
+    count = q_pts.shape[0]
+    n_aug = aug_ref.size
+    deviations = np.empty((count, 6 + n_aug))
+    q_ref_conj = conjugate(q_ref)
+    for k in range(count):
+        deviations[k, :3] = quaternion_to_rotation_vector(
+            multiply(q_pts[k], q_ref_conj)
+        )
+        deviations[k, 3:6] = w_pts[k] - w_ref
+        if n_aug > 0:
+            deviations[k, 6:] = aug_pts[k] - aug_ref
+    return deviations
+
+
+@njit(cache=True)
+def _propagate_sigma_points_augmented(
+    q_pts: np.ndarray,
+    w_pts: np.ndarray,
+    aug_pts: np.ndarray,
+    w_m: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    count = q_pts.shape[0]
+    n_aug = aug_pts.shape[1]
+    q_prop = np.empty((count, 4))
+    w_prop = np.empty((count, 3))
+    aug_prop = aug_pts.copy()
+    dynamic_mode = (aug_meta[1] == 1) or (aug_meta[3] == 1) or (aug_meta[5] == 1)
+
+    for k in range(count):
+        if aug_meta[1] == 1:
+            idx_j = aug_meta[2]
+            for m in range(3):
+                if aug_prop[k, idx_j + m] < 1.0e-5:
+                    aug_prop[k, idx_j + m] = 1.0e-5
+        if not dynamic_mode:
+            increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
+            q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
+            w_prop[k] = w_pts[k]
+        else:
+            q_prop[k], w_prop[k] = _rk4_propagate_state(
+                q_pts[k],
+                w_pts[k],
+                aug_prop[k],
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+                dt,
+            )
+
+    q_mean = quaternion_mean(q_prop, w_m)
+    w_mean = w_m @ w_prop
+    aug_mean = w_m @ aug_prop if n_aug > 0 else np.zeros(0)
+    _clamp_inertia_augmented(aug_mean, aug_meta)
+    deviations = _state_deviations_augmented(
+        q_prop, w_prop, aug_prop, q_mean, w_mean, aug_mean
+    )
+    return q_mean, w_mean, aug_mean, deviations
+
+
+@njit(cache=True)
+def _build_process_noise_augmented(
+    acceleration_psd: np.ndarray, aug_psd: np.ndarray, dt: float
+) -> np.ndarray:
+    n_aug = aug_psd.size
+    n_total = 6 + n_aug
+    noise = np.zeros((n_total, n_total))
+    noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
+    noise[:3, 3:6] = -acceleration_psd * (dt**2 / 2.0)
+    noise[3:6, :3] = noise[:3, 3:6]
+    noise[3:6, 3:6] = acceleration_psd * dt
+    for j in range(n_aug):
+        noise[6 + j, 6 + j] = aug_psd[j] * dt
+    return noise
+
+
+@njit(cache=True)
+def predict_augmented_ukf(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+    dt: float,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Propagate augmented sigma points and add process noise."""
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    if dt == 0.0:
+        return q.copy(), w.copy(), aug_state.copy(), 0.5 * (p + p.T)
+    s_mat = _cholesky_psd(p)
+    q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
+        q, w, aug_state, s_mat, alpha, beta, kappa
+    )
+    q_mean, w_mean, aug_mean, deviations = _propagate_sigma_points_augmented(
+        q_pts,
+        w_pts,
+        aug_pts,
+        w_m,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+    )
+    noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+    p_pred = (deviations.T * w_c) @ deviations + noise
+    return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
+
+
+@njit(cache=True)
+def _correct_unscented_augmented(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    dx_pts: np.ndarray,
+    dz_pts: np.ndarray,
+    w_c: np.ndarray,
+    r: np.ndarray,
+    residual: np.ndarray,
+    aug_meta: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    n_total = p.shape[0]
+    p_zz = (dz_pts.T * w_c) @ dz_pts + r
+    p_zz = 0.5 * (p_zz + p_zz.T)
+    p_xz = (dx_pts.T * w_c) @ dz_pts
+    gain = np.linalg.solve(p_zz, p_xz.T).T
+    delta = gain @ residual
+    q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
+    w_next = w + delta[3:6]
+    aug_next = aug_state + delta[6:]
+    _clamp_inertia_augmented(aug_next, aug_meta)
+    p_raw = p - gain @ p_zz @ gain.T
+    reset = np.eye(n_total)
+    reset[:3, :3] += 0.5 * skew(delta[:3])
+    p_next = reset @ p_raw @ reset.T
+    return q_next, w_next, aug_next, 0.5 * (p_next + p_next.T)
+
+
+@njit(cache=True)
+def step_augmented_ukf(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references=None,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF."""
+    mag_field_i = references[0] if references is not None else np.full(3, np.nan)
+    q, w, aug_state, p = predict_augmented_ukf(
+        q,
+        w,
+        aug_state,
+        p,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        alpha,
+        beta,
+        kappa,
+    )
+
+    (
+        code,
+        orientation,
+        misalignment,
+        bias,
+        chol,
+        _normal,
+        _fov,
+        scalars,
+        enabled,
+        offsets,
+        _counts,
+        _starts,
+    ) = sensor_config
+
+    for i in range(code.size):
+        kind = code[i]
+        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+            continue
+        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        observed = readings[offsets[i] : offsets[i] + obs_width]
+        if not np.all(np.isfinite(observed)):
+            continue
+        if kind in (1, 3, 4, 5) and references is None:
+            continue
+
+        s_mat = _cholesky_psd(p)
+        q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
+            q, w, aug_state, s_mat, alpha, beta, kappa
+        )
+        count = q_pts.shape[0]
+        dx_pts = _state_deviations_augmented(
+            q_pts, w_pts, aug_pts, q, w, aug_state
+        )
+        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        r = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
+
+        if kind == 0:
+            mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
+            mount = quaternion_to_dcm(mount_q)
+            b_off = sensor_bias_map[i, 0]
+            z_pts = np.empty((count, 3))
+            for k in range(count):
+                b_k = aug_pts[k, b_off : b_off + 3] if b_off >= 0 else bias[i, :3]
+                z_pts[k] = mount @ w_pts[k] + b_k
+            z_mean = w_m @ z_pts
+            dz_pts = z_pts - z_mean
+            residual = observed - z_mean
+        elif kind == 2:
+            mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
+            z_pts = np.empty((count, 4))
+            for k in range(count):
+                z_pts[k] = normalize_quaternion(multiply(mount_q, q_pts[k]))
+            z_mean = quaternion_mean(z_pts, w_m)
+            z_mean_conj = conjugate(z_mean)
+            dz_pts = np.empty((count, 3))
+            for k in range(count):
+                dz_pts[k] = quaternion_to_rotation_vector(
+                    multiply(z_pts[k], z_mean_conj)
+                )
+            residual = quaternion_to_rotation_vector(
+                multiply(normalize_quaternion(observed), z_mean_conj)
+            )
+        else:
+            b_off = sensor_bias_map[i, 0]
+            use_override = b_off >= 0
+            z_pts = np.empty((count, meas_width))
+            all_finite = True
+            for k in range(count):
+                b_k = (
+                    aug_pts[k, b_off : b_off + meas_width]
+                    if use_override
+                    else np.zeros(meas_width)
+                )
+                z_k = _direction_measurement(
+                    q_pts[k], i, sensor_config, references, b_k, use_override
+                )
+                if not np.all(np.isfinite(z_k)):
+                    all_finite = False
+                    break
+                z_pts[k] = z_k
+            if not all_finite:
+                continue
+            if kind == 4 or kind == 5:
+                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
+                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                dz_pts = _wrap_angles(z_pts - z_mean)
+                residual = _wrap_angles(observed - z_mean)
+            else:
+                z_mean = w_m @ z_pts
+                dz_pts = z_pts - z_mean
+                residual = observed - z_mean
+
+        try:
+            q, w, aug_state, p = _correct_unscented_augmented(
+                q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
+            )
+        except Exception:
+            pass
+
+    return q, w, aug_state, p

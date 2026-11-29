@@ -26,6 +26,7 @@ pub struct PyCoarseSunSensor {
 #[pymethods]
 impl PyCoarseSunSensor {
     #[new]
+    #[pyo3(signature=(position, orientation, misalignment, normal, sensitivity, saturation_value, noise_variance, bias, fov_half_angle, estimate_bias=false))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -37,21 +38,22 @@ impl PyCoarseSunSensor {
         noise_variance: f64,
         bias: f64,
         fov_half_angle: f64,
+        estimate_bias: bool,
     ) -> PyResult<Self> {
-        Ok(Self {
-            inner: Native::new(
-                arr(py, position, "position")?,
-                arr(py, orientation, "orientation")?,
-                arr(py, misalignment, "misalignment")?,
-                arr(py, normal, "normal")?,
-                sensitivity,
-                saturation_value,
-                noise_variance,
-                bias,
-                fov_half_angle,
-            )
-            .map_err(PyValueError::new_err)?,
-        })
+        let mut inner = Native::new(
+            arr(py, position, "position")?,
+            arr(py, orientation, "orientation")?,
+            arr(py, misalignment, "misalignment")?,
+            arr(py, normal, "normal")?,
+            sensitivity,
+            saturation_value,
+            noise_variance,
+            bias,
+            fov_half_angle,
+        )
+        .map_err(PyValueError::new_err)?;
+        inner.estimate_bias = estimate_bias;
+        Ok(Self { inner })
     }
     #[getter]
     fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -100,6 +102,14 @@ impl PyCoarseSunSensor {
     #[setter]
     fn set_enabled(&mut self, x: bool) {
         self.inner.enabled = x
+    }
+    #[getter]
+    fn estimate_bias(&self) -> bool {
+        self.inner.estimate_bias
+    }
+    #[setter]
+    fn set_estimate_bias(&mut self, x: bool) {
+        self.inner.estimate_bias = x
     }
     fn noiseless_biasfree_measurement(
         &self,

@@ -164,7 +164,9 @@ def _cpp_sensor_config(sensor):
         raise TypeError(f"unsupported C++ sensor: {kind}")
     return {"type": kind,
             "args": [_values(getattr(sensor, name)) for name in _CPP_SENSOR_ARGS[kind]],
-            "enabled": bool(sensor.enabled), "seed": int(getattr(sensor, "seed", 0))}
+            "enabled": bool(sensor.enabled),
+            "estimate_bias": bool(getattr(sensor, "estimate_bias", False)),
+            "seed": int(getattr(sensor, "seed", 0))}
 
 
 def from_satellite(satellite, backend=None):
@@ -199,7 +201,7 @@ def from_satellite(satellite, backend=None):
         "sensors": ([_cpp_sensor_config(sensor) for sensor in adcs.sensors]
                     if backend in ("C", "Rust") or type(satellite).__module__.startswith("GenADCS.backends.cpp")
                     else _packed(adcs.sensors) if getattr(adcs, "sensors", None) else None),
-        "estimator": ({"type": "AttitudeMEKF", "args": [_values(getattr(adcs.estimator, name))
+        "estimator": ({"type": type(adcs.estimator).__name__, "args": [_values(getattr(adcs.estimator, name))
                        for name in ("quaternion", "rate", "covariance", "acceleration_psd")],
                        "record": list(adcs.estimator.record)} if backend == "Rust"
                        else _packed(adcs.estimator)) if getattr(adcs, "estimator", None) is not None else None,
@@ -243,14 +245,17 @@ def to_satellite(config, backend):
             sensor_module = __import__(f"GenADCS.backends.{backend_name}.hardware.ADCS_subsystem.sensors", fromlist=[entry["type"]])
             sensor = getattr(sensor_module, entry["type"])(*entry["args"])
             sensor.enabled = entry["enabled"]
+            if "estimate_bias" in entry:
+                sensor.estimate_bias = entry["estimate_bias"]
             if backend == "C":
                 sensor.seed = entry["seed"]
             sensors.append(sensor)
         adcs.sensors = sensors
     if backend == "Rust" and config.get("estimator"):
-        from GenADCS.backends.rust.hardware.ADCS_subsystem import AttitudeMEKF
         entry = config["estimator"]
-        adcs.estimator = AttitudeMEKF(*entry["args"], record=entry["record"])
+        if entry.get("type", "AttitudeMEKF") == "AttitudeMEKF":
+            from GenADCS.backends.rust.hardware.ADCS_subsystem import AttitudeMEKF
+            adcs.estimator = AttitudeMEKF(*entry["args"], record=entry["record"])
     if backend == "Python":
         adcs.N = config.get("adcs_N", 1)
         adcs.sensors = _unpacked(config["sensors"]) if config.get("sensors") else []

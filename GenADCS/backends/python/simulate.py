@@ -197,14 +197,21 @@ def simulate(
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
     if satellite.adcs.estimator is not None:
-        from .hardware.ADCS_subsystem.estimator.attitude_estimator.augmented_attitude_mekf import (
+        from .hardware.ADCS_subsystem.estimator.attitude_estimator import (
             AugmentedAttitudeMEKF,
+            AugmentedAttitudeSRUKF,
+            AugmentedAttitudeUKF,
         )
 
+        augmented_types = (
+            AugmentedAttitudeMEKF,
+            AugmentedAttitudeUKF,
+            AugmentedAttitudeSRUKF,
+        )
         estimates = integration[4]
         covariance_stop = (
             43
-            if isinstance(satellite.adcs.estimator, AugmentedAttitudeMEKF)
+            if isinstance(satellite.adcs.estimator, augmented_types)
             else 7 + satellite.adcs.estimator.covariance.size
         )
         slices_est = [
@@ -220,7 +227,7 @@ def simulate(
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
         ]
-        if isinstance(satellite.adcs.estimator, AugmentedAttitudeMEKF):
+        if isinstance(satellite.adcs.estimator, augmented_types):
             _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
                 satellite.adcs.sensors, satellite.geometry.inertia
             )

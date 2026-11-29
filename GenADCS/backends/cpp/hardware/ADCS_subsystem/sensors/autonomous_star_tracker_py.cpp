@@ -24,17 +24,19 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
   py::class_<sensors::AutonomousStarTracker>(module, "AutonomousStarTracker")
       .def(py::init([](py::handle p, py::handle o, py::handle m,
                        double saturation, py::handle noise, py::handle bias,
-                       double fov) {
+                       double fov, bool estimate_bias) {
              return sensors::AutonomousStarTracker(
                  sensors::kernels::read_vector3(p, "position"),
                  sensors::kernels::read_quaternion(o, "orientation"),
                  sensors::kernels::read_quaternion(m, "misalignment"),
                  saturation, sensors::kernels::read_matrix(noise, "noise"),
-                 sensors::kernels::read_vector3(bias, "bias"), fov);
+                 sensors::kernels::read_vector3(bias, "bias"), fov,
+                 estimate_bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
-           py::arg("fov_half_angle") = 3.14159265358979323846)
+           py::arg("fov_half_angle") = 3.14159265358979323846,
+           py::arg("estimate_bias") = false)
       .def_property_readonly("position",
                              [](const sensors::AutonomousStarTracker &s) {
                                return vector_array(s.position);
@@ -65,6 +67,7 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
       .def_readonly("fov_half_angle",
                     &sensors::AutonomousStarTracker::fov_half_angle)
       .def_readwrite("enabled", &sensors::AutonomousStarTracker::enabled)
+      .def_readwrite("estimate_bias", &sensors::AutonomousStarTracker::estimate_bias)
       .def_readwrite("seed", &sensors::AutonomousStarTracker::seed)
       .def("noiseless_biasfree_measurement",
            [](const sensors::AutonomousStarTracker &s, py::handle q) {

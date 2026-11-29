@@ -49,6 +49,7 @@ pub enum EstimateState {
     Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
     BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
     Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
+    AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
 }
 
 pub struct SimulationSampler {
@@ -57,6 +58,7 @@ pub struct SimulationSampler {
     pub estimator_config: super::attitude_mekf::SensorConfig,
     pub estimate: Option<EstimateState>,
     pub is_ekf: bool,
+    pub est_width: usize,
     pub epoch_jd: f64,
     pub seed: u64,
     pub nees: bool,
@@ -103,7 +105,12 @@ impl SimulationSampler {
         let sun_needed = counts[2] + counts[3] + counts[4] > 0;
         let scratch_clean = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
-        let est_width = if is_ekf { 109 } else { 96 };
+        let est_width = match &estimate {
+            Some(EstimateState::Ekf(_)) => 109,
+            Some(EstimateState::AugmentedMekf(aug)) => 96 + aug.aug_state.len(),
+            Some(_) => 96,
+            None => 0,
+        };
         let scratch_estimate = if estimate.is_some() {
             vec![f64::NAN; est_width]
         } else {
@@ -116,6 +123,7 @@ impl SimulationSampler {
             estimator_config,
             estimate,
             is_ekf,
+            est_width,
             epoch_jd,
             seed,
             nees,
@@ -161,12 +169,25 @@ impl SimulationSampler {
             sun = super::sub3(sp, pos);
             visible = ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.0).0 > 0.0;
         }
+        let need_aug_mag = matches!(
+            self.estimate,
+            Some(EstimateState::AugmentedMekf(ref aug)) if aug.aug_meta.estimate_residual_dipole
+        );
         let field = if self.counts[1] > 0 {
             r.magnetic
                 .as_ref()
                 .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
                 .field_inertial_tesla(pos, jd)
                 .map_err(|e| e.to_string())?
+        } else if need_aug_mag {
+            if let Some(mag) = r.magnetic.as_ref() {
+                mag.field_inertial_tesla(pos, jd)
+                    .map_err(|e| e.to_string())?
+            } else {
+                [f64::NAN; 3]
+            }
+        } else if matches!(self.estimate, Some(EstimateState::AugmentedMekf(_))) {
+            [f64::NAN; 3]
         } else {
             [0.0; 3]
         };
@@ -370,6 +391,68 @@ impl SimulationSampler {
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
                 }
+                EstimateState::AugmentedMekf(aug) => {
+                    let mut applied_torque = [0.0; 3];
+                    let mut wheel_momentum = [0.0; 3];
+                    for (w_i, &cmd) in r.wheel_commands.iter().enumerate() {
+                        let ax = r.wheel_axes[w_i];
+                        for k_i in 0..3 {
+                            applied_torque[k_i] += ax[k_i] * cmd;
+                            wheel_momentum[k_i] += ax[k_i] * y[13 + w_i];
+                        }
+                    }
+                    if !r.dipole_commands.is_empty() && field.iter().all(|x| x.is_finite()) {
+                        let mut mtq_dipole = [0.0; 3];
+                        for (m_i, &cmd) in r.dipole_commands.iter().enumerate() {
+                            let ax = r.mtq_axes[m_i];
+                            for k_i in 0..3 {
+                                mtq_dipole[k_i] += ax[k_i] * cmd;
+                            }
+                        }
+                        let (qw, qx, qy, qz) = (
+                            aug.quaternion[0],
+                            aug.quaternion[1],
+                            aug.quaternion[2],
+                            aug.quaternion[3],
+                        );
+                        let r_bi = [
+                            [
+                                1.0 - 2.0 * (qy * qy + qz * qz),
+                                2.0 * (qx * qy - qw * qz),
+                                2.0 * (qx * qz + qw * qy),
+                            ],
+                            [
+                                2.0 * (qx * qy + qw * qz),
+                                1.0 - 2.0 * (qx * qx + qz * qz),
+                                2.0 * (qy * qz - qw * qx),
+                            ],
+                            [
+                                2.0 * (qx * qz - qw * qy),
+                                2.0 * (qy * qz + qw * qx),
+                                1.0 - 2.0 * (qx * qx + qy * qy),
+                            ],
+                        ];
+                        let b_body = [
+                            r_bi[0][0] * field[0] + r_bi[0][1] * field[1] + r_bi[0][2] * field[2],
+                            r_bi[1][0] * field[0] + r_bi[1][1] * field[1] + r_bi[1][2] * field[2],
+                            r_bi[2][0] * field[0] + r_bi[2][1] * field[1] + r_bi[2][2] * field[2],
+                        ];
+                        applied_torque[0] += mtq_dipole[1] * b_body[2] - mtq_dipole[2] * b_body[1];
+                        applied_torque[1] += mtq_dipole[2] * b_body[0] - mtq_dipole[0] * b_body[2];
+                        applied_torque[2] += mtq_dipole[0] * b_body[1] - mtq_dipole[1] * b_body[0];
+                    }
+                    let values = super::augmented_attitude_mekf::step_diagnostics(
+                        aug,
+                        dt,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        applied_torque,
+                        wheel_momentum,
+                        field,
+                    )
+                    .map_err(str::to_owned)?;
+                    self.scratch_estimate.copy_from_slice(&values);
+                }
             }
         }
         Ok(())
@@ -415,7 +498,7 @@ impl SimulationSampler {
                     .resize(self.recorded_reading[k].len() + self.counts[k], f64::NAN);
             }
             if self.estimate.is_some() {
-                let w = if self.is_ekf { 109 } else { 96 };
+                let w = self.est_width;
                 self.recorded_estimates
                     .resize(self.recorded_estimates.len() + w, f64::NAN);
             }

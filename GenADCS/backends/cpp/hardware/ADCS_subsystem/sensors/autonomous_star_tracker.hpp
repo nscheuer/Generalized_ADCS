@@ -13,7 +13,8 @@ struct AutonomousStarTracker {
 
   AutonomousStarTracker(V position, Q orientation, Q misalignment,
                         double saturation_value, M noise, V bias,
-                        double fov_half_angle = 3.14159265358979323846);
+                        double fov_half_angle = 3.14159265358979323846,
+                        bool estimate_bias = false);
   Q noiseless_biasfree_measurement(const Q &attitude) const;
   Q noiseless_biased_measurement(const Q &attitude) const;
   Q noisy_biasfree_measurement(const Q &attitude);
@@ -32,6 +33,7 @@ struct AutonomousStarTracker {
   M noise{}, noise_cholesky{};
   double saturation_value, fov_half_angle;
   bool enabled = true;
+  bool estimate_bias = false;
   std::uint64_t seed = 0, random_tick = 0;
 };
 } // namespace omni::hardware::sensors

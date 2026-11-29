@@ -26,5 +26,12 @@ public:
   const Eigen::MatrixXd covariance;
   const Eigen::Matrix3d acceleration_psd;
   const std::set<std::string> record;
+
+protected:
+  AttitudeEstimator(Eigen::Vector4d quaternion, Eigen::Vector3d rate,
+                    Eigen::MatrixXd covariance,
+                    Eigen::Matrix3d acceleration_psd,
+                    std::set<std::string> record,
+                    bool allow_variable_covariance);
 };
 } // namespace omni::hardware::estimator

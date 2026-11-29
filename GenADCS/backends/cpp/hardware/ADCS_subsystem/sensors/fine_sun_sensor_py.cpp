@@ -89,7 +89,7 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
   py::class_<native_sensors::FineSunSensor>(module, "FineSunSensor")
       .def(
           py::init([](py::handle p, py::handle q, py::handle m, py::handle n,
-                      py::handle b, py::handle f) {
+                      py::handle b, py::handle f, bool estimate_bias) {
             native_sensors::FineSunSensor::M2 covariance{};
             auto a = py::array_t<double, py::array::c_style |
                                              py::array::forcecast>::ensure(n);
@@ -111,10 +111,11 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
                 native_sensors::kernels::normalize(
                     native_sensors::kernels::read_quaternion(m,
                                                              "misalignment")),
-                covariance, bias, fov);
+                covariance, bias, fov, estimate_bias);
           }),
           py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
-          py::arg("noise"), py::arg("bias"), py::arg("fov_half_angles"))
+          py::arg("noise"), py::arg("bias"), py::arg("fov_half_angles"),
+          py::arg("estimate_bias") = false)
       .def_property_readonly("position",
                              [](const native_sensors::FineSunSensor &s) {
                                return vector_array(s.position);
@@ -128,6 +129,7 @@ void bind_sensors_fine_sun_sensor(py::module_ &module) {
                                return vector_array(s.misalignment);
                              })
       .def_readwrite("enabled", &native_sensors::FineSunSensor::enabled)
+      .def_readwrite("estimate_bias", &native_sensors::FineSunSensor::estimate_bias)
       .def_readwrite("seed", &native_sensors::FineSunSensor::seed)
       .def_readonly("noise", &native_sensors::FineSunSensor::noise)
       .def_readonly("bias", &native_sensors::FineSunSensor::bias)

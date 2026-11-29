@@ -1,0 +1,607 @@
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+use super::attitude_mekf_py::parse_sensor_config;
+use super::augmented_attitude_mekf::{
+    self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, PsdSpec,
+    AUGMENTED_DIAGNOSTIC_FIELDS,
+};
+use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
+use super::base_py::PyAttitudeEstimator;
+
+fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+    if shape != [N] {
+        return Err(PyValueError::new_err(format!(
+            "{label} must have shape ({N},)"
+        )));
+    }
+    arr.call_method0("tolist")?
+        .extract::<Vec<f64>>()?
+        .try_into()
+        .map_err(|_| PyValueError::new_err(format!("{label} must have shape ({N},)")))
+}
+
+fn dyn_vector(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<f64>> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let ndim: usize = arr.getattr("ndim")?.extract()?;
+    if ndim != 1 {
+        return Err(PyValueError::new_err(format!(
+            "{label} must be a 1D vector"
+        )));
+    }
+    arr.call_method0("tolist")?.extract()
+}
+
+fn matrix<const R: usize, const C: usize>(
+    py: Python<'_>,
+    value: &PyAny,
+    label: &str,
+) -> PyResult<[[f64; C]; R]> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+    if shape != [R, C] {
+        return Err(PyValueError::new_err(format!(
+            "{label} must have shape ({R}, {C})"
+        )));
+    }
+    let rows: Vec<Vec<f64>> = arr.call_method0("tolist")?.extract()?;
+    Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
+}
+
+fn dyn_square_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<Vec<f64>>> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+    if shape.len() != 2 || shape[0] != shape[1] {
+        return Err(PyValueError::new_err(format!(
+            "{label} must be a square 2D matrix"
+        )));
+    }
+    arr.call_method0("tolist")?.extract()
+}
+
+fn parse_acc_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (acceleration_psd, "float64"))?;
+    if arr.getattr("ndim")?.extract::<usize>()? == 0 {
+        let x: f64 = arr.extract()?;
+        Ok([[x, 0.0, 0.0], [0.0, x, 0.0], [0.0, 0.0, x]])
+    } else {
+        matrix::<3, 3>(py, acceleration_psd, "acceleration_psd")
+    }
+}
+
+fn parse_psd_spec(py: Python<'_>, value: Option<&PyAny>) -> PyResult<PsdSpec> {
+    let Some(v) = value else {
+        return Ok(PsdSpec::Scalar(0.0));
+    };
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (v, "float64"))?;
+    let ndim: usize = arr.getattr("ndim")?.extract()?;
+    match ndim {
+        0 => Ok(PsdSpec::Scalar(arr.extract()?)),
+        1 => Ok(PsdSpec::Vector(arr.call_method0("tolist")?.extract()?)),
+        2 => Ok(PsdSpec::Matrix(arr.call_method0("tolist")?.extract()?)),
+        _ => Err(PyValueError::new_err(
+            "PSD must be a scalar, 1D vector, or 2D matrix",
+        )),
+    }
+}
+
+fn parse_inertia_vec6(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 6]> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+    if shape == [6] {
+        let v: Vec<f64> = arr.call_method0("tolist")?.extract()?;
+        if v.iter().any(|x| !x.is_finite()) {
+            return Err(PyValueError::new_err("inertia 6-vector must be finite"));
+        }
+        return Ok([v[0], v[1], v[2], v[3], v[4], v[5]]);
+    }
+    if shape == [3, 3] {
+        let m = matrix::<3, 3>(py, value, "initial_inertia")?;
+        return to_inertia_vec6_from_matrix(m).map_err(PyValueError::new_err);
+    }
+    Err(PyValueError::new_err(
+        "inertia must be a 3x3 symmetric matrix or 6-vector [Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]",
+    ))
+}
+
+fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+    Ok(py
+        .import("numpy")?
+        .call_method1("asarray", (value,))?
+        .into())
+}
+
+#[pyclass(name = "AugmentedAttitudeMEKF", extends = PyAttitudeEstimator)]
+pub struct PyAugmentedAttitudeMEKF {
+    pub(crate) inner: AugmentedAttitudeMEKF,
+}
+
+#[pymethods]
+impl PyAugmentedAttitudeMEKF {
+    #[new]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(
+        quaternion,
+        rate,
+        covariance,
+        acceleration_psd,
+        *,
+        sensor_bias_psd=None,
+        initial_sensor_bias=None,
+        estimate_inertia=false,
+        initial_inertia=None,
+        inertia_psd=None,
+        estimate_residual_dipole=false,
+        initial_residual_dipole=None,
+        residual_dipole_psd=None,
+        estimate_external_torque=false,
+        initial_external_torque=None,
+        external_torque_psd=None,
+        inertia=None,
+        record=None
+    ))]
+    fn new(
+        py: Python<'_>,
+        quaternion: &PyAny,
+        rate: &PyAny,
+        covariance: &PyAny,
+        acceleration_psd: &PyAny,
+        sensor_bias_psd: Option<&PyAny>,
+        initial_sensor_bias: Option<&PyAny>,
+        estimate_inertia: bool,
+        initial_inertia: Option<&PyAny>,
+        inertia_psd: Option<&PyAny>,
+        estimate_residual_dipole: bool,
+        initial_residual_dipole: Option<&PyAny>,
+        residual_dipole_psd: Option<&PyAny>,
+        estimate_external_torque: bool,
+        initial_external_torque: Option<&PyAny>,
+        external_torque_psd: Option<&PyAny>,
+        inertia: Option<&PyAny>,
+        record: Option<&PyAny>,
+    ) -> PyResult<(Self, PyAttitudeEstimator)> {
+        let q = vector(py, quaternion, "quaternion")?;
+        let w = vector(py, rate, "rate")?;
+        let cov = dyn_square_matrix(py, covariance, "covariance")?;
+        let acc_psd = parse_acc_psd(py, acceleration_psd)?;
+        let sb_psd = parse_psd_spec(py, sensor_bias_psd)?;
+        let init_sb = match initial_sensor_bias {
+            Some(v) if !v.is_none() => Some(dyn_vector(py, v, "initial_sensor_bias")?),
+            _ => None,
+        };
+        let init_j = match initial_inertia {
+            Some(v) if !v.is_none() => Some(parse_inertia_vec6(py, v)?),
+            _ => None,
+        };
+        let j_psd = parse_psd_spec(py, inertia_psd)?;
+        let init_d = match initial_residual_dipole {
+            Some(v) if !v.is_none() => Some(vector::<3>(py, v, "initial_residual_dipole")?),
+            _ => None,
+        };
+        let d_psd = parse_psd_spec(py, residual_dipole_psd)?;
+        let init_t = match initial_external_torque {
+            Some(v) if !v.is_none() => Some(vector::<3>(py, v, "initial_external_torque")?),
+            _ => None,
+        };
+        let t_psd = parse_psd_spec(py, external_torque_psd)?;
+        let nom_j = match inertia {
+            Some(v) if !v.is_none() => Some(matrix::<3, 3>(py, v, "inertia")?),
+            _ => None,
+        };
+        let rec = match record {
+            Some(v) if !v.is_none() => v.extract::<Vec<String>>()?,
+            _ => Vec::new(),
+        };
+
+        let inner = AugmentedAttitudeMEKF::new(
+            q,
+            w,
+            cov,
+            acc_psd,
+            sb_psd,
+            init_sb,
+            estimate_inertia,
+            init_j,
+            j_psd,
+            estimate_residual_dipole,
+            init_d,
+            d_psd,
+            estimate_external_torque,
+            init_t,
+            t_psd,
+            nom_j,
+            rec,
+        )
+        .map_err(PyValueError::new_err)?;
+
+        let base = AttitudeEstimator::new(q, w, [[0.0; 6]; 6], acc_psd, Vec::new())
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyAttitudeEstimator { inner: base }))
+    }
+
+    #[getter]
+    fn quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.quaternion.to_vec())
+    }
+    #[setter]
+    fn set_quaternion(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+        self.inner.quaternion = vector(py, value, "quaternion")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn rate(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.rate.to_vec())
+    }
+    #[setter]
+    fn set_rate(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+        self.inner.rate = vector(py, value, "rate")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn covariance(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.covariance.clone())
+    }
+    #[setter]
+    fn set_covariance(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+        self.inner.covariance = dyn_square_matrix(py, value, "covariance")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn acceleration_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.acceleration_psd.to_vec())
+    }
+    #[setter]
+    fn set_acceleration_psd(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+        self.inner.acceleration_psd = parse_acc_psd(py, value)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn record(&self, py: Python<'_>) -> PyResult<PyObject> {
+        Ok(py
+            .import("builtins")?
+            .getattr("frozenset")?
+            .call1((self.inner.record.clone(),))?
+            .into())
+    }
+    #[setter]
+    fn set_record(&mut self, value: &PyAny) -> PyResult<()> {
+        let rec: Vec<String> = value.extract()?;
+        if rec.iter().any(|name| {
+            !DIAGNOSTIC_FIELDS.contains(&name.as_str())
+                && !AUGMENTED_DIAGNOSTIC_FIELDS.contains(&name.as_str())
+        }) {
+            return Err(PyValueError::new_err("unknown estimator diagnostic field"));
+        }
+        self.inner.record = rec;
+        Ok(())
+    }
+
+    #[getter]
+    fn estimate_inertia(&self) -> bool {
+        self.inner.estimate_inertia
+    }
+    #[getter]
+    fn initial_inertia(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.initial_inertia.to_vec())
+    }
+    #[getter]
+    fn inertia_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.inertia_psd.to_vec())
+    }
+    #[getter]
+    fn estimate_residual_dipole(&self) -> bool {
+        self.inner.estimate_residual_dipole
+    }
+    #[getter]
+    fn initial_residual_dipole(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.initial_residual_dipole.to_vec())
+    }
+    #[getter]
+    fn residual_dipole_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.residual_dipole_psd.to_vec())
+    }
+    #[getter]
+    fn estimate_external_torque(&self) -> bool {
+        self.inner.estimate_external_torque
+    }
+    #[getter]
+    fn initial_external_torque(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.initial_external_torque.to_vec())
+    }
+    #[getter]
+    fn external_torque_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+        out(py, self.inner.external_torque_psd.to_vec())
+    }
+    #[getter]
+    fn inertia(&self, py: Python<'_>) -> PyResult<PyObject> {
+        match self.inner.inertia {
+            Some(m) => out(py, m.to_vec()),
+            None => Ok(py.None()),
+        }
+    }
+    #[getter]
+    fn initial_sensor_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+        match &self.inner.initial_sensor_bias {
+            Some(v) => out(py, v.clone()),
+            None => Ok(py.None()),
+        }
+    }
+
+    fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let values = [
+            out(py, self.inner.quaternion.to_vec())?,
+            out(py, self.inner.rate.to_vec())?,
+            out(py, self.inner.covariance.clone())?,
+            out(py, self.inner.acceleration_psd.to_vec())?,
+        ];
+        Ok(pyo3::types::PyTuple::new(py, values).into())
+    }
+
+    #[pyo3(signature=(sensors=None, satellite_inertia=None))]
+    fn build_augmented_config(
+        &self,
+        py: Python<'_>,
+        sensors: Option<&PyAny>,
+        satellite_inertia: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let mut sensor_info: Vec<(String, bool)> = Vec::new();
+        if let Some(seq) = sensors.filter(|s| !s.is_none()) {
+            for item in seq.iter()? {
+                let s = item?;
+                let cls_name = s.get_type().name()?.to_owned();
+                let est_bias = if s.hasattr("estimate_bias")? {
+                    s.getattr("estimate_bias")?.extract::<bool>().unwrap_or(false)
+                } else {
+                    false
+                };
+                sensor_info.push((cls_name, est_bias));
+            }
+        }
+        let sensor_refs: Vec<(&str, bool)> = sensor_info
+            .iter()
+            .map(|(name, eb)| (name.as_str(), *eb))
+            .collect();
+        let sat_j = match satellite_inertia {
+            Some(v) if !v.is_none() => Some(matrix::<3, 3>(py, v, "satellite_inertia")?),
+            _ => None,
+        };
+        let (aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia) = self
+            .inner
+            .build_augmented_config(&sensor_refs, sat_j)
+            .map_err(PyValueError::new_err)?;
+
+        let sbm_rows: Vec<Vec<i64>> = sensor_bias_map
+            .iter()
+            .map(|r| vec![r[0] as i64, r[1] as i64])
+            .collect();
+        let meta_arr = py
+            .import("numpy")?
+            .call_method1("asarray", (aug_meta.as_i64_array().to_vec(), "int64"))?
+            .into_py(py);
+        let sbm_arr = if sbm_rows.is_empty() {
+            py.import("numpy")?
+                .call_method1("empty", ((0usize, 2usize), "int64"))?
+                .into_py(py)
+        } else {
+            py.import("numpy")?
+                .call_method1("asarray", (sbm_rows, "int64"))?
+                .into_py(py)
+        };
+        let values = [
+            out(py, aug_state)?,
+            out(py, aug_psd)?,
+            meta_arr,
+            sbm_arr,
+            out(py, nom_inertia.to_vec())?,
+        ];
+        Ok(pyo3::types::PyTuple::new(py, values).into())
+    }
+}
+
+fn parse_meta(py: Python<'_>, value: &PyAny) -> PyResult<AugmentedMeta> {
+    let arr: Vec<i64> = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "int64"))?
+        .call_method0("tolist")?
+        .extract()?;
+    if arr.len() != 8 {
+        return Err(PyValueError::new_err("aug_meta must have length 8"));
+    }
+    Ok(AugmentedMeta {
+        n_bias: arr[0] as usize,
+        estimate_inertia: arr[1] == 1,
+        idx_inertia: arr[2] as usize,
+        estimate_residual_dipole: arr[3] == 1,
+        idx_dipole: arr[4] as usize,
+        estimate_external_torque: arr[5] == 1,
+        idx_torque: arr[6] as usize,
+        n_aug: arr[7] as usize,
+    })
+}
+
+fn flat_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<(Vec<f64>, usize)> {
+    let m = dyn_square_matrix(py, value, label)?;
+    let n = m.len();
+    let mut flat = Vec::with_capacity(n * n);
+    for r in m {
+        flat.extend_from_slice(&r);
+    }
+    Ok((flat, n))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn predict_augmented(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    p: &PyAny,
+    acceleration_psd: &PyAny,
+    aug_psd: &PyAny,
+    aug_meta: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    mag_field_i: &PyAny,
+    dt: f64,
+) -> PyResult<PyObject> {
+    let q_v = vector::<4>(py, q, "q")?;
+    let w_v = vector::<3>(py, w, "w")?;
+    let aug_v = dyn_vector(py, aug_state, "aug_state")?;
+    let (p_flat, n_total) = flat_matrix(py, p, "p")?;
+    let acc_v = parse_acc_psd(py, acceleration_psd)?;
+    let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
+    let meta = parse_meta(py, aug_meta)?;
+    let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
+    let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
+    let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
+    let mag_i = vector::<3>(py, mag_field_i, "mag_field_i")?;
+
+    let (qn, wn, an, pn) = augmented_attitude_mekf::predict_augmented(
+        q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, nom_j, app_t, wh_h, mag_i, dt,
+    )
+    .map_err(PyValueError::new_err)?;
+
+    let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
+    let tuple = [
+        out(py, qn.to_vec())?,
+        out(py, wn.to_vec())?,
+        out(py, an)?,
+        out(py, p_rows)?,
+    ];
+    Ok(pyo3::types::PyTuple::new(py, tuple).into())
+}
+
+#[pyfunction]
+fn correct_augmented(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    p: &PyAny,
+    residual: &PyAny,
+    h: &PyAny,
+    r_cov: &PyAny,
+) -> PyResult<PyObject> {
+    let q_v = vector::<4>(py, q, "q")?;
+    let w_v = vector::<3>(py, w, "w")?;
+    let aug_v = dyn_vector(py, aug_state, "aug_state")?;
+    let (p_flat, n_total) = flat_matrix(py, p, "p")?;
+    let res_v = dyn_vector(py, residual, "residual")?;
+    let h_rows: Vec<Vec<f64>> = py
+        .import("numpy")?
+        .call_method1("asarray", (h, "float64"))?
+        .call_method0("tolist")?
+        .extract()?;
+    let mut h_flat = Vec::with_capacity(res_v.len() * n_total);
+    for r in h_rows {
+        h_flat.extend_from_slice(&r);
+    }
+    let (r_flat, _) = flat_matrix(py, r_cov, "r_cov")?;
+
+    let (qn, wn, an, pn) = augmented_attitude_mekf::correct_augmented(
+        q_v, w_v, &aug_v, &p_flat, n_total, &res_v, &h_flat, &r_flat,
+    )
+    .map_err(PyValueError::new_err)?;
+
+    let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
+    let tuple = [
+        out(py, qn.to_vec())?,
+        out(py, wn.to_vec())?,
+        out(py, an)?,
+        out(py, p_rows)?,
+    ];
+    Ok(pyo3::types::PyTuple::new(py, tuple).into())
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None))]
+fn step_augmented(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    p: &PyAny,
+    acceleration_psd: &PyAny,
+    aug_psd: &PyAny,
+    aug_meta: &PyAny,
+    sensor_bias_map: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    dt: f64,
+    readings: &PyAny,
+    sensor_config: &PyAny,
+    references: Option<&PyAny>,
+) -> PyResult<PyObject> {
+    let q_v = vector::<4>(py, q, "q")?;
+    let w_v = vector::<3>(py, w, "w")?;
+    let aug_v = dyn_vector(py, aug_state, "aug_state")?;
+    let (p_flat, n_total) = flat_matrix(py, p, "p")?;
+    let acc_v = parse_acc_psd(py, acceleration_psd)?;
+    let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
+    let meta = parse_meta(py, aug_meta)?;
+    let sbm_rows: Vec<Vec<i64>> = py
+        .import("numpy")?
+        .call_method1("asarray", (sensor_bias_map, "int64"))?
+        .call_method0("tolist")?
+        .extract()?;
+    let sbm: Vec<[isize; 2]> = sbm_rows
+        .into_iter()
+        .map(|r| [r[0] as isize, r[1] as isize])
+        .collect();
+    let nom_j = matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?;
+    let app_t = vector::<3>(py, applied_torque, "applied_torque")?;
+    let wh_h = vector::<3>(py, wheel_momentum, "wheel_momentum")?;
+    let reading: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (readings, "float64"))?
+        .call_method0("ravel")?
+        .extract()?;
+    let cfg = parse_sensor_config(py, sensor_config, references)?;
+
+    let (qn, wn, an, pn) = augmented_attitude_mekf::step_augmented(
+        q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h, dt,
+        &reading, &cfg,
+    )
+    .map_err(PyValueError::new_err)?;
+
+    let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
+    let tuple = [
+        out(py, qn.to_vec())?,
+        out(py, wn.to_vec())?,
+        out(py, an)?,
+        out(py, p_rows)?,
+    ];
+    Ok(pyo3::types::PyTuple::new(py, tuple).into())
+}
+
+pub fn register(module: &PyModule) -> PyResult<()> {
+    module.add_class::<PyAugmentedAttitudeMEKF>()?;
+    module.add_function(wrap_pyfunction!(predict_augmented, module)?)?;
+    module.add_function(wrap_pyfunction!(correct_augmented, module)?)?;
+    module.add_function(wrap_pyfunction!(step_augmented, module)?)?;
+    Ok(())
+}

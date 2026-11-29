@@ -22,7 +22,7 @@ pub struct PyAutonomousStarTracker {
 #[pymethods]
 impl PyAutonomousStarTracker {
     #[new]
-    #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None))]
+    #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -32,13 +32,14 @@ impl PyAutonomousStarTracker {
         noise: &PyAny,
         bias: &PyAny,
         fov_half_angle: Option<f64>,
+        estimate_bias: bool,
     ) -> PyResult<Self> {
         let noise: Vec<Vec<f64>> = py
             .import("numpy")?
             .call_method1("asarray", (noise, "float64"))?
             .call_method0("tolist")?
             .extract()?;
-        let inner = AutonomousStarTracker::new(
+        let mut inner = AutonomousStarTracker::new(
             &arr::<3>(py, position, "position")?,
             &arr::<4>(py, orientation, "orientation")?,
             &arr::<4>(py, misalignment, "misalignment")?,
@@ -48,6 +49,7 @@ impl PyAutonomousStarTracker {
             fov_half_angle.unwrap_or(std::f64::consts::PI),
         )
         .map_err(PyValueError::new_err)?;
+        inner.sensor.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
     #[getter]
@@ -97,6 +99,14 @@ impl PyAutonomousStarTracker {
     #[setter]
     fn set_enabled(&mut self, x: bool) {
         self.inner.sensor.enabled = x
+    }
+    #[getter]
+    fn estimate_bias(&self) -> bool {
+        self.inner.sensor.estimate_bias
+    }
+    #[setter]
+    fn set_estimate_bias(&mut self, x: bool) {
+        self.inner.sensor.estimate_bias = x
     }
     fn noiseless_biasfree_measurement(
         &self,

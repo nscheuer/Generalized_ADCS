@@ -9,6 +9,7 @@ pub struct Sensor {
     pub noise: [[f64; 3]; 3],
     pub bias: [f64; 3],
     pub enabled: bool,
+    pub estimate_bias: bool,
 }
 
 impl Sensor {
@@ -54,6 +55,7 @@ impl Sensor {
             noise,
             bias,
             enabled: true,
+            estimate_bias: false,
         })
     }
 

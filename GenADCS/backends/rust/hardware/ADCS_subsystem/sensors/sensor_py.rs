@@ -53,6 +53,7 @@ pub struct PySensor {
 #[pymethods]
 impl PySensor {
     #[new]
+    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -61,13 +62,14 @@ impl PySensor {
         saturation_value: f64,
         noise: &PyAny,
         bias: &PyAny,
+        estimate_bias: bool,
     ) -> PyResult<Self> {
         let position = vector::<3>(py, position, "position")?;
         let orientation = vector::<4>(py, orientation, "orientation")?;
         let misalignment = vector::<4>(py, misalignment, "misalignment")?;
         let bias = vector::<3>(py, bias, "bias")?;
         let noise = matrix3(py, noise)?;
-        let inner = Sensor::new(
+        let mut inner = Sensor::new(
             &position,
             &orientation,
             &misalignment,
@@ -76,6 +78,7 @@ impl PySensor {
             &bias,
         )
         .map_err(PyValueError::new_err)?;
+        inner.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
 
@@ -146,6 +149,15 @@ impl PySensor {
     #[setter]
     fn set_enabled(&mut self, value: bool) {
         self.inner.enabled = value;
+    }
+
+    #[getter]
+    fn estimate_bias(&self) -> bool {
+        self.inner.estimate_bias
+    }
+    #[setter]
+    fn set_estimate_bias(&mut self, value: bool) {
+        self.inner.estimate_bias = value;
     }
 
     fn availability(&self) -> bool {

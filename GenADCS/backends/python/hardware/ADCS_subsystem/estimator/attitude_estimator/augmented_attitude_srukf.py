@@ -1,0 +1,342 @@
+"""Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation."""
+
+import numpy as np
+from numba import njit
+
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+    normalize_quaternion,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_mean,
+    quaternion_to_rotation_vector,
+    rotation_vector_to_quaternion,
+)
+from GenADCS.backends.python.helpers.math.vector import skew
+
+from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
+from .attitude_sequential_ukf import _cholesky_psd, _wrap_angles
+from .augmented_attitude_mekf import _direction_measurement
+from .augmented_attitude_ukf import (
+    _AugmentedUKFBase,
+    _build_process_noise_augmented,
+    _clamp_inertia_augmented,
+    _propagate_sigma_points_augmented,
+    _sigma_points_from_factor_augmented,
+    _state_deviations_augmented,
+)
+
+
+class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
+    """Square-root unscented Kalman filter with optional augmented parameter blocks.
+
+    Propagates and updates the lower-triangular Cholesky factor ``S``
+    (``P = S @ S.T``) via QR decompositions and rank-1 Cholesky updates/downdates.
+    """
+
+
+@njit(cache=True)
+def _predict_sqrt_augmented(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    s_mat: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+    dt: float,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    if dt == 0.0:
+        return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
+    n_total = s_mat.shape[0]
+    q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
+        q, w, aug_state, s_mat, alpha, beta, kappa
+    )
+    count = q_pts.shape[0]
+    q_mean, w_mean, aug_mean, deviations = _propagate_sigma_points_augmented(
+        q_pts,
+        w_pts,
+        aug_pts,
+        w_m,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+    )
+    noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
+
+    has_noise = dt > 0.0 and np.max(np.abs(noise)) > 0.0
+    rows = (count - 1) + (n_total if has_noise else 0)
+    compound = np.empty((rows, n_total))
+    for k in range(1, count):
+        compound[k - 1] = np.sqrt(w_c[k]) * deviations[k]
+    if has_noise:
+        s_q = _cholesky_psd(noise)
+        compound[count - 1 :] = s_q.T
+    _, r_qr = np.linalg.qr(compound)
+    s_pred = r_qr.T
+    for i in range(n_total):
+        if s_pred[i, i] < 0.0:
+            s_pred[:, i] = -s_pred[:, i]
+
+    sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
+    s_pred = _cholupdate(s_pred, np.sqrt(abs(w_c[0])) * deviations[0], sign0)
+    return q_mean, w_mean, aug_mean, s_pred
+
+
+@njit(cache=True)
+def predict_augmented_srukf(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+    dt: float,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Propagate augmented sigma points in square-root form and return covariance P = S @ S.T."""
+    s_in = _cholesky_psd(p)
+    q_mean, w_mean, aug_mean, s_pred = _predict_sqrt_augmented(
+        q,
+        w,
+        aug_state,
+        s_in,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        alpha,
+        beta,
+        kappa,
+    )
+    p_pred = s_pred @ s_pred.T
+    return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
+
+
+@njit(cache=True)
+def _correct_srukf_augmented(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    s_mat: np.ndarray,
+    dx_pts: np.ndarray,
+    dz_pts: np.ndarray,
+    w_c: np.ndarray,
+    s_r: np.ndarray,
+    residual: np.ndarray,
+    aug_meta: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    count = dz_pts.shape[0]
+    m = dz_pts.shape[1]
+    n_total = s_mat.shape[0]
+    compound = np.empty((count - 1 + m, m))
+    for k in range(1, count):
+        compound[k - 1] = np.sqrt(w_c[k]) * dz_pts[k]
+    compound[count - 1 :] = s_r.T
+    _, r_z = np.linalg.qr(compound)
+    s_z = r_z.T
+    for i in range(m):
+        if s_z[i, i] < 0.0:
+            s_z[:, i] = -s_z[:, i]
+
+    sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
+    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
+
+    p_xz = (dx_pts.T * w_c) @ dz_pts
+    if not np.all(np.isfinite(s_z)):
+        raise ValueError("non-finite innovation square-root matrix")
+    y_solve = np.linalg.solve(s_z, p_xz.T)
+    gain = np.linalg.solve(s_z.T, y_solve).T
+    delta = gain @ residual
+
+    q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
+    w_next = w + delta[3:6]
+    aug_next = aug_state + delta[6:]
+    _clamp_inertia_augmented(aug_next, aug_meta)
+
+    u_mat = gain @ s_z
+    s_raw = s_mat.copy()
+    for j in range(m):
+        s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
+
+    reset = np.eye(n_total)
+    reset[:3, :3] += 0.5 * skew(delta[:3])
+    _, r_post = np.linalg.qr((reset @ s_raw).T)
+    s_next = r_post.T
+    for i in range(n_total):
+        if s_next[i, i] < 0.0:
+            s_next[:, i] = -s_next[:, i]
+
+    return q_next, w_next, aug_next, s_next
+
+
+@njit(cache=True)
+def step_augmented_srukf(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references=None,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF."""
+    mag_field_i = references[0] if references is not None else np.full(3, np.nan)
+    s_mat = _cholesky_psd(p)
+    q, w, aug_state, s_mat = _predict_sqrt_augmented(
+        q,
+        w,
+        aug_state,
+        s_mat,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        alpha,
+        beta,
+        kappa,
+    )
+
+    (
+        code,
+        orientation,
+        misalignment,
+        bias,
+        chol,
+        _normal,
+        _fov,
+        scalars,
+        enabled,
+        offsets,
+        _counts,
+        _starts,
+    ) = sensor_config
+
+    for i in range(code.size):
+        kind = code[i]
+        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+            continue
+        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        observed = readings[offsets[i] : offsets[i] + obs_width]
+        if not np.all(np.isfinite(observed)):
+            continue
+        if kind in (1, 3, 4, 5) and references is None:
+            continue
+
+        q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
+            q, w, aug_state, s_mat, alpha, beta, kappa
+        )
+        count = q_pts.shape[0]
+        dx_pts = _state_deviations_augmented(
+            q_pts, w_pts, aug_pts, q, w, aug_state
+        )
+        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        s_r = _sensor_noise_sqrt(kind, meas_width, chol[i], scalars[i])
+
+        if kind == 0:
+            mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
+            mount = quaternion_to_dcm(mount_q)
+            b_off = sensor_bias_map[i, 0]
+            z_pts = np.empty((count, 3))
+            for k in range(count):
+                b_k = aug_pts[k, b_off : b_off + 3] if b_off >= 0 else bias[i, :3]
+                z_pts[k] = mount @ w_pts[k] + b_k
+            z_mean = w_m @ z_pts
+            dz_pts = z_pts - z_mean
+            residual = observed - z_mean
+        elif kind == 2:
+            mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
+            z_pts = np.empty((count, 4))
+            for k in range(count):
+                z_pts[k] = normalize_quaternion(multiply(mount_q, q_pts[k]))
+            z_mean = quaternion_mean(z_pts, w_m)
+            z_mean_conj = conjugate(z_mean)
+            dz_pts = np.empty((count, 3))
+            for k in range(count):
+                dz_pts[k] = quaternion_to_rotation_vector(
+                    multiply(z_pts[k], z_mean_conj)
+                )
+            residual = quaternion_to_rotation_vector(
+                multiply(normalize_quaternion(observed), z_mean_conj)
+            )
+        else:
+            b_off = sensor_bias_map[i, 0]
+            use_override = b_off >= 0
+            z_pts = np.empty((count, meas_width))
+            all_finite = True
+            for k in range(count):
+                b_k = (
+                    aug_pts[k, b_off : b_off + meas_width]
+                    if use_override
+                    else np.zeros(meas_width)
+                )
+                z_k = _direction_measurement(
+                    q_pts[k], i, sensor_config, references, b_k, use_override
+                )
+                if not np.all(np.isfinite(z_k)):
+                    all_finite = False
+                    break
+                z_pts[k] = z_k
+            if not all_finite:
+                continue
+            if kind == 4 or kind == 5:
+                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
+                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                dz_pts = _wrap_angles(z_pts - z_mean)
+                residual = _wrap_angles(observed - z_mean)
+            else:
+                z_mean = w_m @ z_pts
+                dz_pts = z_pts - z_mean
+                residual = observed - z_mean
+
+        try:
+            q, w, aug_state, s_mat = _correct_srukf_augmented(
+                q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
+            )
+        except Exception:
+            pass
+
+    p_out = s_mat @ s_mat.T
+    return q, w, aug_state, 0.5 * (p_out + p_out.T)

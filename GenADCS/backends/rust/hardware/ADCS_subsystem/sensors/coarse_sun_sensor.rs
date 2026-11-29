@@ -15,6 +15,7 @@ pub struct CoarseSunSensor {
     pub bias: f64,
     pub fov_half_angle: f64,
     pub enabled: bool,
+    pub estimate_bias: bool,
 }
 
 impl CoarseSunSensor {
@@ -51,6 +52,7 @@ impl CoarseSunSensor {
             bias,
             fov_half_angle,
             enabled: true,
+            estimate_bias: false,
         })
     }
     pub fn noiseless_biasfree_measurement(&self, sun: Vec3, attitude: [f64; 4]) -> f64 {

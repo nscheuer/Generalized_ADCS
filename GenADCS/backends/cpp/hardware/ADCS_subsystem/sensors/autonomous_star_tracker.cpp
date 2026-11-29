@@ -14,11 +14,13 @@ AutonomousStarTracker::Q conjugate(const AutonomousStarTracker::Q &q) {
 } // namespace
 
 AutonomousStarTracker::AutonomousStarTracker(V p, Q o, Q m, double saturation,
-                                             M covariance, V b, double fov)
+                                             M covariance, V b, double fov,
+                                             bool est_bias)
     : position(p), bias(b), orientation(kernels::normalize(o)),
       misalignment(kernels::normalize(m)), noise(covariance),
       noise_cholesky(kernels::cholesky(covariance)),
-      saturation_value(saturation), fov_half_angle(fov) {
+      saturation_value(saturation), fov_half_angle(fov),
+      estimate_bias(est_bias) {
   if (!(saturation_value > 0.0) || !std::isfinite(saturation_value)) {
     throw std::invalid_argument("saturation_value must be positive");
   }

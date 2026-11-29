@@ -1,0 +1,900 @@
+#include "augmented_attitude_mekf.hpp"
+#include "direction_correction.hpp"
+#include <Eigen/Geometry>
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+namespace omni::hardware::estimator {
+namespace {
+using Q = Eigen::Quaterniond;
+
+Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
+
+Eigen::Vector4d vec(Q q) {
+  q.normalize();
+  return {q.w(), q.x(), q.y(), q.z()};
+}
+
+Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
+  Eigen::Matrix3d s;
+  s << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
+  return s;
+}
+
+Q expmap(const Eigen::Vector3d &v) {
+  const double angle = v.norm();
+  if (angle < 1e-12) {
+    return Q(1.0, 0.5 * v.x(), 0.5 * v.y(), 0.5 * v.z()).normalized();
+  }
+  return Q(Eigen::AngleAxisd(angle, v / angle));
+}
+
+Eigen::Vector3d logmap(Q q) {
+  q.normalize();
+  if (q.w() < 0.0) {
+    q.coeffs() *= -1.0;
+  }
+  const double n = q.vec().norm();
+  if (n < 1e-12) {
+    return 2.0 * q.vec();
+  }
+  return 2.0 * std::atan2(n, q.w()) * q.vec() / n;
+}
+
+Eigen::Matrix3d left_jacobian(const Eigen::Vector3d &v) {
+  const double angle = v.norm();
+  const Eigen::Matrix3d k = skew(v);
+  if (angle < 1e-6) {
+    return Eigen::Matrix3d::Identity() + 0.5 * k + k * k / 6.0;
+  }
+  return Eigen::Matrix3d::Identity() +
+         ((1.0 - std::cos(angle)) / (angle * angle)) * k +
+         ((angle - std::sin(angle)) / (angle * angle * angle)) * k * k;
+}
+
+Eigen::Vector4d quaternion_derivative(const Eigen::Vector4d &q,
+                                      const Eigen::Vector3d &w) {
+  return 0.5 * Eigen::Vector4d(
+                   q[1] * w[0] + q[2] * w[1] + q[3] * w[2],
+                   -(q[0] * w[0] + w[1] * q[3] - w[2] * q[2]),
+                   -(q[0] * w[1] + w[2] * q[1] - w[0] * q[3]),
+                   -(q[0] * w[2] + w[0] * q[2] - w[1] * q[1]));
+}
+
+Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
+  const double n = q.norm();
+  if (n == 0.0 || !std::isfinite(n)) {
+    throw std::invalid_argument("quaternion must have nonzero finite norm");
+  }
+  return q / n;
+}
+
+Eigen::Matrix3d build_inertia(const Eigen::Matrix<double, 6, 1> &j6) {
+  Eigen::Matrix3d j;
+  j << j6[0], j6[3], j6[4], j6[3], j6[1], j6[5], j6[4], j6[5], j6[2];
+  return j;
+}
+
+Eigen::Vector3d omega_dot(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                          const Eigen::VectorXd &aug_state,
+                          const std::array<Eigen::Index, 8> &aug_meta,
+                          const Eigen::Matrix3d &nominal_inertia,
+                          const Eigen::Vector3d &applied_torque,
+                          const Eigen::Vector3d &wheel_momentum,
+                          const Eigen::Vector3d &mag_field_i) {
+  Eigen::Matrix3d j;
+  if (aug_meta[1] == 1) {
+    const Eigen::Index idx_j = aug_meta[2];
+    j = build_inertia(aug_state.segment<6>(idx_j));
+  } else {
+    j = nominal_inertia;
+  }
+
+  Eigen::Vector3d torque = applied_torque;
+  if (aug_meta[3] == 1) {
+    const Eigen::Index idx_d = aug_meta[4];
+    const Eigen::Vector3d dipole_b = aug_state.segment<3>(idx_d);
+    if (mag_field_i.allFinite()) {
+      const Eigen::Matrix3d r_bi = quat(q).normalized().toRotationMatrix();
+      const Eigen::Vector3d b_body = r_bi * mag_field_i;
+      torque += dipole_b.cross(b_body);
+    }
+  }
+  if (aug_meta[5] == 1) {
+    const Eigen::Index idx_t = aug_meta[6];
+    torque += aug_state.segment<3>(idx_t);
+  }
+
+  const Eigen::Vector3d h_total = j * w + wheel_momentum;
+  const Eigen::Vector3d rhs = torque - w.cross(h_total);
+  return j.ldlt().solve(rhs);
+}
+
+std::pair<Eigen::Vector4d, Eigen::Vector3d> rk4_propagate_state(
+    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+    const Eigen::VectorXd &aug_state,
+    const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia,
+    const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
+    double dt) {
+  const Eigen::Vector4d k1_q = quaternion_derivative(q, w);
+  const Eigen::Vector3d k1_w =
+      omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                wheel_momentum, mag_field_i);
+
+  const Eigen::Vector4d q2 = normalize_q(q + 0.5 * dt * k1_q);
+  const Eigen::Vector3d w2 = w + 0.5 * dt * k1_w;
+  const Eigen::Vector4d k2_q = quaternion_derivative(q2, w2);
+  const Eigen::Vector3d k2_w =
+      omega_dot(q2, w2, aug_state, aug_meta, nominal_inertia, applied_torque,
+                wheel_momentum, mag_field_i);
+
+  const Eigen::Vector4d q3 = normalize_q(q + 0.5 * dt * k2_q);
+  const Eigen::Vector3d w3 = w + 0.5 * dt * k2_w;
+  const Eigen::Vector4d k3_q = quaternion_derivative(q3, w3);
+  const Eigen::Vector3d k3_w =
+      omega_dot(q3, w3, aug_state, aug_meta, nominal_inertia, applied_torque,
+                wheel_momentum, mag_field_i);
+
+  const Eigen::Vector4d q4 = normalize_q(q + dt * k3_q);
+  const Eigen::Vector3d w4 = w + dt * k3_w;
+  const Eigen::Vector4d k4_q = quaternion_derivative(q4, w4);
+  const Eigen::Vector3d k4_w =
+      omega_dot(q4, w4, aug_state, aug_meta, nominal_inertia, applied_torque,
+                wheel_momentum, mag_field_i);
+
+  const Eigen::Vector4d q_next =
+      normalize_q(q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q));
+  const Eigen::Vector3d w_next =
+      w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w);
+  return {q_next, w_next};
+}
+
+Eigen::VectorXd direction_prediction_aug(const Sensor &sensor,
+                                         const Eigen::Vector4d &q,
+                                         const Eigen::VectorXd &bias_override,
+                                         bool use_override) {
+  Sensor s = sensor;
+  if (use_override) {
+    if (sensor.code == 1) {
+      s.bias = bias_override.head<3>();
+    } else if (sensor.code == 3) {
+      s.bias[0] = bias_override[0];
+    } else if (sensor.code == 4 || sensor.code == 5) {
+      s.bias[0] = bias_override[0];
+      s.bias[1] = bias_override[1];
+    }
+  }
+  return direction_prediction(s, q);
+}
+
+struct AugCorrection {
+  AugmentedState state;
+  Eigen::VectorXd innovation;
+  Eigen::MatrixXd innovation_covariance;
+  Eigen::MatrixXd gain;
+  Eigen::VectorXd residual;
+};
+
+AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
+                                       const Eigen::Vector3d &w,
+                                       const Eigen::VectorXd &aug_state,
+                                       const Eigen::MatrixXd &p,
+                                       const Eigen::VectorXd &residual,
+                                       const Eigen::MatrixXd &h,
+                                       const Eigen::MatrixXd &r_cov) {
+  const Eigen::Index n_total = p.rows();
+  const Eigen::MatrixXd innovation = h * p * h.transpose() + r_cov;
+  const auto solver = innovation.ldlt();
+  if (solver.info() != Eigen::Success ||
+      (solver.vectorD().array().abs() < 1e-20).any()) {
+    throw std::invalid_argument("innovation covariance is singular");
+  }
+  const Eigen::MatrixXd gain = solver.solve((h * p).eval()).transpose();
+  const Eigen::VectorXd delta = gain * residual;
+  const Eigen::Vector4d q_next =
+      vec(expmap(delta.head<3>()) * quat(q));
+  const Eigen::Vector3d w_next = w + delta.segment<3>(3);
+  const Eigen::VectorXd aug_next = aug_state + delta.tail(n_total - 6);
+  const Eigen::MatrixXd identity = Eigen::MatrixXd::Identity(n_total, n_total);
+  const Eigen::MatrixXd remainder = identity - gain * h;
+  Eigen::MatrixXd updated =
+      remainder * p * remainder.transpose() + gain * r_cov * gain.transpose();
+  Eigen::MatrixXd reset = Eigen::MatrixXd::Identity(n_total, n_total);
+  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  updated = reset * updated * reset.transpose();
+  AugmentedState next{q_next, w_next, aug_next,
+                      0.5 * (updated + updated.transpose())};
+  return {std::move(next), residual, innovation, gain, residual - h * delta};
+}
+
+int sensor_bias_width(int code) {
+  switch (code) {
+  case 0:
+    return 3;
+  case 1:
+    return 3;
+  case 3:
+    return 1;
+  case 4:
+  case 5:
+    return 2;
+  default:
+    return 0;
+  }
+}
+} // namespace
+
+AugmentedAttitudeMEKF::AugmentedAttitudeMEKF(
+    Eigen::Vector4d quaternion_in, Eigen::Vector3d rate_in,
+    Eigen::MatrixXd covariance_in, Eigen::Matrix3d acceleration_psd_in,
+    bool sensor_bias_psd_is_scalar_in, double sensor_bias_psd_scalar_in,
+    Eigen::VectorXd sensor_bias_psd_vec_in,
+    std::optional<Eigen::VectorXd> initial_sensor_bias_in,
+    bool estimate_inertia_in,
+    std::optional<Eigen::Matrix<double, 6, 1>> initial_inertia_in,
+    Eigen::Matrix<double, 6, 1> inertia_psd_in,
+    bool estimate_residual_dipole_in,
+    std::optional<Eigen::Vector3d> initial_residual_dipole_in,
+    Eigen::Vector3d residual_dipole_psd_in,
+    bool estimate_external_torque_in,
+    std::optional<Eigen::Vector3d> initial_external_torque_in,
+    Eigen::Vector3d external_torque_psd_in,
+    std::optional<Eigen::Matrix3d> inertia_in, std::set<std::string> record_in)
+    : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
+                        std::move(covariance_in),
+                        std::move(acceleration_psd_in), std::move(record_in),
+                        true),
+      sensor_bias_psd_is_scalar(sensor_bias_psd_is_scalar_in),
+      sensor_bias_psd_scalar(sensor_bias_psd_scalar_in),
+      sensor_bias_psd_vec(std::move(sensor_bias_psd_vec_in)),
+      initial_sensor_bias(std::move(initial_sensor_bias_in)),
+      estimate_inertia(estimate_inertia_in),
+      estimate_residual_dipole(estimate_residual_dipole_in),
+      estimate_external_torque(estimate_external_torque_in),
+      inertia(std::move(inertia_in)) {
+  if (sensor_bias_psd_is_scalar) {
+    if (!std::isfinite(sensor_bias_psd_scalar) ||
+        sensor_bias_psd_scalar < 0.0) {
+      throw std::invalid_argument(
+          "sensor_bias_psd must be finite and nonnegative");
+    }
+  } else {
+    if (!sensor_bias_psd_vec.allFinite() ||
+        (sensor_bias_psd_vec.array() < 0.0).any()) {
+      throw std::invalid_argument(
+          "sensor_bias_psd must be finite and nonnegative");
+    }
+  }
+  if (initial_sensor_bias.has_value() && !initial_sensor_bias->allFinite()) {
+    throw std::invalid_argument("initial_sensor_bias must be finite");
+  }
+
+  if (estimate_inertia) {
+    if (!initial_inertia_in.has_value() || !initial_inertia_in->allFinite()) {
+      throw std::invalid_argument(
+          "initial_inertia is required and must be finite when "
+          "estimate_inertia=True");
+    }
+    initial_inertia = *initial_inertia_in;
+    if (!inertia_psd_in.allFinite() || (inertia_psd_in.array() < 0.0).any()) {
+      throw std::invalid_argument("inertia_psd must be finite and nonnegative");
+    }
+    inertia_psd = inertia_psd_in;
+  } else {
+    initial_inertia.setZero();
+    inertia_psd.setZero();
+  }
+
+  if (estimate_residual_dipole) {
+    initial_residual_dipole = initial_residual_dipole_in.has_value()
+                                  ? *initial_residual_dipole_in
+                                  : Eigen::Vector3d::Zero();
+    if (!initial_residual_dipole.allFinite()) {
+      throw std::invalid_argument(
+          "initial_residual_dipole must be a finite 3-vector");
+    }
+    if (!residual_dipole_psd_in.allFinite() ||
+        (residual_dipole_psd_in.array() < 0.0).any()) {
+      throw std::invalid_argument(
+          "residual_dipole_psd must be finite and nonnegative");
+    }
+    residual_dipole_psd = residual_dipole_psd_in;
+  } else {
+    initial_residual_dipole.setZero();
+    residual_dipole_psd.setZero();
+  }
+
+  if (estimate_external_torque) {
+    initial_external_torque = initial_external_torque_in.has_value()
+                                  ? *initial_external_torque_in
+                                  : Eigen::Vector3d::Zero();
+    if (!initial_external_torque.allFinite()) {
+      throw std::invalid_argument(
+          "initial_external_torque must be a finite 3-vector");
+    }
+    if (!external_torque_psd_in.allFinite() ||
+        (external_torque_psd_in.array() < 0.0).any()) {
+      throw std::invalid_argument(
+          "external_torque_psd must be finite and nonnegative");
+    }
+    external_torque_psd = external_torque_psd_in;
+  } else {
+    initial_external_torque.setZero();
+    external_torque_psd.setZero();
+  }
+
+  if (inertia.has_value()) {
+    if (!inertia->allFinite() ||
+        !inertia->isApprox(inertia->transpose(), 1e-8)) {
+      throw std::invalid_argument(
+          "inertia must be a finite symmetric 3x3 matrix");
+    }
+  }
+
+  const Eigen::Index min_aug = (estimate_inertia ? 6 : 0) +
+                               (estimate_residual_dipole ? 3 : 0) +
+                               (estimate_external_torque ? 3 : 0);
+  if (covariance.rows() < 6 + min_aug) {
+    throw std::invalid_argument(
+        "covariance is smaller than required for configured augmented blocks");
+  }
+}
+
+AugmentedConfig AugmentedAttitudeMEKF::build_augmented_config(
+    const std::vector<Sensor> &sensors,
+    std::optional<Eigen::Matrix3d> satellite_inertia) const {
+  AugmentedConfig cfg;
+  const Eigen::Index n_sensors = static_cast<Eigen::Index>(sensors.size());
+  cfg.sensor_bias_map =
+      Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2>::Constant(n_sensors, 2,
+                                                               -1);
+  Eigen::Index n_bias = 0;
+  for (Eigen::Index i = 0; i < n_sensors; ++i) {
+    if (sensors[static_cast<std::size_t>(i)].estimate_bias) {
+      const int w = sensor_bias_width(sensors[static_cast<std::size_t>(i)].code);
+      if (w > 0) {
+        cfg.sensor_bias_map(i, 0) = n_bias;
+        cfg.sensor_bias_map(i, 1) = w;
+        n_bias += w;
+      }
+    }
+  }
+
+  Eigen::VectorXd bias0 = Eigen::VectorXd::Zero(n_bias);
+  if (initial_sensor_bias.has_value()) {
+    if (initial_sensor_bias->size() != n_bias ||
+        !initial_sensor_bias->allFinite()) {
+      throw std::invalid_argument(
+          "initial_sensor_bias size does not match number of estimated bias "
+          "components");
+    }
+    bias0 = *initial_sensor_bias;
+  }
+
+  Eigen::VectorXd bias_psd = Eigen::VectorXd::Zero(n_bias);
+  if (n_bias > 0) {
+    if (sensor_bias_psd_is_scalar) {
+      bias_psd.setConstant(sensor_bias_psd_scalar);
+    } else {
+      if (sensor_bias_psd_vec.size() != n_bias) {
+        throw std::invalid_argument(
+            "sensor_bias_psd size does not match number of estimated bias "
+            "components");
+      }
+      bias_psd = sensor_bias_psd_vec;
+    }
+  }
+
+  const Eigen::Index idx_inertia = n_bias;
+  const Eigen::Index n_inertia = estimate_inertia ? 6 : 0;
+  const Eigen::Index idx_dipole = idx_inertia + n_inertia;
+  const Eigen::Index n_dipole = estimate_residual_dipole ? 3 : 0;
+  const Eigen::Index idx_torque = idx_dipole + n_dipole;
+  const Eigen::Index n_torque = estimate_external_torque ? 3 : 0;
+  const Eigen::Index n_aug = n_bias + n_inertia + n_dipole + n_torque;
+
+  const Eigen::Index expected_dim = 6 + n_aug;
+  if (covariance.rows() != expected_dim || covariance.cols() != expected_dim) {
+    throw std::invalid_argument(
+        "covariance dimension does not match 6 physical + augmented states");
+  }
+
+  cfg.aug_state = Eigen::VectorXd::Zero(n_aug);
+  cfg.aug_psd = Eigen::VectorXd::Zero(n_aug);
+  if (n_bias > 0) {
+    cfg.aug_state.head(n_bias) = bias0;
+    cfg.aug_psd.head(n_bias) = bias_psd;
+  }
+  if (n_inertia > 0) {
+    cfg.aug_state.segment<6>(idx_inertia) = initial_inertia;
+    cfg.aug_psd.segment<6>(idx_inertia) = inertia_psd;
+  }
+  if (n_dipole > 0) {
+    cfg.aug_state.segment<3>(idx_dipole) = initial_residual_dipole;
+    cfg.aug_psd.segment<3>(idx_dipole) = residual_dipole_psd;
+  }
+  if (n_torque > 0) {
+    cfg.aug_state.segment<3>(idx_torque) = initial_external_torque;
+    cfg.aug_psd.segment<3>(idx_torque) = external_torque_psd;
+  }
+
+  cfg.aug_meta = {n_bias,
+                  estimate_inertia ? 1 : 0,
+                  idx_inertia,
+                  estimate_residual_dipole ? 1 : 0,
+                  idx_dipole,
+                  estimate_external_torque ? 1 : 0,
+                  idx_torque,
+                  n_aug};
+
+  if (inertia.has_value()) {
+    cfg.nominal_inertia = *inertia;
+  } else if (satellite_inertia.has_value()) {
+    cfg.nominal_inertia = *satellite_inertia;
+  } else {
+    cfg.nominal_inertia = Eigen::Matrix3d::Identity();
+  }
+
+  return cfg;
+}
+
+AugmentedState AugmentedAttitudeMEKF::predict_augmented(
+    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+    const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
+    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+    const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia,
+    const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
+    double dt) {
+  if (!std::isfinite(dt) || dt < 0.0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  const Eigen::Index n_total = p.rows();
+  const Eigen::Index n_aug = aug_state.size();
+  if (dt == 0.0) {
+    return {q, w, aug_state, 0.5 * (p + p.transpose())};
+  }
+
+  const bool dynamic_mode =
+      (aug_meta[1] == 1) || (aug_meta[3] == 1) || (aug_meta[5] == 1);
+
+  Eigen::Vector4d q_next;
+  Eigen::Vector3d w_next;
+  Eigen::MatrixXd phi = Eigen::MatrixXd::Identity(n_total, n_total);
+
+  if (!dynamic_mode) {
+    const Eigen::Vector3d rotation = -w * dt;
+    const Q increment = expmap(rotation);
+    q_next = vec(increment * quat(q));
+    w_next = w;
+    phi.topLeftCorner<3, 3>() = increment.toRotationMatrix();
+    phi.block<3, 3>(0, 3) = -left_jacobian(rotation) * dt;
+  } else {
+    auto propagated = rk4_propagate_state(
+        q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+        wheel_momentum, mag_field_i, dt);
+    q_next = propagated.first;
+    w_next = propagated.second;
+
+    Eigen::MatrixXd f_mat = Eigen::MatrixXd::Zero(n_total, n_total);
+    f_mat.topLeftCorner<3, 3>() = -skew(w);
+    f_mat.block<3, 3>(0, 3) = -Eigen::Matrix3d::Identity();
+
+    const double eps = 1e-6;
+    for (int j = 0; j < 3; ++j) {
+      Eigen::Vector3d d = Eigen::Vector3d::Zero();
+      d[j] = eps;
+      const Eigen::Vector4d qp = vec(expmap(d) * quat(q));
+      const Eigen::Vector4d qm = vec(expmap(-d) * quat(q));
+      const Eigen::Vector3d fp =
+          omega_dot(qp, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                    wheel_momentum, mag_field_i);
+      const Eigen::Vector3d fm =
+          omega_dot(qm, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                    wheel_momentum, mag_field_i);
+      f_mat.block<3, 1>(3, j) = (fp - fm) / (2.0 * eps);
+    }
+
+    for (int j = 0; j < 3; ++j) {
+      Eigen::Vector3d wp = w;
+      Eigen::Vector3d wm = w;
+      wp[j] += eps;
+      wm[j] -= eps;
+      const Eigen::Vector3d fp =
+          omega_dot(q, wp, aug_state, aug_meta, nominal_inertia, applied_torque,
+                    wheel_momentum, mag_field_i);
+      const Eigen::Vector3d fm =
+          omega_dot(q, wm, aug_state, aug_meta, nominal_inertia, applied_torque,
+                    wheel_momentum, mag_field_i);
+      f_mat.block<3, 1>(3, 3 + j) = (fp - fm) / (2.0 * eps);
+    }
+
+    for (Eigen::Index j = 0; j < n_aug; ++j) {
+      const double step_j = eps * std::max(1.0, std::abs(aug_state[j]));
+      Eigen::VectorXd ap = aug_state;
+      Eigen::VectorXd am = aug_state;
+      ap[j] += step_j;
+      am[j] -= step_j;
+      const Eigen::Vector3d fp =
+          omega_dot(q, w, ap, aug_meta, nominal_inertia, applied_torque,
+                    wheel_momentum, mag_field_i);
+      const Eigen::Vector3d fm =
+          omega_dot(q, w, am, aug_meta, nominal_inertia, applied_torque,
+                    wheel_momentum, mag_field_i);
+      f_mat.block<3, 1>(3, 6 + j) = (fp - fm) / (2.0 * step_j);
+    }
+
+    const Eigen::MatrixXd f_dt = f_mat * dt;
+    const Eigen::MatrixXd f_dt2 = f_dt * f_dt;
+    const Eigen::MatrixXd f_dt3 = f_dt2 * f_dt;
+    phi = Eigen::MatrixXd::Identity(n_total, n_total) + f_dt + 0.5 * f_dt2 +
+          (1.0 / 6.0) * f_dt3;
+  }
+
+  Eigen::MatrixXd noise = Eigen::MatrixXd::Zero(n_total, n_total);
+  noise.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
+  noise.block<3, 3>(0, 3) = -acceleration_psd * (dt * dt / 2.0);
+  noise.block<3, 3>(3, 0) = noise.block<3, 3>(0, 3);
+  noise.block<3, 3>(3, 3) = acceleration_psd * dt;
+  for (Eigen::Index j = 0; j < n_aug; ++j) {
+    noise(6 + j, 6 + j) = aug_psd[j] * dt;
+  }
+
+  const Eigen::MatrixXd p_next = phi * p * phi.transpose() + noise;
+  return {q_next, w_next, aug_state, 0.5 * (p_next + p_next.transpose())};
+}
+
+AugmentedState AugmentedAttitudeMEKF::correct_augmented(
+    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+    const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
+    const Eigen::VectorXd &residual, const Eigen::MatrixXd &h,
+    const Eigen::MatrixXd &r_cov) {
+  return correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov).state;
+}
+
+AugmentedState AugmentedAttitudeMEKF::step_augmented(
+    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
+    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
+    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+    const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
+    const Eigen::Matrix3d &nominal_inertia,
+    const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, double dt,
+    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+    const Eigen::Vector3d *mag_field_i_override) {
+  Eigen::Vector3d mag_field_i =
+      Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
+  if (mag_field_i_override != nullptr) {
+    mag_field_i = *mag_field_i_override;
+  } else {
+    for (const auto &s : sensors) {
+      if (s.code == 1) {
+        mag_field_i = s.reference;
+        break;
+      }
+    }
+  }
+
+  AugmentedState st = predict_augmented(
+      q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
+      nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt);
+
+  const Eigen::Index n_total = st.covariance.rows();
+  const Eigen::Index n_sensors = static_cast<Eigen::Index>(sensors.size());
+
+  // 1. Direction sensors (magnetometer, sun sensors, earth sensor)
+  for (Eigen::Index i = 0; i < n_sensors; ++i) {
+    const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
+    const int kind = sensor.code;
+    if (!sensor.enabled ||
+        (kind != 1 && kind != 3 && kind != 4 && kind != 5)) {
+      continue;
+    }
+    const int width = kind == 1 ? 3 : (kind == 3 ? 1 : 2);
+    if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
+      throw std::invalid_argument("sensor reading offset is out of range");
+    }
+    const Eigen::VectorXd observed = readings.segment(sensor.offset, width);
+    if (!observed.allFinite()) {
+      continue;
+    }
+
+    const Eigen::Index b_off =
+        i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
+    const bool use_override = b_off >= 0;
+    const Eigen::VectorXd b_est =
+        use_override ? Eigen::VectorXd(st.aug_state.segment(b_off, width))
+                     : Eigen::VectorXd::Zero(width);
+
+    const Eigen::VectorXd expected =
+        direction_prediction_aug(sensor, st.quaternion, b_est, use_override);
+    if (!expected.allFinite()) {
+      continue;
+    }
+
+    Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n_total);
+    const double eps = 1e-7;
+    for (int j = 0; j < 3; ++j) {
+      Eigen::Vector3d d = Eigen::Vector3d::Zero();
+      d[j] = eps;
+      const Eigen::Vector4d qp = vec(expmap(d) * quat(st.quaternion));
+      const Eigen::Vector4d qm = vec(expmap(-d) * quat(st.quaternion));
+      h.col(j) =
+          (direction_prediction_aug(sensor, qp, b_est, use_override) -
+           direction_prediction_aug(sensor, qm, b_est, use_override)) /
+          (2.0 * eps);
+    }
+    if (use_override) {
+      for (int j = 0; j < width; ++j) {
+        h(j, 6 + b_off + j) = 1.0;
+      }
+    }
+    if (!h.allFinite()) {
+      continue;
+    }
+
+    Eigen::MatrixXd r_cov =
+        sensor.noise_cholesky.topLeftCorner(width, width) *
+        sensor.noise_cholesky.topLeftCorner(width, width).transpose();
+    if (kind == 3) {
+      r_cov(0, 0) = sensor.noise_std * sensor.noise_std;
+    }
+    Eigen::VectorXd residual = observed - expected;
+    if (kind == 4 || kind == 5) {
+      for (int k = 0; k < width; ++k) {
+        residual[k] = std::remainder(residual[k], 2.0 * 3.14159265358979323846);
+      }
+    }
+    try {
+      st = correct_augmented(st.quaternion, st.rate, st.aug_state,
+                             st.covariance, residual, h, r_cov);
+    } catch (const std::invalid_argument &) {
+    }
+  }
+
+  // 2. Gyroscope and AutonomousStarTracker
+  for (Eigen::Index i = 0; i < n_sensors; ++i) {
+    const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
+    if (!sensor.enabled) {
+      continue;
+    }
+    const int kind = sensor.code;
+    if (kind != 0 && kind != 2) {
+      continue;
+    }
+    const int width = kind == 0 ? 3 : 4;
+    if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
+      throw std::invalid_argument("sensor reading offset is out of range");
+    }
+    const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (!value.allFinite()) {
+      continue;
+    }
+
+    const Q mounting_q =
+        (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+    const Eigen::Matrix3d mount = mounting_q.toRotationMatrix();
+    const Eigen::Matrix3d noise =
+        sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+    Eigen::MatrixXd h = Eigen::MatrixXd::Zero(3, n_total);
+    Eigen::Vector3d residual;
+    if (kind == 0) {
+      h.block<3, 3>(0, 3) = mount;
+      const Eigen::Index b_off =
+          i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
+      Eigen::Vector3d b_est;
+      if (b_off >= 0) {
+        b_est = st.aug_state.segment<3>(b_off);
+        h.block<3, 3>(0, 6 + b_off) = Eigen::Matrix3d::Identity();
+      } else {
+        b_est = sensor.bias;
+      }
+      residual = value.head<3>() - (mount * st.rate + b_est);
+    } else {
+      h.block<3, 3>(0, 0) = mount;
+      const Q predicted = mounting_q * quat(st.quaternion);
+      residual = logmap(quat(value.head<4>()) * predicted.conjugate());
+    }
+
+    try {
+      st = correct_augmented(st.quaternion, st.rate, st.aug_state,
+                             st.covariance, residual, h, noise);
+      if (aug_meta[1] == 1) {
+        const Eigen::Index idx_j = aug_meta[2];
+        for (Eigen::Index k = 0; k < 3; ++k) {
+          if (st.aug_state[idx_j + k] < 1e-5) {
+            st.aug_state[idx_j + k] = 1e-5;
+          }
+        }
+      }
+    } catch (const std::invalid_argument &) {
+    }
+  }
+
+  return st;
+}
+
+std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeMEKF::allocate_samples(
+    Eigen::Index rows, const std::set<std::string> &fields,
+    Eigen::Index n_bias) {
+  const std::map<std::string, Eigen::Index> widths{
+      {"estimated_attitude", 4},
+      {"estimated_rate", 3},
+      {"estimated_covariance", 36},
+      {"estimated_attitude_covariance", 9},
+      {"estimated_rate_covariance", 9},
+      {"estimated_sensor_biases", n_bias},
+      {"estimated_inertia", 6},
+      {"estimated_residual_dipole", 3},
+      {"estimated_external_torque", 3},
+      {"measurement_innovation", 3},
+      {"measurement_innovation_covariance", 9},
+      {"normalized_innovation_squared", 1},
+      {"normalized_estimation_error_squared", 1},
+      {"measurement_residual", 3},
+      {"kalman_gain", 18}};
+  std::map<std::string, Eigen::MatrixXd> output;
+  for (const auto &name : fields) {
+    auto it = widths.find(name);
+    if (it == widths.end()) {
+      throw std::invalid_argument("unknown estimator diagnostic field: " +
+                                  name);
+    }
+    output[name] = Eigen::MatrixXd::Constant(
+        rows, it->second, std::numeric_limits<double>::quiet_NaN());
+  }
+  return output;
+}
+
+void AugmentedAttitudeMEKF::update_sample(
+    AugmentedState &current, const Eigen::Matrix3d &acceleration_psd,
+    const AugmentedConfig &config, const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
+    double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
+    const std::vector<Sensor> &sensors,
+    std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row) {
+  current = step_augmented(
+      current.quaternion, current.rate, current.aug_state, current.covariance,
+      acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
+      config.nominal_inertia, applied_torque, wheel_momentum, dt, readings,
+      sensors, &mag_field_i);
+
+  auto store = [&](const std::string &name, const auto &value) {
+    auto found = output.find(name);
+    if (found == output.end()) {
+      return;
+    }
+    Eigen::Index index = 0;
+    for (Eigen::Index i = 0; i < value.rows(); ++i) {
+      for (Eigen::Index j = 0; j < value.cols(); ++j) {
+        if (index < found->second.cols()) {
+          found->second(row, index++) = value(i, j);
+        }
+      }
+    }
+  };
+  auto scalar = [&](const std::string &name, double value) {
+    auto found = output.find(name);
+    if (found != output.end()) {
+      found->second(row, 0) = value;
+    }
+  };
+
+  store("estimated_attitude", current.quaternion);
+  store("estimated_rate", current.rate);
+  store("estimated_covariance", current.covariance.topLeftCorner<6, 6>());
+  store("estimated_attitude_covariance",
+        current.covariance.topLeftCorner<3, 3>());
+  store("estimated_rate_covariance",
+        current.covariance.block<3, 3>(3, 3));
+
+  const Eigen::Index n_bias = config.aug_meta[0];
+  if (n_bias > 0) {
+    store("estimated_sensor_biases", current.aug_state.head(n_bias));
+  }
+  if (config.aug_meta[1] == 1) {
+    store("estimated_inertia",
+          current.aug_state.segment<6>(config.aug_meta[2]));
+  }
+  if (config.aug_meta[3] == 1) {
+    store("estimated_residual_dipole",
+          current.aug_state.segment<3>(config.aug_meta[4]));
+  }
+  if (config.aug_meta[5] == 1) {
+    store("estimated_external_torque",
+          current.aug_state.segment<3>(config.aug_meta[6]));
+  }
+
+  if (output.count("normalized_estimation_error_squared")) {
+    Vector6 error;
+    error.head<3>() = logmap(quat(truth.head<4>()) *
+                             quat(current.quaternion).conjugate());
+    error.tail<3>() = truth.segment<3>(4) - current.rate;
+    const Matrix6 p6 = current.covariance.topLeftCorner<6, 6>();
+    const auto solver = p6.ldlt();
+    if (solver.info() != Eigen::Success ||
+        (solver.vectorD().array() == 0).any()) {
+      std::cerr
+          << "WARNING: AugmentedMEKF NEES skipped (estimator covariance is "
+             "singular)\n";
+    } else {
+      scalar("normalized_estimation_error_squared",
+             error.dot(solver.solve(error)));
+    }
+  }
+}
+
+std::map<std::string, Eigen::MatrixXd>
+AugmentedAttitudeMEKF::sample_augmented_mekf(
+    const AugmentedAttitudeMEKF &estimator, const Eigen::VectorXd &times,
+    const Eigen::MatrixXd &truth, const Eigen::MatrixXd &readings,
+    const std::vector<Sensor> &sensors, double interval,
+    const std::set<std::string> &fields,
+    std::optional<Eigen::Matrix3d> satellite_inertia,
+    const Eigen::MatrixXd &applied_torques,
+    const Eigen::MatrixXd &wheel_momenta,
+    const Eigen::MatrixXd &mag_fields_i) {
+  if (!std::isfinite(interval) || interval <= 0.0 ||
+      truth.rows() != times.size() || truth.cols() < 7 ||
+      readings.rows() != times.size()) {
+    throw std::invalid_argument(
+        "invalid estimator sample trajectory or interval");
+  }
+  const AugmentedConfig config =
+      estimator.build_augmented_config(sensors, satellite_inertia);
+  auto output = allocate_samples(times.size(), fields, config.aug_meta[0]);
+  const State base_state = estimator.prepare();
+  AugmentedState current{base_state.quaternion, base_state.rate,
+                         config.aug_state, base_state.covariance};
+  double previous = 0.0;
+  std::vector<Sensor> local_sensors = sensors;
+  for (Eigen::Index row = 0; row < times.size(); ++row) {
+    const double time = times[row];
+    if (!std::isfinite(time) || time < 0.0 || (row && time < times[row - 1])) {
+      throw std::invalid_argument(
+          "estimator times must be finite, nonnegative and ordered");
+    }
+    if (std::abs(time / interval - std::round(time / interval)) > 1e-9) {
+      continue;
+    }
+    const Eigen::Vector3d torque =
+        (applied_torques.rows() == times.size() && applied_torques.cols() == 3)
+            ? Eigen::Vector3d(applied_torques.row(row).transpose())
+            : Eigen::Vector3d::Zero();
+    const Eigen::Vector3d momentum =
+        (wheel_momenta.rows() == times.size() && wheel_momenta.cols() == 3)
+            ? Eigen::Vector3d(wheel_momenta.row(row).transpose())
+            : Eigen::Vector3d::Zero();
+    Eigen::Vector3d mag =
+        Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
+    if (mag_fields_i.rows() == times.size() && mag_fields_i.cols() == 3) {
+      mag = mag_fields_i.row(row).transpose();
+      for (auto &s : local_sensors) {
+        if (s.code == 1) {
+          s.reference = mag;
+        }
+      }
+    } else {
+      for (const auto &s : local_sensors) {
+        if (s.code == 1) {
+          mag = s.reference;
+          break;
+        }
+      }
+    }
+    update_sample(current, estimator.acceleration_psd, config, torque, momentum,
+                  mag, time - previous, truth.row(row).transpose(),
+                  readings.row(row).transpose(), local_sensors, output, row);
+    previous = time;
+  }
+  return output;
+}
+
+} // namespace omni::hardware::estimator

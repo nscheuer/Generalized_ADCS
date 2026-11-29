@@ -180,6 +180,68 @@ pub(super) fn build_sampler_and_runtime(
                     .map_err(PyValueError::new_err)?,
                 ))
             }
+            "AugmentedAttitudeMEKF" => {
+                let q = array::<4>(py, e, "quaternion")?;
+                let w = array::<3>(py, e, "rate")?;
+                let cov_rows: Vec<Vec<f64>> = e
+                    .getattr("covariance")?
+                    .call_method0("tolist")?
+                    .extract()?;
+                let n_total = cov_rows.len();
+                let mut flat_cov = Vec::with_capacity(n_total * n_total);
+                for row in &cov_rows {
+                    if row.len() != n_total {
+                        return Err(PyValueError::new_err("covariance must be square"));
+                    }
+                    flat_cov.extend_from_slice(row);
+                }
+                let a = array::<9>(py, e, "acceleration_psd")?;
+                let acc_psd = std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j]));
+                let cfg_tuple = e.call_method1(
+                    "build_augmented_config",
+                    (sensors, runtime_py.getattr("inertia")?),
+                )?;
+                let aug_state: Vec<f64> = cfg_tuple.get_item(0)?.call_method0("tolist")?.extract()?;
+                let aug_psd: Vec<f64> = cfg_tuple.get_item(1)?.call_method0("tolist")?.extract()?;
+                let meta_vec: Vec<i64> = cfg_tuple.get_item(2)?.call_method0("tolist")?.extract()?;
+                if meta_vec.len() != 8 {
+                    return Err(PyValueError::new_err("invalid aug_meta length"));
+                }
+                let aug_meta = super::augmented_attitude_mekf::AugmentedMeta {
+                    n_bias: meta_vec[0] as usize,
+                    estimate_inertia: meta_vec[1] == 1,
+                    idx_inertia: meta_vec[2] as usize,
+                    estimate_residual_dipole: meta_vec[3] == 1,
+                    idx_dipole: meta_vec[4] as usize,
+                    estimate_external_torque: meta_vec[5] == 1,
+                    idx_torque: meta_vec[6] as usize,
+                    n_aug: meta_vec[7] as usize,
+                };
+                let sbm_rows: Vec<Vec<isize>> =
+                    cfg_tuple.get_item(3)?.call_method0("tolist")?.extract()?;
+                let sensor_bias_map: Vec<[isize; 2]> = sbm_rows
+                    .into_iter()
+                    .map(|r| [r[0], r[1]])
+                    .collect();
+                let nom_j_rows: Vec<Vec<f64>> =
+                    cfg_tuple.get_item(4)?.call_method0("tolist")?.extract()?;
+                let nominal_inertia =
+                    std::array::from_fn(|i| std::array::from_fn(|j| nom_j_rows[i][j]));
+                Some(EstimateState::AugmentedMekf(
+                    super::augmented_attitude_mekf::AugmentedRuntimeState {
+                        quaternion: q,
+                        rate: w,
+                        aug_state,
+                        covariance: flat_cov,
+                        n_total,
+                        acceleration_psd: acc_psd,
+                        aug_psd,
+                        aug_meta,
+                        sensor_bias_map,
+                        nominal_inertia,
+                    },
+                ))
+            }
             _ => return Err(PyValueError::new_err("unsupported Rust estimator")),
         },
     };
@@ -197,19 +259,28 @@ pub(super) fn build_sampler_and_runtime(
                 .map_err(PyValueError::new_err)?,
         );
     }
-    if counts[1] > 0 && r.magnetic.is_none() {
-        r.magnetic = Some(match runtime_py.getattr("magnetic_kind")?.extract::<i32>()? {
-            1 => magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?,
-            2 => magnetic_native::NativeMagneticField::chaos8(
-                runtime_py.getattr("magnetic_include_static")?.extract()?,
-            )
-            .map_err(PyValueError::new_err)?,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "magnetometer requires a magnetic model",
-                ))
-            }
-        });
+    let need_aug_mag = matches!(
+        estimate,
+        Some(EstimateState::AugmentedMekf(ref aug)) if aug.aug_meta.estimate_residual_dipole
+    );
+    if (counts[1] > 0 || need_aug_mag) && r.magnetic.is_none() {
+        let mag_kind = runtime_py.getattr("magnetic_kind")?.extract::<i32>()?;
+        if mag_kind == 1 {
+            r.magnetic = Some(
+                magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?,
+            );
+        } else if mag_kind == 2 {
+            r.magnetic = Some(
+                magnetic_native::NativeMagneticField::chaos8(
+                    runtime_py.getattr("magnetic_include_static")?.extract()?,
+                )
+                .map_err(PyValueError::new_err)?,
+            );
+        } else if counts[1] > 0 {
+            return Err(PyValueError::new_err(
+                "magnetometer requires a magnetic model",
+            ));
+        }
     }
     Ok((
         SimulationSampler::new(specs, counts, estimate, epoch, seed, nees),
@@ -232,8 +303,8 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             reading.into_pyarray(py),
         )?;
     }
-    if sampler.estimate.is_some() {
-        let est_width = if sampler.is_ekf { 109 } else { 96 };
+    if let Some(ref est) = sampler.estimate {
+        let est_width = sampler.est_width;
         let e = Array2::from_shape_vec((rows, est_width), sampler.recorded_estimates.clone())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let slices: [(&str, usize, usize); 11] = if sampler.is_ekf {
@@ -272,6 +343,38 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
                     .to_owned()
                     .into_pyarray(py),
             )?;
+        }
+        if let EstimateState::AugmentedMekf(ref aug) = est {
+            let m = &aug.aug_meta;
+            let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
+            if m.n_bias > 0 {
+                aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
+            }
+            if m.estimate_inertia {
+                aug_slices.push(("estimated_inertia", 96 + m.idx_inertia, 96 + m.idx_inertia + 6));
+            }
+            if m.estimate_residual_dipole {
+                aug_slices.push((
+                    "estimated_residual_dipole",
+                    96 + m.idx_dipole,
+                    96 + m.idx_dipole + 3,
+                ));
+            }
+            if m.estimate_external_torque {
+                aug_slices.push((
+                    "estimated_external_torque",
+                    96 + m.idx_torque,
+                    96 + m.idx_torque + 3,
+                ));
+            }
+            for (name, start, end) in aug_slices {
+                result.set_item(
+                    name,
+                    e.slice(numpy::ndarray::s![.., start..end])
+                        .to_owned()
+                        .into_pyarray(py),
+                )?;
+            }
         }
     }
     Ok(result.into())
@@ -433,6 +536,7 @@ pub fn sample_sensors(
         Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
         BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
         Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
+        AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
     }
     let mut estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
@@ -528,6 +632,68 @@ pub fn sample_sensors(
                     .map_err(PyValueError::new_err)?,
                 ))
             }
+            "AugmentedAttitudeMEKF" => {
+                let q = array::<4>(py, e, "quaternion")?;
+                let w = array::<3>(py, e, "rate")?;
+                let cov_rows: Vec<Vec<f64>> = e
+                    .getattr("covariance")?
+                    .call_method0("tolist")?
+                    .extract()?;
+                let n_total = cov_rows.len();
+                let mut flat_cov = Vec::with_capacity(n_total * n_total);
+                for row in &cov_rows {
+                    if row.len() != n_total {
+                        return Err(PyValueError::new_err("covariance must be square"));
+                    }
+                    flat_cov.extend_from_slice(row);
+                }
+                let a = array::<9>(py, e, "acceleration_psd")?;
+                let acc_psd = std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j]));
+                let cfg_tuple = e.call_method1(
+                    "build_augmented_config",
+                    (sensors, runtime.getattr("inertia")?),
+                )?;
+                let aug_state: Vec<f64> = cfg_tuple.get_item(0)?.call_method0("tolist")?.extract()?;
+                let aug_psd: Vec<f64> = cfg_tuple.get_item(1)?.call_method0("tolist")?.extract()?;
+                let meta_vec: Vec<i64> = cfg_tuple.get_item(2)?.call_method0("tolist")?.extract()?;
+                if meta_vec.len() != 8 {
+                    return Err(PyValueError::new_err("invalid aug_meta length"));
+                }
+                let aug_meta = super::augmented_attitude_mekf::AugmentedMeta {
+                    n_bias: meta_vec[0] as usize,
+                    estimate_inertia: meta_vec[1] == 1,
+                    idx_inertia: meta_vec[2] as usize,
+                    estimate_residual_dipole: meta_vec[3] == 1,
+                    idx_dipole: meta_vec[4] as usize,
+                    estimate_external_torque: meta_vec[5] == 1,
+                    idx_torque: meta_vec[6] as usize,
+                    n_aug: meta_vec[7] as usize,
+                };
+                let sbm_rows: Vec<Vec<isize>> =
+                    cfg_tuple.get_item(3)?.call_method0("tolist")?.extract()?;
+                let sensor_bias_map: Vec<[isize; 2]> = sbm_rows
+                    .into_iter()
+                    .map(|r| [r[0], r[1]])
+                    .collect();
+                let nom_j_rows: Vec<Vec<f64>> =
+                    cfg_tuple.get_item(4)?.call_method0("tolist")?.extract()?;
+                let nominal_inertia =
+                    std::array::from_fn(|i| std::array::from_fn(|j| nom_j_rows[i][j]));
+                Some(EstimateState::AugmentedMekf(
+                    super::augmented_attitude_mekf::AugmentedRuntimeState {
+                        quaternion: q,
+                        rate: w,
+                        aug_state,
+                        covariance: flat_cov,
+                        n_total,
+                        acceleration_psd: acc_psd,
+                        aug_psd,
+                        aug_meta,
+                        sensor_bias_map,
+                        nominal_inertia,
+                    },
+                ))
+            }
             _ => return Err(PyValueError::new_err("unsupported Rust estimator")),
         },
     };
@@ -550,9 +716,15 @@ pub fn sample_sensors(
         estimator_config.offsets.push(total);
         total += WIDTH[s.kind];
     }
+    let est_width = match &estimate {
+        Some(EstimateState::Ekf(_)) => 109,
+        Some(EstimateState::AugmentedMekf(aug)) => 96 + aug.aug_state.len(),
+        Some(_) => 96,
+        None => 0,
+    };
     let mut estimates = estimate
         .as_ref()
-        .map(|_| Array2::from_elem((times.len(), if is_ekf { 109 } else { 96 }), f64::NAN));
+        .map(|_| Array2::from_elem((times.len(), est_width), f64::NAN));
     let mut previous = 0.;
     let mut r = Runtime::from_py(py, runtime)?;
     let sun_needed = counts[2] + counts[3] + counts[4] > 0;
@@ -834,6 +1006,21 @@ pub fn sample_sensors(
                                 &estimator_config,
                                 y,
                                 nees,
+                            )
+                            .map_err(str::to_owned)?;
+                            for (j, v) in values.into_iter().enumerate() {
+                                estimates.as_mut().unwrap()[[row, j]] = v;
+                            }
+                        }
+                        EstimateState::AugmentedMekf(aug) => {
+                            let values = super::augmented_attitude_mekf::step_diagnostics(
+                                aug,
+                                dt,
+                                &readings,
+                                &estimator_config,
+                                [0.0; 3],
+                                [0.0; 3],
+                                field,
                             )
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {

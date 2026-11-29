@@ -12,7 +12,7 @@ struct GNSS {
   using M6 = std::array<std::array<double, 6>, 6>;
   using M63 = std::array<std::array<double, 3>, 6>;
 
-  GNSS(M6 noise, V6 bias);
+  GNSS(M6 noise, V6 bias, bool estimate_bias = false);
   V6 noiseless_biasfree_measurement(const V &position_inertial,
                                     const V &velocity_inertial) const;
   V6 noiseless_biased_measurement(const V &position_inertial,
@@ -32,6 +32,7 @@ struct GNSS {
   M6 noise{}, noise_cholesky{};
   V6 bias{};
   bool enabled = true;
+  bool estimate_bias = false;
   std::uint64_t seed = 0, random_tick = 0;
 
 private:

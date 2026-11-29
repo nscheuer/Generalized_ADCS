@@ -27,7 +27,11 @@ std::set<std::string> validate_record(std::set<std::string> record) {
       "normalized_innovation_squared",
       "normalized_estimation_error_squared",
       "measurement_residual",
-      "kalman_gain"};
+      "kalman_gain",
+      "estimated_sensor_biases",
+      "estimated_inertia",
+      "estimated_residual_dipole",
+      "estimated_external_torque"};
   for (const auto &field : record) {
     if (!allowed.count(field)) {
       throw std::invalid_argument("unknown estimator diagnostic field: " +
@@ -48,9 +52,13 @@ Eigen::Vector3d validate_rate(Eigen::Vector3d w) {
   }
   return w;
 }
-Eigen::MatrixXd validate_covariance(Eigen::MatrixXd p) {
-  if (p.rows() != p.cols() || (p.rows() != 6 && p.rows() != 7)) {
-    throw std::invalid_argument("covariance must be 6x6 or 7x7");
+Eigen::MatrixXd validate_covariance(Eigen::MatrixXd p,
+                                    bool allow_variable = false) {
+  if (p.rows() != p.cols() ||
+      (allow_variable ? p.rows() < 6 : (p.rows() != 6 && p.rows() != 7))) {
+    throw std::invalid_argument(
+        allow_variable ? "covariance must be NxN with N >= 6"
+                       : "covariance must be 6x6 or 7x7");
   }
   validate_psd(p, "covariance");
   return p;
@@ -63,8 +71,14 @@ Eigen::Matrix3d validate_acceleration(Eigen::Matrix3d a) {
 AttitudeEstimator::AttitudeEstimator(Eigen::Vector4d q, Eigen::Vector3d w,
                                      Eigen::MatrixXd p, Eigen::Matrix3d a,
                                      std::set<std::string> r)
+    : AttitudeEstimator(std::move(q), std::move(w), std::move(p), std::move(a),
+                        std::move(r), false) {}
+AttitudeEstimator::AttitudeEstimator(Eigen::Vector4d q, Eigen::Vector3d w,
+                                     Eigen::MatrixXd p, Eigen::Matrix3d a,
+                                     std::set<std::string> r,
+                                     bool allow_variable_covariance)
     : quaternion(normalize(q)), rate(validate_rate(w)),
-      covariance(validate_covariance(p)),
+      covariance(validate_covariance(p, allow_variable_covariance)),
       acceleration_psd(validate_acceleration(a)),
       record(validate_record(std::move(r))) {}
 State AttitudeEstimator::prepare() const {

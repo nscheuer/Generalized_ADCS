@@ -12,6 +12,7 @@ pub struct PyAccelerometer {
 #[pymethods]
 impl PyAccelerometer {
     #[new]
+    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -20,16 +21,17 @@ impl PyAccelerometer {
         saturation_value: f64,
         noise: &PyAny,
         bias: &PyAny,
+        estimate_bias: bool,
     ) -> PyResult<Self> {
         let p = vector::<3>(py, position, "position")?;
         let o = vector::<4>(py, orientation, "orientation")?;
         let m = vector::<4>(py, misalignment, "misalignment")?;
         let b = vector::<3>(py, bias, "bias")?;
         let n = matrix3(py, noise)?;
-        Ok(Self {
-            inner: Native::new(&p, &o, &m, saturation_value, &n, &b)
-                .map_err(PyValueError::new_err)?,
-        })
+        let mut inner = Native::new(&p, &o, &m, saturation_value, &n, &b)
+            .map_err(PyValueError::new_err)?;
+        inner.sensor.estimate_bias = estimate_bias;
+        Ok(Self { inner })
     }
     #[getter]
     fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -102,6 +104,14 @@ impl PyAccelerometer {
     #[setter]
     fn set_enabled(&mut self, v: bool) {
         self.inner.sensor.enabled = v;
+    }
+    #[getter]
+    fn estimate_bias(&self) -> bool {
+        self.inner.sensor.estimate_bias
+    }
+    #[setter]
+    fn set_estimate_bias(&mut self, v: bool) {
+        self.inner.sensor.estimate_bias = v;
     }
     fn noiseless_biasfree_measurement(
         &self,

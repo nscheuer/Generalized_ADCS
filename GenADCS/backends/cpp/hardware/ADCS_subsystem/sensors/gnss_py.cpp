@@ -57,7 +57,7 @@ py::array_t<double> arrayv(const omni::hardware::sensors::GNSS::V6 &x) {
 void bind_sensors_gnss(py::module_ &module) {
   using S = omni::hardware::sensors::GNSS;
   py::class_<S>(module, "GNSS")
-      .def(py::init([](py::handle noise, py::handle bias) {
+      .def(py::init([](py::handle noise, py::handle bias, bool estimate_bias) {
              auto n =
                  py::array_t<double, py::array::c_style |
                                          py::array::forcecast>::ensure(noise);
@@ -71,13 +71,14 @@ void bind_sensors_gnss(py::module_ &module) {
                  covariance[i][j] = values(i, j);
                }
              }
-             return S(covariance, read_vector<6>(bias, "bias"));
+             return S(covariance, read_vector<6>(bias, "bias"), estimate_bias);
            }),
-           py::arg("noise"), py::arg("bias"))
+           py::arg("noise"), py::arg("bias"), py::arg("estimate_bias") = false)
       .def_readonly("noise", &S::noise)
       .def_readonly("noise_cholesky", &S::noise_cholesky)
       .def_readonly("bias", &S::bias)
       .def_readwrite("enabled", &S::enabled)
+      .def_readwrite("estimate_bias", &S::estimate_bias)
       .def_readwrite("seed", &S::seed)
       .def_readwrite("random_tick", &S::random_tick)
       .def("noiseless_biasfree_measurement",

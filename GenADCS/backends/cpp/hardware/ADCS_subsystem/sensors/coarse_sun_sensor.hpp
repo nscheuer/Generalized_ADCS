@@ -12,7 +12,8 @@ struct CoarseSunSensor {
 
   CoarseSunSensor(V position, Q orientation, Q misalignment, V normal,
                   double sensitivity, double saturation, double noise_variance,
-                  double bias, double fov_half_angle);
+                  double bias, double fov_half_angle,
+                  bool estimate_bias = false);
   double noiseless_biasfree_measurement(const V &sun, const Q &attitude) const;
   double noiseless_biased_measurement(const V &sun, const Q &attitude) const;
   double noisy_biasfree_measurement(const V &sun, const Q &attitude);
@@ -33,6 +34,7 @@ struct CoarseSunSensor {
   double sensitivity, saturation_value, noise_variance, noise_std, bias,
       fov_half_angle;
   bool enabled = true;
+  bool estimate_bias = false;
   std::uint64_t seed = 0, random_tick = 0;
 
 private:

@@ -43,18 +43,19 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
   py::class_<native_sensors::CoarseSunSensor>(module, "CoarseSunSensor")
       .def(py::init([](py::object p, py::object q, py::object m, py::object n,
                        double sensitivity, double saturation, double variance,
-                       double bias, double fov) {
+                       double bias, double fov, bool estimate_bias) {
              return native_sensors::CoarseSunSensor(
                  native_sensors::kernels::read_vector3(p, "position"),
                  native_sensors::kernels::read_quaternion(q, "orientation"),
                  native_sensors::kernels::read_quaternion(m, "misalignment"),
                  native_sensors::kernels::read_vector3(n, "normal"),
-                 sensitivity, saturation, variance, bias, fov);
+                 sensitivity, saturation, variance, bias, fov, estimate_bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("normal"), py::arg("sensitivity"),
            py::arg("saturation_value"), py::arg("noise_variance"),
-           py::arg("bias"), py::arg("fov_half_angle"))
+           py::arg("bias"), py::arg("fov_half_angle"),
+           py::arg("estimate_bias") = false)
       .def_property_readonly("position",
                              [](const native_sensors::CoarseSunSensor &s) {
                                return vector_array(s.position);
@@ -82,6 +83,7 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
       .def_readonly("fov_half_angle",
                     &native_sensors::CoarseSunSensor::fov_half_angle)
       .def_readwrite("enabled", &native_sensors::CoarseSunSensor::enabled)
+      .def_readwrite("estimate_bias", &native_sensors::CoarseSunSensor::estimate_bias)
       .def_readwrite("seed", &native_sensors::CoarseSunSensor::seed)
       .def("noiseless_biasfree_measurement",
            [](const native_sensors::CoarseSunSensor &s, py::handle sun,

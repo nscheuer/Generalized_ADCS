@@ -40,6 +40,7 @@ pub struct PyFineSunSensor {
 #[pymethods]
 impl PyFineSunSensor {
     #[new]
+    #[pyo3(signature=(position, orientation, misalignment, noise, bias, fov_half_angles, estimate_bias=false))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -48,18 +49,19 @@ impl PyFineSunSensor {
         noise: &PyAny,
         bias: &PyAny,
         fov_half_angles: &PyAny,
+        estimate_bias: bool,
     ) -> PyResult<Self> {
-        Ok(Self {
-            inner: Native::new(
-                arr(py, position, "position")?,
-                arr(py, orientation, "orientation")?,
-                arr(py, misalignment, "misalignment")?,
-                mat2(py, noise)?,
-                arr(py, bias, "bias")?,
-                arr(py, fov_half_angles, "fov_half_angles")?,
-            )
-            .map_err(PyValueError::new_err)?,
-        })
+        let mut inner = Native::new(
+            arr(py, position, "position")?,
+            arr(py, orientation, "orientation")?,
+            arr(py, misalignment, "misalignment")?,
+            mat2(py, noise)?,
+            arr(py, bias, "bias")?,
+            arr(py, fov_half_angles, "fov_half_angles")?,
+        )
+        .map_err(PyValueError::new_err)?;
+        inner.estimate_bias = estimate_bias;
+        Ok(Self { inner })
     }
     #[getter]
     fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -96,6 +98,14 @@ impl PyFineSunSensor {
     #[setter]
     fn set_enabled(&mut self, value: bool) {
         self.inner.enabled = value;
+    }
+    #[getter]
+    fn estimate_bias(&self) -> bool {
+        self.inner.estimate_bias
+    }
+    #[setter]
+    fn set_estimate_bias(&mut self, value: bool) {
+        self.inner.estimate_bias = value;
     }
 
     fn noiseless_biasfree_measurement(

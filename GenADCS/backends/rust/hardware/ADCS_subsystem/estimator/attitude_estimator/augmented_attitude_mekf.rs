@@ -1,0 +1,1424 @@
+//! Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation.
+
+use std::f64::consts::PI;
+
+use super::attitude_mekf::SensorConfig;
+use super::base::{close, min_eigenvalue, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
+use super::direction_correction::direction_prediction;
+
+pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
+    "estimated_sensor_biases",
+    "estimated_inertia",
+    "estimated_residual_dipole",
+    "estimated_external_torque",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PsdSpec {
+    Scalar(f64),
+    Vector(Vec<f64>),
+    Matrix(Vec<Vec<f64>>),
+}
+
+impl PsdSpec {
+    pub fn to_psd_vector(&self, size: usize, name: &str) -> Result<Vec<f64>, String> {
+        match self {
+            PsdSpec::Scalar(v) => {
+                if !v.is_finite() || *v < 0.0 {
+                    return Err(format!("{name} must be finite and nonnegative"));
+                }
+                Ok(vec![*v; size])
+            }
+            PsdSpec::Vector(arr) => {
+                if arr.len() != size || arr.iter().any(|x| !x.is_finite() || *x < 0.0) {
+                    return Err(format!("{name} must be finite and nonnegative"));
+                }
+                Ok(arr.clone())
+            }
+            PsdSpec::Matrix(mat) => {
+                if mat.len() != size || mat.iter().any(|r| r.len() != size) {
+                    return Err(format!(
+                        "{name} must be a scalar, {size}-vector, or {size}x{size} matrix"
+                    ));
+                }
+                if mat.iter().flatten().any(|x| !x.is_finite()) {
+                    return Err(format!("{name} must be finite and symmetric"));
+                }
+                for i in 0..size {
+                    for j in 0..size {
+                        if !close(mat[i][j], mat[j][i]) {
+                            return Err(format!("{name} must be finite and symmetric"));
+                        }
+                    }
+                }
+                let diag: Vec<f64> = (0..size).map(|i| mat[i][i]).collect();
+                if diag.iter().any(|x| *x < 0.0) {
+                    return Err(format!("{name} must be positive semidefinite"));
+                }
+                Ok(diag)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AugmentedMeta {
+    pub n_bias: usize,
+    pub estimate_inertia: bool,
+    pub idx_inertia: usize,
+    pub estimate_residual_dipole: bool,
+    pub idx_dipole: usize,
+    pub estimate_external_torque: bool,
+    pub idx_torque: usize,
+    pub n_aug: usize,
+}
+
+impl AugmentedMeta {
+    pub fn as_i64_array(&self) -> [i64; 8] {
+        [
+            self.n_bias as i64,
+            if self.estimate_inertia { 1 } else { 0 },
+            self.idx_inertia as i64,
+            if self.estimate_residual_dipole { 1 } else { 0 },
+            self.idx_dipole as i64,
+            if self.estimate_external_torque { 1 } else { 0 },
+            self.idx_torque as i64,
+            self.n_aug as i64,
+        ]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AugmentedAttitudeMEKF {
+    pub quaternion: [f64; 4],
+    pub rate: [f64; 3],
+    pub covariance: Vec<Vec<f64>>,
+    pub acceleration_psd: Mat3,
+    pub record: Vec<String>,
+    pub sensor_bias_psd: PsdSpec,
+    pub initial_sensor_bias: Option<Vec<f64>>,
+    pub estimate_inertia: bool,
+    pub initial_inertia: [f64; 6],
+    pub inertia_psd: [f64; 6],
+    pub estimate_residual_dipole: bool,
+    pub initial_residual_dipole: [f64; 3],
+    pub residual_dipole_psd: [f64; 3],
+    pub estimate_external_torque: bool,
+    pub initial_external_torque: [f64; 3],
+    pub external_torque_psd: [f64; 3],
+    pub inertia: Option<Mat3>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AugmentedRuntimeState {
+    pub quaternion: [f64; 4],
+    pub rate: [f64; 3],
+    pub aug_state: Vec<f64>,
+    pub covariance: Vec<f64>,
+    pub n_total: usize,
+    pub acceleration_psd: Mat3,
+    pub aug_psd: Vec<f64>,
+    pub aug_meta: AugmentedMeta,
+    pub sensor_bias_map: Vec<[isize; 2]>,
+    pub nominal_inertia: Mat3,
+}
+
+pub fn to_inertia_vec6_from_matrix(mat: Mat3) -> Result<[f64; 6], String> {
+    if mat.iter().flatten().any(|x| !x.is_finite()) || !symmetric3(mat) {
+        return Err("inertia matrix must be finite and symmetric 3x3".to_owned());
+    }
+    Ok([
+        mat[0][0], mat[1][1], mat[2][2], mat[0][1], mat[0][2], mat[1][2],
+    ])
+}
+
+impl AugmentedAttitudeMEKF {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        quaternion: [f64; 4],
+        rate: [f64; 3],
+        covariance: Vec<Vec<f64>>,
+        acceleration_psd: Mat3,
+        sensor_bias_psd: PsdSpec,
+        initial_sensor_bias: Option<Vec<f64>>,
+        estimate_inertia: bool,
+        initial_inertia: Option<[f64; 6]>,
+        inertia_psd: PsdSpec,
+        estimate_residual_dipole: bool,
+        initial_residual_dipole: Option<[f64; 3]>,
+        residual_dipole_psd: PsdSpec,
+        estimate_external_torque: bool,
+        initial_external_torque: Option<[f64; 3]>,
+        external_torque_psd: PsdSpec,
+        inertia: Option<Mat3>,
+        record: Vec<String>,
+    ) -> Result<Self, String> {
+        if !quaternion.iter().all(|x| x.is_finite()) {
+            return Err("quaternion must be a finite nonzero Hamilton 4-vector".to_owned());
+        }
+        let qnorm = norm4(quaternion);
+        if qnorm == 0.0 {
+            return Err("quaternion must be a finite nonzero Hamilton 4-vector".to_owned());
+        }
+        if !rate.iter().all(|x| x.is_finite()) {
+            return Err("rate must be a finite 3-vector".to_owned());
+        }
+        let cov_dim = covariance.len();
+        if cov_dim == 0 || covariance.iter().any(|r| r.len() != cov_dim) {
+            return Err("covariance must be a finite symmetric square matrix".to_owned());
+        }
+        if covariance.iter().flatten().any(|x| !x.is_finite()) {
+            return Err("covariance must be a finite symmetric square matrix".to_owned());
+        }
+        for i in 0..cov_dim {
+            for j in 0..cov_dim {
+                if !close(covariance[i][j], covariance[j][i]) {
+                    return Err("covariance must be a finite symmetric square matrix".to_owned());
+                }
+            }
+        }
+        if min_eigenvalue(covariance.clone()) < -1e-12 {
+            return Err("covariance must be positive semidefinite".to_owned());
+        }
+        if acceleration_psd.iter().flatten().any(|x| !x.is_finite())
+            || !symmetric3(acceleration_psd)
+        {
+            return Err("acceleration_psd must be a finite symmetric 3x3 matrix".to_owned());
+        }
+        if super::base::min_eigenvalue3(acceleration_psd) < -1e-12 {
+            return Err("acceleration_psd must be positive semidefinite".to_owned());
+        }
+        if record.iter().any(|name| {
+            !DIAGNOSTIC_FIELDS.contains(&name.as_str())
+                && !AUGMENTED_DIAGNOSTIC_FIELDS.contains(&name.as_str())
+        }) {
+            return Err("unknown estimator diagnostic field".to_owned());
+        }
+
+        let (init_j, j_psd) = if estimate_inertia {
+            let j0 = initial_inertia
+                .ok_or_else(|| "initial_inertia is required when estimate_inertia=True".to_owned())?;
+            if j0.iter().any(|x| !x.is_finite()) {
+                return Err("inertia 6-vector must be finite".to_owned());
+            }
+            let pv = inertia_psd.to_psd_vector(6, "inertia_psd")?;
+            (j0, [pv[0], pv[1], pv[2], pv[3], pv[4], pv[5]])
+        } else {
+            ([0.0; 6], [0.0; 6])
+        };
+
+        let (init_d, d_psd) = if estimate_residual_dipole {
+            let d0 = initial_residual_dipole.unwrap_or([0.0; 3]);
+            if d0.iter().any(|x| !x.is_finite()) {
+                return Err("initial_residual_dipole must be a finite 3-vector".to_owned());
+            }
+            let pv = residual_dipole_psd.to_psd_vector(3, "residual_dipole_psd")?;
+            (d0, [pv[0], pv[1], pv[2]])
+        } else {
+            ([0.0; 3], [0.0; 3])
+        };
+
+        let (init_t, t_psd) = if estimate_external_torque {
+            let t0 = initial_external_torque.unwrap_or([0.0; 3]);
+            if t0.iter().any(|x| !x.is_finite()) {
+                return Err("initial_external_torque must be a finite 3-vector".to_owned());
+            }
+            let pv = external_torque_psd.to_psd_vector(3, "external_torque_psd")?;
+            (t0, [pv[0], pv[1], pv[2]])
+        } else {
+            ([0.0; 3], [0.0; 3])
+        };
+
+        if let Some(j) = inertia {
+            if j.iter().flatten().any(|x| !x.is_finite()) || !symmetric3(j) {
+                return Err("inertia must be a finite symmetric 3x3 matrix".to_owned());
+            }
+        }
+
+        let min_aug = (if estimate_inertia { 6 } else { 0 })
+            + (if estimate_residual_dipole { 3 } else { 0 })
+            + (if estimate_external_torque { 3 } else { 0 });
+        if cov_dim < 6 + min_aug {
+            return Err(format!(
+                "covariance must be at least {}x{} for configured augmented blocks",
+                6 + min_aug,
+                6 + min_aug
+            ));
+        }
+
+        Ok(Self {
+            quaternion: quaternion.map(|x| x / qnorm),
+            rate,
+            covariance,
+            acceleration_psd,
+            record,
+            sensor_bias_psd,
+            initial_sensor_bias,
+            estimate_inertia,
+            initial_inertia: init_j,
+            inertia_psd: j_psd,
+            estimate_residual_dipole,
+            initial_residual_dipole: init_d,
+            residual_dipole_psd: d_psd,
+            estimate_external_torque,
+            initial_external_torque: init_t,
+            external_torque_psd: t_psd,
+            inertia,
+        })
+    }
+
+    /// Build numeric augmented state, PSDs, metadata, sensor bias map, and nominal inertia.
+    ///
+    /// `sensors` is a slice of `(sensor_class_name, estimate_bias)`.
+    pub fn build_augmented_config(
+        &self,
+        sensors: &[(&str, bool)],
+        satellite_inertia: Option<Mat3>,
+    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+        let mut sensor_bias_map = vec![[-1isize, -1isize]; sensors.len()];
+        let mut n_bias = 0usize;
+        for (idx, (name, est_bias)) in sensors.iter().enumerate() {
+            if *est_bias {
+                let w = match *name {
+                    "Gyroscope" => 3,
+                    "Magnetometer" => 3,
+                    "CoarseSunSensor" => 1,
+                    "FineSunSensor" => 2,
+                    "FineEarthSensor" => 2,
+                    _ => 0,
+                };
+                if w > 0 {
+                    sensor_bias_map[idx] = [n_bias as isize, w as isize];
+                    n_bias += w;
+                }
+            }
+        }
+
+        let bias0 = if let Some(ref init_b) = self.initial_sensor_bias {
+            if init_b.len() != n_bias || init_b.iter().any(|x| !x.is_finite()) {
+                return Err(format!("initial_sensor_bias must have shape ({n_bias},)"));
+            }
+            init_b.clone()
+        } else {
+            vec![0.0; n_bias]
+        };
+
+        let bias_psd = if n_bias > 0 {
+            self.sensor_bias_psd
+                .to_psd_vector(n_bias, "sensor_bias_psd")?
+        } else {
+            Vec::new()
+        };
+
+        let idx_inertia = n_bias;
+        let n_inertia = if self.estimate_inertia { 6 } else { 0 };
+        let idx_dipole = idx_inertia + n_inertia;
+        let n_dipole = if self.estimate_residual_dipole { 3 } else { 0 };
+        let idx_torque = idx_dipole + n_dipole;
+        let n_torque = if self.estimate_external_torque { 3 } else { 0 };
+        let n_aug = n_bias + n_inertia + n_dipole + n_torque;
+
+        let expected_dim = 6 + n_aug;
+        if self.covariance.len() != expected_dim {
+            return Err(format!(
+                "covariance must be {expected_dim}x{expected_dim} (6 physical + {n_aug} augmented), got ({}, {})",
+                self.covariance.len(),
+                self.covariance.first().map(|r| r.len()).unwrap_or(0)
+            ));
+        }
+
+        let mut aug_state = vec![0.0; n_aug];
+        let mut aug_psd = vec![0.0; n_aug];
+        if n_bias > 0 {
+            aug_state[..n_bias].copy_from_slice(&bias0);
+            aug_psd[..n_bias].copy_from_slice(&bias_psd);
+        }
+        if n_inertia > 0 {
+            aug_state[idx_inertia..idx_inertia + 6].copy_from_slice(&self.initial_inertia);
+            aug_psd[idx_inertia..idx_inertia + 6].copy_from_slice(&self.inertia_psd);
+        }
+        if n_dipole > 0 {
+            aug_state[idx_dipole..idx_dipole + 3].copy_from_slice(&self.initial_residual_dipole);
+            aug_psd[idx_dipole..idx_dipole + 3].copy_from_slice(&self.residual_dipole_psd);
+        }
+        if n_torque > 0 {
+            aug_state[idx_torque..idx_torque + 3].copy_from_slice(&self.initial_external_torque);
+            aug_psd[idx_torque..idx_torque + 3].copy_from_slice(&self.external_torque_psd);
+        }
+
+        let aug_meta = AugmentedMeta {
+            n_bias,
+            estimate_inertia: self.estimate_inertia,
+            idx_inertia,
+            estimate_residual_dipole: self.estimate_residual_dipole,
+            idx_dipole,
+            estimate_external_torque: self.estimate_external_torque,
+            idx_torque,
+            n_aug,
+        };
+
+        let nom_inertia = self
+            .inertia
+            .or(satellite_inertia)
+            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+
+        Ok((
+            aug_state,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nom_inertia,
+        ))
+    }
+
+    pub fn into_runtime_state(
+        &self,
+        sensors: &[(&str, bool)],
+        satellite_inertia: Option<Mat3>,
+    ) -> Result<AugmentedRuntimeState, String> {
+        let (aug_state, aug_psd, aug_meta, sensor_bias_map, nominal_inertia) =
+            self.build_augmented_config(sensors, satellite_inertia)?;
+        let n_total = self.covariance.len();
+        let mut flat_cov = Vec::with_capacity(n_total * n_total);
+        for row in &self.covariance {
+            flat_cov.extend_from_slice(row);
+        }
+        Ok(AugmentedRuntimeState {
+            quaternion: self.quaternion,
+            rate: self.rate,
+            aug_state,
+            covariance: flat_cov,
+            n_total,
+            acceleration_psd: self.acceleration_psd,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nominal_inertia,
+        })
+    }
+}
+
+pub fn build_inertia(j6: &[f64]) -> Mat3 {
+    [
+        [j6[0], j6[3], j6[4]],
+        [j6[3], j6[1], j6[5]],
+        [j6[4], j6[5], j6[2]],
+    ]
+}
+
+fn omega_dot(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Result<[f64; 3], &'static str> {
+    let j = if aug_meta.estimate_inertia {
+        build_inertia(&aug_state[aug_meta.idx_inertia..aug_meta.idx_inertia + 6])
+    } else {
+        nominal_inertia
+    };
+
+    let mut torque = applied_torque;
+    if aug_meta.estimate_residual_dipole && mag_field_i.iter().all(|x| x.is_finite()) {
+        let idx_d = aug_meta.idx_dipole;
+        let dipole_b = [aug_state[idx_d], aug_state[idx_d + 1], aug_state[idx_d + 2]];
+        let r_bi = dcm(q);
+        let b_body = mul3v(r_bi, mag_field_i);
+        let mag_t = cross(dipole_b, b_body);
+        torque[0] += mag_t[0];
+        torque[1] += mag_t[1];
+        torque[2] += mag_t[2];
+    }
+    if aug_meta.estimate_external_torque {
+        let idx_t = aug_meta.idx_torque;
+        torque[0] += aug_state[idx_t];
+        torque[1] += aug_state[idx_t + 1];
+        torque[2] += aug_state[idx_t + 2];
+    }
+
+    let jw = mul3v(j, w);
+    let h_total = [
+        jw[0] + wheel_momentum[0],
+        jw[1] + wheel_momentum[1],
+        jw[2] + wheel_momentum[2],
+    ];
+    let wx_h = cross(w, h_total);
+    let rhs = [
+        torque[0] - wx_h[0],
+        torque[1] - wx_h[1],
+        torque[2] - wx_h[2],
+    ];
+    solve3(j, rhs).ok_or("inertia matrix is singular")
+}
+
+fn rk4_propagate_state(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+) -> Result<([f64; 4], [f64; 3]), &'static str> {
+    let k1_q = quaternion_derivative(q, w);
+    let k1_w = omega_dot(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )?;
+
+    let q2 = normalize([
+        q[0] + 0.5 * dt * k1_q[0],
+        q[1] + 0.5 * dt * k1_q[1],
+        q[2] + 0.5 * dt * k1_q[2],
+        q[3] + 0.5 * dt * k1_q[3],
+    ]);
+    let w2 = [
+        w[0] + 0.5 * dt * k1_w[0],
+        w[1] + 0.5 * dt * k1_w[1],
+        w[2] + 0.5 * dt * k1_w[2],
+    ];
+    let k2_q = quaternion_derivative(q2, w2);
+    let k2_w = omega_dot(
+        q2,
+        w2,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )?;
+
+    let q3 = normalize([
+        q[0] + 0.5 * dt * k2_q[0],
+        q[1] + 0.5 * dt * k2_q[1],
+        q[2] + 0.5 * dt * k2_q[2],
+        q[3] + 0.5 * dt * k2_q[3],
+    ]);
+    let w3 = [
+        w[0] + 0.5 * dt * k2_w[0],
+        w[1] + 0.5 * dt * k2_w[1],
+        w[2] + 0.5 * dt * k2_w[2],
+    ];
+    let k3_q = quaternion_derivative(q3, w3);
+    let k3_w = omega_dot(
+        q3,
+        w3,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )?;
+
+    let q4 = normalize([
+        q[0] + dt * k3_q[0],
+        q[1] + dt * k3_q[1],
+        q[2] + dt * k3_q[2],
+        q[3] + dt * k3_q[3],
+    ]);
+    let w4 = [
+        w[0] + dt * k3_w[0],
+        w[1] + dt * k3_w[1],
+        w[2] + dt * k3_w[2],
+    ];
+    let k4_q = quaternion_derivative(q4, w4);
+    let k4_w = omega_dot(
+        q4,
+        w4,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )?;
+
+    let q_next = normalize([
+        q[0] + (dt / 6.0) * (k1_q[0] + 2.0 * k2_q[0] + 2.0 * k3_q[0] + k4_q[0]),
+        q[1] + (dt / 6.0) * (k1_q[1] + 2.0 * k2_q[1] + 2.0 * k3_q[1] + k4_q[1]),
+        q[2] + (dt / 6.0) * (k1_q[2] + 2.0 * k2_q[2] + 2.0 * k3_q[2] + k4_q[2]),
+        q[3] + (dt / 6.0) * (k1_q[3] + 2.0 * k2_q[3] + 2.0 * k3_q[3] + k4_q[3]),
+    ]);
+    let w_next = [
+        w[0] + (dt / 6.0) * (k1_w[0] + 2.0 * k2_w[0] + 2.0 * k3_w[0] + k4_w[0]),
+        w[1] + (dt / 6.0) * (k1_w[1] + 2.0 * k2_w[1] + 2.0 * k3_w[1] + k4_w[1]),
+        w[2] + (dt / 6.0) * (k1_w[2] + 2.0 * k2_w[2] + 2.0 * k3_w[2] + k4_w[2]),
+    ];
+    Ok((q_next, w_next))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn predict_augmented(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    if dt < 0.0 {
+        return Err("dt must be nonnegative");
+    }
+    let n_aug = aug_state.len();
+    if dt == 0.0 {
+        return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
+    }
+
+    let dynamic_mode = aug_meta.estimate_inertia
+        || aug_meta.estimate_residual_dipole
+        || aug_meta.estimate_external_torque;
+
+    let (q_next, w_next, phi) = if !dynamic_mode {
+        let rotation = [-w[0] * dt, -w[1] * dt, -w[2] * dt];
+        let increment = rotation_to_q(rotation);
+        let qn = normalize(mul(increment, q));
+        let mut phi = identity_dyn(n_total);
+        let rot = dcm(increment);
+        let jl = so3_left_jacobian(rotation);
+        for i in 0..3 {
+            for j in 0..3 {
+                phi[i * n_total + j] = rot[i][j];
+                phi[i * n_total + 3 + j] = -jl[i][j] * dt;
+            }
+        }
+        (qn, w, phi)
+    } else {
+        let (qn, wn) = rk4_propagate_state(
+            q,
+            w,
+            aug_state,
+            aug_meta,
+            nominal_inertia,
+            applied_torque,
+            wheel_momentum,
+            mag_field_i,
+            dt,
+        )?;
+        let mut f_mat = vec![0.0; n_total * n_total];
+        let sk_w = skew(w);
+        for i in 0..3 {
+            for j in 0..3 {
+                f_mat[i * n_total + j] = -sk_w[i][j];
+            }
+            f_mat[i * n_total + 3 + i] = -1.0;
+        }
+
+        let eps = 1e-6;
+        for j in 0..3 {
+            let mut d = [0.0; 3];
+            d[j] = eps;
+            let qp = mul(rotation_to_q(d), q);
+            let qm = mul(rotation_to_q([-d[0], -d[1], -d[2]]), q);
+            let fp = omega_dot(
+                qp,
+                w,
+                aug_state,
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+            )?;
+            let fm = omega_dot(
+                qm,
+                w,
+                aug_state,
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+            )?;
+            for row in 0..3 {
+                f_mat[(3 + row) * n_total + j] = (fp[row] - fm[row]) / (2.0 * eps);
+            }
+        }
+
+        for j in 0..3 {
+            let mut wp = w;
+            let mut wm = w;
+            wp[j] += eps;
+            wm[j] -= eps;
+            let fp = omega_dot(
+                q,
+                wp,
+                aug_state,
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+            )?;
+            let fm = omega_dot(
+                q,
+                wm,
+                aug_state,
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+            )?;
+            for row in 0..3 {
+                f_mat[(3 + row) * n_total + 3 + j] = (fp[row] - fm[row]) / (2.0 * eps);
+            }
+        }
+
+        let mut ap = aug_state.to_vec();
+        let mut am = aug_state.to_vec();
+        for j in 0..n_aug {
+            let step_j = eps * 1.0_f64.max(aug_state[j].abs());
+            ap[j] = aug_state[j] + step_j;
+            am[j] = aug_state[j] - step_j;
+            let fp = omega_dot(
+                q,
+                w,
+                &ap,
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+            )?;
+            let fm = omega_dot(
+                q,
+                w,
+                &am,
+                aug_meta,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                mag_field_i,
+            )?;
+            for row in 0..3 {
+                f_mat[(3 + row) * n_total + 6 + j] = (fp[row] - fm[row]) / (2.0 * step_j);
+            }
+            ap[j] = aug_state[j];
+            am[j] = aug_state[j];
+        }
+
+        let f_dt: Vec<f64> = f_mat.iter().map(|x| x * dt).collect();
+        let f_dt2 = matmul_dyn(&f_dt, n_total, n_total, &f_dt, n_total);
+        let f_dt3 = matmul_dyn(&f_dt2, n_total, n_total, &f_dt, n_total);
+        let mut phi = identity_dyn(n_total);
+        for k in 0..(n_total * n_total) {
+            phi[k] += f_dt[k] + 0.5 * f_dt2[k] + (1.0 / 6.0) * f_dt3[k];
+        }
+        (qn, wn, phi)
+    };
+
+    let mut noise = vec![0.0; n_total * n_total];
+    let dt3_3 = dt.powi(3) / 3.0;
+    let dt2_2 = dt.powi(2) / 2.0;
+    for i in 0..3 {
+        for j in 0..3 {
+            noise[i * n_total + j] = acceleration_psd[i][j] * dt3_3;
+            let cross_val = -acceleration_psd[i][j] * dt2_2;
+            noise[i * n_total + 3 + j] = cross_val;
+            noise[(3 + i) * n_total + j] = cross_val;
+            noise[(3 + i) * n_total + 3 + j] = acceleration_psd[i][j] * dt;
+        }
+    }
+    for j in 0..n_aug {
+        noise[(6 + j) * n_total + 6 + j] = aug_psd[j] * dt;
+    }
+
+    let phi_p = matmul_dyn(&phi, n_total, n_total, p, n_total);
+    let mut p_next = matmul_nt_dyn(&phi_p, n_total, n_total, &phi, n_total);
+    for k in 0..(n_total * n_total) {
+        p_next[k] += noise[k];
+    }
+    Ok((
+        q_next,
+        w_next,
+        aug_state.to_vec(),
+        sym_dyn(&p_next, n_total),
+    ))
+}
+
+pub fn correct_augmented(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    residual: &[f64],
+    h: &[f64],
+    r_cov: &[f64],
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    let m = residual.len();
+    let hp = matmul_dyn(h, m, n_total, p, n_total);
+    let mut innovation = matmul_nt_dyn(&hp, m, n_total, h, m);
+    for k in 0..(m * m) {
+        innovation[k] += r_cov[k];
+    }
+
+    // Solve innovation * X = H * P  =>  gain = X^T (n_total x m)
+    let x = solve_linear_multi(&innovation, m, &hp, n_total)
+        .ok_or("measurement innovation covariance is singular")?;
+    let mut gain = vec![0.0; n_total * m];
+    for i in 0..m {
+        for j in 0..n_total {
+            gain[j * m + i] = x[i * n_total + j];
+        }
+    }
+
+    let mut delta = vec![0.0; n_total];
+    for i in 0..n_total {
+        delta[i] = (0..m).map(|j| gain[i * m + j] * residual[j]).sum();
+    }
+
+    let q_next = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
+    let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
+    let mut aug_next = aug_state.to_vec();
+    for i in 0..aug_next.len() {
+        aug_next[i] += delta[6 + i];
+    }
+
+    let kh = matmul_dyn(&gain, n_total, m, h, n_total);
+    let mut remainder = identity_dyn(n_total);
+    for k in 0..(n_total * n_total) {
+        remainder[k] -= kh[k];
+    }
+    let rp = matmul_dyn(&remainder, n_total, n_total, p, n_total);
+    let joseph1 = matmul_nt_dyn(&rp, n_total, n_total, &remainder, n_total);
+    let kr = matmul_dyn(&gain, n_total, m, r_cov, m);
+    let joseph2 = matmul_nt_dyn(&kr, n_total, m, &gain, n_total);
+    let mut updated = vec![0.0; n_total * n_total];
+    for k in 0..(n_total * n_total) {
+        updated[k] = joseph1[k] + joseph2[k];
+    }
+
+    let mut reset = identity_dyn(n_total);
+    let sk = skew([delta[0], delta[1], delta[2]]);
+    for i in 0..3 {
+        for j in 0..3 {
+            reset[i * n_total + j] += 0.5 * sk[i][j];
+        }
+    }
+    let ru = matmul_dyn(&reset, n_total, n_total, &updated, n_total);
+    let reset_u = matmul_nt_dyn(&ru, n_total, n_total, &reset, n_total);
+    Ok((q_next, w_next, aug_next, sym_dyn(&reset_u, n_total)))
+}
+
+fn direction_measurement_with_bias(
+    q: [f64; 4],
+    index: usize,
+    config: &SensorConfig,
+    bias_override: &[f64],
+    use_override: bool,
+) -> Result<(usize, [f64; 3]), &'static str> {
+    if !use_override {
+        return direction_prediction(config, index, q);
+    }
+    let mut cfg_copy = config.clone();
+    for j in 0..bias_override.len().min(6) {
+        cfg_copy.bias[index][j] = bias_override[j];
+    }
+    direction_prediction(&cfg_copy, index, q)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn step_augmented(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    sensor_bias_map: &[[isize; 2]],
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    let mag_field_i = sensor_config
+        .code
+        .iter()
+        .position(|&c| c == 1)
+        .and_then(|idx| sensor_config.reference.get(idx).copied())
+        .or_else(|| sensor_config.reference.first().copied())
+        .unwrap_or([f64::NAN; 3]);
+
+    let (mut q, mut w, mut aug_state, mut p) = predict_augmented(
+        q,
+        w,
+        aug_state,
+        p,
+        n_total,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+    )?;
+
+    // 1. Direction sensors (magnetometer=1, coarse_sun=3, fine_sun=4, fine_earth=5)
+    for i in 0..sensor_config.code.len() {
+        let kind = sensor_config.code[i];
+        if !sensor_config.enabled[i] || ![1, 3, 4, 5].contains(&kind) {
+            continue;
+        }
+        let width = match kind {
+            1 => 3,
+            3 => 1,
+            _ => 2,
+        };
+        let off = sensor_config.offsets[i];
+        if off + width > readings.len() {
+            continue;
+        }
+        let observed = &readings[off..off + width];
+        if observed.iter().any(|x| !x.is_finite()) {
+            continue;
+        }
+        if sensor_config.reference.get(i).is_none() {
+            continue;
+        }
+
+        let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
+        let use_override = b_off >= 0;
+        let b_est: Vec<f64> = if use_override {
+            let u = b_off as usize;
+            aug_state[u..u + width].to_vec()
+        } else {
+            vec![0.0; width]
+        };
+
+        let Ok((_, expected)) =
+            direction_measurement_with_bias(q, i, sensor_config, &b_est, use_override)
+        else {
+            continue;
+        };
+        if expected[..width].iter().any(|x| !x.is_finite()) {
+            continue;
+        }
+
+        let mut h = vec![0.0; width * n_total];
+        let eps = 1e-7;
+        let mut h_ok = true;
+        for j in 0..3 {
+            let mut d = [0.0; 3];
+            d[j] = eps;
+            let qp = mul(rotation_to_q(d), q);
+            let qm = mul(rotation_to_q([-d[0], -d[1], -d[2]]), q);
+            let Ok((_, fp)) =
+                direction_measurement_with_bias(qp, i, sensor_config, &b_est, use_override)
+            else {
+                h_ok = false;
+                break;
+            };
+            let Ok((_, fm)) =
+                direction_measurement_with_bias(qm, i, sensor_config, &b_est, use_override)
+            else {
+                h_ok = false;
+                break;
+            };
+            for row in 0..width {
+                let val = (fp[row] - fm[row]) / (2.0 * eps);
+                if !val.is_finite() {
+                    h_ok = false;
+                    break;
+                }
+                h[row * n_total + j] = val;
+            }
+            if !h_ok {
+                break;
+            }
+        }
+        if !h_ok {
+            continue;
+        }
+
+        if use_override {
+            let u = b_off as usize;
+            for j in 0..width {
+                h[j * n_total + 6 + u + j] = 1.0;
+            }
+        }
+
+        let mut r_cov = vec![0.0; width * width];
+        if kind == 3 {
+            let std = sensor_config.scalars.get(i).map(|s| s[2]).unwrap_or(0.0);
+            r_cov[0] = std * std;
+        } else {
+            let chol = &sensor_config.noise_cholesky[i];
+            for a in 0..width {
+                for b in 0..width {
+                    r_cov[a * width + b] = (0..width).map(|k| chol[a][k] * chol[b][k]).sum();
+                }
+            }
+        }
+
+        let mut residual = vec![0.0; width];
+        for j in 0..width {
+            let mut r = observed[j] - expected[j];
+            if kind == 4 || kind == 5 {
+                r = (r + PI).rem_euclid(2.0 * PI) - PI;
+            }
+            residual[j] = r;
+        }
+
+        if let Ok((qn, wn, an, pn)) =
+            correct_augmented(q, w, &aug_state, &p, n_total, &residual, &h, &r_cov)
+        {
+            q = qn;
+            w = wn;
+            aug_state = an;
+            p = pn;
+        }
+    }
+
+    // 2. Gyroscope (0) and AutonomousStarTracker (2)
+    for i in 0..sensor_config.code.len() {
+        if !sensor_config.enabled[i] {
+            continue;
+        }
+        let kind = sensor_config.code[i];
+        if kind != 0 && kind != 2 {
+            continue;
+        }
+        let width = if kind == 0 { 3 } else { 4 };
+        let off = sensor_config.offsets[i];
+        if off + width > readings.len() {
+            continue;
+        }
+        let value = &readings[off..off + width];
+        if value.iter().any(|x| !x.is_finite()) {
+            continue;
+        }
+
+        let mounting_q = normalize(mul(
+            sensor_config.misalignment[i],
+            sensor_config.orientation[i],
+        ));
+        let mount = dcm(mounting_q);
+        let chol = &sensor_config.noise_cholesky[i];
+        let mut noise = vec![0.0; 9];
+        for a in 0..3 {
+            for b in 0..3 {
+                noise[a * 3 + b] = (0..3).map(|k| chol[a][k] * chol[b][k]).sum();
+            }
+        }
+
+        let mut h = vec![0.0; 3 * n_total];
+        let residual = if kind == 0 {
+            for a in 0..3 {
+                for b in 0..3 {
+                    h[a * n_total + 3 + b] = mount[a][b];
+                }
+            }
+            let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
+            let b_est = if b_off >= 0 {
+                let u = b_off as usize;
+                for a in 0..3 {
+                    h[a * n_total + 6 + u + a] = 1.0;
+                }
+                [aug_state[u], aug_state[u + 1], aug_state[u + 2]]
+            } else {
+                [
+                    sensor_config.bias[i][0],
+                    sensor_config.bias[i][1],
+                    sensor_config.bias[i][2],
+                ]
+            };
+            let mw = mul3v(mount, w);
+            [
+                value[0] - (mw[0] + b_est[0]),
+                value[1] - (mw[1] + b_est[1]),
+                value[2] - (mw[2] + b_est[2]),
+            ]
+        } else {
+            for a in 0..3 {
+                for b in 0..3 {
+                    h[a * n_total + b] = mount[a][b];
+                }
+            }
+            let predicted = mul(mounting_q, q);
+            let q_meas = [value[0], value[1], value[2], value[3]];
+            quaternion_to_rotation_vector(mul(q_meas, conjugate(predicted)))
+        };
+
+        if let Ok((qn, wn, mut an, pn)) =
+            correct_augmented(q, w, &aug_state, &p, n_total, &residual, &h, &noise)
+        {
+            if aug_meta.estimate_inertia {
+                let idx_j = aug_meta.idx_inertia;
+                for k in 0..3 {
+                    if an[idx_j + k] < 1e-5 {
+                        an[idx_j + k] = 1e-5;
+                    }
+                }
+            }
+            q = qn;
+            w = wn;
+            aug_state = an;
+            p = pn;
+        }
+    }
+
+    Ok((q, w, aug_state, p))
+}
+
+pub fn step_diagnostics(
+    state: &mut AugmentedRuntimeState,
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Result<Vec<f64>, &'static str> {
+    let mut cfg = sensor_config.clone();
+    // If no magnetometer is present but residual dipole is estimated, pass mag_field_i via reference
+    if !cfg.code.contains(&1) && state.aug_meta.estimate_residual_dipole {
+        if cfg.reference.is_empty() {
+            cfg.reference.push(mag_field_i);
+        } else {
+            cfg.reference[0] = mag_field_i;
+        }
+    }
+    let (qn, wn, an, pn) = step_augmented(
+        state.quaternion,
+        state.rate,
+        &state.aug_state,
+        &state.covariance,
+        state.n_total,
+        state.acceleration_psd,
+        &state.aug_psd,
+        &state.aug_meta,
+        &state.sensor_bias_map,
+        state.nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        dt,
+        readings,
+        &cfg,
+    )?;
+    state.quaternion = qn;
+    state.rate = wn;
+    state.aug_state = an;
+    state.covariance = pn;
+
+    let n_aug = state.aug_state.len();
+    let mut out = vec![f64::NAN; 96 + n_aug];
+    out[..4].copy_from_slice(&state.quaternion);
+    out[4..7].copy_from_slice(&state.rate);
+    for a in 0..6 {
+        for b in 0..6 {
+            out[7 + a * 6 + b] = state.covariance[a * state.n_total + b];
+        }
+    }
+    for a in 0..3 {
+        for b in 0..3 {
+            out[78 + a * 3 + b] = state.covariance[a * state.n_total + b];
+            out[87 + a * 3 + b] = state.covariance[(a + 3) * state.n_total + (b + 3)];
+        }
+    }
+    if n_aug > 0 {
+        out[96..96 + n_aug].copy_from_slice(&state.aug_state);
+    }
+    Ok(out)
+}
+
+// --- Math helpers ---
+
+fn norm4(q: [f64; 4]) -> f64 {
+    q.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+fn normalize(q: [f64; 4]) -> [f64; 4] {
+    let n = norm4(q);
+    if n == 0.0 {
+        [1.0, 0.0, 0.0, 0.0]
+    } else {
+        q.map(|x| x / n)
+    }
+}
+
+fn conjugate(q: [f64; 4]) -> [f64; 4] {
+    [q[0], -q[1], -q[2], -q[3]]
+}
+
+fn mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+fn quaternion_derivative(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
+    [
+        0.5 * (q[1] * w[0] + q[2] * w[1] + q[3] * w[2]),
+        -0.5 * (q[0] * w[0] + w[1] * q[3] - w[2] * q[2]),
+        -0.5 * (q[0] * w[1] + w[2] * q[1] - w[0] * q[3]),
+        -0.5 * (q[0] * w[2] + w[0] * q[2] - w[1] * q[1]),
+    ]
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn rotation_to_q(v: [f64; 3]) -> [f64; 4] {
+    let angle = dot3(v, v).sqrt();
+    if angle < 1e-12 {
+        return normalize([1.0 - angle * angle / 8.0, v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
+    }
+    let scale = (angle * 0.5).sin() / angle;
+    [
+        (angle * 0.5).cos(),
+        v[0] * scale,
+        v[1] * scale,
+        v[2] * scale,
+    ]
+}
+
+fn quaternion_to_rotation_vector(q: [f64; 4]) -> [f64; 3] {
+    let mut q = normalize(q);
+    if q[0] < 0.0 {
+        q = q.map(|x| -x);
+    }
+    let v = [q[1], q[2], q[3]];
+    let vn = dot3(v, v).sqrt();
+    if vn < 1e-12 {
+        return [2.0 * v[0], 2.0 * v[1], 2.0 * v[2]];
+    }
+    let scale = 2.0 * vn.atan2(q[0]) / vn;
+    [v[0] * scale, v[1] * scale, v[2] * scale]
+}
+
+fn dcm(q: [f64; 4]) -> Mat3 {
+    let q = normalize(q);
+    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ]
+}
+
+fn skew(v: [f64; 3]) -> Mat3 {
+    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
+}
+
+fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
+    [
+        a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
+        a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+        a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
+    ]
+}
+
+fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
+    let theta = dot3(v, v).sqrt();
+    let k = skew(v);
+    let k2 = matmul3(k, k);
+    let (a, b) = if theta < 1e-6 {
+        let t2 = theta * theta;
+        (0.5 - t2 / 24.0, 1.0 / 6.0 - t2 / 120.0)
+    } else {
+        let t2 = theta * theta;
+        (
+            (1.0 - theta.cos()) / t2,
+            (theta - theta.sin()) / (theta * t2),
+        )
+    };
+    let mut out = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for i in 0..3 {
+        for j in 0..3 {
+            out[i][j] += a * k[i][j] + b * k2[i][j];
+        }
+    }
+    out
+}
+
+fn matmul3(a: Mat3, b: Mat3) -> Mat3 {
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum())
+    })
+}
+
+fn solve3(a: Mat3, b: [f64; 3]) -> Option<[f64; 3]> {
+    let mut mat = [
+        [a[0][0], a[0][1], a[0][2], b[0]],
+        [a[1][0], a[1][1], a[1][2], b[1]],
+        [a[2][0], a[2][1], a[2][2], b[2]],
+    ];
+    for col in 0..3 {
+        let mut pivot = col;
+        let mut max_val = mat[col][col].abs();
+        for row in (col + 1)..3 {
+            if mat[row][col].abs() > max_val {
+                max_val = mat[row][col].abs();
+                pivot = row;
+            }
+        }
+        if max_val < 1e-18 || !max_val.is_finite() {
+            return None;
+        }
+        if pivot != col {
+            mat.swap(col, pivot);
+        }
+        let diag = mat[col][col];
+        for row in (col + 1)..3 {
+            let factor = mat[row][col] / diag;
+            for c in col..4 {
+                mat[row][c] -= factor * mat[col][c];
+            }
+        }
+    }
+    let mut x = [0.0; 3];
+    for i in (0..3).rev() {
+        let mut sum = mat[i][3];
+        for j in (i + 1)..3 {
+            sum -= mat[i][j] * x[j];
+        }
+        x[i] = sum / mat[i][i];
+    }
+    Some(x)
+}
+
+fn identity_dyn(n: usize) -> Vec<f64> {
+    let mut m = vec![0.0; n * n];
+    for i in 0..n {
+        m[i * n + i] = 1.0;
+    }
+    m
+}
+
+fn sym_dyn(a: &[f64], n: usize) -> Vec<f64> {
+    let mut out = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            out[i * n + j] = 0.5 * (a[i * n + j] + a[j * n + i]);
+        }
+    }
+    out
+}
+
+fn matmul_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], cols_b: usize) -> Vec<f64> {
+    let mut out = vec![0.0; rows_a * cols_b];
+    for i in 0..rows_a {
+        for k in 0..cols_a {
+            let aik = a[i * cols_a + k];
+            for j in 0..cols_b {
+                out[i * cols_b + j] += aik * b[k * cols_b + j];
+            }
+        }
+    }
+    out
+}
+
+fn matmul_nt_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], rows_b: usize) -> Vec<f64> {
+    let mut out = vec![0.0; rows_a * rows_b];
+    for i in 0..rows_a {
+        for j in 0..rows_b {
+            let mut sum = 0.0;
+            for k in 0..cols_a {
+                sum += a[i * cols_a + k] * b[j * cols_a + k];
+            }
+            out[i * rows_b + j] = sum;
+        }
+    }
+    out
+}
+
+fn solve_linear_multi(a: &[f64], n: usize, rhs: &[f64], rhs_cols: usize) -> Option<Vec<f64>> {
+    let mut mat = a.to_vec();
+    let mut b = rhs.to_vec();
+    for col in 0..n {
+        let mut pivot = col;
+        let mut max_val = mat[col * n + col].abs();
+        for row in (col + 1)..n {
+            let v = mat[row * n + col].abs();
+            if v > max_val {
+                max_val = v;
+                pivot = row;
+            }
+        }
+        if max_val < 1e-18 || !max_val.is_finite() {
+            return None;
+        }
+        if pivot != col {
+            for c in 0..n {
+                mat.swap(col * n + c, pivot * n + c);
+            }
+            for c in 0..rhs_cols {
+                b.swap(col * rhs_cols + c, pivot * rhs_cols + c);
+            }
+        }
+        let diag = mat[col * n + col];
+        for row in (col + 1)..n {
+            let factor = mat[row * n + col] / diag;
+            for c in col..n {
+                mat[row * n + c] -= factor * mat[col * n + c];
+            }
+            for c in 0..rhs_cols {
+                b[row * rhs_cols + c] -= factor * b[col * rhs_cols + c];
+            }
+        }
+    }
+    let mut x = vec![0.0; n * rhs_cols];
+    for i in (0..n).rev() {
+        let diag = mat[i * n + i];
+        for c in 0..rhs_cols {
+            let mut sum = b[i * rhs_cols + c];
+            for j in (i + 1)..n {
+                sum -= mat[i * n + j] * x[j * rhs_cols + c];
+            }
+            x[i * rhs_cols + c] = sum / diag;
+        }
+    }
+    Some(x)
+}

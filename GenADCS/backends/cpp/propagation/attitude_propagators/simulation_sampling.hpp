@@ -3,6 +3,7 @@
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_srukf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_ukf.hpp"
+#include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf.hpp"
 #include "../coupled_propagators/sensor_sampling.hpp"
 
 namespace omni::propagation {
@@ -31,7 +32,10 @@ private:
   const omni::hardware::estimator::AttitudeSequentialUKF *ukf_ = nullptr;
   const omni::hardware::estimator::AttitudeBatchedUKF *batched_ukf_ = nullptr;
   const omni::hardware::estimator::AttitudeSequentialSRUKF *srukf_ = nullptr;
+  const omni::hardware::estimator::AugmentedAttitudeMEKF *aug_mekf_ = nullptr;
   omni::hardware::estimator::State estimate_;
+  omni::hardware::estimator::AugmentedConfig aug_config_;
+  omni::hardware::estimator::AugmentedState aug_estimate_;
   double previous_time_ = 0.0;
   std::vector<omni::hardware::estimator::Sensor> devices_;
   struct Reading {

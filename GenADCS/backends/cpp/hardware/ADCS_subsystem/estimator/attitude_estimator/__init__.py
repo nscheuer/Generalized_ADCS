@@ -1,8 +1,9 @@
-from ._attitude_estimator import AttitudeBatchedUKF, AttitudeEstimator, AttitudeEKF, AttitudeMEKF, AttitudeSequentialSRUKF, AttitudeSequentialUKF, Sensor, State
+from ._attitude_estimator import AttitudeBatchedUKF, AttitudeEstimator, AttitudeEKF, AttitudeMEKF, AttitudeSequentialSRUKF, AttitudeSequentialUKF, AugmentedAttitudeMEKF, Sensor, State
 from ._attitude_estimator import predict, correct, correct_gyro, correct_star_tracker, step
 from ._attitude_estimator import batched_ukf_predict, batched_ukf_step, sample_batched_ukf, sample_ekf, sample_srukf, sample_ukf, srukf_predict, srukf_step, ukf_predict, ukf_step
+from ._attitude_estimator import predict_augmented, correct_augmented, step_augmented, sample_augmented_mekf
 
-__all__ = ["AttitudeEstimator", "AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF", "Sensor", "State", "predict", "correct", "correct_gyro", "correct_star_tracker", "step", "sample_ekf", "sample_ukf", "sample_batched_ukf", "sample_srukf", "ukf_predict", "ukf_step", "batched_ukf_predict", "batched_ukf_step", "srukf_predict", "srukf_step"]
+__all__ = ["AttitudeEstimator", "AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF", "AugmentedAttitudeMEKF", "Sensor", "State", "predict", "correct", "correct_gyro", "correct_star_tracker", "step", "predict_augmented", "correct_augmented", "step_augmented", "sample_augmented_mekf", "sample_ekf", "sample_ukf", "sample_batched_ukf", "sample_srukf", "ukf_predict", "ukf_step", "batched_ukf_predict", "batched_ukf_step", "srukf_predict", "srukf_step"]
 
 # Native objects retain the same simulation configuration round-trip as Python.
 import copyreg
@@ -40,11 +41,58 @@ def _reduce_batched_ukf(value):
     return (_restore_batched_ukf, (*value.prepare(), value.alpha, value.beta, value.kappa, value.record))
 
 
+def _restore_augmented_mekf(
+    q, w, p, a, sensor_bias_psd, initial_sensor_bias, estimate_inertia,
+    initial_inertia, inertia_psd, estimate_residual_dipole,
+    initial_residual_dipole, residual_dipole_psd, estimate_external_torque,
+    initial_external_torque, external_torque_psd, inertia, record,
+):
+    return AugmentedAttitudeMEKF(
+        q, w, p, a,
+        sensor_bias_psd=sensor_bias_psd,
+        initial_sensor_bias=initial_sensor_bias,
+        estimate_inertia=estimate_inertia,
+        initial_inertia=initial_inertia,
+        inertia_psd=inertia_psd,
+        estimate_residual_dipole=estimate_residual_dipole,
+        initial_residual_dipole=initial_residual_dipole,
+        residual_dipole_psd=residual_dipole_psd,
+        estimate_external_torque=estimate_external_torque,
+        initial_external_torque=initial_external_torque,
+        external_torque_psd=external_torque_psd,
+        inertia=inertia,
+        record=record,
+    )
+
+
+def _reduce_augmented_mekf(value):
+    return (
+        _restore_augmented_mekf,
+        (
+            *value.prepare(),
+            value.sensor_bias_psd,
+            value.initial_sensor_bias,
+            value.estimate_inertia,
+            value.initial_inertia,
+            value.inertia_psd,
+            value.estimate_residual_dipole,
+            value.initial_residual_dipole,
+            value.residual_dipole_psd,
+            value.estimate_external_torque,
+            value.initial_external_torque,
+            value.external_torque_psd,
+            value.inertia,
+            value.record,
+        ),
+    )
+
+
 copyreg.pickle(AttitudeEstimator, _reduce_estimator)
 copyreg.pickle(AttitudeMEKF, _reduce_estimator)
 copyreg.pickle(AttitudeEKF, _reduce_estimator)
 copyreg.pickle(AttitudeSequentialUKF, _reduce_ukf)
 copyreg.pickle(AttitudeBatchedUKF, _reduce_batched_ukf)
 copyreg.pickle(AttitudeSequentialSRUKF, _reduce_srukf)
+copyreg.pickle(AugmentedAttitudeMEKF, _reduce_augmented_mekf)
 
 from ._attitude_estimator import sample

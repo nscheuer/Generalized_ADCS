@@ -12,6 +12,7 @@ pub struct FineEarthSensor {
     pub bias: Vec2,
     pub fov_half_angles: Vec2,
     pub enabled: bool,
+    pub estimate_bias: bool,
 }
 impl FineEarthSensor {
     pub fn new(
@@ -32,6 +33,7 @@ impl FineEarthSensor {
             bias,
             fov_half_angles,
             enabled: true,
+            estimate_bias: false,
         })
     }
     pub fn noiseless_biasfree_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {

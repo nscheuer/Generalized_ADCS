@@ -13,6 +13,7 @@ struct Sensor {
   Eigen::Vector3d bias = Eigen::Vector3d::Zero();
   Eigen::Matrix3d noise_cholesky = Eigen::Matrix3d::Zero();
   bool enabled = true;
+  bool estimate_bias = false;
   Eigen::Index offset = 0;
   int sensor_index = -1;
   Eigen::Vector3d reference = Eigen::Vector3d::Zero();

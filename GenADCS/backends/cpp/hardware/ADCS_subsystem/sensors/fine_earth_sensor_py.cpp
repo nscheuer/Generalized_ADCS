@@ -51,7 +51,7 @@ void bind_sensors_fine_earth_sensor(py::module_ &module) {
       module, "FineEarthSensor")
       .def(
           py::init([](py::object p, py::object q, py::object m, py::object n,
-                      py::object b, py::object f) {
+                      py::object b, py::object f, bool estimate_bias) {
             native_sensors::FineSunSensor::M2 covariance{};
             auto a = py::array_t<double, py::array::c_style |
                                              py::array::forcecast>::ensure(n);
@@ -72,10 +72,11 @@ void bind_sensors_fine_earth_sensor(py::module_ &module) {
                     native_sensors::kernels::read_quaternion(m,
                                                              "misalignment")),
                 covariance, read_fixed<2>(b, "bias"),
-                read_fixed<2>(f, "fov_half_angles"));
+                read_fixed<2>(f, "fov_half_angles"), estimate_bias);
           }),
           py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
-          py::arg("noise"), py::arg("bias"), py::arg("fov_half_angles"))
+          py::arg("noise"), py::arg("bias"), py::arg("fov_half_angles"),
+          py::arg("estimate_bias") = false)
       .def(
           "availability",
           [](const native_sensors::FineEarthSensor &s, py::handle earth,

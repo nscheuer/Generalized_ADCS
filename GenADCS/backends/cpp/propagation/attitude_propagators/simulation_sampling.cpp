@@ -19,20 +19,12 @@ SimulationSampler::SimulationSampler(
   ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);
   batched_ukf_ = dynamic_cast<const est::AttitudeBatchedUKF *>(estimator_);
   srukf_ = dynamic_cast<const est::AttitudeSequentialSRUKF *>(estimator_);
-  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ &&
+  aug_mekf_ = dynamic_cast<const est::AugmentedAttitudeMEKF *>(estimator_);
+  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ &&
       !dynamic_cast<const est::AttitudeMEKF *>(estimator_))
     throw std::invalid_argument("unsupported native attitude estimator");
   estimate_ = estimator_->prepare();
   fields.insert(estimator_->record.begin(), estimator_->record.end());
-  auto diagnostics = ekf_ ? est::AttitudeEKF::allocate_samples(1, fields)
-                   : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, fields)
-                   : batched_ukf_
-                       ? est::AttitudeBatchedUKF::allocate_samples(1, fields)
-                   : srukf_
-                       ? est::AttitudeSequentialSRUKF::allocate_samples(1,
-                                                                        fields)
-                       : est::AttitudeMEKF::allocate_samples(1, fields);
-  scratch_.insert(diagnostics.begin(), diagnostics.end());
   }
   std::map<std::string, int> offsets;
   int total = 0;
@@ -92,6 +84,7 @@ SimulationSampler::SimulationSampler(
             entry.offset = total;
             entry.sensor_index = static_cast<int>(sensor_idx);
             entry.enabled = device.enabled;
+            entry.estimate_bias = device.estimate_bias;
             for (int i = 0; i < 4; ++i) {
               entry.orientation[i] = device.orientation[i];
               entry.misalignment[i] = device.misalignment[i];
@@ -116,6 +109,35 @@ SimulationSampler::SimulationSampler(
         sensor);
   }
   readings_.resize(total);
+  if (estimator_) {
+    if (aug_mekf_) {
+      aug_config_ =
+          aug_mekf_->build_augmented_config(devices_, runtime_.inertia);
+      aug_estimate_ = {estimate_.quaternion, estimate_.rate,
+                       aug_config_.aug_state, estimate_.covariance};
+      if (aug_config_.aug_meta[3] == 1 && runtime_.magnetic_kind != 0 &&
+          !runtime_.igrf && !runtime_.chaos) {
+        if (runtime_.magnetic_kind == 1) {
+          runtime_.igrf = std::make_unique<omni::environment::IGRF14>();
+        } else if (runtime_.magnetic_kind == 2) {
+          runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(
+              runtime_.magnetic_include_static);
+        }
+      }
+    }
+    auto diagnostics =
+        aug_mekf_
+            ? est::AugmentedAttitudeMEKF::allocate_samples(
+                  1, fields, aug_config_.aug_meta[0])
+        : ekf_ ? est::AttitudeEKF::allocate_samples(1, fields)
+        : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, fields)
+        : batched_ukf_
+            ? est::AttitudeBatchedUKF::allocate_samples(1, fields)
+        : srukf_
+            ? est::AttitudeSequentialSRUKF::allocate_samples(1, fields)
+            : est::AttitudeMEKF::allocate_samples(1, fields);
+    scratch_.insert(diagnostics.begin(), diagnostics.end());
+  }
 }
 void SimulationSampler::allocate(Eigen::Index rows) {
   for (const auto &[name, values] : scratch_)
@@ -140,7 +162,8 @@ void SimulationSampler::sample(const Vector &state, double time,
     return;
   const Eigen::Vector3d pos = state.segment<3>(7);
   const double jd = epoch_ + time / 86400.0;
-  Eigen::Vector3d field = Eigen::Vector3d::Zero(),
+  Eigen::Vector3d field = Eigen::Vector3d::Constant(
+                      std::numeric_limits<double>::quiet_NaN()),
                   sun = Eigen::Vector3d::Zero();
   if (runtime_.igrf)
     field = runtime_.igrf->field_inertial_tesla(pos, jd);
@@ -159,7 +182,38 @@ void SimulationSampler::sample(const Vector &state, double time,
       device.reference = -pos;
   }
   try {
-    if (ekf_)
+    if (aug_mekf_) {
+      Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
+      Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
+      for (Eigen::Index w_i = 0; w_i < runtime_.wheel_commands.size(); ++w_i) {
+        applied_torque += runtime_.wheel_axes.row(w_i).transpose() *
+                          runtime_.wheel_commands[w_i];
+        if (13 + w_i < state.size()) {
+          wheel_momentum +=
+              runtime_.wheel_axes.row(w_i).transpose() * state[13 + w_i];
+        }
+      }
+      if (runtime_.dipole_commands.size() > 0 && field.allFinite()) {
+        Eigen::Vector3d mtq_dipole = Eigen::Vector3d::Zero();
+        for (Eigen::Index m_i = 0; m_i < runtime_.dipole_commands.size();
+             ++m_i) {
+          mtq_dipole += runtime_.mtq_axes.row(m_i).transpose() *
+                        runtime_.dipole_commands[m_i];
+        }
+        const Eigen::Quaterniond q_est(
+            estimate_.quaternion[0], estimate_.quaternion[1],
+            estimate_.quaternion[2], estimate_.quaternion[3]);
+        applied_torque +=
+            mtq_dipole.cross(q_est.normalized().toRotationMatrix() * field);
+      }
+      est::AugmentedAttitudeMEKF::update_sample(
+          aug_estimate_, estimator_->acceleration_psd, aug_config_,
+          applied_torque, wheel_momentum, field, time - previous_time_, state,
+          readings_, devices_, scratch_, 0);
+      estimate_.quaternion = aug_estimate_.quaternion;
+      estimate_.rate = aug_estimate_.rate;
+      estimate_.covariance = aug_estimate_.covariance;
+    } else if (ekf_)
       est::AttitudeEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                       time - previous_time_, state, readings_,
                                       devices_, scratch_, 0);

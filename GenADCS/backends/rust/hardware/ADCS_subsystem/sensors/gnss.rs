@@ -7,6 +7,7 @@ pub struct GNSS {
     pub noise_cholesky: Vec<Vec<f64>>,
     pub bias: [f64; 6],
     pub enabled: bool,
+    pub estimate_bias: bool,
     tick: AtomicU64,
 }
 
@@ -37,6 +38,7 @@ impl GNSS {
             noise_cholesky: l,
             bias: std::array::from_fn(|i| bias[i]),
             enabled: true,
+            estimate_bias: false,
             tick: AtomicU64::new(0),
         })
     }

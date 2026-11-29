@@ -14,6 +14,7 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_estimator,
+    prepare_ukf_params,
     update_augmented_estimator,
     update_estimator,
 )
@@ -167,6 +168,7 @@ def _integrate_chunk(
     aug_meta: np.ndarray,
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
+    ukf_params: np.ndarray,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -190,7 +192,7 @@ def _integrate_chunk(
                 seed,
                 index,
             )
-            if estimator_kind == 6:
+            if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, p, refs)
                 update_augmented_estimator(
@@ -209,6 +211,8 @@ def _integrate_chunk(
                     reading[index],
                     sensor_config,
                     references=refs,
+                    estimator_kind=estimator_kind,
+                    ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -448,6 +452,7 @@ class CoupledRK4Propagator:
                 satellite.adcs.estimator, satellite.adcs.sensors, runtime.inertia
             )
         )
+        ukf_params = prepare_ukf_params(satellite.adcs.estimator)
         estimates = np.full((sensor_rows, 96 + aug_state.size), np.nan)
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
@@ -540,7 +545,7 @@ class CoupledRK4Propagator:
                 seed,
                 0,
             )
-            if estimator_kind == 6:
+            if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(y[7:10], state.orbit.julian_date, runtime, sensor_config, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
                 update_augmented_estimator(
@@ -559,6 +564,8 @@ class CoupledRK4Propagator:
                     reading[0],
                     sensor_config,
                     references=refs,
+                    estimator_kind=estimator_kind,
+                    ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -728,6 +735,7 @@ class CoupledRK4Propagator:
                     aug_meta,
                     sensor_bias_map,
                     nom_inertia,
+                    ukf_params,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running coupled RK4", unit="step") as bar:
@@ -784,6 +792,7 @@ class CoupledRK4Propagator:
                         aug_meta,
                         sensor_bias_map,
                         nom_inertia,
+                        ukf_params,
                     )
                     bar.update(count)
         elif step_count:
@@ -838,6 +847,7 @@ class CoupledRK4Propagator:
                 aug_meta,
                 sensor_bias_map,
                 nom_inertia,
+                ukf_params,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)

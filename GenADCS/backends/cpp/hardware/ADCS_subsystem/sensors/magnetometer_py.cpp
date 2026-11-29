@@ -43,7 +43,7 @@ void bind_sensors_magnetometer(py::module_ &module) {
   py::class_<native_sensors::Magnetometer>(module, "Magnetometer")
       .def(py::init([](py::object position, py::object orientation,
                        py::object misalignment, double saturation_value,
-                       py::object noise, py::object bias) {
+                       py::object noise, py::object bias, bool estimate_bias) {
              return native_sensors::Magnetometer(
                  native_sensors::kernels::read_vector3(position, "position"),
                  native_sensors::kernels::read_quaternion(orientation,
@@ -52,10 +52,12 @@ void bind_sensors_magnetometer(py::module_ &module) {
                                                           "misalignment"),
                  saturation_value,
                  native_sensors::kernels::read_matrix(noise, "noise"),
-                 native_sensors::kernels::read_vector3(bias, "bias"));
+                 native_sensors::kernels::read_vector3(bias, "bias"),
+                 estimate_bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
-           py::arg("saturation_value"), py::arg("noise"), py::arg("bias"))
+           py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
+           py::arg("estimate_bias") = false)
       .def_property_readonly("position",
                              [](const native_sensors::Magnetometer &s) {
                                return vector_array(s.position);
@@ -83,6 +85,7 @@ void bind_sensors_magnetometer(py::module_ &module) {
                                return vector_array(s.bias);
                              })
       .def_readwrite("enabled", &native_sensors::Magnetometer::enabled)
+      .def_readwrite("estimate_bias", &native_sensors::Magnetometer::estimate_bias)
       .def_readwrite("seed", &native_sensors::Magnetometer::seed)
       .def("noiseless_biasfree_measurement",
            [](const native_sensors::Magnetometer &s, py::handle f,

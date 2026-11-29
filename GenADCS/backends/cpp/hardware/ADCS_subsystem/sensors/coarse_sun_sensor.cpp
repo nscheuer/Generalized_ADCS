@@ -7,11 +7,12 @@
 
 namespace omni::hardware::sensors {
 CoarseSunSensor::CoarseSunSensor(V p, Q q, Q m, V n, double sens, double sat,
-                                 double var, double b, double fov)
+                                 double var, double b, double fov,
+                                 bool est_bias)
     : position(p), normal(n), orientation(kernels::normalize(q)),
       misalignment(kernels::normalize(m)), sensitivity(sens),
       saturation_value(sat), noise_variance(var), noise_std(std::sqrt(var)),
-      bias(b), fov_half_angle(fov) {
+      bias(b), fov_half_angle(fov), estimate_bias(est_bias) {
   const double norm = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] +
                                 normal[2] * normal[2]);
   if (norm == 0 || sensitivity <= 0 || saturation_value <= 0) {

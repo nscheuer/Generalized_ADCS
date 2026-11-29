@@ -6,11 +6,11 @@
 
 namespace omni::hardware::sensors {
 Magnetometer::Magnetometer(V p, Q q, Q mis, double saturation, M covariance,
-                           V b)
+                           V b, bool est_bias)
     : position(p), orientation(kernels::normalize(q)),
       misalignment(kernels::normalize(mis)), saturation_value(saturation),
       noise(covariance), noise_cholesky(kernels::cholesky(covariance)),
-      bias(b) {
+      bias(b), estimate_bias(est_bias) {
   if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");
   }

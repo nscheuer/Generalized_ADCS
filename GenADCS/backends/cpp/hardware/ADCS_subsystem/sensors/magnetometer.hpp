@@ -11,7 +11,8 @@ struct Magnetometer {
   using M = std::array<std::array<double, 3>, 3>;
 
   Magnetometer(V position, Q orientation, Q misalignment,
-               double saturation_value, M noise, V bias);
+               double saturation_value, M noise, V bias,
+               bool estimate_bias = false);
   V noiseless_biasfree_measurement(const V &field, const Q &attitude) const;
   V noiseless_biased_measurement(const V &field, const Q &attitude) const;
   V noisy_biasfree_measurement(const V &field, const Q &attitude);
@@ -33,6 +34,7 @@ struct Magnetometer {
   M noise{}, noise_cholesky{};
   V bias{};
   bool enabled = true;
+  bool estimate_bias = false;
   std::uint64_t seed = 0, random_tick = 0;
 
 private:

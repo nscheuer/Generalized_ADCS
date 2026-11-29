@@ -14,7 +14,7 @@ struct FineSunSensor {
   using M3 = std::array<std::array<double, 3>, 3>;
 
   FineSunSensor(V position, Q orientation, Q misalignment, M2 noise, V2 bias,
-                V2 fov_half_angles);
+                V2 fov_half_angles, bool estimate_bias = false);
   V2 noiseless_biasfree_measurement(const V &sun, const Q &attitude) const;
   V2 noiseless_biased_measurement(const V &sun, const Q &attitude) const;
   V2 noisy_biasfree_measurement(const V &sun, const Q &attitude);
@@ -35,6 +35,7 @@ struct FineSunSensor {
   M2 noise{}, noise_cholesky{};
   V2 bias{}, fov_half_angles{};
   bool enabled = true;
+  bool estimate_bias = false;
   std::uint64_t seed = 0, random_tick = 0;
 
 private:

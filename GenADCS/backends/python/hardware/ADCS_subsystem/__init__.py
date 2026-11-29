@@ -10,6 +10,8 @@ from .estimator import (
 from .estimator import AttitudeSequentialSRUKF as AttitudeSequentialSRUKF
 from .estimator import AttitudeSequentialUKF as AttitudeSequentialUKF
 from .estimator import AugmentedAttitudeMEKF as AugmentedAttitudeMEKF
+from .estimator import AugmentedAttitudeSRUKF as AugmentedAttitudeSRUKF
+from .estimator import AugmentedAttitudeUKF as AugmentedAttitudeUKF
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
 from .controllers import (

@@ -11,6 +11,8 @@ from .attitude_estimator import (
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
     AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
 )
 from .attitude_estimator.attitude_batched_ukf import step as batched_ukf_step
 from .attitude_estimator.attitude_ekf import step as ekf_step
@@ -19,6 +21,8 @@ from .attitude_estimator.attitude_mekf import step_with_diagnostics
 from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
 from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
 from .attitude_estimator.augmented_attitude_mekf import step_augmented
+from .attitude_estimator.augmented_attitude_srukf import step_augmented_srukf
+from .attitude_estimator.augmented_attitude_ukf import step_augmented_ukf
 
 
 def prepare_estimator(
@@ -44,6 +48,10 @@ def prepare_estimator(
         return (5, *estimator.prepare())
     if isinstance(estimator, AugmentedAttitudeMEKF):
         return (6, *estimator.prepare())
+    if isinstance(estimator, AugmentedAttitudeUKF):
+        return (7, *estimator.prepare())
+    if isinstance(estimator, AugmentedAttitudeSRUKF):
+        return (8, *estimator.prepare())
     raise TypeError(f"unsupported estimator: {type(estimator).__name__}")
 
 
@@ -52,7 +60,10 @@ def prepare_augmented_estimator(
     sensors: tuple[object, ...] | list[object] | None = None,
     satellite_inertia: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    if isinstance(estimator, AugmentedAttitudeMEKF):
+    if isinstance(
+        estimator,
+        (AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
+    ):
         return estimator.build_augmented_config(sensors, satellite_inertia)
     return (
         np.zeros(0, dtype=np.float64),
@@ -65,7 +76,14 @@ def prepare_augmented_estimator(
 
 def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     if isinstance(
-        estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF, AttitudeBatchedUKF)
+        estimator,
+        (
+            AttitudeSequentialUKF,
+            AttitudeSequentialSRUKF,
+            AttitudeBatchedUKF,
+            AugmentedAttitudeUKF,
+            AugmentedAttitudeSRUKF,
+        ),
     ):
         return estimator.ukf_params.copy()
     return np.array([1.0, 2.0, 0.0], dtype=np.float64)
@@ -412,24 +430,75 @@ def update_augmented_estimator(
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
     references=None,
+    estimator_kind: int = 6,
+    ukf_params: np.ndarray | None = None,
 ) -> None:
-    q_new, w_new, aug_new, p_new = step_augmented(
-        q,
-        w,
-        aug_state,
-        covariance,
-        acceleration_psd,
-        aug_psd,
-        aug_meta,
-        sensor_bias_map,
-        nominal_inertia,
-        applied_torque,
-        wheel_momentum,
-        dt,
-        readings,
-        sensor_config,
-        references=references,
-    )
+    if estimator_kind == 7:
+        alpha = ukf_params[0] if ukf_params is not None else 1.0
+        beta = ukf_params[1] if ukf_params is not None else 2.0
+        kappa = ukf_params[2] if ukf_params is not None else 0.0
+        q_new, w_new, aug_new, p_new = step_augmented_ukf(
+            q,
+            w,
+            aug_state,
+            covariance,
+            acceleration_psd,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nominal_inertia,
+            applied_torque,
+            wheel_momentum,
+            dt,
+            readings,
+            sensor_config,
+            references=references,
+            alpha=alpha,
+            beta=beta,
+            kappa=kappa,
+        )
+    elif estimator_kind == 8:
+        alpha = ukf_params[0] if ukf_params is not None else 1.0
+        beta = ukf_params[1] if ukf_params is not None else 2.0
+        kappa = ukf_params[2] if ukf_params is not None else 0.0
+        q_new, w_new, aug_new, p_new = step_augmented_srukf(
+            q,
+            w,
+            aug_state,
+            covariance,
+            acceleration_psd,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nominal_inertia,
+            applied_torque,
+            wheel_momentum,
+            dt,
+            readings,
+            sensor_config,
+            references=references,
+            alpha=alpha,
+            beta=beta,
+            kappa=kappa,
+        )
+    else:
+        q_new, w_new, aug_new, p_new = step_augmented(
+            q,
+            w,
+            aug_state,
+            covariance,
+            acceleration_psd,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nominal_inertia,
+            applied_torque,
+            wheel_momentum,
+            dt,
+            readings,
+            sensor_config,
+            references=references,
+        )
     q[:] = q_new
     w[:] = w_new
     aug_state[:] = aug_new

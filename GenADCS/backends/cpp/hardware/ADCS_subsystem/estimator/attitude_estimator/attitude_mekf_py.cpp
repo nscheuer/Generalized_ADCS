@@ -15,6 +15,7 @@ void bind_estimator_mekf(py::module_ &m) {
       .def_readwrite("bias", &Sensor::bias)
       .def_readwrite("noise_cholesky", &Sensor::noise_cholesky)
       .def_readwrite("enabled", &Sensor::enabled)
+      .def_readwrite("estimate_bias", &Sensor::estimate_bias)
       .def_readwrite("offset", &Sensor::offset)
       .def_readwrite("reference", &Sensor::reference)
       .def_readwrite("normal", &Sensor::normal)

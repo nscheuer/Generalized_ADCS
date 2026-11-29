@@ -11,7 +11,7 @@ struct Accelerometer {
   using M = std::array<std::array<double, 3>, 3>;
 
   Accelerometer(V position, Q orientation, Q misalignment, double saturation,
-                M noise, V bias);
+                M noise, V bias, bool estimate_bias = false);
   V noiseless_biasfree_measurement(const V &acceleration, const V &gravity,
                                    const Q &attitude) const;
   V noiseless_biased_measurement(const V &acceleration, const V &gravity,
@@ -37,6 +37,7 @@ struct Accelerometer {
   M noise_cholesky{};
   V bias{};
   bool enabled = true;
+  bool estimate_bias = false;
   std::uint64_t seed = 0;
   std::uint64_t random_tick = 0;
 
