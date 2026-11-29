@@ -1,5 +1,5 @@
-Papers
-======
+Research Papers
+===============
 40\ :sup:`th` Annual Small Satellite Conference (2026, Salt Lake City, Utah)
 
 - :doc:`Generalized Attitude Control for Small Spacecraft <generalized_acs>`

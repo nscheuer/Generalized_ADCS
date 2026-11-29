@@ -250,9 +250,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Documentation .rst files
-docs/source/*.rst
-!docs/source/index.rst
 
 # Keep only the offline defaults in the source tree and wheel.
 ADCS/environment/kernels/

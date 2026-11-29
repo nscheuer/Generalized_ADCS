@@ -59,3 +59,8 @@ Before opening a pull request
 Questions and ideas go to
 `Discussions <https://github.com/nscheuer/Generalized_ADCS/discussions>`__, and
 bugs to `Issues <https://github.com/nscheuer/Generalized_ADCS/issues>`__.
+
+.. toctree::
+   :hidden:
+
+   documentation
