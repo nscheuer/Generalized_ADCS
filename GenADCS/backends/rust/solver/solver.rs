@@ -12,6 +12,7 @@ pub struct SolverConfig {
 }
 
 impl SolverConfig {
+    /// Validate and construct a solver composition from the selected components.
     pub fn new(has_coupled: bool, has_orbital: bool, has_attitude: bool) -> Result<Self, String> {
         match (has_coupled, has_orbital, has_attitude) {
             (true, false, false) => Ok(Self {

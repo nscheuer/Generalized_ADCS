@@ -1,0 +1,86 @@
+# Coupled Propagators
+
+Coupled 6-DOF propagators integrate the full translational and rotational state simultaneously—including gravitational, aerodynamic, solar radiation pressure, and magnetic perturbations—using either fixed-step RK4 or adaptive 8th-order Dormand-Prince (DOP853).
+
+## Mathematical Model
+
+The coupled state vector $\mathbf{y} = [\mathbf{q}^T, \boldsymbol{\omega}^T, \mathbf{r}^T, \mathbf{v}^T, \mathbf{h}_w^T]^T$ evolves according to:
+
+$$\dot{\mathbf{q}} = \frac{1}{2}\,\mathbf{q} \otimes \begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix}, \qquad \mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}}(\mathbf{y}, t) - \boldsymbol{\tau}_w - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w),$$
+
+$$\dot{\mathbf{r}} = \mathbf{v}, \qquad \dot{\mathbf{v}} = \mathbf{a}_{\text{grav}}(\mathbf{r}, \mathbf{q}, t) + \mathbf{a}_{\text{pert}}(\mathbf{y}, t), \qquad \dot{\mathbf{h}}_w = \boldsymbol{\tau}_w.$$
+
+- **RK4**: Fixed step $\Delta t$ with 4 stages per step.
+- **DOP853**: Adaptive 12-stage 8(5,3) Dormand-Prince method with componentwise error control:
+  $$\text{err} = \sqrt{\frac{1}{N}\sum_{i=1}^N \left(\frac{e_i}{\text{atol}_i + \text{rtol}\cdot\max(|y_i|, |y_{\text{next},i}|)}\right)^2} \le 1.$$
+
+## API Reference
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.propagation.coupled_propagators.coupled_dop853_propagator
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+```
+
+:::
+
+:::{tab-item} C++
+:sync: cpp
+
+```{eval-rst}
+.. cpp:namespace:: omni::propagation
+
+.. cpp:class:: Trajectory
+
+   Coupled integration output containing elapsed times (s) and state vectors.
+
+.. cpp:function:: Vector rk4_step(const Vector &y, double epoch_jd, double dt, const Runtime &p)
+
+   Advance coupled 6-DOF state by one fixed RK4 step.
+
+.. cpp:function:: std::tuple<Vector, Vector, double> dop853_attempt(const Vector &y, double epoch_jd, double dt, const Runtime &p)
+
+   Perform one DOP853 trial step, returning (next_state, error_estimate, step_size).
+
+.. cpp:function:: Trajectory integrate_rk4(Vector initial, double epoch_jd, double dt, double tf, const Runtime &runtime, const Progress &progress, std::size_t chunk_steps, const Observer &observer = {}, const SignalCheck &signal_check = {})
+
+   Integrate coupled 6-DOF dynamics with fixed-step RK4.
+
+.. cpp:function:: Trajectory integrate_dop853(Vector initial, double epoch_jd, double dt, double tf, const Runtime &runtime, double rtol, Vector atol, double max_step, double min_step, const Progress &progress, std::size_t chunk_steps, const Observer &observer = {}, const SignalCheck &signal_check = {})
+
+   Integrate coupled 6-DOF dynamics with adaptive DOP853.
+```
+
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```{eval-rst}
+.. describe:: fn rk4_vec(y: &[f64], jd: f64, dt: f64, p: &Runtime) -> Result<Vec<f64>, String>
+
+   Advance coupled 6-DOF state by one fixed RK4 step.
+
+.. describe:: fn dop853_vec(y: &[f64], jd: f64, dt: f64, p: &Runtime) -> Result<(Vec<f64>, Vec<f64>, f64), String>
+
+   Perform one DOP853 trial step, returning ``(next_state, error_estimate, dt)``.
+
+.. describe:: enum IntegrationError<E>
+
+   Error returned by native Rust coupled integrators.
+```
+
+:::
+
+::::

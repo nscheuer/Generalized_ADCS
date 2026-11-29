@@ -82,7 +82,14 @@ def set_reference_attitude(y, epoch_jd, mode, runtime):
 
 
 class ReferenceAttitudePropagator:
-    """Prescribed nadir, along-track, or Sun pointing for a Keplerian orbit."""
+    r"""Prescribed nadir, along-track, or Sun pointing for a Keplerian orbit.
+
+    :param dt: Reference evaluation step size in seconds.
+    :type dt: float
+    :param mode: Pointing mode name (``"nadir"``, ``"along_track"``, or ``"sun"``).
+    :type mode: str
+
+    """
 
     def __init__(self, dt: float, mode: str) -> None:
         self.dt = float(dt)

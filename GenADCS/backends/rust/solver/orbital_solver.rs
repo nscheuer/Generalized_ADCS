@@ -5,6 +5,7 @@ pub struct OrbitalSolverConfig {
 }
 
 impl OrbitalSolverConfig {
+    /// Validate and construct an orbital solver configuration with a positive finite time step.
     pub fn new(dt: f64) -> Result<Self, String> {
         if !dt.is_finite() || dt <= 0.0 {
             return Err("dt must be finite and positive seconds".to_owned());

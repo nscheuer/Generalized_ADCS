@@ -6,6 +6,16 @@ from numba import njit
 def quaternion_derivative(
     q_b_from_i: np.ndarray, angular_velocity_b: np.ndarray
 ) -> np.ndarray:
+    r"""Compute the time derivative of the attitude quaternion.
+
+    :param q_b_from_i: Attitude quaternion ``[w, x, y, z]`` mapping inertial to body frame.
+    :type q_b_from_i: np.ndarray
+    :param angular_velocity_b: Body angular velocity ``[wx, wy, wz]`` in rad/s.
+    :type angular_velocity_b: np.ndarray
+
+    :return: Quaternion time derivative ``[dw, dx, dy, dz]``.
+    :rtype: np.ndarray
+    """
     q = q_b_from_i
     w = angular_velocity_b
     return 0.5 * np.array(
@@ -20,6 +30,14 @@ def quaternion_derivative(
 
 @njit(cache=True)
 def quaternion_rate_matrix(q_b_from_i: np.ndarray) -> np.ndarray:
+    r"""Compute the 4x3 kinematic matrix ``G(q)`` such that ``dq/dt = G(q) * omega``.
+
+    :param q_b_from_i: Attitude quaternion ``[w, x, y, z]``.
+    :type q_b_from_i: np.ndarray
+
+    :return: 4x3 quaternion rate matrix.
+    :rtype: np.ndarray
+    """
     w, x, y, z = q_b_from_i
     return 0.5 * np.array(((x, y, z), (-w, -z, y), (z, -w, -x), (-y, x, -w)))
 
@@ -28,6 +46,16 @@ def quaternion_rate_matrix(q_b_from_i: np.ndarray) -> np.ndarray:
 def angular_velocity_from_quaternion_derivative(
     q_b_from_i: np.ndarray, qdot_b_from_i: np.ndarray
 ) -> np.ndarray:
+    r"""Recover body angular velocity from a quaternion and its time derivative.
+
+    :param q_b_from_i: Attitude quaternion ``[w, x, y, z]``.
+    :type q_b_from_i: np.ndarray
+    :param qdot_b_from_i: Quaternion time derivative ``[dw, dx, dy, dz]``.
+    :type qdot_b_from_i: np.ndarray
+
+    :return: Body angular velocity ``[wx, wy, wz]`` in rad/s.
+    :rtype: np.ndarray
+    """
     q = q_b_from_i
     qdot = qdot_b_from_i
     return 2.0 * np.array(
@@ -41,6 +69,14 @@ def angular_velocity_from_quaternion_derivative(
 
 @njit(cache=True)
 def quaternion_normalization_jacobian(quaternion: np.ndarray) -> np.ndarray:
+    r"""Compute the 4x4 Jacobian of ``q / ||q||`` with respect to ``q``.
+
+    :param quaternion: Nonzero 4-element quaternion.
+    :type quaternion: np.ndarray
+
+    :return: 4x4 normalization Jacobian matrix.
+    :rtype: np.ndarray
+    """
     magnitude = np.sqrt(np.dot(quaternion, quaternion))
     if magnitude == 0.0:
         raise ValueError("quaternion must have nonzero norm")
@@ -51,6 +87,16 @@ def quaternion_normalization_jacobian(quaternion: np.ndarray) -> np.ndarray:
 def rotated_vector_quaternion_jacobian(
     q_b_from_i: np.ndarray, vector_i: np.ndarray
 ) -> np.ndarray:
+    r"""Compute the 3x4 Jacobian of a rotated vector with respect to the quaternion.
+
+    :param q_b_from_i: Attitude quaternion ``[w, x, y, z]``.
+    :type q_b_from_i: np.ndarray
+    :param vector_i: 3D vector in the inertial frame.
+    :type vector_i: np.ndarray
+
+    :return: 3x4 Jacobian matrix.
+    :rtype: np.ndarray
+    """
     qv = q_b_from_i[1:4]
     jacobian = np.empty((3, 4))
     jacobian[:, 0] = 2.0 * np.cross(qv, vector_i)
@@ -72,6 +118,14 @@ def rotated_vector_quaternion_jacobian(
 
 @njit(cache=True)
 def quaternion_to_euler321(q_b_from_i: np.ndarray) -> np.ndarray:
+    r"""Convert an attitude quaternion to ZYX (3-2-1) Euler angles.
+
+    :param q_b_from_i: Attitude quaternion ``[w, x, y, z]``.
+    :type q_b_from_i: np.ndarray
+
+    :return: Euler angles ``[roll, pitch, yaw]`` in radians.
+    :rtype: np.ndarray
+    """
     w, x, y, z = q_b_from_i
     roll = np.arctan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
     sin_pitch = 2.0 * (w * y - z * x)

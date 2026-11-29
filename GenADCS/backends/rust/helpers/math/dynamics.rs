@@ -1,3 +1,4 @@
+/// Compute the time derivative of reaction wheel angular momenta.
 pub fn wheel_momentum_derivative_native(
     torque: &[f64],
     alpha: [f64; 3],
@@ -13,6 +14,7 @@ pub fn wheel_momentum_derivative_native(
         .collect())
 }
 
+/// Solve the 3x3 linear system `inertia * x = rhs`.
 pub fn solve3_native(inertia: M, rhs: [f64; 3]) -> Result<[f64; 3], &'static str> {
     let rhs = SVector::<f64, 3>::from_row_slice(&rhs);
     let solution = inertia
@@ -22,6 +24,7 @@ pub fn solve3_native(inertia: M, rhs: [f64; 3]) -> Result<[f64; 3], &'static str
     Ok([solution[0], solution[1], solution[2]])
 }
 
+/// Compute rigid-body angular acceleration from Euler's rotational equations.
 pub fn rigid_body_angular_acceleration_native(
     w: [f64; 3],
     torque: [f64; 3],
@@ -33,6 +36,7 @@ pub fn rigid_body_angular_acceleration_native(
     solve3_native(inertia, (torque - rhs).into())
 }
 
+/// Compute spacecraft bus angular acceleration coupled with reaction wheels.
 pub fn wheel_coupled_angular_acceleration_native(
     w: [f64; 3],
     h: &[f64],

@@ -9,6 +9,7 @@ pub struct Satellite<G, A, S> {
 }
 
 impl<G, A, S> Satellite<G, A, S> {
+    /// Construct a new `Satellite` from geometry, ADCS, and state-machine components.
     pub fn new(geometry: G, adcs: A, state_machine: S) -> Self {
         Self {
             geometry,
@@ -17,6 +18,7 @@ impl<G, A, S> Satellite<G, A, S> {
         }
     }
 
+    /// Decompose the satellite into `(geometry, adcs, state_machine)`.
     pub fn into_parts(self) -> (G, A, S) {
         (self.geometry, self.adcs, self.state_machine)
     }

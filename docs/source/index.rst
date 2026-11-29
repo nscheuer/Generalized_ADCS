@@ -11,7 +11,16 @@ releases remains available through the version selector.
    :maxdepth: 2
    :caption: API reference
 
-   backends/bias
+   backends/bias/index
+   backends/config/index
+   backends/dynamics/index
+   backends/environment/index
+   backends/hardware/index
+   backends/helpers/index
+   backends/noise/index
+   backends/propagation/index
+   backends/solver/index
+   backends/state/index
 
 Indices
 -------

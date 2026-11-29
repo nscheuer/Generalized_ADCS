@@ -20,7 +20,24 @@ def zonal_gravity_force(
     reference_radius: float,
     zonal_coefficients: np.ndarray,
 ) -> np.ndarray:
-    """Return central plus selected J2--J6 gravity force in inertial newtons."""
+    r"""Return central plus selected J2--J6 gravity force in inertial newtons.
+
+    :param position_i: Spacecraft inertial position [m].
+    :type position_i: np.ndarray
+    :param mass: Spacecraft mass [kg].
+    :type mass: float
+    :param epoch_jd: Epoch in Julian days.
+    :type epoch_jd: float
+    :param gravitational_parameter: Central body gravitational parameter [m^3/s^2].
+    :type gravitational_parameter: float
+    :param reference_radius: Central body equatorial reference radius [m].
+    :type reference_radius: float
+    :param zonal_coefficients: Zonal harmonic coefficients ``[J2, J3, J4, J5, J6]``.
+    :type zonal_coefficients: np.ndarray
+
+    :return: Gravitational force in inertial coordinates [N].
+    :rtype: np.ndarray
+    """
     return mass * gravity_acceleration_inertial_m_s2(
         position_i,
         epoch_jd,
@@ -72,6 +89,16 @@ class ZonalForceModel:
         self.zonal_coefficients = np.ascontiguousarray(coefficients)
 
     def evaluate(self, position_i: np.ndarray, epoch_jd: float = 0.0) -> np.ndarray:
+        r"""Evaluate central plus zonal gravity force in inertial coordinates [N].
+
+        :param position_i: Spacecraft inertial position [m].
+        :type position_i: np.ndarray
+        :param epoch_jd: Epoch in Julian days.
+        :type epoch_jd: float
+
+        :return: Gravitational force in inertial coordinates [N].
+        :rtype: np.ndarray
+        """
         position_i = np.ascontiguousarray(position_i, dtype=np.float64)
         if position_i.shape != (3,) or not np.all(np.isfinite(position_i)):
             raise ValueError("position_i must be a finite inertial 3-vector")

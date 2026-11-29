@@ -1,0 +1,72 @@
+# Simulation Configuration (`simulation_config`)
+
+The `simulation_config` module defines the top-level simulation configuration container, binding the spacecraft hardware, space environment, initial state, numerical propagator, solver, and execution backend (`"Python"`, `"C"`, `"Rust"`, or `"JAX"`).
+
+## API Reference
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.python.config.simulation_config
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+```
+
+:::
+
+:::{tab-item} C++
+:sync: cpp
+
+```{eval-rst}
+.. cpp:namespace:: omni::config
+
+.. cpp:class:: SimulationConfig
+
+   Top-level simulation configuration specifying the execution backend.
+
+   .. cpp:function:: explicit SimulationConfig(std::string backend = "Python")
+
+      Construct a SimulationConfig with the given backend name.
+
+   .. cpp:function:: const std::string &backend() const noexcept
+
+      Get the configured backend name.
+```
+
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```{eval-rst}
+.. describe:: enum SimulationBackend
+
+   Backend selection for simulation execution (``Python``, ``C``, ``Rust``, ``Jax``).
+
+.. describe:: fn SimulationBackend::parse(value: &str) -> Result<Self, &'static str>
+
+   Parse a backend identifier string into a ``SimulationBackend``.
+
+.. describe:: fn SimulationBackend::as_str(self) -> &'static str
+
+   Return the canonical string representation of the backend.
+
+.. describe:: struct SimulationConfig
+
+   Top-level simulation configuration specifying the backend and epoch.
+
+   :field backend: ``String`` — Canonical execution backend name.
+   :field julian_date: ``f64`` — Initial simulation epoch as a Julian date.
+
+.. describe:: fn SimulationConfig::new(backend: &str, julian_date: f64) -> Result<Self, &'static str>
+
+   Create a new ``SimulationConfig``, validating the backend identifier.
+```
+
+:::
+
+::::

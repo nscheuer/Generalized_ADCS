@@ -1,6 +1,7 @@
 fn add_scaled(y: &[f64], k: &[f64], s: f64) -> Vec<f64> {
     y.iter().zip(k).map(|(yi, ki)| yi + s * ki).collect()
 }
+/// Advance coupled 6-DOF state by one fixed RK4 step.
 pub fn rk4_vec(y: &[f64], jd: f64, dt: f64, p: &Runtime) -> Result<Vec<f64>, String> {
     let k1 = derivative_vec(y, jd, p)?;
     let k2 = derivative_vec(&add_scaled(y, &k1, dt * 0.5), jd + dt * 0.5 / 86400., p)?;

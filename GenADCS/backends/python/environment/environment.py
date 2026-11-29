@@ -9,6 +9,20 @@ from .planetary_body import Earth, PlanetaryBody
 
 @dataclass(slots=True)
 class Environment:
+    r"""Container for environmental models used by a simulation.
+
+    :param planetary_body: Central planetary body model (defaults to :class:`Earth`).
+    :type planetary_body: PlanetaryBody
+    :param atmosphere: Optional atmospheric density/temperature model.
+    :type atmosphere: AtmosphericModel | None
+    :param magnetic_field: Optional geomagnetic field model.
+    :type magnetic_field: MagneticFieldModel | None
+    :param j_gravity: Optional zonal harmonic gravity perturbation model.
+    :type j_gravity: JGravityModel | None
+    :param ephemeris: Optional planetary ephemeris model.
+    :type ephemeris: EphemerisModel | None
+
+    """
     planetary_body: PlanetaryBody = field(default_factory=Earth)
     atmosphere: AtmosphericModel | None = None
     magnetic_field: MagneticFieldModel | None = None

@@ -13,6 +13,20 @@ from GenADCS.backends.python.environment.ephemeris import (
 
 @dataclass(slots=True)
 class OrbitalState:
+    r"""Spacecraft orbital state with Cartesian vectors, epoch, and optional ephemeris.
+
+    :param _position: Cartesian position vector in meters with shape ``(3,)``, or ``None``.
+    :type _position: np.ndarray | None
+    :param _velocity: Cartesian velocity vector in m/s with shape ``(3,)``, or ``None``.
+    :type _velocity: np.ndarray | None
+    :param julian_date: Epoch Julian date.
+    :type julian_date: float
+    :param ephemeris: Optional ephemeris model for celestial body queries.
+    :type ephemeris: EphemerisModel | None
+    :param _keplerian_elements: Optional 6-tuple of Keplerian orbital elements.
+    :type _keplerian_elements: tuple[float, float, float, float, float, float] | None
+
+    """
     _position: np.ndarray | None
     _velocity: np.ndarray | None
     julian_date: float
@@ -48,6 +62,20 @@ class OrbitalState:
         julian_date: float,
         ephemeris: EphemerisModel | None = None,
     ) -> "OrbitalState":
+        r"""Construct an ``OrbitalState`` from Cartesian position and velocity vectors.
+
+        :param position: Cartesian position vector in meters with shape ``(3,)``.
+        :type position: object
+        :param velocity: Cartesian velocity vector in m/s with shape ``(3,)``.
+        :type velocity: object
+        :param julian_date: Epoch Julian date.
+        :type julian_date: float
+        :param ephemeris: Optional ephemeris model for celestial body queries.
+        :type ephemeris: EphemerisModel | None
+        :return: Initialized ``OrbitalState``.
+        :rtype: OrbitalState
+
+        """
         return cls(cast(np.ndarray, position), cast(np.ndarray, velocity), julian_date, ephemeris)
 
     @classmethod
@@ -62,6 +90,28 @@ class OrbitalState:
         julian_date: float,
         ephemeris: EphemerisModel | None = None,
     ) -> "OrbitalState":
+        r"""Construct an ``OrbitalState`` from classical Keplerian elements.
+
+        :param semi_major_axis: Semi-major axis in meters.
+        :type semi_major_axis: float
+        :param eccentricity: Orbital eccentricity.
+        :type eccentricity: float
+        :param inclination: Orbital inclination in radians.
+        :type inclination: float
+        :param ascending_node: Right ascension of the ascending node in radians.
+        :type ascending_node: float
+        :param argument_of_periapsis: Argument of periapsis in radians.
+        :type argument_of_periapsis: float
+        :param true_anomaly: True anomaly in radians.
+        :type true_anomaly: float
+        :param julian_date: Epoch Julian date.
+        :type julian_date: float
+        :param ephemeris: Optional ephemeris model for celestial body queries.
+        :type ephemeris: EphemerisModel | None
+        :return: Initialized ``OrbitalState``.
+        :rtype: OrbitalState
+
+        """
         elements = (
             semi_major_axis,
             eccentricity,
@@ -80,17 +130,37 @@ class OrbitalState:
 
     @property
     def position(self) -> np.ndarray:
+        r"""Return the Cartesian position vector in meters.
+
+        :return: Position vector with shape ``(3,)``.
+        :rtype: np.ndarray
+
+        """
         self._load_cartesian()
         assert self._position is not None
         return self._position
 
     @property
     def velocity(self) -> np.ndarray:
+        r"""Return the Cartesian velocity vector in m/s.
+
+        :return: Velocity vector with shape ``(3,)``.
+        :rtype: np.ndarray
+
+        """
         self._load_cartesian()
         assert self._velocity is not None
         return self._velocity
 
     def body_position(self, body: str | int) -> np.ndarray:
+        r"""Return the cached or ephemeris-computed position of a celestial body.
+
+        :param body: Body name (``"sun"``, ``"earth"``, ``"moon"``) or integer NAIF ID.
+        :type body: str | int
+        :return: Body position vector in meters with shape ``(3,)``.
+        :rtype: np.ndarray
+
+        """
         if body not in self._body_positions:
             if self.ephemeris is None:
                 raise ValueError("an ephemeris must be configured")

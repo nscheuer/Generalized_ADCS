@@ -8,14 +8,18 @@
 
 namespace omni::hardware::obc {
 
+/// Base class for compiled FDIR monitors.
 class FDIRMonitor {
 public:
   virtual ~FDIRMonitor() = default;
+  /// Return the monitor's unique name.
   virtual const std::string &name() const = 0;
 };
 
+/// Trigger an FDIR fault when body angular rate magnitude exceeds max_rate (rad/s).
 class AngularRateMonitor final : public FDIRMonitor {
 public:
+  /// Construct an AngularRateMonitor with a maximum rate threshold in rad/s.
   explicit AngularRateMonitor(double max_rate, std::string name = "angular_rate",
                               std::optional<std::string> target_mode = std::nullopt);
 

@@ -14,6 +14,7 @@ struct NativeProgress {
 }
 
 /// Error reported by native integration, preserving errors from host-side polling hooks.
+/// Error returned by native Rust coupled integrators.
 #[derive(Debug)]
 pub enum IntegrationError<E> {
     Native(String),

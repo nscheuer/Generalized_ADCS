@@ -1,5 +1,11 @@
 #pragma once
 #include "../_geometry.hpp"
 namespace omni::dynamics {
+/// Compute central-field gravity-gradient torque in body coordinates [N m].
+/// @param p Spacecraft inertial position [m].
+/// @param q Attitude quaternion transforming inertial to body coordinates.
+/// @param inertia Spacecraft inertia tensor in body coordinates [kg m^2].
+/// @param mu Central body gravitational parameter [m^3/s^2].
+/// @return Gravity-gradient torque in body coordinates [N m].
 V gravity_gradient(const V &p, const Q &q, const M &inertia, double mu);
 }

@@ -424,11 +424,23 @@ def _integrate_adaptive_chunk(
 
 
 class CoupledDOP853Propagator:
-    """Adaptive DOP853 for the same coupled dynamics as RK4.
+    r"""Adaptive DOP853 for the same coupled dynamics as RK4.
 
     ``dt`` is the initial proposed step in seconds. ``max_step`` caps later
     accepted steps. Error is controlled with componentwise absolute tolerance
     and a common relative tolerance.
+
+    :param dt: Initial proposed integration step size in seconds.
+    :type dt: float
+    :param rtol: Relative error tolerance.
+    :type rtol: float
+    :param atol: Absolute error tolerance (scalar or per-state array).
+    :type atol: ArrayLike
+    :param max_step: Maximum allowed step size in seconds.
+    :type max_step: float
+    :param min_step: Minimum allowed step size in seconds.
+    :type min_step: float
+
     """
 
     def __init__(

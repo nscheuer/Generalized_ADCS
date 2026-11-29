@@ -96,6 +96,12 @@ def _integrate_attitude(
 
 
 class RK4AttitudePropagator:
+    r"""Fixed-step 4th-order Runge-Kutta attitude-only propagator.
+
+    :param dt: Integration time step in seconds.
+    :type dt: float
+
+    """
     def __init__(self, dt: float) -> None:
         self.dt = float(dt)
         if not math.isfinite(self.dt) or self.dt <= 0.0:

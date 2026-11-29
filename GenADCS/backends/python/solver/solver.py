@@ -10,6 +10,27 @@ from .orbital_solver import OrbitalSolver
 
 @dataclass(slots=True)
 class Solver:
+    r"""Top-level simulation solver configuration.
+
+    Supports either a coupled propagator or a split orbital + attitude
+    propagator pair with matching time steps.
+
+    :param dynamics: Dynamics configuration for the simulation.
+    :type dynamics: DynamicsConfig
+    :param orbital: Optional orbital solver for split propagation.
+    :type orbital: OrbitalSolver | None
+    :param attitude: Optional attitude solver for split propagation.
+    :type attitude: AttitudeSolver | None
+    :param coupled: Optional coupled solver for joint orbit-attitude propagation.
+    :type coupled: CoupledSolver | None
+    :param tf: Final simulation time in seconds (required for split mode).
+    :type tf: float | None
+    :param progress: Whether to display progress updates.
+    :type progress: bool
+    :param progress_chunk_steps: Number of steps between progress updates.
+    :type progress_chunk_steps: int
+
+    """
     dynamics: DynamicsConfig = field(default_factory=DynamicsConfig)
     orbital: OrbitalSolver | None = None
     attitude: AttitudeSolver | None = None

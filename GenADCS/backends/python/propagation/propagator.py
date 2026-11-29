@@ -3,6 +3,16 @@ from dataclasses import dataclass
 
 @dataclass(slots=True)
 class Propagator:
+    r"""Container pairing either a coupled propagator or separate attitude and orbital propagators.
+
+    :param attitude: Attitude propagator instance when using uncoupled propagation.
+    :type attitude: object | None
+    :param orbital: Orbital propagator instance when using uncoupled propagation.
+    :type orbital: object | None
+    :param coupled: Coupled 6-DOF propagator instance when using coupled propagation.
+    :type coupled: object | None
+
+    """
     attitude: object | None = None
     orbital: object | None = None
     coupled: object | None = None

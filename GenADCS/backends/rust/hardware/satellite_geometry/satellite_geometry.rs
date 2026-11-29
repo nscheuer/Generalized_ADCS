@@ -10,6 +10,7 @@ pub struct SatelliteGeometry {
 }
 
 impl SatelliteGeometry {
+    /// Construct a `SatelliteGeometry` with empty panels and zero center-of-mass offset.
     pub fn new(mass: f64, inertia: [[f64; 3]; 3]) -> Self {
         Self {
             mass,

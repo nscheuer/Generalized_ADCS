@@ -2,13 +2,17 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Gaussian covariance noise model with Cholesky factorization.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Noise {
+    /// Configured covariance matrix, if any.
     pub covariance: Option<Vec<Vec<f64>>>,
+    /// Lower-triangular Cholesky factor of the covariance matrix, if configured.
     pub cholesky_factor: Option<Vec<Vec<f64>>>,
 }
 
 impl Noise {
+    /// Construct a `Noise` model from an optional positive-definite covariance matrix.
     pub fn new(covariance: Option<Vec<Vec<f64>>>) -> Result<Self, &'static str> {
         let Some(cov) = covariance else {
             return Ok(Self {
@@ -45,6 +49,7 @@ impl Noise {
             cholesky_factor: Some(l),
         })
     }
+    /// Draw a correlated zero-mean Gaussian noise sample for a given `seed` and `tick`.
     pub fn gaussian_sample(&self, seed: u64, tick: u64) -> Result<Vec<f64>, &'static str> {
         let l = self
             .cholesky_factor
@@ -55,6 +60,7 @@ impl Noise {
             .map(|i| (0..=i).map(|j| l[i][j] * z[j]).sum())
             .collect())
     }
+    /// Apply correlated Gaussian noise to `value` using an explicit standard normal `draw`.
     pub fn apply_with_draw(&self, value: &[f64], draw: &[f64]) -> Result<Vec<f64>, &'static str> {
         let l = self
             .cholesky_factor
@@ -67,6 +73,7 @@ impl Noise {
             .map(|i| value[i] + (0..=i).map(|j| l[i][j] * draw[j]).sum::<f64>())
             .collect())
     }
+    /// Apply additive correlated Gaussian noise to `value` using an internal tick counter.
     pub fn apply(&self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str> {
         static TICK: AtomicU64 = AtomicU64::new(0);
         let tick = TICK.fetch_add(1, Ordering::Relaxed);

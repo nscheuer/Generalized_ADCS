@@ -1,11 +1,14 @@
 /// Additive random-walk bias parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RandomWalkBias {
+    /// Random-walk diffusion rate per `sqrt(s)`.
     pub standard_deviation: f64,
+    /// Initial scalar bias value.
     pub initial_value: f64,
 }
 
 impl RandomWalkBias {
+    /// Construct a new `RandomWalkBias`, validating finiteness and non-negative diffusion.
     pub fn new(standard_deviation: f64, initial_value: f64) -> Result<Self, &'static str> {
         if !standard_deviation.is_finite() || standard_deviation < 0.0 || !initial_value.is_finite()
         {
@@ -19,6 +22,7 @@ impl RandomWalkBias {
         })
     }
 
+    /// Apply the initial bias and scaled random-walk increments to `values`.
     pub fn apply(
         &self,
         values: &[f64],

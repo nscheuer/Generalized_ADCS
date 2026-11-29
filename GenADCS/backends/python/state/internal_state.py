@@ -19,6 +19,12 @@ class _SubsystemWithWheels(Protocol):
 
 @dataclass(slots=True)
 class InternalState:
+    r"""Internal actuator state storing reaction wheel angular momenta.
+
+    :param wheel_momentum: 1D array of reaction wheel angular momenta in N*m*s.
+    :type wheel_momentum: np.ndarray
+
+    """
     wheel_momentum: np.ndarray = field(default_factory=lambda: np.empty(0))
 
     def __post_init__(self) -> None:

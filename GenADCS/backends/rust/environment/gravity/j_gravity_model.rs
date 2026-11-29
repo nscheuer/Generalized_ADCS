@@ -10,6 +10,7 @@ pub const EARTH_ZONAL_COEFFICIENTS: [f64; 5] = [
 pub const EARTH_MU_M3_S2: f64 = 3.986004418e14;
 pub const EARTH_REFERENCE_RADIUS_M: f64 = 6_378_137.0;
 
+/// Error returned by zonal gravity evaluation or model construction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GravityError {
     AtBodyCentre,
@@ -34,6 +35,7 @@ impl fmt::Display for GravityError {
 
 impl std::error::Error for GravityError {}
 
+/// Compute central plus zonal (J2-J6) gravitational acceleration [m/s^2] in ECI coordinates.
 pub fn native_acceleration(
     position: [f64; 3],
     mu: f64,

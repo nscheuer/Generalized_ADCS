@@ -9,7 +9,9 @@
 
 namespace omni::hardware::obc {
 
+/// On-Board Computer executing the state machine and FDIR every N steps.
 struct OBCSubsystem {
+  /// Construct an OBCSubsystem with optional state machine, FDIR, cadence N, and timeline.
   OBCSubsystem(std::shared_ptr<StateMachine> state_machine = nullptr,
                std::shared_ptr<FDIR> fdir = nullptr, int N = 1,
                std::vector<TimelineEntry> timeline = {});

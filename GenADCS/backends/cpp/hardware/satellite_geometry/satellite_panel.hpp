@@ -4,7 +4,9 @@
 #include <array>
 
 namespace omni::hardware {
+/// Flat surface panel used for aerodynamic and solar radiation pressure models.
 struct SatellitePanel {
+  /// Construct a SatellitePanel from position, normal, dimensions, and optical/drag coefficients.
   SatellitePanel(std::array<double, 3> position_value,
                  std::array<double, 3> orientation_value,
                  std::array<double, 2> dimensions_value,

@@ -10,14 +10,18 @@
 #include <functional>
 
 namespace omni::propagation {
+/// Trajectory pair of elapsed times (s) and state matrix (rows x state_dim).
 using SeparateTrajectory = std::pair<std::vector<double>, Eigen::MatrixXd>;
+/// Progress callback invoked with completed step count.
 using SeparateProgress = std::function<void(std::size_t)>;
 
+/// Integrate separate Keplerian orbit and reference attitude trajectory.
 SeparateTrajectory integrate_separate_reference(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress = {});
 
+/// Integrate uncoupled orbit and attitude (reference or RK4) with optional sampling and control loop.
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
@@ -25,12 +29,15 @@ SeparateTrajectory integrate_uncoupled(
     SimulationSampler *sampler = nullptr, int sensor_every = 1,
     ControlLoopContext *ctrl_ctx = nullptr);
 
+/// Integrate separate Keplerian orbit and RK4 attitude dynamics.
 SeparateTrajectory integrate_separate_rk4(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, Runtime &runtime,
     const SeparateProgress &progress = {}, SimulationSampler *sampler = nullptr,
     int sensor_every = 1, ControlLoopContext *ctrl_ctx = nullptr);
+/// Full simulation output: elapsed times, state matrix, and sampled sensor/control rows.
 using SeparateSimulation = std::tuple<std::vector<double>, Eigen::MatrixXd, SampleRows>;
+/// Run an uncoupled simulation with sensors, estimator, and optional control loop.
 SeparateSimulation simulate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double epoch, double dt, double tf,
     int record_every, Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
@@ -39,6 +46,7 @@ SeparateSimulation simulate_uncoupled(
     const std::string &attitude_mode,
     bool progress = false, std::size_t chunk_steps = 500,
     ControlLoopContext *ctrl_ctx = nullptr);
+/// Run a coupled 6-DOF simulation (RK4 or adaptive DOP853) with sensors, estimator, and optional control loop.
 SeparateSimulation simulate_coupled(
     const Eigen::VectorXd &initial, double epoch, double dt, double tf,
     int record_every, Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,

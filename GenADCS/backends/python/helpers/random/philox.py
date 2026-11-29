@@ -41,7 +41,20 @@ def _philox4x32(
 def standard_normals(
     seed: int | np.integer, tick: int, sensor: int, count: int
 ) -> np.ndarray:
-    """Generate normals from Philox words using a fixed Box-Muller mapping."""
+    r"""Generate standard normal variates from Philox4x32-10 using Box-Muller.
+
+    :param seed: 64-bit unsigned integer seed.
+    :type seed: int or np.integer
+    :param tick: Sample tick counter.
+    :type tick: int
+    :param sensor: Stream or sensor identifier.
+    :type sensor: int
+    :param count: Number of standard normal variates to generate.
+    :type count: int
+
+    :return: Array of ``count`` standard normal variates.
+    :rtype: np.ndarray
+    """
     out = np.empty(count, dtype=np.float64)
     for block in range((count + 3) // 4):
         words = _philox4x32(seed, tick, sensor, block)
@@ -60,6 +73,14 @@ def standard_normals(
 
 
 def validate_seed(seed: object) -> np.uint64:
+    r"""Validate and convert a seed to an unsigned 64-bit integer.
+
+    :param seed: Candidate seed value in ``[0, 2**64)``.
+    :type seed: object
+
+    :return: Validated 64-bit unsigned integer seed.
+    :rtype: np.uint64
+    """
     if (
         isinstance(seed, (bool, np.bool_))
         or not isinstance(seed, (int, np.integer))
@@ -70,7 +91,16 @@ def validate_seed(seed: object) -> np.uint64:
 
 
 def next_draw(owner: Any, count: int) -> np.ndarray:
-    """Advance the local stream for a standalone noise or sensor object."""
+    r"""Advance the local stream for a standalone noise or sensor object.
+
+    :param owner: Object providing ``seed`` and ``_random_tick`` attributes.
+    :type owner: Any
+    :param count: Number of standard normal variates to draw.
+    :type count: int
+
+    :return: Array of ``count`` standard normal variates.
+    :rtype: np.ndarray
+    """
     tick = getattr(owner, "_random_tick", 0)
     draw = standard_normals(
         validate_seed(getattr(owner, "seed", 0)), tick, 0x40000000, count

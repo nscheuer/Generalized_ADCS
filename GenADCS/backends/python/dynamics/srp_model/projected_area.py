@@ -62,7 +62,26 @@ def projected_area_srp_force(
     optical_coefficients: np.ndarray,
     illumination: float = 1.0,
 ) -> np.ndarray:
-    """Return solar radiation pressure force in inertial coordinates [N]."""
+    r"""Return solar radiation pressure force in inertial coordinates [N].
+
+    :param position_i: Spacecraft inertial position [m].
+    :type position_i: np.ndarray
+    :param sun_position_i: Sun inertial position [m].
+    :type sun_position_i: np.ndarray
+    :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+    :type q_b_from_i: np.ndarray
+    :param normals_b: Unit outward panel normals in body coordinates, shape (N, 3).
+    :type normals_b: np.ndarray
+    :param areas: Panel surface areas [m^2], shape (N,).
+    :type areas: np.ndarray
+    :param optical_coefficients: Panel optical coefficients ``(specular, diffuse, absorptive)``, shape (N, 3).
+    :type optical_coefficients: np.ndarray
+    :param illumination: Eclipse illumination factor in ``[0, 1]``.
+    :type illumination: float
+
+    :return: Solar radiation pressure force in inertial coordinates [N].
+    :rtype: np.ndarray
+    """
     force_b = _panel_srp_force_b(
         position_i,
         sun_position_i,
@@ -86,7 +105,28 @@ def projected_area_srp_torque(
     optical_coefficients: np.ndarray,
     illumination: float = 1.0,
 ) -> np.ndarray:
-    """Return solar radiation pressure torque about the center of mass in body coordinates [N m]."""
+    r"""Return solar radiation pressure torque about the center of mass in body coordinates [N m].
+
+    :param position_i: Spacecraft inertial position [m].
+    :type position_i: np.ndarray
+    :param sun_position_i: Sun inertial position [m].
+    :type sun_position_i: np.ndarray
+    :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+    :type q_b_from_i: np.ndarray
+    :param normals_b: Unit outward panel normals in body coordinates, shape (N, 3).
+    :type normals_b: np.ndarray
+    :param arms_b: Panel center-of-pressure moment arms in body coordinates [m], shape (N, 3).
+    :type arms_b: np.ndarray
+    :param areas: Panel surface areas [m^2], shape (N,).
+    :type areas: np.ndarray
+    :param optical_coefficients: Panel optical coefficients ``(specular, diffuse, absorptive)``, shape (N, 3).
+    :type optical_coefficients: np.ndarray
+    :param illumination: Eclipse illumination factor in ``[0, 1]``.
+    :type illumination: float
+
+    :return: Solar radiation pressure torque in body coordinates [N m].
+    :rtype: np.ndarray
+    """
     sun_direction_i = sun_position_i - position_i
     distance = np.sqrt(np.dot(sun_direction_i, sun_direction_i))
     if distance == 0.0:
@@ -138,6 +178,8 @@ class _ProjectedAreaSRPBase:
 
 
 class ProjectedAreaSRPForceModel(_ProjectedAreaSRPBase):
+    r"""Projected-area solar radiation pressure force model."""
+
     def evaluate(
         self,
         position_i: np.ndarray,
@@ -145,6 +187,20 @@ class ProjectedAreaSRPForceModel(_ProjectedAreaSRPBase):
         epoch_jd: float,
         environment: Environment,
     ) -> np.ndarray:
+        r"""Evaluate solar radiation pressure force in inertial coordinates [N].
+
+        :param position_i: Spacecraft inertial position [m].
+        :type position_i: np.ndarray
+        :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+        :type q_b_from_i: np.ndarray
+        :param epoch_jd: Epoch in Julian days.
+        :type epoch_jd: float
+        :param environment: Environment providing ephemeris and planetary body data.
+        :type environment: Environment
+
+        :return: Solar radiation pressure force in inertial coordinates [N].
+        :rtype: np.ndarray
+        """
         position_i, sun_position_i, illumination = self._illumination(
             position_i, epoch_jd, environment
         )
@@ -160,6 +216,8 @@ class ProjectedAreaSRPForceModel(_ProjectedAreaSRPBase):
 
 
 class ProjectedAreaSRPTorqueModel(_ProjectedAreaSRPBase):
+    r"""Projected-area solar radiation pressure torque model."""
+
     def evaluate(
         self,
         position_i: np.ndarray,
@@ -167,6 +225,20 @@ class ProjectedAreaSRPTorqueModel(_ProjectedAreaSRPBase):
         epoch_jd: float,
         environment: Environment,
     ) -> np.ndarray:
+        r"""Evaluate solar radiation pressure torque in body coordinates [N m].
+
+        :param position_i: Spacecraft inertial position [m].
+        :type position_i: np.ndarray
+        :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+        :type q_b_from_i: np.ndarray
+        :param epoch_jd: Epoch in Julian days.
+        :type epoch_jd: float
+        :param environment: Environment providing ephemeris and planetary body data.
+        :type environment: Environment
+
+        :return: Solar radiation pressure torque in body coordinates [N m].
+        :rtype: np.ndarray
+        """
         position_i, sun_position_i, illumination = self._illumination(
             position_i, epoch_jd, environment
         )

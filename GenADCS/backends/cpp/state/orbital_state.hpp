@@ -9,27 +9,40 @@
 #include <string>
 
 namespace omni {
+/// Abstract interface for querying celestial body positions at a Julian date.
 class EphemerisProvider {
 public:
   virtual ~EphemerisProvider() = default;
+  /// Return the position vector (in meters) of a celestial body at a given Julian date.
   virtual Vector3 position(int body_id, double julian_date) const = 0;
 };
 
+/// Spacecraft orbital state with Cartesian vectors, epoch, and optional ephemeris.
 struct OrbitalState {
+  /// Optional Cartesian position vector in meters.
   std::optional<Vector3> position;
+  /// Optional Cartesian velocity vector in m/s.
   std::optional<Vector3> velocity;
+  /// Epoch Julian date.
   double julian_date;
+  /// Optional ephemeris provider for celestial body queries.
   std::shared_ptr<const EphemerisProvider> ephemeris;
+  /// Cached celestial body positions keyed by body name.
   std::map<std::string, Vector3> body_positions;
+  /// Optional classical Keplerian orbital elements.
   std::optional<KeplerianElements> keplerian_elements;
 
+  /// Construct an OrbitalState from optional Cartesian vectors, epoch, Keplerian elements, and ephemeris.
   OrbitalState(
       const std::optional<Vector3> &position_value,
       const std::optional<Vector3> &velocity_value, double julian_date_value,
       const std::optional<KeplerianElements> &elements = std::nullopt,
       std::shared_ptr<const EphemerisProvider> ephemeris_value = nullptr);
+  /// Return the Cartesian position vector in meters.
   Vector3 cartesian_position() const;
+  /// Return the Cartesian velocity vector in m/s.
   Vector3 cartesian_velocity() const;
+  /// Return the cached or ephemeris-computed position of a celestial body.
   Vector3 body_position(const std::string &cache_key, int body_id);
 };
 } // namespace omni

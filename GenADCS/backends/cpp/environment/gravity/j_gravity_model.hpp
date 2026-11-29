@@ -3,9 +3,11 @@
 #include <Eigen/Core>
 #include <vector>
 namespace omni::environment {
+/// @brief Compute central plus zonal (J2-J6) gravitational acceleration [m/s^2] in ECI coordinates.
 Eigen::Vector3d gravity_acceleration_inertial_m_s2(
     const Eigen::Vector3d &position, double epoch_jd, double mu,
     double reference_radius, const Eigen::VectorXd &coefficients);
+/// @brief Zonal harmonic gravity perturbation model (degrees J2 through J6).
 class JGravityModel {
 public:
   explicit JGravityModel(

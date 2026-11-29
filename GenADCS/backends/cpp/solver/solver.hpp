@@ -7,6 +7,7 @@
 
 namespace omni::solver {
 
+/// Top-level simulation solver configuration supporting coupled or split propagation.
 template <typename Dynamics, typename Orbital, typename Attitude,
           typename Coupled>
 struct BasicSolver {
@@ -18,6 +19,7 @@ struct BasicSolver {
   bool progress;
   int progress_chunk_steps;
 
+  /// Construct and validate a BasicSolver in either coupled or split mode.
   BasicSolver(Dynamics dynamics_value, std::optional<Orbital> orbital_value,
               std::optional<Attitude> attitude_value,
               std::optional<Coupled> coupled_value,

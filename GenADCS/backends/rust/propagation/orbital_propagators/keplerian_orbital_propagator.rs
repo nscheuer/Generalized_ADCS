@@ -16,6 +16,7 @@ fn stumpff(z: f64) -> (f64, f64) {
     }
 }
 
+/// Advance inertial position and velocity by `dt` seconds under two-body Keplerian motion.
 pub fn keplerian_step_native(
     position: [f64; 3],
     velocity: [f64; 3],

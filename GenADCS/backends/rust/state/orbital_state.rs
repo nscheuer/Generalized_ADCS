@@ -1,7 +1,9 @@
 use crate::state_types::{KeplerianElements, Vector3};
 
+/// Standard Earth gravitational parameter $\mu$ in $\text{m}^3/\text{s}^2$.
 pub const EARTH_MU: f64 = 3.986_004_418e14;
 
+/// Convert classical Keplerian elements `[a, e, i, raan, argp, nu]` to Cartesian `(position, velocity)`.
 pub fn keplerian_to_cartesian(
     elements: KeplerianElements,
     mu: f64,
@@ -58,15 +60,21 @@ pub fn keplerian_to_cartesian(
     Ok((position, velocity))
 }
 
+/// Spacecraft orbital state with Cartesian vectors, epoch, and optional Keplerian elements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrbitalState {
+    /// Optional Cartesian position vector in meters.
     pub position: Option<Vector3>,
+    /// Optional Cartesian velocity vector in m/s.
     pub velocity: Option<Vector3>,
+    /// Epoch Julian date.
     pub julian_date: f64,
+    /// Optional classical Keplerian elements `[a, e, i, raan, argp, nu]`.
     pub keplerian_elements: Option<KeplerianElements>,
 }
 
 impl OrbitalState {
+    /// Construct an `OrbitalState` from optional Cartesian position and velocity vectors.
     pub fn new_cartesian(
         position: Option<Vector3>,
         velocity: Option<Vector3>,
@@ -89,6 +97,7 @@ impl OrbitalState {
         })
     }
 
+    /// Construct an `OrbitalState` from classical Keplerian elements `[a, e, i, raan, argp, nu]`.
     pub fn new_keplerian(
         elements: KeplerianElements,
         julian_date: f64,
@@ -107,6 +116,7 @@ impl OrbitalState {
         })
     }
 
+    /// Return the Cartesian `(position, velocity)` vectors, converting from Keplerian elements if needed.
     pub fn cartesian(&self) -> Result<(Vector3, Vector3), &'static str> {
         match (self.position, self.velocity) {
             (Some(position), Some(velocity)) => Ok((position, velocity)),

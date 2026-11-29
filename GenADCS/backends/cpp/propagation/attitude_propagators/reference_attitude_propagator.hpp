@@ -6,13 +6,16 @@
 
 namespace omni::propagation {
 
+/// Prescribed pointing mode for reference attitude generation.
 enum class ReferenceAttitudeMode { Nadir = 0, AlongTrack = 1, Sun = 2 };
 
+/// Prescribed attitude quaternion [w, x, y, z] and body angular velocity (rad/s).
 struct ReferenceAttitude {
   Eigen::Vector4d quaternion;
   Eigen::Vector3d angular_velocity;
 };
 
+/// Prescribed nadir, along-track, or Sun-pointing attitude propagator.
 class ReferenceAttitudePropagator {
 public:
   ReferenceAttitudePropagator(double dt, ReferenceAttitudeMode mode);

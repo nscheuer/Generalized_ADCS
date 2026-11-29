@@ -11,6 +11,23 @@ from GenADCS.backends.python.state import State
 
 @dataclass(slots=True)
 class SimulationConfig:
+    r"""Top-level configuration container for an ADCS simulation.
+
+    :param satellite: Spacecraft hardware configuration.
+    :type satellite: Satellite
+    :param environment: Space environment models.
+    :type environment: Environment
+    :param state: Initial spacecraft state.
+    :type state: State
+    :param propagator: Numerical propagator configuration.
+    :type propagator: Propagator
+    :param solver: Simulation solver configuration.
+    :type solver: Solver
+    :param backend: Execution backend (``"Python"``, ``"C"``, ``"Rust"``, or ``"JAX"``).
+    :type backend: str
+
+    """
+
     satellite: Satellite
     environment: Environment
     state: State

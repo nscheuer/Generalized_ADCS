@@ -1,6 +1,7 @@
 use super::fdir::FDIR;
 use super::state_machine::{StateMachine, TimelineEntry};
 
+/// On-Board Computer executing the state machine and FDIR every `N` steps.
 #[derive(Clone)]
 pub struct OBCSubsystem {
     pub state_machine: Option<StateMachine>,

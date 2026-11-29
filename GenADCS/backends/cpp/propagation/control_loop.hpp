@@ -16,6 +16,7 @@
 
 namespace omni::propagation {
 
+/// Runtime context for closed-loop OBC, ADCS state machine, and controller execution.
 struct ControlLoopContext {
   bool active = false;
 

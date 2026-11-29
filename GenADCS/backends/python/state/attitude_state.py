@@ -10,6 +10,15 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.quaternion import
 
 @dataclass(slots=True)
 class AttitudeState:
+    r"""Spacecraft attitude state consisting of orientation quaternion and angular rates.
+
+    :param orientation: Attitude orientation as a ``Quaternion`` or 4-element Hamilton quaternion array.
+    :type orientation: Quaternion | np.ndarray
+    :param rates: Body angular velocity vector in rad/s with shape ``(3,)``.
+    :type rates: np.ndarray
+
+    """
+
     orientation: Quaternion | np.ndarray
     rates: np.ndarray
 
@@ -21,6 +30,12 @@ class AttitudeState:
 
     @property
     def quaternion_array(self) -> np.ndarray:
+        r"""Return the normalized Hamilton quaternion as a contiguous 4-element array.
+
+        :return: Unit Hamilton quaternion ``[w, x, y, z]`` with shape ``(4,)``.
+        :rtype: np.ndarray
+
+        """
         if isinstance(self.orientation, Quaternion) or hasattr(self.orientation, "hamilton_components"):
             components = cast(Any, self.orientation).hamilton_components
             quaternion: np.ndarray = np.asarray(components, dtype=np.float64)

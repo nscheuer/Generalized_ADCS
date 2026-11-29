@@ -93,6 +93,12 @@ def _integrate_keplerian(
 
 
 class KeplerianOrbitalPropagator:
+    r"""Two-body Keplerian orbital propagator using universal variables.
+
+    :param dt: Integration time step in seconds.
+    :type dt: float
+
+    """
     def __init__(self, dt: float) -> None:
         self.dt = float(dt)
         if not math.isfinite(self.dt) or self.dt <= 0.0:

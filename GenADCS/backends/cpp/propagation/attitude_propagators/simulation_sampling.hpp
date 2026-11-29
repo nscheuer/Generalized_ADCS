@@ -10,6 +10,7 @@
 
 namespace omni::propagation {
 // Owned by one simulation. No Python objects or callbacks enter this runtime.
+/// Per-simulation sensor sampler and attitude estimator runner.
 class SimulationSampler {
 public:
   SimulationSampler(

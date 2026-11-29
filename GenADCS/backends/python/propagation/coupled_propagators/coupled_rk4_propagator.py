@@ -367,10 +367,14 @@ def _integrate_chunk(
 
 
 class CoupledRK4Propagator:
-    """Fixed-step RK4 for Cartesian orbit and body-from-inertial quaternion.
+    r"""Fixed-step RK4 for Cartesian orbit and body-from-inertial quaternion.
 
     The state has quaternion, body rates, inertial position, velocity, and
     optional wheel momenta. Every contribution is reevaluated at each RK stage.
+
+    :param dt: Integration time step in seconds.
+    :type dt: float
+
     """
 
     def __init__(self, dt: float) -> None:

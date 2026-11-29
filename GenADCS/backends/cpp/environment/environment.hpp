@@ -10,8 +10,9 @@
 
 namespace omni::environment {
 
-// Holds the native environmental models used by a simulation. Python objects
-// are converted to these native model types in environment_py.cpp.
+/// @brief Holds the native environmental models used by a simulation.
+///
+/// Python objects are converted to these native model types in environment_py.cpp.
 struct Environment {
   Environment();
   Environment(std::shared_ptr<PlanetaryBody> planetary_body,

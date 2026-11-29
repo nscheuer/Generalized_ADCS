@@ -1,0 +1,79 @@
+# Attitude Propagators
+
+Attitude-only propagators advance the body-from-inertial quaternion $\mathbf{q} = [q_w, q_x, q_y, q_z]^T$, body angular velocity $\boldsymbol{\omega} \in \mathbb{R}^3$, and optional reaction wheel momenta $\mathbf{h}_w$ while holding the orbital position and velocity fixed (or evaluating prescribed reference frames along a Keplerian orbit).
+
+## Mathematical Model
+
+### Rigid-Body + Reaction Wheel Dynamics (RK4 / Adaptive RK45)
+
+Quaternion kinematics and Euler's rotational equations:
+
+$$\dot{\mathbf{q}} = \frac{1}{2}\,\mathbf{q} \otimes \begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix}, \qquad \mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} - \boldsymbol{\tau}_w - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w), \qquad \dot{\mathbf{h}}_w = \boldsymbol{\tau}_w.$$
+
+### Prescribed Reference Attitude
+
+For nadir, along-track, or Sun-pointing modes, the body triad $\{\hat{\mathbf{b}}_x, \hat{\mathbf{b}}_y, \hat{\mathbf{b}}_z\}$ is constructed analytically from the instantaneous orbital position $\mathbf{r}$, velocity $\mathbf{v}$, and Sun vector $\mathbf{r}_\odot$, and the body angular rate is obtained from the time derivative of the triad.
+
+## API Reference
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.propagation.attitude_propagators.adaptive_rk45_attitude_propagator
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+```
+
+:::
+
+:::{tab-item} C++
+:sync: cpp
+
+```{eval-rst}
+.. cpp:namespace:: omni::propagation
+
+.. cpp:class:: ReferenceAttitudePropagator
+
+   Prescribed nadir, along-track, or Sun-pointing attitude propagator.
+
+.. cpp:class:: SimulationSampler
+
+   Per-simulation sensor sampler and attitude estimator runner.
+
+.. cpp:function:: Vector rk4_attitude_step(const Vector &state, double julian_date, double step_seconds, const Runtime &runtime)
+
+   Advance attitude and wheel states by one fixed RK4 step.
+
+.. cpp:function:: Trajectory integrate_attitude_rk4(Vector state, double julian_date, double step_seconds, double final_seconds, const Runtime &runtime, std::size_t record_every = 1)
+
+   Integrate attitude-only dynamics with fixed-step RK4.
+```
+
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```{eval-rst}
+.. describe:: attitude_propagators
+
+   Native Rust attitude propagator bindings exposed to Python via PyO3.
+```
+
+:::
+
+::::

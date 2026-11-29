@@ -11,6 +11,7 @@ pub struct SatellitePanel {
 }
 
 impl SatellitePanel {
+    /// Construct a `SatellitePanel` with default optical and drag coefficients.
     pub fn new(position: [f64; 3], orientation: [f64; 3], dimensions: [f64; 2]) -> Self {
         Self {
             position,

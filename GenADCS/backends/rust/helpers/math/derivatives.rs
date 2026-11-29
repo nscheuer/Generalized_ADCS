@@ -1,3 +1,4 @@
+/// Compute the time derivative of the attitude quaternion `[w, x, y, z]`.
 pub fn quaternion_derivative_native(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
     [
         0.5 * (q[1] * w[0] + q[2] * w[1] + q[3] * w[2]),
@@ -7,6 +8,7 @@ pub fn quaternion_derivative_native(q: [f64; 4], w: [f64; 3]) -> [f64; 4] {
     ]
 }
 
+/// Compute the 4x3 quaternion rate matrix `G(q)` such that `dq/dt = G(q) * w`.
 pub fn quaternion_rate_matrix_native([w, x, y, z]: [f64; 4]) -> [[f64; 3]; 4] {
     [
         [x / 2.0, y / 2.0, z / 2.0],
@@ -16,6 +18,7 @@ pub fn quaternion_rate_matrix_native([w, x, y, z]: [f64; 4]) -> [[f64; 3]; 4] {
     ]
 }
 
+/// Recover body angular velocity from a quaternion and its time derivative.
 pub fn angular_velocity_from_quaternion_derivative_native(q: [f64; 4], qd: [f64; 4]) -> [f64; 3] {
     let [w, x, y, z] = q;
     let [a, b, c, d] = qd;
@@ -26,6 +29,7 @@ pub fn angular_velocity_from_quaternion_derivative_native(q: [f64; 4], qd: [f64;
     ]
 }
 
+/// Compute the 4x4 Jacobian of `q / ||q||` with respect to `q`.
 pub fn quaternion_normalization_jacobian_native(
     q: [f64; 4],
 ) -> Result<[[f64; 4]; 4], &'static str> {
@@ -38,6 +42,7 @@ pub fn quaternion_normalization_jacobian_native(
     }))
 }
 
+/// Compute the 3x4 Jacobian of a rotated vector with respect to the quaternion.
 pub fn rotated_vector_quaternion_jacobian_native(q: [f64; 4], v: [f64; 3]) -> [[f64; 4]; 3] {
     let u = [q[1], q[2], q[3]];
     let c = cross3(u, v);
@@ -57,6 +62,7 @@ pub fn rotated_vector_quaternion_jacobian_native(q: [f64; 4], v: [f64; 3]) -> [[
     })
 }
 
+/// Convert an attitude quaternion `[w, x, y, z]` to ZYX (3-2-1) Euler angles `[roll, pitch, yaw]`.
 pub fn quaternion_to_euler321_native([w, x, y, z]: [f64; 4]) -> [f64; 3] {
     [
         f64::atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y)),

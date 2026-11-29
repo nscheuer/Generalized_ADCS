@@ -7,6 +7,7 @@ pub struct CoupledSolverConfig {
 }
 
 impl CoupledSolverConfig {
+    /// Validate and construct a coupled solver configuration.
     pub fn new(
         final_time: f64,
         progress: bool,

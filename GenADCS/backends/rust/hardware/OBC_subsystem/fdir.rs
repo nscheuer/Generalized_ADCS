@@ -1,10 +1,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// Trait implemented by FDIR monitors.
 pub trait FDIRMonitor: Send + Sync {
+    /// Return the monitor's unique name.
     fn name(&self) -> &str;
 }
 
+/// Trigger an FDIR fault when body angular rate magnitude exceeds `max_rate` (rad/s).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AngularRateMonitor {
     pub max_rate: f64,

@@ -22,7 +22,24 @@ def projected_area_drag_force(
     areas: np.ndarray,
     drag_coefficients: np.ndarray,
 ) -> np.ndarray:
-    """Return aerodynamic drag force in inertial coordinates [N]."""
+    r"""Return aerodynamic drag force in inertial coordinates [N].
+
+    :param velocity_relative_i: Spacecraft velocity relative to the atmosphere in inertial coordinates [m/s].
+    :type velocity_relative_i: np.ndarray
+    :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+    :type q_b_from_i: np.ndarray
+    :param density: Atmospheric mass density [kg/m^3].
+    :type density: float
+    :param normals_b: Unit outward panel normals in body coordinates, shape (N, 3).
+    :type normals_b: np.ndarray
+    :param areas: Panel surface areas [m^2], shape (N,).
+    :type areas: np.ndarray
+    :param drag_coefficients: Panel drag coefficients, shape (N,).
+    :type drag_coefficients: np.ndarray
+
+    :return: Aerodynamic drag force in inertial coordinates [N].
+    :rtype: np.ndarray
+    """
     if len(normals_b) != len(areas) or len(drag_coefficients) != len(areas):
         raise ValueError("panel arrays must have matching row counts")
     velocity_b = inertial_to_body(velocity_relative_i, q_b_from_i)
@@ -54,7 +71,26 @@ def projected_area_drag_torque(
     areas: np.ndarray,
     drag_coefficients: np.ndarray,
 ) -> np.ndarray:
-    """Return aerodynamic drag torque about the center of mass in body coordinates [N m]."""
+    r"""Return aerodynamic drag torque about the center of mass in body coordinates [N m].
+
+    :param velocity_relative_i: Spacecraft velocity relative to the atmosphere in inertial coordinates [m/s].
+    :type velocity_relative_i: np.ndarray
+    :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+    :type q_b_from_i: np.ndarray
+    :param density: Atmospheric mass density [kg/m^3].
+    :type density: float
+    :param normals_b: Unit outward panel normals in body coordinates, shape (N, 3).
+    :type normals_b: np.ndarray
+    :param arms_b: Panel center-of-pressure moment arms in body coordinates [m], shape (N, 3).
+    :type arms_b: np.ndarray
+    :param areas: Panel surface areas [m^2], shape (N,).
+    :type areas: np.ndarray
+    :param drag_coefficients: Panel drag coefficients, shape (N,).
+    :type drag_coefficients: np.ndarray
+
+    :return: Aerodynamic drag torque in body coordinates [N m].
+    :rtype: np.ndarray
+    """
     if (
         len(normals_b) != len(areas)
         or len(arms_b) != len(areas)
@@ -102,6 +138,8 @@ class _ProjectedAreaDragBase:
 
 
 class ProjectedAreaDragForceModel(_ProjectedAreaDragBase):
+    r"""Projected-area aerodynamic drag force model."""
+
     def evaluate(
         self,
         position_i: np.ndarray,
@@ -110,6 +148,22 @@ class ProjectedAreaDragForceModel(_ProjectedAreaDragBase):
         epoch_jd: float,
         environment: Environment,
     ) -> np.ndarray:
+        r"""Evaluate aerodynamic drag force in inertial coordinates [N].
+
+        :param position_i: Spacecraft inertial position [m].
+        :type position_i: np.ndarray
+        :param velocity_i: Spacecraft inertial velocity [m/s].
+        :type velocity_i: np.ndarray
+        :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+        :type q_b_from_i: np.ndarray
+        :param epoch_jd: Epoch in Julian days.
+        :type epoch_jd: float
+        :param environment: Environment providing the atmosphere model.
+        :type environment: Environment
+
+        :return: Aerodynamic drag force in inertial coordinates [N].
+        :rtype: np.ndarray
+        """
         relative_velocity, density = self._flow(
             position_i, velocity_i, epoch_jd, environment
         )
@@ -124,6 +178,8 @@ class ProjectedAreaDragForceModel(_ProjectedAreaDragBase):
 
 
 class ProjectedAreaDragTorqueModel(_ProjectedAreaDragBase):
+    r"""Projected-area aerodynamic drag torque model."""
+
     def evaluate(
         self,
         position_i: np.ndarray,
@@ -132,6 +188,22 @@ class ProjectedAreaDragTorqueModel(_ProjectedAreaDragBase):
         epoch_jd: float,
         environment: Environment,
     ) -> np.ndarray:
+        r"""Evaluate aerodynamic drag torque in body coordinates [N m].
+
+        :param position_i: Spacecraft inertial position [m].
+        :type position_i: np.ndarray
+        :param velocity_i: Spacecraft inertial velocity [m/s].
+        :type velocity_i: np.ndarray
+        :param q_b_from_i: Attitude quaternion transforming inertial to body coordinates.
+        :type q_b_from_i: np.ndarray
+        :param epoch_jd: Epoch in Julian days.
+        :type epoch_jd: float
+        :param environment: Environment providing the atmosphere model.
+        :type environment: Environment
+
+        :return: Aerodynamic drag torque in body coordinates [N m].
+        :rtype: np.ndarray
+        """
         relative_velocity, density = self._flow(
             position_i, velocity_i, epoch_jd, environment
         )

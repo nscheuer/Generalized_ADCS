@@ -25,10 +25,24 @@ def lunisolar_acceleration(
     sun_mu: float,
     moon_mu: float,
 ) -> np.ndarray:
-    """Return third-body acceleration [m/s²] in inertial axes.
+    r"""Return third-body acceleration [m/s^2] in inertial axes.
 
     Positions are Earth-centered inertial metres. The indirect term accounts
     for acceleration of the Earth-centered origin by each third body.
+
+    :param position_i: Spacecraft inertial position [m].
+    :type position_i: np.ndarray
+    :param sun_position_i: Sun inertial position [m].
+    :type sun_position_i: np.ndarray
+    :param moon_position_i: Moon inertial position [m].
+    :type moon_position_i: np.ndarray
+    :param sun_mu: Solar gravitational parameter [m^3/s^2].
+    :type sun_mu: float
+    :param moon_mu: Lunar gravitational parameter [m^3/s^2].
+    :type moon_mu: float
+
+    :return: Combined third-body acceleration in inertial coordinates [m/s^2].
+    :rtype: np.ndarray
     """
     acceleration = np.zeros(3, dtype=np.float64)
     for body_position, mu in ((sun_position_i, sun_mu), (moon_position_i, moon_mu)):
@@ -88,6 +102,16 @@ class LunisolarForceModel:
         self.data = ephemeris.data
 
     def evaluate(self, position_i: np.ndarray, epoch_utc_jd: float) -> np.ndarray:
+        r"""Evaluate solar and lunar third-body force in inertial coordinates [N].
+
+        :param position_i: Spacecraft inertial position [m].
+        :type position_i: np.ndarray
+        :param epoch_utc_jd: UTC epoch in Julian days.
+        :type epoch_utc_jd: float
+
+        :return: Third-body gravitational force in inertial coordinates [N].
+        :rtype: np.ndarray
+        """
         position_i = np.ascontiguousarray(position_i, dtype=np.float64)
         if position_i.shape != (3,) or not np.all(np.isfinite(position_i)):
             raise ValueError("position_i must be a finite inertial 3-vector")

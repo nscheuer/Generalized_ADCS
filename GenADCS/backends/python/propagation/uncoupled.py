@@ -517,7 +517,40 @@ def simulate_uncoupled(
     reference_mode: int = -1,
     ctrl_log_flags: int = 0,
 ) -> tuple[np.ndarray, ...]:
-    """Prepare once, execute in JIT chunks (or one JIT call when progress=False), return numeric samples."""
+    r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
+
+    :param state: Initial simulation state.
+    :type state: State
+    :param satellite: Satellite configuration.
+    :type satellite: Satellite
+    :param environment: Environment configuration.
+    :type environment: Environment
+    :param dynamics: Dynamics configuration.
+    :type dynamics: DynamicsConfig
+    :param dt: Integration time step in seconds.
+    :type dt: float
+    :param tf: Final simulation time in seconds.
+    :type tf: float
+    :param record_every: Record trajectory every N steps.
+    :type record_every: int
+    :param sensor_every: Sample sensors every N steps.
+    :type sensor_every: int
+    :param seed: Random seed for sensor noise.
+    :type seed: int
+    :param estimator_flags: Bitmask selecting attitude estimator outputs.
+    :type estimator_flags: int
+    :param progress: Whether to yield progress updates in chunks.
+    :type progress: bool
+    :param progress_chunk_steps: Number of steps per progress chunk.
+    :type progress_chunk_steps: int
+    :param reference_mode: Reference attitude mode index (``-1`` for none).
+    :type reference_mode: int
+    :param ctrl_log_flags: Bitmask for control-loop logging.
+    :type ctrl_log_flags: int
+    :return: Tuple of elapsed times, state matrix, and optional sensor/control arrays.
+    :rtype: tuple[np.ndarray, ...]
+
+    """
     tf = float(tf)
     if not math.isfinite(tf) or tf < 0:
         raise ValueError("tf must be finite and nonnegative seconds")
