@@ -15,14 +15,19 @@ extensions = [
     'sphinx.ext.viewcode',
     'sphinx.ext.mathjax',
     'myst_parser',
+    'sphinx_design',
     'sphinx_sitemap',
     'sphinx_multiversion',
-    'sphinx.ext.apidoc',
 ]
 
-apidoc_modules = [{'path': '../../GenADCS', 'destination': '.', 'maxdepth': 1}]
+myst_enable_extensions = [
+    "dollarmath",
+    "amsmath",
+    "colon_fence",
+]
+
 # Historical releases are built separately after sphinx-apidoc runs in each tag.
-smv_tag_whitelist = None
+smv_tag_whitelist = r'^$'
 smv_branch_whitelist = r'^main$'
 smv_remote_whitelist = None
 smv_outputdir_format = '{ref.name}'

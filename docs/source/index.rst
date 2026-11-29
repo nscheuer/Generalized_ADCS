@@ -11,7 +11,7 @@ releases remains available through the version selector.
    :maxdepth: 2
    :caption: API reference
 
-   modules
+   backends/bias
 
 Indices
 -------

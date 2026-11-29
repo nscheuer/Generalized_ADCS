@@ -56,6 +56,7 @@ impl Bias {
         })
     }
 
+    /// Construct a scalar bias model with unbounded `[-\infty, +\infty]` limits.
     pub fn scalar(bias: f64, std_bias: f64) -> Self {
         Self::new(
             vec![bias],
@@ -67,15 +68,18 @@ impl Bias {
         .expect("scalar bias has valid dimensions")
     }
 
+    /// Return `true` when any bias or diffusion entry is non-zero.
     pub fn is_active(&self) -> bool {
         self.bias.iter().any(|value| *value != 0.0)
             || self.std_bias.iter().any(|value| *value != 0.0)
     }
 
+    /// Return an independent clone of this bias model.
     pub fn copy(&self) -> Self {
         self.clone()
     }
 
+    /// Broadcast a 1-element bias model to `length` elements.
     pub fn broadcast_to(&self, length: usize, owner: &str) -> Result<Self, String> {
         if self.std_bias.len() == length {
             return Ok(self.clone());
@@ -102,6 +106,7 @@ impl Bias {
         )
     }
 
+    /// Compute the diagonal continuous-time process noise PSD matrix.
     pub fn process_psd(&self) -> Vec<Vec<f64>> {
         let n = self.std_bias.len();
         let mut result = vec![vec![0.0; n]; n];
@@ -111,6 +116,7 @@ impl Bias {
         result
     }
 
+    /// Compute the discrete-time process noise covariance matrix `Q = PSD * dt`.
     pub fn process_covariance(&self, dt: f64) -> Result<Vec<Vec<f64>>, String> {
         if !dt.is_finite() || dt < 0.0 {
             return Err("dt must be finite and non-negative".into());
@@ -191,10 +197,12 @@ impl Bias {
         self.update_bias(j2000, DEFAULT_SEED, BIAS_STREAM)
     }
 
+    /// Return a slice view of the current bias vector.
     pub fn get_bias(&self, _j2000: f64) -> &[f64] {
         &self.bias
     }
 
+    /// Add the current bias vector to `value`.
     pub fn apply(&self, value: &[f64]) -> Result<Vec<f64>, String> {
         if value.len() != self.bias.len() {
             return Err("value and bias must have matching shapes".into());

@@ -9,8 +9,14 @@ namespace omni::bias {
 using Vector = std::vector<double>;
 using Matrix = std::vector<Vector>;
 
+/// Bounded random-walk sensor bias model.
 class Bias {
 public:
+  /// Construct a bias model, expanding scalar vectors to match the largest input.
+  /// @param bias Initial bias vector.
+  /// @param std_bias Random-walk diffusion rate per sqrt(s).
+  /// @param lower Elementwise lower clamp bounds.
+  /// @param upper Elementwise upper clamp bounds.
   explicit Bias(Vector bias = {0.0}, Vector std_bias = {0.0},
                 Vector lower = {-std::numeric_limits<double>::infinity()},
                 Vector upper = {std::numeric_limits<double>::infinity()});
@@ -29,14 +35,25 @@ public:
   void set_bounds(Vector lower, Vector upper);
   void set_last_bias_time(double value) noexcept { last_bias_time_ = value; }
 
+  /// Return true when either the bias or diffusion rate is non-zero.
   explicit operator bool() const noexcept;
+  /// Return an independent copy of this bias model.
   Bias copy() const;
+  /// Broadcast a scalar bias model to @p length elements.
   Bias broadcast_to(std::size_t length, const char *owner = "sensor") const;
+  /// Compute the discrete-time process noise covariance matrix Q = PSD * dt.
   Matrix process_covariance(double dt = 1.0) const;
+  /// Compute the diagonal continuous-time process noise PSD matrix.
   Matrix process_psd() const;
+  /// Advance the bounded random walk using an external standard-normal draw.
+  /// @param j2000 Current epoch in Julian centuries past J2000.0.
+  /// @param elapsed_seconds Elapsed time since the previous update in seconds.
+  /// @param standard_normal_draw Standard-normal variates matching the bias length.
   void update(double j2000, double elapsed_seconds,
               const Vector &standard_normal_draw);
+  /// Return the current bias vector.
   Vector get_bias() const { return bias_; }
+  /// Add the current bias vector to @p value.
   Vector apply(const Vector &value) const;
 
 private:
