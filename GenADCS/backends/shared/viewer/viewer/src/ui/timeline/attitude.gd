@@ -13,6 +13,8 @@ const R_EARTH := 6378137.0
 
 ## Rows of R_lvlh_gcrs (v_lvlh = R v_gcrs) as a row-major 3x3, from r, v [m, m/s].
 static func lvlh_rows(r: PackedFloat64Array, v: PackedFloat64Array) -> PackedFloat64Array:
+	if not D.lvlh_available(r, v):
+		return PackedFloat64Array([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
 	var z := D.unit(D.scale(r, -1.0))
 	var y := D.unit(D.scale(D.cross(r, v), -1.0))
 	var x := D.cross(y, z)
@@ -21,6 +23,8 @@ static func lvlh_rows(r: PackedFloat64Array, v: PackedFloat64Array) -> PackedFlo
 
 ## [roll, pitch, yaw] in degrees of the BODY frame relative to LVLH.
 static func rpy_lvlh_deg(r: PackedFloat64Array, v: PackedFloat64Array, q_gcrs_body: PackedFloat64Array) -> PackedFloat64Array:
+	if not D.lvlh_available(r, v):
+		return PackedFloat64Array([NAN, NAN, NAN])
 	var l := lvlh_rows(r, v)
 	var b := D.rot_mat(q_gcrs_body)  # body -> GCRS
 	var m := PackedFloat64Array()  # R_lvlh_body = R_lvlh_gcrs * R_gcrs_body
@@ -41,7 +45,7 @@ static func describe(f: Dictionary) -> Dictionary:
 	var out := {
 		"t_s": f["t"],
 		"q_gcrs_body": [q[0], q[1], q[2], q[3]],
-		"rpy_lvlh_deg": Array(rpy_lvlh_deg(f["r_sc"], f["v_sc"], q)),
+		"rpy_lvlh_deg": Array(rpy_lvlh_deg(f["r_sc"], f["v_sc"], q)) if D.lvlh_available(f["r_sc"], f["v_sc"]) else null,
 		"w_body_deg_s": [rad_to_deg(w[0]), rad_to_deg(w[1]), rad_to_deg(w[2])],
 		"altitude_km": (D.norm(f["r_sc"]) - R_EARTH) / 1000.0,
 		"shadow_factor": f["shadow_factor"],

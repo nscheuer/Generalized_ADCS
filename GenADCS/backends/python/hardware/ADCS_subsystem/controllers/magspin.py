@@ -46,7 +46,7 @@ def step(
     max_dipole: float,
     readings: np.ndarray,
     sensor_config: SensorConfig,
-    mtq_axes: np.ndarray,
+    mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
 ) -> np.ndarray:
@@ -117,7 +117,7 @@ def step(
         alpha = math.tanh(k * mu_raw_norm / target_momentum)
 
     dipole_body = mu_limit * alpha * (mu_raw / mu_raw_norm)
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands)
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
     return np.cross(dipole_body, b_body)
 
 

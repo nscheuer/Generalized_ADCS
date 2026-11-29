@@ -240,30 +240,35 @@ def _sat_columns(
     satellite: Any,
     epoch_jd: float,
     ephem: Any,
-) -> tuple[Dict[str, np.ndarray], Dict[str, Channel]]:
+) -> tuple[Dict[str, np.ndarray], Dict[str, Channel], List[str]]:
     t_s = np.asarray(sat_res.times_s, dtype=float)
     n = len(t_s)
     fields = sat_res.fields
+    synthesized: List[str] = []
 
     if "satellite_position" in fields:
         r_sc = np.asarray(fields["satellite_position"], dtype=float) / 1000.0
     else:
         r_sc = np.tile(np.array([6878.137, 0.0, 0.0]), (n, 1))
+        synthesized.append("r_sc")
     if "satellite_velocity" in fields:
         v_sc = np.asarray(fields["satellite_velocity"], dtype=float) / 1000.0
     else:
         v_sc = np.zeros((n, 3), dtype=float)
+        synthesized.append("v_sc")
 
     if "satellite_attitude" in fields:
         # GenADCS stores q_body_inertial; viewer expects q_gcrs_body.
         q_gcrs_body = quat_continuity(_quat_conjugate(fields["satellite_attitude"]))
     else:
         q_gcrs_body = np.tile(np.array([1.0, 0.0, 0.0, 0.0]), (n, 1))
+        synthesized.append("q_gcrs_body")
 
     if "satellite_rate" in fields:
         w_body = np.asarray(fields["satellite_rate"], dtype=float)
     else:
         w_body = np.zeros((n, 3), dtype=float)
+        synthesized.append("w_body")
 
     jd = epoch_jd + t_s / 86400.0
     env = derive_environment(ephem, jd)
@@ -343,7 +348,7 @@ def _sat_columns(
             "user_sensor_active", width=sensor_active.shape[1], unit="-", frame="-"
         )
 
-    return cols, specs
+    return cols, specs, synthesized
 
 
 def _extract_mode_names(sat_res: SatelliteResult) -> Dict[str, List[str]]:
@@ -420,13 +425,26 @@ def results_to_vizlog(
     first_sat = sat_items[0][1].to_satellite()
     per_run = [_sat_columns(sat_res, sat_res.to_satellite(), sim.epoch_jd, ephem) for _, sat_res in sat_items]
 
-    specs = per_run[0][1]
     for name, arr in (extra_channels or {}).items():
         arr = np.asarray(arr, dtype=float)
         arr = arr.reshape(len(arr), -1)
-        for cols, specs_i in per_run:
+        for cols, specs_i, _ in per_run:
             cols[name] = arr
             specs_i[name] = channel_spec(name, arr.shape[1])
+
+    specs: Dict[str, Channel] = {}
+    for _, specs_i, _ in per_run:
+        for ch_name, ch_spec in specs_i.items():
+            if ch_name not in specs or ch_spec.width > specs[ch_name].width:
+                specs[ch_name] = ch_spec
+
+    for cols, _, _ in per_run:
+        for ch_name, ch_spec in specs.items():
+            if ch_name in cols and cols[ch_name].shape[1] < ch_spec.width:
+                pad = ch_spec.width - cols[ch_name].shape[1]
+                cols[ch_name] = np.hstack(
+                    [cols[ch_name], np.full((cols[ch_name].shape[0], pad), np.nan, dtype=float)]
+                )
 
     required = [n for n in REQUIRED_CHANNELS if n != "t_s"]
     ordered = required + [n for n in specs if n not in REQUIRED_CHANNELS]
@@ -459,8 +477,13 @@ def results_to_vizlog(
     if bookmarks or sites:
         from GenADCS.backends.shared.viewer.timeline import validate_timeline
 
-        t_last = max(float(c["t_s"][-1, 0]) for c, _ in per_run)
+        t_last = max(float(c["t_s"][-1, 0]) for c, _, _ in per_run)
         scene["timeline"] = validate_timeline(bookmarks, sites, t_range=(0.0, t_last))
+
+    metadata = manifest_metadata(ephem)
+    all_synthesized = sorted({ch for _, _, synth in per_run for ch in synth})
+    if all_synthesized:
+        metadata["synthesized_channels"] = all_synthesized
 
     with VizLogWriter(
         path,
@@ -468,11 +491,12 @@ def results_to_vizlog(
         epoch_jd_tt=epoch_jd,
         epoch_iso_utc=epoch_iso,
         scene=scene,
-        metadata=manifest_metadata(ephem),
+        metadata=metadata,
         overwrite=overwrite,
     ) as writer:
-        for (sat_id, _), (cols, _) in zip(sat_items, per_run):
+        for (sat_id, _), (cols, _, synth) in zip(sat_items, per_run):
             t_col = cols["t_s"][:, 0]
             dt = float(np.median(np.diff(t_col))) if len(t_col) > 1 else None
-            writer.write_run(sat_id, {k: v for k, v in cols.items() if k in names}, dt_s=dt)
+            extra_info = {"synthesized_channels": synth} if synth else {}
+            writer.write_run(sat_id, {k: v for k, v in cols.items() if k in names}, dt_s=dt, **extra_info)
     return Path(path)

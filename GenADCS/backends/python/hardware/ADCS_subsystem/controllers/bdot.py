@@ -24,7 +24,7 @@ def step(
     dt_ctrl: float,
     readings: np.ndarray,
     sensor_config: SensorConfig,
-    mtq_axes: np.ndarray,
+    mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     ctrl_work: np.ndarray,
     dipole_commands: np.ndarray,
@@ -44,7 +44,7 @@ def step(
     b_dot = (b_body - ctrl_work[0:3]) / dt_ctrl
     ctrl_work[0:3] = b_body
     dipole_body = -gain * b_dot
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands)
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
 
 
 @dataclass(slots=True)

@@ -1,3 +1,5 @@
+use nalgebra::DMatrix;
+
 use super::super::controller::{allocate_dipoles, read_first_sensor_body, SensorConfig};
 use super::desaturation::{Desaturation, DESAT_HOGAN_SCHAUB};
 
@@ -16,7 +18,7 @@ pub fn hogan_schaub_mtq_dump(
     target_momentum: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
-    mtq_axes: &[[f64; 3]],
+    mtq_pinv: &DMatrix<f64>,
     mtq_max_dipole: &[f64],
     dipole_commands: &mut [f64],
 ) {
@@ -47,7 +49,7 @@ pub fn hogan_schaub_mtq_dump(
         scale * (h_err_body[2] * b_body[0] - h_err_body[0] * b_body[2]),
         scale * (h_err_body[0] * b_body[1] - h_err_body[1] * b_body[0]),
     ];
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

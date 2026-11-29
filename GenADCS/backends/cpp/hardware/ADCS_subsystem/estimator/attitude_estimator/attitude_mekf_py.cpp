@@ -15,7 +15,13 @@ void bind_estimator_mekf(py::module_ &m) {
       .def_readwrite("bias", &Sensor::bias)
       .def_readwrite("noise_cholesky", &Sensor::noise_cholesky)
       .def_readwrite("enabled", &Sensor::enabled)
-      .def_readwrite("offset", &Sensor::offset);
+      .def_readwrite("offset", &Sensor::offset)
+      .def_readwrite("reference", &Sensor::reference)
+      .def_readwrite("normal", &Sensor::normal)
+      .def_readwrite("fov", &Sensor::fov)
+      .def_readwrite("sensitivity", &Sensor::sensitivity)
+      .def_readwrite("saturation", &Sensor::saturation)
+      .def_readwrite("noise_std", &Sensor::noise_std);
   py::class_<AttitudeMEKF, AttitudeEstimator>(m, "AttitudeMEKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
                        py::object a, std::set<std::string> record) {

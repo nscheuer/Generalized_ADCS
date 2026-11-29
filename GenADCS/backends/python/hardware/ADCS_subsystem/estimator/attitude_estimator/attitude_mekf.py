@@ -166,11 +166,17 @@ def step(
                 for k in range(3):
                     noise[row, column] += chol[i, row, k] * chol[i, column, k]
         if kind == 0:
-            q, w, p = correct_gyro(
-                q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
-            )
+            try:
+                q, w, p = correct_gyro(
+                    q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
+                )
+            except Exception:
+                print("WARNING: MEKF gyro update failed (singular innovation); skipping measurement")
         else:
-            q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
+            try:
+                q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
+            except Exception:
+                print("WARNING: MEKF star tracker update failed (singular innovation); skipping measurement")
     return q, w, p
 
 
@@ -234,19 +240,33 @@ def step_with_diagnostics(
                 multiply(value, conjugate(predicted))
             )
         s = h @ p @ h.T + r
-        gain = np.linalg.solve(s, h @ p).T
+        if not np.all(np.isfinite(s)):
+            print("WARNING: MEKF innovation matrix is non-finite; skipping measurement")
+            continue
+        try:
+            gain = np.linalg.solve(s, h @ p).T
+        except Exception:
+            print("WARNING: MEKF innovation matrix is singular; skipping measurement")
+            continue
         delta = gain @ residual
         if flags & 16:
             diagnostics[0:3] = residual
         if flags & 32:
             diagnostics[3:12] = s.ravel()
         if flags & 64:
-            diagnostics[12] = np.dot(residual, np.linalg.solve(s, residual))
+            try:
+                diagnostics[12] = np.dot(residual, np.linalg.solve(s, residual))
+            except Exception:
+                diagnostics[12] = np.nan
         if flags & 256:
             diagnostics[14:17] = residual - h @ delta
         if flags & 512:
             diagnostics[17:35] = gain.ravel()
-        q, w, p = correct(q, w, p, residual, h, r)
+        try:
+            q, w, p = correct(q, w, p, residual, h, r)
+        except Exception:
+            print("WARNING: MEKF correction failed (singular innovation); skipping measurement")
+            continue
     if flags & 4:
         diagnostics[35:44] = p[:3, :3].ravel()
     if flags & 8:
@@ -256,5 +276,8 @@ def step_with_diagnostics(
         error = np.empty(6)
         error[:3] = quaternion_to_rotation_vector(error_q)
         error[3:] = truth_w - w
-        diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
+        try:
+            diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
+        except Exception:
+            diagnostics[13] = np.nan
     return q, w, p

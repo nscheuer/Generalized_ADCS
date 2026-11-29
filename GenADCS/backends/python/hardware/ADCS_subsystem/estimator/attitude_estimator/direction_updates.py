@@ -115,7 +115,14 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
         if kind == 4 or kind == 5:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi
         innovation = h @ p @ h.T + r
-        gain = np.linalg.solve(innovation, h @ p).T
+        if not np.all(np.isfinite(innovation)):
+            print("WARNING: non-finite direction innovation matrix; skipping measurement")
+            continue
+        try:
+            gain = np.linalg.solve(innovation, h @ p).T
+        except Exception:
+            print("WARNING: singular direction innovation matrix; skipping measurement")
+            continue
         delta = gain @ residual
         if diagnostics is not None:
             reported_gain = gain
@@ -137,7 +144,10 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
                 block[:width, :width] = innovation
                 diagnostics[3:12] = block.ravel()
             if flags & 64:
-                diagnostics[12] = residual @ np.linalg.solve(innovation, residual)
+                try:
+                    diagnostics[12] = residual @ np.linalg.solve(innovation, residual)
+                except Exception:
+                    diagnostics[12] = np.nan
             if flags & 256:
                 diagnostics[14:17] = np.nan
                 diagnostics[14 : 14 + width] = residual - h @ delta

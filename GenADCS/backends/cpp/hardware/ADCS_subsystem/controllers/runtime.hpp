@@ -34,10 +34,12 @@ struct ControllerRuntime {
   std::vector<Eigen::Matrix3d> kd;
   Eigen::MatrixXd mtq_axes;
   Eigen::VectorXd mtq_max_dipole;
+  Eigen::MatrixXd mtq_pinv;
   Eigen::MatrixXd wheel_axes;
   Eigen::VectorXd wheel_max_torque;
   Eigen::MatrixXd a_pinv;
   Eigen::MatrixXd null_basis;
+  Eigen::Index null_dim = 0;
   Eigen::MatrixXd null_proj;
   Eigen::Matrix3d total_inertia = Eigen::Matrix3d::Identity();
   Eigen::Matrix3d bus_inertia = Eigen::Matrix3d::Identity();

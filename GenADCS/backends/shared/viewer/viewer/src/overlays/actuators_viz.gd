@@ -148,7 +148,7 @@ func update(ctx: Dictionary) -> void:
 	var speeds: PackedFloat64Array = frame.get("wheel_speed", PackedFloat64Array())
 	for w_entry: Dictionary in _wheels:
 		var idx: int = w_entry["rw_index"]
-		var omega := clampf(speeds[idx], -20.0, 20.0) if idx < speeds.size() else 0.0
+		var omega := clampf(speeds[idx], -20.0, 20.0) if (idx < speeds.size() and not is_nan(speeds[idx])) else 0.0
 		var angle := fmod(float(w_entry["angle"]) + omega * dt, TAU)
 		w_entry["angle"] = angle
 		var disc := w_entry["disc"] as MeshInstance3D
@@ -157,7 +157,7 @@ func update(ctx: Dictionary) -> void:
 	var dipoles: PackedFloat64Array = frame.get("user_mtq_dipole", PackedFloat64Array())
 	for m_entry: Dictionary in _mtqs:
 		var idx: int = m_entry["mtq_index"]
-		var raw := dipoles[idx] if idx < dipoles.size() else 0.0
+		var raw := dipoles[idx] if (idx < dipoles.size() and not is_nan(dipoles[idx])) else 0.0
 		var frac := clampf(raw / float(m_entry["u_max"]), -1.0, 1.0)
 		var root := m_entry["root"] as Node3D
 		root.basis = align_y(m_entry["axis"] as Vector3, mtq_len, mtq_len)

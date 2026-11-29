@@ -37,7 +37,7 @@ read_first_sensor_body(int target_code,
                        const SensorConfig &sensor_config);
 
 void allocate_dipoles(const Eigen::Vector3d &dipole_body,
-                      const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+                      const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
                       const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
                       Eigen::Ref<Eigen::VectorXd> dipole_commands);
 

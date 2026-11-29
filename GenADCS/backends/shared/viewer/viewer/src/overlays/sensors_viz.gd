@@ -108,7 +108,7 @@ func update(ctx: Dictionary) -> void:
 	for item: Dictionary in _items:
 		var idx: int = item["index"]
 		var state := 1.0 if bool(item["enabled"]) else -1.0
-		if idx < active_arr.size():
+		if idx < active_arr.size() and not is_nan(active_arr[idx]):
 			state = active_arr[idx]
 
 		var base_col: Color = item["base_color"]

@@ -37,7 +37,7 @@ def step(
     epsilon: float,
     readings: np.ndarray,
     sensor_config: SensorConfig,
-    mtq_axes: np.ndarray,
+    mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
 ) -> np.ndarray:
@@ -56,7 +56,7 @@ def step(
     e_q, w_e = magnetic_attitude_error(q, omega, q_goal, w_goal)
     tau_des = -(epsilon * epsilon) * (kp @ e_q) - epsilon * (kd @ w_e)
     dipole_body = np.cross(b_body, tau_des) / b_sq
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands)
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
     return tau_des
 
 

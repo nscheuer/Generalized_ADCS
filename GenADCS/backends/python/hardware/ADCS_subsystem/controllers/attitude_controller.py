@@ -52,7 +52,7 @@ def step(
     desat_mtq_gain: float,
     readings: np.ndarray,
     sensor_config: SensorConfig,
-    mtq_axes: np.ndarray,
+    mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     wheel_commands: np.ndarray,
     dipole_commands: np.ndarray,
@@ -106,7 +106,7 @@ def step(
             desat_target,
             readings,
             sensor_config,
-            mtq_axes,
+            mtq_pinv,
             mtq_max_dipole,
             dipole_commands,
         )

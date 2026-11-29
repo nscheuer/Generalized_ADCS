@@ -191,6 +191,10 @@ func _process(delta: float) -> void:
 		source.request_ephemeris(clock.t)
 	render_at(clock.t)
 	_fps_t += delta
+	hud.set_runtime_notice(
+		"LVLH unavailable (zero/collinear velocity); camera using inertial fallback"
+		if rig.mode == CameraRig.Mode.ORBIT and rig.lvlh_fallback else ""
+	)
 	hud.refresh(clock, last_frame, _status_lines())
 
 
@@ -284,13 +288,20 @@ func render_at(t: float) -> Dictionary:
 func _status_lines() -> PackedStringArray:
 	var f := last_frame
 	var lines := PackedStringArray()  # the time itself is on the timeline
-	var alt := (D.norm(f["r_sc"]) - World.R_EARTH) / 1000.0
-	var speed := D.norm(f["v_sc"]) / 1000.0
-	lines.append("Altitude %.1f km   speed %.3f km/s" % [alt, speed])
+	var synth: Variant = source.manifest.get("synthesized_channels", [])
+	var r_omitted := synth is Array and synth.has("r_sc")
+	var v_omitted := synth is Array and synth.has("v_sc")
+	var alt_str := "Altitude — (omitted)" if (r_omitted or not D.is_finite_vec(f["r_sc"])) else \
+		"Altitude %.1f km" % ((D.norm(f["r_sc"]) - World.R_EARTH) / 1000.0)
+	var speed_str := "speed — (omitted)" if (v_omitted or not D.is_finite_vec(f["v_sc"])) else \
+		"speed %.3f km/s" % (D.norm(f["v_sc"]) / 1000.0)
+	lines.append("%s   %s" % [alt_str, speed_str])
 	var sf: float = f["shadow_factor"]
 	lines.append("Sunlit" if sf >= 1.0 else ("Eclipse" if sf <= 0.0 else "Penumbra %.0f%%" % (100.0 * sf)))
 	if f.has("pointing_err"):
-		lines.append("Pointing error %.3f deg" % rad_to_deg((f["pointing_err"] as PackedFloat64Array)[0]))
+		var pe: float = (f["pointing_err"] as PackedFloat64Array)[0]
+		if not is_nan(pe) and not is_inf(pe):
+			lines.append("Pointing error %.3f deg" % rad_to_deg(pe))
 	lines.append(rig.describe())
 	var live := "   LIVE" if source.live and clock.follow_live else ""
 	lines.append("%d fps%s" % [Engine.get_frames_per_second(), live])

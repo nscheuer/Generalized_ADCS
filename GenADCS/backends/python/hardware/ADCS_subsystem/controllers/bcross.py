@@ -23,7 +23,7 @@ def step(
     gain: float,
     readings: np.ndarray,
     sensor_config: SensorConfig,
-    mtq_axes: np.ndarray,
+    mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
 ) -> None:
@@ -40,7 +40,7 @@ def step(
             dipole_commands[i] = 0.0
         return
     dipole_body = (gain / b_sq) * np.cross(w_body, b_body)
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands)
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
 
 
 @dataclass(slots=True)

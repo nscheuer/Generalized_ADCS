@@ -20,16 +20,25 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 func update(ctx: Dictionary) -> void:
 	var f: Dictionary = ctx["frame"]
 	var rot: PackedFloat64Array = ctx["rot"]
+	var frame_kind := String(desc.get("frame", "body"))
 	var axes: Array
-	match String(desc.get("frame", "body")):
+	match frame_kind:
 		"gcrs":
 			axes = [D.v3(1, 0, 0), D.v3(0, 1, 0), D.v3(0, 0, 1)]
 		"lvlh":
-			var z := D.unit(D.scale(f["r_sc"], -1.0))
-			var y := D.unit(D.scale(D.cross(f["r_sc"], f["v_sc"]), -1.0))
+			var r: PackedFloat64Array = f.get("r_sc", PackedFloat64Array())
+			var v: PackedFloat64Array = f.get("v_sc", PackedFloat64Array())
+			if not D.lvlh_available(r, v):
+				for a: Node3D in arrows:
+					a.visible = false
+				return
+			var z := D.unit(D.scale(r, -1.0))
+			var y := D.unit(D.scale(D.cross(r, v), -1.0))
 			axes = [D.cross(y, z), y, z]
 		_:
 			axes = []
+	for a: Node3D in arrows:
+		a.visible = true
 	var px_per_m: float = ctx["focal"] / maxf(ctx["d_craft"], 1e-9)
 	for i in 3:
 		var v: PackedFloat64Array = D.mat_t_vec(rot, axes[i]) if axes.size() == 3 else \

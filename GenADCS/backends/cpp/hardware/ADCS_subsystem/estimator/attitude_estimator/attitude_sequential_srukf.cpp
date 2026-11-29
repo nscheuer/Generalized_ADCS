@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 
@@ -562,74 +563,79 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                            w_c);
     state_deviations(q_pts, w_pts, q, w, dx_pts);
 
-    if (sensor.code == 0) {
-      const Eigen::Vector3d observed = observed_seg;
-      const Q mount_q =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
+    try {
+      if (sensor.code == 0) {
+        const Eigen::Vector3d observed = observed_seg;
+        const Q mount_q =
+            (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+        const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
 
-      Eigen::Matrix<double, kSigmaCount, 3> z_pts;
-      for (int k = 0; k < kSigmaCount; ++k) {
-        z_pts.row(k) =
-            (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
-      }
-      const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
-      const Eigen::Matrix<double, kSigmaCount, 3> dz_pts =
-          z_pts.rowwise() - z_mean.transpose();
-      const Eigen::Vector3d residual = observed - z_mean;
-      const Eigen::Matrix3d s_r = sensor_noise_sqrt<3>(sensor);
+        Eigen::Matrix<double, kSigmaCount, 3> z_pts;
+        for (int k = 0; k < kSigmaCount; ++k) {
+          z_pts.row(k) =
+              (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
+        }
+        const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
+        const Eigen::Matrix<double, kSigmaCount, 3> dz_pts =
+            z_pts.rowwise() - z_mean.transpose();
+        const Eigen::Vector3d residual = observed - z_mean;
+        const Eigen::Matrix3d s_r = sensor_noise_sqrt<3>(sensor);
 
-      Eigen::Matrix3d innovation;
-      Eigen::Matrix<double, kDim, 3> gain;
-      correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual,
-                       innovation, gain);
-      if (output != nullptr) {
-        const Eigen::Vector3d post_res = observed - (mount * w + sensor.bias);
-        record_measurement_diagnostics<3>(*output, row, residual, innovation,
-                                          post_res, gain);
-      }
-    } else if (sensor.code == 2) {
-      const Eigen::Vector4d observed = observed_seg;
-      const Q mount_q =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+        Eigen::Matrix3d innovation;
+        Eigen::Matrix<double, kDim, 3> gain;
+        correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual,
+                         innovation, gain);
+        if (output != nullptr) {
+          const Eigen::Vector3d post_res = observed - (mount * w + sensor.bias);
+          record_measurement_diagnostics<3>(*output, row, residual, innovation,
+                                            post_res, gain);
+        }
+      } else if (sensor.code == 2) {
+        const Eigen::Vector4d observed = observed_seg;
+        const Q mount_q =
+            (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
 
-      SigmaQuats z_pts;
-      for (int k = 0; k < kSigmaCount; ++k) {
-        z_pts[k] = (mount_q * q_pts[k]).normalized();
-      }
-      const Q z_mean = quaternion_mean(z_pts, w_m);
-      const Q z_mean_conj = z_mean.conjugate();
-      Eigen::Matrix<double, kSigmaCount, 3> dz_pts;
-      for (int k = 0; k < kSigmaCount; ++k) {
-        dz_pts.row(k) = logmap(z_pts[k] * z_mean_conj).transpose();
-      }
-      const Q obs_q = quat(observed).normalized();
-      const Eigen::Vector3d residual = logmap(obs_q * z_mean_conj);
-      const Eigen::Matrix3d s_r = sensor_noise_sqrt<3>(sensor);
+        SigmaQuats z_pts;
+        for (int k = 0; k < kSigmaCount; ++k) {
+          z_pts[k] = (mount_q * q_pts[k]).normalized();
+        }
+        const Q z_mean = quaternion_mean(z_pts, w_m);
+        const Q z_mean_conj = z_mean.conjugate();
+        Eigen::Matrix<double, kSigmaCount, 3> dz_pts;
+        for (int k = 0; k < kSigmaCount; ++k) {
+          dz_pts.row(k) = logmap(z_pts[k] * z_mean_conj).transpose();
+        }
+        const Q obs_q = quat(observed).normalized();
+        const Eigen::Vector3d residual = logmap(obs_q * z_mean_conj);
+        const Eigen::Matrix3d s_r = sensor_noise_sqrt<3>(sensor);
 
-      Eigen::Matrix3d innovation;
-      Eigen::Matrix<double, kDim, 3> gain;
-      correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual,
-                       innovation, gain);
-      if (output != nullptr) {
-        const Q post_pred = (mount_q * q).normalized();
-        const Eigen::Vector3d post_res =
-            logmap(obs_q * post_pred.conjugate());
-        record_measurement_diagnostics<3>(*output, row, residual, innovation,
-                                          post_res, gain);
+        Eigen::Matrix3d innovation;
+        Eigen::Matrix<double, kDim, 3> gain;
+        correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual,
+                         innovation, gain);
+        if (output != nullptr) {
+          const Q post_pred = (mount_q * q).normalized();
+          const Eigen::Vector3d post_res =
+              logmap(obs_q * post_pred.conjugate());
+          record_measurement_diagnostics<3>(*output, row, residual, innovation,
+                                            post_res, gain);
+        }
+      } else if (sensor.code == 1) {
+        const Eigen::Vector3d observed = observed_seg;
+        process_direction_sensor<3>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
+                                    w_m, w_c, output, row);
+      } else if (sensor.code == 3) {
+        const Eigen::Matrix<double, 1, 1> observed = observed_seg;
+        process_direction_sensor<1>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
+                                    w_m, w_c, output, row);
+      } else {
+        const Eigen::Vector2d observed = observed_seg;
+        process_direction_sensor<2>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
+                                    w_m, w_c, output, row);
       }
-    } else if (sensor.code == 1) {
-      const Eigen::Vector3d observed = observed_seg;
-      process_direction_sensor<3>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
-                                  w_m, w_c, output, row);
-    } else if (sensor.code == 3) {
-      const Eigen::Matrix<double, 1, 1> observed = observed_seg;
-      process_direction_sensor<1>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
-                                  w_m, w_c, output, row);
-    } else {
-      const Eigen::Vector2d observed = observed_seg;
-      process_direction_sensor<2>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
-                                  w_m, w_c, output, row);
+    } catch (const std::invalid_argument &e) {
+      std::cerr << "WARNING: sequential SRUKF measurement update skipped ("
+                << e.what() << ")\n";
     }
   }
 
@@ -754,9 +760,10 @@ void AttitudeSequentialSRUKF::update_sample(
     const auto solver = p.ldlt();
     if (solver.info() != Eigen::Success ||
         (solver.vectorD().array() == 0.0).any()) {
-      throw std::invalid_argument("estimator covariance is singular");
+      std::cerr << "WARNING: sequential SRUKF NEES skipped (estimator covariance is singular)\n";
+    } else {
+      it->second(row, 0) = error.dot(solver.solve(error));
     }
-    it->second(row, 0) = error.dot(solver.solve(error));
   }
 }
 

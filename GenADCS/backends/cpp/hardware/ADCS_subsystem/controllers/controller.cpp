@@ -51,11 +51,13 @@ read_first_sensor_body(int target_code,
 }
 
 void allocate_dipoles(const Eigen::Vector3d &dipole_body,
-                      const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+                      const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
                       const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
                       Eigen::Ref<Eigen::VectorXd> dipole_commands) {
   for (Eigen::Index i = 0; i < dipole_commands.size(); ++i) {
-    double cmd = dipole_body.dot(mtq_axes.row(i).transpose());
+    double cmd = mtq_pinv(i, 0) * dipole_body[0] +
+                 mtq_pinv(i, 1) * dipole_body[1] +
+                 mtq_pinv(i, 2) * dipole_body[2];
     const double limit = mtq_max_dipole[i];
     if (cmd > limit) {
       cmd = limit;

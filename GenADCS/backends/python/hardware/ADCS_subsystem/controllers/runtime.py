@@ -83,13 +83,59 @@ class ControllerRuntime(NamedTuple):
     kd: np.ndarray
     mtq_axes: np.ndarray
     mtq_max_dipole: np.ndarray
+    mtq_pinv: np.ndarray
     wheel_axes: np.ndarray
     wheel_max_torque: np.ndarray
     a_pinv: np.ndarray
     null_basis: np.ndarray
+    null_dim: np.ndarray
     null_proj: np.ndarray
     total_inertia: np.ndarray
     bus_inertia: np.ndarray
+
+
+@njit(cache=True)
+def _compute_pinv_3xm(mat: np.ndarray) -> np.ndarray:
+    """Compute Moore-Penrose pseudoinverse of a (3, m) matrix via SVD."""
+    m = mat.shape[1]
+    if m == 0:
+        return np.zeros((0, 3), dtype=np.float64)
+    u, s, vh = np.linalg.svd(mat, full_matrices=True)
+    tol = 1e-15 * float(max(3, m)) * s[0] if s.size > 0 else 0.0
+    s_pinv = np.zeros((m, 3), dtype=np.float64)
+    for i in range(s.size):
+        if s[i] > tol:
+            s_pinv[i, i] = 1.0 / s[i]
+    return np.ascontiguousarray(vh.T @ s_pinv @ u.T)
+
+
+@njit(cache=True)
+def _compute_rw_allocation(
+    a_active: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Compute (a_pinv, null_proj, null_basis, null_dim) for active (3, k) wheel axes."""
+    k = a_active.shape[1]
+    if k == 0:
+        return (
+            np.zeros((0, 3), dtype=np.float64),
+            np.zeros((0, 0), dtype=np.float64),
+            np.zeros((0, 0), dtype=np.float64),
+            0,
+        )
+    u, s, vh = np.linalg.svd(a_active, full_matrices=True)
+    tol_pinv = 1e-15 * float(max(3, k)) * s[0] if s.size > 0 else 0.0
+    s_pinv = np.zeros((k, 3), dtype=np.float64)
+    rank = 0
+    for i in range(s.size):
+        if s[i] > tol_pinv:
+            s_pinv[i, i] = 1.0 / s[i]
+        if s[i] > 1e-12:
+            rank += 1
+    a_pinv = np.ascontiguousarray(vh.T @ s_pinv @ u.T)
+    null_proj = np.ascontiguousarray(np.eye(k) - a_pinv @ a_active)
+    null_dim = k - rank
+    null_basis = np.ascontiguousarray(vh[rank:].T)
+    return a_pinv, null_proj, null_basis, null_dim
 
 
 def prepare_controllers(
@@ -112,6 +158,14 @@ def prepare_controllers(
         ctrl.validate_sensors(sensors)
     enabled = any(k != CTRL_NONE for k in table.kinds)
 
+    m_axes = (
+        np.ascontiguousarray(mtq_axes, dtype=np.float64)
+        if mtq_axes.size > 0
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    m_max = np.ascontiguousarray(mtq_max_dipole, dtype=np.float64)
+    mtq_pinv = _compute_pinv_3xm(m_axes.T) if m_axes.shape[0] > 0 else np.zeros((0, 3), dtype=np.float64)
+
     w_axes = (
         np.ascontiguousarray(wheel_axes, dtype=np.float64)
         if wheel_axes is not None
@@ -123,17 +177,16 @@ def prepare_controllers(
         else np.zeros(0, dtype=np.float64)
     )
     n_w = w_axes.shape[0]
+    null_basis = np.zeros((n_w, n_w), dtype=np.float64)
+    null_dim_arr = np.zeros(1, dtype=np.int64)
     if n_w > 0:
-        a_mat = w_axes.T  # (3, n_w)
-        a_pinv = np.ascontiguousarray(np.linalg.pinv(a_mat), dtype=np.float64)
-        null_proj = np.ascontiguousarray(np.eye(n_w) - a_pinv @ a_mat, dtype=np.float64)
-        _, s, vh = np.linalg.svd(a_mat, full_matrices=True)
-        rank = int(np.sum(s > 1e-12))
-        null_basis = np.ascontiguousarray(vh[rank:].T, dtype=np.float64)
+        a_pinv, null_proj, active_nb, null_dim_val = _compute_rw_allocation(w_axes.T)
+        null_dim_arr[0] = null_dim_val
+        if null_dim_val > 0:
+            null_basis[:, :null_dim_val] = active_nb
     else:
         a_pinv = np.zeros((0, 3), dtype=np.float64)
         null_proj = np.zeros((0, 0), dtype=np.float64)
-        null_basis = np.zeros((0, 0), dtype=np.float64)
 
     t_iner = (
         np.ascontiguousarray(total_inertia, dtype=np.float64)
@@ -152,12 +205,14 @@ def prepare_controllers(
         params=np.vstack(table.params),
         kp=np.stack(table.kp),
         kd=np.stack(table.kd),
-        mtq_axes=np.ascontiguousarray(mtq_axes, dtype=np.float64),
-        mtq_max_dipole=np.ascontiguousarray(mtq_max_dipole, dtype=np.float64),
+        mtq_axes=m_axes,
+        mtq_max_dipole=m_max,
+        mtq_pinv=mtq_pinv,
         wheel_axes=w_axes,
         wheel_max_torque=w_max_t,
         a_pinv=a_pinv,
         null_basis=null_basis,
+        null_dim=null_dim_arr,
         null_proj=null_proj,
         total_inertia=t_iner,
         bus_inertia=b_iner,
@@ -180,12 +235,29 @@ def sync_actuator_enable(
     dipole_commands: np.ndarray,
 ) -> None:
     """Update effective actuator limits, wheel allocation matrices, and zero disabled commands."""
-    for i in range(mtq_enabled.size):
-        if mtq_enabled[i]:
-            ctrl_rt.mtq_max_dipole[i] = base_mtq_max[i]
-        else:
-            ctrl_rt.mtq_max_dipole[i] = 0.0
-            dipole_commands[i] = 0.0
+    n_m = mtq_enabled.size
+    if n_m > 0:
+        active_mtqs = 0
+        for i in range(n_m):
+            if mtq_enabled[i]:
+                ctrl_rt.mtq_max_dipole[i] = base_mtq_max[i]
+                active_mtqs += 1
+            else:
+                ctrl_rt.mtq_max_dipole[i] = 0.0
+                dipole_commands[i] = 0.0
+        ctrl_rt.mtq_pinv[:] = 0.0
+        if active_mtqs > 0:
+            m_active = np.zeros((3, active_mtqs), dtype=np.float64)
+            active_m_idx = np.zeros(active_mtqs, dtype=np.int64)
+            col = 0
+            for i in range(n_m):
+                if mtq_enabled[i]:
+                    m_active[:, col] = ctrl_rt.mtq_axes[i]
+                    active_m_idx[col] = i
+                    col += 1
+            m_pinv_active = _compute_pinv_3xm(m_active)
+            for c in range(active_mtqs):
+                ctrl_rt.mtq_pinv[active_m_idx[c], :] = m_pinv_active[c, :]
 
     n_w = rw_enabled.size
     if n_w == 0:
@@ -199,34 +271,32 @@ def sync_actuator_enable(
             ctrl_rt.wheel_max_torque[i] = 0.0
             wheel_commands[i] = 0.0
 
+    ctrl_rt.a_pinv[:] = 0.0
+    ctrl_rt.null_proj[:] = 0.0
+    ctrl_rt.null_basis[:] = 0.0
     if active_wheels == 0:
-        ctrl_rt.a_pinv[:] = 0.0
-        ctrl_rt.null_proj[:] = 0.0
-        if ctrl_rt.null_basis.size > 0:
-            ctrl_rt.null_basis[:] = 0.0
+        ctrl_rt.null_dim[0] = 0
         return
 
-    a_mat = np.zeros((3, n_w), dtype=np.float64)
+    a_active = np.zeros((3, active_wheels), dtype=np.float64)
+    active_w_idx = np.zeros(active_wheels, dtype=np.int64)
+    col = 0
     for i in range(n_w):
         if rw_enabled[i]:
-            a_mat[:, i] = ctrl_rt.wheel_axes[i]
-    a_pinv = np.linalg.pinv(a_mat)
-    ctrl_rt.a_pinv[:] = a_pinv
-    ctrl_rt.null_proj[:] = np.eye(n_w) - a_pinv @ a_mat
-    if ctrl_rt.null_basis.shape[1] > 0:
-        ctrl_rt.null_basis[:] = 0.0
-        _, s, vh = np.linalg.svd(a_mat, full_matrices=True)
-        rank = 0
-        for i in range(s.size):
-            if s[i] > 1e-12:
-                rank += 1
-        cols = ctrl_rt.null_basis.shape[1]
-        avail = n_w - rank
-        take = cols if avail > cols else avail
-        for c in range(take):
-            for r in range(n_w):
-                if rw_enabled[r]:
-                    ctrl_rt.null_basis[r, c] = vh[rank + c, r]
+            a_active[:, col] = ctrl_rt.wheel_axes[i]
+            active_w_idx[col] = i
+            col += 1
+    a_pinv_act, null_proj_act, null_basis_act, null_dim_val = _compute_rw_allocation(
+        a_active
+    )
+    ctrl_rt.null_dim[0] = null_dim_val
+    for j in range(active_wheels):
+        r = active_w_idx[j]
+        ctrl_rt.a_pinv[r, :] = a_pinv_act[j, :]
+        for j2 in range(active_wheels):
+            ctrl_rt.null_proj[r, active_w_idx[j2]] = null_proj_act[j, j2]
+        for c in range(null_dim_val):
+            ctrl_rt.null_basis[r, c] = null_basis_act[j, c]
 
 
 @njit(cache=True)
@@ -266,7 +336,7 @@ def step_controller(
                 dt_ctrl,
                 readings,
                 sensor_config,
-                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 ctrl_work,
                 dipole_commands,
@@ -281,7 +351,7 @@ def step_controller(
                 ctrl_rt.params[ctrl_idx, 0],
                 readings,
                 sensor_config,
-                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             )
@@ -301,7 +371,7 @@ def step_controller(
                 ctrl_rt.params[ctrl_idx, 0],
                 readings,
                 sensor_config,
-                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             )
@@ -321,7 +391,7 @@ def step_controller(
                 ctrl_rt.kd[ctrl_idx],
                 readings,
                 sensor_config,
-                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             )
@@ -345,7 +415,7 @@ def step_controller(
                 ctrl_rt.params[ctrl_idx, 7],
                 readings,
                 sensor_config,
-                ctrl_rt.mtq_axes,
+                ctrl_rt.mtq_pinv,
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             )
@@ -364,7 +434,7 @@ def step_controller(
             ctrl_rt.wheel_axes,
             ctrl_rt.wheel_max_torque,
             ctrl_rt.a_pinv,
-            ctrl_rt.null_basis,
+            ctrl_rt.null_basis[:, : int(ctrl_rt.null_dim[0])],
             ctrl_rt.null_proj,
             int(ctrl_rt.params[ctrl_idx, 0]),
             int(ctrl_rt.params[ctrl_idx, 1]),
@@ -377,7 +447,7 @@ def step_controller(
             ctrl_rt.params[ctrl_idx, 6],
             readings,
             sensor_config,
-            ctrl_rt.mtq_axes,
+            ctrl_rt.mtq_pinv,
             ctrl_rt.mtq_max_dipole,
             wheel_commands,
             dipole_commands,

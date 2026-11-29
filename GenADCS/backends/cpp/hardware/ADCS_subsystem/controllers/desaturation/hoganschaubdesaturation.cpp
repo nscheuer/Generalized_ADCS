@@ -17,7 +17,7 @@ void hogan_schaub_mtq_dump(
     const Eigen::Ref<const Eigen::MatrixXd> &wheel_axes, double mtq_gain,
     double target_momentum, const Eigen::Ref<const Eigen::VectorXd> &readings,
     const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> dipole_commands) {
   if (mtq_gain <= 0.0 || dipole_commands.size() == 0) {
@@ -42,7 +42,7 @@ void hogan_schaub_mtq_dump(
   }
   const Eigen::Vector3d dipole_body =
       (mtq_gain / b_sq) * h_err_body.cross(b_body);
-  allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+  allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
 }
 
 HoganSchaubManagement::HoganSchaubManagement(double gain,

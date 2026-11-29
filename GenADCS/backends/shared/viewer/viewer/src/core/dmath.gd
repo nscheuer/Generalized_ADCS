@@ -37,7 +37,29 @@ static func norm(a: PackedFloat64Array) -> float:
 
 
 static func unit(a: PackedFloat64Array) -> PackedFloat64Array:
-	return scale(a, 1.0 / norm(a))
+	var n := norm(a)
+	if not (n > 0.0) or is_inf(n):
+		return PackedFloat64Array([0.0, 0.0, 0.0])
+	return scale(a, 1.0 / n)
+
+
+static func is_finite_vec(a: PackedFloat64Array) -> bool:
+	if a.is_empty():
+		return false
+	for x in a:
+		if is_nan(x) or is_inf(x):
+			return false
+	return true
+
+
+static func lvlh_available(r: PackedFloat64Array, v: PackedFloat64Array) -> bool:
+	if r.size() < 3 or v.size() < 3 or not is_finite_vec(r) or not is_finite_vec(v):
+		return false
+	var r_n := norm(r)
+	var v_n := norm(v)
+	if not (r_n > 0.0 and v_n > 0.0):
+		return false
+	return norm(cross(r, v)) > 1e-12 * r_n * v_n
 
 
 ## Rotation matrix of a scalar-first Hamilton quaternion, row-major (9 values).
@@ -92,7 +114,13 @@ static func basis_from(m: PackedFloat64Array) -> Basis:
 ## Godot cameras look down local -Z with +Y up.
 static func look_rot(forward: PackedFloat64Array, up_hint: PackedFloat64Array) -> PackedFloat64Array:
 	var back := scale(unit(forward), -1.0)
-	var right := unit(cross(up_hint, back))
+	if norm(back) == 0.0:
+		back = v3(0.0, 0.0, 1.0)
+	var c := cross(up_hint, back)
+	if norm(c) < 1e-12:
+		var alt := v3(0.0, 0.0, 1.0) if absf(back[2]) < 0.9 else v3(1.0, 0.0, 0.0)
+		c = cross(alt, back)
+	var right := unit(c)
 	var up := cross(back, right)
 	return PackedFloat64Array([right[0], up[0], back[0], right[1], up[1], back[1], right[2], up[2], back[2]])
 

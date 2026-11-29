@@ -189,40 +189,54 @@ def step(
         p_zz = (dz_t * w_c) @ dz_t.T + r_all
         p_zz = 0.5 * (p_zz + p_zz.T)
         p_xz = (dx_pts.T * w_c) @ dz_t.T
-        gain = np.linalg.solve(p_zz, p_xz.T).T
-        delta = gain @ res_all
-        p_prior = p
+        update_ok = np.all(np.isfinite(p_zz))
+        if update_ok:
+            try:
+                gain = np.linalg.solve(p_zz, p_xz.T).T
+            except Exception:
+                update_ok = False
+        if not update_ok:
+            print("WARNING: batched UKF innovation matrix is singular or non-finite; skipping measurement update")
+        else:
+            delta = gain @ res_all
+            p_prior = p
 
-        q = normalize_quaternion(
-            multiply(rotation_vector_to_quaternion(delta[:3]), q)
-        )
-        w = w + delta[3:]
-        p_raw = p - gain @ p_zz @ gain.T
-        reset = np.eye(6)
-        reset[:3, :3] += 0.5 * skew(delta[:3])
-        p = reset @ p_raw @ reset.T
-        p = 0.5 * (p + p.T)
+            q = normalize_quaternion(
+                multiply(rotation_vector_to_quaternion(delta[:3]), q)
+            )
+            w = w + delta[3:]
+            p_raw = p - gain @ p_zz @ gain.T
+            reset = np.eye(6)
+            reset[:3, :3] += 0.5 * skew(delta[:3])
+            p = reset @ p_raw @ reset.T
+            p = 0.5 * (p + p.T)
 
-        if diagnostics is not None:
-            diag_w = min(3, m_total)
-            if flags & 16:
-                diagnostics[:3] = np.nan
-                diagnostics[:diag_w] = res_all[:diag_w]
-            if flags & 32:
-                block = np.full((3, 3), np.nan)
-                block[:diag_w, :diag_w] = p_zz[:diag_w, :diag_w]
-                diagnostics[3:12] = block.ravel()
-            if flags & 64:
-                diagnostics[12] = np.dot(res_all, np.linalg.solve(p_zz, res_all))
-            if flags & 256:
-                h_eff = np.linalg.solve(p_prior, p_xz).T
-                post_res = res_all - h_eff @ delta
-                diagnostics[14:17] = np.nan
-                diagnostics[14 : 14 + diag_w] = post_res[:diag_w]
-            if flags & 512:
-                block = np.full((6, 3), np.nan)
-                block[:, :diag_w] = gain[:, :diag_w]
-                diagnostics[17:35] = block.ravel()
+            if diagnostics is not None:
+                diag_w = min(3, m_total)
+                if flags & 16:
+                    diagnostics[:3] = np.nan
+                    diagnostics[:diag_w] = res_all[:diag_w]
+                if flags & 32:
+                    block = np.full((3, 3), np.nan)
+                    block[:diag_w, :diag_w] = p_zz[:diag_w, :diag_w]
+                    diagnostics[3:12] = block.ravel()
+                if flags & 64:
+                    try:
+                        diagnostics[12] = np.dot(res_all, np.linalg.solve(p_zz, res_all))
+                    except Exception:
+                        diagnostics[12] = np.nan
+                if flags & 256:
+                    try:
+                        h_eff = np.linalg.solve(p_prior, p_xz).T
+                        post_res = res_all - h_eff @ delta
+                        diagnostics[14:17] = np.nan
+                        diagnostics[14 : 14 + diag_w] = post_res[:diag_w]
+                    except Exception:
+                        diagnostics[14:17] = np.nan
+                if flags & 512:
+                    block = np.full((6, 3), np.nan)
+                    block[:, :diag_w] = gain[:, :diag_w]
+                    diagnostics[17:35] = block.ravel()
 
     if diagnostics is not None:
         if flags & 4:
@@ -233,6 +247,9 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
+            try:
+                diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
+            except Exception:
+                diagnostics[13] = np.nan
 
     return q, w, p

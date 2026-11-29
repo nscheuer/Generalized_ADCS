@@ -240,6 +240,8 @@ def _correct_srukf(
     s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
 
     p_xz = (dx_pts.T * w_c) @ dz_pts
+    if not np.all(np.isfinite(s_z)):
+        raise ValueError("non-finite innovation square-root matrix")
     # Solve S_z @ Y = P_xz.T, then S_z.T @ K.T = Y
     y_solve = np.linalg.solve(s_z, p_xz.T)
     gain = np.linalg.solve(s_z.T, y_solve).T
@@ -331,9 +333,13 @@ def step(
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
             residual = observed - z_mean
-            q_next, w_next, s_next, gain, innovation = _correct_srukf(
-                q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
-            )
+            try:
+                q_next, w_next, s_next, gain, innovation = _correct_srukf(
+                    q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
+                )
+            except Exception:
+                print("WARNING: sequential SRUKF update failed (singular innovation); skipping measurement")
+                continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
                 _record_measurement_diagnostics(
@@ -355,9 +361,13 @@ def step(
             residual = quaternion_to_rotation_vector(
                 multiply(normalize_quaternion(observed), z_mean_conj)
             )
-            q_next, w_next, s_next, gain, innovation = _correct_srukf(
-                q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
-            )
+            try:
+                q_next, w_next, s_next, gain, innovation = _correct_srukf(
+                    q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
+                )
+            except Exception:
+                print("WARNING: sequential SRUKF update failed (singular innovation); skipping measurement")
+                continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
                 post_res = quaternion_to_rotation_vector(
@@ -391,9 +401,13 @@ def step(
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
                 residual = observed - z_mean
-            q_next, w_next, s_next, gain, innovation = _correct_srukf(
-                q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
-            )
+            try:
+                q_next, w_next, s_next, gain, innovation = _correct_srukf(
+                    q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual
+                )
+            except Exception:
+                print("WARNING: sequential SRUKF update failed (singular innovation); skipping measurement")
+                continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
                 if np.all(np.isfinite(post_pred)):
@@ -418,6 +432,9 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = np.dot(error, np.linalg.solve(p_out, error))
+            try:
+                diagnostics[13] = np.dot(error, np.linalg.solve(p_out, error))
+            except Exception:
+                diagnostics[13] = np.nan
 
     return q, w, p_out

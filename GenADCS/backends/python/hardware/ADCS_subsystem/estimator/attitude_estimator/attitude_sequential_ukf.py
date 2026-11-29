@@ -88,13 +88,20 @@ def _ukf_weights(
 def _cholesky_psd(p: np.ndarray) -> np.ndarray:
     p_sym = 0.5 * (p + p.T)
     n = p_sym.shape[0]
-    vals, vecs = np.linalg.eigh(p_sym)
-    if vals[0] > 1.0e-15:
-        return np.linalg.cholesky(p_sym)
-    for i in range(n):
-        vals[i] = max(vals[i], 0.0)
-    reconstructed = (vecs * vals) @ vecs.T + 1.0e-14 * np.eye(n)
-    return np.linalg.cholesky(0.5 * (reconstructed + reconstructed.T))
+    if not np.all(np.isfinite(p_sym)):
+        print("WARNING: non-finite covariance in Cholesky; using diagonal fallback")
+        return 1.0e-7 * np.eye(n)
+    try:
+        vals, vecs = np.linalg.eigh(p_sym)
+        if vals[0] > 1.0e-15:
+            return np.linalg.cholesky(p_sym)
+        for i in range(n):
+            vals[i] = max(vals[i], 0.0)
+        reconstructed = (vecs * vals) @ vecs.T + 1.0e-14 * np.eye(n)
+        return np.linalg.cholesky(0.5 * (reconstructed + reconstructed.T))
+    except Exception:
+        print("WARNING: Cholesky decomposition failed; using diagonal fallback")
+        return 1.0e-7 * np.eye(n)
 
 
 @njit(cache=True)
@@ -241,7 +248,10 @@ def _record_measurement_diagnostics(
         block[:width, :width] = innovation
         diagnostics[3:12] = block.ravel()
     if flags & 64:
-        diagnostics[12] = np.dot(residual, np.linalg.solve(innovation, residual))
+        try:
+            diagnostics[12] = np.dot(residual, np.linalg.solve(innovation, residual))
+        except Exception:
+            diagnostics[12] = np.nan
     if flags & 256:
         diagnostics[14:17] = np.nan
         diagnostics[14 : 14 + width] = post_residual
@@ -310,9 +320,13 @@ def step(
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
             residual = observed - z_mean
-            q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
-                q, w, p, dx_pts, dz_pts, w_c, r, residual
-            )
+            try:
+                q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
+                    q, w, p, dx_pts, dz_pts, w_c, r, residual
+                )
+            except Exception:
+                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                continue
             if diagnostics is not None:
                 post_res = observed - (mount @ w_next + bias[i, :3])
                 _record_measurement_diagnostics(
@@ -334,9 +348,13 @@ def step(
             residual = quaternion_to_rotation_vector(
                 multiply(normalize_quaternion(observed), z_mean_conj)
             )
-            q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
-                q, w, p, dx_pts, dz_pts, w_c, r, residual
-            )
+            try:
+                q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
+                    q, w, p, dx_pts, dz_pts, w_c, r, residual
+                )
+            except Exception:
+                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
                 post_res = quaternion_to_rotation_vector(
@@ -370,9 +388,13 @@ def step(
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
                 residual = observed - z_mean
-            q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
-                q, w, p, dx_pts, dz_pts, w_c, r, residual
-            )
+            try:
+                q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
+                    q, w, p, dx_pts, dz_pts, w_c, r, residual
+                )
+            except Exception:
+                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
                 if np.all(np.isfinite(post_pred)):
@@ -395,6 +417,9 @@ def step(
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
+            try:
+                diagnostics[13] = np.dot(error, np.linalg.solve(p, error))
+            except Exception:
+                diagnostics[13] = np.nan
 
     return q, w, p

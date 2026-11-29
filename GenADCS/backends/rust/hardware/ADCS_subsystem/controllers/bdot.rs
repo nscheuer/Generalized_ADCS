@@ -1,3 +1,5 @@
+use nalgebra::DMatrix;
+
 use super::controller::{
     allocate_dipoles, read_first_sensor_body, Controller, SensorConfig, CTRL_BDOT,
 };
@@ -8,7 +10,7 @@ pub fn step(
     dt_ctrl: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
-    mtq_axes: &[[f64; 3]],
+    mtq_pinv: &DMatrix<f64>,
     mtq_max_dipole: &[f64],
     ctrl_work: &mut [f64],
     dipole_commands: &mut [f64],
@@ -35,7 +37,7 @@ pub fn step(
     ctrl_work[1] = b_body[1];
     ctrl_work[2] = b_body[2];
     let dipole_body = [-gain * b_dot[0], -gain * b_dot[1], -gain * b_dot[2]];
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

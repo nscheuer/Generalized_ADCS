@@ -180,10 +180,14 @@ pub fn step(
             continue;
         }
         if matches!(kind, 1 | 3 | 4 | 5) {
-            if let Some(corr) = correct_direction::<6>(q, w, p, config, i, value)? {
-                q = corr.quaternion;
-                w = corr.rate;
-                p = corr.covariance;
+            match correct_direction::<6>(q, w, p, config, i, value) {
+                Ok(Some(corr)) => {
+                    q = corr.quaternion;
+                    w = corr.rate;
+                    p = corr.covariance;
+                }
+                Ok(None) => {}
+                Err(msg) => eprintln!("WARNING: MEKF direction update skipped ({msg})"),
             }
             continue;
         }
@@ -197,22 +201,30 @@ pub fn step(
                 }
             }
         }
-        if kind == 0 {
+        let res = if kind == 0 {
             let measured = [
                 value[0] - config.bias[i][0],
                 value[1] - config.bias[i][1],
                 value[2] - config.bias[i][2],
             ];
-            (q, w, p) = correct_gyro(q, w, p, measured, dcm(mounting_q), covariance)?;
+            correct_gyro(q, w, p, measured, dcm(mounting_q), covariance)
         } else {
-            (q, w, p) = correct_star_tracker(
+            correct_star_tracker(
                 q,
                 w,
                 p,
                 [value[0], value[1], value[2], value[3]],
                 mounting_q,
                 covariance,
-            )?;
+            )
+        };
+        match res {
+            Ok((qn, wn, pn)) => {
+                q = qn;
+                w = wn;
+                p = pn;
+            }
+            Err(msg) => eprintln!("WARNING: MEKF measurement update skipped ({msg})"),
         }
     }
     Ok((q, w, p))
@@ -412,8 +424,13 @@ pub fn step_diagnostics(
             continue;
         }
         if matches!(kind, 1 | 3 | 4 | 5) {
-            let Some(corr) = correct_direction::<6>(q, w, p, config, i, value)? else {
-                continue;
+            let corr = match correct_direction::<6>(q, w, p, config, i, value) {
+                Ok(Some(corr)) => corr,
+                Ok(None) => continue,
+                Err(msg) => {
+                    eprintln!("WARNING: MEKF direction update skipped ({msg})");
+                    continue;
+                }
             };
             let m = corr.width;
             for a in 0..3 {
@@ -427,15 +444,18 @@ pub fn step_diagnostics(
                     };
                 }
             }
-            let sinv = inverse_submatrix(corr.innovation_covariance, m)
-                .ok_or("direction innovation covariance is singular")?;
-            let mut nis = 0.0;
-            for a in 0..m {
-                for b in 0..m {
-                    nis += corr.innovation[a] * sinv[a][b] * corr.innovation[b];
+            if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
+                let mut nis = 0.0;
+                for a in 0..m {
+                    for b in 0..m {
+                        nis += corr.innovation[a] * sinv[a][b] * corr.innovation[b];
+                    }
                 }
+                out[55] = nis;
+            } else {
+                eprintln!("WARNING: MEKF direction innovation covariance is singular; NIS set to NaN");
+                out[55] = f64::NAN;
             }
-            out[55] = nis;
             for a in 0..6 {
                 for b in 0..3 {
                     out[60 + a * 3 + b] = if b < m { corr.gain[a][b] } else { f64::NAN };
@@ -469,9 +489,16 @@ pub fn step_diagnostics(
         };
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
-        let inv = inverse3(s).ok_or("measurement innovation covariance is singular")?;
+        let Some(inv) = inverse3(s) else {
+            eprintln!("WARNING: MEKF measurement innovation covariance is singular; skipping measurement update");
+            continue;
+        };
         let gain = matmul6x3(pht, inv);
         let delta = mul6x3v(gain, residual);
+        let Ok((qn, wn, pn)) = correct(q, w, p, residual, h, r) else {
+            eprintln!("WARNING: MEKF measurement correction failed; skipping measurement update");
+            continue;
+        };
         out[43..46].copy_from_slice(&residual);
         for a in 0..3 {
             for b in 0..3 {
@@ -487,7 +514,9 @@ pub fn step_diagnostics(
                 out[60 + a * 3 + b] = gain[a][b];
             }
         }
-        (q, w, p) = correct(q, w, p, residual, h, r)?;
+        q = qn;
+        w = wn;
+        p = pn;
     }
     out[..4].copy_from_slice(&q);
     out[4..7].copy_from_slice(&w);
@@ -518,21 +547,31 @@ pub fn step_diagnostics(
         // Cholesky solve for e^T P^-1 e, without forming an inverse.
         let mut l = [[0.; 6]; 6];
         let mut z = [0.; 6];
+        let mut pd_ok = true;
         for a in 0..6 {
             for b in 0..=a {
                 let v = p[a][b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
                 if a == b {
-                    if v <= 0. {
-                        return Err("estimator covariance is not positive definite");
+                    if v <= 0. || !v.is_finite() {
+                        pd_ok = false;
+                        break;
                     }
                     l[a][b] = v.sqrt();
                 } else {
                     l[a][b] = v / l[b][b];
                 }
             }
+            if !pd_ok {
+                break;
+            }
             z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
         }
-        out[56] = z.iter().map(|x| x * x).sum();
+        if pd_ok {
+            out[56] = z.iter().map(|x| x * x).sum();
+        } else {
+            eprintln!("WARNING: MEKF NEES skipped (estimator covariance is not positive definite)");
+            out[56] = f64::NAN;
+        }
     }
     state.quaternion = q;
     state.rate = w;

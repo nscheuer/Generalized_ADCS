@@ -1,4 +1,5 @@
 use math_native::quaternion_to_dcm_native;
+use nalgebra::DMatrix;
 
 use super::controller::{
     allocate_dipoles, cross3, mat3_vec, read_first_sensor_body, Controller, SensorConfig,
@@ -20,7 +21,7 @@ pub fn step(
     max_dipole: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
-    mtq_axes: &[[f64; 3]],
+    mtq_pinv: &DMatrix<f64>,
     mtq_max_dipole: &[f64],
     dipole_commands: &mut [f64],
 ) -> [f64; 3] {
@@ -135,7 +136,7 @@ pub fn step(
 
     let scale = mu_limit * alpha / mu_raw_norm;
     let dipole_body = [mu_raw[0] * scale, mu_raw[1] * scale, mu_raw[2] * scale];
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
     cross3(dipole_body, b_body)
 }
 

@@ -15,7 +15,7 @@ Eigen::Vector3d wisniewski_step(
     const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd,
     const Eigen::Ref<const Eigen::VectorXd> &readings,
     const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> dipole_commands) {
   const double nan_val = std::numeric_limits<double>::quiet_NaN();
@@ -37,7 +37,7 @@ Eigen::Vector3d wisniewski_step(
   const auto [e_q, w_e] = magnetic_attitude_error(q, omega, q_goal, w_goal);
   const Eigen::Vector3d tau_des = -(kp * e_q) - (kd * w_e);
   const Eigen::Vector3d dipole_body = b_hat.cross(tau_des);
-  allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+  allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
   return tau_des;
 }
 

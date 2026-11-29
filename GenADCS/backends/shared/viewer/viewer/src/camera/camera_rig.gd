@@ -24,6 +24,7 @@ var pitch := deg_to_rad(18.0)
 var dist := 3.0
 var earth_dist := 4.0 * R_EARTH
 var min_dist := 0.1
+var lvlh_fallback := false
 var _dragging := false
 
 
@@ -36,14 +37,22 @@ func fit_to_craft(radius: float) -> void:
 func reference_frame(frame: Dictionary) -> Array:
 	match frame_kind:
 		"inertial":
+			lvlh_fallback = false
 			return [D.v3(1, 0, 0), D.v3(0, 1, 0), D.v3(0, 0, 1)]
 		"body":
+			lvlh_fallback = false
 			var m := D.rot_mat(frame["q_gcrs_body"])
 			return [PackedFloat64Array([m[0], m[3], m[6]]), PackedFloat64Array([m[1], m[4], m[7]]),
 				PackedFloat64Array([m[2], m[5], m[8]])]
 		_:
-			var up := D.unit(frame["r_sc"])
-			var normal := D.unit(D.cross(frame["r_sc"], frame["v_sc"]))
+			var r: PackedFloat64Array = frame.get("r_sc", PackedFloat64Array())
+			var v: PackedFloat64Array = frame.get("v_sc", PackedFloat64Array())
+			if not D.lvlh_available(r, v):
+				lvlh_fallback = true
+				return [D.v3(1, 0, 0), D.v3(0, 1, 0), D.v3(0, 0, 1)]
+			lvlh_fallback = false
+			var up := D.unit(r)
+			var normal := D.unit(D.cross(r, v))
 			return [D.cross(normal, up), normal, up]
 
 
@@ -106,6 +115,8 @@ func describe() -> String:
 		return "%s-centred, %s from centre" % [focus_name.capitalize(), _fmt_dist(earth_dist)]
 	if mode == Mode.EARTH:
 		return "Earth-centred, %s from centre" % _fmt_dist(earth_dist)
+	if frame_kind == "lvlh" and lvlh_fallback:
+		return "Spacecraft (LVLH -> inertial fallback), %s" % _fmt_dist(dist)
 	return "Spacecraft (%s), %s" % [frame_kind.to_upper() if frame_kind == "lvlh" else frame_kind, _fmt_dist(dist)]
 
 

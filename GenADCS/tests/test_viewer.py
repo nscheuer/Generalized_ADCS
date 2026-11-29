@@ -195,3 +195,96 @@ def test_results_to_vizlog_and_sensor_active_state(tmp_path):
     assert np.allclose(wheel_speed[:, 0], [100.0, -200.0])
     mtq_dipole = log.read("sat_000", "user_mtq_dipole")
     assert np.allclose(mtq_dipole[:, 0], [0.1, -0.15])
+
+
+def test_missing_velocity_and_nogoal_nan_rows(tmp_path):
+    geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.01, 0.01, 0.005)), panels=[])
+    sat = Satellite(geometry=geometry, adcs=ADCSSubsystem())
+    times = np.array([0.0, 1.0])
+    fields = {
+        "satellite_attitude": np.array([[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]),
+        "satellite_rate": np.zeros((2, 3)),
+        "satellite_position": np.array([[7_000_000.0, 0.0, 0.0], [7_000_000.0, 0.0, 0.0]]),
+        # satellite_velocity intentionally omitted
+        "goal_attitude": np.array([
+            [np.nan, np.nan, np.nan, np.nan],
+            [1.0, 0.0, 0.0, 0.0],
+        ]),
+    }
+    sat_res = SatelliteResult(times, fields, from_satellite(sat, "Python"))
+    sim_res = SimulationResult(epoch_jd=2461000.5, N=1, backend="Python", satellites={"sat_000": sat_res})
+
+    out_dir = tmp_path / "missing_vel.vizlog"
+    results_to_vizlog(sim_res, out_dir, overwrite=True)
+
+    log = VizLog.open(out_dir)
+    assert "v_sc" in log.manifest.get("synthesized_channels", [])
+    assert "v_sc" in log.manifest["runs"][0].get("synthesized_channels", [])
+    assert np.all(log.read("sat_000", "v_sc") == 0.0)
+    target = log.read("sat_000", "target")
+    assert np.all(np.isnan(target[0]))
+    assert np.allclose(target[1], [1.0, 0.0, 0.0, 0.0])
+
+
+def test_multi_satellite_differing_actuator_counts(tmp_path):
+    geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.01, 0.01, 0.005)), panels=[])
+    rw0 = ReactionWheel((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1e-4, 0.01, 0.05)
+    rw1 = ReactionWheel((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 1e-4, 0.01, 0.05)
+    rw2 = ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1e-4, 0.01, 0.05)
+    rw3 = ReactionWheel((0.0, 0.0, 0.0), (1.0, 1.0, 1.0), 1e-4, 0.01, 0.05)
+    mtq0 = Magnetorquer((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.2)
+    mtq1 = Magnetorquer((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.2)
+    mtq2 = Magnetorquer((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.2)
+
+    sat_a = Satellite(geometry=geometry, adcs=ADCSSubsystem(reaction_wheels=[rw0, rw1], magnetorquers=[]))
+    sat_b = Satellite(
+        geometry=geometry,
+        adcs=ADCSSubsystem(reaction_wheels=[rw0, rw1, rw2, rw3], magnetorquers=[mtq0, mtq1, mtq2]),
+    )
+
+    times = np.array([0.0, 1.0])
+    base = {
+        "satellite_attitude": np.array([[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]),
+        "satellite_rate": np.zeros((2, 3)),
+        "satellite_position": np.array([[7_000_000.0, 0.0, 0.0], [7_000_000.0, 0.0, 0.0]]),
+        "satellite_velocity": np.array([[0.0, 7500.0, 0.0], [0.0, 7500.0, 0.0]]),
+    }
+    res_a = SatelliteResult(
+        times,
+        {**base, "satellite_wheel_momenta": np.array([[0.01, 0.02], [0.01, 0.02]])},
+        from_satellite(sat_a, "Python"),
+    )
+    res_b = SatelliteResult(
+        times,
+        {
+            **base,
+            "satellite_wheel_momenta": np.array([[0.01, 0.02, 0.03, 0.04], [0.01, 0.02, 0.03, 0.04]]),
+            "commanded_magnetic_dipole": np.array([[0.1, -0.1, 0.05], [0.1, -0.1, 0.05]]),
+        },
+        from_satellite(sat_b, "Python"),
+    )
+    sim_res = SimulationResult(
+        epoch_jd=2461000.5,
+        N=2,
+        backend="Python",
+        satellites={"sat_000": res_a, "sat_001": res_b},
+    )
+
+    out_dir = tmp_path / "multi_sat.vizlog"
+    results_to_vizlog(sim_res, out_dir, overwrite=True)
+
+    log = VizLog.open(out_dir)
+    channels = {c["name"]: c for c in log.manifest["channels"]}
+    assert channels["wheel_speed"]["width"] == 4
+    assert channels["h_wheel"]["width"] == 4
+    assert channels["user_mtq_dipole"]["width"] == 3
+
+    ws_a = log.read("sat_000", "wheel_speed")
+    assert ws_a.shape == (2, 4)
+    assert np.allclose(ws_a[:, :2], 100.0 * np.array([[1.0, 2.0], [1.0, 2.0]]))
+    assert np.all(np.isnan(ws_a[:, 2:]))
+    assert np.all(np.isnan(log.read("sat_000", "user_mtq_dipole")))
+
+    ws_b = log.read("sat_001", "wheel_speed")
+    assert np.allclose(ws_b, 100.0 * np.array([[1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0]]))
+    assert np.allclose(log.read("sat_001", "user_mtq_dipole"), [[0.1, -0.1, 0.05], [0.1, -0.1, 0.05]])

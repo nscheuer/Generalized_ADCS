@@ -16,7 +16,7 @@ Eigen::Vector3d lovera_step(
     const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, double epsilon,
     const Eigen::Ref<const Eigen::VectorXd> &readings,
     const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> dipole_commands) {
   const double nan_val = std::numeric_limits<double>::quiet_NaN();
@@ -38,7 +38,7 @@ Eigen::Vector3d lovera_step(
   const Eigen::Vector3d tau_des =
       -(epsilon * epsilon) * (kp * e_q) - epsilon * (kd * w_e);
   const Eigen::Vector3d dipole_body = b_body.cross(tau_des) / b_sq;
-  allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+  allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
   return tau_des;
 }
 

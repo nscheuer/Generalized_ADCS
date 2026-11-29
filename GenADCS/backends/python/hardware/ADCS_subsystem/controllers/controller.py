@@ -82,13 +82,17 @@ def read_first_sensor_body(
 @njit(cache=True, inline="always")
 def allocate_dipoles(
     dipole_body: np.ndarray,
-    mtq_axes: np.ndarray,
+    mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
 ) -> None:
-    """Project desired 3D dipole onto magnetorquer axes and saturate."""
+    """Map desired 3D dipole to magnetorquer commands via pseudoinverse and saturate."""
     for i in range(dipole_commands.size):
-        cmd = np.dot(dipole_body, mtq_axes[i])
+        cmd = (
+            mtq_pinv[i, 0] * dipole_body[0]
+            + mtq_pinv[i, 1] * dipole_body[1]
+            + mtq_pinv[i, 2] * dipole_body[2]
+        )
         limit = mtq_max_dipole[i]
         if cmd > limit:
             cmd = limit

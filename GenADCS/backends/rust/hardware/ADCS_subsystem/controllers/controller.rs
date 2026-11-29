@@ -1,4 +1,5 @@
 use math_native::{conjugate_native, multiply_native, quaternion_to_dcm_native};
+use nalgebra::DMatrix;
 
 pub use crate::estimator::attitude_estimator::attitude_mekf::SensorConfig;
 
@@ -81,14 +82,14 @@ pub fn read_first_sensor_body(
 
 pub fn allocate_dipoles(
     dipole_body: [f64; 3],
-    mtq_axes: &[[f64; 3]],
+    mtq_pinv: &DMatrix<f64>,
     mtq_max_dipole: &[f64],
     dipole_commands: &mut [f64],
 ) {
     for i in 0..dipole_commands.len() {
-        let mut cmd = dipole_body[0] * mtq_axes[i][0]
-            + dipole_body[1] * mtq_axes[i][1]
-            + dipole_body[2] * mtq_axes[i][2];
+        let mut cmd = mtq_pinv[(i, 0)] * dipole_body[0]
+            + mtq_pinv[(i, 1)] * dipole_body[1]
+            + mtq_pinv[(i, 2)] * dipole_body[2];
         let limit = mtq_max_dipole[i];
         if cmd > limit {
             cmd = limit;

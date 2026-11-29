@@ -35,7 +35,7 @@ pub fn step(
     desat_mtq_gain: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
-    mtq_axes: &[[f64; 3]],
+    mtq_pinv: &DMatrix<f64>,
     mtq_max_dipole: &[f64],
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
@@ -79,7 +79,7 @@ pub fn step(
             desat_target,
             readings,
             sensor_config,
-            mtq_axes,
+            mtq_pinv,
             mtq_max_dipole,
             dipole_commands,
         );

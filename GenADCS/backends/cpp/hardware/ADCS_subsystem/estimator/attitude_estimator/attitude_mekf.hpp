@@ -14,6 +14,7 @@ struct Sensor {
   Eigen::Matrix3d noise_cholesky = Eigen::Matrix3d::Zero();
   bool enabled = true;
   Eigen::Index offset = 0;
+  int sensor_index = -1;
   Eigen::Vector3d reference = Eigen::Vector3d::Zero();
   Eigen::Vector3d normal = Eigen::Vector3d::UnitZ();
   Eigen::Vector2d fov = Eigen::Vector2d::Zero();

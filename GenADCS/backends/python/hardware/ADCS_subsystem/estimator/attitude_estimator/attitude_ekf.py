@@ -148,8 +148,20 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
                 rm = _tracker_residual(normalize_quaternion(qm), value, mount_q)
                 h[:, j] = -(rp - rm) / (2.0 * eps)
         innovation = h @ p @ h.T + r
-        gain = np.linalg.solve(innovation, h @ p).T
+        if not np.all(np.isfinite(innovation)):
+            print("WARNING: EKF innovation matrix is non-finite; skipping measurement")
+            continue
+        try:
+            gain = np.linalg.solve(innovation, h @ p).T
+        except Exception:
+            print("WARNING: EKF innovation matrix is singular; skipping measurement")
+            continue
         delta = gain @ residual
+        try:
+            q_next, w_next, p_next = correct(q, w, p, residual, h, r)
+        except Exception:
+            print("WARNING: EKF correction failed (singular innovation); skipping measurement")
+            continue
         if diagnostics is not None:
             tangent_gain = _state_error_jacobian(q) @ gain
             if flags & 16:
@@ -157,12 +169,15 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             if flags & 32:
                 diagnostics[3:12] = innovation.ravel()
             if flags & 64:
-                diagnostics[12] = np.dot(residual, np.linalg.solve(innovation, residual))
+                try:
+                    diagnostics[12] = np.dot(residual, np.linalg.solve(innovation, residual))
+                except Exception:
+                    diagnostics[12] = np.nan
             if flags & 256:
                 diagnostics[14:17] = residual - h @ delta
             if flags & 512:
                 diagnostics[17:35] = tangent_gain.ravel()
-        q, w, p = correct(q, w, p, residual, h, r)
+        q, w, p = q_next, w_next, p_next
     if diagnostics is not None:
         if flags & 4:
             jacobian = _state_error_jacobian(q)[:3]
@@ -175,5 +190,8 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             error[3:] = truth_w - w
             jacobian = _state_error_jacobian(q)
             covariance6 = jacobian @ p @ jacobian.T
-            diagnostics[13] = np.dot(error, np.linalg.solve(covariance6, error))
+            try:
+                diagnostics[13] = np.dot(error, np.linalg.solve(covariance6, error))
+            except Exception:
+                diagnostics[13] = np.nan
     return q, w, p

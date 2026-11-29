@@ -588,7 +588,13 @@ fn step_impl(
                 observed[1] - z_mean[1],
                 observed[2] - z_mean[2],
             ];
-            let corr = correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3)?;
+            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
+                Ok(corr) => corr,
+                Err(msg) => {
+                    eprintln!("WARNING: sequential UKF gyro update skipped ({msg})");
+                    continue;
+                }
+            };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_rot = mul3v(mount, corr.w);
                 let post_res = [
@@ -596,7 +602,9 @@ fn step_impl(
                     observed[1] - (post_rot[1] + config.bias[i][1]),
                     observed[2] - (post_rot[2] + config.bias[i][2]),
                 ];
-                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain)?;
+                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
+                    eprintln!("WARNING: sequential UKF gyro diagnostics skipped ({msg})");
+                }
             }
             q = corr.q;
             w = corr.w;
@@ -615,11 +623,19 @@ fn step_impl(
             }
             let obs_q = normalize([observed[0], observed[1], observed[2], observed[3]]);
             let residual = quaternion_to_rotation_vector(mul(obs_q, z_mean_conj));
-            let corr = correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3)?;
+            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 3) {
+                Ok(corr) => corr,
+                Err(msg) => {
+                    eprintln!("WARNING: sequential UKF star tracker update skipped ({msg})");
+                    continue;
+                }
+            };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let post_pred = normalize(mul(mount_q, corr.q));
                 let post_res = quaternion_to_rotation_vector(mul(obs_q, conjugate(post_pred)));
-                record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain)?;
+                if let Err(msg) = record_measurement_diagnostics(out, 3, residual, corr.p_zz, post_res, corr.gain) {
+                    eprintln!("WARNING: sequential UKF star tracker diagnostics skipped ({msg})");
+                }
             }
             q = corr.q;
             w = corr.w;
@@ -669,7 +685,13 @@ fn step_impl(
                 }
             }
 
-            let corr = correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width)?;
+            let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, meas_width) {
+                Ok(corr) => corr,
+                Err(msg) => {
+                    eprintln!("WARNING: sequential UKF direction update skipped ({msg})");
+                    continue;
+                }
+            };
             if let Some(out) = diagnostics.as_deref_mut() {
                 let (_, post_pred) = direction_prediction(config, i, corr.q)?;
                 let mut post_res = [f64::NAN; 3];
@@ -683,14 +705,16 @@ fn step_impl(
                         };
                     }
                 }
-                record_measurement_diagnostics(
+                if let Err(msg) = record_measurement_diagnostics(
                     out,
                     meas_width,
                     residual,
                     corr.p_zz,
                     post_res,
                     corr.gain,
-                )?;
+                ) {
+                    eprintln!("WARNING: sequential UKF direction diagnostics skipped ({msg})");
+                }
             }
             q = corr.q;
             w = corr.w;
@@ -781,16 +805,23 @@ pub fn step_diagnostics(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        let l = cholesky6(p).map_err(|_| "estimator covariance is not positive definite")?;
-        let mut z = [0.0; 6];
-        for a in 0..6 {
-            let mut sum = error[a];
-            for b in 0..a {
-                sum -= l[a][b] * z[b];
+        match cholesky6(p) {
+            Ok(l) => {
+                let mut z = [0.0; 6];
+                for a in 0..6 {
+                    let mut sum = error[a];
+                    for b in 0..a {
+                        sum -= l[a][b] * z[b];
+                    }
+                    z[a] = sum / l[a][a];
+                }
+                out[56] = z.iter().map(|x| x * x).sum();
             }
-            z[a] = sum / l[a][a];
+            Err(msg) => {
+                eprintln!("WARNING: sequential UKF NEES skipped ({msg})");
+                out[56] = f64::NAN;
+            }
         }
-        out[56] = z.iter().map(|x| x * x).sum();
     }
     state.base.quaternion = q;
     state.base.rate = w;

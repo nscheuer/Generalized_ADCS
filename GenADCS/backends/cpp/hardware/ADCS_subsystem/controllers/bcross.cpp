@@ -10,7 +10,7 @@ namespace omni::hardware::controllers {
 void bcross_step(double gain,
                  const Eigen::Ref<const Eigen::VectorXd> &readings,
                  const SensorConfig &sensor_config,
-                 const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+                 const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
                  const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
                  Eigen::Ref<Eigen::VectorXd> dipole_commands) {
   const auto [ok_mag, b_body] =
@@ -27,7 +27,7 @@ void bcross_step(double gain,
     return;
   }
   const Eigen::Vector3d dipole_body = (gain / b_sq) * w_body.cross(b_body);
-  allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+  allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
 }
 
 BCross::BCross(double gain) : gain_(gain) {

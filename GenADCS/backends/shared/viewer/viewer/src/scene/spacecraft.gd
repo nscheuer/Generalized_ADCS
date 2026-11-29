@@ -395,7 +395,7 @@ func update_articulation(frame: Dictionary) -> void:
 	var speeds: PackedFloat64Array = frame["wheel_speed"]
 	for key: Array in wheel_nodes:
 		var i: int = key[0]
-		if i >= speeds.size():
+		if i >= speeds.size() or is_nan(speeds[i]):
 			continue
 		# Cap the displayed rate below ~1/3 turn per frame so spin never aliases backwards.
 		var w := clampf(speeds[i], -20.0, 20.0)

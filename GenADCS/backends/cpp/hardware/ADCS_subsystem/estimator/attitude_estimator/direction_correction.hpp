@@ -80,8 +80,12 @@ inline DirectionCorrection correct_direction(const State &prior,
                 direction_prediction(sensor, minus)) /
                (2 * epsilon);
   }
+  if (!h.allFinite())
+    throw std::invalid_argument("direction Jacobian is non-finite");
   const Eigen::VectorXd expected =
       direction_prediction(sensor, prior.quaternion);
+  if (!expected.allFinite() || !observed.allFinite())
+    throw std::invalid_argument("direction prediction or observation is non-finite");
   Eigen::VectorXd residual = observed - expected;
   if (sensor.code == 4 || sensor.code == 5)
     for (int i = 0; i < width; ++i)

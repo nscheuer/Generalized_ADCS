@@ -1,6 +1,7 @@
 #include "simulation_sampling.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -35,7 +36,8 @@ SimulationSampler::SimulationSampler(
   }
   std::map<std::string, int> offsets;
   int total = 0;
-  for (const auto &sensor : sensors) {
+  for (std::size_t sensor_idx = 0; sensor_idx < sensors.size(); ++sensor_idx) {
+    const auto &sensor = sensors[sensor_idx];
     std::visit(
         [&](const auto &device) {
           using T = std::decay_t<decltype(device)>;
@@ -88,6 +90,7 @@ SimulationSampler::SimulationSampler(
             return;
           else {
             entry.offset = total;
+            entry.sensor_index = static_cast<int>(sensor_idx);
             entry.enabled = device.enabled;
             for (int i = 0; i < 4; ++i) {
               entry.orientation[i] = device.orientation[i];
@@ -155,29 +158,33 @@ void SimulationSampler::sample(const Vector &state, double time,
     else if (device.code == 5)
       device.reference = -pos;
   }
-  if (ekf_)
-    est::AttitudeEKF::update_sample(estimate_, estimator_->acceleration_psd,
-                                    time - previous_time_, state, readings_,
-                                    devices_, scratch_, 0);
-  else if (ukf_)
-    est::AttitudeSequentialUKF::update_sample(
-        estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-        readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
-        ukf_->kappa);
-  else if (batched_ukf_)
-    est::AttitudeBatchedUKF::update_sample(
-        estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-        readings_, devices_, scratch_, 0, batched_ukf_->alpha,
-        batched_ukf_->beta, batched_ukf_->kappa);
-  else if (srukf_)
-    est::AttitudeSequentialSRUKF::update_sample(
-        estimate_, estimator_->acceleration_psd, time - previous_time_, state,
-        readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
-        srukf_->kappa);
-  else
-    est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
-                                     time - previous_time_, state, readings_,
-                                     devices_, scratch_, 0);
+  try {
+    if (ekf_)
+      est::AttitudeEKF::update_sample(estimate_, estimator_->acceleration_psd,
+                                      time - previous_time_, state, readings_,
+                                      devices_, scratch_, 0);
+    else if (ukf_)
+      est::AttitudeSequentialUKF::update_sample(
+          estimate_, estimator_->acceleration_psd, time - previous_time_, state,
+          readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
+          ukf_->kappa);
+    else if (batched_ukf_)
+      est::AttitudeBatchedUKF::update_sample(
+          estimate_, estimator_->acceleration_psd, time - previous_time_, state,
+          readings_, devices_, scratch_, 0, batched_ukf_->alpha,
+          batched_ukf_->beta, batched_ukf_->kappa);
+    else if (srukf_)
+      est::AttitudeSequentialSRUKF::update_sample(
+          estimate_, estimator_->acceleration_psd, time - previous_time_, state,
+          readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
+          srukf_->kappa);
+    else
+      est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
+                                       time - previous_time_, state, readings_,
+                                       devices_, scratch_, 0);
+  } catch (const std::invalid_argument &e) {
+    std::cerr << "WARNING: estimator update skipped (" << e.what() << ")\n";
+  }
   previous_time_ = time;
 }
 void SimulationSampler::record(Eigen::Index row) {
@@ -186,8 +193,11 @@ void SimulationSampler::record(Eigen::Index row) {
 }
 void SimulationSampler::set_sensor_enabled(const std::vector<bool> &enabled) {
   sensors_.set_enabled(enabled);
-  for (std::size_t i = 0; i < devices_.size() && i < enabled.size(); ++i) {
-    devices_[i].enabled = enabled[i];
+  for (auto &device : devices_) {
+    if (device.sensor_index >= 0 &&
+        static_cast<std::size_t>(device.sensor_index) < enabled.size()) {
+      device.enabled = enabled[device.sensor_index];
+    }
   }
 }
 } // namespace omni::propagation

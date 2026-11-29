@@ -17,14 +17,37 @@ namespace omni::hardware::controllers {
 
 namespace {
 
+Eigen::MatrixXd compute_pinv_3xm(const Eigen::MatrixXd &mat) {
+  const Eigen::Index m = mat.cols();
+  if (m == 0) {
+    return Eigen::MatrixXd::Zero(0, 3);
+  }
+  Eigen::JacobiSVD<Eigen::MatrixXd> svd(
+      mat, Eigen::ComputeFullU | Eigen::ComputeFullV);
+  const Eigen::VectorXd &s = svd.singularValues();
+  const double tol =
+      (s.size() > 0)
+          ? 1e-15 * static_cast<double>(std::max<Eigen::Index>(3, m)) * s[0]
+          : 0.0;
+  Eigen::MatrixXd s_pinv = Eigen::MatrixXd::Zero(m, 3);
+  for (Eigen::Index i = 0; i < s.size(); ++i) {
+    if (s[i] > tol) {
+      s_pinv(i, i) = 1.0 / s[i];
+    }
+  }
+  return svd.matrixV() * s_pinv * svd.matrixU().transpose();
+}
+
 void compute_allocation_matrices(
     const Eigen::MatrixXd &a_mat, Eigen::MatrixXd &a_pinv,
-    Eigen::MatrixXd &null_proj, Eigen::MatrixXd &null_basis) {
-  const Eigen::Index n_w = a_mat.cols();
-  if (n_w == 0) {
+    Eigen::MatrixXd &null_proj, Eigen::MatrixXd &null_basis,
+    Eigen::Index &null_dim) {
+  const Eigen::Index k = a_mat.cols();
+  if (k == 0) {
     a_pinv = Eigen::MatrixXd::Zero(0, 3);
     null_proj = Eigen::MatrixXd::Zero(0, 0);
     null_basis = Eigen::MatrixXd::Zero(0, 0);
+    null_dim = 0;
     return;
   }
   Eigen::JacobiSVD<Eigen::MatrixXd> svd(
@@ -32,10 +55,9 @@ void compute_allocation_matrices(
   const Eigen::VectorXd &s = svd.singularValues();
   const double tol_pinv =
       (s.size() > 0)
-          ? 1e-15 * static_cast<double>(std::max(a_mat.rows(), a_mat.cols())) *
-                s[0]
+          ? 1e-15 * static_cast<double>(std::max<Eigen::Index>(3, k)) * s[0]
           : 0.0;
-  Eigen::MatrixXd s_pinv = Eigen::MatrixXd::Zero(n_w, 3);
+  Eigen::MatrixXd s_pinv = Eigen::MatrixXd::Zero(k, 3);
   Eigen::Index rank = 0;
   for (Eigen::Index i = 0; i < s.size(); ++i) {
     if (s[i] > tol_pinv) {
@@ -46,9 +68,9 @@ void compute_allocation_matrices(
     }
   }
   a_pinv = svd.matrixV() * s_pinv * svd.matrixU().transpose();
-  null_proj = Eigen::MatrixXd::Identity(n_w, n_w) - a_pinv * a_mat;
-  const Eigen::Index null_cols = n_w - rank;
-  null_basis = svd.matrixV().rightCols(null_cols);
+  null_proj = Eigen::MatrixXd::Identity(k, k) - a_pinv * a_mat;
+  null_dim = k - rank;
+  null_basis = svd.matrixV().rightCols(null_dim);
 }
 
 } // namespace
@@ -128,6 +150,7 @@ ControllerRuntime prepare_controllers(
   rt.kd = tbl.kd;
   rt.mtq_axes = mtq_axes;
   rt.mtq_max_dipole = mtq_max_dipole;
+  rt.mtq_pinv = compute_pinv_3xm(rt.mtq_axes.transpose());
 
   if (wheel_axes != nullptr) {
     rt.wheel_axes = *wheel_axes;
@@ -140,8 +163,20 @@ ControllerRuntime prepare_controllers(
     rt.wheel_max_torque = Eigen::VectorXd::Zero(0);
   }
 
-  compute_allocation_matrices(rt.wheel_axes.transpose(), rt.a_pinv,
-                              rt.null_proj, rt.null_basis);
+  const Eigen::Index n_w = rt.wheel_axes.rows();
+  rt.null_basis = Eigen::MatrixXd::Zero(n_w, n_w);
+  rt.null_dim = 0;
+  if (n_w > 0) {
+    Eigen::MatrixXd active_nb;
+    compute_allocation_matrices(rt.wheel_axes.transpose(), rt.a_pinv,
+                                rt.null_proj, active_nb, rt.null_dim);
+    if (rt.null_dim > 0) {
+      rt.null_basis.leftCols(rt.null_dim) = active_nb;
+    }
+  } else {
+    rt.a_pinv = Eigen::MatrixXd::Zero(0, 3);
+    rt.null_proj = Eigen::MatrixXd::Zero(0, 0);
+  }
 
   rt.total_inertia = (total_inertia != nullptr) ? *total_inertia
                                                 : Eigen::Matrix3d::Identity();
@@ -159,13 +194,37 @@ void sync_actuator_enable(const std::vector<bool> &rw_enabled,
                           ControllerRuntime &ctrl_rt,
                           Eigen::Ref<Eigen::VectorXd> wheel_commands,
                           Eigen::Ref<Eigen::VectorXd> dipole_commands) {
-  for (std::size_t i = 0; i < mtq_enabled.size(); ++i) {
-    const auto idx = static_cast<Eigen::Index>(i);
-    if (mtq_enabled[i]) {
-      ctrl_rt.mtq_max_dipole[idx] = base_mtq_max[idx];
-    } else {
-      ctrl_rt.mtq_max_dipole[idx] = 0.0;
-      dipole_commands[idx] = 0.0;
+  const std::size_t n_m = mtq_enabled.size();
+  if (n_m > 0) {
+    std::size_t active_mtqs = 0;
+    for (std::size_t i = 0; i < n_m; ++i) {
+      const auto idx = static_cast<Eigen::Index>(i);
+      if (mtq_enabled[i]) {
+        ctrl_rt.mtq_max_dipole[idx] = base_mtq_max[idx];
+        ++active_mtqs;
+      } else {
+        ctrl_rt.mtq_max_dipole[idx] = 0.0;
+        dipole_commands[idx] = 0.0;
+      }
+    }
+    ctrl_rt.mtq_pinv.setZero();
+    if (active_mtqs > 0) {
+      Eigen::MatrixXd m_active(3, static_cast<Eigen::Index>(active_mtqs));
+      std::vector<Eigen::Index> active_m_idx(active_mtqs);
+      Eigen::Index col = 0;
+      for (std::size_t i = 0; i < n_m; ++i) {
+        if (mtq_enabled[i]) {
+          const auto idx = static_cast<Eigen::Index>(i);
+          m_active.col(col) = ctrl_rt.mtq_axes.row(idx).transpose();
+          active_m_idx[static_cast<std::size_t>(col)] = idx;
+          ++col;
+        }
+      }
+      const Eigen::MatrixXd m_pinv_active = compute_pinv_3xm(m_active);
+      for (Eigen::Index c = 0; c < static_cast<Eigen::Index>(active_mtqs); ++c) {
+        ctrl_rt.mtq_pinv.row(active_m_idx[static_cast<std::size_t>(c)]) =
+            m_pinv_active.row(c);
+      }
     }
   }
 
@@ -185,42 +244,41 @@ void sync_actuator_enable(const std::vector<bool> &rw_enabled,
     }
   }
 
+  ctrl_rt.a_pinv.setZero();
+  ctrl_rt.null_proj.setZero();
+  ctrl_rt.null_basis.setZero();
   if (active_wheels == 0) {
-    ctrl_rt.a_pinv.setZero();
-    ctrl_rt.null_proj.setZero();
-    if (ctrl_rt.null_basis.size() > 0) {
-      ctrl_rt.null_basis.setZero();
-    }
+    ctrl_rt.null_dim = 0;
     return;
   }
 
-  Eigen::MatrixXd a_mat =
-      Eigen::MatrixXd::Zero(3, static_cast<Eigen::Index>(n_w));
+  Eigen::MatrixXd a_active(3, static_cast<Eigen::Index>(active_wheels));
+  std::vector<Eigen::Index> active_w_idx(active_wheels);
+  Eigen::Index col = 0;
   for (std::size_t i = 0; i < n_w; ++i) {
     if (rw_enabled[i]) {
       const auto idx = static_cast<Eigen::Index>(i);
-      a_mat.col(idx) = ctrl_rt.wheel_axes.row(idx).transpose();
+      a_active.col(col) = ctrl_rt.wheel_axes.row(idx).transpose();
+      active_w_idx[static_cast<std::size_t>(col)] = idx;
+      ++col;
     }
   }
 
-  Eigen::MatrixXd a_pinv;
-  Eigen::MatrixXd null_proj;
-  Eigen::MatrixXd full_null_basis;
-  compute_allocation_matrices(a_mat, a_pinv, null_proj, full_null_basis);
-  ctrl_rt.a_pinv = a_pinv;
-  ctrl_rt.null_proj = null_proj;
-  if (ctrl_rt.null_basis.cols() > 0) {
-    ctrl_rt.null_basis.setZero();
-    const Eigen::Index cols = ctrl_rt.null_basis.cols();
-    const Eigen::Index avail = full_null_basis.cols();
-    const Eigen::Index take = std::min(cols, avail);
-    for (Eigen::Index c = 0; c < take; ++c) {
-      for (std::size_t r = 0; r < n_w; ++r) {
-        if (rw_enabled[r]) {
-          ctrl_rt.null_basis(static_cast<Eigen::Index>(r), c) =
-              full_null_basis(static_cast<Eigen::Index>(r), c);
-        }
-      }
+  Eigen::MatrixXd a_pinv_act;
+  Eigen::MatrixXd null_proj_act;
+  Eigen::MatrixXd null_basis_act;
+  compute_allocation_matrices(a_active, a_pinv_act, null_proj_act,
+                              null_basis_act, ctrl_rt.null_dim);
+  for (std::size_t j = 0; j < active_wheels; ++j) {
+    const Eigen::Index r = active_w_idx[j];
+    const auto j_idx = static_cast<Eigen::Index>(j);
+    ctrl_rt.a_pinv.row(r) = a_pinv_act.row(j_idx);
+    for (std::size_t j2 = 0; j2 < active_wheels; ++j2) {
+      ctrl_rt.null_proj(r, active_w_idx[j2]) =
+          null_proj_act(j_idx, static_cast<Eigen::Index>(j2));
+    }
+    for (Eigen::Index c = 0; c < ctrl_rt.null_dim; ++c) {
+      ctrl_rt.null_basis(r, c) = null_basis_act(j_idx, c);
     }
   }
 }
@@ -256,7 +314,7 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
     wheel_commands.setZero();
     if (dipole_commands.size() > 0) {
       bdot_step(ctrl_rt.params(idx, 0), dt_ctrl, readings, sensor_config,
-                ctrl_rt.mtq_axes, ctrl_rt.mtq_max_dipole, ctrl_work,
+                ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole, ctrl_work,
                 dipole_commands);
     }
     return {nan_3, nan_q, nan_3, nan_3};
@@ -266,7 +324,7 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
     wheel_commands.setZero();
     if (dipole_commands.size() > 0) {
       bcross_step(ctrl_rt.params(idx, 0), readings, sensor_config,
-                  ctrl_rt.mtq_axes, ctrl_rt.mtq_max_dipole, dipole_commands);
+                  ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole, dipole_commands);
     }
     return {nan_3, nan_q, nan_3, nan_3};
   }
@@ -277,7 +335,7 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
       const Eigen::Vector3d tau_des = lovera_step(
           q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx],
           ctrl_rt.kd[ctrl_idx], ctrl_rt.params(idx, 0), readings,
-          sensor_config, ctrl_rt.mtq_axes, ctrl_rt.mtq_max_dipole,
+          sensor_config, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
           dipole_commands);
       return {nan_3, q_goal, w_goal, tau_des};
     }
@@ -289,7 +347,7 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
     if (dipole_commands.size() > 0) {
       const Eigen::Vector3d tau_des = wisniewski_step(
           q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx],
-          ctrl_rt.kd[ctrl_idx], readings, sensor_config, ctrl_rt.mtq_axes,
+          ctrl_rt.kd[ctrl_idx], readings, sensor_config, ctrl_rt.mtq_pinv,
           ctrl_rt.mtq_max_dipole, dipole_commands);
       return {nan_3, q_goal, w_goal, tau_des};
     }
@@ -305,7 +363,7 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
           q, omega, q_goal, ctrl_rt.total_inertia, axis,
           ctrl_rt.params(idx, 3), ctrl_rt.params(idx, 4),
           ctrl_rt.params(idx, 5), ctrl_rt.params(idx, 6),
-          ctrl_rt.params(idx, 7), readings, sensor_config, ctrl_rt.mtq_axes,
+          ctrl_rt.params(idx, 7), readings, sensor_config, ctrl_rt.mtq_pinv,
           ctrl_rt.mtq_max_dipole, dipole_commands);
       return {nan_3, q_goal, w_goal, tau_des};
     }
@@ -316,13 +374,14 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
     return attitude_controller_step(
         q, omega, q_goal, w_goal, wheel_momenta, ctrl_rt.total_inertia,
         ctrl_rt.bus_inertia, ctrl_rt.wheel_axes, ctrl_rt.wheel_max_torque,
-        ctrl_rt.a_pinv, ctrl_rt.null_basis, ctrl_rt.null_proj,
+        ctrl_rt.a_pinv, ctrl_rt.null_basis.leftCols(ctrl_rt.null_dim),
+        ctrl_rt.null_proj,
         static_cast<int>(ctrl_rt.params(idx, 0)),
         static_cast<int>(ctrl_rt.params(idx, 1)),
         static_cast<int>(ctrl_rt.params(idx, 2)),
         static_cast<int>(ctrl_rt.params(idx, 3)), ctrl_rt.kp[ctrl_idx],
         ctrl_rt.kd[ctrl_idx], ctrl_rt.params(idx, 4), ctrl_rt.params(idx, 5),
-        ctrl_rt.params(idx, 6), readings, sensor_config, ctrl_rt.mtq_axes,
+        ctrl_rt.params(idx, 6), readings, sensor_config, ctrl_rt.mtq_pinv,
         ctrl_rt.mtq_max_dipole, wheel_commands, dipole_commands);
   }
 

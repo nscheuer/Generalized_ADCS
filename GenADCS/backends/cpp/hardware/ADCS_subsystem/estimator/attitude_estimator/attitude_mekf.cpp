@@ -2,6 +2,7 @@
 #include "direction_correction.hpp"
 #include <Eigen/Geometry>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 
@@ -138,25 +139,30 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
     if (!value.allFinite()) {
       continue;
     }
-    if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-        sensor.code == 5) {
-      if (!direction_prediction(sensor, current.quaternion).allFinite())
+    try {
+      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
+          sensor.code == 5) {
+        if (!direction_prediction(sensor, current.quaternion).allFinite())
+          continue;
+        current = correct_direction(current, sensor, value).state;
         continue;
-      current = correct_direction(current, sensor, value).state;
-      continue;
-    }
-    const Q mount =
-        (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-    const Eigen::Matrix3d noise =
-        sensor.noise_cholesky * sensor.noise_cholesky.transpose();
-    if (sensor.code == 0) {
-      current = correct_gyro(current, value.head<3>() - sensor.bias,
-                             mount.toRotationMatrix(), noise)
-                    .state;
-    } else {
-      current =
-          correct_star_tracker(current, value.head<4>(), vec(mount), noise)
-              .state;
+      }
+      const Q mount =
+          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      const Eigen::Matrix3d noise =
+          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      if (sensor.code == 0) {
+        current = correct_gyro(current, value.head<3>() - sensor.bias,
+                               mount.toRotationMatrix(), noise)
+                      .state;
+      } else {
+        current =
+            correct_star_tracker(current, value.head<4>(), vec(mount), noise)
+                .state;
+      }
+    } catch (const std::invalid_argument &e) {
+      std::cerr << "WARNING: MEKF measurement update skipped (" << e.what()
+                << ")\n";
     }
   }
   return current;
@@ -262,56 +268,61 @@ void AttitudeMEKF::update_sample(State &current,
     if (!value.allFinite()) {
       continue;
     }
-    if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-        sensor.code == 5) {
-      if (!direction_prediction(sensor, current.quaternion).allFinite())
+    try {
+      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
+          sensor.code == 5) {
+        if (!direction_prediction(sensor, current.quaternion).allFinite())
+          continue;
+        const DirectionCorrection correction =
+            correct_direction(current, sensor, value);
+        const auto nan = std::numeric_limits<double>::quiet_NaN();
+        Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
+        Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
+        Eigen::Matrix3d covariance = Eigen::Matrix3d::Constant(nan);
+        Eigen::Matrix<double, 6, 3> gain =
+            Eigen::Matrix<double, 6, 3>::Constant(nan);
+        const int m = width;
+        innovation.head(m) = correction.innovation;
+        residual.head(m) = correction.residual;
+        covariance.topLeftCorner(m, m) = correction.innovation_covariance;
+        gain.leftCols(m) = correction.gain;
+        store("measurement_innovation", innovation);
+        store("measurement_innovation_covariance", covariance);
+        store("measurement_residual", residual);
+        store("kalman_gain", gain);
+        if (output.count("normalized_innovation_squared"))
+          scalar("normalized_innovation_squared",
+                 correction.innovation.dot(
+                     correction.innovation_covariance.ldlt().solve(
+                         correction.innovation)));
+        current = correction.state;
         continue;
-      const DirectionCorrection correction =
-          correct_direction(current, sensor, value);
-      const auto nan = std::numeric_limits<double>::quiet_NaN();
-      Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
-      Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
-      Eigen::Matrix3d covariance = Eigen::Matrix3d::Constant(nan);
-      Eigen::Matrix<double, 6, 3> gain =
-          Eigen::Matrix<double, 6, 3>::Constant(nan);
-      const int m = width;
-      innovation.head(m) = correction.innovation;
-      residual.head(m) = correction.residual;
-      covariance.topLeftCorner(m, m) = correction.innovation_covariance;
-      gain.leftCols(m) = correction.gain;
-      store("measurement_innovation", innovation);
-      store("measurement_innovation_covariance", covariance);
-      store("measurement_residual", residual);
-      store("kalman_gain", gain);
-      if (output.count("normalized_innovation_squared"))
+      }
+      const Q mount =
+          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      const Eigen::Matrix3d noise =
+          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      const Correction correction =
+          sensor.code == 0
+              ? correct_gyro(current, value.head<3>() - sensor.bias,
+                             mount.toRotationMatrix(), noise)
+              : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
+      store("measurement_innovation", correction.innovation);
+      store("measurement_innovation_covariance",
+            correction.innovation_covariance);
+      store("measurement_residual", correction.residual);
+      store("kalman_gain", correction.gain);
+      if (output.count("normalized_innovation_squared")) {
         scalar("normalized_innovation_squared",
                correction.innovation.dot(
                    correction.innovation_covariance.ldlt().solve(
                        correction.innovation)));
+      }
       current = correction.state;
-      continue;
+    } catch (const std::invalid_argument &e) {
+      std::cerr << "WARNING: MEKF measurement update skipped (" << e.what()
+                << ")\n";
     }
-    const Q mount =
-        (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-    const Eigen::Matrix3d noise =
-        sensor.noise_cholesky * sensor.noise_cholesky.transpose();
-    const Correction correction =
-        sensor.code == 0
-            ? correct_gyro(current, value.head<3>() - sensor.bias,
-                           mount.toRotationMatrix(), noise)
-            : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
-    store("measurement_innovation", correction.innovation);
-    store("measurement_innovation_covariance",
-          correction.innovation_covariance);
-    store("measurement_residual", correction.residual);
-    store("kalman_gain", correction.gain);
-    if (output.count("normalized_innovation_squared")) {
-      scalar("normalized_innovation_squared",
-             correction.innovation.dot(
-                 correction.innovation_covariance.ldlt().solve(
-                     correction.innovation)));
-    }
-    current = correction.state;
   }
   store("estimated_attitude", current.quaternion);
   store("estimated_rate", current.rate);
@@ -328,10 +339,11 @@ void AttitudeMEKF::update_sample(State &current,
     const auto solver = current.covariance.ldlt();
     if (solver.info() != Eigen::Success ||
         (solver.vectorD().array() == 0).any()) {
-      throw std::invalid_argument("estimator covariance is singular");
+      std::cerr << "WARNING: MEKF NEES skipped (estimator covariance is singular)\n";
+    } else {
+      scalar("normalized_estimation_error_squared",
+             error.dot(solver.solve(error)));
     }
-    scalar("normalized_estimation_error_squared",
-           error.dot(solver.solve(error)));
   }
 }
 } // namespace omni::hardware::estimator

@@ -138,10 +138,76 @@ void test_4_wheels_linfinity_and_hogan_schaub() {
   CHECK(wheel_h.norm() < 0.05 * h0_norm);
 }
 
+void test_mtq_pinv_and_rw_null_basis_generalizability() {
+  const double s3 = 1.0 / std::sqrt(3.0);
+  Eigen::MatrixXd mtq_axes(4, 3);
+  mtq_axes << 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, s3, s3, s3;
+  const Eigen::VectorXd base_mtq_max = Eigen::VectorXd::Constant(4, 10.0);
+
+  Eigen::MatrixXd wheel_axes(5, 3);
+  wheel_axes << 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, s3, s3, s3, s3,
+      -s3, s3;
+  const Eigen::VectorXd base_rw_max = Eigen::VectorXd::Constant(5, 0.2);
+
+  auto ctrl = std::make_shared<AttitudeController>(
+      std::make_shared<MRPFeedbackLinearized>(0.5, 1.4),
+      std::make_shared<Passthrough>(), std::make_shared<LInfinityAllocator>(),
+      std::make_shared<HoganSchaubManagement>(0.5, 0.0, 0.0));
+  ControllerTable table;
+  const std::size_t idx = table.register_controller(ctrl);
+  ControllerRuntime rt = prepare_controllers(
+      {}, {}, mtq_axes, base_mtq_max, &table, &wheel_axes, &base_rw_max);
+
+  CHECK(rt.mtq_pinv.rows() == 4 && rt.mtq_pinv.cols() == 3);
+  Eigen::VectorXd dipole_cmd = Eigen::VectorXd::Zero(4);
+  const Eigen::Vector3d desired(1.2, -0.7, 0.5);
+  allocate_dipoles(desired, rt.mtq_pinv, rt.mtq_max_dipole, dipole_cmd);
+  CHECK((mtq_axes.transpose() * dipole_cmd - desired).norm() < 1e-12);
+
+  CHECK(rt.null_basis.rows() == 5 && rt.null_basis.cols() == 5);
+  CHECK(rt.null_dim == 2);
+  const Eigen::MatrixXd nb = rt.null_basis.leftCols(rt.null_dim);
+  CHECK((wheel_axes.transpose() * nb).norm() < 1e-12);
+  CHECK((nb.transpose() * nb - Eigen::Matrix2d::Identity()).norm() < 1e-12);
+
+  std::vector<bool> rw_en = {true, false, true, false, true};
+  std::vector<bool> mtq_en = {true, true, true, false};
+  Eigen::VectorXd rw_cmd = Eigen::VectorXd::Ones(5);
+  sync_actuator_enable(rw_en, mtq_en, base_rw_max, base_mtq_max, rt, rw_cmd,
+                       dipole_cmd);
+  CHECK(rw_cmd[1] == 0.0 && rw_cmd[3] == 0.0);
+  CHECK(dipole_cmd[3] == 0.0);
+  CHECK(rt.null_dim == 0);
+  allocate_dipoles(desired, rt.mtq_pinv, rt.mtq_max_dipole, dipole_cmd);
+  CHECK(dipole_cmd[3] == 0.0);
+  CHECK((mtq_axes.topRows(3).transpose() * dipole_cmd.head(3) - desired).norm() <
+        1e-12);
+
+  SensorConfig sc;
+  Eigen::VectorXd ctrl_work = init_controller_work();
+  step_controller(idx, 0.05,
+                  Eigen::Vector4d(std::cos(0.1), std::sin(0.1), 0.0, 0.0),
+                  Eigen::Vector3d(0.05, -0.02, 0.01),
+                  Eigen::Vector4d(1.0, 0.0, 0.0, 0.0), Eigen::Vector3d::Zero(),
+                  Eigen::VectorXd::Constant(5, 0.1), Eigen::VectorXd::Zero(0),
+                  sc, rt, ctrl_work, rw_cmd, dipole_cmd);
+  CHECK(rw_cmd[1] == 0.0 && rw_cmd[3] == 0.0);
+
+  rw_en[3] = true;
+  sync_actuator_enable(rw_en, mtq_en, base_rw_max, base_mtq_max, rt, rw_cmd,
+                       dipole_cmd);
+  CHECK(rt.null_dim == 1);
+  CHECK(rt.null_basis.row(1).norm() < 1e-12);
+  const Eigen::MatrixXd nb1 = rt.null_basis.leftCols(1);
+  CHECK((wheel_axes.transpose() * nb1).norm() < 1e-12);
+  CHECK(std::abs(nb1.col(0).norm() - 1.0) < 1e-12);
+}
+
 } // namespace
 
 int main() {
   test_tracks_quaternion_goal();
   test_4_wheels_linfinity_and_hogan_schaub();
+  test_mtq_pinv_and_rw_null_basis_generalizability();
   return 0;
 }

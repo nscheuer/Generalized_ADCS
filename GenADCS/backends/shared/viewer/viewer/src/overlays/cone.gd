@@ -121,7 +121,7 @@ func update(ctx: Dictionary) -> void:
 	var frame: Dictionary = ctx.get("frame", {})
 	if _sensor_index >= 0 and frame.has("user_sensor_active"):
 		var arr: PackedFloat64Array = frame["user_sensor_active"]
-		if _sensor_index < arr.size():
+		if _sensor_index < arr.size() and not is_nan(arr[_sensor_index]):
 			is_active = arr[_sensor_index] >= 0.5
 	_mat.albedo_color = _active_color if is_active else _inactive_color
 	info = {"half_angle_rad": _half, "boresight_body": [_boresight.x, _boresight.y, _boresight.z], "active": is_active}

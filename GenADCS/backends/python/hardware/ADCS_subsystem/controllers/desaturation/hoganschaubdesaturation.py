@@ -36,7 +36,7 @@ def hogan_schaub_mtq_dump(
     target_momentum: float,
     readings: np.ndarray,
     sensor_config: SensorConfig,
-    mtq_axes: np.ndarray,
+    mtq_pinv: np.ndarray,
     mtq_max_dipole: np.ndarray,
     dipole_commands: np.ndarray,
 ) -> None:
@@ -59,7 +59,7 @@ def hogan_schaub_mtq_dump(
     for w in range(wheel_momenta.size):
         h_err_body += wheel_axes[w] * (wheel_momenta[w] - target_momentum)
     dipole_body = (mtq_gain / b_sq) * np.cross(h_err_body, b_body)
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands)
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands)
 
 
 @dataclass(slots=True)

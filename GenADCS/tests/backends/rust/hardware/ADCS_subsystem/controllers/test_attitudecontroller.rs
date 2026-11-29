@@ -270,3 +270,122 @@ fn test_attitude_controller_4_wheels_linfinity_and_hogan_schaub() {
     let h_final_norm = wheel_h.iter().map(|h| h * h).sum::<f64>().sqrt();
     assert!(h_final_norm < 0.05 * h0_norm);
 }
+
+#[test]
+fn test_mtq_pinv_and_rw_null_basis_generalizability() {
+    use crate::controllers::{allocate_dipoles, sync_actuator_enable};
+
+    let s3 = 1.0 / 3.0_f64.sqrt();
+    let mtq_axes = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [s3, s3, s3]];
+    let base_mtq_max = vec![10.0; 4];
+
+    let wheel_axes = vec![
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [s3, s3, s3],
+        [s3, -s3, s3],
+    ];
+    let base_rw_max = vec![0.2; 5];
+
+    let ctrl = AttitudeController::new(
+        Arc::new(MRPFeedbackLinearized::new(0.5, 1.4).unwrap()),
+        Some(Arc::new(Passthrough)),
+        Some(Arc::new(LInfinityAllocator)),
+        Some(Arc::new(HoganSchaubManagement::new(0.5, 0.0, 0.0).unwrap())),
+    );
+    let mut table = ControllerTable::new();
+    let idx = table.register_attitude(ctrl);
+    let mut rt = prepare_controllers(
+        &[],
+        &[],
+        mtq_axes.clone(),
+        base_mtq_max.clone(),
+        Some(&mut table),
+        Some(wheel_axes.clone()),
+        Some(base_rw_max.clone()),
+        None,
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(rt.mtq_pinv.nrows(), 4);
+    assert_eq!(rt.mtq_pinv.ncols(), 3);
+    let desired = [1.2, -0.7, 0.5];
+    let mut dipole_cmd = vec![0.0; 4];
+    allocate_dipoles(desired, &rt.mtq_pinv, &rt.mtq_max_dipole, &mut dipole_cmd);
+    let mut realized = [0.0; 3];
+    for (ax, &c) in mtq_axes.iter().zip(dipole_cmd.iter()) {
+        for r in 0..3 {
+            realized[r] += ax[r] * c;
+        }
+    }
+    for r in 0..3 {
+        assert!((realized[r] - desired[r]).abs() < 1e-12);
+    }
+
+    assert_eq!(rt.null_basis.nrows(), 5);
+    assert_eq!(rt.null_basis.ncols(), 5);
+    assert_eq!(rt.null_dim, 2);
+    let nb = rt.null_basis.columns(0, rt.null_dim);
+    for c in 0..2 {
+        for r in 0..3 {
+            let dot: f64 = (0..5).map(|w| wheel_axes[w][r] * nb[(w, c)]).sum();
+            assert!(dot.abs() < 1e-12);
+        }
+    }
+
+    let mut rw_en = vec![true, false, true, false, true];
+    let mtq_en = vec![true, true, true, false];
+    let mut rw_cmd = vec![1.0; 5];
+    sync_actuator_enable(
+        &rw_en,
+        &mtq_en,
+        &base_rw_max,
+        &base_mtq_max,
+        &mut rt,
+        &mut rw_cmd,
+        &mut dipole_cmd,
+    );
+    assert_eq!(rw_cmd[1], 0.0);
+    assert_eq!(rw_cmd[3], 0.0);
+    assert_eq!(dipole_cmd[3], 0.0);
+    assert_eq!(rt.null_dim, 0);
+
+    let sc = SensorConfig::default();
+    let mut ctrl_work = init_controller_work();
+    step_controller(
+        idx,
+        0.05,
+        [0.1_f64.cos(), 0.1_f64.sin(), 0.0, 0.0],
+        [0.05, -0.02, 0.01],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        &[0.1; 5],
+        &[],
+        &sc,
+        &rt,
+        &mut ctrl_work,
+        &mut rw_cmd,
+        &mut dipole_cmd,
+    );
+    assert_eq!(rw_cmd[1], 0.0);
+    assert_eq!(rw_cmd[3], 0.0);
+
+    rw_en[3] = true;
+    sync_actuator_enable(
+        &rw_en,
+        &mtq_en,
+        &base_rw_max,
+        &base_mtq_max,
+        &mut rt,
+        &mut rw_cmd,
+        &mut dipole_cmd,
+    );
+    assert_eq!(rt.null_dim, 1);
+    for c in 0..5 {
+        assert!(rt.null_basis[(1, c)].abs() < 1e-12);
+    }
+    let norm: f64 = (0..5).map(|w| rt.null_basis[(w, 0)].powi(2)).sum::<f64>().sqrt();
+    assert!((norm - 1.0).abs() < 1e-12);
+}

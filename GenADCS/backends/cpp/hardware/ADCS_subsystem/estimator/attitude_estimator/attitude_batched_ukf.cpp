@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <stdexcept>
 
@@ -445,7 +446,8 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     const auto solver = p_zz.ldlt();
     if (solver.info() != Eigen::Success ||
         (solver.vectorD().array().abs() < 1e-20).any()) {
-      throw std::invalid_argument("innovation covariance is singular");
+      std::cerr << "WARNING: batched UKF innovation covariance is singular; skipping measurement update\n";
+      return;
     }
     const CrossMat gain = solver.solve(p_xz.transpose()).transpose();
     const Vector6 delta = gain * res_all;
@@ -488,12 +490,14 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         const auto prior_solver = p_prior.ldlt();
         if (prior_solver.info() != Eigen::Success ||
             (prior_solver.vectorD().array().abs() < 1e-20).any()) {
-          throw std::invalid_argument("prior covariance is singular");
+          std::cerr << "WARNING: batched UKF prior covariance is singular; skipping post-residual diagnostic\n";
+          it->second.row(row).setConstant(nan);
+        } else {
+          const auto h_eff = prior_solver.solve(p_xz).transpose();
+          const ResBuf post_res = res_all - h_eff * delta;
+          it->second.row(row).setConstant(nan);
+          it->second.row(row).head(diag_w) = post_res.head(diag_w).transpose();
         }
-        const auto h_eff = prior_solver.solve(p_xz).transpose();
-        const ResBuf post_res = res_all - h_eff * delta;
-        it->second.row(row).setConstant(nan);
-        it->second.row(row).head(diag_w) = post_res.head(diag_w).transpose();
       }
       if (auto it = output->find("kalman_gain"); it != output->end()) {
         Eigen::Matrix<double, kDim, 3> block =
@@ -645,9 +649,10 @@ void AttitudeBatchedUKF::update_sample(
     const auto solver = p.ldlt();
     if (solver.info() != Eigen::Success ||
         (solver.vectorD().array() == 0.0).any()) {
-      throw std::invalid_argument("estimator covariance is singular");
+      std::cerr << "WARNING: batched UKF NEES skipped (estimator covariance is singular)\n";
+    } else {
+      it->second(row, 0) = error.dot(solver.solve(error));
     }
-    it->second(row, 0) = error.dot(solver.solve(error));
   }
 }
 

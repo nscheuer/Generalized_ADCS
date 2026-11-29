@@ -266,3 +266,137 @@ def test_control_and_goal_resultsformat_and_plots() -> None:
     import pytest
     with pytest.raises(ValueError, match="estimator"):
         AttitudeControlErrorPlot()._series(res)
+
+
+def test_mtq_pinv_allocation_generalizability_and_enable_toggle() -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
+        allocate_dipoles,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
+        prepare_controllers,
+        sync_actuator_enable,
+    )
+
+    # 4 non-orthogonal MTQs: 3 orthogonal + diagonal
+    s3 = 1.0 / np.sqrt(3.0)
+    mtq_axes = np.array(
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [s3, s3, s3]],
+        dtype=np.float64,
+    )
+    base_mtq_max = np.array([10.0, 10.0, 10.0, 10.0], dtype=np.float64)
+    rt = prepare_controllers([], [], mtq_axes, base_mtq_max.copy())
+    assert rt.mtq_pinv.shape == (4, 3)
+
+    desired = np.array([1.2, -0.7, 0.5], dtype=np.float64)
+    cmd = np.zeros(4, dtype=np.float64)
+    allocate_dipoles(desired, rt.mtq_pinv, rt.mtq_max_dipole, cmd)
+    np.testing.assert_allclose(mtq_axes.T @ cmd, desired, atol=1e-12)
+
+    # Disable MTQ 3 -> remaining 3 orthogonal MTQs must still realize desired exactly
+    mtq_en = np.array([True, True, True, False], dtype=np.bool_)
+    rw_en = np.zeros(0, dtype=np.bool_)
+    base_rw_max = np.zeros(0, dtype=np.float64)
+    rw_cmd = np.zeros(0, dtype=np.float64)
+    sync_actuator_enable(rw_en, mtq_en, base_rw_max, base_mtq_max, rt, rw_cmd, cmd)
+    assert cmd[3] == 0.0
+    assert np.allclose(rt.mtq_pinv[3, :], 0.0)
+    allocate_dipoles(desired, rt.mtq_pinv, rt.mtq_max_dipole, cmd)
+    assert cmd[3] == 0.0
+    np.testing.assert_allclose(mtq_axes[:3].T @ cmd[:3], desired, atol=1e-12)
+
+    # Non-orthogonal 2-MTQ layout (e.g. 60 deg apart in XY) -> exact in XY plane
+    mtq2 = np.array([[1.0, 0.0, 0.0], [0.5, np.sqrt(3.0) / 2.0, 0.0]], dtype=np.float64)
+    rt2 = prepare_controllers([], [], mtq2, np.array([10.0, 10.0]))
+    cmd2 = np.zeros(2, dtype=np.float64)
+    desired2 = np.array([0.8, 0.6, 0.0], dtype=np.float64)
+    allocate_dipoles(desired2, rt2.mtq_pinv, rt2.mtq_max_dipole, cmd2)
+    np.testing.assert_allclose(mtq2.T @ cmd2, desired2, atol=1e-12)
+
+
+def test_rw_null_basis_generalizability_and_disable_enable() -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
+        ControllerTable,
+        init_controller_work,
+        prepare_controllers,
+        step_controller,
+        sync_actuator_enable,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+        prepare_sensors,
+    )
+
+    s3 = 1.0 / np.sqrt(3.0)
+    # 5 wheels: 3 orthogonal + 2 redundant
+    wheel_axes = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [s3, s3, s3],
+            [s3, -s3, s3],
+        ],
+        dtype=np.float64,
+    )
+    base_rw_max = np.full(5, 0.2, dtype=np.float64)
+    ctrl = AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=0.5, kd=1.4),
+        allocator=LInfinityAllocator(),
+        desaturation=HoganSchaubManagement(gain=0.5, target_momentum=0.0),
+    )
+    tbl = ControllerTable()
+    idx = tbl.register(ctrl)
+    rt = prepare_controllers(
+        [],
+        [],
+        np.zeros((0, 3), dtype=np.float64),
+        np.zeros(0, dtype=np.float64),
+        table=tbl,
+        wheel_axes=wheel_axes,
+        wheel_max_torque=base_rw_max.copy(),
+    )
+    assert rt.null_basis.shape == (5, 5)
+    assert int(rt.null_dim[0]) == 2
+    nb = rt.null_basis[:, : int(rt.null_dim[0])]
+    np.testing.assert_allclose(wheel_axes.T @ nb, 0.0, atol=1e-12)
+    np.testing.assert_allclose(nb.T @ nb, np.eye(2), atol=1e-12)
+
+    # Disable wheels 1 and 3 -> 3 active wheels (0, 2, 4), rank 3, null_dim = 0
+    rw_en = np.array([True, False, True, False, True], dtype=np.bool_)
+    mtq_en = np.zeros(0, dtype=np.bool_)
+    base_mtq_max = np.zeros(0, dtype=np.float64)
+    rw_cmd = np.ones(5, dtype=np.float64)
+    mtq_cmd = np.zeros(0, dtype=np.float64)
+    sync_actuator_enable(rw_en, mtq_en, base_rw_max, base_mtq_max, rt, rw_cmd, mtq_cmd)
+    assert rw_cmd[1] == 0.0 and rw_cmd[3] == 0.0
+    assert int(rt.null_dim[0]) == 0
+    assert np.allclose(rt.null_basis, 0.0)
+
+    # Step controller -> disabled wheels must stay at 0.0 torque
+    sc = prepare_sensors([], Environment(planetary_body=Earth()))
+    work = init_controller_work()
+    step_controller(
+        idx,
+        0.05,
+        np.array([np.cos(0.1), np.sin(0.1), 0.0, 0.0]),
+        np.array([0.05, -0.02, 0.01]),
+        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.zeros(3),
+        np.array([0.1, 0.2, -0.1, 0.3, -0.2]),
+        np.zeros(0),
+        sc,
+        rt,
+        work,
+        rw_cmd,
+        mtq_cmd,
+    )
+    assert rw_cmd[1] == 0.0
+    assert rw_cmd[3] == 0.0
+
+    # Re-enable wheel 3 -> 4 active wheels (0, 2, 3, 4), rank 3, null_dim = 1
+    rw_en[3] = True
+    sync_actuator_enable(rw_en, mtq_en, base_rw_max, base_mtq_max, rt, rw_cmd, mtq_cmd)
+    assert int(rt.null_dim[0]) == 1
+    assert np.allclose(rt.null_basis[1, :], 0.0)
+    nb1 = rt.null_basis[:, :1]
+    np.testing.assert_allclose(wheel_axes.T @ nb1, 0.0, atol=1e-12)
+    np.testing.assert_allclose(nb1.T @ nb1, np.eye(1), atol=1e-12)

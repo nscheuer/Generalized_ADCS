@@ -11,7 +11,7 @@ use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::direction_prediction;
 
 pub const COVARIANCE_SIZE: usize = 6;
-const MAX_BATCH_MEAS: usize = 64;
+const MAX_BATCH_MEAS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeBatchedUKF {
@@ -44,47 +44,49 @@ impl AttitudeBatchedUKF {
     }
 }
 
-fn invert_submatrix<const N: usize>(mat: &[[f64; N]; N], n: usize) -> Option<[[f64; N]; N]> {
-    let mut a = [[0.0; N]; N];
-    let mut inv = [[0.0; N]; N];
+fn invert_submatrix(n: usize, read: impl Fn(usize, usize) -> f64) -> Option<Vec<f64>> {
+    let mut a = vec![0.0; n * n];
+    let mut inv = vec![0.0; n * n];
     for i in 0..n {
-        inv[i][i] = 1.0;
+        inv[i * n + i] = 1.0;
         for j in 0..n {
-            a[i][j] = mat[i][j];
+            a[i * n + j] = read(i, j);
         }
     }
     for col in 0..n {
         let mut pivot_row = col;
-        let mut max_val = a[col][col].abs();
-        for (row, a_row) in a.iter().enumerate().take(n).skip(col + 1) {
-            let val = a_row[col].abs();
+        let mut max_val = a[col * n + col].abs();
+        for row in (col + 1)..n {
+            let val = a[row * n + col].abs();
             if val > max_val {
                 max_val = val;
                 pivot_row = row;
             }
         }
-        let pivot = a[pivot_row][col];
+        let pivot = a[pivot_row * n + col];
         if !pivot.is_finite() || pivot.abs() < 1e-30 {
             return None;
         }
         if pivot_row != col {
-            a.swap(col, pivot_row);
-            inv.swap(col, pivot_row);
+            for j in 0..n {
+                a.swap(col * n + j, pivot_row * n + j);
+                inv.swap(col * n + j, pivot_row * n + j);
+            }
         }
-        let inv_pivot = 1.0 / a[col][col];
+        let inv_pivot = 1.0 / a[col * n + col];
         for j in 0..n {
-            a[col][j] *= inv_pivot;
-            inv[col][j] *= inv_pivot;
+            a[col * n + j] *= inv_pivot;
+            inv[col * n + j] *= inv_pivot;
         }
         for row in 0..n {
             if row == col {
                 continue;
             }
-            let factor = a[row][col];
+            let factor = a[row * n + col];
             if factor != 0.0 {
                 for j in 0..n {
-                    a[row][j] -= factor * a[col][j];
-                    inv[row][j] -= factor * inv[col][j];
+                    a[row * n + j] -= factor * a[col * n + j];
+                    inv[row * n + j] -= factor * inv[col * n + j];
                 }
             }
         }
@@ -114,7 +116,7 @@ fn step_impl(
 
     let mut dz_t = [[0.0; SIGMA_COUNT]; MAX_BATCH_MEAS];
     let mut res_all = [0.0; MAX_BATCH_MEAS];
-    let mut p_zz = [[0.0; MAX_BATCH_MEAS]; MAX_BATCH_MEAS];
+    let mut p_zz = vec![[0.0; MAX_BATCH_MEAS]; MAX_BATCH_MEAS];
     let mut m_total = 0usize;
 
     for i in 0..config.code.len() {
@@ -264,14 +266,16 @@ fn step_impl(
             }
         }
 
-        let sinv =
-            invert_submatrix(&p_zz, m_total).ok_or("innovation covariance is singular")?;
+        let Some(sinv) = invert_submatrix(m_total, |i, j| p_zz[i][j]) else {
+            eprintln!("WARNING: batched UKF innovation covariance is singular; skipping measurement update");
+            return Ok((q, w, p));
+        };
         let mut gain = [[0.0; MAX_BATCH_MEAS]; 6];
         for a in 0..6 {
             for b in 0..m_total {
                 let mut sum = 0.0;
                 for k in 0..m_total {
-                    sum += p_xz[a][k] * sinv[k][b];
+                    sum += p_xz[a][k] * sinv[k * m_total + b];
                 }
                 gain[a][b] = sum;
             }
@@ -336,29 +340,34 @@ fn step_impl(
             let mut nis = 0.0;
             for a in 0..m_total {
                 for b in 0..m_total {
-                    nis += res_all[a] * sinv[a][b] * res_all[b];
+                    nis += res_all[a] * sinv[a * m_total + b] * res_all[b];
                 }
             }
             out[55] = nis;
 
-            let p_prior_inv =
-                invert_submatrix(&p_prior, 6).ok_or("prior covariance is singular")?;
-            let mut p_inv_delta = [0.0; 6];
-            for k in 0..6 {
-                let mut sum = 0.0;
-                for c in 0..6 {
-                    sum += p_prior_inv[c][k] * delta[c];
-                }
-                p_inv_delta[k] = sum;
-            }
-            for a in 0..3 {
-                if a < diag_w {
-                    let mut h_delta = 0.0;
-                    for k in 0..6 {
-                        h_delta += p_xz[k][a] * p_inv_delta[k];
+            if let Some(p_prior_inv) = invert_submatrix(6, |i, j| p_prior[i][j]) {
+                let mut p_inv_delta = [0.0; 6];
+                for k in 0..6 {
+                    let mut sum = 0.0;
+                    for c in 0..6 {
+                        sum += p_prior_inv[c * 6 + k] * delta[c];
                     }
-                    out[57 + a] = res_all[a] - h_delta;
-                } else {
+                    p_inv_delta[k] = sum;
+                }
+                for a in 0..3 {
+                    if a < diag_w {
+                        let mut h_delta = 0.0;
+                        for k in 0..6 {
+                            h_delta += p_xz[k][a] * p_inv_delta[k];
+                        }
+                        out[57 + a] = res_all[a] - h_delta;
+                    } else {
+                        out[57 + a] = f64::NAN;
+                    }
+                }
+            } else {
+                eprintln!("WARNING: batched UKF prior covariance is singular; skipping post-residual diagnostic");
+                for a in 0..3 {
                     out[57 + a] = f64::NAN;
                 }
             }
@@ -454,16 +463,23 @@ pub fn step_diagnostics(
             truth[5] - w[1],
             truth[6] - w[2],
         ];
-        let l = cholesky6(p).map_err(|_| "estimator covariance is not positive definite")?;
-        let mut z = [0.0; 6];
-        for a in 0..6 {
-            let mut sum = error[a];
-            for b in 0..a {
-                sum -= l[a][b] * z[b];
+        match cholesky6(p) {
+            Ok(l) => {
+                let mut z = [0.0; 6];
+                for a in 0..6 {
+                    let mut sum = error[a];
+                    for b in 0..a {
+                        sum -= l[a][b] * z[b];
+                    }
+                    z[a] = sum / l[a][a];
+                }
+                out[56] = z.iter().map(|x| x * x).sum();
             }
-            z[a] = sum / l[a][a];
+            Err(msg) => {
+                eprintln!("WARNING: batched UKF NEES skipped ({msg})");
+                out[56] = f64::NAN;
+            }
         }
-        out[56] = z.iter().map(|x| x * x).sum();
     }
     state.base.quaternion = q;
     state.base.rate = w;

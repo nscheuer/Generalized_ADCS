@@ -26,7 +26,7 @@ attitude_controller_step(
     const Eigen::Matrix3d &kd, double desat_gain, double desat_target,
     double desat_mtq_gain, const Eigen::Ref<const Eigen::VectorXd> &readings,
     const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> wheel_commands,
     Eigen::Ref<Eigen::VectorXd> dipole_commands) {
@@ -67,7 +67,7 @@ attitude_controller_step(
   if (desat_kind == DESAT_HOGAN_SCHAUB) {
     u_0 = hogan_schaub_u0(wheel_momenta, desat_gain, desat_target);
     hogan_schaub_mtq_dump(wheel_momenta, wheel_axes, desat_mtq_gain,
-                          desat_target, readings, sensor_config, mtq_axes,
+                          desat_target, readings, sensor_config, mtq_pinv,
                           mtq_max_dipole, dipole_commands);
   } else {
     u_0 = Eigen::VectorXd::Zero(wheel_commands.size());

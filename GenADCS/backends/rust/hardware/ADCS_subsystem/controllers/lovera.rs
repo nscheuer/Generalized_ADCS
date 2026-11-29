@@ -1,3 +1,5 @@
+use nalgebra::DMatrix;
+
 use super::controller::{
     allocate_dipoles, cross3, magnetic_attitude_error, mat3_vec, read_first_sensor_body,
     Controller, SensorConfig, CTRL_LOVERA,
@@ -15,7 +17,7 @@ pub fn step(
     epsilon: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
-    mtq_axes: &[[f64; 3]],
+    mtq_pinv: &DMatrix<f64>,
     mtq_max_dipole: &[f64],
     dipole_commands: &mut [f64],
 ) -> [f64; 3] {
@@ -41,7 +43,7 @@ pub fn step(
     ];
     let cross = cross3(b_body, tau_des);
     let dipole_body = [cross[0] / b_sq, cross[1] / b_sq, cross[2] / b_sq];
-    allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+    allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
     tau_des
 }
 

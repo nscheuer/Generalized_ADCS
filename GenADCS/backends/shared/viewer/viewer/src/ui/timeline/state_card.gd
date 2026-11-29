@@ -74,10 +74,13 @@ func show_at(wanted: bool, t: float, frame: Dictionary, lanes_at: Dictionary) ->
 	var d := Att.describe(frame)
 	_title.text = (TF.utc(epoch + t, 1) + " UTC") if not is_nan(epoch) else TF.elapsed(t, 1)
 	_sub.text = TF.elapsed(t, 1)
-	var rpy: Array = d["rpy_lvlh_deg"]
+	var rpy: Variant = d.get("rpy_lvlh_deg")
 	var q: Array = d["q_gcrs_body"]
 	var w: Array = d["w_body_deg_s"]
-	_values["Roll / pitch / yaw"].text = "%+.2f°  %+.2f°  %+.2f°   (vs LVLH)" % [rpy[0], rpy[1], rpy[2]]
+	if rpy is Array and rpy.size() == 3 and not is_nan(float(rpy[0])):
+		_values["Roll / pitch / yaw"].text = "%+.2f°  %+.2f°  %+.2f°   (vs LVLH)" % [rpy[0], rpy[1], rpy[2]]
+	else:
+		_values["Roll / pitch / yaw"].text = "—   (LVLH unavailable)"
 	_values["Quaternion"].text = "%+.4f  %+.4f  %+.4f  %+.4f" % [q[0], q[1], q[2], q[3]]
 	_values["Body rate"].text = "%+.3f  %+.3f  %+.3f  °/s" % [w[0], w[1], w[2]]
 	var pe: Variant = d.get("pointing_err_deg")

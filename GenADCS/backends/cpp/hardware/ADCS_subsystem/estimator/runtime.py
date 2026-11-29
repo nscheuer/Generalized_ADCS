@@ -24,20 +24,45 @@ def sample_estimator(times, vectors, rows, adcs, interval, format):
         'measurement_residual', 'kalman_gain') if getattr(format, name, False)}
     devices, blocks, offsets = [], [], {}
     total = 0
+    _SENSOR_MAP = {
+        'Gyroscope': ('gyroscope_reading', 3, 0),
+        'Magnetometer': ('magnetometer_reading', 3, 1),
+        'AutonomousStarTracker': ('autonomous_star_tracker_reading', 4, 2),
+        'CoarseSunSensor': ('coarse_sun_sensor_reading', 1, 3),
+        'FineSunSensor': ('fine_sun_sensor_reading', 2, 4),
+        'FineEarthSensor': ('fine_earth_sensor_reading', 2, 5),
+    }
     for sensor in adcs.sensors:
         name = type(sensor).__name__
-        if name not in ('Gyroscope', 'AutonomousStarTracker'):
+        spec = _SENSOR_MAP.get(name)
+        if spec is None:
             continue
-        field, width, code = (('gyroscope_reading', 3, 0) if name == 'Gyroscope'
-                              else ('autonomous_star_tracker_reading', 4, 2))
+        field, width, code = spec
         offset = offsets.get(field, 0)
         offsets[field] = offset + width
         native = Sensor()
         native.code = code
         native.orientation = sensor.orientation
         native.misalignment = sensor.misalignment
-        native.bias = sensor.bias
-        native.noise_cholesky = sensor.noise_cholesky
+        if code == 3:
+            native.bias = np.array([float(sensor.bias), 0.0, 0.0])
+            native.normal = sensor.normal
+            native.sensitivity = float(sensor.sensitivity)
+            native.saturation = float(sensor.saturation_value)
+            native.noise_std = float(sensor.noise_std)
+        elif code in (4, 5):
+            native.bias = np.array([float(sensor.bias[0]), float(sensor.bias[1]), 0.0])
+            nc = np.zeros((3, 3))
+            nc[:2, :2] = sensor.noise_cholesky
+            native.noise_cholesky = nc
+            native.fov = sensor.fov_half_angles
+        elif code == 2:
+            native.noise_cholesky = sensor.noise_cholesky
+        else:
+            native.bias = sensor.bias
+            native.noise_cholesky = sensor.noise_cholesky
+            if code == 1:
+                native.saturation = float(sensor.saturation_value)
         native.enabled = sensor.enabled
         native.offset = total
         total += width

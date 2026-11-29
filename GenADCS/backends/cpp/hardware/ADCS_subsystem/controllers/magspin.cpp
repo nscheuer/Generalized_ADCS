@@ -17,7 +17,7 @@ Eigen::Vector3d magspin_step(
     double tol_p, double k, double max_dipole,
     const Eigen::Ref<const Eigen::VectorXd> &readings,
     const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> dipole_commands) {
   const double nan_val = std::numeric_limits<double>::quiet_NaN();
@@ -86,7 +86,7 @@ Eigen::Vector3d magspin_step(
 
   const Eigen::Vector3d dipole_body =
       mu_limit * alpha * (mu_raw / mu_raw_norm);
-  allocate_dipoles(dipole_body, mtq_axes, mtq_max_dipole, dipole_commands);
+  allocate_dipoles(dipole_body, mtq_pinv, mtq_max_dipole, dipole_commands);
   return dipole_body.cross(b_body);
 }
 

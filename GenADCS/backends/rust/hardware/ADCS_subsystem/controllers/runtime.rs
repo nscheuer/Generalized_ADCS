@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use nalgebra::{DMatrix, SymmetricEigen};
+use nalgebra::DMatrix;
 
 use super::attitude_controller::{step as attitude_step, AttitudeController};
 use super::bcross::step as bcross_step;
@@ -16,46 +16,66 @@ use super::wisniewski::step as wisniewski_step;
 
 pub const CTRL_PARAM_WIDTH: usize = 8;
 
+fn compute_pinv_3xm(mat: &DMatrix<f64>) -> DMatrix<f64> {
+    let m = mat.ncols();
+    if m == 0 {
+        return DMatrix::zeros(0, 3);
+    }
+    let svd = mat.clone().svd(true, true);
+    let u = svd.u.expect("SVD U");
+    let v_t = svd.v_t.expect("SVD V^T");
+    let s = &svd.singular_values;
+    let tol = if !s.is_empty() {
+        1e-15 * (m.max(3) as f64) * s[0]
+    } else {
+        0.0
+    };
+    let mut s_pinv = DMatrix::zeros(m, 3);
+    for i in 0..s.len() {
+        if s[i] > tol {
+            s_pinv[(i, i)] = 1.0 / s[i];
+        }
+    }
+    v_t.transpose() * s_pinv * u.transpose()
+}
+
 fn compute_allocation_matrices(
     a_mat: &DMatrix<f64>,
-) -> (DMatrix<f64>, DMatrix<f64>, DMatrix<f64>) {
-    let n_w = a_mat.ncols();
-    if n_w == 0 {
+) -> (DMatrix<f64>, DMatrix<f64>, DMatrix<f64>, usize) {
+    let k = a_mat.ncols();
+    if k == 0 {
         return (
             DMatrix::zeros(0, 3),
             DMatrix::zeros(0, 0),
             DMatrix::zeros(0, 0),
+            0,
         );
     }
-    let a_pinv = a_mat
-        .clone()
-        .pseudo_inverse(1e-15)
-        .unwrap_or_else(|_| DMatrix::zeros(n_w, 3));
-    let null_proj = DMatrix::identity(n_w, n_w) - &a_pinv * a_mat;
-
-    // Orthonormal basis for null(A) via eigendecomposition of A^T A (symmetric n_w x n_w).
-    let ata = a_mat.transpose() * a_mat;
-    let eig = SymmetricEigen::new(ata);
-    let max_lam = eig
-        .eigenvalues
-        .iter()
-        .copied()
-        .fold(0.0_f64, f64::max);
-    let lam_tol = 1e-12 * max_lam.max(1.0);
-    let mut null_cols = Vec::new();
-    for (idx, &lam) in eig.eigenvalues.iter().enumerate() {
-        if lam <= lam_tol {
-            null_cols.push(idx);
+    let svd = a_mat.clone().svd(true, true);
+    let u = svd.u.expect("SVD U");
+    let v_t = svd.v_t.expect("SVD V^T");
+    let s = &svd.singular_values;
+    let tol_pinv = if !s.is_empty() {
+        1e-15 * (k.max(3) as f64) * s[0]
+    } else {
+        0.0
+    };
+    let mut s_pinv = DMatrix::zeros(k, 3);
+    let mut rank = 0usize;
+    for i in 0..s.len() {
+        if s[i] > tol_pinv {
+            s_pinv[(i, i)] = 1.0 / s[i];
+        }
+        if s[i] > 1e-12 {
+            rank += 1;
         }
     }
-    let mut null_basis = DMatrix::zeros(n_w, null_cols.len());
-    for (col_out, &col_eig) in null_cols.iter().enumerate() {
-        for r in 0..n_w {
-            null_basis[(r, col_out)] = eig.eigenvectors[(r, col_eig)];
-        }
-    }
-
-    (a_pinv, null_proj, null_basis)
+    let v = v_t.transpose();
+    let a_pinv = &v * s_pinv * u.transpose();
+    let null_proj = DMatrix::identity(k, k) - &a_pinv * a_mat;
+    let null_dim = k - rank;
+    let null_basis = v.columns(rank, null_dim).into_owned();
+    (a_pinv, null_proj, null_basis, null_dim)
 }
 
 #[derive(Clone)]
@@ -138,10 +158,12 @@ pub struct ControllerRuntime {
     pub kd: Vec<Mat3>,
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
+    pub mtq_pinv: DMatrix<f64>,
     pub wheel_axes: Vec<[f64; 3]>,
     pub wheel_max_torque: Vec<f64>,
     pub a_pinv: DMatrix<f64>,
     pub null_basis: DMatrix<f64>,
+    pub null_dim: usize,
     pub null_proj: DMatrix<f64>,
     pub total_inertia: Mat3,
     pub bus_inertia: Mat3,
@@ -170,15 +192,28 @@ pub fn prepare_controllers(
     }
     let enabled = tbl.kinds.iter().any(|&k| k != CTRL_NONE);
 
-    let w_axes = wheel_axes.unwrap_or_default();
-    let w_max_t = wheel_max_torque.unwrap_or_default();
-    let n_w = w_axes.len();
-    let a_mat = if n_w > 0 {
-        DMatrix::from_fn(3, n_w, |r, c| w_axes[c][r])
+    let n_m = mtq_axes.len();
+    let m_mat = if n_m > 0 {
+        DMatrix::from_fn(3, n_m, |r, c| mtq_axes[c][r])
     } else {
         DMatrix::zeros(3, 0)
     };
-    let (a_pinv, null_proj, null_basis) = compute_allocation_matrices(&a_mat);
+    let mtq_pinv = compute_pinv_3xm(&m_mat);
+
+    let w_axes = wheel_axes.unwrap_or_default();
+    let w_max_t = wheel_max_torque.unwrap_or_default();
+    let n_w = w_axes.len();
+    let mut null_basis = DMatrix::zeros(n_w, n_w);
+    let (a_pinv, null_proj, null_dim) = if n_w > 0 {
+        let a_mat = DMatrix::from_fn(3, n_w, |r, c| w_axes[c][r]);
+        let (ap, np, active_nb, nd) = compute_allocation_matrices(&a_mat);
+        if nd > 0 {
+            null_basis.columns_mut(0, nd).copy_from(&active_nb);
+        }
+        (ap, np, nd)
+    } else {
+        (DMatrix::zeros(0, 3), DMatrix::zeros(0, 0), 0)
+    };
 
     let t_iner = total_inertia.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     let b_iner = bus_inertia.unwrap_or(t_iner);
@@ -191,10 +226,12 @@ pub fn prepare_controllers(
         kd: tbl.kd.clone(),
         mtq_axes,
         mtq_max_dipole,
+        mtq_pinv,
         wheel_axes: w_axes,
         wheel_max_torque: w_max_t,
         a_pinv,
         null_basis,
+        null_dim,
         null_proj,
         total_inertia: t_iner,
         bus_inertia: b_iner,
@@ -214,12 +251,29 @@ pub fn sync_actuator_enable(
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
 ) {
-    for (i, &en) in mtq_enabled.iter().enumerate() {
-        if en {
-            ctrl_rt.mtq_max_dipole[i] = base_mtq_max[i];
-        } else {
-            ctrl_rt.mtq_max_dipole[i] = 0.0;
-            dipole_commands[i] = 0.0;
+    let n_m = mtq_enabled.len();
+    if n_m > 0 {
+        let mut active_m_idx = Vec::with_capacity(n_m);
+        for (i, &en) in mtq_enabled.iter().enumerate() {
+            if en {
+                ctrl_rt.mtq_max_dipole[i] = base_mtq_max[i];
+                active_m_idx.push(i);
+            } else {
+                ctrl_rt.mtq_max_dipole[i] = 0.0;
+                dipole_commands[i] = 0.0;
+            }
+        }
+        ctrl_rt.mtq_pinv.fill(0.0);
+        if !active_m_idx.is_empty() {
+            let m_active = DMatrix::from_fn(3, active_m_idx.len(), |r, c| {
+                ctrl_rt.mtq_axes[active_m_idx[c]][r]
+            });
+            let m_pinv_active = compute_pinv_3xm(&m_active);
+            for (c, &r_idx) in active_m_idx.iter().enumerate() {
+                for j in 0..3 {
+                    ctrl_rt.mtq_pinv[(r_idx, j)] = m_pinv_active[(c, j)];
+                }
+            }
         }
     }
 
@@ -227,45 +281,40 @@ pub fn sync_actuator_enable(
     if n_w == 0 {
         return;
     }
-    let mut active_wheels = 0usize;
+    let mut active_w_idx = Vec::with_capacity(n_w);
     for (i, &en) in rw_enabled.iter().enumerate() {
         if en {
             ctrl_rt.wheel_max_torque[i] = base_wheel_max[i];
-            active_wheels += 1;
+            active_w_idx.push(i);
         } else {
             ctrl_rt.wheel_max_torque[i] = 0.0;
             wheel_commands[i] = 0.0;
         }
     }
 
-    if active_wheels == 0 {
-        ctrl_rt.a_pinv.fill(0.0);
-        ctrl_rt.null_proj.fill(0.0);
-        ctrl_rt.null_basis.fill(0.0);
+    ctrl_rt.a_pinv.fill(0.0);
+    ctrl_rt.null_proj.fill(0.0);
+    ctrl_rt.null_basis.fill(0.0);
+    if active_w_idx.is_empty() {
+        ctrl_rt.null_dim = 0;
         return;
     }
 
-    let a_mat = DMatrix::from_fn(3, n_w, |r, c| {
-        if rw_enabled[c] {
-            ctrl_rt.wheel_axes[c][r]
-        } else {
-            0.0
-        }
+    let a_active = DMatrix::from_fn(3, active_w_idx.len(), |r, c| {
+        ctrl_rt.wheel_axes[active_w_idx[c]][r]
     });
-    let (a_pinv, null_proj, full_null_basis) = compute_allocation_matrices(&a_mat);
-    ctrl_rt.a_pinv = a_pinv;
-    ctrl_rt.null_proj = null_proj;
-    if ctrl_rt.null_basis.ncols() > 0 {
-        ctrl_rt.null_basis.fill(0.0);
-        let cols = ctrl_rt.null_basis.ncols();
-        let avail = full_null_basis.ncols();
-        let take = cols.min(avail);
-        for c in 0..take {
-            for (r, &en) in rw_enabled.iter().enumerate() {
-                if en {
-                    ctrl_rt.null_basis[(r, c)] = full_null_basis[(r, c)];
-                }
-            }
+    let (a_pinv_act, null_proj_act, null_basis_act, null_dim_val) =
+        compute_allocation_matrices(&a_active);
+    ctrl_rt.null_dim = null_dim_val;
+    for (j, &r) in active_w_idx.iter().enumerate() {
+        for c in 0..3 {
+            ctrl_rt.a_pinv[(r, c)] = a_pinv_act[(j, c)];
+        }
+        for (j2, &r2) in active_w_idx.iter().enumerate() {
+            ctrl_rt.null_proj[(r, r2)] = null_proj_act[(j, j2)];
+        }
+        for c in 0..null_dim_val {
+            ctrl_rt.null_basis[(r, c)] = null_basis_act[(j, c)];
         }
     }
 }
@@ -304,7 +353,7 @@ pub fn step_controller(
                 dt_ctrl,
                 readings,
                 sensor_config,
-                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 ctrl_work,
                 dipole_commands,
@@ -320,7 +369,7 @@ pub fn step_controller(
                 ctrl_rt.params[ctrl_idx][0],
                 readings,
                 sensor_config,
-                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             );
@@ -341,7 +390,7 @@ pub fn step_controller(
                 ctrl_rt.params[ctrl_idx][0],
                 readings,
                 sensor_config,
-                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             );
@@ -362,7 +411,7 @@ pub fn step_controller(
                 &ctrl_rt.kd[ctrl_idx],
                 readings,
                 sensor_config,
-                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             );
@@ -388,7 +437,7 @@ pub fn step_controller(
                 p[7],
                 readings,
                 sensor_config,
-                &ctrl_rt.mtq_axes,
+                &ctrl_rt.mtq_pinv,
                 &ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             );
@@ -399,6 +448,7 @@ pub fn step_controller(
 
     if kind == CTRL_ATTITUDE {
         let p = &ctrl_rt.params[ctrl_idx];
+        let active_null_basis = ctrl_rt.null_basis.columns(0, ctrl_rt.null_dim).into_owned();
         return attitude_step(
             q,
             omega,
@@ -410,7 +460,7 @@ pub fn step_controller(
             &ctrl_rt.wheel_axes,
             &ctrl_rt.wheel_max_torque,
             &ctrl_rt.a_pinv,
-            &ctrl_rt.null_basis,
+            &active_null_basis,
             &ctrl_rt.null_proj,
             p[0] as i32,
             p[1] as i32,
@@ -423,7 +473,7 @@ pub fn step_controller(
             p[6],
             readings,
             sensor_config,
-            &ctrl_rt.mtq_axes,
+            &ctrl_rt.mtq_pinv,
             &ctrl_rt.mtq_max_dipole,
             wheel_commands,
             dipole_commands,

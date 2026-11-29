@@ -15,7 +15,7 @@ Eigen::Vector3d lovera_step(
     const Eigen::Matrix3d &kp, const Eigen::Matrix3d &kd, double epsilon,
     const Eigen::Ref<const Eigen::VectorXd> &readings,
     const SensorConfig &sensor_config,
-    const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+    const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> dipole_commands);
 

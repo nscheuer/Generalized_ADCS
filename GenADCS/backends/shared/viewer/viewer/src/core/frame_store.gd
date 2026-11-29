@@ -124,13 +124,16 @@ func sample(ts: float) -> Dictionary:
 	var s: float = ks[1]
 	var k1 := mini(k + 1, n_rows - 1)
 	var h := t(k1) - t(k)
-	var r := D.hermite(get_row("r_sc", k), get_row("v_sc", k), get_row("r_sc", k1), get_row("v_sc", k1), h, s) \
-		if h > 0.0 else get_row("r_sc", k)
+	var r0 := get_row("r_sc", k)
+	var r1 := get_row("r_sc", k1)
+	var use_hermite := h > 0.0 and has("v_sc") and D.is_finite_vec(get_row("v_sc", k)) and D.is_finite_vec(get_row("v_sc", k1))
+	var r := D.hermite(r0, get_row("v_sc", k), r1, get_row("v_sc", k1), h, s) \
+		if use_hermite else D.add(D.scale(r0, 1.0 - s), D.scale(r1, s))
 	var out := {
 		"t": ts,
 		"k": k,
 		"r_sc": D.scale(r, 1000.0),
-		"v_sc": D.scale(value("v_sc", ts), 1000.0),
+		"v_sc": D.scale(value("v_sc", ts), 1000.0) if has("v_sc") else D.v3(0.0, 0.0, 0.0),
 		"q_gcrs_body": D.rate_interp(get_row("q_gcrs_body", k), get_row("q_gcrs_body", k1),
 			get_row("w_body", k), get_row("w_body", k1), h, s),
 		"w_body": value("w_body", ts),

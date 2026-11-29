@@ -12,7 +12,7 @@ namespace omni::hardware::controllers {
 void bdot_step(double gain, double dt_ctrl,
                const Eigen::Ref<const Eigen::VectorXd> &readings,
                const SensorConfig &sensor_config,
-               const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
+               const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
                const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
                Eigen::Ref<Eigen::VectorXd> ctrl_work,
                Eigen::Ref<Eigen::VectorXd> dipole_commands);

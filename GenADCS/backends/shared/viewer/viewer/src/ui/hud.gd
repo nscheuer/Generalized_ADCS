@@ -21,6 +21,8 @@ var fps_status: Label
 var branding: Label
 var settings_world: RefCounted
 var asset_notice: Label
+var data_notice: Label
+var _manifest_notice := ""
 var model_handler: Callable
 var spin_handler: Callable
 var model_names := ["box", "simulation", "cloudsat", "cubesat_1ru", "cubesat_2ru", "icecube", "mirata", "icesat2"]
@@ -113,6 +115,10 @@ func _ready() -> void:
 				spin_handler.call(axis))
 		quality_row.add_child(btn)
 	fps_status = _label(Vector2(16, 0))
+	data_notice = _label(Vector2(16, 0))
+	data_notice.add_theme_font_size_override("font_size", 13)
+	data_notice.add_theme_color_override("font_color", Color(1.0, 0.86, 0.48))
+	data_notice.visible = false
 	help = _label(Vector2(16, 150))
 	help.text = HELP
 	help.visible = false
@@ -186,9 +192,29 @@ func _label(pos: Vector2) -> Label:
 func setup(clock: RefCounted, source: RefCounted) -> void:
 	timeline.setup(clock, source)
 	card.epoch = timeline.epoch
-	var version := String(source.manifest.get("generator", {}).get("version", ""))
-	branding.text = "Generalized ADCS" + ("  v" + version if version != "" else "")
+	var gen: Variant = source.manifest.get("generator", {})
+	var raw_ver: Variant = gen.get("version") if gen is Dictionary else null
+	var version := String(raw_ver) if raw_ver != null else ""
+	branding.text = "Generalized ADCS  " + ("v" + version if version != "" and version != "<null>" else "unknown")
 	branding.size = branding.get_combined_minimum_size()
+	var synth: Variant = source.manifest.get("synthesized_channels", [])
+	if synth is Array and not synth.is_empty():
+		var names := PackedStringArray()
+		for item in synth:
+			names.append(String(item))
+		_manifest_notice = "Notice: omitted channel(s) synthesized (%s)" % ", ".join(names)
+		data_notice.text = _manifest_notice
+		data_notice.visible = true
+	else:
+		_manifest_notice = ""
+		data_notice.visible = false
+
+
+func set_runtime_notice(msg: String) -> void:
+	if _manifest_notice != "":
+		return
+	data_notice.text = msg
+	data_notice.visible = msg != ""
 
 
 func refresh(clock: RefCounted, frame: Dictionary, lines: PackedStringArray) -> void:
@@ -204,6 +230,9 @@ func refresh(clock: RefCounted, frame: Dictionary, lines: PackedStringArray) -> 
 	quality_row.position.y = status.position.y + status.size.y + 2.0
 	fps_status.position.y = quality_row.position.y + maxf(quality_row.get_combined_minimum_size().y, 28.0)
 	fps_status.size = fps_status.get_combined_minimum_size()
+	if data_notice.visible:
+		data_notice.position.y = fps_status.position.y + fps_status.size.y + 4.0
+		data_notice.size = data_notice.get_combined_minimum_size()
 	_update_quality_label()
 	timeline.refresh()
 	layers.refresh()
