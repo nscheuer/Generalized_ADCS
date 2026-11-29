@@ -2,14 +2,10 @@
 from types import SimpleNamespace
 from pathlib import Path
 import numpy as np
-from GenADCS.backends.rust.dynamics import (
-    ProjectedAreaDragForceModel, ProjectedAreaDragTorqueModel,
-    ProjectedAreaSRPForceModel, ProjectedAreaSRPTorqueModel,
-    StaticGravityGradientModel, StaticResidualDipoleModel,
-    LunisolarForceModel, ZonalForceModel,
-)
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 SECONDS_PER_DAY=86400.0
+_FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel"})
+_TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel"})
 
 
 def _prepare(satellite, environment, dynamics):
@@ -50,23 +46,21 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("planetary body requires positive finite mu and radius")
     forces=tuple(dynamics.forces)
     torques=tuple(dynamics.torques)
-    force_types=(ZonalForceModel,ProjectedAreaDragForceModel,ProjectedAreaSRPForceModel,LunisolarForceModel)
-    torque_types=(StaticGravityGradientModel,ProjectedAreaDragTorqueModel,ProjectedAreaSRPTorqueModel,StaticResidualDipoleModel)
-    if any(not isinstance(model,force_types) for model in forces):
+    if any(type(model).__name__ not in _FORCE_NAMES for model in forces):
         raise TypeError("dynamics.forces contains an unsupported force model")
-    if any(not isinstance(model,torque_types) for model in torques):
+    if any(type(model).__name__ not in _TORQUE_NAMES for model in torques):
         raise TypeError("dynamics.torques contains an unsupported torque model")
-    if any(isinstance(m,(ProjectedAreaDragForceModel,ProjectedAreaDragTorqueModel)) for m in forces+torques) and environment.atmosphere is None:
+    if any(type(m).__name__ in ("ProjectedAreaDragForceModel","ProjectedAreaDragTorqueModel") for m in forces+torques) and environment.atmosphere is None:
         raise ValueError("drag requires environment.atmosphere")
-    if any(isinstance(m,(ProjectedAreaSRPForceModel,ProjectedAreaSRPTorqueModel,LunisolarForceModel)) for m in forces+torques) and environment.ephemeris is None:
+    if any(type(m).__name__ in ("ProjectedAreaSRPForceModel","ProjectedAreaSRPTorqueModel","LunisolarForceModel") for m in forces+torques) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
-    if any(isinstance(m,StaticResidualDipoleModel) for m in torques) and environment.magnetic_field is None:
+    if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
         raise ValueError("residual dipole requires environment.magnetic_field")
-    if any(isinstance(m,StaticGravityGradientModel) and not np.array_equal(m.inertia_b,inertia) for m in torques):
+    if any(type(m).__name__=="StaticGravityGradientModel" and not np.array_equal(m.inertia_b,inertia) for m in torques):
         raise ValueError("gravity gradient inertia differs from satellite.geometry")
-    pick=lambda models,cls:next((m for m in models if isinstance(m,cls)),None)
-    zm=pick(forces,ZonalForceModel)
-    rd=pick(torques,StaticResidualDipoleModel)
+    pick=lambda models,name:next((m for m in models if type(m).__name__==name),None)
+    zm=pick(forces,"ZonalForceModel")
+    rd=pick(torques,"StaticResidualDipoleModel")
     normals,arms,areas,coefficients=prepare_panels(geometry)
     magnetic=environment.magnetic_field
     mtqs = satellite.adcs.magnetorquers
@@ -80,12 +74,12 @@ def _prepare(satellite, environment, dynamics):
         drag_coefficients=np.ascontiguousarray(coefficients[:,0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:,1:4]),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
-        drag_force=bool(pick(forces,ProjectedAreaDragForceModel)),
-        drag_torque=bool(pick(torques,ProjectedAreaDragTorqueModel)),
-        srp_force=bool(pick(forces,ProjectedAreaSRPForceModel)),
-        srp_torque=bool(pick(torques,ProjectedAreaSRPTorqueModel)),
-        gravity_gradient=bool(pick(torques,StaticGravityGradientModel)),
-        residual_dipole=bool(rd),third_body=bool(pick(forces,LunisolarForceModel)),
+        drag_force=bool(pick(forces,"ProjectedAreaDragForceModel")),
+        drag_torque=bool(pick(torques,"ProjectedAreaDragTorqueModel")),
+        srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
+        srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
+        gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
+        residual_dipole=bool(rd),third_body=bool(pick(forces,"LunisolarForceModel")),
         magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 0,
         magnetic_include_static=bool(getattr(magnetic,"include_static",True)),
         ephemeris_path=str(Path(__file__).resolve().parents[4] / "kernels/environment/ephemeris/de421/de421.bsp"),

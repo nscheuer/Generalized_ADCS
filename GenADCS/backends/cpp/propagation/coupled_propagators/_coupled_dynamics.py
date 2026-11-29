@@ -1,15 +1,22 @@
 """Prepare C backend model data for the native coupled integrators."""
 from types import SimpleNamespace
 import numpy as np
-from GenADCS.backends.cpp.dynamics import (
-    ProjectedAreaDragForceModel, ProjectedAreaDragTorqueModel,
-    ProjectedAreaSRPForceModel, ProjectedAreaSRPTorqueModel,
-    StaticGravityGradientModel, StaticResidualDipoleModel,
-    LunisolarForceModel, ZonalForceModel,
-)
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
 
 SECONDS_PER_DAY = 86400.0
+
+_SUPPORTED_FORCE_NAMES = frozenset({
+    "ZonalForceModel",
+    "ProjectedAreaDragForceModel",
+    "ProjectedAreaSRPForceModel",
+    "LunisolarForceModel",
+})
+_SUPPORTED_TORQUE_NAMES = frozenset({
+    "StaticGravityGradientModel",
+    "ProjectedAreaDragTorqueModel",
+    "ProjectedAreaSRPTorqueModel",
+    "StaticResidualDipoleModel",
+})
 
 def _prepare(satellite, environment, dynamics):
     forces = dynamics.forces
@@ -48,23 +55,19 @@ def _prepare(satellite, environment, dynamics):
     mu, radius = float(body.gravitational_parameter), float(body.reference_radius)
     if not np.isfinite(mu) or not np.isfinite(radius) or mu <= 0 or radius <= 0:
         raise ValueError("planetary body requires positive finite mu and radius")
-    supported_forces = (ZonalForceModel, ProjectedAreaDragForceModel,
-                        ProjectedAreaSRPForceModel, LunisolarForceModel)
-    supported_torques = (StaticGravityGradientModel, ProjectedAreaDragTorqueModel,
-                         ProjectedAreaSRPTorqueModel, StaticResidualDipoleModel)
-    if any(not isinstance(model, supported_forces) for model in forces):
+    if any(type(model).__name__ not in _SUPPORTED_FORCE_NAMES for model in forces):
         raise TypeError("dynamics.forces contains an unsupported force model")
-    if any(not isinstance(model, supported_torques) for model in torques):
+    if any(type(model).__name__ not in _SUPPORTED_TORQUE_NAMES for model in torques):
         raise TypeError("dynamics.torques contains an unsupported torque model")
-    pick = lambda models, cls: next((m for m in models if isinstance(m, cls)), None)
-    df = pick(forces, ProjectedAreaDragForceModel)
-    dt = pick(torques, ProjectedAreaDragTorqueModel)
-    sf = pick(forces, ProjectedAreaSRPForceModel)
-    st = pick(torques, ProjectedAreaSRPTorqueModel)
-    gg = pick(torques, StaticGravityGradientModel)
-    rd = pick(torques, StaticResidualDipoleModel)
-    tb = pick(forces, LunisolarForceModel)
-    zm = pick(forces, ZonalForceModel)
+    pick = lambda models, name: next((m for m in models if type(m).__name__ == name), None)
+    df = pick(forces, "ProjectedAreaDragForceModel")
+    dt = pick(torques, "ProjectedAreaDragTorqueModel")
+    sf = pick(forces, "ProjectedAreaSRPForceModel")
+    st = pick(torques, "ProjectedAreaSRPTorqueModel")
+    gg = pick(torques, "StaticGravityGradientModel")
+    rd = pick(torques, "StaticResidualDipoleModel")
+    tb = pick(forces, "LunisolarForceModel")
+    zm = pick(forces, "ZonalForceModel")
     if (df or dt) and environment.atmosphere is None:
         raise ValueError("drag requires environment.atmosphere")
     if (sf or st or tb) and environment.ephemeris is None:

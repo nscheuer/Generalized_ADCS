@@ -132,3 +132,85 @@ def test_uncoupled_reference_nadir_solver_differential(
         fmt = backend.ResultsFormat(satellite_position=True, satellite_velocity=True)
         results[name] = backend.simulate(sat, env, dyn, state, solver, resultsformat=fmt)
     _assert_results_match(results)
+
+
+def test_single_import_backend_switch_differential() -> None:
+    import GenADCS
+    from GenADCS.backends.python.dynamics import (
+        StaticGravityGradientModel,
+        ZonalForceModel,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator import (
+        AttitudeMEKF,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+        Gyroscope,
+        Magnetometer,
+    )
+
+    env = GenADCS.Environment(
+        planetary_body=GenADCS.Earth(),
+        magnetic_field=GenADCS.IGRF14(),
+    )
+    mu = env.planetary_body.gravitational_parameter
+    radius = 7_000_000.0
+    speed = float(np.sqrt(mu / radius))
+    inertia = np.diag([0.13, 0.10, 0.05])
+    geometry = GenADCS.SatelliteGeometry(12.0, inertia)
+    gyro = Gyroscope(
+        np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]), np.array([1.0, 0.0, 0.0, 0.0]),
+        10.0, 1e-24 * np.eye(3), np.zeros(3),
+    )
+    mag = Magnetometer(
+        np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]), np.array([1.0, 0.0, 0.0, 0.0]),
+        1e-3, 1e-24 * np.eye(3), np.zeros(3),
+    )
+    mekf = AttitudeMEKF(
+        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 0.1]),
+        1e-4 * np.eye(6),
+        1e-6 * np.eye(3),
+    )
+    sat = GenADCS.Satellite(
+        geometry,
+        adcs=GenADCS.ADCSSubsystem(N=1, sensors=[gyro, mag], estimator=mekf),
+    )
+    dyn = GenADCS.DynamicsConfig(
+        forces=[ZonalForceModel(geometry, env, degrees=(2,))],
+        torques=[StaticGravityGradientModel(geometry)],
+    )
+    state = GenADCS.State(
+        GenADCS.AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.1]),
+        GenADCS.OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, speed, 0.0], 2461000.5
+        ),
+    )
+    solver = GenADCS.Solver(
+        dynamics=dyn,
+        coupled=GenADCS.CoupledSolver(
+            GenADCS.CoupledRK4Propagator(0.25),
+            tf=1.0,
+            progress=False,
+        ),
+    )
+    fmt = GenADCS.ResultsFormat(
+        satellite_position=True,
+        satellite_velocity=True,
+        estimated_attitude=True,
+        estimated_rate=True,
+    )
+    results = {}
+    for key, backend_arg in (("python", "Python"), ("cpp", "cpp"), ("rust", "rust")):
+        results[key] = GenADCS.simulate(
+            sat, env, dyn, state, solver, backend=backend_arg, resultsformat=fmt, seed=42
+        )
+    _assert_results_match(results)
+    ref = results["python"].satellites["sat_000"]
+    for key in ("cpp", "rust"):
+        samples = results[key].satellites["sat_000"]
+        np.testing.assert_allclose(
+            samples.fields["estimated_rate"],
+            ref.fields["estimated_rate"],
+            rtol=1e-8,
+            atol=1e-9,
+        )

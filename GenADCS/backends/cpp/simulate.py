@@ -1,12 +1,135 @@
 """Python-facing orchestration for the compiled C++ propagators."""
 
-import numpy as np
 import math
 from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
 
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+
+
+def _to_cpp_sensor(sensor, sensors_mod):
+    name = type(sensor).__name__
+    cls = getattr(sensors_mod, name, None)
+    if cls is None:
+        raise TypeError(f"unsupported sensor {name!r}")
+    if isinstance(sensor, cls):
+        return sensor
+    if name in ("Gyroscope", "Magnetometer", "Accelerometer"):
+        converted = cls(
+            sensor.position, sensor.orientation, sensor.misalignment,
+            sensor.saturation_value, sensor.noise, sensor.bias,
+            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+        )
+    elif name == "CoarseSunSensor":
+        converted = cls(
+            sensor.position, sensor.orientation, sensor.misalignment,
+            sensor.fov_half_angle, sensor.saturation_value,
+            sensor.noise_std, sensor.bias, sensor.sensitivity,
+            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+        )
+    elif name in ("FineSunSensor", "FineEarthSensor"):
+        converted = cls(
+            sensor.position, sensor.orientation, sensor.misalignment,
+            sensor.fov_half_angles, sensor.noise, sensor.bias,
+            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+        )
+    elif name == "GNSS":
+        converted = cls(
+            sensor.noise, sensor.bias,
+            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+        )
+    elif name == "AutonomousStarTracker":
+        converted = cls(
+            sensor.position, sensor.orientation, sensor.misalignment,
+            sensor.fov_half_angle, sensor.noise,
+        )
+    else:
+        raise TypeError(f"unsupported sensor {name!r}")
+    if not getattr(sensor, "enabled", True):
+        converted.enabled = False
+    return converted
+
+
+def _to_cpp_estimator(estimator, est_mod):
+    if estimator is None:
+        return None
+    name = type(estimator).__name__
+    cls = getattr(est_mod, name, None)
+    if cls is None:
+        raise TypeError(f"unsupported estimator {name!r}")
+    if isinstance(estimator, cls):
+        return estimator
+    record = set(getattr(estimator, "record", ()))
+    if name in ("AttitudeMEKF", "AttitudeEKF"):
+        return cls(
+            estimator.quaternion, estimator.rate, estimator.covariance,
+            estimator.acceleration_psd, record=record,
+        )
+    if name in ("AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF"):
+        return cls(
+            estimator.quaternion, estimator.rate, estimator.covariance,
+            estimator.acceleration_psd,
+            alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa,
+            record=record,
+        )
+    if name == "AugmentedAttitudeMEKF":
+        return cls(
+            estimator.quaternion, estimator.rate, estimator.covariance,
+            estimator.acceleration_psd,
+            estimate_inertia=estimator.estimate_inertia,
+            inertia=estimator.inertia, inertia_psd=estimator.inertia_psd,
+            estimate_residual_dipole=estimator.estimate_residual_dipole,
+            residual_dipole=estimator.residual_dipole,
+            residual_dipole_psd=estimator.residual_dipole_psd,
+            estimate_external_torque=estimator.estimate_external_torque,
+            external_torque=estimator.external_torque,
+            external_torque_psd=estimator.external_torque_psd,
+            bias_psd=estimator.bias_psd,
+            record=record,
+        )
+    if name in ("AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"):
+        return cls(
+            estimator.quaternion, estimator.rate, estimator.covariance,
+            estimator.acceleration_psd,
+            alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa,
+            estimate_inertia=estimator.estimate_inertia,
+            inertia=estimator.inertia, inertia_psd=estimator.inertia_psd,
+            estimate_residual_dipole=estimator.estimate_residual_dipole,
+            residual_dipole=estimator.residual_dipole,
+            residual_dipole_psd=estimator.residual_dipole_psd,
+            estimate_external_torque=estimator.estimate_external_torque,
+            external_torque=estimator.external_torque,
+            external_torque_psd=estimator.external_torque_psd,
+            bias_psd=estimator.bias_psd,
+            record=record,
+        )
+    raise TypeError(f"unsupported estimator {name!r}")
+
+
+def _as_cpp_adcs(adcs):
+    from .hardware.ADCS_subsystem import sensors as sensors_mod
+    from .hardware.ADCS_subsystem.estimator import attitude_estimator as est_mod
+
+    sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
+    estimator = _to_cpp_estimator(getattr(adcs, "estimator", None), est_mod)
+    if (
+        sensors == tuple(getattr(adcs, "sensors", ()))
+        and estimator is getattr(adcs, "estimator", None)
+    ):
+        return adcs
+    return SimpleNamespace(
+        N=adcs.N,
+        sensors=sensors,
+        reaction_wheels=adcs.reaction_wheels,
+        magnetorquers=adcs.magnetorquers,
+        estimator=estimator,
+        controller=getattr(adcs, "controller", None),
+        state_machine=getattr(adcs, "state_machine", None),
+    )
 
 
 def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0):
@@ -15,9 +138,14 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
-    from GenADCS.backends.python.state import State as PythonState
 
-    if not isinstance(state, (CppState, PythonState)):
+    is_duck_state = (
+        type(state).__name__ == "State"
+        and hasattr(state, "attitude")
+        and hasattr(state, "orbit")
+        and hasattr(state, "internal")
+    )
+    if not (isinstance(state, CppState) or is_duck_state):
         raise TypeError("state must be a GenADCS State")
     if resultsformat is None:
         resultsformat = ResultsFormat()
@@ -38,7 +166,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
 
-    separate = isinstance(solver, Solver) and solver.coupled is None
+    is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"
+    separate = is_solver and getattr(solver, "coupled", None) is None
     propagator = None
     sensor_rows = None
     diagnostic_fields = {
@@ -111,33 +240,34 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             attitude_mode = {0: "nadir", 1: "along-track", 2: "sun"}[attitude.mode]
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
         runtime = _prepare(satellite, environment, dynamics)
+        native_adcs = _as_cpp_adcs(satellite.adcs)
         times, vectors, sensor_rows = simulate_uncoupled(
             initial, mu, epoch, dt, tf, resultsformat.N, runtime,
-            satellite.adcs, seed, diagnostic_fields, attitude_mode,
+            native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
             getattr(satellite, "obc", None),
         )
         dt = orbital.dt
     else:
-        solver = solver.coupled if isinstance(solver, Solver) else solver
-        if not isinstance(solver, CoupledSolver):
+        solver = solver.coupled if is_solver else solver
+        if not (isinstance(solver, CoupledSolver) or type(solver).__name__ == "CoupledSolver"):
             raise TypeError("solver must be a CoupledSolver or a Solver containing one")
         propagator = solver.propagator
         dt = propagator.dt
         from .propagation._separate import simulate_coupled
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
         from .propagation.coupled_propagators._state_layout import pack_state
-        from .propagation.coupled_propagators.coupled_dop853_propagator import CoupledDOP853Propagator
-        from .propagation.coupled_propagators.coupled_rk4_propagator import CoupledRK4Propagator
-        if not isinstance(propagator, (CoupledRK4Propagator, CoupledDOP853Propagator)):
+        prop_name = type(propagator).__name__
+        if prop_name not in ("CoupledRK4Propagator", "CoupledDOP853Propagator"):
             raise TypeError("native coupled simulation requires RK4 or DOP853")
-        adaptive = isinstance(propagator, CoupledDOP853Propagator)
+        adaptive = prop_name == "CoupledDOP853Propagator"
         runtime = _prepare(satellite, environment, dynamics)
+        native_adcs = _as_cpp_adcs(satellite.adcs)
         initial = pack_state(state, runtime.wheel_commands.size)
         atol = (np.array([propagator.atol[0]]) if propagator._scalar_atol else propagator.atol) if adaptive else np.array([1e-12])
         times, vectors, sensor_rows = simulate_coupled(
             initial, state.orbit.julian_date, dt, float(solver.tf), resultsformat.N,
-            runtime, satellite.adcs, seed, diagnostic_fields, adaptive,
+            runtime, native_adcs, seed, diagnostic_fields, adaptive,
             propagator.rtol if adaptive else 1e-9, atol,
             propagator.max_step if adaptive else dt,
             propagator.min_step if adaptive else 1e-6,

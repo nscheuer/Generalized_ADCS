@@ -19,22 +19,16 @@ pub fn simulate(
     if !backend.eq_ignore_ascii_case("rust") {
         return Err(PyValueError::new_err("backend must be 'rust'"));
     }
-    let solver_module = py.import("GenADCS.backends.rust.solver._solver")?;
-    let is_solver = solver
-        .as_ref(py)
-        .is_instance(solver_module.getattr("Solver")?)?;
-    if is_solver && solver.as_ref(py).getattr("mode")?.extract::<String>()? == "coupled" {
+    let solver_name = solver.as_ref(py).get_type().name()?;
+    if solver_name == "Solver" && !solver.as_ref(py).getattr("coupled")?.is_none() {
         solver = solver.as_ref(py).getattr("coupled")?.into_py(py);
     }
-    let is_coupled = !solver.is_none(py)
-        && solver
-            .as_ref(py)
-            .is_instance(solver_module.getattr("CoupledSolver")?)?;
+    let solver_name = solver.as_ref(py).get_type().name()?;
+    let is_coupled = !solver.is_none(py) && solver_name == "CoupledSolver";
     let is_split = !solver.is_none(py)
-        && solver
-            .as_ref(py)
-            .is_instance(solver_module.getattr("Solver")?)?
-        && solver.as_ref(py).getattr("mode")?.extract::<String>()? == "split";
+        && solver_name == "Solver"
+        && !solver.as_ref(py).getattr("orbital")?.is_none()
+        && !solver.as_ref(py).getattr("attitude")?.is_none();
     if !is_coupled && !is_split {
         return Err(PyTypeError::new_err(
             "solver must be a CoupledSolver or a split Solver",
