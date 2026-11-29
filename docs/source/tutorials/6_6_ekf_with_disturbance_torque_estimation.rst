@@ -1,29 +1,11 @@
-EKF with Disturbance Torque Estimation
-======================================
+:orphan:
 
-This example uses the same noisy sensors and gyro bias estimator as the
-previous page. It replaces the residual magnetic dipole with a constant
-three-axis torque in the satellite's body frame. The augmented MEKF begins
-with a zero torque estimate and updates the three torque components from the
-measured motion.
+Page moved
+==========
 
-The plots show attitude angle error, gyro bias, and the true and estimated
-body torque. The true values are available only because this is a simulation.
+.. raw:: html
 
-.. image:: ../_static/tutorials/estimators/ekf_with_disturbance_torque_estimation.png
-   :alt: Attitude angle error, gyro bias estimates, and body torque estimates.
-   :width: 100%
+   <meta http-equiv="refresh" content="0; url=../education/ekf_disturbance_torque_estimation.html">
+   <script>window.location.replace("../education/ekf_disturbance_torque_estimation.html" + window.location.hash);</script>
 
-.. admonition:: Run it
-   :class: run-it
-
-   From the root of a clone of the repository. The ``examples/`` folder
-   is not part of the pip package; see :doc:`../getting_started/examples`.
-
-   .. code-block:: bash
-
-      python examples/tutorials/estimators/ekf_with_disturbance_torque_estimation.py
-
-.. literalinclude:: ../../../examples/tutorials/estimators/ekf_with_disturbance_torque_estimation.py
-   :language: python
-   :caption: examples/tutorials/estimators/ekf_with_disturbance_torque_estimation.py
+This page has moved to `../education/ekf_disturbance_torque_estimation.html <../education/ekf_disturbance_torque_estimation.html>`_.

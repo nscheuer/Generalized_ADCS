@@ -243,3 +243,4 @@ ADCS/environment/kernels/*
 /ADCS/helpers/animations/godot/viewer/.godot/
 /ADCS/helpers/plot/orbit/textures/
 /ADCS/helpers/plotting/textures/
+_site/

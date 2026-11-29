@@ -50,7 +50,7 @@ Sensors
    ``ADCS.StarTrackerQuaternion``), Earth horizon sensors
    (``ADCS.EarthHorizonSensor``) and GPS (``ADCS.GPS``). Sensors and actuators
    take ``ADCS.Noise`` and ``ADCS.Bias`` models; see
-   :doc:`../tutorials/5_1_noise` and :doc:`../tutorials/5_2_bias`.
+   :doc:`../education/sensor_noise` and :doc:`../education/sensor_bias`.
 
 Disturbances
    Gravity gradient, residual dipole, solar radiation pressure, aerodynamic
@@ -112,7 +112,7 @@ between goals over mission time:
                     500.0: ADCS.goals.AntiSun_Goal()}
    goallist = ADCS.GoalList(goal_timeline=goal_timeline, time_units="seconds", start_juliantime=0.22)
 
-See :doc:`../tutorials/4_2_types_of_goals`, :doc:`../tutorials/4_3_types_of_goals_ii`
+See :doc:`../education/pointing_goals`, :doc:`../education/earth_relative_goals`
 and :doc:`../tutorials/4_4_goal_list`.
 
 Controllers
@@ -145,7 +145,7 @@ model they use for hardware properties. Available controllers include:
        :doc:`SALTRO add-on <../installation/saltro_addon>`)
 
 To write your own, subclass ``Controller`` and implement ``find_u`` (see the
-"Building a controller" note in :doc:`../tutorials/2_7_reaction_wheel`).
+"Building a controller" note in :doc:`../education/reaction_wheels`).
 
 Estimators
 ----------
@@ -156,8 +156,8 @@ Attitude estimators are ``ADCS.EKF``, ``ADCS.MEKF``, ``ADCS.UKF`` and
 ``ADCS.SRUKF``, with ``AugmentedEKF``, ``AugmentedMEKF``, ``AugmentedUKF`` and
 ``AugmentedSRUKF`` variants that also estimate sensor biases and disturbance
 parameters. ``ADCS.WarmStart`` builds an estimator's initial state from its
-first readings (see :doc:`../tutorials/6_8_warm_start`). Orbit estimators (``ADCS.Orbit_EKF``, ``ADCS.Orbit_GPS``)
-are passed as ``orbit_estimator``. See :doc:`../tutorials/6_0_estimators` and
+first readings (see :doc:`../education/warm_start`). Orbit estimators (``ADCS.Orbit_EKF``, ``ADCS.Orbit_GPS``)
+are passed as ``orbit_estimator``. See :doc:`../education/attitude_estimation` and
 :doc:`release note 0.2.0 <../release_notes/0_2_0_estimation_framework>`.
 
 Running a simulation

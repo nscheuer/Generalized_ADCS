@@ -110,7 +110,7 @@ The new pieces:
 ``ADCS.goals.Coordinate_Goal``
    What to point at. Goals range from a fixed attitude to a single vector,
    nadir, or a ground coordinate, and a ``GoalList`` switches between them over
-   time (see :doc:`../tutorials/4_2_types_of_goals`).
+   time (see :doc:`../education/pointing_goals`).
 
 ``ADCS.plot``
    Draws any combination of plot panels from the results into one matplotlib
@@ -183,12 +183,19 @@ Next steps
 .. grid:: 1 1 2 2
    :gutter: 3
 
-   .. grid-item-card:: :octicon:`mortar-board;1.2em` Tutorials
+   .. grid-item-card:: :octicon:`mortar-board;1.2em` Education
+      :link: ../education/index
+      :link-type: doc
+
+      A guided course in spacecraft ADCS, from coordinate frames and Euler's
+      equations to Kalman filters and a first mission.
+
+   .. grid-item-card:: :octicon:`book;1.2em` Tutorials
       :link: ../tutorials/index
       :link-type: doc
 
-      A guided course from coordinate frames and Euler's equations to Monte
-      Carlo campaigns and full missions.
+      How to use the package: environments, goal schedules, Monte Carlo
+      campaigns and add-ons.
 
    .. grid-item-card:: :octicon:`file-code;1.2em` Running the examples
       :link: examples

@@ -1,16 +1,11 @@
-Simulating Your First Mission
-=============================
+:orphan:
 
-Follow a mission from deployment through detumbling to ground-target pointing. Use the phase examples as starting points for your own spacecraft model.
+Page moved
+==========
 
-* :doc:`8_1_launch_deployment`
-* :doc:`8_2_detumbling`
-* :doc:`8_3_pointing`
+.. raw:: html
 
-.. toctree::
-   :maxdepth: 1
-   :hidden:
+   <meta http-equiv="refresh" content="0; url=../education/first_mission.html">
+   <script>window.location.replace("../education/first_mission.html" + window.location.hash);</script>
 
-   8_1_launch_deployment
-   8_2_detumbling
-   8_3_pointing
+This page has moved to `../education/first_mission.html <../education/first_mission.html>`_.

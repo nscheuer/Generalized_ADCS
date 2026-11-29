@@ -1,26 +1,11 @@
-Estimators
+:orphan:
+
+Page moved
 ==========
 
-Estimators combine sensor readings with a dynamics model to infer the spacecraft state. Start with why raw measurements are not enough and with attitude determination, then build up Kalman filters and practical measurement limits.
+.. raw:: html
 
-* :doc:`6_1_filter_justification`
-* :doc:`6_2_attitude_determination`
-* :doc:`6_3_extended_kalman_filter`
-* :doc:`6_4_ekf_with_bias_estimates`
-* :doc:`6_5_ekf_with_residual_dipole_estimation`
-* :doc:`6_6_ekf_with_disturbance_torque_estimation`
-* :doc:`6_7_sensor_occlusion`
-* :doc:`6_8_warm_start`
+   <meta http-equiv="refresh" content="0; url=../education/attitude_estimation.html">
+   <script>window.location.replace("../education/attitude_estimation.html" + window.location.hash);</script>
 
-.. toctree::
-   :maxdepth: 1
-   :hidden:
-
-   6_1_filter_justification
-   6_2_attitude_determination
-   6_3_extended_kalman_filter
-   6_4_ekf_with_bias_estimates
-   6_5_ekf_with_residual_dipole_estimation
-   6_6_ekf_with_disturbance_torque_estimation
-   6_7_sensor_occlusion
-   6_8_warm_start
+This page has moved to `../education/attitude_estimation.html <../education/attitude_estimation.html>`_.

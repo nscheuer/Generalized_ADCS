@@ -1,29 +1,11 @@
-EKF with Bias Estimates
-=======================
+:orphan:
 
-This example keeps the same satellite, sensor noise, and fixed gyro offsets
-as the previous page. Here the MEKF also estimates the three gyro biases
-while it estimates attitude. The bias starts at zero in the estimator and is
-updated from incoming measurements.
+Page moved
+==========
 
-The upper plot shows attitude angle error. The lower plot compares each
-estimated gyro bias with the simulated bias. The true attitude and bias are
-available here only because this is a simulation.
+.. raw:: html
 
-.. image:: ../_static/tutorials/estimators/ekf_with_bias_estimates.png
-   :alt: MEKF attitude angle error and true versus estimated gyro biases.
-   :width: 100%
+   <meta http-equiv="refresh" content="0; url=../education/ekf_bias_estimation.html">
+   <script>window.location.replace("../education/ekf_bias_estimation.html" + window.location.hash);</script>
 
-.. admonition:: Run it
-   :class: run-it
-
-   From the root of a clone of the repository. The ``examples/`` folder
-   is not part of the pip package; see :doc:`../getting_started/examples`.
-
-   .. code-block:: bash
-
-      python examples/tutorials/estimators/ekf_with_bias_estimates.py
-
-.. literalinclude:: ../../../examples/tutorials/estimators/ekf_with_bias_estimates.py
-   :language: python
-   :caption: examples/tutorials/estimators/ekf_with_bias_estimates.py
+This page has moved to `../education/ekf_bias_estimation.html <../education/ekf_bias_estimation.html>`_.

@@ -102,7 +102,7 @@ Run a script
 ------------
 
 Run scripts from the repository root by path. For example, the script behind
-the :doc:`../tutorials/3_1_j2_perturbation` tutorial:
+the :doc:`../education/j2_perturbation` tutorial:
 
 .. code-block:: bash
 
@@ -127,31 +127,33 @@ What's in examples/
 -------------------
 
 ``examples/tutorials/``
-   One folder per tutorial section. Each script accompanies
-   the tutorial page of the same name.
+   One folder per topic. Each script accompanies the lesson or tutorial page
+   that shows it.
 
    .. list-table::
       :header-rows: 1
       :widths: 35 65
 
       * - Folder
-        - Tutorial section
+        - Pages
       * - ``spacecraft_dynamics/``
-        - :doc:`../tutorials/1_0_spacecraft_dynamics`
+        - :doc:`../education/attitude_dynamics`
       * - ``torques_on_a_spacecraft/``
-        - :doc:`../tutorials/2_0_torques_on_a_spacecraft`
+        - :doc:`../education/disturbance_torques`, :doc:`../education/actuators`
+          and :doc:`../tutorials/2_1_environment_and_geometry`
       * - ``forces_on_a_spacecraft/``
-        - :doc:`../tutorials/3_0_forces_on_a_spacecraft`
+        - :doc:`../education/orbital_perturbations`
       * - ``controlling_spacecraft/``
-        - :doc:`../tutorials/4_0_controlling_spacecraft`
+        - :doc:`../education/attitude_control` and
+          :doc:`../tutorials/4_4_goal_list`
       * - ``attitude_sensors/``
-        - :doc:`../tutorials/5_0_attitude_sensors`
+        - :doc:`../education/attitude_sensors`
       * - ``estimators/``
-        - :doc:`../tutorials/6_0_estimators`
+        - :doc:`../education/attitude_estimation`
       * - ``monte_carlo/``
         - :doc:`../tutorials/7_0_monte_carlo`
       * - ``first_mission/``
-        - :doc:`../tutorials/8_0_simulating_first_mission`
+        - :doc:`../education/first_mission`
       * - ``advanced_topics/``
         - :doc:`../tutorials/9_0_advanced_topics`
 
@@ -186,7 +188,7 @@ What's in examples/
    ``example_srukf.py``, plus ``example_advanced_*.py`` versions of each.
    They are introduced in :doc:`release note 0.2.0
    <../release_notes/0_2_0_estimation_framework>`; the
-   :doc:`../tutorials/6_0_estimators` tutorials build up to them.
+   :doc:`../education/attitude_estimation` tutorials build up to them.
 
 ``examples/mc/``
    ``example_single_controller.py`` runs one simulation with ``ADCS.simulate``;

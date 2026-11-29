@@ -23,6 +23,14 @@ in a few lines of Python.
 
       Get started
 
+   .. button-ref:: education/index
+      :ref-type: doc
+      :color: primary
+      :outline:
+      :class: sd-mr-2
+
+      Learn ADCS
+
    .. button-ref:: tutorials/index
       :ref-type: doc
       :color: primary
@@ -49,7 +57,7 @@ in a few lines of Python.
 Start here
 ----------
 
-.. grid:: 1 2 2 4
+.. grid:: 1 2 3 3
    :gutter: 3
 
    .. grid-item-card:: :octicon:`download;1.3em` Installation
@@ -64,11 +72,19 @@ Start here
 
       Run a first simulation, then close the loop with a controller and a goal.
 
-   .. grid-item-card:: :octicon:`mortar-board;1.3em` Tutorials
+   .. grid-item-card:: :octicon:`mortar-board;1.3em` Education
+      :link: education/index
+      :link-type: doc
+
+      A course in spacecraft ADCS for college students, from rigid-body
+      dynamics to Kalman filters and a first mission.
+
+   .. grid-item-card:: :octicon:`book;1.3em` Tutorials
       :link: tutorials/index
       :link-type: doc
 
-      From coordinate frames to Monte Carlo campaigns and full missions.
+      How to use the package: environments, goal schedules, Monte Carlo
+      campaigns and add-ons.
 
    .. grid-item-card:: :octicon:`code;1.3em` API reference
       :link: reference/api
@@ -198,7 +214,14 @@ GitHub repository: `nscheuer/Generalized_ADCS <https://github.com/nscheuer/Gener
 .. toctree::
    :hidden:
    :maxdepth: 1
-   :caption: Learn
+   :caption: Education
+
+   education/index
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+   :caption: Learn the Package
 
    tutorials/index
 

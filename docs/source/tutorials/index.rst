@@ -1,11 +1,14 @@
 Tutorials
 =========
 
-Tutorials to help you get started with Generalized ADCS. They build on each
-other, from the physics of a rotating spacecraft to full missions, so working
-through them in order is the easiest path. Pages with an example show the
-script they run; the scripts live in ``examples/tutorials/`` in the repository
-(see :doc:`../getting_started/examples`).
+These tutorials show how to use Generalized ADCS: configuring a simulation,
+scheduling pointing goals, running Monte Carlo campaigns, and using the
+optional trajectory planners and remote execution. Pages with an example show
+the script they run; the scripts live in ``examples/tutorials/`` in the
+repository (see :doc:`../getting_started/examples`).
+
+To learn the ADCS theory itself, from rigid-body dynamics to Kalman filters,
+follow the :doc:`Education course <../education/index>`.
 
 New here? Start with :doc:`0_0_welcome`, and make sure you have
 :doc:`installed Generalized ADCS <../installation/index>` and tried the
@@ -14,59 +17,20 @@ New here? Start with :doc:`0_0_welcome`, and make sure you have
 .. grid:: 1 1 2 2
    :gutter: 3
 
-   .. grid-item-card:: 1 · Spacecraft Dynamics
-      :link: 1_0_spacecraft_dynamics
+   .. grid-item-card:: Environment and Geometry
+      :link: 2_1_environment_and_geometry
       :link-type: doc
-      :footer: 3 tutorials
 
-      Start with the coordinate frames used to describe motion, then explore
-      free rotation and the intermediate-axis flip.
+      Choose the environment models and describe the spacecraft's surfaces
+      for drag and solar radiation pressure.
 
-   .. grid-item-card:: 2 · Torques on a Spacecraft
-      :link: 2_0_torques_on_a_spacecraft
+   .. grid-item-card:: GoalList
+      :link: 4_4_goal_list
       :link-type: doc
-      :footer: 8 tutorials
 
-      Environmental torques disturb a spacecraft’s attitude. Reaction wheels
-      and magnetorquers apply control torques to change it.
+      Switch between pointing goals on a mission timeline.
 
-   .. grid-item-card:: 3 · Forces on a Spacecraft
-      :link: 3_0_forces_on_a_spacecraft
-      :link-type: doc
-      :footer: 2 tutorials
-
-      Orbital forces include Earth’s nonspherical gravity, atmospheric drag,
-      and solar radiation pressure. These examples explore gravity harmonics
-      and drag with SGP4.
-
-   .. grid-item-card:: 4 · Controlling Spacecraft
-      :link: 4_0_controlling_spacecraft
-      :link-type: doc
-      :footer: 8 tutorials
-
-      Controllers turn pointing goals into actuator commands. These examples
-      cover reaction wheels, magnetorquers, and momentum management.
-
-   .. grid-item-card:: 5 · Attitude Sensors
-      :link: 5_0_attitude_sensors
-      :link-type: doc
-      :footer: 7 tutorials
-
-      Sensors measure motion, orientation, and position. Their readings can
-      include noise, bias, and periods when a target is outside the field of
-      view.
-
-   .. grid-item-card:: 6 · Estimators
-      :link: 6_0_estimators
-      :link-type: doc
-      :footer: 8 tutorials
-
-      Estimators combine sensor readings with a dynamics model to infer the
-      spacecraft state. Start with why raw measurements are not enough and
-      with attitude determination, then build up Kalman filters and
-      practical measurement limits.
-
-   .. grid-item-card:: 7 · Monte Carlo
+   .. grid-item-card:: Monte Carlo
       :link: 7_0_monte_carlo
       :link-type: doc
       :footer: 5 tutorials
@@ -74,15 +38,7 @@ New here? Start with :doc:`0_0_welcome`, and make sure you have
       Repeat a simulation while varying the orbit, initial attitude, or goal.
       The final example checks controller performance across those runs.
 
-   .. grid-item-card:: 8 · Simulating Your First Mission
-      :link: 8_0_simulating_first_mission
-      :link-type: doc
-      :footer: 3 tutorials
-
-      Follow a mission from deployment through detumbling to ground-target
-      pointing.
-
-   .. grid-item-card:: 9 · Advanced Topics
+   .. grid-item-card:: Advanced Topics
       :link: 9_0_advanced_topics
       :link-type: doc
       :footer: 3 tutorials · some need an optional add-on
@@ -96,20 +52,7 @@ New here? Start with :doc:`0_0_welcome`, and make sure you have
    :caption: Tutorials
 
    0_0_welcome
-   1_0_spacecraft_dynamics
-   2_0_torques_on_a_spacecraft
-   3_0_forces_on_a_spacecraft
-   4_0_controlling_spacecraft
-   5_0_attitude_sensors
-   6_0_estimators
+   2_1_environment_and_geometry
+   4_4_goal_list
    7_0_monte_carlo
-   8_0_simulating_first_mission
    9_0_advanced_topics
-
-..
-   Future tutorials: the following tutorials are planned:
-
-   * 1_4
-
-   (Kept as a comment until the planned tutorial has a title. It used to be
-   shown on this page as a bare "1_4" bullet.)

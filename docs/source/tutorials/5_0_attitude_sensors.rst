@@ -1,24 +1,11 @@
-Attitude Sensors
-================
+:orphan:
 
-Sensors measure motion, orientation, and position. Their readings can include noise, bias, and periods when a target is outside the field of view.
+Page moved
+==========
 
-* :doc:`5_1_noise`
-* :doc:`5_2_bias`
-* :doc:`5_3_gyroscope`
-* :doc:`5_4_magnetometer`
-* :doc:`5_5_coarse_sun_sensor`
-* :doc:`5_6_star_tracker`
-* :doc:`5_7_gps`
+.. raw:: html
 
-.. toctree::
-   :maxdepth: 1
-   :hidden:
+   <meta http-equiv="refresh" content="0; url=../education/attitude_sensors.html">
+   <script>window.location.replace("../education/attitude_sensors.html" + window.location.hash);</script>
 
-   5_1_noise
-   5_2_bias
-   5_3_gyroscope
-   5_4_magnetometer
-   5_5_coarse_sun_sensor
-   5_6_star_tracker
-   5_7_gps
+This page has moved to `../education/attitude_sensors.html <../education/attitude_sensors.html>`_.

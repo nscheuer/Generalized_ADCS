@@ -39,7 +39,7 @@
 - [Quickstart](#quickstart)
 - [Features](#features)
 - [How a simulation fits together](#how-a-simulation-fits-together)
-- [Learn with the tutorials](#learn-with-the-tutorials)
+- [Learn ADCS](#learn-adcs)
 - [Installation options](#installation-options)
 - [Repository map](#repository-map)
 - [Papers and citing](#papers-and-citing)
@@ -118,21 +118,22 @@ plt.savefig("quickstart.png")
 
 `ADCS.simulate` takes a true `Satellite`, an initial `State` and `Orbital_State`, and optionally a `controller`, an attitude `estimator`, an `orbit_estimator`, a `goal` (or `GoalList`) and an `Environment`. It returns `SimulationResults`, which you can plot with `ADCS.plot`, animate with the Godot viewer, or save and load later. Every piece is swapped through configuration, not code restructuring.
 
-## Learn with the tutorials
+## Learn ADCS
 
-The [tutorials](https://nscheuer.github.io/Generalized_ADCS/tutorials/index.html) go from first principles to full missions. Most tutorial scripts live in [`examples/tutorials/`](examples/tutorials), so clone the repository to run them.
+The [Education course](https://nscheuer.github.io/Generalized_ADCS/education/index.html) teaches spacecraft attitude determination and control through simulation, for college students and new CubeSat engineers. The lesson scripts live in [`examples/tutorials/`](examples/tutorials), so clone the repository to run them.
 
-| | Section | What it covers |
+| | Unit | What it covers |
 |:-:|---|---|
-| 1 | [Spacecraft Dynamics](https://nscheuer.github.io/Generalized_ADCS/tutorials/1_0_spacecraft_dynamics.html) | Coordinate frames, Euler's equations, the Dzhanibekov effect |
-| 2 | [Torques on a Spacecraft](https://nscheuer.github.io/Generalized_ADCS/tutorials/2_0_torques_on_a_spacecraft.html) | Environment and geometry, drag, SRP, gravity gradient, residual dipole, reaction wheels, magnetorquers |
-| 3 | [Forces on a Spacecraft](https://nscheuer.github.io/Generalized_ADCS/tutorials/3_0_forces_on_a_spacecraft.html) | J2 perturbation, drag with SGP4 |
-| 4 | [Controlling Spacecraft](https://nscheuer.github.io/Generalized_ADCS/tutorials/4_0_controlling_spacecraft.html) | PD control, types of goals, goal lists, magnetorquer-only and underactuated 3+1 control, momentum management |
-| 5 | [Attitude Sensors](https://nscheuer.github.io/Generalized_ADCS/tutorials/5_0_attitude_sensors.html) | Noise, bias, gyroscope, magnetometer, sun sensor, star tracker, GPS |
-| 6 | [Estimators](https://nscheuer.github.io/Generalized_ADCS/tutorials/6_0_estimators.html) | Attitude determination, Kalman filtering, bias / dipole / disturbance estimation, sensor occlusion, warm starts |
-| 7 | [Monte Carlo](https://nscheuer.github.io/Generalized_ADCS/tutorials/7_0_monte_carlo.html) | Randomized orbits, attitudes and goals; validation |
-| 8 | [Simulating Your First Mission](https://nscheuer.github.io/Generalized_ADCS/tutorials/8_0_simulating_first_mission.html) | Launch and deployment, detumbling, pointing |
-| 9 | [Advanced Topics](https://nscheuer.github.io/Generalized_ADCS/tutorials/9_0_advanced_topics.html) | Plan-and-track, SALTRO trajectory optimization, remote execution |
+| 1 | [Attitude Dynamics](https://nscheuer.github.io/Generalized_ADCS/education/attitude_dynamics.html) | Coordinate frames, Euler's equations, the Dzhanibekov effect |
+| 2 | [Orbits and Perturbations](https://nscheuer.github.io/Generalized_ADCS/education/orbital_perturbations.html) | J2 perturbation, drag with SGP4 |
+| 3 | [Disturbance Torques](https://nscheuer.github.io/Generalized_ADCS/education/disturbance_torques.html) | Drag, SRP, gravity gradient, residual dipole, and how they compare |
+| 4 | [Actuators](https://nscheuer.github.io/Generalized_ADCS/education/actuators.html) | Reaction wheels, magnetorquers |
+| 5 | [Attitude Control](https://nscheuer.github.io/Generalized_ADCS/education/attitude_control.html) | PD control, pointing goals, magnetorquer-only and underactuated 3+1 control, momentum management |
+| 6 | [Attitude Sensors](https://nscheuer.github.io/Generalized_ADCS/education/attitude_sensors.html) | Noise, bias, gyroscope, magnetometer, sun sensor, star tracker, GPS |
+| 7 | [Attitude Determination and Estimation](https://nscheuer.github.io/Generalized_ADCS/education/attitude_estimation.html) | TRIAD, Kalman filtering, bias / dipole / disturbance estimation, sensor occlusion, warm starts |
+| 8 | [A First Mission](https://nscheuer.github.io/Generalized_ADCS/education/first_mission.html) | Launch and deployment, detumbling, pointing |
+
+The [tutorials](https://nscheuer.github.io/Generalized_ADCS/tutorials/index.html) cover using the package: environment and geometry setup, goal schedules, [Monte Carlo](https://nscheuer.github.io/Generalized_ADCS/tutorials/7_0_monte_carlo.html) campaigns, and [advanced topics](https://nscheuer.github.io/Generalized_ADCS/tutorials/9_0_advanced_topics.html) such as plan-and-track, SALTRO trajectory optimization and remote execution.
 
 The package also ships three short examples you can run without cloning: `python -m ADCS.examples.basic_simulation`, `ADCS.examples.orbit_elements` and `ADCS.examples.environment_field`.
 

@@ -6,15 +6,16 @@ We are happy to have you here!
 Generalized ADCS (GenADCS) is a Python framework for modeling, simulating,
 and analyzing spacecraft attitude determination and control systems.
 
-Use these tutorials to learn how to build spacecraft models, configure
-actuators and sensors, simulate orbital attitude dynamics, and evaluate
-control and estimation methods.
+These tutorials show how to use the package: configuring a simulation,
+scheduling goals, running Monte Carlo campaigns and using the optional
+add-ons. To learn ADCS itself, from rigid-body dynamics to Kalman filters,
+follow the :doc:`Education course <../education/index>`.
 
 Tutorial scripts that open the Godot viewer leave spacecraft-model selection
 to you. Use the model menu in the viewer toolbar to choose the simulation
 geometry, a box, or an available spacecraft model.
 
-Tutorials with an example show the script they run and a **Run it** box with
+Pages with an example show the script they run and a **Run it** box with
 the command.
 The scripts live in ``examples/tutorials/`` in the repository and are not part
 of the pip package, so clone the repository and run them from its root (see

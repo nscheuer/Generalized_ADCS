@@ -1,16 +1,11 @@
-Spacecraft Dynamics
-===================
+:orphan:
 
-Start with the coordinate frames used to describe motion, then explore free rotation and the intermediate-axis flip.
+Page moved
+==========
 
-* :doc:`1_1_spacecraft_coordinate_frames`
-* :doc:`1_2_euler_equations`
-* :doc:`1_3_dzhanibekov_effect`
+.. raw:: html
 
-.. toctree::
-   :maxdepth: 1
-   :hidden:
+   <meta http-equiv="refresh" content="0; url=../education/attitude_dynamics.html">
+   <script>window.location.replace("../education/attitude_dynamics.html" + window.location.hash);</script>
 
-   1_1_spacecraft_coordinate_frames
-   1_2_euler_equations
-   1_3_dzhanibekov_effect
+This page has moved to `../education/attitude_dynamics.html <../education/attitude_dynamics.html>`_.
