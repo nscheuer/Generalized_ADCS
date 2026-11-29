@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="112" viewBox="0 0 420 112" role="img" aria-label="Installation: Set up a checkout and build the backends">
+  <rect x="1" y="1" width="418" height="110" rx="12" fill="#f3f6fb" stroke="#dfe5ee" stroke-width="1.5"/>
+  <g transform="translate(26 32) scale(2)" stroke="#0066cc"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 19h16" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="96" y="50" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#14202e">Installation</text>
+  <text x="96" y="78" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="15" fill="#4f5d6e">Set up a checkout and build the backends</text>
+</svg>

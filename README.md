@@ -9,47 +9,43 @@
 
 <p align="center">
   <a href="https://nscheuer.github.io/Generalized_ADCS/">Documentation</a> &nbsp;|&nbsp;
-  <a href="benchmarks">Benchmarks</a> &nbsp;|&nbsp;
+  <a href="https://nscheuer.github.io/Generalized_ADCS/installation/index.html">Install</a> &nbsp;|&nbsp;
   <a href="GenADCS/examples">Examples</a> &nbsp;|&nbsp;
-  <a href="INSTALL.md">Install</a> &nbsp;|&nbsp;
-  <a href="#citation">Papers</a> &nbsp;|&nbsp;
+  <a href="benchmarks">Benchmarks</a> &nbsp;|&nbsp;
+  <a href="https://nscheuer.github.io/Generalized_ADCS/papers/index.html">Papers</a> &nbsp;|&nbsp;
   <a href="https://github.com/nscheuer/Generalized_ADCS/discussions">Discussions</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/nscheuer/Generalized_ADCS/actions/workflows/ci-integration.yml"><img src="https://img.shields.io/github/actions/workflow/status/nscheuer/Generalized_ADCS/ci-integration.yml?style=flat-square&label=tests&color=0066cc" alt="Cross-backend tests"></a>
+  <a href="https://github.com/nscheuer/Generalized_ADCS/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nscheuer/Generalized_ADCS/ci.yml?branch=main&style=flat-square&label=tests&color=0066cc" alt="Tests on the Python, C++ and Rust backends"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0066cc?style=flat-square" alt="MIT license"></a>
 </p>
-
-Generalized ADCS is an open-source framework for simulating spacecraft attitude determination and control, for research, prototyping and flight-software development.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
-    <img src="assets/hero-light.svg" width="880" alt="Generalized ADCS 3.0 with Python, C++ and Rust backends. 1,555 times faster than ADCS 2.x on the Rust backend, 0.019 seconds to simulate one full orbit, 0.2 micrometre position error after one orbit on all three backends. Steps per second, attitude plus orbit: Rust 1,195,970, C++ 638,387, Python 49,882, Basilisk 68,546, 2.x 769.">
-  </picture>
+  <img src="assets/reaction-wheels.gif" width="880" alt="The GenADCS 3-D viewer: a spacecraft above Earth turns on its reaction wheels and starts Sun pointing, with its sensors' fields of view drawn around it and the mission timeline running along the bottom.">
 </p>
 
-## Introduction
+**GenADCS** is an open-source simulator for spacecraft attitude determination and control (ADCS). It models the spacecraft, its orbit and environment, its sensors and actuators, and the estimators, controllers and mission logic that run on board. You build a simulation once in Python and run it on a Python, C++ or Rust backend. It is made for research, teaching and flight-software development.
 
-Version 3.0 rebuilds the simulation core in Python (compiled with Numba), C++ and Rust. You build a simulation once with `from GenADCS import ...` and choose the backend with one argument to `simulate()`.
+## Start here
 
-- **Three backends**: the spacecraft, environment, forces and torques, sensors, actuators, estimators and propagators are implemented in all three.
-- **Cross-checked**: conformance and differential tests compare the backends with each other and with a high-precision reference.
-- **Modular ADCS**: controllers, pointing goals and mission state machines are built from interchangeable parts.
-
-## News
-
-- **2026-11**: Generalized ADCS 3.0, with Python, C++ and Rust backends.
-- **2026**: [A Modular Open-Source ADCS Framework for Small Satellite Development and Testing](https://nscheuer.github.io/Generalized_ADCS/papers/package.html), SmallSat Europe, Amsterdam.
-- **2026**: [Generalized Attitude Control for Small Spacecraft](https://nscheuer.github.io/Generalized_ADCS/papers/generalized_acs.html) and [A Feasibility-Aware Attitude Trajectory Planner for Small Satellites](https://nscheuer.github.io/Generalized_ADCS/papers/planner.html), 40th Small Satellite Conference, Salt Lake City.
-- Generalized ADCS 2.x remains on PyPI as [`generalized-adcs`](https://pypi.org/project/generalized-adcs/), with its documentation at [nscheuer.github.io/Generalized_ADCS](https://nscheuer.github.io/Generalized_ADCS/).
+<table>
+  <tr>
+    <td><a href="https://nscheuer.github.io/Generalized_ADCS/installation/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-installation-dark.svg"><img src="assets/tile-installation-light.svg" width="400" alt="Installation: set up a checkout and build the backends"></picture></a></td>
+    <td><a href="https://nscheuer.github.io/Generalized_ADCS/learning_genadcs/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-learning-genadcs-dark.svg"><img src="assets/tile-learning-genadcs-light.svg" width="400" alt="Learning GenADCS: how the package fits together"></picture></a></td>
+  </tr>
+  <tr>
+    <td><a href="https://nscheuer.github.io/Generalized_ADCS/learning_adcs/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-learning-adcs-dark.svg"><img src="assets/tile-learning-adcs-light.svg" width="400" alt="Learning ADCS: a course in spacecraft ADCS"></picture></a></td>
+    <td><a href="https://nscheuer.github.io/Generalized_ADCS/backends/index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tile-api-dark.svg"><img src="assets/tile-api-light.svg" width="400" alt="API Reference: Python, C++ and Rust, side by side"></picture></a></td>
+  </tr>
+</table>
 
 ## Benchmarks
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/results/speedup-dark.svg">
-    <img src="benchmarks/results/speedup-light.svg" width="880" alt="Speed-up of each tool over Generalized ADCS 2.x, with the three Generalized ADCS 3.0 backends grouped in a dashed box.">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/poster-dark.svg">
+    <img src="assets/poster-light.svg" width="880" alt="Generalized ADCS 3.0, a Python-compatible ADCS mission simulator. Simulation steps per second for attitude plus orbit, slowest to fastest: Generalized ADCS 2.x 769, 3.0 Python 49,882 (65 times 2.x), Basilisk 68,546, 3.0 C++ 638,387 (830 times 2.x), 3.0 Rust 1,195,970 (1,555 times 2.x).">
   </picture>
 </p>
 
@@ -69,35 +65,61 @@ Version 3.0 rebuilds the simulation core in Python (compiled with Numba), C++ an
 
 Every tool runs the same scenario on the same machine. The scenario, method and reproduction scripts are in [`benchmarks/`](benchmarks).
 
-## Examples
+## What you can do with Generalized ADCS
 
-<p align="center">
-  <img src="assets/reaction-wheels.gif" width="880" alt="3D viewer: the spacecraft over the sunlit Earth as the on-board computer finishes commissioning, turns on the reaction wheels and starts Sun pointing. Sensor fields of view are drawn around the body and the mode timeline runs along the bottom.">
-</p>
-<p align="center"><sub>Reaction wheels turn on at the end of commissioning and the spacecraft starts Sun pointing.</sub></p>
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Run one model on three backends</b><br>
+      Configure a spacecraft once and run it on the Python (Numba), C++ or Rust backend by changing one argument to <code>simulate()</code>.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/learning_genadcs/index.html">Learning GenADCS</a> · <a href="GenADCS/examples/benchmarks/single_import_backend_switch.py">Example</a>
+    </td>
+    <td width="50%" valign="top">
+      <b>Model sensors and actuators</b><br>
+      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; noise and bias models for each.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/index.html">Hardware API</a> · <a href="GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py">Example</a>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Simulate the space environment</b><br>
+      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity gradient, residual dipole and lunisolar perturbations.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/dynamics/index.html">Dynamics API</a> · <a href="GenADCS/examples/plotting/ephemeris/srp_torque.py">Example</a>
+    </td>
+    <td valign="top">
+      <b>Design attitude controllers</b><br>
+      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller built from MRP feedback, L2 or L∞ allocation and Hogan–Schaub momentum desaturation.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Estimate attitude</b><br>
+      EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF, with augmented variants that also estimate sensor bias, residual dipole, external torque or inertia.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py">Example</a>
+    </td>
+    <td valign="top">
+      <b>Run a mission</b><br>
+      On-board-computer and ADCS state machines with mode timelines, telecommands and FDIR monitors, from deployment and detumbling to pointing.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/state_machine.html">State machine API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py">Example</a>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Visualize the results</b><br>
+      Plot attitude, rates, sensors, environment, torques, wheel momentum, estimator diagnostics and modes, or replay a run in the 3-D Godot viewer and render it to video.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/helpers/index.html">Helpers API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py">Example</a>
+    </td>
+    <td valign="top">
+      <b>Add your own models</b><br>
+      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests check that the C++ and Rust backends match Python.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
+    </td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="assets/sensors-eclipse.gif" width="880" alt="3D viewer: the spacecraft's sensor fields of view during eclipse over city lights, then sunrise, with the mode timeline along the bottom.">
-</p>
-<p align="center"><sub>Every sensor's field of view through eclipse and sunrise, from a 24-hour mission run.</sub></p>
-
-<p align="center">
-  <img src="assets/state-machine.jpg" width="880" alt="Mode timeline from the viewer. The on-board computer steps through commissioning states: detumble with magnetometer and gyro, sun sensors, fine optical sensors, star tracker, navigation, then wheels on. The ADCS stays in detumble with no goal until about 6 hours, then switches to Sun pointing.">
-</p>
-<p align="center"><sub>On-board-computer and ADCS states through commissioning.</sub></p>
-
-More in [`GenADCS/examples`](GenADCS/examples).
-
-## Architecture
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-    <img src="assets/architecture-light.svg" width="880" alt="A GenADCS 3.0 simulation: a Satellite with its ADCS subsystem, an Environment, a DynamicsConfig, and an initial State with a Solver go into simulate(), which runs on the Python, C++ or Rust backend and returns a SimulationResult that the shared plotting module draws.">
-  </picture>
-</p>
-
-## Features
+<details>
+<summary><b>What runs on the C++ and Rust backends</b></summary>
 
 | Area | Included | In C++ and Rust |
 |---|---|:-:|
@@ -113,23 +135,11 @@ More in [`GenADCS/examples`](GenADCS/examples).
 | **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |
 | **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |
 
-## Install
+</details>
 
-Generalized ADCS 3.0 builds from source and needs Python 3.10 or newer. See [INSTALL.md](INSTALL.md) for the Python backend and the optional C++ and Rust backends, then run [`GenADCS/examples/quickstart.py`](GenADCS/examples/quickstart.py).
+## Research
 
-## Citation
-
-| Venue | Paper |
-|---|---|
-| SmallSat Europe 2026 | [A Modular Open-Source ADCS Framework for Small Satellite Development and Testing](https://nscheuer.github.io/Generalized_ADCS/papers/package.html) |
-| Small Satellite Conference 2026 | [Generalized Attitude Control for Small Spacecraft](https://nscheuer.github.io/Generalized_ADCS/papers/generalized_acs.html) |
-| Small Satellite Conference 2026 | [A Feasibility-Aware Attitude Trajectory Planner for Small Satellites](https://nscheuer.github.io/Generalized_ADCS/papers/planner.html) |
-| MIT PhD Thesis, 2025 | [Computational Methods to Improve Satellite Attitude Determination and Control with a Focus on Autonomy, Generalizability, and Underactuation](https://dspace.mit.edu/handle/1721.1/158874) |
-| Small Satellite Conference 2024 | [Generalized Attitude Estimation for Spacecraft](https://digitalcommons.usu.edu/smallsat/2024/all2024/37/) |
-| Journal of Guidance, Control, and Dynamics, 2022 | [Method for Pointing Spacecraft While Minimizing Change in Orientation](https://arc.aiaa.org/doi/10.2514/1.G006429) |
-| Small Satellite Conference 2020 | [BeaverCube: Coastal Imaging with VIS/LWIR CubeSats](https://digitalcommons.usu.edu/smallsat/2020/all2020/126/) |
-
-The project is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)). Sources for the algorithms and models are on the [Citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html).
+Generalized ADCS is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)) and is described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite Conference. See the [papers page](https://nscheuer.github.io/Generalized_ADCS/papers/index.html) for the papers and posters, and the [citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html) for the sources behind the package's algorithms and models.
 
 <details>
 <summary>BibTeX</summary>
@@ -166,18 +176,18 @@ The project is based on the PhD research of **Patrick McKeen** ([dissertation](h
 
 </details>
 
+<p>
+  <a href="https://aeroastro.mit.edu/starlab/"><img src="docs/source/_static/starlab_logo.svg" alt="MIT STARLab logo" height="72"></a>
+  &nbsp;&nbsp;
+  <a href="https://aeroastro.mit.edu/small-satellite-collaborative/"><img src="docs/source/_static/ssc_logo.png" alt="MIT Small Satellite Collaborative logo" height="72"></a>
+</p>
+
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Questions go to [Discussions](https://github.com/nscheuer/Generalized_ADCS/discussions) and bugs to [Issues](https://github.com/nscheuer/Generalized_ADCS/issues). [Code of Conduct](CODE_OF_CONDUCT.md) &middot; [Maintainers](MAINTAINERS.md).
+See the [contributing guide](https://nscheuer.github.io/Generalized_ADCS/contributing/index.html) and [CONTRIBUTING.md](CONTRIBUTING.md). Questions go to [Discussions](https://github.com/nscheuer/Generalized_ADCS/discussions) and bugs to [Issues](https://github.com/nscheuer/Generalized_ADCS/issues). [Code of Conduct](CODE_OF_CONDUCT.md) &middot; [Maintainers](MAINTAINERS.md).
 
 ## License
 
 Generalized ADCS was created by **Niclas Scheuer**, **Patrick McKeen** and **William Goldman**, and is released under the [MIT License](LICENSE).
-
-<p>
-  <a href="https://aeroastro.mit.edu/starlab/"><img src="https://raw.githubusercontent.com/nscheuer/Generalized_ADCS/main/docs/source/_static/starlab_logo.svg" alt="MIT STARLab logo" height="72"></a>
-  &nbsp;&nbsp;
-  <a href="https://aeroastro.mit.edu/small-satellite-collaborative/"><img src="https://raw.githubusercontent.com/nscheuer/Generalized_ADCS/main/docs/source/_static/ssc_logo.png" alt="MIT Small Satellite Collaborative logo" height="72"></a>
-</p>
 
 <sub>Generalized ADCS and its results are provided for research and development only. They do not guarantee mission success, flight readiness or performance in any application. Validate all software, models and results independently before use.</sub>

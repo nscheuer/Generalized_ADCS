@@ -1,6 +1,6 @@
-# Installing Generalized ADCS 3.0
+# Installing Generalized ADCS 0.3.0
 
-Generalized ADCS 3.0 builds from source and needs Python 3.10 or newer.
+Generalized ADCS 0.3.0 builds from source and needs Python 3.10 or newer.
 
 ## Python backend
 
@@ -35,6 +35,6 @@ just -f build.cpp.just test
 just -f build.rust.just test
 ```
 
-## Generalized ADCS 2.x
+## Generalized ADCS 0.2.x
 
-The 2.x `ADCS` package is on PyPI as [`generalized-adcs`](https://pypi.org/project/generalized-adcs/). Its installation guide is in the [documentation](https://nscheuer.github.io/Generalized_ADCS/installation/index.html).
+The 0.2.x `ADCS` package is on PyPI as [`generalized-adcs`](https://pypi.org/project/generalized-adcs/). Its installation guide is in the [0.2.2 documentation](https://nscheuer.github.io/Generalized_ADCS/v0.2.2/installation/index.html).
