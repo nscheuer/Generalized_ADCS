@@ -1,53 +1,65 @@
-# Prerequisites
-- C++, preferably using [Visual Studio](https://learn.microsoft.com/en-us/visualstudio/install/install-visual-studio?view=vs-2022)
-- Python 3.13, with Python executable on system [PATH](https://realpython.com/add-python-to-path/)
+# Install on Windows
 
-# What is trajectory_planner?
-`trajectory_planner` is the optimization module that computes reference attitude/control trajectories for difficult pointing maneuvers.
+These steps follow the [Local Build guide](source/local_build.rst) using a
+native Windows toolchain. Python 3.10 or newer is required. The first native
+build can take several minutes.
 
-For more algorithm background, see https://nscheuer.github.io/SALTRO.
+## Prerequisites
 
-# Instructions
-## Create Virtual Environment
-### Ensure correct Python version
-Ensure that the version of Python being used in Powershell is the correct one (13.x+). Do this by running:
-```powershell
-python --version
-```
-In case Powershell does not display your installed version of Python (13.x+), but you are confident it is installed on your machine, run Python (13.x+) explicitly using:
-```powershell
-py -3.13 --version
-```
+Install Git, Python 3.10+, Visual Studio Build Tools with the C++ workload,
+CMake, Ninja, and Rust using rustup. Eigen is fetched by the project's CMake
+configuration when it is not installed.
 
-### Virtual environment
-Inside the `Generalized_ADCS/` folder run in Powershell:
-```powershell
-python -m venv venv
-.\.venv\Scripts\activate
-```
-
-### Install Python dependencies using pip
-In the same terminal, run:
-```powershell
-pip install -r requirements.txt
-```
-
-## Build trajectory_planner
-`trajectory_planner` installation is documented in one canonical page:
-
-- [Install_Trajectory_Planner.md](Install_Trajectory_Planner.md)
-
-Use the Windows section there for CMake, vcpkg, and build commands.
-
-## Optional: Build SALTRO (saltro_py)
-SALTRO installation is documented in one canonical page:
-
-- [Install_SALTRO.md](Install_SALTRO.md)
-
-`OldPlanner/` and `SALTRO/` are both included as git submodules in this
-repository. If you did not clone with `--recurse-submodules`, initialise them
-before building either optional add-on:
+In PowerShell, clone the repository and install Python plus build dependencies:
 
 ```powershell
-git submodule update --init --recursive OldPlanner SALTRO
+git clone https://github.com/nscheuer/Generalized_ADCS.git
+cd Generalized_ADCS
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e '.[docs]' cmake ninja pybind11
 ```
+
+## C++
+
+Run in Developer PowerShell for Visual Studio with the virtual environment
+active:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+cmake -S GenADCS/backends/cpp -B build/genadcs_cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$((Get-Command python).Source)"
+cmake --build build/genadcs_cpp --parallel
+```
+
+## Rust
+
+Run in Git Bash from the repository root. Activate the venv there first; Git
+Bash provides the shell used by the extension build script.
+
+```bash
+source .venv/Scripts/activate
+export PYO3_PYTHON="$(command -v python)"
+bash GenADCS/backends/rust/build_extensions.sh
+cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
+```
+
+## Python
+
+In PowerShell, with the virtual environment active:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python GenADCS/examples/quickstart.py
+```
+
+## Build and view the documentation
+
+In PowerShell, with the virtual environment active:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+sphinx-build -W -b html docs/source _site
+python -m http.server 8000 -d _site
+```
+
+Open <http://localhost:8000> and stop the server with Ctrl+C.

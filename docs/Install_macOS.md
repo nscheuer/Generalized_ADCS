@@ -1,88 +1,56 @@
-# Prerequisites
-- macOS (Apple Silicon or Intel)
-- [Xcode Command Line Tools](https://mac.install.guide/commandlinetools/) (provides `clang`/`clang++`): `xcode-select --install`
-- [Homebrew](https://brew.sh)
-- Python **3.10+** via [pyenv](https://github.com/pyenv/pyenv) (the macOS *system* Python is typically 3.9.x, which is too old for this project — `requires-python >= 3.10`)
+# Install on macOS
 
-> Note: this project is officially documented for Windows / WSL / Linux. macOS is community-supported; the steps below are verified on Apple Silicon (Homebrew prefix `/opt/homebrew`). On Intel Macs substitute the Homebrew prefix `/usr/local` wherever `/opt/homebrew` appears.
+These steps follow the [Local Build guide](source/local_build.rst). Python
+3.10 or newer is required; use a Python installation separate from the system
+Python. The first native build can take several minutes.
 
-# What is trajectory_planner?
-`trajectory_planner` is the optimization module that computes reference attitude/control trajectories for difficult pointing maneuvers.
+## Prerequisites
 
-For more algorithm background, see https://nscheuer.github.io/SALTRO.
-
-# macOS Setup
-
-Install the toolchain:
-```bash
-xcode-select --install                 # if not already installed
-brew install pyenv armadillo boost
-```
-`armadillo` and `boost` are required to build `trajectory_planner`. `cmake` is **not** needed system-wide — it is installed as a pinned pip dependency into the virtual environment.
-
-Install and select a supported Python:
-```bash
-pyenv install 3.12.13
-```
-(You do not need to change your global Python; the venv is created directly from this interpreter below.)
-
-# Instructions
-## Create Virtual Environment
-Inside the `Generalized_ADCS/` folder:
-```bash
-~/.pyenv/versions/3.12.13/bin/python3 -m venv venv
-source venv/bin/activate
-python --version            # should print 3.12.13
-```
-Install Python dependencies using pip:
-```bash
-pip install --upgrade pip wheel setuptools
-pip install -r requirements.txt
-pip install -e . --no-deps --no-build-isolation
-```
-The final line registers the `ADCS` package itself in editable mode.
-
-## Build trajectory_planner
-`trajectory_planner` installation is documented in one canonical page:
-
-- [Install_Trajectory_Planner.md](Install_Trajectory_Planner.md)
-
-Use the **macOS** section there for the dependency and build commands.
-
-## Optional: Build SALTRO (saltro_py)
-SALTRO installation is documented in one canonical page:
-
-- [Install_SALTRO.md](Install_SALTRO.md)
-
-`OldPlanner/` and `SALTRO/` are both included as git submodules in this
-repository. If you did not clone with `--recurse-submodules`, initialise them
-before building either optional add-on:
+Install Xcode Command Line Tools and Homebrew, then install the native tools:
 
 ```bash
-git submodule update --init --recursive OldPlanner SALTRO
+xcode-select --install
+brew install eigen rust cmake ninja
 ```
 
-The canonical SALTRO page does not yet cover macOS. The verified macOS build, run with the virtual environment active and from the repo root, is:
+Clone the repository and install the Python package and build dependencies:
+
 ```bash
-cd SALTRO && mkdir -p build && cd build
-cmake .. \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DSALTRO_WARNINGS_AS_ERRORS=OFF \
-  -DPYBIND11_FINDPYTHON=ON \
-  -DPython_EXECUTABLE="$VIRTUAL_ENV/bin/python" \
-  -DPython_ROOT_DIR="$VIRTUAL_ENV" \
-  -DPython_FIND_VIRTUALENV=ONLY
-cmake --build . -j$(sysctl -n hw.logicalcpu)
+git clone https://github.com/nscheuer/Generalized_ADCS.git
+cd Generalized_ADCS
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[docs]' pybind11
 ```
-Two macOS-specific notes:
-- `-DSALTRO_WARNINGS_AS_ERRORS=OFF` is required: SALTRO's default `-Werror -Wconversion -Wshadow` does not pass under Apple `clang`.
-- The `Python_ROOT_DIR` / `Python_FIND_VIRTUALENV=ONLY` hints are required because the bundled pybind11 (v2.12.0) otherwise silently selects the Xcode framework Python 3.9 and produces a `cpython-39` module the venv cannot import. Verify the artifact is `SALTRO/build/saltro_py.cpython-312-darwin.so`.
 
-### Known caveat
-`pysat` (from `trajectory_planner`) and `saltro_py` both register a pybind11 class named `Satellite` in the process-global type registry, so importing **both** into the same Python process raises `generic_type: type "Satellite" is already registered`. Each works correctly on its own and via the normal `ADCS.controller` entry points; only co-import in one process is affected.
+## C++
 
-## Debugging tplaunch
-macOS uses LLDB (not GDB):
 ```bash
-lldb -- python examples/tutorials/advanced_topics/plan_and_track_godot.py
+cmake -S GenADCS/backends/cpp -B build/genadcs_cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build/genadcs_cpp --parallel
 ```
+
+## Rust
+
+```bash
+PYO3_PYTHON="$(command -v python)" bash GenADCS/backends/rust/build_extensions.sh
+cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
+```
+
+## Python
+
+The editable install above installs the Python backend. Run the quickstart to
+check it:
+
+```bash
+python GenADCS/examples/quickstart.py
+```
+
+## Build and view the documentation
+
+```bash
+sphinx-build -W -b html docs/source _site
+python -m http.server 8000 -d _site
+```
+
+Open <http://localhost:8000> and stop the server with Ctrl+C.
