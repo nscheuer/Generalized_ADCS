@@ -345,3 +345,9 @@ p.adcs-home-version {
     color: var(--color-foreground-secondary);
     font-size: 1.05rem;
 }
+
+/* Sidebar: on wide screens Furo pushes the menu column against the content
+   and leaves the space to its left empty. Keep it at the left edge instead. */
+.sidebar-drawer {
+    justify-content: flex-start;
+}
