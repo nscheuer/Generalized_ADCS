@@ -1,6 +1,6 @@
 """C++ translation of ADCS_Python.hardware.ADCS_subsystem."""
 from ._adcs_subsystem import ADCSMode, ADCSStateMachine, ADCSSubsystem
-from .actuators import Magnetorquer, ReactionWheel
+from .actuators import Magnetorquer, ReactionWheel, Thruster
 from .sensors.gyroscope import Gyroscope
 from .sensors.magnetometer import Magnetometer
 from .sensors.accelerometer import Accelerometer
@@ -9,7 +9,7 @@ from .sensors.fine_sun_sensor import FineSunSensor
 from .sensors.fine_earth_sensor import FineEarthSensor
 from .sensors import GNSS
 
-__all__ = ["ADCSMode", "ADCSStateMachine", "ADCSSubsystem", "Accelerometer", "CoarseSunSensor", "FineEarthSensor", "FineSunSensor", "GNSS", "Gyroscope", "Magnetometer", "Magnetorquer", "ReactionWheel"]
+__all__ = ["ADCSMode", "ADCSStateMachine", "ADCSSubsystem", "Accelerometer", "CoarseSunSensor", "FineEarthSensor", "FineSunSensor", "GNSS", "Gyroscope", "Magnetometer", "Magnetorquer", "ReactionWheel", "Thruster"]
 
 from .estimator import (
     AttitudeBatchedUKF,

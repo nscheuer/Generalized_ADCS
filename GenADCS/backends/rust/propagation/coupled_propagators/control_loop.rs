@@ -17,6 +17,7 @@ fn apply_obc_state_masks(
     sensor_enabled: &mut [bool],
     rw_enabled: &mut [bool],
     mtq_enabled: &mut [bool],
+    thruster_enabled: &mut [bool],
 ) {
     if state_id < 0 {
         return;
@@ -28,6 +29,7 @@ fn apply_obc_state_masks(
     apply_hw_mask(&obc_rt.state_sensor_mask[idx], sensor_enabled);
     apply_hw_mask(&obc_rt.state_rw_mask[idx], rw_enabled);
     apply_hw_mask(&obc_rt.state_mtq_mask[idx], mtq_enabled);
+    apply_hw_mask(&obc_rt.state_thruster_mask[idx], thruster_enabled);
 }
 
 fn apply_obc_tc_masks(
@@ -36,6 +38,7 @@ fn apply_obc_tc_masks(
     sensor_enabled: &mut [bool],
     rw_enabled: &mut [bool],
     mtq_enabled: &mut [bool],
+    thruster_enabled: &mut [bool],
 ) {
     if tc_idx < 0 {
         return;
@@ -47,6 +50,7 @@ fn apply_obc_tc_masks(
     apply_hw_mask(&obc_rt.tc_trans_sensor_mask[idx], sensor_enabled);
     apply_hw_mask(&obc_rt.tc_trans_rw_mask[idx], rw_enabled);
     apply_hw_mask(&obc_rt.tc_trans_mtq_mask[idx], mtq_enabled);
+    apply_hw_mask(&obc_rt.tc_trans_thruster_mask[idx], thruster_enabled);
 }
 
 fn apply_adcs_mode_masks(
@@ -55,6 +59,7 @@ fn apply_adcs_mode_masks(
     sensor_enabled: &mut [bool],
     rw_enabled: &mut [bool],
     mtq_enabled: &mut [bool],
+    thruster_enabled: &mut [bool],
 ) {
     if !adcs_sm_rt.enabled || mode_id < 0 {
         return;
@@ -66,6 +71,7 @@ fn apply_adcs_mode_masks(
     apply_hw_mask(&adcs_sm_rt.mode_sensor_mask[idx], sensor_enabled);
     apply_hw_mask(&adcs_sm_rt.mode_rw_mask[idx], rw_enabled);
     apply_hw_mask(&adcs_sm_rt.mode_mtq_mask[idx], mtq_enabled);
+    apply_hw_mask(&adcs_sm_rt.mode_thruster_mask[idx], thruster_enabled);
 }
 
 pub struct ControlLoopContext {
@@ -103,6 +109,7 @@ pub struct ControlLoopContext {
     sensor_enabled: Vec<bool>,
     rw_enabled: Vec<bool>,
     mtq_enabled: Vec<bool>,
+    thruster_enabled: Vec<bool>,
     base_wheel_max: Vec<f64>,
     base_mtq_max: Vec<f64>,
     scratch_sm: [i64; 3],
@@ -133,6 +140,7 @@ impl ControlLoopContext {
         ctrl_log_flags: u32,
         n_wheels: usize,
         n_mtqs: usize,
+        thruster_enabled: Vec<bool>,
     ) -> Self {
         let obc_work = if has_obc {
             init_obc_work(&obc_rt)
@@ -193,6 +201,7 @@ impl ControlLoopContext {
             sensor_enabled,
             rw_enabled,
             mtq_enabled,
+            thruster_enabled,
             base_wheel_max,
             base_mtq_max,
             scratch_sm: [-1, -1, -1],
@@ -218,6 +227,8 @@ impl ControlLoopContext {
                 self.sensor_config.enabled[idx] = en;
             }
         }
+        let n_thr = runtime.thruster_enabled.len().min(self.thruster_enabled.len());
+        runtime.thruster_enabled[..n_thr].copy_from_slice(&self.thruster_enabled[..n_thr]);
         if self.has_ctrl {
             sync_actuator_enable(
                 &self.rw_enabled,
@@ -269,6 +280,7 @@ impl ControlLoopContext {
                     &mut self.sensor_enabled,
                     &mut self.rw_enabled,
                     &mut self.mtq_enabled,
+                    &mut self.thruster_enabled,
                 );
                 let (st, cm, cg, entered_state, fired_tc_idx) = step_obc_core(
                     y,
@@ -286,6 +298,7 @@ impl ControlLoopContext {
                         &mut self.sensor_enabled,
                         &mut self.rw_enabled,
                         &mut self.mtq_enabled,
+                        &mut self.thruster_enabled,
                     );
                 }
                 if fired_tc_idx >= 0 {
@@ -295,6 +308,7 @@ impl ControlLoopContext {
                         &mut self.sensor_enabled,
                         &mut self.rw_enabled,
                         &mut self.mtq_enabled,
+                        &mut self.thruster_enabled,
                     );
                 }
                 if cm >= 0 {
@@ -323,6 +337,7 @@ impl ControlLoopContext {
                     &mut self.sensor_enabled,
                     &mut self.rw_enabled,
                     &mut self.mtq_enabled,
+                    &mut self.thruster_enabled,
                 );
                 hw_dirty = true;
             }
@@ -350,6 +365,7 @@ impl ControlLoopContext {
                         &mut self.sensor_enabled,
                         &mut self.rw_enabled,
                         &mut self.mtq_enabled,
+                        &mut self.thruster_enabled,
                     );
                     hw_dirty = true;
                 }
@@ -360,6 +376,7 @@ impl ControlLoopContext {
                         &mut self.sensor_enabled,
                         &mut self.rw_enabled,
                         &mut self.mtq_enabled,
+                        &mut self.thruster_enabled,
                     );
                     hw_dirty = true;
                 }
@@ -390,6 +407,7 @@ impl ControlLoopContext {
                         &mut self.sensor_enabled,
                         &mut self.rw_enabled,
                         &mut self.mtq_enabled,
+                        &mut self.thruster_enabled,
                     );
                     hw_dirty = true;
                 }

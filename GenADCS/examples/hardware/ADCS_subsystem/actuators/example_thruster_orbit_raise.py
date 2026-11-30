@@ -50,7 +50,10 @@ from GenADCS.backends.python.hardware import (
 )
 
 
-def main(show: bool = True) -> None:
+BACKEND = "Python"  # "Python", "C", or "Rust"
+
+
+def main(backend: str = BACKEND, show: bool = True):
     earth = Earth()
     mu = earth.gravitational_parameter
     r0 = 6_878_137.0  # 500 km circular LEO
@@ -130,6 +133,7 @@ def main(show: bool = True) -> None:
         dynamics,
         state,
         solver,
+        backend=backend,
         resultsformat=ResultsFormat(
             N=1,
             satellite_position=True,
@@ -147,8 +151,8 @@ def main(show: bool = True) -> None:
     v_mag = np.linalg.norm(vel, axis=1)
     sma = 1.0 / (2.0 / r_mag - (v_mag ** 2) / mu)
 
-    print(f"Initial SMA: {sma[0] / 1000.0:.3f} km | Final SMA: {sma[-1] / 1000.0:.3f} km")
-    print(f"Delta SMA:   +{(sma[-1] - sma[0]):.1f} m")
+    print(f"[{backend}] Initial SMA: {sma[0] / 1000.0:.3f} km | Final SMA: {sma[-1] / 1000.0:.3f} km")
+    print(f"[{backend}] Delta SMA:   +{(sma[-1] - sma[0]):.1f} m")
     assert sma[-1] > sma[0] + 1000.0, "Expected significant orbit raise during thruster burn"
 
     if show:
@@ -163,10 +167,11 @@ def main(show: bool = True) -> None:
         AltitudePlot(),
         VelocityPlot(),
         layout=(2, 2),
-        title="Thruster Orbit Raise via Telecommand",
+        title=f"Thruster Orbit Raise via Telecommand ({backend})",
         figure_kwargs={"figsize": (14, 9)},
         show=show,
     )
+    return result
     import matplotlib.pyplot as plt
     if show:
         plt.show()

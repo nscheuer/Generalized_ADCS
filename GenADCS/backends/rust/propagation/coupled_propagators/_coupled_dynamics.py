@@ -8,6 +8,25 @@ _FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","Project
 _TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel"})
 
 
+def _thruster_direction_with_misalignment(orientation, misalignment):
+    axis = np.asarray(orientation, dtype=np.float64)
+    norm = float(np.linalg.norm(axis))
+    if not np.isfinite(norm) or norm <= 0.0:
+        raise ValueError("thruster orientation must be a nonzero finite vector")
+    axis = axis / norm
+    rx, ry, rz = (float(misalignment[0]), float(misalignment[1]), float(misalignment[2]))
+    if rx == 0.0 and ry == 0.0 and rz == 0.0:
+        return np.ascontiguousarray(axis)
+    cx, sx = np.cos(rx), np.sin(rx)
+    cy, sy = np.cos(ry), np.sin(ry)
+    cz, sz = np.cos(rz), np.sin(rz)
+    rot_x = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
+    rot_y = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
+    rot_z = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    direction = rot_z @ (rot_y @ (rot_x @ axis))
+    return np.ascontiguousarray(direction / np.linalg.norm(direction))
+
+
 def _prepare(satellite, environment, dynamics):
     geometry=satellite.geometry
     mass=float(geometry.mass)
@@ -67,6 +86,26 @@ def _prepare(satellite, environment, dynamics):
     mtq_axes = np.ascontiguousarray(np.array([m.orientation for m in mtqs], dtype=np.float64).reshape((-1, 3)))
     mtq_max_dipole = np.ascontiguousarray(np.array([m.max_dipole for m in mtqs], dtype=np.float64))
     dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
+    thrusters = getattr(satellite.adcs, "thrusters", None) or ()
+    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
+    if thrusters:
+        thruster_axes = np.ascontiguousarray(
+            np.vstack([_thruster_direction_with_misalignment(t.orientation, t.misalignment) for t in thrusters])
+        )
+        thruster_arms = np.ascontiguousarray(
+            np.array([t.position for t in thrusters], dtype=np.float64).reshape((-1, 3)) - com
+        )
+        thruster_thrust = np.ascontiguousarray(
+            np.array([max(0.0, float(t.thrust) + float(t.bias)) for t in thrusters], dtype=np.float64)
+        )
+        thruster_enabled = np.ascontiguousarray(
+            np.array([bool(t.enabled) for t in thrusters], dtype=np.bool_)
+        )
+    else:
+        thruster_axes = np.zeros((0, 3), dtype=np.float64)
+        thruster_arms = np.zeros((0, 3), dtype=np.float64)
+        thruster_thrust = np.zeros(0, dtype=np.float64)
+        thruster_enabled = np.zeros(0, dtype=np.bool_)
     return SimpleNamespace(
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
         zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
@@ -86,4 +125,6 @@ def _prepare(satellite, environment, dynamics):
         wheel_axes=wheel_axes,wheel_inertias=wheel_inertias,inverse_bus_inertia=inverse_bus_inertia,
         wheel_commands=commands,wheel_max_momentum=np.ascontiguousarray(wheel_max_momentum),
         mtq_axes=mtq_axes,mtq_max_dipole=mtq_max_dipole,dipole_commands=dipole_commands,
+        thruster_axes=thruster_axes,thruster_arms=thruster_arms,
+        thruster_thrust=thruster_thrust,thruster_enabled=thruster_enabled,
     )

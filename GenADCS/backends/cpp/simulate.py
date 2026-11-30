@@ -128,6 +128,7 @@ def _as_cpp_adcs(adcs):
         sensors=sensors,
         reaction_wheels=adcs.reaction_wheels,
         magnetorquers=adcs.magnetorquers,
+        thrusters=getattr(adcs, "thrusters", ()),
         estimator=estimator,
         controller=getattr(adcs, "controller", None),
         state_machine=getattr(adcs, "state_machine", None),

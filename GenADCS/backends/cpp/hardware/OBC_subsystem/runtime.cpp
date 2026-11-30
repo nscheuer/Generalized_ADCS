@@ -79,13 +79,20 @@ std::vector<std::int8_t> compile_mask(
     const std::vector<std::string> &names,
     const std::vector<std::string> &aliases = {"*", "all", "sensors"},
     const std::vector<std::string> &other_names = {},
-    const std::vector<std::string> &other_aliases = {}) {
+    const std::vector<std::string> &other_aliases = {},
+    const std::string &indexed_prefix = "",
+    const std::vector<std::string> &other_indexed_prefixes = {}) {
   std::vector<std::int8_t> mask(names.size(), -1);
   if (!spec.has_value()) {
     return mask;
   }
   auto in_vec = [](const std::vector<std::string> &v, const std::string &k) {
     return std::find(v.begin(), v.end(), k) != v.end();
+  };
+  auto is_indexed = [](const std::string &prefix, std::size_t i,
+                       const std::string &k) {
+    return !prefix.empty() &&
+           k == ("('" + prefix + "', " + std::to_string(i) + ")");
   };
   for (const auto &[key, val] : *spec) {
     if (in_vec(aliases, key)) {
@@ -94,14 +101,23 @@ std::vector<std::int8_t> compile_mask(
     }
     bool matched = false;
     for (std::size_t i = 0; i < names.size(); ++i) {
-      if (names[i] == key) {
+      if (names[i] == key || is_indexed(indexed_prefix, i, key)) {
         mask[i] = val ? 1 : 0;
         matched = true;
       }
     }
     if (!matched && !in_vec(other_names, key) && !in_vec(other_aliases, key)) {
-      throw std::invalid_argument("unknown hardware reference in state machine: " +
-                                  key);
+      bool other_idx = false;
+      for (const auto &op : other_indexed_prefixes) {
+        if (!op.empty() && key.rfind("('" + op + "', ", 0) == 0) {
+          other_idx = true;
+          break;
+        }
+      }
+      if (!other_idx) {
+        throw std::invalid_argument(
+            "unknown hardware reference in state machine: " + key);
+      }
     }
   }
   return mask;
@@ -173,7 +189,8 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
                        GoalTable *goal_table,
                        const std::vector<std::string> &sensor_names,
                        const std::vector<std::string> &rw_names,
-                       const std::vector<std::string> &mtq_names) {
+                       const std::vector<std::string> &mtq_names,
+                       const std::vector<std::string> &thruster_names) {
   if (obc == nullptr || !obc->state_machine) {
     return disabled_runtime();
   }
@@ -236,6 +253,18 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   rt.state_sensor_mask.assign(ns, std::vector<std::int8_t>(sensor_names.size(), -1));
   rt.state_rw_mask.assign(ns, std::vector<std::int8_t>(rw_names.size(), -1));
   rt.state_mtq_mask.assign(ns, std::vector<std::int8_t>(mtq_names.size(), -1));
+  rt.state_thruster_mask.assign(
+      ns, std::vector<std::int8_t>(thruster_names.size(), -1));
+
+  std::vector<std::string> non_rw_names = mtq_names;
+  non_rw_names.insert(non_rw_names.end(), thruster_names.begin(),
+                      thruster_names.end());
+  std::vector<std::string> non_mtq_names = rw_names;
+  non_mtq_names.insert(non_mtq_names.end(), thruster_names.begin(),
+                       thruster_names.end());
+  std::vector<std::string> non_thruster_names = rw_names;
+  non_thruster_names.insert(non_thruster_names.end(), mtq_names.begin(),
+                            mtq_names.end());
 
   for (int idx = 0; idx < n_states; ++idx) {
     const auto i = static_cast<std::size_t>(idx);
@@ -302,11 +331,21 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.state_rw_mask[i] = compile_mask(
           actuator_binding, rw_names,
           {"*", "all", "actuators", "reaction_wheels", "ReactionWheel"},
-          mtq_names, {"magnetorquers", "Magnetorquer"});
+          non_rw_names,
+          {"magnetorquers", "Magnetorquer", "thrusters", "Thruster"},
+          "reaction_wheel", {"magnetorquer", "thruster"});
       rt.state_mtq_mask[i] = compile_mask(
           actuator_binding, mtq_names,
           {"*", "all", "actuators", "magnetorquers", "Magnetorquer"},
-          rw_names, {"reaction_wheels", "ReactionWheel"});
+          non_mtq_names,
+          {"reaction_wheels", "ReactionWheel", "thrusters", "Thruster"},
+          "magnetorquer", {"reaction_wheel", "thruster"});
+      rt.state_thruster_mask[i] = compile_mask(
+          actuator_binding, thruster_names,
+          {"*", "all", "actuators", "thrusters", "Thruster"},
+          non_thruster_names,
+          {"reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"},
+          "thruster", {"reaction_wheel", "magnetorquer"});
     }
   }
 
@@ -325,6 +364,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     std::vector<std::int8_t> s_mask;
     std::vector<std::int8_t> rw_mask;
     std::vector<std::int8_t> mtq_mask;
+    std::vector<std::int8_t> thruster_mask;
   };
   struct FOVEntry {
     int priority;
@@ -356,14 +396,24 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       const auto rw_m = compile_mask(
           tc->actuators(), rw_names,
           {"*", "all", "actuators", "reaction_wheels", "ReactionWheel"},
-          mtq_names, {"magnetorquers", "Magnetorquer"});
+          non_rw_names,
+          {"magnetorquers", "Magnetorquer", "thrusters", "Thruster"},
+          "reaction_wheel", {"magnetorquer", "thruster"});
       const auto mtq_m = compile_mask(
           tc->actuators(), mtq_names,
           {"*", "all", "actuators", "magnetorquers", "Magnetorquer"},
-          rw_names, {"reaction_wheels", "ReactionWheel"});
+          non_mtq_names,
+          {"reaction_wheels", "ReactionWheel", "thrusters", "Thruster"},
+          "magnetorquer", {"reaction_wheel", "thruster"});
+      const auto thr_m = compile_mask(
+          tc->actuators(), thruster_names,
+          {"*", "all", "actuators", "thrusters", "Thruster"},
+          non_thruster_names,
+          {"reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"},
+          "thruster", {"reaction_wheel", "magnetorquer"});
       for (int src : sources) {
-        per_state_tc[static_cast<std::size_t>(src)].push_back(
-            TCEntry{tr.priority, code, target_id, g_idx, s_m, rw_m, mtq_m});
+        per_state_tc[static_cast<std::size_t>(src)].push_back(TCEntry{
+            tr.priority, code, target_id, g_idx, s_m, rw_m, mtq_m, thr_m});
       }
     } else if (const auto *fov = dynamic_cast<const InFOV *>(tr.trigger.get())) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
@@ -433,6 +483,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.tc_trans_sensor_mask.push_back(e.s_mask);
       rt.tc_trans_rw_mask.push_back(e.rw_mask);
       rt.tc_trans_mtq_mask.push_back(e.mtq_mask);
+      rt.tc_trans_thruster_mask.push_back(e.thruster_mask);
       ++cursor;
     }
     rt.tc_trans_end[s] = cursor;

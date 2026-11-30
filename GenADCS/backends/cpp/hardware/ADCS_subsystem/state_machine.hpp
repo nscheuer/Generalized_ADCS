@@ -50,10 +50,12 @@ std::vector<std::int8_t>
 compile_sensor_mask(const DeviceMaskSpec &spec,
                     const std::vector<std::string> &sensor_names);
 
-std::pair<std::vector<std::int8_t>, std::vector<std::int8_t>>
+std::tuple<std::vector<std::int8_t>, std::vector<std::int8_t>,
+           std::vector<std::int8_t>>
 compile_actuator_masks(const DeviceMaskSpec &spec,
                        const std::vector<std::string> &rw_names,
-                       const std::vector<std::string> &mtq_names);
+                       const std::vector<std::string> &mtq_names,
+                       const std::vector<std::string> &thruster_names = {});
 
 void apply_hw_mask(const std::vector<std::int8_t> &mask,
                    std::vector<bool> &enabled);
@@ -92,6 +94,7 @@ struct ADCSSMRuntime {
   std::vector<std::vector<std::int8_t>> mode_sensor_mask;
   std::vector<std::vector<std::int8_t>> mode_rw_mask;
   std::vector<std::vector<std::int8_t>> mode_mtq_mask;
+  std::vector<std::vector<std::int8_t>> mode_thruster_mask;
   std::vector<double> tl_times;
   std::vector<int> tl_modes;
   std::vector<int> tl_goals;
@@ -107,7 +110,8 @@ ADCSSMRuntime prepare_adcs_sm(
     controllers::ControllerTable *controller_table = nullptr,
     const std::vector<std::string> &sensor_names = {},
     const std::vector<std::string> &rw_names = {},
-    const std::vector<std::string> &mtq_names = {});
+    const std::vector<std::string> &mtq_names = {},
+    const std::vector<std::string> &thruster_names = {});
 
 std::array<int, 3> init_adcs_work(const ADCSSMRuntime &runtime);
 

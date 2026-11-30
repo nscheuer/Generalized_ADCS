@@ -234,6 +234,7 @@ if(BUILD_TESTING)
                 hardware/ADCS_subsystem/adcs_subsystem.cpp
                 hardware/ADCS_subsystem/actuators/reaction_wheel.cpp
                 hardware/ADCS_subsystem/actuators/magnetorquer.cpp
+                hardware/ADCS_subsystem/actuators/thruster.cpp
             )
             target_include_directories(cpp_test_${component} PRIVATE hardware/ADCS_subsystem hardware/ADCS_subsystem/actuators)
         endif()
@@ -596,6 +597,7 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/state_machine.cpp
     hardware/ADCS_subsystem/actuators/magnetorquer.cpp
     hardware/ADCS_subsystem/actuators/reaction_wheel.cpp
+    hardware/ADCS_subsystem/actuators/thruster.cpp
     hardware/ADCS_subsystem/sensors/gyroscope.cpp
     hardware/ADCS_subsystem/sensors/magnetometer.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp

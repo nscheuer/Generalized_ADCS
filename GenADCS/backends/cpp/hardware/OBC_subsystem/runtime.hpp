@@ -59,9 +59,11 @@ struct OBCRuntime {
   std::vector<std::vector<std::int8_t>> state_sensor_mask;
   std::vector<std::vector<std::int8_t>> state_rw_mask;
   std::vector<std::vector<std::int8_t>> state_mtq_mask;
+  std::vector<std::vector<std::int8_t>> state_thruster_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_sensor_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_rw_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_mtq_mask;
+  std::vector<std::vector<std::int8_t>> tc_trans_thruster_mask;
 
   // Sorted telecommand timeline (terminated by inf / -1):
   std::vector<double> tc_times;
@@ -91,7 +93,8 @@ OBCRuntime prepare_obc(
     GoalTable *goal_table = nullptr,
     const std::vector<std::string> &sensor_names = {},
     const std::vector<std::string> &rw_names = {},
-    const std::vector<std::string> &mtq_names = {});
+    const std::vector<std::string> &mtq_names = {},
+    const std::vector<std::string> &thruster_names = {});
 
 std::array<double, 5> init_obc_work(const OBCRuntime &runtime);
 

@@ -12,7 +12,7 @@ namespace {
 void apply_obc_state_masks(
     int state_id, const omni::hardware::obc::OBCRuntime &obc_rt,
     std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
-    std::vector<bool> &mtq_enabled) {
+    std::vector<bool> &mtq_enabled, std::vector<bool> &thruster_enabled) {
   if (state_id < 0 || static_cast<std::size_t>(state_id) >=
                           obc_rt.state_sensor_mask.size()) {
     return;
@@ -21,12 +21,14 @@ void apply_obc_state_masks(
   omni::hardware::apply_hw_mask(obc_rt.state_sensor_mask[idx], sensor_enabled);
   omni::hardware::apply_hw_mask(obc_rt.state_rw_mask[idx], rw_enabled);
   omni::hardware::apply_hw_mask(obc_rt.state_mtq_mask[idx], mtq_enabled);
+  omni::hardware::apply_hw_mask(obc_rt.state_thruster_mask[idx],
+                                thruster_enabled);
 }
 
 void apply_obc_tc_masks(
     int tc_idx, const omni::hardware::obc::OBCRuntime &obc_rt,
     std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
-    std::vector<bool> &mtq_enabled) {
+    std::vector<bool> &mtq_enabled, std::vector<bool> &thruster_enabled) {
   if (tc_idx < 0 || static_cast<std::size_t>(tc_idx) >=
                         obc_rt.tc_trans_sensor_mask.size()) {
     return;
@@ -36,12 +38,14 @@ void apply_obc_tc_masks(
                                 sensor_enabled);
   omni::hardware::apply_hw_mask(obc_rt.tc_trans_rw_mask[idx], rw_enabled);
   omni::hardware::apply_hw_mask(obc_rt.tc_trans_mtq_mask[idx], mtq_enabled);
+  omni::hardware::apply_hw_mask(obc_rt.tc_trans_thruster_mask[idx],
+                                thruster_enabled);
 }
 
 void apply_adcs_mode_masks(
     int mode_id, const omni::hardware::ADCSSMRuntime &adcs_sm_rt,
     std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
-    std::vector<bool> &mtq_enabled) {
+    std::vector<bool> &mtq_enabled, std::vector<bool> &thruster_enabled) {
   if (!adcs_sm_rt.enabled || mode_id < 0 ||
       static_cast<std::size_t>(mode_id) >= adcs_sm_rt.mode_sensor_mask.size()) {
     return;
@@ -51,6 +55,8 @@ void apply_adcs_mode_masks(
                                 sensor_enabled);
   omni::hardware::apply_hw_mask(adcs_sm_rt.mode_rw_mask[idx], rw_enabled);
   omni::hardware::apply_hw_mask(adcs_sm_rt.mode_mtq_mask[idx], mtq_enabled);
+  omni::hardware::apply_hw_mask(adcs_sm_rt.mode_thruster_mask[idx],
+                                thruster_enabled);
 }
 
 } // namespace
@@ -117,18 +123,18 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
     apply_obc_state_masks(init_state, obc_rt, sensor_enabled, rw_enabled,
-                          mtq_enabled);
+                          mtq_enabled, thruster_enabled);
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
                                            obc_rt, obc_work);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
-                            mtq_enabled);
+                            mtq_enabled, thruster_enabled);
     }
     if (fired_tc_idx >= 0) {
       apply_obc_tc_masks(fired_tc_idx, obc_rt, sensor_enabled, rw_enabled,
-                         mtq_enabled);
+                         mtq_enabled, thruster_enabled);
     }
     if (cm >= 0)
       pending_cmd_mode = cm;
@@ -145,7 +151,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     pending_cmd_mode = -1;
     pending_cmd_goal = -1;
     apply_adcs_mode_masks(active_adcs_mode, adcs_sm_rt, sensor_enabled,
-                          rw_enabled, mtq_enabled);
+                          rw_enabled, mtq_enabled, thruster_enabled);
     hw_dirty = true;
   }
 
@@ -157,6 +163,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     omni::hardware::controllers::sync_actuator_enable(
         rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max, ctrl_rt,
         runtime.wheel_commands, runtime.dipole_commands);
+    runtime.thruster_enabled = thruster_enabled;
   }
 
   if (sensor_every > 0) {
@@ -218,12 +225,12 @@ void ControlLoopContext::on_step_pre_record(
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
-                            mtq_enabled);
+                            mtq_enabled, thruster_enabled);
       hw_dirty = true;
     }
     if (fired_tc_idx >= 0) {
       apply_obc_tc_masks(fired_tc_idx, obc_rt, sensor_enabled, rw_enabled,
-                         mtq_enabled);
+                         mtq_enabled, thruster_enabled);
       hw_dirty = true;
     }
     if (cm >= 0)
@@ -243,7 +250,7 @@ void ControlLoopContext::on_step_pre_record(
     pending_cmd_goal = -1;
     if (active_adcs_mode != prev_am) {
       apply_adcs_mode_masks(active_adcs_mode, adcs_sm_rt, sensor_enabled,
-                            rw_enabled, mtq_enabled);
+                            rw_enabled, mtq_enabled, thruster_enabled);
       hw_dirty = true;
     }
   }
@@ -256,6 +263,7 @@ void ControlLoopContext::on_step_pre_record(
     omni::hardware::controllers::sync_actuator_enable(
         rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max, ctrl_rt,
         runtime.wheel_commands, runtime.dipole_commands);
+    runtime.thruster_enabled = thruster_enabled;
   }
 
   if (sensor_tick) {

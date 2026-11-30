@@ -51,6 +51,40 @@ def _prepare(satellite, environment, dynamics):
         np.array([m.max_dipole for m in mtqs], dtype=np.float64)
     )
     dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
+    thrusters = getattr(satellite.adcs, "thrusters", ()) or ()
+    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
+    if thrusters:
+        axes = []
+        for thr in thrusters:
+            axis = np.asarray(thr.orientation, dtype=np.float64)
+            norm = float(np.linalg.norm(axis))
+            if not np.isfinite(norm) or norm <= 0.0:
+                raise ValueError("thruster orientation must be a nonzero finite vector")
+            axis = axis / norm
+            rx, ry, rz = (float(thr.misalignment[0]), float(thr.misalignment[1]), float(thr.misalignment[2]))
+            if rx != 0.0 or ry != 0.0 or rz != 0.0:
+                cx, sx = np.cos(rx), np.sin(rx)
+                cy, sy = np.cos(ry), np.sin(ry)
+                cz, sz = np.cos(rz), np.sin(rz)
+                rot_x = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
+                rot_y = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
+                rot_z = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                axis = rot_z @ (rot_y @ (rot_x @ axis))
+                axis = axis / np.linalg.norm(axis)
+            axes.append(axis)
+        thruster_axes = np.ascontiguousarray(np.vstack(axes))
+        thruster_arms = np.ascontiguousarray(
+            np.array([thr.position for thr in thrusters], dtype=np.float64) - com
+        )
+        thruster_thrust = np.ascontiguousarray(
+            np.array([max(0.0, thr.thrust + thr.bias) for thr in thrusters], dtype=np.float64)
+        )
+        thruster_enabled = [bool(thr.enabled) for thr in thrusters]
+    else:
+        thruster_axes = np.zeros((0, 3), dtype=np.float64)
+        thruster_arms = np.zeros((0, 3), dtype=np.float64)
+        thruster_thrust = np.zeros(0, dtype=np.float64)
+        thruster_enabled = []
     body = environment.planetary_body
     mu, radius = float(body.gravitational_parameter), float(body.reference_radius)
     if not np.isfinite(mu) or not np.isfinite(radius) or mu <= 0 or radius <= 0:
@@ -92,4 +126,6 @@ def _prepare(satellite, environment, dynamics):
         wheel_axes=wheel_axes, wheel_inertias=wheel_inertias,
         wheel_commands=wheel_commands, wheel_max_momentum=wheel_max_momentum,
         mtq_axes=mtq_axes, mtq_max_dipole=mtq_max_dipole, dipole_commands=dipole_commands,
+        thruster_axes=thruster_axes, thruster_arms=thruster_arms,
+        thruster_thrust=thruster_thrust, thruster_enabled=thruster_enabled,
     )

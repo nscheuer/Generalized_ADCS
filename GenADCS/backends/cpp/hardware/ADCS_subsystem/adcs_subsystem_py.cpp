@@ -15,14 +15,15 @@ struct BoundADCSSubsystem {
   hardware::ADCSSubsystem native;
   py::list reaction_wheels;
   py::list magnetorquers;
+  py::list thrusters;
   py::list sensors;
   py::object estimator = py::none();
   py::object state_machine = py::none();
   py::object controller = py::none();
 
-  BoundADCSSubsystem(py::list wheels, py::list torquers)
+  BoundADCSSubsystem(py::list wheels, py::list torquers, py::list thr)
       : native(), reaction_wheels(std::move(wheels)),
-        magnetorquers(std::move(torquers)) {}
+        magnetorquers(std::move(torquers)), thrusters(std::move(thr)) {}
 };
 
 py::list as_list(const py::object &value) {
@@ -85,10 +86,13 @@ std::vector<hardware::Sensor> as_native_sensors(const py::list &values) {
   return result;
 }
 
-BoundADCSSubsystem make_subsystem(py::object wheels, py::object torquers) {
+BoundADCSSubsystem make_subsystem(py::object wheels, py::object torquers,
+                                  py::object thrusters) {
   auto wheel_list = as_list(wheels);
   auto torquer_list = as_list(torquers);
-  BoundADCSSubsystem result(std::move(wheel_list), std::move(torquer_list));
+  auto thruster_list = as_list(thrusters);
+  BoundADCSSubsystem result(std::move(wheel_list), std::move(torquer_list),
+                            std::move(thruster_list));
   return result;
 }
 
@@ -102,14 +106,15 @@ bool same(const py::object &left, const py::object &right) {
 void bind_adcs_subsystem(py::module_ &module) {
   py::class_<BoundADCSSubsystem>(module, "ADCSSubsystem")
       .def(py::init([](py::object wheels, py::object torquers,
-                       py::object sensors, py::object N, py::object estimator,
-                       py::object state_machine, py::object controller) {
+                       py::object thrusters, py::object sensors, py::object N,
+                       py::object estimator, py::object state_machine,
+                       py::object controller) {
              if (py::isinstance<py::bool_>(N) || !py::isinstance<py::int_>(N) ||
                  N.cast<int>() < 1) {
                throw py::value_error("N must be a positive integer");
              }
-             auto result =
-                 make_subsystem(std::move(wheels), std::move(torquers));
+             auto result = make_subsystem(std::move(wheels), std::move(torquers),
+                                          std::move(thrusters));
              result.native.N = N.cast<int>();
              result.sensors = as_list(sensors);
              result.native.sensors = as_native_sensors(result.sensors);
@@ -129,8 +134,8 @@ void bind_adcs_subsystem(py::module_ &module) {
            }),
            py::arg("reaction_wheels") = py::none(),
            py::arg("magnetorquers") = py::none(),
-           py::arg("sensors") = py::none(), py::arg("N") = 1,
-           py::arg("estimator") = py::none(),
+           py::arg("thrusters") = py::none(), py::arg("sensors") = py::none(),
+           py::arg("N") = 1, py::arg("estimator") = py::none(),
            py::arg("state_machine") = py::none(),
            py::arg("controller") = py::none())
       .def_property(
@@ -171,9 +176,17 @@ void bind_adcs_subsystem(py::module_ &module) {
             auto devices = as_list(value);
             self.magnetorquers = std::move(devices);
           })
+      .def_property(
+          "thrusters",
+          [](BoundADCSSubsystem &self) { return self.thrusters; },
+          [](BoundADCSSubsystem &self, py::object value) {
+            auto devices = as_list(value);
+            self.thrusters = std::move(devices);
+          })
       .def("__eq__",
            [](const BoundADCSSubsystem &left, const BoundADCSSubsystem &right) {
              return same(left.reaction_wheels, right.reaction_wheels) &&
-                    same(left.magnetorquers, right.magnetorquers);
+                    same(left.magnetorquers, right.magnetorquers) &&
+                    same(left.thrusters, right.thrusters);
            });
 }

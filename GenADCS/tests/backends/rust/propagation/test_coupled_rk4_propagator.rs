@@ -31,6 +31,10 @@ fn torque_free_runtime() -> Runtime {
         mtq_axes: Vec::new(),
         mtq_max_dipole: Vec::new(),
         dipole_commands: Vec::new(),
+        thruster_axes: Vec::new(),
+        thruster_arms: Vec::new(),
+        thruster_thrust: Vec::new(),
+        thruster_enabled: Vec::new(),
     }
 }
 
