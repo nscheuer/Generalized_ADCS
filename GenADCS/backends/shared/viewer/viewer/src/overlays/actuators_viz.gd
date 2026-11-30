@@ -91,7 +91,7 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 			thr_counter += 1
 			var root := Node3D.new()
 			root.position = pos
-			root.basis = align_y(axis, 1.0, 1.0)
+			root.basis = align_y(-axis, 1.0, 1.0)
 			add_child(root)
 
 			# Outer translucent arrow outline (always shown for position & direction)

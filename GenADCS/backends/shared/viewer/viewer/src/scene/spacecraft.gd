@@ -80,7 +80,7 @@ func set_catalog_model(path: String, label: String) -> bool:
 		return false
 	_clear_models()
 	node.name = label
-	var raw_radius := _bounding_radius(node)
+	var raw_radius := _catalog_radius(node)
 	_model_scale = (_sim_radius / raw_radius) if raw_radius > 0.0 else 1.0
 	node.transform = Transform3D(model_rotation.scaled(Vector3.ONE * _model_scale), Vector3.ZERO)
 	add_child(node)
@@ -281,6 +281,33 @@ static func _bounding_radius(node: Node, xform: Transform3D = Transform3D.IDENTI
 	for c in node.get_children():
 		r = maxf(r, _bounding_radius(c, t))
 	return r
+
+
+## 90th-percentile vertex distance from the body origin, so thin booms do not
+## shrink the main spacecraft bus when scaling a catalog model to `_sim_radius`.
+static func _catalog_radius(root: Node3D) -> float:
+	var samples: Array[float] = []
+	for child in [root] + root.find_children("*", "MeshInstance3D", true, false):
+		if not child is MeshInstance3D:
+			continue
+		var mi := child as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		var rel := _relative_transform(mi, root)
+		for surf in mi.mesh.get_surface_count():
+			var arrays := mi.mesh.surface_get_arrays(surf)
+			if arrays.is_empty():
+				continue
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			if verts.is_empty():
+				continue
+			var step := maxi(1, verts.size() / 2000)
+			for i in range(0, verts.size(), step):
+				samples.append((rel * verts[i]).length())
+	if samples.is_empty():
+		return _bounding_radius(root)
+	samples.sort()
+	return samples[mini(samples.size() - 1, int(float(samples.size()) * 0.9))]
 
 
 ## Centre of the meshes under `node`, in the node's parent coordinates.

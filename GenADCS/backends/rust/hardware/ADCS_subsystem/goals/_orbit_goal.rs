@@ -118,9 +118,9 @@ pub(super) fn orbit_reference(
     let dcm = dcm_from_rows(body_x, body_y, z);
     let quaternion = dcm_to_quaternion_native(dcm).map_err(|e| e.to_string())?;
     let rate = [
-        -vec_dot(body_y_dot, z),
-        -vec_dot(z_dot, body_x),
-        -vec_dot(body_x_dot, body_y),
+        vec_dot(body_y_dot, z),
+        vec_dot(z_dot, body_x),
+        vec_dot(body_x_dot, body_y),
     ];
     Ok((Some(quaternion), Some(rate)))
 }

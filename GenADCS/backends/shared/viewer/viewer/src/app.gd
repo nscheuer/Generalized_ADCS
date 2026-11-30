@@ -44,6 +44,7 @@ var pending_model_request := ""
 const NASA_MODELS := {
 	"cloudsat": "CloudSat (C)", "cubesat_1ru": "CubeSat 1 RU", "cubesat_2ru": "CubeSat 2 RU",
 	"icecube": "CubeSat - ICECube", "mirata": "CubeSat MiRaTa", "icesat2": "ICESat-2",
+	"mms": "MMS (B)",
 }
 
 

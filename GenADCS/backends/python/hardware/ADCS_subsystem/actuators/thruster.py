@@ -6,8 +6,8 @@ import math
 from numba import njit
 import numpy as np
 
-from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
-    rotate_vector,
+from GenADCS.backends.python.helpers.math.frames.frames import (
+    body_to_inertial,
 )
 
 
@@ -76,7 +76,7 @@ def thruster_inertial_force(
     force_body, _ = thruster_body_force_and_torque(axes, np.zeros((0, 3)), thrust, enabled)
     if force_body[0] == 0.0 and force_body[1] == 0.0 and force_body[2] == 0.0:
         return force_body
-    return rotate_vector(q, force_body)
+    return body_to_inertial(force_body, q)
 
 
 @njit(cache=True, inline="always")

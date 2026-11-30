@@ -126,7 +126,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     if (!force_body.isZero(0.0)) {
       const V qv = q.tail<3>();
       force += force_body +
-               2.0 * (q[0] * qv.cross(force_body) +
+               2.0 * (-q[0] * qv.cross(force_body) +
                       qv.cross(qv.cross(force_body)));
     }
   }

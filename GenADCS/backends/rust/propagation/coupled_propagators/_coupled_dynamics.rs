@@ -345,7 +345,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
             torque = add3(torque, cross3(p.thruster_arms[i], f_body));
         }
         if thruster_force_body != [0.0, 0.0, 0.0] {
-            force = add3(force, mv3(rot, thruster_force_body));
+            force = add3(force, mv3(rot_t, thruster_force_body));
         }
     }
     let mut angular_momentum = mv3(p.inertia, omega);
