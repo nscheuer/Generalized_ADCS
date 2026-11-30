@@ -1,0 +1,108 @@
+"""Shared command line and output helpers for the Learning ADCS lesson scripts.
+
+Every lesson script accepts the same options::
+
+    python GenADCS/examples/learning_adcs/<unit>/<lesson>.py [--backend Python|C|Rust]
+        [--save DIR] [--video] [--show]
+
+``--save DIR``
+    Save the lesson's figures as PNG files, and its 3-D replays as ``.vizlog``
+    folders, in ``DIR``.
+``--video``
+    Also render each replay to MP4 with the offline renderer (needs the viewer:
+    ``python -m GenADCS.backends.shared.viewer install-viewer``, and ffmpeg).
+``--show``
+    Open the figures in a window. Without it, plots are drawn off-screen, so the
+    scripts run headless and in CI.
+
+The lesson code itself never depends on these options: it builds a model, calls
+``simulate()``, and hands figures and results to :class:`Lesson`.
+"""
+from __future__ import annotations
+
+import argparse
+import warnings
+from pathlib import Path
+from typing import Iterable, Optional
+
+BACKENDS = ("Python", "C", "Rust")
+
+
+class Lesson:
+    """Parse the common options and save a lesson's figures and replays."""
+
+    def __init__(self, description: Optional[str] = None, argv: Optional[Iterable[str]] = None):
+        parser = argparse.ArgumentParser(description=(description or "").strip().splitlines()[0] if description else None)
+        parser.add_argument("--backend", default="Python", choices=BACKENDS, help="simulation backend (default: Python)")
+        parser.add_argument("--save", type=Path, default=None, metavar="DIR", help="save figures and replays here")
+        parser.add_argument("--video", action="store_true", help="render replays to MP4 (needs --save)")
+        parser.add_argument("--show", action="store_true", help="open the figures in a window")
+        args = parser.parse_args(None if argv is None else list(argv))
+        if args.video and args.save is None:
+            parser.error("--video needs --save DIR")
+
+        import matplotlib
+
+        if not args.show:
+            matplotlib.use("Agg")
+            warnings.filterwarnings("ignore", message="FigureCanvasAgg is non-interactive")
+        self.backend: str = args.backend
+        self.save_dir: Optional[Path] = args.save
+        self.video: bool = args.video
+        self.show: bool = args.show
+        if self.save_dir is not None:
+            self.save_dir.mkdir(parents=True, exist_ok=True)
+
+    def figure(self, fig, name: str, *, dpi: int = 150) -> Optional[Path]:
+        """Save a Matplotlib figure as ``<name>.png`` when ``--save`` was given."""
+        if self.save_dir is None:
+            return None
+        path = self.save_dir / f"{name}.png"
+        fig.savefig(path, dpi=dpi, bbox_inches="tight")
+        print(f"saved {path}")
+        return path
+
+    def replay(self, result, name: str, *, ephem=None, keys=None, duration_s: float = 10.0,
+               t_start: Optional[float] = None, t_end: Optional[float] = None,
+               overlays: Optional[dict] = None, night_vision: bool = False) -> Optional[Path]:
+        """Write ``<name>.vizlog`` for the 3-D viewer, and ``<name>.mp4`` with ``--video``.
+
+        ``keys`` is a list of :class:`~GenADCS.backends.shared.viewer.render.CameraKey`;
+        the default is a close orbit camera in the orbit (LVLH) frame. ``night_vision``
+        keeps the spacecraft lit in eclipse.
+        """
+        if self.save_dir is None:
+            return None
+        from GenADCS.backends.shared.viewer import results_to_vizlog
+
+        log = results_to_vizlog(result, self.save_dir / f"{name}.vizlog", ephem=ephem, overwrite=True)
+        print(f"saved {log}")
+        if not self.video:
+            return log
+
+        from GenADCS.backends.shared.viewer.render import CameraKey, RenderJob, render_video
+
+        extra = {} if overlays is None else {"overlays": overlays}
+        job = RenderJob(
+            duration_s=duration_s,
+            fps=30.0,
+            width=1280,
+            height=720,
+            t_start=t_start,
+            t_end=t_end,
+            supersample=2,
+            night_vision=night_vision,
+            keys=keys or [CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=1.5, yaw_deg=-140.0, pitch_deg=18.0)],
+            **extra,
+        )
+        out = self.save_dir / f"{name}.mp4"
+        render_video(log, job, out)
+        print(f"saved {out}")
+        return out
+
+    def done(self) -> None:
+        """Show the figures if ``--show`` was given."""
+        if self.show:
+            import matplotlib.pyplot as plt
+
+            plt.show()
