@@ -35,9 +35,10 @@ fn items(py: Python<'_>, value: &PyObject) -> PyResult<Vec<PyObject>> {
 
 #[pyclass(name = "ADCSSubsystem")]
 pub struct ADCSSubsystem {
-    inner: NativeADCSSubsystem<PyObject, PyObject, PyObject, PyObject, PyObject, PyObject>,
+    inner: NativeADCSSubsystem<PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject>,
     reaction_wheels: PyObject,
     magnetorquers: PyObject,
+    thrusters: PyObject,
     sensors: PyObject,
     estimator_object: Option<PyObject>,
     state_machine_object: Option<PyObject>,
@@ -47,12 +48,14 @@ pub struct ADCSSubsystem {
 #[pymethods]
 impl ADCSSubsystem {
     #[new]
-    #[pyo3(signature = (reaction_wheels=None, magnetorquers=None, sensors=None, N=1, estimator=None, state_machine=None, controller=None))]
+    #[pyo3(signature = (reaction_wheels=None, magnetorquers=None, thrusters=None, sensors=None, N=1, estimator=None, state_machine=None, controller=None))]
     #[allow(non_snake_case)]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         reaction_wheels: Option<PyObject>,
         magnetorquers: Option<PyObject>,
+        thrusters: Option<PyObject>,
         sensors: Option<PyObject>,
         #[pyo3(from_py_with = "positive_integer")] N: usize,
         estimator: Option<PyObject>,
@@ -72,13 +75,16 @@ impl ADCSSubsystem {
         }
         let reaction_wheels = collection(py, reaction_wheels)?;
         let magnetorquers = collection(py, magnetorquers)?;
+        let thrusters = collection(py, thrusters)?;
         let sensors = collection(py, sensors)?;
         let wheel_items = items(py, &reaction_wheels)?;
         let torquer_items = items(py, &magnetorquers)?;
+        let thruster_items = items(py, &thrusters)?;
         let sensor_items = items(py, &sensors)?;
         let inner = NativeADCSSubsystem::with_full_components(
             wheel_items,
             torquer_items,
+            thruster_items,
             sensor_items,
             n,
             estimator.as_ref().map(|value| value.clone_ref(py)),
@@ -90,6 +96,7 @@ impl ADCSSubsystem {
             inner,
             reaction_wheels,
             magnetorquers,
+            thrusters,
             sensors,
             estimator_object: estimator,
             state_machine_object: state_machine,
@@ -116,6 +123,17 @@ impl ADCSSubsystem {
     fn set_magnetorquers(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
         self.inner.magnetorquers = items(py, &value)?;
         self.magnetorquers = value;
+        Ok(())
+    }
+
+    #[getter]
+    fn thrusters(&self, py: Python<'_>) -> PyObject {
+        PyList::new(py, items(py, &self.thrusters).unwrap_or_default()).into()
+    }
+    #[setter]
+    fn set_thrusters(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
+        self.inner.thrusters = items(py, &value)?;
+        self.thrusters = value;
         Ok(())
     }
 

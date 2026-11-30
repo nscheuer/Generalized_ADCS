@@ -378,6 +378,19 @@ omni::propagation::ControlLoopContext build_control_context(
   }
   ctx.base_mtq_max = runtime.mtq_max_dipole;
 
+  std::vector<std::string> thruster_names;
+  if (py::hasattr(adcs, "thrusters")) {
+    for (py::handle thr : adcs.attr("thrusters")) {
+      std::string nm = "Thruster";
+      if (py::hasattr(thr, "name") && !thr.attr("name").is_none()) {
+        nm = thr.attr("name").cast<std::string>();
+      }
+      thruster_names.push_back(nm);
+      ctx.thruster_enabled.push_back(
+          py::hasattr(thr, "enabled") ? thr.attr("enabled").cast<bool>() : true);
+    }
+  }
+
   hardware::GoalTable goal_table;
   hardware::controllers::ControllerTable ctrl_table;
 
@@ -396,7 +409,7 @@ omni::propagation::ControlLoopContext build_control_context(
   }
   ctx.adcs_sm_rt = hardware::prepare_adcs_sm(
       native_adcs_sm.get(), &goal_table, &ctrl_table, sensor_names, rw_names,
-      mtq_names);
+      mtq_names, thruster_names);
   ctx.adcs_work = hardware::init_adcs_work(ctx.adcs_sm_rt);
   ctx.adcs_sm_every = (has_sm || has_obc) ? adcs.attr("N").cast<int>() : 0;
 
@@ -487,7 +500,7 @@ omni::propagation::ControlLoopContext build_control_context(
     hardware::obc::GoalTable obc_gt;
     ctx.obc_rt = hardware::obc::prepare_obc(
         native_obc.get(), adcs_mode_to_id, &obc_gt, sensor_names, rw_names,
-        mtq_names);
+        mtq_names, thruster_names);
     if (obc_gt.objects.size() > 1) {
       std::vector<int> remap(obc_gt.objects.size(), 0);
       for (std::size_t i = 1; i < obc_gt.objects.size(); ++i) {

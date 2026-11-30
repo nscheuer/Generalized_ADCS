@@ -94,11 +94,15 @@ pub fn compile_actuator_masks(
     spec: &DeviceMaskSpec,
     rw_names: &[&str],
     mtq_names: &[&str],
-) -> Result<(Vec<i8>, Vec<i8>), String> {
+    thruster_names: &[&str],
+) -> Result<(Vec<i8>, Vec<i8>, Vec<i8>), String> {
     let mut rw_mask = vec![-1_i8; rw_names.len()];
     let mut mtq_mask = vec![-1_i8; mtq_names.len()];
-    if spec.is_empty() || (rw_names.is_empty() && mtq_names.is_empty()) {
-        return Ok((rw_mask, mtq_mask));
+    let mut thruster_mask = vec![-1_i8; thruster_names.len()];
+    if spec.is_empty()
+        || (rw_names.is_empty() && mtq_names.is_empty() && thruster_names.is_empty())
+    {
+        return Ok((rw_mask, mtq_mask, thruster_mask));
     }
     for (key, &val) in spec {
         let mut matched = false;
@@ -127,11 +131,23 @@ pub fn compile_actuator_masks(
                 matched = true;
             }
         }
+        for (i, &name) in thruster_names.iter().enumerate() {
+            if key == "*"
+                || key == "all"
+                || key == "actuators"
+                || key == "thrusters"
+                || key == "Thruster"
+                || key == name
+            {
+                thruster_mask[i] = code;
+                matched = true;
+            }
+        }
         if !matched {
             return Err(format!("unknown actuator reference in state machine: {key:?}"));
         }
     }
-    Ok((rw_mask, mtq_mask))
+    Ok((rw_mask, mtq_mask, thruster_mask))
 }
 
 pub fn apply_hw_mask(mask: &[i8], enabled: &mut [bool]) {
@@ -253,6 +269,7 @@ pub struct ADCSSMRuntime {
     pub mode_sensor_mask: Vec<Vec<i8>>,
     pub mode_rw_mask: Vec<Vec<i8>>,
     pub mode_mtq_mask: Vec<Vec<i8>>,
+    pub mode_thruster_mask: Vec<Vec<i8>>,
     pub tl_times: Vec<f64>,
     pub tl_modes: Vec<i64>,
     pub tl_goals: Vec<i64>,
@@ -270,6 +287,7 @@ pub fn prepare_adcs_sm(
     sensor_names: &[&str],
     rw_names: &[&str],
     mtq_names: &[&str],
+    thruster_names: &[&str],
 ) -> Result<ADCSSMRuntime, String> {
     let mut local_gt = GoalTable::new();
     let gt = goal_table.unwrap_or(&mut local_gt);
@@ -285,6 +303,7 @@ pub fn prepare_adcs_sm(
             mode_sensor_mask: vec![vec![-1_i8; sensor_names.len()]],
             mode_rw_mask: vec![vec![-1_i8; rw_names.len()]],
             mode_mtq_mask: vec![vec![-1_i8; mtq_names.len()]],
+            mode_thruster_mask: vec![vec![-1_i8; thruster_names.len()]],
             tl_times: vec![f64::INFINITY],
             tl_modes: vec![-1],
             tl_goals: vec![-1],
@@ -304,6 +323,7 @@ pub fn prepare_adcs_sm(
     let mut mode_sensor_mask = vec![vec![-1_i8; sensor_names.len()]; n_modes];
     let mut mode_rw_mask = vec![vec![-1_i8; rw_names.len()]; n_modes];
     let mut mode_mtq_mask = vec![vec![-1_i8; mtq_names.len()]; n_modes];
+    let mut mode_thruster_mask = vec![vec![-1_i8; thruster_names.len()]; n_modes];
 
     for (idx, m) in sm.modes.iter().enumerate() {
         mode_to_id.insert(m.name.clone(), idx);
@@ -320,9 +340,11 @@ pub fn prepare_adcs_sm(
             mode_sensor_mask[idx] = compile_sensor_mask(&m.sensors, sensor_names)?;
         }
         if !m.actuators.is_empty() {
-            let (rw_m, mtq_m) = compile_actuator_masks(&m.actuators, rw_names, mtq_names)?;
+            let (rw_m, mtq_m, thr_m) =
+                compile_actuator_masks(&m.actuators, rw_names, mtq_names, thruster_names)?;
             mode_rw_mask[idx] = rw_m;
             mode_mtq_mask[idx] = mtq_m;
+            mode_thruster_mask[idx] = thr_m;
         }
     }
 
@@ -362,6 +384,7 @@ pub fn prepare_adcs_sm(
         mode_sensor_mask,
         mode_rw_mask,
         mode_mtq_mask,
+        mode_thruster_mask,
         tl_times,
         tl_modes,
         tl_goals,

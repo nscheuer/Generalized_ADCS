@@ -2,6 +2,7 @@
 #include "_coupled_dynamics.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 namespace omni::propagation {
 inline Runtime runtime_from_python(const pybind11::object &p) {
   Runtime r;
@@ -35,6 +36,12 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
   r.third_body = p.attr("third_body").cast<bool>();
   r.magnetic_include_static = p.attr("magnetic_include_static").cast<bool>();
   r.magnetic_kind = p.attr("magnetic_kind").cast<int>();
+  if (pybind11::hasattr(p, "thruster_axes")) {
+    r.thruster_axes = p.attr("thruster_axes").cast<Eigen::MatrixXd>();
+    r.thruster_arms = p.attr("thruster_arms").cast<Eigen::MatrixXd>();
+    r.thruster_thrust = p.attr("thruster_thrust").cast<Vector>();
+    r.thruster_enabled = p.attr("thruster_enabled").cast<std::vector<bool>>();
+  }
   r.initialize_models();
   return r;
 }

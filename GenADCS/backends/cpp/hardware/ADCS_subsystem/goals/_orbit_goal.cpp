@@ -139,9 +139,9 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
   const Quaternion quaternion = omni::rotations::dcm_to_quaternion(dcm);
 
   Vector3 rate;
-  rate[0] = -body_y_dot.dot(z);
-  rate[1] = -z_dot.dot(body_x);
-  rate[2] = -body_x_dot.dot(body_y);
+  rate[0] = body_y_dot.dot(z);
+  rate[1] = z_dot.dot(body_x);
+  rate[2] = body_x_dot.dot(body_y);
 
   return {quaternion, rate};
 }

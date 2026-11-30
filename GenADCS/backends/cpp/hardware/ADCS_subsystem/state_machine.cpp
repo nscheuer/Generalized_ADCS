@@ -122,14 +122,18 @@ compile_sensor_mask(const DeviceMaskSpec &spec,
   return mask;
 }
 
-std::pair<std::vector<std::int8_t>, std::vector<std::int8_t>>
+std::tuple<std::vector<std::int8_t>, std::vector<std::int8_t>,
+           std::vector<std::int8_t>>
 compile_actuator_masks(const DeviceMaskSpec &spec,
                        const std::vector<std::string> &rw_names,
-                       const std::vector<std::string> &mtq_names) {
+                       const std::vector<std::string> &mtq_names,
+                       const std::vector<std::string> &thruster_names) {
   std::vector<std::int8_t> rw_mask(rw_names.size(), -1);
   std::vector<std::int8_t> mtq_mask(mtq_names.size(), -1);
-  if (spec.empty() || (rw_names.empty() && mtq_names.empty())) {
-    return {rw_mask, mtq_mask};
+  std::vector<std::int8_t> thruster_mask(thruster_names.size(), -1);
+  if (spec.empty() ||
+      (rw_names.empty() && mtq_names.empty() && thruster_names.empty())) {
+    return {rw_mask, mtq_mask, thruster_mask};
   }
   for (const auto &[key, val] : spec) {
     bool matched = false;
@@ -150,12 +154,21 @@ compile_actuator_masks(const DeviceMaskSpec &spec,
         matched = true;
       }
     }
+    for (std::size_t i = 0; i < thruster_names.size(); ++i) {
+      if (key == "*" || key == "all" || key == "actuators" ||
+          key == "thrusters" || key == "Thruster" ||
+          key == ("('thruster', " + std::to_string(i) + ")") ||
+          key == thruster_names[i]) {
+        thruster_mask[i] = code;
+        matched = true;
+      }
+    }
     if (!matched) {
       throw std::invalid_argument(
           "unknown actuator reference in state machine: " + key);
     }
   }
-  return {rw_mask, mtq_mask};
+  return {rw_mask, mtq_mask, thruster_mask};
 }
 
 void apply_hw_mask(const std::vector<std::int8_t> &mask,
@@ -225,7 +238,8 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
                               controllers::ControllerTable *controller_table,
                               const std::vector<std::string> &sensor_names,
                               const std::vector<std::string> &rw_names,
-                              const std::vector<std::string> &mtq_names) {
+                              const std::vector<std::string> &mtq_names,
+                              const std::vector<std::string> &thruster_names) {
   GoalTable local_gt;
   GoalTable &gt = (goal_table != nullptr) ? *goal_table : local_gt;
   controllers::ControllerTable local_ct;
@@ -241,6 +255,8 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
     rt.mode_sensor_mask = {std::vector<std::int8_t>(sensor_names.size(), -1)};
     rt.mode_rw_mask = {std::vector<std::int8_t>(rw_names.size(), -1)};
     rt.mode_mtq_mask = {std::vector<std::int8_t>(mtq_names.size(), -1)};
+    rt.mode_thruster_mask = {
+        std::vector<std::int8_t>(thruster_names.size(), -1)};
     rt.tl_times = {std::numeric_limits<double>::infinity()};
     rt.tl_modes = {-1};
     rt.tl_goals = {-1};
@@ -262,6 +278,8 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
   rt.mode_rw_mask.assign(n_modes, std::vector<std::int8_t>(rw_names.size(), -1));
   rt.mode_mtq_mask.assign(n_modes,
                           std::vector<std::int8_t>(mtq_names.size(), -1));
+  rt.mode_thruster_mask.assign(
+      n_modes, std::vector<std::int8_t>(thruster_names.size(), -1));
 
   for (std::size_t idx = 0; idx < n_modes; ++idx) {
     const auto &m = adcs_sm->modes[idx];
@@ -274,8 +292,10 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
       rt.mode_sensor_mask[idx] = compile_sensor_mask(m.sensors, sensor_names);
     }
     if (!m.actuators.empty()) {
-      std::tie(rt.mode_rw_mask[idx], rt.mode_mtq_mask[idx]) =
-          compile_actuator_masks(m.actuators, rw_names, mtq_names);
+      std::tie(rt.mode_rw_mask[idx], rt.mode_mtq_mask[idx],
+               rt.mode_thruster_mask[idx]) =
+          compile_actuator_masks(m.actuators, rw_names, mtq_names,
+                                 thruster_names);
     }
   }
 

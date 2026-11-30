@@ -107,6 +107,29 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
     torque += r.wheel_axes.row(i).transpose() * r.wheel_commands[i];
   }
+  if (r.thruster_thrust.size() > 0) {
+    V force_body = V::Zero();
+    for (Eigen::Index i = 0; i < r.thruster_thrust.size(); ++i) {
+      if (static_cast<std::size_t>(i) < r.thruster_enabled.size() &&
+          !r.thruster_enabled[static_cast<std::size_t>(i)]) {
+        continue;
+      }
+      const double mag = r.thruster_thrust[i];
+      if (mag <= 0.0) {
+        continue;
+      }
+      const V f_i = mag * r.thruster_axes.row(i).transpose();
+      const V arm_i = r.thruster_arms.row(i).transpose();
+      force_body += f_i;
+      torque += arm_i.cross(f_i);
+    }
+    if (!force_body.isZero(0.0)) {
+      const V qv = q.tail<3>();
+      force += force_body +
+               2.0 * (-q[0] * qv.cross(force_body) +
+                      qv.cross(qv.cross(force_body)));
+    }
+  }
   V h = r.inertia * omega;
   for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
     h += r.wheel_axes.row(i).transpose() * y[13 + i];

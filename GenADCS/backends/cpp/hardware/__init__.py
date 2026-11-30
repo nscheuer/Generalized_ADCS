@@ -24,6 +24,7 @@ from .ADCS_subsystem import (
     NoDesaturation,
     Passthrough,
     ReactionWheel,
+    Thruster,
     Wisniewski,
 )
 from .OBC_subsystem import (
@@ -50,6 +51,7 @@ __all__ = [
     "ADCSSubsystem",
     "Magnetorquer",
     "ReactionWheel",
+    "Thruster",
     "Controller",
     "NoController",
     "BDot",

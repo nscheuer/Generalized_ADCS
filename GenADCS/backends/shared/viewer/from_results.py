@@ -348,7 +348,87 @@ def _sat_columns(
             "user_sensor_active", width=sensor_active.shape[1], unit="-", frame="-"
         )
 
+    thruster_active = _compute_thruster_active(satellite, len(r_sc), sat_res)
+    if thruster_active is not None:
+        cols["user_thruster_active"] = thruster_active
+        specs["user_thruster_active"] = channel_spec(
+            "user_thruster_active", width=thruster_active.shape[1], unit="-", frame="-"
+        )
+
     return cols, specs, synthesized
+
+
+def _obc_mode_actuator_map(sat_res: SatelliteResult) -> Optional[list[dict[object, bool]]]:
+    """Extract per-OBC-mode actuator enable dictionaries."""
+    encoded = (sat_res.satellite_config or {}).get("obc")
+    if not encoded or "obc_mode" not in sat_res.fields:
+        return None
+    try:
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
+            _unpacked,
+        )
+
+        obc = _unpacked(encoded)
+        sm = getattr(obc, "state_machine", None)
+        if sm is None:
+            return None
+        modes_flat: list[dict[object, bool]] = []
+
+        def _walk(modes, inherited: dict[object, bool]) -> None:
+            for m in modes:
+                b = dict(inherited)
+                a_bind = (getattr(m, "bindings", None) or {}).get("actuators")
+                if a_bind:
+                    if "*" in a_bind and not a_bind["*"]:
+                        b = {"*": False}
+                    b.update(a_bind)
+                subs = getattr(m, "submodes", None) or ()
+                if subs:
+                    _walk(subs, b)
+                else:
+                    modes_flat.append(b)
+
+        _walk(sm.modes, {})
+        return modes_flat
+    except Exception:
+        return None
+
+
+def _compute_thruster_active(
+    satellite: Any,
+    n_rows: int,
+    sat_res: Optional[SatelliteResult] = None,
+) -> Optional[np.ndarray]:
+    """Return ``(n_rows, n_thrusters)``: ``1.0`` firing, ``0.0`` off."""
+    adcs = getattr(satellite, "adcs", None)
+    thrusters = list(getattr(adcs, "thrusters", None) or ())
+    if not thrusters:
+        return None
+    obc_maps = _obc_mode_actuator_map(sat_res) if sat_res is not None else None
+    obc_mode_col = sat_res.fields.get("obc_mode") if sat_res is not None else None
+    active = np.zeros((n_rows, len(thrusters)), dtype=float)
+    for k in range(n_rows):
+        mode_acts: Optional[dict[object, bool]] = None
+        if obc_maps is not None and obc_mode_col is not None:
+            oid = int(obc_mode_col[k, 0])
+            if 0 <= oid < len(obc_maps):
+                mode_acts = obc_maps[oid]
+        for idx, thr in enumerate(thrusters):
+            enabled = bool(getattr(thr, "enabled", True))
+            if mode_acts is not None:
+                name = getattr(thr, "name", None)
+                if name and name in mode_acts:
+                    enabled = bool(mode_acts[name])
+                elif ("thruster", idx) in mode_acts:
+                    enabled = bool(mode_acts[("thruster", idx)])
+                elif "thrusters" in mode_acts:
+                    enabled = bool(mode_acts["thrusters"])
+                elif "Thruster" in mode_acts:
+                    enabled = bool(mode_acts["Thruster"])
+                elif "*" in mode_acts:
+                    enabled = bool(mode_acts["*"])
+            active[k, idx] = 1.0 if enabled else 0.0
+    return active
 
 
 def _extract_mode_names(sat_res: SatelliteResult) -> Dict[str, List[str]]:

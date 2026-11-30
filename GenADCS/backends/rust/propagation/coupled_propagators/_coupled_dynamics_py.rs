@@ -120,6 +120,15 @@ impl Runtime {
         let inverse_bus_inertia = matrix3(py, value.getattr("inverse_bus_inertia")?)?;
         let wheel_commands = numbers(py, value.getattr("wheel_commands")?)?;
         let wheel_max_momentum = numbers(py, value.getattr("wheel_max_momentum")?)?;
+        let thruster_axes = rows3(py, value.getattr("thruster_axes")?)?;
+        let thruster_arms = rows3(py, value.getattr("thruster_arms")?)?;
+        let thruster_thrust = numbers(py, value.getattr("thruster_thrust")?)?;
+        let thruster_enabled: Vec<bool> = py
+            .import("numpy")?
+            .call_method1("asarray", (value.getattr("thruster_enabled")?,))?
+            .call_method1("astype", ("bool",))?
+            .call_method0("tolist")?
+            .extract()?;
 
         let runtime = Self {
             mu: value.getattr("mu")?.extract()?,
@@ -150,6 +159,10 @@ impl Runtime {
             mtq_axes,
             mtq_max_dipole,
             dipole_commands,
+            thruster_axes,
+            thruster_arms,
+            thruster_thrust,
+            thruster_enabled,
         };
         runtime.validate().map_err(PyValueError::new_err)?;
         Ok(runtime)

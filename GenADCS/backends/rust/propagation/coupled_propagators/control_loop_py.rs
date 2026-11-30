@@ -633,6 +633,32 @@ pub(super) fn build_control_loop_context(
     }
     let mtq_name_refs: Vec<&str> = mtq_names.iter().map(String::as_str).collect();
 
+    let mut thruster_names: Vec<String> = Vec::new();
+    let mut thruster_enabled_init: Vec<bool> = Vec::new();
+    if adcs.hasattr("thrusters")? {
+        let thrs_py = adcs.getattr("thrusters")?;
+        if !thrs_py.is_none() {
+            for item in thrs_py.iter()? {
+                let thr = item?;
+                let name = if thr.hasattr("name")? {
+                    thr.getattr("name")?
+                        .extract::<Option<String>>()?
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let en = if thr.hasattr("enabled")? {
+                    thr.getattr("enabled")?.extract::<bool>()?
+                } else {
+                    true
+                };
+                thruster_names.push(name);
+                thruster_enabled_init.push(en);
+            }
+        }
+    }
+    let thruster_name_refs: Vec<&str> = thruster_names.iter().map(String::as_str).collect();
+
     let sm_obj = adcs.getattr("state_machine")?;
     let has_adcs_sm = !sm_obj.is_none();
     let ctrl_obj = adcs.getattr("controller")?;
@@ -658,6 +684,7 @@ pub(super) fn build_control_loop_context(
         &sensor_name_refs,
         &rw_name_refs,
         &mtq_name_refs,
+        &thruster_name_refs,
     )
     .map_err(PyValueError::new_err)?;
 
@@ -680,6 +707,7 @@ pub(super) fn build_control_loop_context(
         &sensor_name_refs,
         &rw_name_refs,
         &mtq_name_refs,
+        &thruster_name_refs,
     )
     .map_err(PyValueError::new_err)?;
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
@@ -741,6 +769,7 @@ pub(super) fn build_control_loop_context(
         ctrl_log_flags,
         rw_names.len(),
         mtq_names.len(),
+        thruster_enabled_init,
     )))
 }
 

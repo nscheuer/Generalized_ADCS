@@ -3,6 +3,7 @@
 
 #include "actuators/magnetorquer.hpp"
 #include "actuators/reaction_wheel.hpp"
+#include "actuators/thruster.hpp"
 
 #include "sensors/accelerometer.hpp"
 #include "sensors/autonomous_star_tracker.hpp"
@@ -37,7 +38,8 @@ struct ADCSSubsystem {
       std::vector<Sensor> sensors_value = {}, int N_value = 1,
       std::shared_ptr<estimator::AttitudeEstimator> estimator_value = nullptr,
       std::shared_ptr<ADCSStateMachine> state_machine_value = nullptr,
-      std::shared_ptr<controllers::Controller> controller_value = nullptr);
+      std::shared_ptr<controllers::Controller> controller_value = nullptr,
+      std::vector<Thruster> thrusters_value = {});
 
   bool every_step(std::uint64_t tick) const;
   std::vector<Sensor> sensors;
@@ -47,6 +49,7 @@ struct ADCSSubsystem {
   std::shared_ptr<controllers::Controller> controller;
   std::vector<ReactionWheel> reaction_wheels;
   std::vector<Magnetorquer> magnetorquers;
+  std::vector<Thruster> thrusters;
 };
 } // namespace omni::hardware
 

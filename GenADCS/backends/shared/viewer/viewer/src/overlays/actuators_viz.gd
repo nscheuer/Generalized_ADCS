@@ -2,9 +2,11 @@ extends "res://src/overlays/overlay.gd"
 ## Actuator positions and state visualization:
 ## - Reaction wheels: disc with alternating white and black quarters, spinning by speed.
 ## - Magnetorquers: bar that fills up/down along the dipole direction.
+## - Thrusters: simple arrow that is hollow when off and filled when active.
 
-var _wheels: Array = []  ## [{pivot, disc, axis, rw_index, angle}]
-var _mtqs: Array = []    ## [{root, fill, fill_mat, axis, mtq_index, u_max}]
+var _wheels: Array = []    ## [{pivot, disc, axis, rw_index, angle}]
+var _mtqs: Array = []      ## [{root, fill, fill_mat, axis, mtq_index, u_max}]
+var _thrusters: Array = [] ## [{root, fill, axis, thruster_index, enabled_default}]
 var _last_t := NAN
 
 
@@ -19,6 +21,7 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 	var filter_type := String(descriptor.get("actuator_type", ""))
 	var rw_counter := 0
 	var mtq_counter := 0
+	var thr_counter := 0
 	for a: Dictionary in scene_desc.get("actuators", []):
 		var kind := String(a.get("type", ""))
 		if filter_type != "" and kind != filter_type:
@@ -82,6 +85,77 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 				"axis": axis,
 				"mtq_index": mtq_idx,
 				"u_max": maxf(float(a.get("u_max", 1.0)), 1e-12),
+			})
+		elif kind == "thruster":
+			var thr_idx := int(a.get("thruster_index", thr_counter))
+			thr_counter += 1
+			var root := Node3D.new()
+			root.position = pos
+			root.basis = align_y(-axis, 1.0, 1.0)
+			add_child(root)
+
+			# Outer translucent arrow outline (always shown for position & direction)
+			var frame_mat := unshaded(Color(0.85, 0.85, 0.9, 0.25), false, true)
+			var shaft_frame := MeshInstance3D.new()
+			var shaft_frame_mesh := CylinderMesh.new()
+			shaft_frame_mesh.top_radius = 0.05
+			shaft_frame_mesh.bottom_radius = 0.05
+			shaft_frame_mesh.height = 0.72
+			shaft_frame_mesh.radial_segments = 12
+			shaft_frame.mesh = shaft_frame_mesh
+			shaft_frame.position = Vector3(0.0, 0.36, 0.0)
+			shaft_frame.material_override = frame_mat
+			shaft_frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(shaft_frame)
+
+			var head_frame := MeshInstance3D.new()
+			var head_frame_mesh := CylinderMesh.new()
+			head_frame_mesh.top_radius = 0.0
+			head_frame_mesh.bottom_radius = 0.12
+			head_frame_mesh.height = 0.28
+			head_frame_mesh.radial_segments = 12
+			head_frame.mesh = head_frame_mesh
+			head_frame.position = Vector3(0.0, 0.86, 0.0)
+			head_frame.material_override = frame_mat
+			head_frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(head_frame)
+
+			# Inner solid fill arrow (shown only when thruster is active)
+			var fill := Node3D.new()
+			var fill_mat := unshaded(Color(1.0, 0.55, 0.15, 0.95), false, false)
+			var shaft_fill := MeshInstance3D.new()
+			var shaft_fill_mesh := CylinderMesh.new()
+			shaft_fill_mesh.top_radius = 0.038
+			shaft_fill_mesh.bottom_radius = 0.038
+			shaft_fill_mesh.height = 0.72
+			shaft_fill_mesh.radial_segments = 12
+			shaft_fill.mesh = shaft_fill_mesh
+			shaft_fill.position = Vector3(0.0, 0.36, 0.0)
+			shaft_fill.material_override = fill_mat
+			shaft_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			fill.add_child(shaft_fill)
+
+			var head_fill := MeshInstance3D.new()
+			var head_fill_mesh := CylinderMesh.new()
+			head_fill_mesh.top_radius = 0.0
+			head_fill_mesh.bottom_radius = 0.095
+			head_fill_mesh.height = 0.25
+			head_fill_mesh.radial_segments = 12
+			head_fill.mesh = head_fill_mesh
+			head_fill.position = Vector3(0.0, 0.85, 0.0)
+			head_fill.material_override = fill_mat
+			head_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			fill.add_child(head_fill)
+
+			fill.visible = bool(a.get("enabled", false))
+			root.add_child(fill)
+
+			_thrusters.append({
+				"root": root,
+				"fill": fill,
+				"axis": axis,
+				"thruster_index": thr_idx,
+				"enabled_default": bool(a.get("enabled", false)),
 			})
 
 
@@ -168,3 +242,14 @@ func update(ctx: Dictionary) -> void:
 		(m_entry["fill_mat"] as StandardMaterial3D).albedo_color = (
 			Color(0.2, 0.85, 1.0, 0.92) if frac >= 0.0 else Color(1.0, 0.45, 0.2, 0.92)
 		)
+
+	var thr_scale := clampf(42.0 / px_per_m, 0.04, 0.9)
+	var thr_active: PackedFloat64Array = frame.get("user_thruster_active", PackedFloat64Array())
+	for t_entry: Dictionary in _thrusters:
+		var idx: int = t_entry["thruster_index"]
+		var is_on := bool(t_entry["enabled_default"])
+		if idx < thr_active.size() and not is_nan(thr_active[idx]):
+			is_on = thr_active[idx] > 0.5
+		var root := t_entry["root"] as Node3D
+		root.basis = align_y(t_entry["axis"] as Vector3, thr_scale, thr_scale)
+		(t_entry["fill"] as Node3D).visible = is_on

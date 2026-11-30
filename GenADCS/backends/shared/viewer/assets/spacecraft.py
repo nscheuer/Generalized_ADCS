@@ -20,6 +20,7 @@ MODELS = {
     "icecube": ("CubeSat - ICECube", "cubesat---icecube/CubeSat%20-%20ICECube.glb"),
     "mirata": ("CubeSat MiRaTa", "cubesat---mirata/CubeSat%20-%20MiRaTa.glb"),
     "icesat2": ("ICESat-2", "ice,-clouds,-and-land-elevation-satellite-2-(icesat-2)-(b)/Ice,%20Clouds,%20and%20Land%20Elevation%20Satellite-2%20(ICESat-2)%20(B).glb"),
+    "mms": ("MMS (B)", "magnetospheric-multiscale-(mms)-(b)/Magnetospheric%20Multiscale%20(MMS)%20(B).glb"),
 }
 
 

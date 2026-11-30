@@ -68,6 +68,7 @@ fn test_adcs_state_machine_modes_masks_and_timeline() {
         &["Gyroscope"],
         &[],
         &["Magnetorquer"],
+        &[],
     )
     .unwrap();
     assert!(rt.enabled);

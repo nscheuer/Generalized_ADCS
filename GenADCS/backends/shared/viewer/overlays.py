@@ -277,6 +277,8 @@ def default_overlays(channels: Dict[str, Any], scene: Dict[str, Any], ref: Optio
         out.append(ActuatorsViz(actuator_type="rw", label="Reaction Wheels", visible=False))
     if any(a.get("type") == "mtq" for a in actuators):
         out.append(ActuatorsViz(actuator_type="mtq", label="Magnetorquers", visible=False))
+    if any(a.get("type") == "thruster" for a in actuators):
+        out.append(ActuatorsViz(actuator_type="thruster", label="Thrusters", visible=True))
     out.append(ComViz(visible=False))
     if scene.get("spacecraft", {}).get("inertia_com_kgm2") is not None:
         out.append(InertiaViz(visible=False))

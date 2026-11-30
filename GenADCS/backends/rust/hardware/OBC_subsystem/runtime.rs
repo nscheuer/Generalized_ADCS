@@ -67,9 +67,11 @@ pub struct OBCRuntime {
     pub state_sensor_mask: Vec<Vec<i8>>,
     pub state_rw_mask: Vec<Vec<i8>>,
     pub state_mtq_mask: Vec<Vec<i8>>,
+    pub state_thruster_mask: Vec<Vec<i8>>,
     pub tc_trans_sensor_mask: Vec<Vec<i8>>,
     pub tc_trans_rw_mask: Vec<Vec<i8>>,
     pub tc_trans_mtq_mask: Vec<Vec<i8>>,
+    pub tc_trans_thruster_mask: Vec<Vec<i8>>,
     pub tc_times: Vec<f64>,
     pub tc_codes: Vec<i64>,
     pub tc_goals: Vec<i64>,
@@ -109,9 +111,11 @@ fn disabled_runtime() -> OBCRuntime {
         state_sensor_mask: Vec::new(),
         state_rw_mask: Vec::new(),
         state_mtq_mask: Vec::new(),
+        state_thruster_mask: Vec::new(),
         tc_trans_sensor_mask: Vec::new(),
         tc_trans_rw_mask: Vec::new(),
         tc_trans_mtq_mask: Vec::new(),
+        tc_trans_thruster_mask: Vec::new(),
         tc_times: vec![f64::INFINITY],
         tc_codes: vec![-1],
         tc_goals: vec![-1],
@@ -190,7 +194,7 @@ fn compile_mask(
     spec: Option<&HardwareMaskSpec>,
     names: &[&str],
     aliases: &[&str],
-    other_names: &[&str],
+    other_groups: &[&[&str]],
     other_aliases: &[&str],
 ) -> Result<Vec<i8>, String> {
     let mut mask = vec![-1_i8; names.len()];
@@ -210,7 +214,7 @@ fn compile_mask(
             }
         }
         if !matched
-            && !other_names.contains(&key.as_str())
+            && !other_groups.iter().any(|g| g.contains(&key.as_str()))
             && !other_aliases.contains(&key.as_str())
         {
             return Err(format!("unknown hardware reference in state machine: {key:?}"));
@@ -226,6 +230,7 @@ pub fn prepare_obc(
     sensor_names: &[&str],
     rw_names: &[&str],
     mtq_names: &[&str],
+    thruster_names: &[&str],
 ) -> Result<OBCRuntime, String> {
     let Some(obc) = obc else {
         return Ok(disabled_runtime());
@@ -284,6 +289,7 @@ pub fn prepare_obc(
     let mut state_sensor_mask = vec![vec![-1_i8; sensor_names.len()]; n_states];
     let mut state_rw_mask = vec![vec![-1_i8; rw_names.len()]; n_states];
     let mut state_mtq_mask = vec![vec![-1_i8; mtq_names.len()]; n_states];
+    let mut state_thruster_mask = vec![vec![-1_i8; thruster_names.len()]; n_states];
 
     for idx in 0..n_states {
         let leaf = leaf_modes[idx];
@@ -361,15 +367,22 @@ pub fn prepare_obc(
                 actuator_binding,
                 rw_names,
                 &["*", "all", "actuators", "reaction_wheels", "ReactionWheel"],
-                mtq_names,
-                &["magnetorquers", "Magnetorquer"],
+                &[mtq_names, thruster_names],
+                &["magnetorquers", "Magnetorquer", "thrusters", "Thruster"],
             )?;
             state_mtq_mask[idx] = compile_mask(
                 actuator_binding,
                 mtq_names,
                 &["*", "all", "actuators", "magnetorquers", "Magnetorquer"],
-                rw_names,
-                &["reaction_wheels", "ReactionWheel"],
+                &[rw_names, thruster_names],
+                &["reaction_wheels", "ReactionWheel", "thrusters", "Thruster"],
+            )?;
+            state_thruster_mask[idx] = compile_mask(
+                actuator_binding,
+                thruster_names,
+                &["*", "all", "actuators", "thrusters", "Thruster"],
+                &[rw_names, mtq_names],
+                &["reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"],
             )?;
         }
     }
@@ -389,6 +402,7 @@ pub fn prepare_obc(
         s_mask: Vec<i8>,
         rw_mask: Vec<i8>,
         mtq_mask: Vec<i8>,
+        thruster_mask: Vec<i8>,
     }
     struct FovRec {
         priority: i32,
@@ -430,15 +444,22 @@ pub fn prepare_obc(
                     tc.actuators.as_ref(),
                     rw_names,
                     &["*", "all", "actuators", "reaction_wheels", "ReactionWheel"],
-                    mtq_names,
-                    &["magnetorquers", "Magnetorquer"],
+                    &[mtq_names, thruster_names],
+                    &["magnetorquers", "Magnetorquer", "thrusters", "Thruster"],
                 )?;
                 let mtq_m = compile_mask(
                     tc.actuators.as_ref(),
                     mtq_names,
                     &["*", "all", "actuators", "magnetorquers", "Magnetorquer"],
-                    rw_names,
-                    &["reaction_wheels", "ReactionWheel"],
+                    &[rw_names, thruster_names],
+                    &["reaction_wheels", "ReactionWheel", "thrusters", "Thruster"],
+                )?;
+                let thr_m = compile_mask(
+                    tc.actuators.as_ref(),
+                    thruster_names,
+                    &["*", "all", "actuators", "thrusters", "Thruster"],
+                    &[rw_names, mtq_names],
+                    &["reaction_wheels", "ReactionWheel", "magnetorquers", "Magnetorquer"],
                 )?;
                 for src in sources {
                     per_state_tc[src].push(TcRec {
@@ -449,6 +470,7 @@ pub fn prepare_obc(
                         s_mask: s_m.clone(),
                         rw_mask: rw_m.clone(),
                         mtq_mask: mtq_m.clone(),
+                        thruster_mask: thr_m.clone(),
                     });
                 }
             }
@@ -521,6 +543,7 @@ pub fn prepare_obc(
     let mut tc_trans_sensor_mask = Vec::new();
     let mut tc_trans_rw_mask = Vec::new();
     let mut tc_trans_mtq_mask = Vec::new();
+    let mut tc_trans_thruster_mask = Vec::new();
     let mut cursor = 0;
     for s in 0..n_states {
         tc_trans_start[s] = cursor;
@@ -532,6 +555,7 @@ pub fn prepare_obc(
             tc_trans_sensor_mask.push(e.s_mask.clone());
             tc_trans_rw_mask.push(e.rw_mask.clone());
             tc_trans_mtq_mask.push(e.mtq_mask.clone());
+            tc_trans_thruster_mask.push(e.thruster_mask.clone());
             cursor += 1;
         }
         tc_trans_end[s] = cursor;
@@ -647,9 +671,11 @@ pub fn prepare_obc(
         state_sensor_mask,
         state_rw_mask,
         state_mtq_mask,
+        state_thruster_mask,
         tc_trans_sensor_mask,
         tc_trans_rw_mask,
         tc_trans_mtq_mask,
+        tc_trans_thruster_mask,
         tc_times,
         tc_codes,
         tc_goals,

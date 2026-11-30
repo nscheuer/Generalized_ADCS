@@ -81,6 +81,7 @@ from .hardware import (
 )
 from .hardware import (
     ReactionWheel as ReactionWheel,
+    Thruster as Thruster,
 )
 from .hardware import (
     Satellite as Satellite,
@@ -230,6 +231,7 @@ __all__ = [
     "RK4AttitudePropagator",
     "RandomWalkBias",
     "ReactionWheel",
+    "Thruster",
     "ResultsFormat",
     "Rodrigues_Parameters",
     "Rodriguez_Parameters",

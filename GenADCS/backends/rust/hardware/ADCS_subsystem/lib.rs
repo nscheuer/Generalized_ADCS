@@ -27,6 +27,8 @@ include!("actuators/magnetorquer.rs");
 include!("actuators/magnetorquer_py.rs");
 include!("actuators/reaction_wheel.rs");
 include!("actuators/reaction_wheel_py.rs");
+include!("actuators/thruster.rs");
+include!("actuators/thruster_py.rs");
 
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/hardware/ADCS_subsystem/test_adcs_subsystem.rs"]
@@ -53,6 +55,7 @@ fn _subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     estimator::attitude_estimator::register(m)?;
     m.add_class::<Magnetorquer>()?;
     m.add_class::<ReactionWheel>()?;
+    m.add_class::<Thruster>()?;
     m.add_class::<ADCSSubsystem>()?;
     Ok(())
 }

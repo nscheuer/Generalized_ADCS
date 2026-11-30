@@ -16,9 +16,9 @@ window displays a notice to check the terminal while those prompts are active.
 Downloads use `AssetManager`; declining leaves the viewer running with built-in
 colors and any maps already cached.
 
-The HUD's `model:` menu switches between the simulation model, a box, and six
+The HUD's `model:` menu switches between the simulation model, a box, and seven
 optional spacecraft from [NASA 3D Resources](https://science.nasa.gov/3d-resources/):
-CloudSat (C), generic 1 RU and 2 RU CubeSats, ICECube, MiRaTa, and ICESat-2.
+CloudSat (C), generic 1 RU and 2 RU CubeSats, ICECube, MiRaTa, ICESat-2, and MMS (B).
 NASA models download only when selected, after a terminal y/n prompt, and are
 cached under `spacecraft_models` alongside the other visualization assets.
 Their NASA GLBs use Draco mesh compression, so the viewer creates a separate

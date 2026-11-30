@@ -16,6 +16,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     apply_hw_mask,
     compile_actuator_masks,
     compile_sensor_mask,
+    compile_thruster_mask,
 )
 from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix
 
@@ -60,9 +61,11 @@ class OBCRuntime(NamedTuple):
     state_sensor_mask: np.ndarray
     state_rw_mask: np.ndarray
     state_mtq_mask: np.ndarray
+    state_thruster_mask: np.ndarray
     tc_trans_sensor_mask: np.ndarray
     tc_trans_rw_mask: np.ndarray
     tc_trans_mtq_mask: np.ndarray
+    tc_trans_thruster_mask: np.ndarray
     # Sorted telecommand timeline (terminated by inf / -1):
     tc_times: np.ndarray
     tc_codes: np.ndarray
@@ -141,9 +144,11 @@ def _disabled_runtime() -> OBCRuntime:
         state_sensor_mask=empty_m,
         state_rw_mask=empty_m,
         state_mtq_mask=empty_m,
+        state_thruster_mask=empty_m,
         tc_trans_sensor_mask=empty_m,
         tc_trans_rw_mask=empty_m,
         tc_trans_mtq_mask=empty_m,
+        tc_trans_thruster_mask=empty_m,
         tc_times=np.array([np.inf], dtype=np.float64),
         tc_codes=np.array([-1], dtype=np.int64),
         tc_goals=np.array([-1], dtype=np.int64),
@@ -167,6 +172,7 @@ def prepare_obc(
     sensors: Sequence[object] = (),
     reaction_wheels: Sequence[object] = (),
     magnetorquers: Sequence[object] = (),
+    thrusters: Sequence[object] = (),
 ) -> OBCRuntime:
     """Flatten OBC state machine, FDIR monitors, swath triggers, and timeline."""
     if obc is None or obc.state_machine is None:
@@ -177,6 +183,7 @@ def prepare_obc(
     n_sensors = len(sensors)
     n_rw = len(reaction_wheels)
     n_mtq = len(magnetorquers)
+    n_thr = len(thrusters)
     adcs_mode_to_id = (
         {name: idx for idx, name in enumerate(adcs_sm_runtime.mode_names)}
         if adcs_sm_runtime is not None and adcs_sm_runtime.enabled
@@ -219,6 +226,7 @@ def prepare_obc(
     state_sensor_mask = np.full((n_states, n_sensors), -1, dtype=np.int8)
     state_rw_mask = np.full((n_states, n_rw), -1, dtype=np.int8)
     state_mtq_mask = np.full((n_states, n_mtq), -1, dtype=np.int8)
+    state_thruster_mask = np.full((n_states, n_thr), -1, dtype=np.int8)
 
     for idx, (leaf, parent) in enumerate(zip(leaf_modes, leaf_parents)):
         if leaf.duration is not None:
@@ -258,10 +266,16 @@ def prepare_obc(
             actuator_binding = parent.bindings.get("actuators")
         if actuator_binding is not None:
             rw_m, mtq_m = compile_actuator_masks(
-                cast(Mapping[object, bool], actuator_binding), reaction_wheels, magnetorquers
+                cast(Mapping[object, bool], actuator_binding),
+                reaction_wheels,
+                magnetorquers,
+                thrusters,
             )
             state_rw_mask[idx] = rw_m
             state_mtq_mask[idx] = mtq_m
+            state_thruster_mask[idx] = compile_thruster_mask(
+                cast(Mapping[object, bool], actuator_binding), thrusters
+            )
 
     # Collect per-state telecommand, InFOV, and FDIRTriggered transitions.
     fdir = obc.fdir
@@ -271,7 +285,7 @@ def prepare_obc(
         else {}
     )
     per_state_tc: list[
-        list[tuple[int, int, int, int, np.ndarray, np.ndarray, np.ndarray]]
+        list[tuple[int, int, int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]
     ] = [[] for _ in range(n_states)]
     per_state_fov: list[list[tuple[int, np.ndarray, float, bool, int, int]]] = [[] for _ in range(n_states)]
     per_state_fdir: list[list[tuple[int, int, int]]] = [[] for _ in range(n_states)]
@@ -284,11 +298,21 @@ def prepare_obc(
             g_idx = goal_table.register(tr.trigger.goal) if tr.trigger.goal is not None else -1
             tc_s_mask = compile_sensor_mask(tr.trigger.sensors, sensors)
             tc_rw_mask, tc_mtq_mask = compile_actuator_masks(
-                tr.trigger.actuators, reaction_wheels, magnetorquers
+                tr.trigger.actuators, reaction_wheels, magnetorquers, thrusters
             )
+            tc_thr_mask = compile_thruster_mask(tr.trigger.actuators, thrusters)
             for src in sources:
                 per_state_tc[src].append(
-                    (tr.priority, code, target_id, g_idx, tc_s_mask, tc_rw_mask, tc_mtq_mask)
+                    (
+                        tr.priority,
+                        code,
+                        target_id,
+                        g_idx,
+                        tc_s_mask,
+                        tc_rw_mask,
+                        tc_mtq_mask,
+                        tc_thr_mask,
+                    )
                 )
         elif isinstance(tr.trigger, InFOV):
             coord = CoordinateGoal(tr.trigger.lat, tr.trigger.lon, tr.trigger.alt)
@@ -333,10 +357,11 @@ def prepare_obc(
     flat_tc_s: list[np.ndarray] = []
     flat_tc_rw: list[np.ndarray] = []
     flat_tc_mtq: list[np.ndarray] = []
+    flat_tc_thr: list[np.ndarray] = []
     cursor = 0
     for s in range(n_states):
         tc_trans_start[s] = cursor
-        for _, code, target_id, g_idx, tc_s_m, tc_rw_m, tc_mtq_m in sorted(
+        for _, code, target_id, g_idx, tc_s_m, tc_rw_m, tc_mtq_m, tc_thr_m in sorted(
             per_state_tc[s], key=lambda item: -item[0]
         ):
             flat_codes.append(code)
@@ -345,6 +370,7 @@ def prepare_obc(
             flat_tc_s.append(tc_s_m)
             flat_tc_rw.append(tc_rw_m)
             flat_tc_mtq.append(tc_mtq_m)
+            flat_tc_thr.append(tc_thr_m)
             cursor += 1
         tc_trans_end[s] = cursor
 
@@ -356,6 +382,9 @@ def prepare_obc(
     )
     tc_trans_mtq_mask = (
         np.vstack(flat_tc_mtq) if flat_tc_mtq else np.zeros((0, n_mtq), dtype=np.int8)
+    )
+    tc_trans_thruster_mask = (
+        np.vstack(flat_tc_thr) if flat_tc_thr else np.zeros((0, n_thr), dtype=np.int8)
     )
 
     fov_trans_start = np.empty(n_states, dtype=np.int64)
@@ -453,9 +482,11 @@ def prepare_obc(
         state_sensor_mask=state_sensor_mask,
         state_rw_mask=state_rw_mask,
         state_mtq_mask=state_mtq_mask,
+        state_thruster_mask=state_thruster_mask,
         tc_trans_sensor_mask=tc_trans_sensor_mask,
         tc_trans_rw_mask=tc_trans_rw_mask,
         tc_trans_mtq_mask=tc_trans_mtq_mask,
+        tc_trans_thruster_mask=tc_trans_thruster_mask,
         tc_times=tc_times,
         tc_codes=tc_codes,
         tc_goals=tc_goals,

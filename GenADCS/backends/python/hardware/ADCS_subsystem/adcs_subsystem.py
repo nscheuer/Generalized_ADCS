@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import cast
 
-from .actuators import Magnetorquer, ReactionWheel
+from .actuators import Magnetorquer, ReactionWheel, Thruster
 from .controllers import Controller
 from .estimator.attitude_estimator.base import AttitudeEstimator
 from .sensors.sensor import Sensor
@@ -15,6 +15,9 @@ class ADCSSubsystem:
     )
     magnetorquers: list[Magnetorquer] = field(
         default_factory=lambda: cast(list[Magnetorquer], [])
+    )
+    thrusters: list[Thruster] = field(
+        default_factory=lambda: cast(list[Thruster], [])
     )
     sensors: list[Sensor] = field(default_factory=lambda: cast(list[Sensor], []))
     N: int = 1

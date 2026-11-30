@@ -89,7 +89,7 @@ fn test_obc_telecommand_same_step_preserves_adcs_binding_and_goal() {
     )
     .unwrap();
     let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
-    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[]).unwrap();
+    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[], &[]).unwrap();
     let mut work = init_obc_work(&rt);
     let y = make_state_vec([0.0; 3], [6_878_137.0, 0.0, 0.0], [0.0, 7_612.6, 0.0]);
 
@@ -135,7 +135,7 @@ fn test_obc_after_and_completion_transitions() {
     )
     .unwrap();
     let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
-    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[]).unwrap();
+    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[], &[]).unwrap();
     let mut work = init_obc_work(&rt);
     let y = make_state_vec([0.0; 3], [6_878_137.0, 0.0, 0.0], [0.0, 7_612.6, 0.0]);
 
@@ -184,7 +184,7 @@ fn test_obc_infov_entry_and_exit() {
     )
     .unwrap();
     let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
-    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[]).unwrap();
+    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[], &[]).unwrap();
     let mut work = init_obc_work(&rt);
 
     let y_over = make_state_vec([0.0; 3], [6_878_137.0, 0.0, 0.0], [0.0, 7_612.6, 0.0]);
@@ -271,7 +271,7 @@ fn test_obc_fdir_triggered_custom_target_and_unlatch() {
     )
     .unwrap();
     let obc = OBCSubsystem::new(Some(sm), Some(fdir), 1, vec![]).unwrap();
-    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[]).unwrap();
+    let rt = prepare_obc(Some(&obc), &adcs_modes, Some(&mut gt), &[], &[], &[], &[]).unwrap();
     let mut work = init_obc_work(&rt);
 
     let y_fast = make_state_vec([0.1, 0.0, 0.0], [6_878_137.0, 0.0, 0.0], [0.0, 7_612.6, 0.0]);
@@ -319,5 +319,5 @@ fn test_obc_fdir_triggered_unknown_monitor_raises() {
     )
     .unwrap();
     let obc = OBCSubsystem::new(Some(sm), Some(fdir), 1, vec![]).unwrap();
-    assert!(prepare_obc(Some(&obc), &BTreeMap::new(), None, &[], &[], &[]).is_err());
+    assert!(prepare_obc(Some(&obc), &BTreeMap::new(), None, &[], &[], &[], &[]).is_err());
 }

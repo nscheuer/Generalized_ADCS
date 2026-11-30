@@ -37,6 +37,7 @@ struct ControlLoopContext {
   std::vector<bool> sensor_enabled;
   std::vector<bool> rw_enabled;
   std::vector<bool> mtq_enabled;
+  std::vector<bool> thruster_enabled;
   Eigen::VectorXd base_wheel_max;
   Eigen::VectorXd base_mtq_max;
 

@@ -95,6 +95,10 @@ pub struct Runtime {
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
     pub dipole_commands: Vec<f64>,
+    pub thruster_axes: Vec<[f64; 3]>,
+    pub thruster_arms: Vec<[f64; 3]>,
+    pub thruster_thrust: Vec<f64>,
+    pub thruster_enabled: Vec<bool>,
 }
 
 impl Runtime {
@@ -167,6 +171,21 @@ impl Runtime {
             return Err(
                 "reaction wheel parameters must be finite and inertias/limits positive".to_owned(),
             );
+        }
+        if self.thruster_axes.len() != self.thruster_arms.len()
+            || self.thruster_axes.len() != self.thruster_thrust.len()
+            || self.thruster_axes.len() != self.thruster_enabled.len()
+        {
+            return Err("thruster arrays must have matching lengths".to_owned());
+        }
+        if self.thruster_axes.iter().flatten().any(|v| !v.is_finite())
+            || self.thruster_arms.iter().flatten().any(|v| !v.is_finite())
+            || self
+                .thruster_thrust
+                .iter()
+                .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err("thruster parameters must be finite and thrust nonnegative".to_owned());
         }
         Ok(())
     }
@@ -311,6 +330,24 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
     for (axis, &command) in p.wheel_axes.iter().zip(&p.wheel_commands) {
         torque = add3(torque, scale3(*axis, command));
     }
+    if !p.thruster_axes.is_empty() {
+        let mut thruster_force_body = [0.0; 3];
+        for i in 0..p.thruster_axes.len() {
+            if !p.thruster_enabled[i] {
+                continue;
+            }
+            let mag = p.thruster_thrust[i];
+            if mag <= 0.0 {
+                continue;
+            }
+            let f_body = scale3(p.thruster_axes[i], mag);
+            thruster_force_body = add3(thruster_force_body, f_body);
+            torque = add3(torque, cross3(p.thruster_arms[i], f_body));
+        }
+        if thruster_force_body != [0.0, 0.0, 0.0] {
+            force = add3(force, mv3(rot_t, thruster_force_body));
+        }
+    }
     let mut angular_momentum = mv3(p.inertia, omega);
     let omegadot = if p.wheel_axes.is_empty() {
         mv3(p.inverse_inertia, sub3(torque, cross3(omega, angular_momentum)))
@@ -381,6 +418,10 @@ mod rw_tests {
             mtq_axes: Vec::new(),
             mtq_max_dipole: Vec::new(),
             dipole_commands: Vec::new(),
+            thruster_axes: Vec::new(),
+            thruster_arms: Vec::new(),
+            thruster_thrust: Vec::new(),
+            thruster_enabled: Vec::new(),
         }
     }
 

@@ -59,6 +59,7 @@ def prepare_control_loop(
         sensors=satellite.adcs.sensors,
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
+        thrusters=satellite.adcs.thrusters,
     )
     default_ctrl_idx = (
         ctrl_table.register(satellite.adcs.controller)
@@ -83,6 +84,7 @@ def prepare_control_loop(
         sensors=satellite.adcs.sensors,
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
+        thrusters=satellite.adcs.thrusters,
     )
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
@@ -148,6 +150,7 @@ def init_control_loop_state(
         apply_hw_mask(obc_runtime.state_sensor_mask[init_obc_state], sensor_config[8])
         apply_hw_mask(obc_runtime.state_rw_mask[init_obc_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_obc_state], mtq_enabled)
+        apply_hw_mask(obc_runtime.state_thruster_mask[init_obc_state], runtime.thruster_enabled)
     if adcs_sm_every > 0:
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
             0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
@@ -157,6 +160,7 @@ def init_control_loop_state(
         apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
         apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
         apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+        apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
     if obc_every > 0:
         active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work
@@ -165,9 +169,12 @@ def init_control_loop_state(
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_0], sensor_config[8])
             apply_hw_mask(obc_runtime.state_rw_mask[entered_0], rw_enabled)
             apply_hw_mask(obc_runtime.state_mtq_mask[entered_0], mtq_enabled)
+            apply_hw_mask(obc_runtime.state_thruster_mask[entered_0], runtime.thruster_enabled)
         if fired_tc_0 >= 0:
             apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
             apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
             apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
         if cmd_m_0 >= 0:
             pending_cmd_mode = cmd_m_0
@@ -242,11 +249,13 @@ def step_control_and_sm(
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_s], sensor_config[8])
             apply_hw_mask(obc_runtime.state_rw_mask[entered_s], rw_enabled)
             apply_hw_mask(obc_runtime.state_mtq_mask[entered_s], mtq_enabled)
+            apply_hw_mask(obc_runtime.state_thruster_mask[entered_s], runtime.thruster_enabled)
             hw_dirty = True
         if fired_tc >= 0:
             apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
             apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
             apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc], runtime.thruster_enabled)
             hw_dirty = True
         if cmd_m >= 0:
             pending_cmd_mode = cmd_m
@@ -266,6 +275,7 @@ def step_control_and_sm(
             )
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+            apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
             hw_dirty = True
 
     if hw_dirty:

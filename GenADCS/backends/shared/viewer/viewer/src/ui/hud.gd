@@ -25,8 +25,8 @@ var data_notice: Label
 var _manifest_notice := ""
 var model_handler: Callable
 var spin_handler: Callable
-var model_names := ["box", "simulation", "cloudsat", "cubesat_1ru", "cubesat_2ru", "icecube", "mirata", "icesat2"]
-var model_labels := ["Box", "Simulation", "CloudSat (C)", "CubeSat 1 RU", "CubeSat 2 RU", "CubeSat - ICECube", "CubeSat MiRaTa", "ICESat-2"]
+var model_names := ["box", "simulation", "cloudsat", "cubesat_1ru", "cubesat_2ru", "icecube", "mirata", "icesat2", "mms"]
+var model_labels := ["Box", "Simulation", "CloudSat (C)", "CubeSat 1 RU", "CubeSat 2 RU", "CubeSat - ICECube", "CubeSat MiRaTa", "ICESat-2", "MMS (B)"]
 
 const HELP := """Mouse: drag to orbit, wheel to zoom
 Space  play / pause        R  reset time        , .  slower / faster

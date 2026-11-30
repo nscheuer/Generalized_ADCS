@@ -133,17 +133,27 @@ SimulationSampler::SimulationSampler(
         }
       }
     }
+    std::set<std::string> est_fields;
+    for (const auto &f : fields) {
+      if (f != "obc_mode" && f != "adcs_mode" && f != "adcs_goal" &&
+          f != "goal_attitude" && f != "goal_rate" &&
+          f != "feedforward_torque" && f != "feedforward_attitude" &&
+          f != "feedforward_rate" && f != "reference_torque" &&
+          f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole") {
+        est_fields.insert(f);
+      }
+    }
     auto diagnostics =
         is_augmented
             ? est::AugmentedAttitudeMEKF::allocate_samples(
-                  1, fields, aug_config_.aug_meta[0])
-        : ekf_ ? est::AttitudeEKF::allocate_samples(1, fields)
-        : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, fields)
+                  1, est_fields, aug_config_.aug_meta[0])
+        : ekf_ ? est::AttitudeEKF::allocate_samples(1, est_fields)
+        : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, est_fields)
         : batched_ukf_
-            ? est::AttitudeBatchedUKF::allocate_samples(1, fields)
+            ? est::AttitudeBatchedUKF::allocate_samples(1, est_fields)
         : srukf_
-            ? est::AttitudeSequentialSRUKF::allocate_samples(1, fields)
-            : est::AttitudeMEKF::allocate_samples(1, fields);
+            ? est::AttitudeSequentialSRUKF::allocate_samples(1, est_fields)
+            : est::AttitudeMEKF::allocate_samples(1, est_fields);
     scratch_.insert(diagnostics.begin(), diagnostics.end());
   }
 }
