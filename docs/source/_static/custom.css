@@ -324,6 +324,19 @@ video.adcs-video {
 section.adcs-home > h1 {
     text-align: center;
     margin-bottom: 0.25rem;
+    /* Start below the floated edit and theme buttons, so the whole column
+       width is used for centering. */
+    clear: both;
+}
+
+/* The hover-only permalink after the title would otherwise take up width and
+   pull the centered text to the left. */
+section.adcs-home > h1 {
+    position: relative;
+}
+
+section.adcs-home > h1 > a.headerlink {
+    position: absolute;
 }
 
 p.adcs-home-version {
