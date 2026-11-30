@@ -347,7 +347,8 @@ p.adcs-home-version {
 }
 
 /* Sidebar: on wide screens Furo pushes the menu column against the content
-   and leaves the space to its left empty. Keep it at the left edge instead. */
+   and leaves the space to its left empty. Center it in the sidebar instead,
+   so the spare width is split evenly on both sides. */
 .sidebar-drawer {
-    justify-content: flex-start;
+    justify-content: center;
 }
