@@ -64,12 +64,12 @@ class Lesson:
 
     def replay(self, result, name: str, *, ephem=None, keys=None, duration_s: float = 10.0,
                t_start: Optional[float] = None, t_end: Optional[float] = None,
-               overlays: Optional[dict] = None, night_vision: bool = False) -> Optional[Path]:
+               overlays: Optional[dict] = None, night_vision: bool = True) -> Optional[Path]:
         """Write ``<name>.vizlog`` for the 3-D viewer, and ``<name>.mp4`` with ``--video``.
 
         ``keys`` is a list of :class:`~GenADCS.backends.shared.viewer.render.CameraKey`;
-        the default is a close orbit camera in the orbit (LVLH) frame. ``night_vision``
-        keeps the spacecraft lit in eclipse.
+        the default is an orbit camera in the orbit (LVLH) frame with Earth behind the
+        spacecraft. ``night_vision`` (on by default) keeps the spacecraft lit in eclipse.
         """
         if self.save_dir is None:
             return None
@@ -92,11 +92,11 @@ class Lesson:
             t_end=t_end,
             supersample=2,
             night_vision=night_vision,
-            keys=keys or [CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=1.5, yaw_deg=-140.0, pitch_deg=18.0)],
+            keys=keys or [CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=40.0, pitch_deg=-20.0)],
             **extra,
         )
         out = self.save_dir / f"{name}.mp4"
-        render_video(log, job, out)
+        render_video(log, job, out, crf=27)  # about 1 MB per 10 s, like the home-page video
         print(f"saved {out}")
         return out
 

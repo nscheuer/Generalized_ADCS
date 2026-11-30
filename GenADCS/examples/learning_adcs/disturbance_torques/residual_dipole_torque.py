@@ -73,6 +73,6 @@ fig, _ = plot(
 )
 lesson.figure(fig, "residual_dipole_torque")
 lesson.replay(result, "residual_dipole", ephem=environment.ephemeris, duration_s=10.0,
-              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=1.5, yaw_deg=-140.0, pitch_deg=18.0)])
+              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=40.0, pitch_deg=-20.0)])
 
 lesson.done()

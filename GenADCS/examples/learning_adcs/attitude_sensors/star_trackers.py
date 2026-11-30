@@ -152,6 +152,6 @@ axes[0].text(0.01, 0.03, "gray: no solution", transform=axes[0].transAxes, color
 fig.tight_layout()
 lesson.figure(fig, "star_tracker")
 lesson.replay(result, "star_tracker", ephem=environment.ephemeris, duration_s=12.0, t_end=2_400.0,
-              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=-120.0, pitch_deg=25.0)])
+              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=40.0, pitch_deg=-20.0)])
 
 lesson.done()

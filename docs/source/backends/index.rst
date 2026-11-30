@@ -1,11 +1,12 @@
 API Reference
 =============
 
-Every GenADCS component is documented once, with tabs for its Python, C++ and
-Rust implementations. Choosing a language on one page switches the tabs on
-every page. You build a simulation from the Python classes with
-``from GenADCS import ...`` and choose the backend that runs it with
-``simulate(..., backend="Python" | "C" | "Rust")``.
+You always build a simulation in Python, with ``from GenADCS import ...``, and
+choose where it runs with ``simulate(..., backend="Python" | "C" | "Rust")``.
+Each component's page has a tab for each implementation. **Python** is the
+class you use; **C++** and **Rust** document the native code behind the other
+two backends. The site remembers your choice of tab, so switching to C++ on
+one page switches every page.
 
 This page groups the reference by task. For a guided tour of how the pieces
 fit together, start with :doc:`/learning_genadcs/index`.

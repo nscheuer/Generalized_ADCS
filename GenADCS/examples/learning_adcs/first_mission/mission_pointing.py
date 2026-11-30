@@ -209,6 +209,6 @@ fig, _ = plot(
 )
 lesson.figure(fig, "ground_pass_mc")
 lesson.replay(results[0], "ground_pass", ephem=environment.ephemeris, duration_s=12.0, night_vision=True,
-              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=1.6, yaw_deg=-140.0, pitch_deg=25.0)])
+              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=40.0, pitch_deg=-20.0)])
 
 lesson.done()
