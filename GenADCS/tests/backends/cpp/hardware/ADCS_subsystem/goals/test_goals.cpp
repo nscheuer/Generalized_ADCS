@@ -201,8 +201,8 @@ void test_orbit_goals() {
     const double r = state.segment<3>(7).norm();
     const double omega_orbit = std::sqrt(runtime.mu / (r * r * r));
     CHECK(std::abs(w->norm() - omega_orbit) < 1e-9);
-    // Body +Y is (-radial) x tangent = +orbit_normal, so orbit rotation is +Y.
-    CHECK(std::abs((*w)[1] - omega_orbit) < 1e-9);
+    // Body +Y is (-radial) x tangent = -orbit_normal, so orbit rotation is -Y.
+    CHECK(std::abs((*w)[1] + omega_orbit) < 1e-9);
   }
   {
     goals::ZenithGoal zenith;

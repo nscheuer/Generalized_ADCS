@@ -284,3 +284,5 @@ GenADCS/tests/backends/cpp/environment/**/__pycache__/
 !GenADCS/kernels/
 !GenADCS/kernels/environment/
 !GenADCS/kernels/environment/**
+
+.venv312/
