@@ -3,8 +3,14 @@
       determination and control simulator for research, education and flight
       software development, with Python, C++ and Rust backends.
 
+.. rst-class:: adcs-home
+
 Generalized ADCS
 ================
+
+.. rst-class:: adcs-home-version
+
+Version |release|
 
 .. raw:: html
 

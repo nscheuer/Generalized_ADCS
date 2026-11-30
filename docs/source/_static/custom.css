@@ -319,3 +319,16 @@ video.adcs-video {
     background: var(--color-admonition-background, var(--color-background-secondary));
     border-radius: 4px;
 }
+
+/* Home page: centered title with the release number beneath it. */
+section.adcs-home > h1 {
+    text-align: center;
+    margin-bottom: 0.25rem;
+}
+
+p.adcs-home-version {
+    text-align: center;
+    margin-top: 0;
+    color: var(--color-foreground-secondary);
+    font-size: 1.05rem;
+}
