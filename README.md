@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/nscheuer/Generalized_ADCS/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nscheuer/Generalized_ADCS/ci.yml?branch=main&style=flat-square&label=tests&color=0066cc" alt="Tests on the Python, C++ and Rust backends"></a>
+  <a href="https://github.com/nscheuer/Generalized_ADCS/actions/workflows/coverage.yml"><img src="https://raw.githubusercontent.com/nscheuer/Generalized_ADCS/badges/coverage.svg" alt="Test coverage of the Python code"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0066cc?style=flat-square" alt="MIT license"></a>
 </p>
 
