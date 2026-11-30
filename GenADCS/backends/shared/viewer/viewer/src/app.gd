@@ -289,8 +289,8 @@ func _status_lines() -> PackedStringArray:
 	var f := last_frame
 	var lines := PackedStringArray()  # the time itself is on the timeline
 	var synth: Variant = source.manifest.get("synthesized_channels", [])
-	var r_omitted := synth is Array and synth.has("r_sc")
-	var v_omitted := synth is Array and synth.has("v_sc")
+	var r_omitted: bool = synth is Array and synth.has("r_sc")
+	var v_omitted: bool = synth is Array and synth.has("v_sc")
 	var alt_str := "Altitude — (omitted)" if (r_omitted or not D.is_finite_vec(f["r_sc"])) else \
 		"Altitude %.1f km" % ((D.norm(f["r_sc"]) - World.R_EARTH) / 1000.0)
 	var speed_str := "speed — (omitted)" if (v_omitted or not D.is_finite_vec(f["v_sc"])) else \
