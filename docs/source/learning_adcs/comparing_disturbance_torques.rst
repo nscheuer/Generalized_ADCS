@@ -91,19 +91,13 @@ The torques change as the spacecraft turns: after one orbit it rotates at
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="The 3U CubeSat slowly tumbles under four environmental torques over one orbit.">
-           <source src="../_static/learning_adcs/disturbance_torques/environmental_with_disturbances.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/environmental_with_disturbances.gif" alt="The 3U CubeSat slowly tumbles under four environmental torques over one orbit.">
 
    .. grid-item-card:: Without disturbances
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="The torque-free 3U CubeSat keeps a fixed inertial attitude over one orbit.">
-           <source src="../_static/learning_adcs/disturbance_torques/environmental_without_disturbances.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/environmental_without_disturbances.gif" alt="The torque-free 3U CubeSat keeps a fixed inertial attitude over one orbit.">
 
 For high-accuracy pointing, a controller can compensate predicted torques with
 feedforward, estimate them with an onboard Kalman filter, or combine both.

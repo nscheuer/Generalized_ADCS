@@ -3,10 +3,7 @@ Drag Torque
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat turning its long axis toward its flight direction under drag torque, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/disturbance_torques/drag_torque.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/drag_torque.gif" alt="A 3U CubeSat turning its long axis toward its flight direction under drag torque, in the GenADCS 3-D viewer." style="width:80%;">
 
 Atmospheric drag acts on the spacecraft's surfaces. When the center of pressure
 and center of mass differ, it also produces a torque. Here we follow that torque

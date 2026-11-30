@@ -3,10 +3,7 @@ Euler Equations
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat spinning steadily about its largest principal axis in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/attitude_dynamics/largest_principal_axis.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/largest_principal_axis.gif" alt="A 3U CubeSat spinning steadily about its largest principal axis in the GenADCS 3-D viewer." style="width:80%;">
 
 For a rigid spacecraft without reaction wheels, Euler's rotational equation is
 
@@ -76,10 +73,7 @@ the start, one full turn later.
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="The CubeSat turning end over end about its long side.">
-           <source src="../_static/learning_adcs/attitude_dynamics/largest_principal_axis.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/largest_principal_axis.gif" alt="The CubeSat turning end over end about its long side.">
 
       .. image:: ../_static/learning_adcs/attitude_dynamics/largest_principal_axis.png
          :alt: Quaternion components oscillating once over 72 s, and a constant body rate of 0.087 rad/s about x.
@@ -89,10 +83,7 @@ the start, one full turn later.
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="The CubeSat rolling about its long axis.">
-           <source src="../_static/learning_adcs/attitude_dynamics/smallest_principal_axis.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/smallest_principal_axis.gif" alt="The CubeSat rolling about its long axis.">
 
       .. image:: ../_static/learning_adcs/attitude_dynamics/smallest_principal_axis.png
          :alt: Quaternion components oscillating once over 72 s, and a constant body rate of 0.087 rad/s about z.

@@ -3,10 +3,7 @@ Pointing
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="The 3U CubeSat keeps its boresight on a ground station as it flies over it.">
-     <source src="../_static/learning_adcs/first_mission/ground_pass.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/first_mission/ground_pass.gif" alt="The 3U CubeSat keeps its boresight on a ground station as it flies over it." style="width:80%;">
 
 After detumbling, use three orthogonal reaction wheels to keep a body
 boresight pointed at a fixed ground station during a communications pass.

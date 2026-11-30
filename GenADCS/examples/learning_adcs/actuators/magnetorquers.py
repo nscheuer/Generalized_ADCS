@@ -114,7 +114,10 @@ fig, _ = plot(
     figure_kwargs={"figsize": (9, 6)},
 )
 lesson.figure(fig, "magnetorquer_rates")
-lesson.replay(result, "magnetorquer", ephem=environment.ephemeris, duration_s=12.0, t_end=1_800.0,
+lesson.replay(result, "magnetorquer", ephem=environment.ephemeris, duration_s=5.0, t_end=1_800.0,
+              overlays={"hardware_actuators_mtq": True,
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=1.5,
                               yaw_deg=-140.0, pitch_deg=25.0)])
 

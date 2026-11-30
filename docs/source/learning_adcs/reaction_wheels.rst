@@ -46,10 +46,7 @@ disturbance torques are configured.
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="The 3U CubeSat turning a quarter turn about its long axis, driven by its reaction wheel, and coming to rest.">
-     <source src="../_static/learning_adcs/actuators/reaction_wheel.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/actuators/reaction_wheel.gif" alt="The 3U CubeSat turning a quarter turn about its long axis, driven by its reaction wheel, and coming to rest." style="width:80%;">
 
 .. admonition:: Run it
    :class: run-it

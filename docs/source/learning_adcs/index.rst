@@ -88,10 +88,10 @@ Course map
    .. grid-item-card:: 6 · Attitude Sensors
       :link: attitude_sensors
       :link-type: doc
-      :footer: 7 lessons
+      :footer: 8 lessons
 
-      Noise and bias models, and what gyroscopes, magnetometers, Sun sensors,
-      star trackers and GPS each measure.
+      Noise and bias models, and what gyroscopes, magnetometers, coarse and fine
+      Sun sensors, star trackers and GPS each measure.
 
    .. grid-item-card:: 7 · Attitude Determination and Estimation
       :link: attitude_estimation

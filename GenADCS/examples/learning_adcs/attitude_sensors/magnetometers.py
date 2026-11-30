@@ -116,7 +116,10 @@ print(f"stable: |B| {magnitude.min() / 1e3:.1f} to {magnitude.max() / 1e3:.1f} u
       f"max |dB/dt| {max_rate_of_change(stable, clean):.1f} nT/s, "
       f"reading - clean std {np.std(reading - clean):.0f} nT")
 lesson.figure(fig, "magnetometer_stable")
-lesson.replay(stable, "magnetometer_stable", ephem=environment.ephemeris, duration_s=10.0,
+lesson.replay(stable, "magnetometer_stable", ephem=environment.ephemeris, duration_s=5.0,
+              overlays={"hardware_sensor_magnetometer0": True,
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="earth", frame="inertial", dist_m=2.6e7, yaw_deg=-30.0, pitch_deg=25.0)])
 
 # 2) Dzhanibekov tumble, 3 minutes.
@@ -126,7 +129,10 @@ magnitude = np.linalg.norm(clean, axis=1)
 print(f"tumble: |B| {magnitude.min() / 1e3:.1f} to {magnitude.max() / 1e3:.1f} uT, "
       f"max |dB/dt| {max_rate_of_change(tumble, clean):.0f} nT/s")
 lesson.figure(fig, "magnetometer_tumbling")
-lesson.replay(tumble, "magnetometer_tumbling", ephem=environment.ephemeris, duration_s=10.0,
+lesson.replay(tumble, "magnetometer_tumbling", ephem=environment.ephemeris, duration_s=5.0,
+              overlays={"hardware_sensor_magnetometer0": True,
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="orbit", frame="inertial", dist_m=1.5, yaw_deg=-140.0, pitch_deg=18.0)])
 
 lesson.done()

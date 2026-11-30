@@ -36,10 +36,7 @@ Stable attitude
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A CubeSat with a fixed inertial attitude travelling once around Earth, seen from far away.">
-     <source src="../_static/learning_adcs/attitude_sensors/magnetometer_stable.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/magnetometer_stable.gif" alt="A CubeSat with a fixed inertial attitude travelling once around Earth, seen from far away." style="width:80%;">
 
 First the spacecraft holds a fixed inertial attitude for one orbit
 (95 minutes):
@@ -64,10 +61,7 @@ Tumbling attitude
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat tumbling near its intermediate inertia axis, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/attitude_sensors/magnetometer_tumbling.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/magnetometer_tumbling.gif" alt="A 3U CubeSat tumbling near its intermediate inertia axis, in the GenADCS 3-D viewer." style="width:80%;">
 
 Next the same spacecraft tumbles near its intermediate axis, as in the
 :doc:`Dzhanibekov effect lesson <dzhanibekov_effect>`, for three minutes:

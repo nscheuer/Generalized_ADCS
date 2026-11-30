@@ -3,10 +3,7 @@ Star Tracker
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat turning end over end in orbit, so its star tracker sweeps past Earth and the Sun, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/attitude_sensors/star_tracker.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/star_tracker.gif" alt="A 3U CubeSat turning end over end in orbit, so its star tracker sweeps past Earth and the Sun, in the GenADCS 3-D viewer." style="width:80%;">
 
 A star tracker compares the directions of stars in its camera image with a
 catalog of known star directions, and from that computes the full attitude

@@ -120,6 +120,9 @@ fig, _ = plot(
 lesson.figure(fig, "reaction_wheel_rates")
 lesson.replay(result, "reaction_wheel", ephem=environment.ephemeris, duration_s=10.0,
               t_end=90.0,
+              overlays={"hardware_actuators_rw": True,
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="orbit", frame="inertial", dist_m=1.5,
                               yaw_deg=-140.0, pitch_deg=35.0)])
 

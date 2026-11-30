@@ -145,7 +145,10 @@ axes[2].legend()
 axes[2].grid(alpha=0.3)
 fig.tight_layout()
 lesson.figure(fig, "gyroscope_rates")
-lesson.replay(result, "gyroscope_tumble", ephem=environment.ephemeris, duration_s=10.0,
+lesson.replay(result, "gyroscope_tumble", ephem=environment.ephemeris, duration_s=5.0,
+              overlays={"hardware_sensor_gyroscope0": True,
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="orbit", frame="inertial", dist_m=1.5, yaw_deg=-140.0, pitch_deg=18.0)])
 
 lesson.done()

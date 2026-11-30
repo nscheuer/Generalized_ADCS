@@ -3,10 +3,7 @@ Magnetorquer-Only Control
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat slowly turns toward the ghosted target attitude over three orbits, using magnetorquers alone, with the camera fixed in inertial space.">
-     <source src="../_static/learning_adcs/attitude_control/magnetorquer_lovera.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_control/magnetorquer_lovera.gif" alt="A 3U CubeSat slowly turns toward the ghosted target attitude over three orbits, using magnetorquers alone, with the camera fixed in inertial space." style="width:80%;">
 
 Three magnetorquers can steer a spacecraft without reaction wheels, but each
 instantaneous control torque must be perpendicular to the local magnetic

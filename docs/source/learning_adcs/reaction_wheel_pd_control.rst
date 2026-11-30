@@ -3,10 +3,7 @@ Reaction Wheel PD Controller
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat turning through 120 degrees with four reaction wheels until it matches the ghosted target attitude, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/attitude_control/reaction_wheel_pd.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_control/reaction_wheel_pd.gif" alt="A 3U CubeSat turning through 120 degrees with four reaction wheels until it matches the ghosted target attitude, in the GenADCS 3-D viewer." style="width:80%;">
 
 A 4 kg 3U CubeSat starts at rest, 120° from a fixed inertial attitude, and
 turns toward it with four reaction wheels. No disturbance torques act, so the

@@ -14,11 +14,9 @@ Version |release|
 
 .. raw:: html
 
-   <video class="adcs-video adcs-hero" autoplay muted loop playsinline
-          poster="_static/home/hero-poster.jpg"
-          aria-label="The GenADCS 3-D viewer: a spacecraft above Earth turns on its reaction wheels and starts Sun pointing, with its sensors' fields of view drawn around it and the mission timeline running along the bottom.">
-     <source src="_static/home/hero.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video adcs-hero" src="_static/home/hero.gif"
+        alt="The GenADCS 3-D viewer: a spacecraft above Earth turns on its reaction wheels and starts Sun pointing, with its sensors' fields of view drawn around it and the mission timeline running along the bottom."
+        style="width:100%;">
 
 **GenADCS** is an open-source simulator for spacecraft attitude determination
 and control (ADCS). It models the spacecraft, its orbit and environment, its

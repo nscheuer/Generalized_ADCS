@@ -3,10 +3,7 @@ Wheel Momentum Dumping
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat with three reaction wheels and three magnetorquers holds nadir pointing while its stored wheel momentum is unloaded, with the camera fixed in inertial space.">
-     <source src="../_static/learning_adcs/attitude_control/wheel_momentum_dumping.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_control/wheel_momentum_dumping.gif" alt="A 3U CubeSat with three reaction wheels and three magnetorquers holds nadir pointing while its stored wheel momentum is unloaded, with the camera fixed in inertial space." style="width:80%;">
 
 Reaction wheels cannot get rid of momentum on their own: they can only trade
 it with the body. To unload them, the spacecraft needs an outside torque, and

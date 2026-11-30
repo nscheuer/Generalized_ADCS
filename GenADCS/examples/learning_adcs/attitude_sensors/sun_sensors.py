@@ -138,7 +138,10 @@ lesson.figure(fig, "coarse_sun_sensor")
 # View from the anti-Sun side, a little offset, so the Sun appears beside the spacecraft.
 yaw = np.degrees(np.arctan2(-sun_direction[1], -sun_direction[0])) + 12.0
 pitch = np.degrees(np.arcsin(-sun_direction[2]))
-lesson.replay(result, "coarse_sun_sensor", ephem=environment.ephemeris, duration_s=12.0,
+lesson.replay(result, "coarse_sun_sensor", ephem=environment.ephemeris, duration_s=5.0,
+              overlays={"hardware_sensor_coarsesunsensor0": True,
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="orbit", frame="inertial", dist_m=1.5, yaw_deg=yaw, pitch_deg=pitch)])
 
 lesson.done()

@@ -3,10 +3,7 @@ SRP Torque
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat flies from sunlight into Earth's shadow in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/disturbance_torques/srp_eclipse.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/srp_eclipse.gif" alt="A 3U CubeSat flies from sunlight into Earth&#x27;s shadow in the GenADCS 3-D viewer." style="width:80%;">
 
 Solar radiation pressure (SRP) is the push from sunlight on a spacecraft's
 surfaces. This example follows a 3U spacecraft at 500 km from sunlight into

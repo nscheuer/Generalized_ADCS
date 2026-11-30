@@ -43,6 +43,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (  # noqa: E
     Magnetometer,
 )
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd  # noqa: E402
+from GenADCS.backends.shared.viewer.render import CameraKey  # noqa: E402
 
 lesson = Lesson(__doc__)
 if lesson.backend == "C":
@@ -148,5 +149,13 @@ axes[1].text(t_min[dark].mean(), 0.5, "eclipse: no Sun readings", ha="center", c
 fig.suptitle("Attitude estimation through eclipse")
 fig.tight_layout()
 lesson.figure(fig, "sensor_occlusion")
+yaw = np.degrees(np.arctan2(-sun_direction[1], -sun_direction[0])) + 12.0
+pitch = np.degrees(np.arcsin(-sun_direction[2]))
+lesson.replay(result, "sensor_occlusion", ephem=environment.ephemeris, duration_s=5.0,
+              keys=[CameraKey(at=0.0, mode="orbit", frame="inertial", dist_m=1.5,
+                              yaw_deg=yaw, pitch_deg=pitch)],
+              overlays={**{f"hardware_sensor_coarsesunsensor{i}": True for i in range(6)},
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced")
 
 lesson.done()

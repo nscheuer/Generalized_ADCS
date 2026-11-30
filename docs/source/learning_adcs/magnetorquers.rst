@@ -35,10 +35,7 @@ minutes.
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A spinning 3U CubeSat above Earth slowing down under B-dot magnetorquer control.">
-     <source src="../_static/learning_adcs/actuators/magnetorquer.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/actuators/magnetorquer.gif" alt="A spinning 3U CubeSat above Earth slowing down under B-dot magnetorquer control." style="width:80%;">
 
 .. admonition:: Run it
    :class: run-it

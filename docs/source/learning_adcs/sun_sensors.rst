@@ -3,10 +3,7 @@ Coarse Sun Sensor
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat turning slowly in orbit with the Sun beside it, then passing into Earth's shadow, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/attitude_sensors/coarse_sun_sensor.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/coarse_sun_sensor.gif" alt="A 3U CubeSat turning slowly in orbit with the Sun beside it, then passing into Earth&#x27;s shadow, in the GenADCS 3-D viewer." style="width:80%;">
 
 A coarse Sun sensor is a photodiode. Its current is proportional to the
 cosine of the angle :math:`\theta` between its normal and the Sun, and it

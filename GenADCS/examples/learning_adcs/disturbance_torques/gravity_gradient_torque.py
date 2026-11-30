@@ -30,6 +30,7 @@ from GenADCS import (  # noqa: E402
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
+    SatellitePanel,
     State,
     simulate,
 )
@@ -39,8 +40,25 @@ from GenADCS.backends.shared.viewer.render import CameraKey  # noqa: E402
 
 lesson = Lesson(__doc__)
 
-# Gravity gradient depends only on the inertia matrix: no panels are needed.
-geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)))
+# Gravity-gradient dynamics use only the inertia matrix. The panels give the
+# viewer the long 3U shape; they do not affect this torque model.
+size = np.array([0.1, 0.1, 0.3])
+normals = {
+    "+x": (0.0, np.pi / 2, 0.0), "-x": (0.0, -np.pi / 2, 0.0),
+    "+y": (-np.pi / 2, 0.0, 0.0), "-y": (np.pi / 2, 0.0, 0.0),
+    "+z": (0.0, 0.0, 0.0), "-z": (np.pi, 0.0, 0.0),
+}
+panels = []
+for name, orientation in normals.items():
+    axis = "xyz".index(name[1])
+    sign = 1.0 if name[0] == "+" else -1.0
+    position = np.zeros(3)
+    position[axis] = sign * size[axis] / 2
+    width, height = np.delete(size, axis)
+    panels.append(SatellitePanel(position=tuple(position), orientation=orientation,
+                                 dimensions=(width, height)))
+
+geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=panels)
 satellite = Satellite(geometry=geometry)
 environment = Environment(planetary_body=Earth(), ephemeris=DE421())
 dynamics = DynamicsConfig(torques=[StaticGravityGradientModel(geometry)])
@@ -128,7 +146,8 @@ lesson.figure(fig, "gravity_gradient_torque")
 for name, result in runs.items():
     stable = name.startswith("long")
     lesson.replay(result, "gravity_gradient_stable" if stable else "gravity_gradient_unstable",
-                  ephem=environment.ephemeris, duration_s=10.0,
-                  keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=1.8, yaw_deg=-90.0, pitch_deg=10.0)])
+                  ephem=environment.ephemeris, duration_s=5.0,
+                  keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=1.8, yaw_deg=-90.0, pitch_deg=10.0)],
+                  supersample=1, fps=10.0, width=960, height=540, quality="balanced")
 
 lesson.done()

@@ -94,7 +94,10 @@ for ax in axes:
     ax.grid(alpha=0.3)
 fig.tight_layout()
 lesson.figure(fig, "gps_error")
-lesson.replay(result, "gps", ephem=environment.ephemeris, duration_s=10.0,
+lesson.replay(result, "gps", ephem=environment.ephemeris, duration_s=5.0,
+              overlays={"hardware_sensor_gnss0": True,
+                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+              fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="earth", frame="inertial", dist_m=2.6e7, yaw_deg=-30.0, pitch_deg=25.0)])
 
 lesson.done()

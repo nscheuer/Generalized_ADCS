@@ -3,10 +3,7 @@ Detumbling
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A tumbling 3U CubeSat above Earth slowing down under B-dot magnetorquer control.">
-     <source src="../_static/learning_adcs/first_mission/detumbling.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/first_mission/detumbling.gif" alt="A tumbling 3U CubeSat above Earth slowing down under B-dot magnetorquer control." style="width:80%;">
 
 Deployment can leave the spacecraft with an uncertain angular rate. This
 example draws eight random post-deployment states and runs the same B-dot

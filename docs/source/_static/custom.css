@@ -273,8 +273,9 @@ table.sortable-factory th.factory-sort-active.factory-sort-desc::after {
     margin-bottom: 0;
 }
 
-/* Animations re-encoded from GIF to MP4 (release notes). */
-video.adcs-video {
+/* Inline animations in the documentation. */
+video.adcs-video,
+img.adcs-video {
     display: block;
     max-width: 100%;
     height: auto;

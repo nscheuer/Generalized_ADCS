@@ -3,10 +3,7 @@ Residual Dipole Torque
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat initially at rest starts rotating under residual magnetic torque, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/disturbance_torques/residual_dipole.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/residual_dipole.gif" alt="A 3U CubeSat initially at rest starts rotating under residual magnetic torque, in the GenADCS 3-D viewer." style="width:80%;">
 
 A residual magnetic dipole interacts with Earth's magnetic field:
 

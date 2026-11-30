@@ -6,7 +6,7 @@ Controllers in the previous unit used the true attitude. Real spacecraft only kn
 After this unit you should be able to:
 
 - Model sensor noise as a Gaussian with standard deviation :math:`\sigma`, and bias as a random walk.
-- Explain what a gyroscope, magnetometer, coarse Sun sensor and star tracker each measure, and the limits of each (drift, field-of-view, eclipse).
+- Explain what a gyroscope, magnetometer, coarse and fine Sun sensor, star tracker and GPS each measure, and where each is useful.
 - Explain why knowing the spacecraft's position (from GPS) matters for attitude determination.
 
 .. toctree::
@@ -17,5 +17,6 @@ After this unit you should be able to:
    gyroscopes
    magnetometers
    sun_sensors
+   fine_sun_sensors
    star_trackers
    gps

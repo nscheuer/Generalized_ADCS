@@ -35,19 +35,13 @@ also twisted 60° around the boresight.
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline width="100%"
-                aria-label="The 3U CubeSat turns its boresight onto the target and also rotates around it until its whole attitude matches the ghosted target.">
-           <source src="../_static/learning_adcs/attitude_control/three_axis_goal.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_control/three_axis_goal.gif" alt="The 3U CubeSat turns its boresight onto the target and also rotates around it until its whole attitude matches the ghosted target." style="width:100%;">
 
    .. grid-item-card:: Boresight goal
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline width="100%"
-                aria-label="The 3U CubeSat turns its boresight onto the target by the shortest path and keeps its twist around the boresight.">
-           <source src="../_static/learning_adcs/attitude_control/vector_goal.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_control/vector_goal.gif" alt="The 3U CubeSat turns its boresight onto the target by the shortest path and keeps its twist around the boresight." style="width:100%;">
 
 .. admonition:: Run it
    :class: run-it

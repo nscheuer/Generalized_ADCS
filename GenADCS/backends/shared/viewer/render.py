@@ -14,7 +14,7 @@ then they are averaged (box filter) and encoded with ffmpeg.
        CameraKey(at=0, mode="orbit", frame="lvlh", dist_m=1.5, yaw_deg=-140, pitch_deg=18),
        CameraKey(at=8, mode="orbit", frame="lvlh", dist_m=2.0e6, yaw_deg=-60, pitch_deg=30),
    ])
-   render_video("run.vizlog", job, "run.mp4")
+   render_video("run.vizlog", job, "run.gif", codec="gif")
 
 Camera keys are placed in video time. Between two keys of the same mode and
 frame the camera eases (smoothstep) with distance interpolated
@@ -42,6 +42,7 @@ FRAMES = ("lvlh", "inertial", "body")
 CODECS = {"h264": (".mp4", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "slow"]),
           "h265": (".mp4", ["-c:v", "libx265", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"]),
           "prores": (".mov", ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"]),
+          "gif": (".gif", []),
           "none": ("", [])}
 
 
@@ -126,9 +127,15 @@ class RenderJob:
         ats = [k.at for k in self.keys]
         if ats != sorted(ats):
             raise ValueError("camera keys must be in time order")
-        for g in self.overlays:
-            if g not in ("vectors", "axes", "tracks"):
-                raise ValueError(f"unknown overlay group {g!r}")
+        for key in self.overlays:
+            if key not in ("vectors", "axes", "tracks", "labels", "hardware") and not (
+                key.startswith("vector_")
+                or key.startswith("axes_")
+                or key.startswith("hardware_sensor_")
+                or key.startswith("hardware_actuators_")
+                or key in ("hardware_com", "hardware_inertia")
+            ):
+                raise ValueError(f"unknown overlay group or item {key!r}")
         if self.model is not None:
             from GenADCS.backends.shared.viewer.assets.spacecraft import MODELS as NASA_MODELS
             if self.model not in NASA_MODELS:
@@ -263,6 +270,13 @@ def find_ffmpeg() -> Optional[str]:
 
 def ffmpeg_command(ffmpeg: str, frames_dir: Path, fps: float, out: Path, codec: str, crf: int) -> List[str]:
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / "%06d.png")]
+    if codec == "gif":
+        palette = (
+            "fps=10,scale=640:-1:flags=lanczos,split[s0][s1];"
+            "[s0]palettegen=max_colors=128:stats_mode=diff[p];"
+            "[s1][p]paletteuse=dither=bayer:bayer_scale=4"
+        )
+        return cmd + ["-filter_complex", palette, "-loop", "0", str(out)]
     cmd += CODECS[codec][1]
     if codec in ("h264", "h265"):
         cmd += ["-crf", str(crf), "-movflags", "+faststart"]
@@ -291,7 +305,7 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
 
     :param out: Output video (the extension follows ``codec``), or with ``codec="none"`` a directory for the PNGs.
     :param binary: Viewer executable (see :func:`~GenADCS.backends.shared.viewer.binary_manager.find_viewer`).
-    :param codec: ``h264`` (default), ``h265``, ``prores`` (10-bit, for editing) or ``none`` (PNG frames only).
+    :param codec: ``h264`` (default), ``h265``, ``prores`` (10-bit, for editing), ``gif`` or ``none`` (PNG frames only).
     :param crf: Quality for h264/h265 (lower is better; 16 is visually lossless).
     :param keep_frames: Keep the final PNG frames next to the video (``<out>_frames``).
     :param keep_work: Keep the viewer's raw images and the job (for debugging); their folder is in the metadata.

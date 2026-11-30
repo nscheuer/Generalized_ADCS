@@ -30,8 +30,6 @@ func run(job_path: String) -> void:
 	w.set_quality(String(job.get("quality", "high")))
 	w.set_exposure(String(job.get("exposure", "artistic")), float(job.get("ev", 0.0)))
 	w.set_always_day(bool(job.get("night_vision", false)))
-	for g: String in (job.get("overlays", {}) as Dictionary):
-		w.overlays.set_group(g, bool(job["overlays"][g]))
 	var model: Variant = job.get("model")
 	if model is String and model != "":
 		var name := String(model)
@@ -42,6 +40,13 @@ func run(job_path: String) -> void:
 		var axes := {"x": Vector3.RIGHT, "y": Vector3.UP, "z": Vector3.BACK}
 		for a: Variant in (job.get("model_turns", []) as Array):
 			w.craft.rotate_model_90(axes[String(a)])
+	# Loading a catalog model resets the craft materials. Apply overlay visibility
+	# afterwards so hardware overlays can make the model translucent.
+	for key: String in (job.get("overlays", {}) as Dictionary):
+		if key in ["vectors", "axes", "tracks", "labels", "hardware"]:
+			w.overlays.set_group(key, bool(job["overlays"][key]))
+		else:
+			w.overlays.set_item(key, bool(job["overlays"][key]))
 	var ui := bool(job.get("ui", false))
 	app.hud.visible = ui
 	app.hud.status.visible = false  # frame rate and similar have no meaning in a video

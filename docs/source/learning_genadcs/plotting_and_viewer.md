@@ -69,7 +69,7 @@ job = RenderJob(
         CameraKey(at=8, mode="orbit", frame="lvlh", dist_m=2.0e6, yaw_deg=-60, pitch_deg=30),
     ],
 )
-render_video("tumble.vizlog", job, "tumble.mp4")
+render_video("tumble.vizlog", job, "tumble.gif", codec="gif")
 ```
 
 By default the spacecraft is drawn as boxes built from its panels. To draw it

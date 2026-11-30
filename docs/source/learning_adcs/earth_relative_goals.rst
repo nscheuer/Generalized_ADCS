@@ -25,19 +25,13 @@ with the spacecraft along its orbit.
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline width="100%"
-                aria-label="The 3U CubeSat turns toward a ground location and keeps its boresight on it as it flies past.">
-           <source src="../_static/learning_adcs/attitude_control/coordinate_goal.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_control/coordinate_goal.gif" alt="The 3U CubeSat turns toward a ground location and keeps its boresight on it as it flies past." style="width:100%;">
 
    .. grid-item-card:: Nadir tracking
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline width="100%"
-                aria-label="The 3U CubeSat turns its boresight toward Earth's center and keeps it there as it orbits.">
-           <source src="../_static/learning_adcs/attitude_control/nadir_goal.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_control/nadir_goal.gif" alt="The 3U CubeSat turns its boresight toward Earth&#x27;s center and keeps it there as it orbits." style="width:100%;">
 
 .. admonition:: Run it
    :class: run-it

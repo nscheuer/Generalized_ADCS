@@ -3,10 +3,7 @@ Dzhanibekov Effect
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat spinning in torque-free rotation, flipping end over end and back again.">
-     <source src="../_static/learning_adcs/attitude_dynamics/full_inertia.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/full_inertia.gif" alt="A 3U CubeSat spinning in torque-free rotation, flipping end over end and back again." style="width:80%;">
 
 The Dzhanibekov effect is the instability of torque-free rotation near the
 intermediate principal axis. Here, the off-diagonal inertia terms tilt that
@@ -72,10 +69,7 @@ diagonal version removes the coupling between the body :math:`x` and
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="With the full inertia matrix, the CubeSat flips end over end and back again.">
-           <source src="../_static/learning_adcs/attitude_dynamics/full_inertia.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/full_inertia.gif" alt="With the full inertia matrix, the CubeSat flips end over end and back again.">
 
    .. grid-item-card:: Diagonal only
 
@@ -87,10 +81,7 @@ diagonal version removes the coupling between the body :math:`x` and
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="With only the diagonal inertia terms, the CubeSat keeps spinning steadily without a flip.">
-           <source src="../_static/learning_adcs/attitude_dynamics/diagonal_inertia.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/diagonal_inertia.gif" alt="With only the diagonal inertia terms, the CubeSat keeps spinning steadily without a flip.">
 
 With the diagonal matrix, :math:`x` and :math:`y` share the largest moment,
 so the :math:`(1, -1, 0)` direction is a *major* principal axis, and the spin

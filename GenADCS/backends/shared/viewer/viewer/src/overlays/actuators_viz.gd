@@ -17,6 +17,8 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 	disc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	disc_mat.vertex_color_use_as_albedo = true
 	disc_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	disc_mat.no_depth_test = true
+	disc_mat.render_priority = 10
 
 	var filter_type := String(descriptor.get("actuator_type", ""))
 	var rw_counter := 0
@@ -62,7 +64,7 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 
 			var frame_mesh := BoxMesh.new()
 			frame_mesh.size = Vector3(0.18, 1.0, 0.18)
-			var frame_mat := unshaded(Color(0.85, 0.85, 0.9, 0.22), false, true)
+			var frame_mat := unshaded(Color(0.85, 0.85, 0.9, 0.22), true, true)
 			var frame_node := MeshInstance3D.new()
 			frame_node.mesh = frame_mesh
 			frame_node.material_override = frame_mat
@@ -71,7 +73,7 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 
 			var fill_mesh := BoxMesh.new()
 			fill_mesh.size = Vector3(0.14, 1.0, 0.14)
-			var fill_mat := unshaded(Color(0.25, 0.85, 1.0, 0.9), false, false)
+			var fill_mat := unshaded(Color(0.25, 0.85, 1.0, 0.9), true, false)
 			var fill_node := MeshInstance3D.new()
 			fill_node.mesh = fill_mesh
 			fill_node.material_override = fill_mat
@@ -95,7 +97,7 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 			add_child(root)
 
 			# Outer translucent arrow outline (always shown for position & direction)
-			var frame_mat := unshaded(Color(0.85, 0.85, 0.9, 0.25), false, true)
+			var frame_mat := unshaded(Color(0.85, 0.85, 0.9, 0.25), true, true)
 			var shaft_frame := MeshInstance3D.new()
 			var shaft_frame_mesh := CylinderMesh.new()
 			shaft_frame_mesh.top_radius = 0.05
@@ -122,7 +124,7 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 
 			# Inner solid fill arrow (shown only when thruster is active)
 			var fill := Node3D.new()
-			var fill_mat := unshaded(Color(1.0, 0.55, 0.15, 0.95), false, false)
+			var fill_mat := unshaded(Color(1.0, 0.55, 0.15, 0.95), true, false)
 			var shaft_fill := MeshInstance3D.new()
 			var shaft_fill_mesh := CylinderMesh.new()
 			shaft_fill_mesh.top_radius = 0.038

@@ -153,6 +153,14 @@ func set_group(group: String, on: bool) -> void:
 		_apply()
 
 
+## Set one overlay item without changing the rest of its group.
+func set_item(key: String, on: bool) -> void:
+	for n in nodes:
+		if item_key(n) == key:
+			n.set_meta("enabled", on)
+	_apply()
+
+
 func toggle_group(group: String) -> void:
 	set_group(group, not bool(shown.get(group, false)))
 

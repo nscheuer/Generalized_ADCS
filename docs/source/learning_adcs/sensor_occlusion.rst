@@ -3,10 +3,7 @@ Sensor Occlusion
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A slowly turning 3U CubeSat with a coarse Sun sensor, seen from beside the Sun direction as it orbits into Earth's shadow, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/attitude_sensors/coarse_sun_sensor.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_estimation/sensor_occlusion.gif" alt="A slowly turning 3U CubeSat with a coarse Sun sensor, seen from beside the Sun direction as it orbits into Earth&#x27;s shadow, in the GenADCS 3-D viewer." style="width:80%;">
 
 Sun sensors lose their view of the Sun when the satellite enters Earth's
 shadow. The same noisy Sun, gyro, and magnetic sensors and the same
@@ -26,8 +23,8 @@ magnetometer, then receives Sun measurements again after eclipse.
 
       python GenADCS/examples/learning_adcs/attitude_estimation/sensor_occlusion.py
 
-      # save the figure
-      python GenADCS/examples/learning_adcs/attitude_estimation/sensor_occlusion.py --save out
+      # save the figure and 3-D replay, and render the video
+      python GenADCS/examples/learning_adcs/attitude_estimation/sensor_occlusion.py --save out --video
 
    Every Learning ADCS script takes ``--backend Python|C|Rust``, ``--save DIR``,
    ``--video`` and ``--show``.
@@ -69,5 +66,6 @@ it has fewer measurements, at the cost of noisier estimates in sunlight.
      1 in full sunlight, 0 in Earth's shadow.
    - A missing reading is ``NaN``. Filters skip ``NaN`` measurements, so you
      do not need to switch sensors off in eclipse.
-   - The video comes from the :doc:`sun_sensors` lesson, which shows one coarse
-     Sun sensor on a turning spacecraft through the same kind of eclipse.
+   - The 3-D replay shows the Sun sensor locations and fields of view. They
+     switch to inactive while Earth blocks the Sun; the gyroscope and
+     magnetometer remain available.

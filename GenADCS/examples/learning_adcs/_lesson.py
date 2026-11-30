@@ -9,8 +9,8 @@ Every lesson script accepts the same options::
     Save the lesson's figures as PNG files, and its 3-D replays as ``.vizlog``
     folders, in ``DIR``.
 ``--video``
-    Also render each replay to MP4 with the offline renderer (needs the viewer:
-    ``python -m GenADCS.backends.shared.viewer install-viewer``, and ffmpeg).
+    Also render each replay to a looping GIF with the offline renderer (needs
+    the viewer: ``python -m GenADCS.backends.shared.viewer install-viewer``, and ffmpeg).
 ``--show``
     Open the figures in a window. Without it, plots are drawn off-screen, so the
     scripts run headless and in CI.
@@ -55,7 +55,7 @@ class Lesson:
         parser = argparse.ArgumentParser(description=(description or "").strip().splitlines()[0] if description else None)
         parser.add_argument("--backend", default="Python", choices=BACKENDS, help="simulation backend (default: Python)")
         parser.add_argument("--save", type=Path, default=None, metavar="DIR", help="save figures and replays here")
-        parser.add_argument("--video", action="store_true", help="render replays to MP4 (needs --save)")
+        parser.add_argument("--video", action="store_true", help="render replays to looping GIFs (needs --save)")
         parser.add_argument("--show", action="store_true", help="open the figures in a window")
         args = parser.parse_args(None if argv is None else list(argv))
         if args.video and args.save is None:
@@ -85,8 +85,9 @@ class Lesson:
     def replay(self, result, name: str, *, ephem=None, keys=None, duration_s: float = 10.0,
                t_start: Optional[float] = None, t_end: Optional[float] = None,
                overlays: Optional[dict] = None, night_vision: bool = True,
-               model: Optional[str] = None) -> Optional[Path]:
-        """Write ``<name>.vizlog`` for the 3-D viewer, and ``<name>.mp4`` with ``--video``.
+               model: Optional[str] = None, supersample: int = 2, fps: float = 30.0,
+               width: int = 1280, height: int = 720, quality: str = "high") -> Optional[Path]:
+        """Write ``<name>.vizlog`` for the 3-D viewer, and ``<name>.gif`` with ``--video``.
 
         ``keys`` is a list of :class:`~GenADCS.backends.shared.viewer.render.CameraKey`;
         the default is an orbit camera in the orbit (LVLH) frame with Earth behind the
@@ -119,18 +120,19 @@ class Lesson:
                       f"`python -m GenADCS.backends.shared.viewer.assets.spacecraft {name_turns[0]}`")
         job = RenderJob(
             duration_s=duration_s,
-            fps=30.0,
-            width=1280,
-            height=720,
+            fps=fps,
+            width=width,
+            height=height,
+            quality=quality,
             t_start=t_start,
             t_end=t_end,
-            supersample=2,
+            supersample=supersample,
             night_vision=night_vision,
             keys=keys or [CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=40.0, pitch_deg=-20.0)],
             **extra,
         )
-        out = self.save_dir / f"{name}.mp4"
-        render_video(log, job, out, crf=27)  # about 1 MB per 10 s, like the home-page video
+        out = self.save_dir / f"{name}.gif"
+        render_video(log, job, out, codec="gif")
         print(f"saved {out}")
         return out
 

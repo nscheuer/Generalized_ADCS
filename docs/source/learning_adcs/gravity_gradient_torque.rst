@@ -8,28 +8,21 @@ Gravity Gradient Torque
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="The long axis of the 3U CubeSat rocks gently about the local vertical over one orbit.">
-           <source src="../_static/learning_adcs/disturbance_torques/gravity_gradient_stable.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/gravity_gradient_stable.gif" alt="The long axis of the 3U CubeSat rocks gently about the local vertical over one orbit.">
 
    .. grid-item-card:: Wide axis near nadir
 
       .. raw:: html
 
-         <video class="adcs-video" autoplay muted loop playsinline
-                aria-label="The 3U CubeSat starts with its long axis near the flight direction and swings far from it.">
-           <source src="../_static/learning_adcs/disturbance_torques/gravity_gradient_unstable.mp4" type="video/mp4">
-         </video>
+         <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/gravity_gradient_unstable.gif" alt="The 3U CubeSat starts with its long axis near the flight direction and swings far from it.">
 
 Earth pulls slightly more strongly on the near side of an elongated spacecraft.
-The resulting gravity-gradient torque can passively keep its long axis near
-the local vertical (nadir or zenith). Here two runs at 500 km start 10° from an
-equilibrium and turn once per orbit, as if holding a fixed attitude relative to
-Earth. In the first, the long axis starts 10° from nadir. In the second, a wide
-axis starts 10° from nadir, which puts the long axis 10° from the flight
-direction. With no damping, the stable case librates rather than settling
-exactly at nadir.
+That difference creates a torque which can keep the long axis near the local
+vertical (nadir or zenith). The two 500 km runs start 10° from equilibrium and
+rotate with the orbit. In one, the 3U spacecraft's long axis starts 10° from
+nadir. In the other, a wide axis starts 10° from nadir, leaving the long axis
+10° from the flight direction. Without damping, the stable case rocks around
+nadir instead of settling there.
 
 The body-frame gravity-gradient torque is
 
@@ -43,7 +36,8 @@ The body-frame gravity-gradient torque is
 where :math:`r` is the distance from Earth's center and
 :math:`\hat{\mathbf n}^{\mathcal B}` is the unit vector along the local
 vertical, in body coordinates (the sign does not matter). It depends only on
-the inertia matrix, so the spacecraft needs no panels. See
+the inertia matrix. The panels in the example define the 3U shape in the
+replay; they do not enter the torque calculation. See
 :doc:`../backends/dynamics/gravity_gradient_model`.
 
 .. admonition:: Run it

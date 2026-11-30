@@ -3,10 +3,7 @@ Gyroscope
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat tumbling near its intermediate inertia axis and flipping over, in the GenADCS 3-D viewer.">
-     <source src="../_static/learning_adcs/attitude_sensors/gyroscope_tumble.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/gyroscope_tumble.gif" alt="A 3U CubeSat tumbling near its intermediate inertia axis and flipping over, in the GenADCS 3-D viewer." style="width:80%;">
 
 A gyroscope measures the body's angular velocity :math:`\boldsymbol{\omega}`.
 By itself, it cannot determine absolute attitude; integrating its rate only

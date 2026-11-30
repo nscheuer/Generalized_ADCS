@@ -3,10 +3,7 @@ Wheel Momentum Accumulation
 
 .. raw:: html
 
-   <video class="adcs-video" autoplay muted loop playsinline width="80%"
-          aria-label="A 3U CubeSat with three reaction wheels keeps its boresight on nadir, turning once per orbit, with the camera fixed in inertial space.">
-     <source src="../_static/learning_adcs/attitude_control/wheel_momentum_accumulation.mp4" type="video/mp4">
-   </video>
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_control/wheel_momentum_accumulation.gif" alt="A 3U CubeSat with three reaction wheels keeps its boresight on nadir, turning once per orbit, with the camera fixed in inertial space." style="width:80%;">
 
 Three orthogonal reaction wheels hold nadir pointing through drag, solar
 radiation pressure, gravity-gradient torque and residual magnetic torque. A
