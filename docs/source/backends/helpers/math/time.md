@@ -125,3 +125,15 @@ $$
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Conversions <../../python_reference/helpers/math/time/conversions>
+```
+
+<!-- Python module pages: generated end -->

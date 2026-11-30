@@ -77,3 +77,15 @@
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Satellite Panel <../python_reference/hardware/satellite_geometry/satellite_panel>
+```
+
+<!-- Python module pages: generated end -->

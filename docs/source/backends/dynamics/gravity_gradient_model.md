@@ -56,3 +56,15 @@ $$
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Static <../python_reference/dynamics/gravity_gradient_model/static>
+```
+
+<!-- Python module pages: generated end -->

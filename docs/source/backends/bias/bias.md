@@ -160,3 +160,16 @@ $$
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Linear Drift <../python_reference/bias/linear_drift>
+Scale Factor Error <../python_reference/bias/scale_factor_error>
+```
+
+<!-- Python module pages: generated end -->

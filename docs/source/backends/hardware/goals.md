@@ -214,3 +214,30 @@ $$\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}}^{-1} \otimes \mathbf{q}, \qq
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Orbit Goal <../python_reference/hardware/ADCS_subsystem/goals/_orbit_goal>
+Orbital Kernels <../python_reference/hardware/ADCS_subsystem/goals/_orbital_kernels>
+Along Track Goal <../python_reference/hardware/ADCS_subsystem/goals/along_track_goal>
+Angular Rate Goal <../python_reference/hardware/ADCS_subsystem/goals/angular_rate_goal>
+Coordinate Fmc Goal <../python_reference/hardware/ADCS_subsystem/goals/coordinate_fmc_goal>
+Coordinate Goal <../python_reference/hardware/ADCS_subsystem/goals/coordinate_goal>
+Cross Track Goal <../python_reference/hardware/ADCS_subsystem/goals/cross_track_goal>
+Goal <../python_reference/hardware/ADCS_subsystem/goals/goal>
+Nadir Goal <../python_reference/hardware/ADCS_subsystem/goals/nadir_goal>
+No Goal <../python_reference/hardware/ADCS_subsystem/goals/no_goal>
+Quaternion Goal <../python_reference/hardware/ADCS_subsystem/goals/quaternion_goal>
+Sun Goal <../python_reference/hardware/ADCS_subsystem/goals/sun_goal>
+Two Vector Goal <../python_reference/hardware/ADCS_subsystem/goals/two_vector_goal>
+Vector Goal <../python_reference/hardware/ADCS_subsystem/goals/vector_goal>
+Velocity Goal <../python_reference/hardware/ADCS_subsystem/goals/velocity_goal>
+Zenith Goal <../python_reference/hardware/ADCS_subsystem/goals/zenith_goal>
+```
+
+<!-- Python module pages: generated end -->

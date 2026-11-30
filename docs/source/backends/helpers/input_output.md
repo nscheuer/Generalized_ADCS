@@ -33,3 +33,15 @@ Recording and simulation result formatting utilities.
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Resultsformat <../python_reference/helpers/input_output/resultsformat>
+```
+
+<!-- Python module pages: generated end -->

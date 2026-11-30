@@ -60,3 +60,15 @@ where $P_n(s)$ is the Legendre polynomial of degree $n$. The gravitational force
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Zonal <../python_reference/dynamics/zonal_model/zonal>
+```
+
+<!-- Python module pages: generated end -->

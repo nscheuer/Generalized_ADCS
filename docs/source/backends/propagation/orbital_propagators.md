@@ -60,3 +60,16 @@ Using the universal variable $\chi$ and Stumpff functions $C(z), S(z)$ with $z =
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Keplerian Orbital Propagator <../python_reference/propagation/orbital_propagators/keplerian_orbital_propagator>
+Sgp4 Orbital Propagator <../python_reference/propagation/orbital_propagators/sgp4_orbital_propagator>
+```
+
+<!-- Python module pages: generated end -->

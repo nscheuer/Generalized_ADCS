@@ -59,3 +59,15 @@ $$
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Philox <../python_reference/helpers/random/philox>
+```
+
+<!-- Python module pages: generated end -->

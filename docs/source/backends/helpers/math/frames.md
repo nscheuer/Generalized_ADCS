@@ -154,3 +154,15 @@ $$
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Conversions <../../python_reference/helpers/math/frames/conversions>
+```
+
+<!-- Python module pages: generated end -->

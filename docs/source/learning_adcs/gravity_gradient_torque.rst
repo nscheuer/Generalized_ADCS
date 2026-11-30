@@ -58,7 +58,7 @@ replay; they do not enter the torque calculation. See
 .. literalinclude:: ../../../GenADCS/examples/learning_adcs/disturbance_torques/gravity_gradient_torque.py
    :language: python
    :caption: GenADCS/examples/learning_adcs/disturbance_torques/gravity_gradient_torque.py
-   :start-at: # Gravity gradient depends only
+   :start-at: # Gravity-gradient dynamics use only
    :end-before: class LongAxisToVerticalPlot
 
 .. admonition:: Night vision

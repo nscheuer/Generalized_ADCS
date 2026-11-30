@@ -59,3 +59,17 @@ ADCS actuators convert commanded torques or dipole moments into physical spacecr
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Magnetorquer <../python_reference/hardware/ADCS_subsystem/actuators/magnetorquer>
+Reaction Wheel <../python_reference/hardware/ADCS_subsystem/actuators/reaction_wheel>
+Thruster <../python_reference/hardware/ADCS_subsystem/actuators/thruster>
+```
+
+<!-- Python module pages: generated end -->

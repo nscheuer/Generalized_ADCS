@@ -1,45 +1,157 @@
 Local Build
 ===========
 
-How to build this documentation site on your own machine, for example to check
-a change before opening a pull request.
+Build the three backends and the HTML documentation from a source checkout.
+The first native build may take several minutes. Choose your operating system.
+Python 3.10 or newer is required.
 
-Set up
-------
+.. tab-set::
 
-Start from a source checkout with the Python backend installed (see
-:doc:`installation/index`), then add the documentation tools:
+   .. tab-item:: Linux
+      :sync: linux
 
-.. code-block:: bash
+      Install prerequisites and activate the project environment (Debian/Ubuntu):
 
-   source venv/bin/activate
-   python -m pip install -r docs/requirements.txt
+      .. code-block:: bash
 
-The API reference shows Python, C++ and Rust tabs. The Python pages build from
-the source alone; the C++ and Rust tabs import the compiled extension modules,
-so build those backends first if you are working on them:
+         sudo apt update
+         sudo apt install -y build-essential libeigen3-dev curl git python3-venv cmake ninja-build
+         curl https://sh.rustup.rs -sSf | sh
+         source "$HOME/.cargo/env"
+         git clone https://github.com/nscheuer/Generalized_ADCS.git
+         cd Generalized_ADCS
+         python3 -m venv .venv
+         source .venv/bin/activate
+         python -m pip install -e '.[docs]' pybind11
 
-.. code-block:: bash
+      **C++**
 
-   just -f build.cpp.just build
-   just -f build.rust.just build
+      .. code-block:: bash
 
-Build and view
---------------
+         cmake -S GenADCS/backends/cpp -B build/genadcs_cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+         cmake --build build/genadcs_cpp --parallel
 
-From the repository root:
+      **Rust**
 
-.. code-block:: bash
+      .. code-block:: bash
 
-   sphinx-build -b html docs/source _site
-   python -m http.server 8000 -d _site
+         PYO3_PYTHON="$(command -v python)" bash GenADCS/backends/rust/build_extensions.sh
+         cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
 
-Then open http://localhost:8000. After editing a page, run ``sphinx-build``
-again and refresh. Delete ``_site/`` when you are done; it is not part of the
-repository.
+      **Python**
 
-Add ``-W --keep-going`` to treat every warning as an error, as the docs
-workflow does on GitHub.
+      .. code-block:: bash
+
+         python GenADCS/examples/quickstart.py
+
+      Build and serve the documentation:
+
+      .. code-block:: bash
+
+         sphinx-build -W -b html docs/source _site
+         python -m http.server 8000 -d _site
+
+   .. tab-item:: Windows
+      :sync: windows
+
+      Use PowerShell with Python 3.10+, Git, Visual Studio Build Tools with the
+      C++ workload, CMake, Ninja, and Rust (rustup) installed. Activate a
+      native Windows virtual environment:
+
+      .. code-block:: powershell
+
+         git clone https://github.com/nscheuer/Generalized_ADCS.git
+         cd Generalized_ADCS
+         py -3 -m venv .venv
+         .\.venv\Scripts\Activate.ps1
+         python -m pip install -e '.[docs]' cmake ninja pybind11
+
+      **C++**
+
+      Run this block in a Developer PowerShell for Visual Studio with the
+      virtual environment active. CMake obtains Eigen if it is not installed.
+
+      .. code-block:: powershell
+
+         .\.venv\Scripts\Activate.ps1
+         cmake -S GenADCS/backends/cpp -B build/genadcs_cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$((Get-Command python).Source)"
+         cmake --build build/genadcs_cpp --parallel
+
+      **Rust**
+
+      Run the extension build script in Git Bash from the same checkout and
+      activated environment. Git Bash provides the Bash shell required by the
+      script; Cargo comes from rustup.
+
+      .. code-block:: bash
+
+         source .venv/Scripts/activate
+         export PYO3_PYTHON="$(command -v python)"
+         bash GenADCS/backends/rust/build_extensions.sh
+         cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
+
+      **Python**
+
+      Back in PowerShell with the virtual environment active:
+
+      .. code-block:: powershell
+
+         .\.venv\Scripts\Activate.ps1
+         python GenADCS/examples/quickstart.py
+
+      Build and serve the documentation:
+
+      .. code-block:: powershell
+
+         .\.venv\Scripts\Activate.ps1
+         sphinx-build -W -b html docs/source _site
+         python -m http.server 8000 -d _site
+
+   .. tab-item:: macOS
+      :sync: macos
+
+      Install Xcode Command Line Tools and Homebrew. Use Python 3.10+ rather
+      than the system Python.
+
+      .. code-block:: bash
+
+         xcode-select --install
+         brew install eigen rust cmake ninja
+         git clone https://github.com/nscheuer/Generalized_ADCS.git
+         cd Generalized_ADCS
+         python3 -m venv .venv
+         source .venv/bin/activate
+         python -m pip install -e '.[docs]' pybind11
+
+      **C++**
+
+      .. code-block:: bash
+
+         cmake -S GenADCS/backends/cpp -B build/genadcs_cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+         cmake --build build/genadcs_cpp --parallel
+
+      **Rust**
+
+      .. code-block:: bash
+
+         PYO3_PYTHON="$(command -v python)" bash GenADCS/backends/rust/build_extensions.sh
+         cargo build --manifest-path GenADCS/backends/rust/Cargo.toml --workspace
+
+      **Python**
+
+      .. code-block:: bash
+
+         python GenADCS/examples/quickstart.py
+
+      Build and serve the documentation:
+
+      .. code-block:: bash
+
+         sphinx-build -W -b html docs/source _site
+         python -m http.server 8000 -d _site
+
+Open http://localhost:8000 after the documentation build. Stop the server with
+Ctrl+C.
 
 Documentation for each release
 ------------------------------

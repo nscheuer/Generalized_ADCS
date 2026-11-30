@@ -1,5 +1,7 @@
 import os
+import runpy
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.abspath('../..'))
 
@@ -151,4 +153,7 @@ def autodoc_skip_reexports(app, what, name, obj, skip, options):
 
 
 def setup(app):
+    # Discover backend modules before Sphinx scans the source tree.
+    generator = Path(__file__).resolve().parents[1] / "generate_python_api.py"
+    runpy.run_path(str(generator))["main"]()
     app.connect("autodoc-skip-member", autodoc_skip_reexports)

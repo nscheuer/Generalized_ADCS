@@ -11,7 +11,7 @@
   "use strict";
 
   var script = document.currentScript;
-  if (!script || !window.fetch) return;
+  if (!script) return;
   var root = new URL("..", script.src).href;
 
   function ready(fn) {
@@ -36,34 +36,45 @@
   }
 
   function render(data) {
-    var versions = data.versions || [];
-    if (versions.length < 2 || !window.location.href.startsWith(root)) return;
+    var versions = data.versions && data.versions.length ? data.versions : [{ label: "latest", path: "" }];
+    if (!window.location.href.startsWith(root)) return;
     var here = currentVersion(versions);
     if (!here.version) return;
 
-    var wrap = document.createElement("div");
-    wrap.className = "adcs-version-switcher";
-    var label = document.createElement("label");
-    label.textContent = "Version";
-    label.htmlFor = "adcs-version-select";
-    var select = document.createElement("select");
-    select.id = "adcs-version-select";
-    versions.forEach(function (v, i) {
-      var option = document.createElement("option");
-      option.value = String(i);
-      option.textContent = v.label;
-      option.selected = v === here.version;
-      select.appendChild(option);
-    });
-    select.addEventListener("change", function () { go(versions[Number(select.value)], here.page); });
-    wrap.appendChild(label);
-    wrap.appendChild(select);
+    function selector(id, page) {
+      var wrap = document.createElement("div");
+      wrap.className = "adcs-version-switcher";
+      var label = document.createElement("label");
+      label.textContent = "Documentation version";
+      label.htmlFor = id;
+      var select = document.createElement("select");
+      select.id = id;
+      versions.forEach(function (v, i) {
+        var option = document.createElement("option");
+        option.value = String(i);
+        option.textContent = v.label;
+        option.selected = v === here.version;
+        select.appendChild(option);
+      });
+      select.addEventListener("change", function () { go(versions[Number(select.value)], page); });
+      wrap.appendChild(label);
+      wrap.appendChild(select);
+      return wrap;
+    }
 
-    var brand = document.querySelector(".sidebar-brand");
-    if (brand) brand.insertAdjacentElement("afterend", wrap);
-    else document.body.prepend(wrap);
+    var oldSidebar = document.getElementById("adcs-version-select");
+    if (oldSidebar) oldSidebar.parentElement.remove();
+    var sidebarSelector = selector("adcs-version-select", here.page);
+    var search = document.querySelector(".sidebar-search-container");
+    if (search) search.insertAdjacentElement("afterend", sidebarSelector);
+    else document.body.prepend(sidebarSelector);
+
+    var homeSlot = document.getElementById("adcs-home-version-selector");
+    if (homeSlot) homeSlot.replaceChildren(selector("adcs-home-version-select", "index.html"));
 
     var latest = versions.filter(function (v) { return !v.path; })[0];
+    var oldBanner = document.querySelector(".adcs-version-banner");
+    if (oldBanner) oldBanner.remove();
     if (latest && here.version !== latest) {
       var banner = document.createElement("div");
       banner.className = "adcs-version-banner";
@@ -78,8 +89,11 @@
     }
   }
 
-  fetch(new URL("versions.json", root).href, { cache: "no-cache" })
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (data) { if (data) ready(function () { render(data); }); })
-    .catch(function () {});
+  ready(function () { render({ versions: [{ label: "latest", path: "" }] }); });
+  if (window.fetch) {
+    fetch(new URL("versions.json", root).href, { cache: "no-cache" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) { if (data) ready(function () { render(data); }); })
+      .catch(function () {});
+  }
 })();

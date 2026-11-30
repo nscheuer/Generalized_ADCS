@@ -16,3 +16,16 @@ goals
 controllers
 estimator
 ```
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Fdir <../python_reference/hardware/OBC_subsystem/fdir>
+Runtime <../python_reference/hardware/OBC_subsystem/runtime>
+```
+
+<!-- Python module pages: generated end -->

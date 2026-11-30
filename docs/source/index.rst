@@ -25,6 +25,10 @@ run on board. You build a simulation once in Python and run it on a Python,
 C++ or Rust backend. It is made for research, teaching and flight-software
 development.
 
+.. raw:: html
+
+   <div id="adcs-home-version-selector"></div>
+
 .. container:: adcs-buttons
 
    .. button-ref:: installation/index
@@ -50,7 +54,7 @@ Start here
       :link: installation/index
       :link-type: doc
 
-      Set up a source checkout and build the C++ and Rust backends.
+      Install the Python package with pip on Linux, Windows or macOS.
 
    .. grid-item-card:: :octicon:`stack;1.3em` Learning GenADCS
       :link: learning_genadcs/index

@@ -1,66 +1,15 @@
 # Sensors
 
-ADCS sensors model noisy, biased, and misaligned measurements of inertial/body vectors, angular rates, quaternions, and orbital state:
+ADCS sensors model noisy, biased, and misaligned measurements. For a vector sensor, a common model is
 
 $$\tilde{\mathbf{y}} = \mathbf{C}_{s \leftarrow b} \, \mathbf{y}_{\text{true}} + \mathbf{b} + \boldsymbol{\eta}, \quad \boldsymbol{\eta} \sim \mathcal{N}(\mathbf{0}, \mathbf{R}).$$
 
-Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `CoarseSunSensor`, `FineEarthSensor`, `FineSunSensor`, `GNSS`, `Gyroscope`, and `Magnetometer`, all inheriting from `Sensor`.
+Each discovered sensor module has its own API page in the list below. Sphinx
+renders its public classes, methods, and mathematical docstrings from source.
 
-## API Reference
+## Other backends
 
 ::::{tab-set}
-
-:::{tab-item} Python
-:sync: python
-
-```{eval-rst}
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.accelerometer
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.autonomous_star_tracker
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.coarse_sun_sensor
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.fine_earth_sensor
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.fine_sun_sensor
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.gnss
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.gyroscope
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.sensors.magnetometer
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-```
-
-:::
 
 :::{tab-item} C++
 :sync: cpp
@@ -82,7 +31,7 @@ Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `Coars
 
 .. cpp:class:: CoarseSunSensor
 
-   Coarse sun sensor cosine/vector measurement model.
+   Coarse Sun sensor cosine/vector measurement model.
 
 .. cpp:class:: FineEarthSensor
 
@@ -90,7 +39,7 @@ Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `Coars
 
 .. cpp:class:: FineSunSensor
 
-   Fine sun vector sensor model.
+   Fine Sun vector sensor model.
 
 .. cpp:class:: GNSS
 
@@ -98,7 +47,7 @@ Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `Coars
 
 .. cpp:class:: Gyroscope
 
-   Three-axis angular rate gyroscope sensor model.
+   Three-axis angular-rate gyroscope sensor model.
 
 .. cpp:class:: Magnetometer
 
@@ -125,7 +74,7 @@ Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `Coars
 
 .. describe:: struct CoarseSunSensor
 
-   Coarse sun sensor cosine/vector measurement model.
+   Coarse Sun sensor cosine/vector measurement model.
 
 .. describe:: struct FineEarthSensor
 
@@ -133,7 +82,7 @@ Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `Coars
 
 .. describe:: struct FineSunSensor
 
-   Fine sun vector sensor model.
+   Fine Sun vector sensor model.
 
 .. describe:: struct GNSS
 
@@ -141,7 +90,7 @@ Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `Coars
 
 .. describe:: struct Gyroscope
 
-   Three-axis angular rate gyroscope sensor model.
+   Three-axis angular-rate gyroscope sensor model.
 
 .. describe:: struct Magnetometer
 
@@ -151,3 +100,25 @@ Available sensor models include `Accelerometer`, `AutonomousStarTracker`, `Coars
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Accelerometer <../python_reference/hardware/ADCS_subsystem/sensors/accelerometer>
+Autonomous Star Tracker <../python_reference/hardware/ADCS_subsystem/sensors/autonomous_star_tracker>
+Coarse Sun Sensor <../python_reference/hardware/ADCS_subsystem/sensors/coarse_sun_sensor>
+Fine Earth Sensor <../python_reference/hardware/ADCS_subsystem/sensors/fine_earth_sensor>
+Fine Sun Sensor <../python_reference/hardware/ADCS_subsystem/sensors/fine_sun_sensor>
+GNSS <../python_reference/hardware/ADCS_subsystem/sensors/gnss>
+Gyroscope <../python_reference/hardware/ADCS_subsystem/sensors/gyroscope>
+Kernels <../python_reference/hardware/ADCS_subsystem/sensors/kernels>
+Magnetometer <../python_reference/hardware/ADCS_subsystem/sensors/magnetometer>
+Sensor <../python_reference/hardware/ADCS_subsystem/sensors/sensor>
+Sensor Sampling <../python_reference/hardware/ADCS_subsystem/sensors/sensor_sampling>
+```
+
+<!-- Python module pages: generated end -->

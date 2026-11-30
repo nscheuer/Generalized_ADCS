@@ -124,3 +124,31 @@ ADCS controllers compute actuator commands (reaction wheel torques and/or magnet
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Allocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/allocator>
+L2allocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/l2allocator>
+Linftyallocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/linftyallocator>
+Attitude Controller <../python_reference/hardware/ADCS_subsystem/controllers/attitude_controller>
+Bcross <../python_reference/hardware/ADCS_subsystem/controllers/bcross>
+Bdot <../python_reference/hardware/ADCS_subsystem/controllers/bdot>
+Controller <../python_reference/hardware/ADCS_subsystem/controllers/controller>
+Desaturation <../python_reference/hardware/ADCS_subsystem/controllers/desaturation/desaturation>
+Hoganschaubdesaturation <../python_reference/hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation>
+Feedback <../python_reference/hardware/ADCS_subsystem/controllers/feedback/feedback>
+Mrpfeedbacklinearization <../python_reference/hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization>
+Feedforward <../python_reference/hardware/ADCS_subsystem/controllers/feedforward/feedforward>
+Passthrough <../python_reference/hardware/ADCS_subsystem/controllers/feedforward/passthrough>
+Lovera <../python_reference/hardware/ADCS_subsystem/controllers/lovera>
+Magspin <../python_reference/hardware/ADCS_subsystem/controllers/magspin>
+Runtime <../python_reference/hardware/ADCS_subsystem/controllers/runtime>
+Wisniewski <../python_reference/hardware/ADCS_subsystem/controllers/wisniewski>
+```
+
+<!-- Python module pages: generated end -->

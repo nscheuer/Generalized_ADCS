@@ -34,3 +34,16 @@ attitude_propagators
 orbital_propagators
 coupled_propagators
 ```
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Control Loop <../python_reference/propagation/_control_loop>
+Propagator <../python_reference/propagation/propagator>
+```
+
+<!-- Python module pages: generated end -->

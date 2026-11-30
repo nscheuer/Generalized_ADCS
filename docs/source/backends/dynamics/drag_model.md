@@ -66,3 +66,15 @@ $$
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Projected Area <../python_reference/dynamics/drag_model/projected_area>
+```
+
+<!-- Python module pages: generated end -->

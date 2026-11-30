@@ -154,3 +154,11 @@ The whole configuration API
    propagation/index
    solver/index
    helpers/index
+
+.. Auto-discovered API pages
+
+.. toctree::
+   :hidden:
+
+   environment/index
+   python_reference/simulate

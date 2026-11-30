@@ -294,23 +294,36 @@ img.adcs-video {
 .adcs-version-switcher {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    margin: 0 var(--sidebar-item-spacing-horizontal, 1rem) 0.75rem;
-    font-size: var(--sidebar-item-font-size, 0.875rem);
+    gap: 0.35rem;
+    margin: 0.45rem var(--sidebar-item-spacing-horizontal, 1rem) 0.75rem;
+    font-size: 0.8rem;
 }
 
 .adcs-version-switcher label {
+    flex: 0 0 auto;
+    white-space: nowrap;
     color: var(--color-foreground-secondary);
 }
 
 .adcs-version-switcher select {
-    flex: 1;
+    flex: 1 1 auto;
+    min-width: 0;
     padding: 0.25rem 0.4rem;
     color: var(--color-foreground-primary);
     background: var(--color-background-primary);
     border: 1px solid var(--color-background-border);
     border-radius: 4px;
     font: inherit;
+}
+
+#adcs-home-version-selector .adcs-version-switcher {
+    display: inline-flex;
+    margin: 1.25rem 0 0;
+    font-size: 1rem;
+}
+
+#adcs-home-version-selector select {
+    min-width: 9rem;
 }
 
 .adcs-version-banner {

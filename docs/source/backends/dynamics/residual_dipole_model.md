@@ -55,3 +55,15 @@ $$
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Static <../python_reference/dynamics/residual_dipole_model/static>
+```
+
+<!-- Python module pages: generated end -->

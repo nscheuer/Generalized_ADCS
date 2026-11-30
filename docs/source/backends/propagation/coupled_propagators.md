@@ -84,3 +84,19 @@ $$\dot{\mathbf{r}} = \mathbf{v}, \qquad \dot{\mathbf{v}} = \mathbf{a}_{\text{gra
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Coupled Dynamics <../python_reference/propagation/coupled_propagators/_coupled_dynamics>
+Dop853 Coefficients <../python_reference/propagation/coupled_propagators/_dop853_coefficients>
+State Layout <../python_reference/propagation/coupled_propagators/_state_layout>
+Coupled Dop853 Propagator <../python_reference/propagation/coupled_propagators/coupled_dop853_propagator>
+Coupled Rk4 Propagator <../python_reference/propagation/coupled_propagators/coupled_rk4_propagator>
+```
+
+<!-- Python module pages: generated end -->

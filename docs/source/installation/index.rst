@@ -1,50 +1,62 @@
 Installation
 ============
 
-Generalized ADCS 0.3.0 builds from source and needs Python 3.10 or newer.
+Choose your operating system. These steps install the Python package with pip.
+Python 3.10 or newer is required. See :doc:`../local_build` to compile the
+C++ and Rust backends.
 
-Python backend
---------------
+.. tab-set::
 
-.. code-block:: bash
+   .. tab-item:: Linux
+      :sync: linux
 
-   git clone https://github.com/nscheuer/Generalized_ADCS.git
-   cd Generalized_ADCS
-   python3 -m venv venv && source venv/bin/activate
-   python -m pip install -r requirements.txt
-   python -m pip install --no-deps -e .
+      .. code-block:: bash
 
-C++ and Rust backends (optional)
---------------------------------
+         git clone https://github.com/nscheuer/Generalized_ADCS.git
+         cd Generalized_ADCS
+         python3 -m venv .venv
+         source .venv/bin/activate
+         python -m pip install --upgrade pip
+         python -m pip install -e .
 
-Both build with `just <https://github.com/casey/just>`__ recipes from the same
-activated environment. CMake and pybind11 come from ``requirements.txt``.
+   .. tab-item:: Windows
+      :sync: windows
 
-.. code-block:: bash
+      Run these commands in PowerShell with Python 3.10 or newer installed.
 
-   just -f build.cpp.just build    # needs a C++17 compiler, Ninja, sccache and Eigen
-   just -f build.rust.just build   # needs Cargo (rustup) and sccache
+      .. code-block:: powershell
 
-Choosing a backend
-------------------
+         git clone https://github.com/nscheuer/Generalized_ADCS.git
+         cd Generalized_ADCS
+         py -3 -m venv .venv
+         .\.venv\Scripts\Activate.ps1
+         python -m pip install --upgrade pip
+         python -m pip install -e .
 
-Build the simulation with ``from GenADCS import ...``, then pass
-``backend="Python"``, ``backend="C"`` or ``backend="Rust"`` to ``simulate()``.
-The C++ and Rust backends must be built first.
+   .. tab-item:: macOS
+      :sync: macos
 
-Tests
------
+      Use a Python 3.10+ installation rather than the system Python.
 
-.. code-block:: bash
+      .. code-block:: bash
 
-   just -f build.python.just test
-   just -f build.cpp.just test
-   just -f build.rust.just test
+         git clone https://github.com/nscheuer/Generalized_ADCS.git
+         cd Generalized_ADCS
+         python3 -m venv .venv
+         source .venv/bin/activate
+         python -m pip install --upgrade pip
+         python -m pip install -e .
 
-Generalized ADCS 0.2.x
-----------------------
+Verify the installation in the activated environment:
 
-The 0.2.x ``ADCS`` package is on PyPI as
-`generalized-adcs <https://pypi.org/project/generalized-adcs/>`__. Its
-documentation, including its installation guide, is available through the
-version selector in the sidebar.
+.. code-block:: python
+
+   import GenADCS
+
+Build a simulation with ``from GenADCS import ...`` and select
+``backend="Python"``, ``backend="C"``, or ``backend="Rust"`` when calling
+``simulate()``. The latter two require the local build.
+
+The older 0.2.x ``ADCS`` package is on PyPI as
+`generalized-adcs <https://pypi.org/project/generalized-adcs/>`__. Its guide
+is available through the version selector in the sidebar.

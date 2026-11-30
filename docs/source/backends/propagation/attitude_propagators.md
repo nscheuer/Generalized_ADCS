@@ -77,3 +77,17 @@ For nadir, along-track, or Sun-pointing modes, the body triad $\{\hat{\mathbf{b}
 :::
 
 ::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Adaptive Rk45 Attitude Propagator <../python_reference/propagation/attitude_propagators/adaptive_rk45_attitude_propagator>
+Reference Attitude Propagator <../python_reference/propagation/attitude_propagators/reference_attitude_propagator>
+Rk4 Attitude Propagator <../python_reference/propagation/attitude_propagators/rk4_attitude_propagator>
+```
+
+<!-- Python module pages: generated end -->
