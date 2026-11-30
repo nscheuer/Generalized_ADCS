@@ -41,17 +41,21 @@ backend = sys.argv[1] if len(sys.argv) > 1 else "Python"  # "Python", "C" or "Ru
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])  # quaternion, scalar first
 
 # Geometry: mass, inertia and the outer panels (used by drag and SRP models).
+# Each panel's orientation is (roll, pitch, yaw) in radians, turning its +z normal
+# into the body frame: (0, pi/2, 0) faces +x and (-pi/2, 0, 0) faces +y.
+half_pi = np.pi / 2
+faces = {  # outward normal: (position, orientation, dimensions)
+    "+x": ((0.05, 0.0, 0.0), (0.0, half_pi, 0.0), (0.1, 0.3)),
+    "-x": ((-0.05, 0.0, 0.0), (0.0, -half_pi, 0.0), (0.1, 0.3)),
+    "+y": ((0.0, 0.05, 0.0), (-half_pi, 0.0, 0.0), (0.1, 0.3)),
+    "-y": ((0.0, -0.05, 0.0), (half_pi, 0.0, 0.0), (0.1, 0.3)),
+    "+z": ((0.0, 0.0, 0.15), (0.0, 0.0, 0.0), (0.1, 0.1)),
+    "-z": ((0.0, 0.0, -0.15), (np.pi, 0.0, 0.0), (0.1, 0.1)),
+}
 geometry = SatelliteGeometry(
     mass=4.0,
     inertia=np.diag((0.035, 0.035, 0.008)),
-    panels=[
-        SatellitePanel(position=(0.05, 0.0, 0.0), orientation=(1.0, 0.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(-0.05, 0.0, 0.0), orientation=(-1.0, 0.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(0.0, 0.05, 0.0), orientation=(0.0, 1.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(0.0, -0.05, 0.0), orientation=(0.0, -1.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(0.0, 0.0, 0.15), orientation=(0.0, 0.0, 1.0), dimensions=(0.1, 0.1)),
-        SatellitePanel(position=(0.0, 0.0, -0.15), orientation=(0.0, 0.0, -1.0), dimensions=(0.1, 0.1)),
-    ],
+    panels=[SatellitePanel(position=p, orientation=o, dimensions=d) for p, o, d in faces.values()],
 )
 
 # Actuators: one magnetorquer per body axis, 0.2 A·m² each.
