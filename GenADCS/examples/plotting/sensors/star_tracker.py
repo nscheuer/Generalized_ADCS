@@ -4,10 +4,10 @@ Run with ``venv/bin/python GenADCS/examples/plotting/sensors/star_tracker.py``.
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -49,7 +49,7 @@ def main():
     result = simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
                       CoupledSolver(CoupledRK4Propagator(.25), tf=20., progress=True),
                       resultsformat=ResultsFormat(autonomous_star_tracker_clean=True,
-                                                  autonomous_star_tracker_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed])
+                                                  autonomous_star_tracker_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])
     plot(result, StarTrackerPlot(), show=False)
     import matplotlib.pyplot as plt
     plt.show()

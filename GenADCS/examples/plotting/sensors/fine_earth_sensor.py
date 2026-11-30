@@ -1,10 +1,10 @@
 """Show fine Earth sensor alpha/beta angles during a spacecraft turn."""
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -45,7 +45,7 @@ def main():
         OrbitalState.from_cartesian(position, (0., 7_612.6, 0.), 2_461_000.5))
     result = simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
         CoupledSolver(CoupledRK4Propagator(.1), tf=20., progress=True),
-        resultsformat=ResultsFormat(fine_earth_sensor_clean=True, fine_earth_sensor_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed])
+        resultsformat=ResultsFormat(fine_earth_sensor_clean=True, fine_earth_sensor_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])
     plot(result, FineEarthSensorPlot(), show=False)
     import matplotlib.pyplot as plt
     plt.show()

@@ -9,7 +9,7 @@ $ python GenADCS/examples/hardware/ADCS_subsystem/controllers/example_bdot.py
 ```
 
 Most examples pick their backend with a variable near the top of the file
-(`backend`, `backed` or `BACKEND`); change it to `"cpp"` or `"rust"` to run
+(`backend` or `BACKEND`); change it to `"cpp"` or `"rust"` to run
 natively. The Learning GenADCS scripts take the backend as an argument instead.
 
 ## Learning GenADCS

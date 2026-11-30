@@ -1,10 +1,10 @@
 """Plot accelerometer specific force while the spacecraft rotates in orbit."""
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -41,7 +41,7 @@ def main():
         OrbitalState.from_cartesian((6_878_137., 0., 0.), (0., 7_612.6, 0.), 2_461_000.5))
     result = simulate(satellite, env, dynamics, state,
         CoupledSolver(CoupledRK4Propagator(.25), tf=60., progress=True),
-        resultsformat=ResultsFormat(accelerometer_clean=True, accelerometer_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed])
+        resultsformat=ResultsFormat(accelerometer_clean=True, accelerometer_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])
     plot(result, AccelerometerPlot(), show=False)
     import matplotlib.pyplot as plt
     plt.show()

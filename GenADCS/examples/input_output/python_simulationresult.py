@@ -4,10 +4,10 @@ Run from the repository root with ``venv/bin/python GenADCS/examples/input_outpu
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -63,7 +63,7 @@ def main():
     )
     result = simulate(
         satellite, environment, dynamics, state, solver,
-        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed], resultsformat=resultsformat,
+        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend], resultsformat=resultsformat,
     )
     output = Path(__file__).with_suffix(".h5")
     result.save(output)

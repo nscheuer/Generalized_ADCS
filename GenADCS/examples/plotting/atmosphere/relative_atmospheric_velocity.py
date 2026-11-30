@@ -5,10 +5,10 @@ Run from the repository root:
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 
 from pathlib import Path
@@ -59,7 +59,7 @@ def main():
     result = simulate(
         satellite, environment, dynamics, state, solver,
         resultsformat=ResultsFormat(satellite_attitude=False, satellite_rate=False, satellite_wheel_momenta=False, satellite_velocity=True, relative_atmospheric_velocity=True),
-        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed],
+        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
     )
     fig, _ = plot(
         result,

@@ -5,10 +5,10 @@ DOP853 may take additional adaptive substeps inside each dt interval.
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "cpp"
+backend = "cpp"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -59,9 +59,9 @@ def main():
     )
     solver = CoupledSolver(CoupledRK4Propagator(dt=dt), tf=steps * dt, progress=True)
     start = perf_counter()
-    result = simulate(satellite, environment, dynamics, state, solver, backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed])
+    result = simulate(satellite, environment, dynamics, state, solver, backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])
     elapsed = perf_counter() - start
-    print(f"Backend: {backed}; integrator: RK4; elapsed: {elapsed:.2f} s")
+    print(f"Backend: {backend}; integrator: RK4; elapsed: {elapsed:.2f} s")
     print(f"Recorded samples: {len(result.satellites["sat_000"].times_s):,}; final time: {steps * dt:,.0f} s")
     return result
 
