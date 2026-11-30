@@ -79,7 +79,7 @@ func _point_at(store: RefCounted, t: float) -> PackedFloat64Array:
 
 func _rebuild(store: RefCounted, t: float, anchor: PackedFloat64Array) -> void:
 	var k0 := 0
-	var k1 := store.n_rows - 1
+	var k1: int = store.n_rows - 1
 	var target_samples := maxi(int(desc.get("samples", 2000)), 600)
 	var stride := maxi(1, int(float(k1 - k0) / float(target_samples)))
 	var subdivisions := 4 if stride > 1 else 1

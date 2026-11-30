@@ -72,5 +72,22 @@ job = RenderJob(
 render_video("tumble.vizlog", job, "tumble.mp4")
 ```
 
+By default the spacecraft is drawn as boxes built from its panels. To draw it
+as one of the NASA models in the viewer's model menu, download the model once
+and name it in the job:
+
+```bash
+python -m GenADCS.backends.shared.viewer.assets.spacecraft          # list the models
+python -m GenADCS.backends.shared.viewer.assets.spacecraft icecube  # download one
+```
+
+```python
+job = RenderJob(duration_s=12, model="icecube", model_turns=["x"], keys=[...])
+```
+
+The model is scaled to the size of the simulated spacecraft. `model_turns`
+turns it in 90° steps about the body axes, in order, the same as the rotate
+buttons in the viewer, so that it lines up with the satellite's body frame.
+
 The same is available on the command line:
 `python -m GenADCS.backends.shared.viewer render --help`.

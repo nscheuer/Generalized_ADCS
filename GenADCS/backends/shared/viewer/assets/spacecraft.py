@@ -180,3 +180,25 @@ def _make_godot_compatible(source: Path, destination: Path) -> Path:
     temporary.write_bytes(output)
     temporary.replace(destination)
     return destination
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m GenADCS.backends.shared.viewer.assets.spacecraft [NAME ...]``: download NASA models."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Download NASA spacecraft models for the viewer and videos.")
+    parser.add_argument("names", nargs="*", help=f"any of {list(MODELS)} (default: list them)")
+    args = parser.parse_args(argv)
+    if not args.names:
+        for name, (label, _) in MODELS.items():
+            print(f"{name:12s} {label:20s} {'cached' if godot_model_path(name).is_file() else 'not downloaded'}")
+        return 0
+    failed = [name for name in args.names if ensure_model(name) is None]
+    for name in args.names:
+        if name not in failed:
+            print(f"{name}: {godot_model_path(name)}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

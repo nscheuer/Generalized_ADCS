@@ -27,6 +27,26 @@ from typing import Iterable, Optional
 
 BACKENDS = ("Python", "C", "Rust")
 
+# NASA models for the videos (``python -m GenADCS.backends.shared.viewer.assets.spacecraft``),
+# with the quarter turns that line each one up with the lessons' body axes.
+MODEL_CUBE = ("cubesat_1ru", [])
+MODEL_3U = ("icecube", ["x"])  # long axis along body z
+
+
+def _model_for(log: Path) -> tuple:
+    """A 3U model for a long body (10 x 10 x 30 cm panels), otherwise a 1U CubeSat."""
+    import json
+
+    import numpy as np
+
+    scene = json.loads((Path(log) / "scene.json").read_text(encoding="utf-8"))
+    centers = np.array([p["center_body_m"] for p in scene.get("panels", [])], dtype=float)
+    if centers.size:
+        extent = np.abs(centers).max(axis=0)
+        if extent.max() >= 2.0 * max(extent.min(), 1e-9):
+            return MODEL_3U
+    return MODEL_CUBE
+
 
 class Lesson:
     """Parse the common options and save a lesson's figures and replays."""
@@ -64,12 +84,15 @@ class Lesson:
 
     def replay(self, result, name: str, *, ephem=None, keys=None, duration_s: float = 10.0,
                t_start: Optional[float] = None, t_end: Optional[float] = None,
-               overlays: Optional[dict] = None, night_vision: bool = True) -> Optional[Path]:
+               overlays: Optional[dict] = None, night_vision: bool = True,
+               model: Optional[str] = None) -> Optional[Path]:
         """Write ``<name>.vizlog`` for the 3-D viewer, and ``<name>.mp4`` with ``--video``.
 
         ``keys`` is a list of :class:`~GenADCS.backends.shared.viewer.render.CameraKey`;
         the default is an orbit camera in the orbit (LVLH) frame with Earth behind the
         spacecraft. ``night_vision`` (on by default) keeps the spacecraft lit in eclipse.
+        The video draws the spacecraft as a NASA CubeSat model: 3U for a long body,
+        otherwise 1U. ``model="box"`` keeps the plain panel boxes instead.
         """
         if self.save_dir is None:
             return None
@@ -83,6 +106,17 @@ class Lesson:
         from GenADCS.backends.shared.viewer.render import CameraKey, RenderJob, render_video
 
         extra = {} if overlays is None else {"overlays": overlays}
+        if model != "box":
+            name_turns = _model_for(log) if model is None else (model, dict([MODEL_CUBE, MODEL_3U]).get(model, []))
+            from GenADCS.backends.shared.viewer.assets.spacecraft import godot_model_path
+            from GenADCS.backends.shared.viewer.launcher import _default_assets
+
+            assets = _default_assets()
+            if assets is not None and godot_model_path(name_turns[0], root=assets).is_file():
+                extra.update(model=name_turns[0], model_turns=list(name_turns[1]))
+            else:
+                print(f"drawing the spacecraft as boxes; for the NASA model run "
+                      f"`python -m GenADCS.backends.shared.viewer.assets.spacecraft {name_turns[0]}`")
         job = RenderJob(
             duration_s=duration_s,
             fps=30.0,
