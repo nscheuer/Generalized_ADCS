@@ -1,10 +1,10 @@
 """Simulate AttitudeMEKF and compare measurement innovation views."""
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
@@ -17,7 +17,7 @@ from GenADCS.backends.shared.plotting import (
 
 
 def main():
-    result = run_example(backed=backed)
+    result = run_example(backend=backend)
     plot(result,
          MeasurementInnovationPlot(option="individual"),
          MeasurementInnovationPlot(option="trace"),

@@ -1,0 +1,156 @@
+API Reference
+=============
+
+You always build a simulation in Python, with ``from GenADCS import ...``, and
+choose where it runs with ``simulate(..., backend="Python" | "C" | "Rust")``.
+Each component's page has a tab for each implementation. **Python** is the
+class you use; **C++** and **Rust** document the native code behind the other
+two backends. The site remembers your choice of tab, so switching to C++ on
+one page switches every page.
+
+This page groups the reference by task. For a guided tour of how the pieces
+fit together, start with :doc:`/learning_genadcs/index`.
+
+Run a simulation
+----------------
+
+.. grid:: 1 2 2 2
+   :gutter: 3
+
+   .. grid-item-card:: Solvers
+      :link: solver/index
+      :link-type: doc
+
+      ``Solver`` and ``CoupledSolver``: the end time, and which propagator
+      advances the orbit and attitude.
+
+   .. grid-item-card:: Propagators
+      :link: propagation/index
+      :link-type: doc
+
+      Coupled RK4 and DOP853, Keplerian orbits, RK4 and reference attitude,
+      and the closed control loop they all run.
+
+   .. grid-item-card:: State
+      :link: state/index
+      :link-type: doc
+
+      ``State``: attitude, orbit and internal states such as wheel momentum.
+
+   .. grid-item-card:: Configuration
+      :link: config/index
+      :link-type: doc
+
+      ``DynamicsConfig``, which picks the force and torque models, and
+      ``SimulationConfig``.
+
+Model the spacecraft
+--------------------
+
+.. grid:: 1 2 2 2
+   :gutter: 3
+
+   .. grid-item-card:: Satellite and geometry
+      :link: hardware/satellite
+      :link-type: doc
+
+      ``Satellite``, ``SatelliteGeometry`` and panels: mass, inertia and the
+      outer surfaces used by drag and solar pressure.
+
+   .. grid-item-card:: Sensors and actuators
+      :link: hardware/sensors
+      :link-type: doc
+
+      Gyroscopes, magnetometers, Sun and Earth sensors, star trackers and
+      GNSS. Reaction wheels and magnetorquers are on the actuators page.
+
+   .. grid-item-card:: Estimators
+      :link: hardware/estimator
+      :link-type: doc
+
+      EKF, MEKF and UKF attitude filters, and augmented filters that also
+      estimate bias, inertia, residual dipole or torque.
+
+   .. grid-item-card:: Controllers and goals
+      :link: hardware/controllers
+      :link-type: doc
+
+      B-dot, magnetic pointing, wheel control and momentum management.
+      Pointing goals are on the goals page.
+
+   .. grid-item-card:: Mission logic
+      :link: hardware/state_machine
+      :link-type: doc
+
+      OBC and ADCS state machines, modes, transitions, telecommands and FDIR.
+
+   .. grid-item-card:: All hardware
+      :link: hardware/index
+      :link-type: doc
+
+      Every hardware page: the satellite, its subsystems, actuators, goals
+      and more.
+
+Model the environment and errors
+--------------------------------
+
+.. grid:: 1 2 2 2
+   :gutter: 3
+
+   .. grid-item-card:: Forces and torques
+      :link: dynamics/index
+      :link-type: doc
+
+      Zonal gravity, drag, solar radiation pressure, third-body,
+      gravity-gradient and residual-dipole models.
+
+   .. grid-item-card:: Noise
+      :link: noise/index
+      :link-type: doc
+
+      Gaussian, uniform, quantization, Gauss–Markov and flicker noise.
+
+   .. grid-item-card:: Bias
+      :link: bias/index
+      :link-type: doc
+
+      Fixed and random-walk biases.
+
+   .. grid-item-card:: Helpers
+      :link: helpers/index
+      :link-type: doc
+
+      Rotations and frames, time scales, random numbers, and saving and
+      loading results.
+
+The whole configuration API
+---------------------------
+
+.. dropdown:: Show the class diagram
+   :icon: project
+
+   Every configuration class and how they connect. Click the diagram to open
+   it full size.
+
+   .. image:: /_static/diagrams/simulation_configuration-light.svg
+      :class: only-light
+      :target: ../_static/diagrams/simulation_configuration-light.svg
+      :alt: Class diagram of the full GenADCS configuration API.
+
+   .. image:: /_static/diagrams/simulation_configuration-dark.svg
+      :class: only-dark
+      :target: ../_static/diagrams/simulation_configuration-dark.svg
+      :alt: Class diagram of the full GenADCS configuration API.
+
+.. toctree::
+   :hidden:
+
+   state/index
+   config/index
+   hardware/index
+   dynamics/index
+   noise/index
+   bias/index
+   propagation/index
+   solver/index
+   helpers/index

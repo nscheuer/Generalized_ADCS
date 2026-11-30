@@ -1,10 +1,10 @@
 """Plot GNSS position and velocity measurements in two panels."""
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -37,7 +37,7 @@ def main():
         OrbitalState.from_cartesian((6_878_137., 0., 0.), (0., 7_612.6, 0.), 2_461_000.5))
     result = simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
         CoupledSolver(CoupledRK4Propagator(.25), tf=60., progress=True),
-        resultsformat=ResultsFormat(gnss_clean=True, gnss_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed])
+        resultsformat=ResultsFormat(gnss_clean=True, gnss_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])
     plot(result, GNSSPositionPlot(), GNSSVelocityPlot(), layout=(2, 1),
          title="GNSS Position and Velocity", show=False)
     import matplotlib.pyplot as plt

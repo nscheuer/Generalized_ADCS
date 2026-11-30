@@ -1,18 +1,18 @@
 """Common observable MEKF simulation for estimator plots."""
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 
 import numpy as np
 
 
-def run_example(progress=True, backed=backed):
-    if backed not in ("rust", "cpp", "python"):
-        raise ValueError("backed must be rust, cpp, or python")
+def run_example(progress=True, backend=backend):
+    if backend not in ("rust", "cpp", "python"):
+        raise ValueError("backend must be rust, cpp, or python")
     from GenADCS import (
         ADCSSubsystem,
         AttitudeState,
@@ -57,4 +57,4 @@ def run_example(progress=True, backed=backed):
                     measurement_innovation_covariance=True,
                     normalized_innovation_squared=True,
                     normalized_estimation_error_squared=True,
-                    measurement_residual=True, kalman_gain=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed])
+                    measurement_residual=True, kalman_gain=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])

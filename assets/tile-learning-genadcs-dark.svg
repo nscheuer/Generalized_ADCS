@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="112" viewBox="0 0 420 112" role="img" aria-label="Learning GenADCS: How the package fits together">
+  <rect x="1" y="1" width="418" height="110" rx="12" fill="#162130" stroke="#253244" stroke-width="1.5"/>
+  <g transform="translate(26 32) scale(2)" stroke="#80c0ff"><path d="M12 3l9 5-9 5-9-5 9-5zm-9 9l9 5 9-5M3 16l9 5 9-5" fill="none" stroke-width="2" stroke-linejoin="round"/></g>
+  <text x="96" y="50" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#e5ecf4">Learning GenADCS</text>
+  <text x="96" y="78" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="15" fill="#a3b1c2">How the package fits together</text>
+</svg>

@@ -58,15 +58,16 @@ docs = [
     "sphinx>=7.2",
     "sphinx-autodoc-typehints",
     "sphinx-copybutton",
+    "sphinx-design",
     "myst-parser",
     "furo",
     "sphinx-sitemap",
-    "sphinx-multiversion",
 ]
 
 dev = [
     "pytest",
     "pytest-xdist",
+    "pytest-cov",
     "numdifftools",
     "black",
     "ruff",
@@ -113,6 +114,28 @@ addopts = [
     "--durations-min=0.1",
 ]
 junit_family = "xunit2"
+
+# Coverage of the Python code, for the README badge (.github/workflows/coverage.yml).
+[tool.coverage.run]
+source = ["GenADCS"]
+omit = [
+    "GenADCS/tests/*",
+    # Thin wrappers around the compiled extensions; the Python-only test run
+    # cannot exercise them, and the bindings tests cover them instead.
+    "GenADCS/backends/cpp/*",
+    "GenADCS/backends/rust/*",
+]
+
+[tool.coverage.report]
+# Numba-compiled functions never run as Python, so coverage.py would report
+# every line in them as missed. Excluding the decorator line excludes the whole
+# function; the kernels are tested through the cross-backend tests instead.
+exclude_also = [
+    "@(numba\\.)?n?jit",
+    "@(numba\\.)?vectorize",
+    "@(numba\\.)?guvectorize",
+    "@(numba\\.)?cfunc",
+]
 
 [tool.pyright]
 include = ["GenADCS/backends/python", "GenADCS/tests"]

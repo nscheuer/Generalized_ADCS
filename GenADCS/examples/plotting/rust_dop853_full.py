@@ -8,10 +8,10 @@ Plots are displayed and are not saved.
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "rust"
+backend = "rust"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -108,8 +108,8 @@ def main():
     )
     started = perf_counter()
     result = simulate(satellite, environment, dynamics, state, solver,
-                      backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed], resultsformat=format)
-    print(f"{backed} DOP853: {steps:,} intervals, {len(result.satellites['sat_000'].times_s):,} samples, "
+                      backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend], resultsformat=format)
+    print(f"{backend} DOP853: {steps:,} intervals, {len(result.satellites['sat_000'].times_s):,} samples, "
           f"{perf_counter() - started:.1f} s")
 
     groups = [

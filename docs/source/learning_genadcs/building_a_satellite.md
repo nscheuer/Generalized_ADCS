@@ -1,0 +1,52 @@
+# Building a satellite
+
+A `Satellite` has three parts:
+
+| Part | Class | Holds |
+|---|---|---|
+| Body | `SatelliteGeometry` | mass, inertia, center of mass, and the outer panels used by drag and solar-pressure models |
+| ADCS | `ADCSSubsystem` | sensors, reaction wheels, magnetorquers, the estimator, the controller, and an optional ADCS state machine |
+| OBC | `OBCSubsystem` (optional) | the mission state machine and FDIR; see {doc}`state_machines` |
+
+Forces and torques from the environment are **not** part of the satellite.
+They go in `DynamicsConfig(forces=[...], torques=[...])`, so the same
+spacecraft can be flown with different disturbance models.
+
+## Example: a detumbling 3U CubeSat
+
+This spacecraft has three magnetorquers, a magnetometer and a gyroscope. A
+B-dot controller slows its tumble while a multiplicative extended Kalman filter
+(MEKF) estimates its attitude and rate. Gravity-gradient torque acts on it.
+
+```{literalinclude} ../../../GenADCS/examples/learning_genadcs/build_satellite.py
+:language: python
+:start-at: backend = sys.argv
+:end-before: result = simulate(
+```
+
+Then run it and ask for the estimated rate as well as the true one:
+
+```{literalinclude} ../../../GenADCS/examples/learning_genadcs/build_satellite.py
+:language: python
+:start-at: result = simulate(
+```
+
+```console
+$ python GenADCS/examples/learning_genadcs/build_satellite.py
+Python: body rate 0.1118 -> 0.0085 rad/s
+estimated final rate: 0.0085 rad/s
+```
+
+## Things to know
+
+- **Quaternions are scalar-first**, `(w, x, y, z)`, in the Hamilton convention.
+- **Units are SI**: meters, kilograms, seconds, radians, tesla, A·m².
+- **`ADCSSubsystem.N`** sets how often the ADCS runs: sensors, estimator and
+  controller run every `N` integrator steps. See {doc}`simulation_loop`.
+- **Sensor arguments** are, in order: position, orientation (quaternion),
+  misalignment (quaternion), saturation value, noise covariance (3×3) and bias.
+- **Imports.** The model classes come from `from GenADCS import ...`. Sensors,
+  estimators, controllers and goals are imported from their subpackages under
+  `GenADCS.backends.python.hardware`, as in the example.
+
+For every constructor argument, see the {doc}`hardware API reference </backends/hardware/index>`.

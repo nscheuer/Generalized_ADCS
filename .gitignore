@@ -250,9 +250,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Documentation .rst files
-docs/source/*.rst
-!docs/source/index.rst
 
 # Keep only the offline defaults in the source tree and wheel.
 ADCS/environment/kernels/
@@ -285,4 +282,15 @@ GenADCS/tests/backends/cpp/environment/**/__pycache__/
 !GenADCS/kernels/environment/
 !GenADCS/kernels/environment/**
 
+# Benchmark tool environments (benchmarks/setup.sh)
+.bench/
+
+# Generated API reference pages (sphinx.ext.apidoc)
+docs/source/api/
+
+# Default output folder of GenADCS/examples/learning_genadcs/plotting.py
+learning_genadcs_output/
+
+# Local docs build (sphinx-build -b html docs/source _site)
+_site/
 .venv312/

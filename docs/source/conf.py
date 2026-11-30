@@ -16,9 +16,14 @@ extensions = [
     'sphinx.ext.mathjax',
     'myst_parser',
     'sphinx_design',
+    'sphinx_copybutton',
     'sphinx_sitemap',
-    'sphinx_multiversion',
 ]
+
+# Copy buttons on code blocks. Strip shell and Python REPL prompts so a copied
+# block can be pasted straight into a terminal or interpreter.
+copybutton_prompt_text = r">>> |\.\.\. |\$ |PS> "
+copybutton_prompt_is_regexp = True
 
 myst_enable_extensions = [
     "dollarmath",
@@ -26,12 +31,8 @@ myst_enable_extensions = [
     "colon_fence",
 ]
 
-# Historical releases are built separately after sphinx-apidoc runs in each tag.
-smv_tag_whitelist = r'^$'
-smv_branch_whitelist = r'^main$'
-smv_remote_whitelist = None
-smv_outputdir_format = '{ref.name}'
-smv_latest_version = 'main'
+# Each release tag is built from its own source into /vX.Y.Z/ by
+# docs/build_historical_versions.py; _static/version-switcher.js links them.
 
 autodoc_mock_imports = ["saltro_py", "matplotlib", "mpl_toolkits", "pyvista", "vtk", "rich", "trajectory_planner.build"]
 
@@ -52,12 +53,14 @@ napoleon_google_docstring = True
 napoleon_numpy_docstring = True
 
 templates_path = ['_templates']
-exclude_patterns = ['tutorials/**', 'installation/**', 'satellite_factory/**', 'papers/**', 'ssc26/**', 'contributing/**', 'release_notes/**', 'ADCS.rst', 'ADCS.*.rst']
+exclude_patterns = ['tutorials/**', 'release_notes/**', 'ADCS.rst', 'ADCS.*.rst']
 
 html_theme = 'furo'
+html_title = 'Generalized ADCS'
+html_favicon = '_static/favicon.png'
 html_static_path = ['_static']
 html_css_files = ['custom.css']
-html_js_files = ['factory-tables.js']
+html_js_files = ['version-switcher.js']
 
 # Canonical URL. Needed so that pages linked from print material (the SSC26
 # poster QR codes point at /ssc26/) resolve to absolute URLs in link previews
@@ -66,11 +69,44 @@ html_baseurl = 'https://nscheuer.github.io/Generalized_ADCS/'
 sitemap_url_scheme = "{link}"
 
 html_theme_options = {
-    "sidebar_hide_name": False,
-    "light_logo": "starlab_logo.svg",
-    "dark_logo": "starlab_logo.svg",
+    "sidebar_hide_name": True,
+    "light_logo": "logo-light.png",
+    "dark_logo": "logo-dark.png",
     "top_of_page_button": "edit",
     "navigation_with_keys": True,
+    # Brand colours and the palette used by custom.css. Furo applies these for
+    # its light, dark and auto modes, so components follow the theme toggle in
+    # the page header as well as the operating-system preference.
+    "light_css_variables": {
+        "color-brand-primary": "#0066cc",
+        "color-brand-content": "#0066cc",
+        "color-brand-visited": "#0052a3",
+        "adcs-tip-border": "#79aee8",
+        "adcs-tip-border-strong": "#3277c8",
+        "adcs-tip-bg": "#edf5ff",
+        "adcs-tip-title": "#174b86",
+        "adcs-tip-title-bg": "#d9eaff",
+        "adcs-mission-border": "#e8a04f",
+        "adcs-mission-border-strong": "#dc791c",
+        "adcs-mission-bg": "#fff3e4",
+        "adcs-mission-title": "#82400e",
+        "adcs-mission-title-bg": "#ffe3bf",
+    },
+    "dark_css_variables": {
+        "color-brand-primary": "#4d9eff",
+        "color-brand-content": "#80c0ff",
+        "color-brand-visited": "#a9d3ff",
+        "adcs-tip-border": "#37679c",
+        "adcs-tip-border-strong": "#37679c",
+        "adcs-tip-bg": "#142841",
+        "adcs-tip-title": "#c6e0ff",
+        "adcs-tip-title-bg": "#1d3b5e",
+        "adcs-mission-border": "#a76525",
+        "adcs-mission-border-strong": "#a76525",
+        "adcs-mission-bg": "#352313",
+        "adcs-mission-title": "#ffd29a",
+        "adcs-mission-title-bg": "#563316",
+    },
 }
 
 html_sidebars = {

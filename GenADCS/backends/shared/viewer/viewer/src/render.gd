@@ -32,6 +32,16 @@ func run(job_path: String) -> void:
 	w.set_always_day(bool(job.get("night_vision", false)))
 	for g: String in (job.get("overlays", {}) as Dictionary):
 		w.overlays.set_group(g, bool(job["overlays"][g]))
+	var model: Variant = job.get("model")
+	if model is String and model != "":
+		var name := String(model)
+		var path := String(app.opts.get("assets", "")).path_join("spacecraft_models").path_join(name + ".godot.glb")
+		if not app.NASA_MODELS.has(name) or not w.craft.set_catalog_model(path, app.NASA_MODELS[name]):
+			_finish(out_dir, {"error": "cannot load spacecraft model %s from %s" % [name, path]})
+			return
+		var axes := {"x": Vector3.RIGHT, "y": Vector3.UP, "z": Vector3.BACK}
+		for a: Variant in (job.get("model_turns", []) as Array):
+			w.craft.rotate_model_90(axes[String(a)])
 	var ui := bool(job.get("ui", false))
 	app.hud.visible = ui
 	app.hud.status.visible = false  # frame rate and similar have no meaning in a video

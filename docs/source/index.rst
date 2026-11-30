@@ -1,30 +1,213 @@
-GenADCS 0.3.0
-=============
+.. meta::
+   :description: GenADCS (Generalized ADCS) is an open-source spacecraft attitude
+      determination and control simulator for research, education and flight
+      software development, with Python, C++ and Rust backends.
 
-GenADCS provides spacecraft attitude dynamics, environment, hardware, and
-propagation components with Python, C++, and Rust backends.
+.. rst-class:: adcs-home
 
-The 0.3.0 release begins the GenADCS package. Documentation for earlier ADCS
-releases remains available through the version selector.
+Generalized ADCS
+================
+
+.. rst-class:: adcs-home-version
+
+Version |release|
+
+.. raw:: html
+
+   <video class="adcs-video adcs-hero" autoplay muted loop playsinline
+          poster="_static/home/hero-poster.jpg"
+          aria-label="The GenADCS 3-D viewer: a spacecraft above Earth turns on its reaction wheels and starts Sun pointing, with its sensors' fields of view drawn around it and the mission timeline running along the bottom.">
+     <source src="_static/home/hero.mp4" type="video/mp4">
+   </video>
+
+**GenADCS** is an open-source simulator for spacecraft attitude determination
+and control (ADCS). It models the spacecraft, its orbit and environment, its
+sensors and actuators, and the estimators, controllers and mission logic that
+run on board. You build a simulation once in Python and run it on a Python,
+C++ or Rust backend. It is made for research, teaching and flight-software
+development.
+
+.. container:: adcs-buttons
+
+   .. button-ref:: installation/index
+      :ref-type: doc
+      :color: primary
+      :class: sd-mr-2
+
+      Get started
+
+   .. button-link:: https://github.com/nscheuer/Generalized_ADCS
+      :color: secondary
+      :outline:
+
+      :octicon:`mark-github` GitHub
+
+Start here
+----------
+
+.. grid:: 1 2 2 4
+   :gutter: 3
+
+   .. grid-item-card:: :octicon:`download;1.3em` Installation
+      :link: installation/index
+      :link-type: doc
+
+      Set up a source checkout and build the C++ and Rust backends.
+
+   .. grid-item-card:: :octicon:`stack;1.3em` Learning GenADCS
+      :link: learning_genadcs/index
+      :link-type: doc
+
+      How the package fits together, with diagrams and runnable examples.
+
+   .. grid-item-card:: :octicon:`mortar-board;1.3em` Learning ADCS
+      :link: learning_adcs/index
+      :link-type: doc
+
+      A course in spacecraft attitude determination and control.
+
+   .. grid-item-card:: :octicon:`code;1.3em` API Reference
+      :link: backends/index
+      :link-type: doc
+
+      Every component, with Python, C++ and Rust tabs.
+
+What you can do with Generalized ADCS
+-------------------------------------
+
+.. grid:: 1 2 2 2
+   :gutter: 3
+
+   .. grid-item-card:: Run one model on three backends
+
+      Configure a spacecraft once and run it on the Python (Numba), C++ or
+      Rust backend by changing one argument to ``simulate()``.
+
+      :doc:`Learning GenADCS <learning_genadcs/index>` ·
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/benchmarks/single_import_backend_switch.py>`__
+
+   .. grid-item-card:: Model sensors and actuators
+
+      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and
+      fine Sun sensors, Earth sensors and GNSS; reaction wheels and
+      magnetorquers; noise and bias models for each.
+
+      :doc:`Hardware API <backends/hardware/index>` ·
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>`__ ·
+      :doc:`Lesson <learning_adcs/attitude_sensors>`
+
+   .. grid-item-card:: Simulate the space environment
+
+      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421
+      ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity
+      gradient, residual dipole and lunisolar perturbations.
+
+      :doc:`Dynamics API <backends/dynamics/index>` ·
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/ephemeris/srp_torque.py>`__ ·
+      :doc:`Lesson <learning_adcs/disturbance_torques>`
+
+   .. grid-item-card:: Design attitude controllers
+
+      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin
+      magnetic control, and a modular controller built from MRP feedback,
+      L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
+
+      :doc:`Controllers API <backends/hardware/controllers>` ·
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>`__ ·
+      :doc:`Lesson <learning_adcs/attitude_control>`
+
+   .. grid-item-card:: Estimate attitude
+
+      EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF,
+      with augmented variants that also estimate sensor bias, residual
+      dipole, external torque or inertia.
+
+      :doc:`Estimator API <backends/hardware/estimator>` ·
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py>`__ ·
+      :doc:`Lesson <learning_adcs/attitude_estimation>`
+
+   .. grid-item-card:: Run a mission
+
+      On-board-computer and ADCS state machines with mode timelines,
+      telecommands and FDIR monitors, from deployment and detumbling to
+      pointing.
+
+      :doc:`State machine API <backends/hardware/state_machine>` ·
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py>`__ ·
+      :doc:`Lesson <learning_adcs/first_mission>`
+
+   .. grid-item-card:: Visualize the results
+
+      Plot attitude, rates, sensors, environment, torques, wheel momentum,
+      estimator diagnostics and modes, or replay a run in the 3-D Godot
+      viewer and render it to video.
+
+      :doc:`Helpers API <backends/helpers/index>` ·
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>`__ ·
+      :doc:`Guide <learning_genadcs/plotting_and_viewer>`
+
+   .. grid-item-card:: Add your own models
+
+      Subclass the controller, goal, sensor or estimator base classes to try
+      your own methods. Conformance and differential tests check that the
+      C++ and Rust backends match Python.
+
+      :doc:`Contributing <contributing/index>` ·
+      `Tests <https://github.com/nscheuer/Generalized_ADCS/tree/main/GenADCS/tests>`__
+
+Research
+--------
+
+Generalized ADCS is based on the PhD research of Patrick McKeen and is
+described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite
+Conference. See :doc:`papers/index` for the papers, posters and BibTeX, and
+:doc:`contributing/citations` for the sources behind the package's algorithms
+and models.
+
+.. grid:: 2
+   :gutter: 3
+
+   .. grid-item::
+
+      .. image:: _static/starlab_logo.svg
+         :alt: MIT STARLab logo
+         :height: 80px
+         :class: adcs-logo
+         :target: https://aeroastro.mit.edu/starlab/
+
+   .. grid-item::
+
+      .. image:: _static/ssc_logo.png
+         :alt: MIT Small Satellite Collaborative logo
+         :height: 80px
+         :class: adcs-logo
+         :target: https://aeroastro.mit.edu/small-satellite-collaborative/
 
 .. toctree::
-   :maxdepth: 2
-   :caption: API reference
+   :hidden:
+   :maxdepth: 1
+   :caption: Get Started
 
-   backends/bias/index
-   backends/config/index
-   backends/dynamics/index
-   backends/environment/index
-   backends/hardware/index
-   backends/helpers/index
-   backends/noise/index
-   backends/propagation/index
-   backends/solver/index
-   backends/state/index
+   installation/index
+   local_build
+   learning_genadcs/index
+   learning_adcs/index
 
-Indices
--------
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+   :caption: Reference
 
-* :ref:`genindex`
-* :ref:`modindex`
-* :ref:`search`
+   backends/index
+   satellite_factory
+   contributing/citations
+   benchmarks/index
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+   :caption: Project
+
+   papers/index
+   contributing/index
+   contributing/about

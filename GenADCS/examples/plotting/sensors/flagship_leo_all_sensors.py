@@ -7,10 +7,10 @@ and navigation sensors. They are displayed and not saved.
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "cpp"
+backend = "cpp"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 from pathlib import Path
 import sys
@@ -163,7 +163,7 @@ def main():
                            tf=duration_s, progress=True, progress_chunk_steps=2000)
     started = perf_counter()
     result = simulate(satellite, environment, dynamics, state, solver,
-                      backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed], resultsformat=ResultsFormat(**formats))
+                      backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend], resultsformat=ResultsFormat(**formats))
     sample = result.satellites["sat_000"]
     print(f"Python DOP853: {duration_s:g} s, {len(sample.times_s):,} recorded samples, "
           f"{len(sensors)} sensor units, {perf_counter()-started:.1f} s")

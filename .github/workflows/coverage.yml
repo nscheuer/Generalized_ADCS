@@ -1,0 +1,61 @@
+name: Coverage badge
+
+# Measures line coverage of the GenADCS package from the Python backend tests
+# and publishes a badge SVG to the orphan `badges` branch, which the README
+# reads. A separate branch keeps the docs deploy (which replaces gh-pages
+# wholesale) from deleting it.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    env:
+      NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba_cache
+      # Python 3.12's sys.monitoring tracer: far lower overhead than the
+      # default, which otherwise slows Numba's (pure-Python) compiler badly.
+      COVERAGE_CORE: sysmon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            pyproject.toml
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.NUMBA_CACHE_DIR }}
+          key: ${{ runner.os }}-py312-numba-${{ hashFiles('GenADCS/backends/python/**/*.py', 'pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-py312-numba-
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install --no-deps -e .
+          python -m pip install pytest pytest-xdist pytest-cov numdifftools
+      - name: Measure coverage
+        run: |
+          python -m pytest GenADCS/tests/backends/python -n auto --dist loadfile \
+            --cov=GenADCS --cov-report=xml --cov-report=term
+      - name: Draw badge
+        run: python .github/scripts/coverage_badge.py coverage.xml badges/coverage.svg
+      - name: Publish to the badges branch
+        uses: peaceiris/actions-gh-pages@v3
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: badges
+          publish_dir: badges
+          force_orphan: true
+          commit_message: Update coverage badge

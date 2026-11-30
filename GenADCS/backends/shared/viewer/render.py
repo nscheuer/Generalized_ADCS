@@ -72,6 +72,12 @@ class RenderJob:
     :param overlays: Overlay groups to show, e.g. ``{"vectors": False}``; others keep the log's setting.
     :param ui: Draw the timeline and HUD into the video (needs ``supersample=1`` and at least 960x540).
     :param night_vision: Keep the spacecraft lit while it passes through eclipse.
+    :param model: Draw the spacecraft as one of the NASA models in the viewer's model menu
+        (a key of :data:`GenADCS.backends.shared.viewer.assets.spacecraft.MODELS`, such as
+        ``"cubesat_1ru"``), scaled to the size of the simulated spacecraft. Default: the model
+        in the log, or boxes built from the satellite's panels.
+    :param model_turns: Quarter turns applied to ``model`` to line it up with the body axes,
+        in order, each ``"x"``, ``"y"`` or ``"z"`` (the viewer's rotate-90 buttons).
     """
 
     duration_s: float = 10.0
@@ -90,6 +96,8 @@ class RenderJob:
     ui: bool = False
     night_vision: bool = False
     keys: List[CameraKey] = field(default_factory=lambda: [CameraKey(at=0.0)])
+    model: Optional[str] = None
+    model_turns: List[str] = field(default_factory=list)
 
     def validate(self) -> None:
         if self.duration_s <= 0 or self.fps <= 0:
@@ -121,6 +129,12 @@ class RenderJob:
         for g in self.overlays:
             if g not in ("vectors", "axes", "tracks"):
                 raise ValueError(f"unknown overlay group {g!r}")
+        if self.model is not None:
+            from GenADCS.backends.shared.viewer.assets.spacecraft import MODELS as NASA_MODELS
+            if self.model not in NASA_MODELS:
+                raise ValueError(f"unknown model {self.model!r}; choose from {list(NASA_MODELS)}")
+        if any(a not in ("x", "y", "z") for a in self.model_turns):
+            raise ValueError("model_turns entries must be 'x', 'y' or 'z'")
 
     @property
     def n_frames(self) -> int:
@@ -321,7 +335,12 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
     rate = (plan[-1]["t"] - plan[0]["t"]) / max(plan[-1]["u"] - plan[0]["u"], 1e-9) if len(plan) > 1 else 1.0
     (work / "job.json").write_text(json.dumps({**job.to_json(), "samples": plan, "playback_rate": rate}))
     asset_dir = Path(assets) if assets is not None else _default_assets()
-    res = f"{job.width * job.supersample}x{job.height * job.supersample}"
+    if job.model is not None:
+        from GenADCS.backends.shared.viewer.assets.spacecraft import ensure_model
+        if asset_dir is None or ensure_model(job.model, root=asset_dir) is None:
+            raise RuntimeError(f"NASA model {job.model!r} is not available; download it first with "
+                               f"`python -m GenADCS.backends.shared.viewer.assets.spacecraft {job.model}`")
+    res =f"{job.width * job.supersample}x{job.height * job.supersample}"
     args = ["--render", _host_path(work / "job.json", exe), "--out", _host_path(raw, exe), "--res", res,
             "--quality", job.quality, "--run", str(rid)]
     log(f"[render] {job.n_frames} frames x {job.motion_blur} sub-frames at {res} -> {out}")

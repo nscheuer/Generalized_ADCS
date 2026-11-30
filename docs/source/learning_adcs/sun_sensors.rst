@@ -1,0 +1,85 @@
+Coarse Sun Sensor
+=================
+
+.. raw:: html
+
+   <video class="adcs-video" autoplay muted loop playsinline width="80%"
+          aria-label="A 3U CubeSat turning slowly in orbit with the Sun beside it, then passing into Earth's shadow, in the GenADCS 3-D viewer.">
+     <source src="../_static/learning_adcs/attitude_sensors/coarse_sun_sensor.mp4" type="video/mp4">
+   </video>
+
+A coarse Sun sensor is a photodiode. Its current is proportional to the
+cosine of the angle :math:`\theta` between its normal and the Sun, and it
+reads zero when the Sun is behind it:
+
+.. math::
+
+   y = k \max(0, \cos\theta) + b + \eta .
+
+One sensor gives one number, so it only says how far the Sun is from its
+normal, not in which direction. Spacecraft carry several, on different faces,
+and combine them into a Sun direction. The GenADCS ``CoarseSunSensor``
+(:doc:`../backends/hardware/sensors`) models one photodiode: ``normal`` is its
+look direction, ``sensitivity`` is :math:`k`, ``noise_variance`` the variance
+of :math:`\eta` and ``bias`` is :math:`b`. In eclipse it has no reading.
+
+The example starts a 3U CubeSat on the day side of a 500 km orbit, with one
+sensor on body +z pointed straight at the Sun, and turns the spacecraft about
+body :math:`x` once every 40 minutes. The orbit passes through Earth's
+shadow.
+
+.. admonition:: Run it
+   :class: run-it
+
+   From the root of a clone of the repository:
+
+   .. code-block:: bash
+
+      python GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py
+
+      # save the figure and 3-D replay, and render the video
+      python GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py --save out --video
+
+   Every Learning ADCS script takes ``--backend Python|C|Rust``, ``--save DIR``,
+   ``--video`` and ``--show``.
+
+.. literalinclude:: ../../../GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py
+   :language: python
+   :caption: GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py
+   :start-at: # In GenADCS 0.3.0 the coarse Sun sensor
+   :end-before: satellite = Satellite(
+
+Reading and Sun angle
+---------------------
+
+The upper plot shows the sensor reading and the clean (noise-free) value; the
+lower plot shows the angle between the sensor normal and the Sun, from the
+true attitude. Shaded periods are eclipse.
+
+.. image:: ../_static/learning_adcs/attitude_sensors/coarse_sun_sensor.png
+   :alt: Top, the sensor reading falls from 1 to 0 as a cosine over the first 10 minutes, stays at 0 while the Sun is behind the sensor, is missing during eclipse from 30 to 65 minutes, then rises to 1 at 80 minutes and falls to 0 again. Bottom, the angle to the Sun sweeps between 0 and 180 degrees every 20 minutes.
+   :width: 100%
+
+- In sunlight the clean reading matches :math:`\max(0, \cos\theta)` to within
+  5 × 10⁻⁵; the reading scatters around it with a standard deviation of
+  0.0098 (the sensor's :math:`\sigma` is 0.01).
+- When :math:`\theta > 90°` the Sun is behind the sensor and the reading is
+  0. The sensor cannot tell 100° from 170°.
+- Eclipse lasts from 30 to 65 minutes (36 minutes). At 40 minutes the sensor
+  points straight at the Sun, but Earth is in the way, and the sensor has no
+  reading at all. A spacecraft that relies on Sun sensors must ride through
+  eclipse on other sensors or on gyro propagation.
+
+.. admonition:: Tips and tricks
+   :class: tutorial-tip
+
+   - Record the sensor with ``ResultsFormat(coarse_sun_sensor_clean=True,
+     coarse_sun_sensor_reading=True)`` and the eclipse state with
+     ``eclipse_state=True`` (the sunlit fraction: 1 in full sunlight, 0 in
+     shadow). In eclipse the
+     readings are ``NaN``. ``CoarseSunSensorPlot()`` plots the reading.
+   - Sun sensors need an ephemeris: ``Environment(ephemeris=DE421())``.
+   - With the C backend in 0.3.0, the reading is ``NaN`` (no reading) rather
+     than 0 while the Sun is behind the sensor.
+   - ``FineSunSensor`` measures two angles to the Sun inside its field of view,
+     for a full Sun direction from one sensor.

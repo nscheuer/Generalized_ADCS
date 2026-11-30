@@ -5,10 +5,10 @@ Run from the repository root with
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backed = "python"
+backend = "python"
 
-if backed not in ("rust", "cpp", "python"):
-    raise ValueError("backed must be rust, cpp, or python")
+if backend not in ("rust", "cpp", "python"):
+    raise ValueError("backend must be rust, cpp, or python")
 
 
 from pathlib import Path
@@ -65,7 +65,7 @@ def main():
         satellite, environment, DynamicsConfig(), state,
         CoupledSolver(CoupledRK4Propagator(0.25), tf=20.0, progress=True),
         resultsformat=ResultsFormat(magnetometer_clean=True, magnetometer_reading=True),
-        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backed],
+        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
     )
     plot(result, MagnetometerPlot(), show=False)
     import matplotlib.pyplot as plt

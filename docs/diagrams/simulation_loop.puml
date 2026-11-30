@@ -1,0 +1,45 @@
+@startuml
+' The per-step control loop of the coupled propagators.
+' Source: GenADCS/backends/python/propagation/_control_loop.py,
+'         propagation/coupled_propagators/coupled_rk4_propagator.py (_integrate_chunk)
+start
+partition "Before the first step" {
+  :prepare_control_loop()
+  goal and controller tables, ADCS and OBC
+  state-machine runtimes, actuator masks;
+  :init_control_loop_state()
+  work arrays, state machines stepped at t = 0;
+  :Sample sensors, update estimator,
+  step_control_and_sm(), record_control_row()
+  for t = 0;
+}
+repeat
+  :<b>1. Propagate</b> one integrator step
+  (wheel torques and dipoles held constant);
+  if (sensor tick?\nevery adcs.N steps) then (yes)
+    :<b>2. Sensors</b> sample_sensors();
+    :<b>3. Estimator</b> update_estimator();
+  else (no)
+  endif
+  :<b>4. step_control_and_sm()</b>
+  OBC state machine (every obc.N)
+  ADCS state machine (every adcs.N)
+  sensor and actuator on/off masks
+  controller → wheel and dipole commands;
+  if (record tick?) then (yes)
+    :<b>5. Record</b> state row and
+    record_control_row();
+  else (no)
+  endif
+repeat while (t < tf?) is (yes)
+-> no;
+:simulate() slices the recorded rows
+into a SimulationResult;
+stop
+
+note right
+  The controller uses the estimator's
+  attitude when there is an estimator,
+  and the true state otherwise.
+end note
+@enduml
