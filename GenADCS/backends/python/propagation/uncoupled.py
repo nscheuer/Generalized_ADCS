@@ -666,42 +666,43 @@ def simulate_uncoupled(
     last_ff_w = np.full(3, np.nan, dtype=np.float64)
     last_ref_torque = np.full(3, np.nan, dtype=np.float64)
 
-    _init_uncoupled_step0(
-        y,
-        state.orbit.julian_date,
-        dt,
-        runtime,
-        sensor_every,
-        sensor_config,
-        clean,
-        reading,
-        seed,
-        estimator_kind,
-        estimate_q,
-        estimate_w,
-        estimate_p,
-        acceleration_psd,
-        estimates,
-        estimator_flags,
-        obc_every,
-        obc_runtime,
-        obc_work,
-        adcs_sm_every,
-        adcs_sm_runtime,
-        adcs_work,
-        sm_trace,
-        ctrl_rt,
-        default_ctrl_idx,
-        ctrl_log_flags,
-        ctrl_log,
-        cmd_wheel_log,
-        cmd_dipole_log,
-        rw_enabled,
-        mtq_enabled,
-        base_wheel_max,
-        base_mtq_max,
-        sm_scalars,
-    )
+    def _init_step0() -> None:
+        _init_uncoupled_step0(
+            y,
+            state.orbit.julian_date,
+            dt,
+            runtime,
+            sensor_every,
+            sensor_config,
+            clean,
+            reading,
+            seed,
+            estimator_kind,
+            estimate_q,
+            estimate_w,
+            estimate_p,
+            acceleration_psd,
+            estimates,
+            estimator_flags,
+            obc_every,
+            obc_runtime,
+            obc_work,
+            adcs_sm_every,
+            adcs_sm_runtime,
+            adcs_work,
+            sm_trace,
+            ctrl_rt,
+            default_ctrl_idx,
+            ctrl_log_flags,
+            ctrl_log,
+            cmd_wheel_log,
+            cmd_dipole_log,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+            sm_scalars,
+        )
 
     def _run_chunk(start: int, count: int) -> np.ndarray:
         return _simulate_uncoupled_loop(
@@ -757,6 +758,7 @@ def simulate_uncoupled(
         from tqdm import tqdm
 
         with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+            _init_step0()
             _run_chunk(0, 0)
             bar.update(1)
 
@@ -769,8 +771,10 @@ def simulate_uncoupled(
                 count = min(progress_chunk_steps, total_steps - start)
                 y = _run_chunk(start, count)
                 bar.update(count)
-    elif total_steps:
-        _run_chunk(0, total_steps)
+    else:
+        _init_step0()
+        if total_steps:
+            _run_chunk(0, total_steps)
     if ctrl_log_flags > 0:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)

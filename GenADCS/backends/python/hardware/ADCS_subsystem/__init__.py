@@ -14,6 +14,7 @@ from .estimator import AugmentedAttitudeSRUKF as AugmentedAttitudeSRUKF
 from .estimator import AugmentedAttitudeUKF as AugmentedAttitudeUKF
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
+from .actuators import Thruster as Thruster
 from .controllers import (
     Allocator as Allocator,
     AttitudeController as AttitudeController,

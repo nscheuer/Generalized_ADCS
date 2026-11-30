@@ -26,6 +26,7 @@ from .ADCS_subsystem import (
 )
 from .ADCS_subsystem import (
     ReactionWheel as ReactionWheel,
+    Thruster as Thruster,
 )
 from .OBC_subsystem import (
     FDIR as FDIR,

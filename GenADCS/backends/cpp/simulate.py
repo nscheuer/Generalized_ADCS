@@ -27,14 +27,14 @@ def _to_cpp_sensor(sensor, sensors_mod):
     elif name == "CoarseSunSensor":
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.fov_half_angle, sensor.saturation_value,
-            sensor.noise_std, sensor.bias, sensor.sensitivity,
+            sensor.normal, sensor.sensitivity, sensor.saturation_value,
+            sensor.noise_variance, sensor.bias, sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
     elif name in ("FineSunSensor", "FineEarthSensor"):
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.fov_half_angles, sensor.noise, sensor.bias,
+            sensor.noise, sensor.bias, sensor.fov_half_angles,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
     elif name == "GNSS":
@@ -45,7 +45,9 @@ def _to_cpp_sensor(sensor, sensors_mod):
     elif name == "AutonomousStarTracker":
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.fov_half_angle, sensor.noise,
+            sensor.saturation_value, sensor.noise, sensor.bias,
+            fov_half_angle=sensor.fov_half_angle,
+            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
     else:
         raise TypeError(f"unsupported sensor {name!r}")

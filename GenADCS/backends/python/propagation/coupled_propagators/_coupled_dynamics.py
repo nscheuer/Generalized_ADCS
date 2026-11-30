@@ -52,7 +52,12 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
     IGRF14,
     igrf14_field_inertial_tesla,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem import ReactionWheel
+from GenADCS.backends.python.hardware.ADCS_subsystem import ReactionWheel, Thruster
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
+    thruster_body_torque,
+    thruster_direction_with_misalignment,
+    thruster_inertial_force,
+)
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
@@ -103,6 +108,10 @@ class _Runtime(NamedTuple):
     mtq_axes: np.ndarray
     mtq_max_dipole: np.ndarray
     dipole_commands: np.ndarray
+    thruster_axes: np.ndarray
+    thruster_arms: np.ndarray
+    thruster_thrust: np.ndarray
+    thruster_enabled: np.ndarray
 
 
 @njit(cache=True, inline="always")
@@ -187,6 +196,10 @@ def _force_acceleration(
         acceleration += lunisolar_acceleration(
             position, sun, moon, SUN_MU_M3_S2, MOON_MU_M3_S2
         )
+    if p.thruster_axes.shape[0] > 0:
+        force += thruster_inertial_force(
+            q, p.thruster_axes, p.thruster_thrust, p.thruster_enabled
+        )
     return acceleration + force / p.mass
 
 
@@ -223,6 +236,10 @@ def _body_torque(
         )
     if p.gravity_gradient:
         torque += static_gravity_gradient_torque(position, q, p.inertia, p.mu)
+    if p.thruster_axes.shape[0] > 0:
+        torque += thruster_body_torque(
+            p.thruster_axes, p.thruster_arms, p.thruster_thrust, p.thruster_enabled
+        )
     if p.residual_dipole or p.dipole_commands.size > 0:
         if p.residual_dipole:
             torque += static_residual_dipole_torque(p.dipole, field, q)
@@ -569,6 +586,34 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         np.array([m.max_dipole for m in mtqs], dtype=np.float64)
     )
     dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
+    thrusters = satellite.adcs.thrusters
+    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
+    if thrusters:
+        for thr in thrusters:
+            if not isinstance(thr, Thruster):
+                raise TypeError("thrusters must be Thruster instances")
+        thruster_axes = np.ascontiguousarray(
+            np.vstack(
+                [
+                    thruster_direction_with_misalignment(thr.orientation, thr.misalignment)
+                    for thr in thrusters
+                ]
+            )
+        )
+        thruster_arms = np.ascontiguousarray(
+            np.array([thr.position for thr in thrusters], dtype=np.float64) - com
+        )
+        thruster_thrust = np.ascontiguousarray(
+            np.array([max(0.0, thr.thrust + thr.bias) for thr in thrusters], dtype=np.float64)
+        )
+        thruster_enabled = np.ascontiguousarray(
+            np.array([thr.enabled for thr in thrusters], dtype=np.bool_)
+        )
+    else:
+        thruster_axes = np.zeros((0, 3), dtype=np.float64)
+        thruster_arms = np.zeros((0, 3), dtype=np.float64)
+        thruster_thrust = np.zeros(0, dtype=np.float64)
+        thruster_enabled = np.zeros(0, dtype=np.bool_)
     return _Runtime(
         mu,
         radius,
@@ -607,6 +652,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         mtq_axes,
         mtq_max_dipole,
         dipole_commands,
+        thruster_axes,
+        thruster_arms,
+        thruster_thrust,
+        thruster_enabled,
     )
 
 

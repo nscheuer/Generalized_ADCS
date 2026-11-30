@@ -17,7 +17,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-BACKEND = "Rust"  # "Python", "C", or "Rust"
+BACKEND = "C"  # "Python", "C", or "Rust"
 
 from GenADCS import (
     ADCSSubsystem,

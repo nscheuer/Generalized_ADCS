@@ -197,6 +197,13 @@ def from_satellite(satellite, backend=None):
              **{name: float(getattr(device, name)) for name in ("max_dipole", "noise", "bias")}}
             for device in adcs.magnetorquers
         ],
+        "thrusters": [
+            {**{name: _values(getattr(device, name)) for name in ("position", "orientation", "misalignment")},
+             **{name: float(getattr(device, name)) for name in ("thrust", "isp", "noise", "bias")},
+             "enabled": bool(getattr(device, "enabled", True)),
+             "name": getattr(device, "name", None)}
+            for device in (getattr(adcs, "thrusters", None) or ())
+        ],
         "adcs_N": int(getattr(adcs, "N", 1)),
         "sensors": ([_cpp_sensor_config(sensor) for sensor in adcs.sensors]
                     if backend in ("C", "Rust") or type(satellite).__module__.startswith("GenADCS.backends.cpp")
@@ -237,7 +244,15 @@ def to_satellite(config, backend):
         device["position"], device["orientation"], device["max_dipole"],
         device["misalignment"], device.get("noise", 0.0), device.get("bias", 0.0))
         for device in config["magnetorquers"]]
-    adcs = hardware.ADCSSubsystem(wheels, magnetorquers)
+    if hasattr(hardware, "Thruster"):
+        thrusters = [hardware.Thruster(
+            device["position"], device["orientation"], device["thrust"],
+            device["isp"], device["misalignment"], device.get("noise", 0.0),
+            device.get("bias", 0.0), device.get("enabled", True), device.get("name"))
+            for device in config.get("thrusters", [])]
+        adcs = hardware.ADCSSubsystem(wheels, magnetorquers, thrusters)
+    else:
+        adcs = hardware.ADCSSubsystem(wheels, magnetorquers)
     if backend in ("C", "Rust"):
         adcs.N = config.get("adcs_N", 1)
         sensors = []

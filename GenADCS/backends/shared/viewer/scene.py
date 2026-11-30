@@ -57,6 +57,7 @@ def build_scene(satellite: Any, model: Optional[str | Path] = None) -> Dict[str,
     adcs = getattr(satellite, "adcs", None)
     wheels = list(getattr(adcs, "reaction_wheels", None) or ())
     mtqs = list(getattr(adcs, "magnetorquers", None) or ())
+    thrusters = list(getattr(adcs, "thrusters", None) or ())
 
     actuators: List[Dict[str, Any]] = []
     for idx, (aid, rw) in enumerate(zip(_ids(wheels, "rw"), wheels)):
@@ -83,6 +84,19 @@ def build_scene(satellite: Any, model: Optional[str | Path] = None) -> Dict[str,
             "axis_body": _unit(mtq.orientation),
             "u_max": float(mtq.max_dipole),
             "enabled": bool(getattr(mtq, "enabled", True)),
+            "node": None,
+        })
+    for t_idx, (aid, thr) in enumerate(zip(_ids(thrusters, "thruster"), thrusters)):
+        actuators.append({
+            "id": aid,
+            "index": len(wheels) + len(mtqs) + t_idx,
+            "thruster_index": t_idx,
+            "type": "thruster",
+            "position_body_m": np.asarray(thr.position, dtype=float),
+            "axis_body": _unit(thr.orientation),
+            "thrust_N": float(thr.thrust),
+            "isp_s": float(thr.isp),
+            "enabled": bool(getattr(thr, "enabled", True)),
             "node": None,
         })
 

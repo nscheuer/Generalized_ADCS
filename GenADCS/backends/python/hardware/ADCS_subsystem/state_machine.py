@@ -147,11 +147,12 @@ def compile_actuator_masks(
     spec: Mapping[object, bool] | None,
     reaction_wheels: Sequence[object],
     magnetorquers: Sequence[object],
+    thrusters: Sequence[object] = (),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compile an actuator enable/disable dict into ``(rw_mask, mtq_mask)``."""
     rw_mask = np.full(len(reaction_wheels), -1, dtype=np.int8)
     mtq_mask = np.full(len(magnetorquers), -1, dtype=np.int8)
-    if not spec or (not reaction_wheels and not magnetorquers):
+    if not spec or (not reaction_wheels and not magnetorquers and not thrusters):
         return rw_mask, mtq_mask
     for key, val in spec.items():
         matched = False
@@ -176,9 +177,40 @@ def compile_actuator_masks(
             ):
                 mtq_mask[i] = code
                 matched = True
+        for i, thr in enumerate(thrusters):
+            is_indexed = isinstance(key, tuple) and key == ("thruster", i)
+            if is_indexed or (
+                not isinstance(key, int)
+                and _matches_device(
+                    key, i, thr, ("*", "all", "actuators", "thrusters", "Thruster")
+                )
+            ):
+                matched = True
         if not matched:
             raise ValueError(f"unknown actuator reference in state machine: {key!r}")
     return rw_mask, mtq_mask
+
+
+def compile_thruster_mask(
+    spec: Mapping[object, bool] | None,
+    thrusters: Sequence[object],
+) -> np.ndarray:
+    """Compile a thruster enable/disable dict into an int8 mask."""
+    mask = np.full(len(thrusters), -1, dtype=np.int8)
+    if not spec or not thrusters:
+        return mask
+    for key, val in spec.items():
+        code = np.int8(1 if val else 0)
+        for i, thr in enumerate(thrusters):
+            is_indexed = isinstance(key, tuple) and key == ("thruster", i)
+            if is_indexed or (
+                not isinstance(key, int)
+                and _matches_device(
+                    key, i, thr, ("*", "all", "actuators", "thrusters", "Thruster")
+                )
+            ):
+                mask[i] = code
+    return mask
 
 
 @njit(cache=True, inline="always")
@@ -249,6 +281,7 @@ class ADCSSMRuntime(NamedTuple):
     mode_sensor_mask: np.ndarray
     mode_rw_mask: np.ndarray
     mode_mtq_mask: np.ndarray
+    mode_thruster_mask: np.ndarray
     # Standalone timeline (terminated by inf / -1):
     tl_times: np.ndarray
     tl_modes: np.ndarray
@@ -268,6 +301,7 @@ def prepare_adcs_sm(
     sensors: Sequence[object] = (),
     reaction_wheels: Sequence[object] = (),
     magnetorquers: Sequence[object] = (),
+    thrusters: Sequence[object] = (),
 ) -> ADCSSMRuntime:
     """Flatten ``ADCSStateMachine`` into Numba arrays."""
     if goal_table is None:
@@ -277,6 +311,7 @@ def prepare_adcs_sm(
     n_sensors = len(sensors)
     n_rw = len(reaction_wheels)
     n_mtq = len(magnetorquers)
+    n_thr = len(thrusters)
     if adcs_sm is None:
         g_kinds, g_params, g_names = goal_table.to_arrays()
         return ADCSSMRuntime(
@@ -287,6 +322,7 @@ def prepare_adcs_sm(
             mode_sensor_mask=np.full((1, n_sensors), -1, dtype=np.int8),
             mode_rw_mask=np.full((1, n_rw), -1, dtype=np.int8),
             mode_mtq_mask=np.full((1, n_mtq), -1, dtype=np.int8),
+            mode_thruster_mask=np.full((1, n_thr), -1, dtype=np.int8),
             tl_times=np.array([np.inf], dtype=np.float64),
             tl_modes=np.array([-1], dtype=np.int64),
             tl_goals=np.array([-1], dtype=np.int64),
@@ -304,6 +340,7 @@ def prepare_adcs_sm(
     mode_sensor_mask = np.full((n_modes, n_sensors), -1, dtype=np.int8)
     mode_rw_mask = np.full((n_modes, n_rw), -1, dtype=np.int8)
     mode_mtq_mask = np.full((n_modes, n_mtq), -1, dtype=np.int8)
+    mode_thruster_mask = np.full((n_modes, n_thr), -1, dtype=np.int8)
     for idx, m in enumerate(adcs_sm.modes):
         mode_default_goal[idx] = goal_table.register(m.goal)
         if isinstance(m.controller, Controller):
@@ -316,9 +353,12 @@ def prepare_adcs_sm(
         if m.sensors:
             mode_sensor_mask[idx] = compile_sensor_mask(m.sensors, sensors)
         if m.actuators:
-            rw_m, mtq_m = compile_actuator_masks(m.actuators, reaction_wheels, magnetorquers)
+            rw_m, mtq_m = compile_actuator_masks(
+                m.actuators, reaction_wheels, magnetorquers, thrusters
+            )
             mode_rw_mask[idx] = rw_m
             mode_mtq_mask[idx] = mtq_m
+            mode_thruster_mask[idx] = compile_thruster_mask(m.actuators, thrusters)
 
     sorted_tl = sorted(adcs_sm.timeline, key=lambda item: item[0])
     tl_times = np.empty(len(sorted_tl) + 1, dtype=np.float64)
@@ -345,6 +385,7 @@ def prepare_adcs_sm(
         mode_sensor_mask=mode_sensor_mask,
         mode_rw_mask=mode_rw_mask,
         mode_mtq_mask=mode_mtq_mask,
+        mode_thruster_mask=mode_thruster_mask,
         tl_times=tl_times,
         tl_modes=tl_modes,
         tl_goals=tl_goals,

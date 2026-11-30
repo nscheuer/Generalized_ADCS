@@ -156,6 +156,8 @@ func sample(ts: float) -> Dictionary:
 			out[opt] = value(opt, ts)
 	if has("user_sensor_active"):
 		out["user_sensor_active"] = get_row("user_sensor_active", k)
+	if has("user_thruster_active"):
+		out["user_thruster_active"] = get_row("user_thruster_active", k)
 	return out
 
 
