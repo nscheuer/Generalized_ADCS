@@ -1,0 +1,79 @@
+@startuml
+' Which solver holds which propagator, and the two paths simulate() takes.
+' Source: GenADCS/backends/python/solver/*.py, propagation/**, simulate.py
+left to right direction
+hide empty members
+hide circle
+
+class Solver {
+  dynamics : DynamicsConfig
+  orbital : OrbitalSolver | None
+  attitude : AttitudeSolver | None
+  coupled : CoupledSolver | None
+  tf : float | None
+  progress : bool
+}
+note top of Solver
+  Give either <b>coupled</b>, or both
+  <b>orbital</b> and <b>attitude</b> (same dt).
+end note
+
+package "Coupled path: orbit and attitude integrated together" {
+  class CoupledSolver {
+    propagator
+    tf : float
+    progress : bool
+    dt  <i>(from propagator)</i>
+  }
+  class CoupledRK4Propagator {
+    dt
+  }
+  class CoupledDOP853Propagator {
+    dt  <i>first step</i>
+    rtol, atol
+    max_step, min_step
+  }
+}
+
+package "Split path: orbit and attitude stepped separately" {
+  class OrbitalSolver {
+    propagator
+  }
+  class AttitudeSolver {
+    propagator
+  }
+  class KeplerianOrbitalPropagator {
+    dt
+  }
+  class SGP4OrbitalPropagator <<not implemented>> {
+    dt, tle
+  }
+  class RK4AttitudePropagator {
+    dt
+  }
+  class ReferenceAttitudePropagator {
+    dt
+    mode  <i>nadir, along-track, sun</i>
+  }
+  class AdaptiveRK45AttitudePropagator <<not implemented>> {
+    dt, rtol, atol
+  }
+}
+
+Solver o-- CoupledSolver
+Solver o-- OrbitalSolver
+Solver o-- AttitudeSolver
+CoupledSolver --> "1" CoupledRK4Propagator : fixed step
+CoupledSolver --> "1" CoupledDOP853Propagator : adaptive
+OrbitalSolver --> KeplerianOrbitalPropagator
+OrbitalSolver ..> SGP4OrbitalPropagator
+AttitudeSolver --> RK4AttitudePropagator
+AttitudeSolver --> ReferenceAttitudePropagator : prescribed\nattitude
+AttitudeSolver ..> AdaptiveRK45AttitudePropagator
+
+legend bottom left
+  simulate() runs the split path in
+  simulate_uncoupled(): Keplerian orbit
+  plus RK4 or Reference attitude only.
+endlegend
+@enduml

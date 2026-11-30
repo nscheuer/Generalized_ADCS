@@ -1,0 +1,119 @@
+@startuml
+' How the two state machines are configured.
+' Source: GenADCS/backends/python/hardware/{satellite.py, OBC_subsystem/, ADCS_subsystem/state_machine.py}
+hide empty members
+hide circle
+left to right direction
+
+package "Satellite" {
+  class Satellite {
+    geometry : SatelliteGeometry
+    adcs : ADCSSubsystem
+    obc : OBCSubsystem | None
+  }
+}
+
+package "OBC (mission level)" {
+  class OBCSubsystem {
+    state_machine : OBCStateMachine
+    fdir : FDIR | None
+    N : int  <i>runs every N steps</i>
+    timeline : [(t, command[, goal])]
+  }
+  class OBCStateMachine {
+    initial : str
+    modes : list[Mode]
+    transitions : list[Transition]
+    timeline : [(t, command[, goal])]
+  }
+  class Mode {
+    name : str
+    submodes : list[Mode]
+    initial_submode : str
+    duration : float | None
+    auto_target : str | None
+    bindings : {"adcs", "sensors", "actuators"}
+  }
+  class Transition {
+    source : str  <i>"*", "parent.*", parent or leaf</i>
+    target : str
+    trigger : Trigger
+    priority : int
+  }
+  abstract class Trigger
+  class Telecommand {
+    command : str
+    goal, sensors, actuators
+  }
+  class InFOV {
+    lat, lon, alt
+    max_off_nadir_deg
+    negate  <i>use ~InFOV(...)</i>
+  }
+  class Completion
+  class After {
+    duration : float
+  }
+  class FDIRTriggered {
+    monitor : str | None
+  }
+  class FDIR {
+    monitors : list[FDIRMonitor]
+    safe_mode : str
+  }
+  abstract class FDIRMonitor {
+    name : str
+  }
+  class AngularRateMonitor {
+    max_rate : float
+    target_mode : str | None
+  }
+}
+
+package "ADCS (pointing level)" {
+  class ADCSSubsystem {
+    sensors, reaction_wheels, magnetorquers
+    estimator
+    controller  <i>default</i>
+    state_machine : ADCSStateMachine
+    N : int  <i>runs every N steps</i>
+  }
+  class ADCSStateMachine {
+    initial : str
+    modes : list[ADCSMode]
+    timeline : [(t, mode name | Goal)]
+  }
+  class ADCSMode {
+    name : str
+    goal : Goal
+    controller : Controller
+    sensors : {device: on/off}
+    actuators : {device: on/off}
+  }
+}
+
+Satellite *-- OBCSubsystem
+Satellite *-- ADCSSubsystem
+OBCSubsystem *-- OBCStateMachine
+OBCSubsystem *-- FDIR
+OBCStateMachine *-- "1..*" Mode
+Mode *-- "0..*" Mode : submodes
+OBCStateMachine *-- "0..*" Transition
+Transition --> Trigger
+Trigger <|-- Telecommand
+Trigger <|-- InFOV
+Trigger <|-- Completion
+Trigger <|-- After
+Trigger <|-- FDIRTriggered
+FDIR *-- "1..*" FDIRMonitor
+FDIRMonitor <|-- AngularRateMonitor
+ADCSSubsystem *-- ADCSStateMachine
+ADCSStateMachine *-- "1..*" ADCSMode
+Mode ..> ADCSMode : "adcs" binding\nselects mode or goal
+
+note bottom of FDIRTriggered
+  Never fires on its own. It only chooses
+  where FDIR sends the satellite when a
+  monitor trips in the source mode.
+end note
+@enduml

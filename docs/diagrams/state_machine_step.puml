@@ -1,0 +1,46 @@
+@startuml
+' What the OBC and ADCS state machines do on one simulation step.
+' Source: GenADCS/backends/python/hardware/OBC_subsystem/runtime.py (_step_obc_core),
+'         hardware/ADCS_subsystem/state_machine.py (step_adcs_sm),
+'         propagation/uncoupled.py (OBC to ADCS coupling)
+start
+if (step is a multiple of obc.N?) then (yes)
+  partition "OBC state machine" {
+    if (FDIR monitor trips?\n(e.g. body rate > max_rate)) then (yes)
+      :Enter FDIRTriggered target,\nmonitor target_mode\nor FDIR.safe_mode;
+      note right: The other checks are\nskipped this step.
+    else (no)
+      :Telecommands due on the timeline
+      fire the matching Telecommand transition;
+      :Completion / After fire when the
+      mode's duration has run out
+      (or move to auto_target);
+      :InFOV / ~InFOV checks on the
+      mode reached so far;
+    endif
+    :Pending ADCS command =\nnew mode's "adcs" binding\n(mode name and/or goal);
+  }
+else (no)
+endif
+if (step is a multiple of adcs.N?) then (yes)
+  partition "ADCS state machine" {
+    :Apply the OBC command
+    (mode first, then goal);
+    :Apply ADCS timeline entries
+    that are due;
+    :Switch sensors and actuators on/off:
+    ADCS mode, then OBC mode,
+    then the telecommand (last wins);
+  }
+else (no)
+endif
+:Controller of the active ADCS mode
+computes actuator commands;
+stop
+
+legend right
+  Within each trigger type, higher <b>priority</b>
+  transitions are tried first. The order of the
+  trigger types themselves is fixed.
+endlegend
+@enduml

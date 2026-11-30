@@ -1,0 +1,66 @@
+' Light theme, matching the Furo light palette in docs/source/conf.py.
+' render.py inserts this file after @startuml; diagram sources hold no colors.
+!pragma layout smetana
+skinparam backgroundColor transparent
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 13
+skinparam defaultFontColor #1f2328
+skinparam ArrowColor #3277c8
+skinparam ArrowFontColor #57606a
+skinparam ArrowFontSize 11
+skinparam ArrowThickness 1.2
+skinparam NoteBackgroundColor #fff3e4
+skinparam NoteBorderColor #e8a04f
+skinparam NoteFontColor #82400e
+skinparam TitleFontColor #174b86
+skinparam TitleFontSize 16
+skinparam LegendBackgroundColor #f6f8fa
+skinparam LegendBorderColor #d0d7de
+skinparam class {
+  BackgroundColor #edf5ff
+  BorderColor #79aee8
+  HeaderBackgroundColor #d9eaff
+  AttributeFontColor #1f2328
+  StereotypeFontColor #57606a
+}
+skinparam package {
+  BackgroundColor transparent
+  BorderColor #79aee8
+  FontColor #174b86
+}
+skinparam rectangle {
+  BackgroundColor #edf5ff
+  BorderColor #79aee8
+}
+skinparam component {
+  BackgroundColor #edf5ff
+  BorderColor #79aee8
+}
+skinparam activity {
+  BackgroundColor #edf5ff
+  BorderColor #79aee8
+  DiamondBackgroundColor #ffe3bf
+  DiamondBorderColor #dc791c
+  StartColor #0066cc
+  EndColor #0066cc
+  BarColor #0066cc
+}
+skinparam partition {
+  BorderColor #79aee8
+  FontColor #174b86
+}
+skinparam state {
+  BackgroundColor #edf5ff
+  BorderColor #79aee8
+  StartColor #0066cc
+  EndColor #0066cc
+}
+skinparam sequence {
+  ParticipantBackgroundColor #edf5ff
+  ParticipantBorderColor #79aee8
+  LifeLineBorderColor #79aee8
+  GroupBorderColor #79aee8
+  GroupBackgroundColor #d9eaff
+}

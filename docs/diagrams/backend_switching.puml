@@ -1,0 +1,30 @@
+@startuml
+' One model, three backends.
+' Source: GenADCS/backends/python/simulate.py (dispatch),
+'         GenADCS/backends/cpp/simulate.py, GenADCS/backends/rust/simulate_py.rs,
+'         GenADCS/backends/shared/simulationresult/record.py
+left to right direction
+
+rectangle "<b>Your model</b>\n<size:11>from GenADCS import ...</size>\n\nSatellite\nEnvironment\nDynamicsConfig\nState\nSolver / CoupledSolver" as model
+
+rectangle "<b>simulate(...,</b>\n<b>backend=...)</b>\n<size:11>backends/python/simulate.py</size>" as simulate
+
+rectangle "<b>Python</b>  <size:11>backend='Python'</size>\nNumba-compiled kernels,\nruns in-process" as py
+rectangle "<b>C++</b>  <size:11>backend='C' or 'cpp'</size>\nconverts the model to native\nclasses, runs the pybind11 core" as cpp
+rectangle "<b>Rust</b>  <size:11>backend='Rust' or 'rust'</size>\nconverts the State,\nruns the PyO3 core" as rs
+
+rectangle "<b>SimulationResult</b>\n<size:11>same format from every backend</size>\n\nsatellites['sat_000'].times_s\nsatellites['sat_000'].fields\n.save(path) / .load(path)" as result
+
+model --> simulate
+simulate --> py
+simulate --> cpp
+simulate --> rs
+py --> result
+cpp --> result
+rs --> result
+
+note bottom of simulate
+  Case-sensitive: lowercase
+  backend='python' is rejected.
+end note
+@enduml

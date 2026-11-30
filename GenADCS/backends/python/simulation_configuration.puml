@@ -1,44 +1,159 @@
 @startuml
-title GenADCS simulation configuration
-skinparam packageStyle rectangle
-skinparam classAttributeIconSize 0
+title GenADCS simulation configuration (Python backend API)
+left to right direction
+hide circle
+hide empty members
 hide empty methods
 
-package "GenADCS.backends.python.config" {
-  class SimulationConfig {
+class "simulate()" as simulate <<function>> {
+  satellite: Satellite
+  environment: Environment
+  dynamics: DynamicsConfig
+  state: State
+  solver: CoupledSolver | Solver
+  backend: "Python" | "C" | "cpp" | "Rust" | "rust"
+  resultsformat: ResultsFormat | None
+  seed: int = 0
+  --
+  returns SimulationResult
+}
+
+package "config" {
+  class SimulationConfig <<not an input to simulate()>> {
     satellite: Satellite
     environment: Environment
     state: State
-    state_record: structured NumPy array
-    julian_date: float
     propagator: Propagator
     solver: Solver
     backend: Python | C | Rust | JAX
+    state_record: structured NumPy array
+    julian_date: float
   }
-
   class DynamicsConfig {
-    drag_torque: bool
-    srp_torque: bool
-    residual_dipole_torque: bool
-    gravity_gradient_torque: bool
-    drag_force: bool
-    srp_force: bool
-    j2_force: bool
-    j3_force: bool
-    j4_force: bool
-    j5_force: bool
-    j6_force: bool
-    third_body_forces: bool
+    forces: list[force model]
+    torques: list[torque model]
   }
 }
 
-package "GenADCS.backends.python.hardware" {
+package "dynamics" {
+  class ZonalForceModel <<force>>
+  class LunisolarForceModel <<force>>
+  class ProjectedAreaDragForceModel <<force>>
+  class ProjectedAreaSRPForceModel <<force>>
+  class ProjectedAreaDragTorqueModel <<torque>>
+  class ProjectedAreaSRPTorqueModel <<torque>>
+  class StaticGravityGradientModel <<torque>>
+  class StaticResidualDipoleModel <<torque>>
+}
+
+package "solver" {
+  class Solver {
+    dynamics: DynamicsConfig
+    orbital: OrbitalSolver | None
+    attitude: AttitudeSolver | None
+    coupled: CoupledSolver | None
+    tf: float | None
+    progress: bool
+    progress_chunk_steps: int
+  }
+  class CoupledSolver {
+    propagator
+    tf: float
+    progress: bool
+    progress_chunk_steps: int
+    dt {read-only}
+    step()
+  }
+  class OrbitalSolver {
+    propagator
+    dt {read-only}
+  }
+  class AttitudeSolver {
+    propagator
+    dt {read-only}
+  }
+}
+
+package "propagation" {
+  class Propagator {
+    attitude | orbital | coupled
+  }
+  class CoupledRK4Propagator {
+    dt
+  }
+  class CoupledDOP853Propagator {
+    dt
+    rtol
+    atol
+    max_step
+    min_step
+  }
+  class KeplerianOrbitalPropagator {
+    dt
+  }
+  class SGP4OrbitalPropagator <<not implemented>> {
+    dt
+    tle
+  }
+  class RK4AttitudePropagator {
+    dt
+  }
+  class AdaptiveRK45AttitudePropagator <<not implemented>> {
+    dt
+    rtol
+    atol
+  }
+  class ReferenceAttitudePropagator {
+    dt
+    mode: nadir | along-track | sun
+  }
+}
+
+package "state" {
+  class State {
+    attitude: AttitudeState
+    orbit: OrbitalState
+    internal: InternalState
+    to_record()
+    from_record()
+  }
+  class AttitudeState {
+    orientation: Quaternion | array
+    rates
+  }
+  class OrbitalState {
+    position
+    velocity
+    julian_date
+    ephemeris: EphemerisModel | None
+    from_cartesian()
+    from_keplerian()
+  }
+  class InternalState {
+    wheel_momentum
+  }
+  class WheelMomentumState
+}
+
+class "NumPy state record" as StateRecord <<structured array>> {
+  quaternion: float64[4]
+  rates: float64[3]
+  position: float64[3]
+  velocity: float64[3]
+  momentum: float64[number_of_wheels]
+}
+
+package "hardware" {
   class Satellite {
     geometry: SatelliteGeometry
     adcs: ADCSSubsystem
+    obc: OBCSubsystem | None
     state_machine: StateMachine
   }
-  class StateMachine <<stub>>
+  class StateMachine <<not implemented>> {
+    mode
+    update()
+  }
 
   package "satellite_geometry" {
     class SatelliteGeometry {
@@ -62,69 +177,117 @@ package "GenADCS.backends.python.hardware" {
     class ADCSSubsystem {
       reaction_wheels: list[ReactionWheel]
       magnetorquers: list[Magnetorquer]
+      sensors: list[Sensor]
+      N: int
+      estimator: AttitudeEstimator | None
+      state_machine: ADCSStateMachine | None
+      controller: Controller | None
     }
     class ReactionWheel {
       position
       orientation
-      misalignment
       rotational_inertia
       max_torque
       max_momentum
-      effects: ordered list[Noise | Bias]
+      misalignment
+      noise
+      bias
+      enabled
+      name
     }
     class Magnetorquer {
       position
       orientation
-      misalignment
       max_dipole
-      effects: ordered list[Noise | Bias]
+      misalignment
+      noise
+      bias
+      enabled
+      name
+    }
+    class ADCSStateMachine {
+      initial: str
+      modes: list[ADCSMode]
+      timeline
+    }
+    abstract class Controller <<ABC>>
+    note bottom of Controller
+      Subclasses: NoController, BDot, BCross,
+      Lovera, MagSpin, Wisniewski, AttitudeController
+    end note
+    class AttitudeEstimator
+    note bottom of AttitudeEstimator
+      Subclasses: AttitudeEKF, AttitudeMEKF,
+      AttitudeBatchedUKF, AttitudeSequentialUKF,
+      AttitudeSequentialSRUKF, AugmentedAttitudeMEKF,
+      AugmentedAttitudeUKF, AugmentedAttitudeSRUKF
+    end note
+    package "sensors" {
+      class Sensor
+      class Gyroscope
+      class Magnetometer
+      class AutonomousStarTracker
+      class CoarseSunSensor
+      class FineSunSensor
+      class FineEarthSensor
+      class GNSS
+      class Accelerometer
+    }
+  }
+
+  package "OBC_subsystem" {
+    class OBCSubsystem {
+      state_machine: StateMachine | None
+      fdir: FDIR | None
+      N: int
+      timeline
+    }
+    class "StateMachine" as OBCStateMachine {
+      initial: str
+      modes: list[Mode]
+      transitions: list[Transition]
+      timeline
+    }
+    class FDIR {
+      monitors: list[FDIRMonitor]
+      safe_mode: str
     }
   }
 }
 
-package "GenADCS.backends.python.noise" {
-  abstract class Noise
-  class GaussianWhiteNoise
-  class UniformNoise
-  class GaussMarkovNoise
-  class FlickerNoise
-  class QuantizationNoise
-}
-
-package "GenADCS.backends.python.bias" {
-  abstract class Bias
-  class FixedBias
-  class RandomWalkBias
-  class LinearDrift
-  class ScaleFactorError
-}
-
-package "GenADCS.backends.python.environment" {
+package "environment" {
   class Environment {
     planetary_body: PlanetaryBody
-    atmosphere: AtmosphericModel
-    magnetic_field: MagneticFieldModel
-    j_gravity: JGravityModel
-    ephemeris: EphemerisModel
+    atmosphere: AtmosphericModel | None
+    magnetic_field: MagneticFieldModel | None
+    j_gravity: JGravityModel | None
+    ephemeris: EphemerisModel | None
   }
 
   package "planetary_body" {
-    abstract class PlanetaryBody
+    class PlanetaryBody {
+      name
+      gravitational_parameter
+      reference_radius
+    }
     class Earth
   }
   package "atmosphere" {
-    abstract class AtmosphericModel
+    class AtmosphericModel
     class NRLMSISE00
   }
   package "magnetic_field_model" {
-    abstract class MagneticFieldModel
+    class MagneticFieldModel
     class WMM
     class IGRF14
-    class CHAOS8
+    class CHAOS8 {
+      include_static
+    }
   }
   package "gravity" {
     class JGravityModel {
-      degrees: tuple[2, 3, 4, 5, 6]
+      degrees: subset of (2, 3, 4, 5, 6)
+      coefficients
     }
     class J2
     class J3
@@ -133,178 +296,116 @@ package "GenADCS.backends.python.environment" {
     class J6
   }
   package "ephemeris" {
-    abstract class EphemerisModel
-    class DE421
+    class EphemerisModel
+    class DE421 {
+      filepath
+    }
   }
 }
 
-package "GenADCS.backends.python.state" {
-  class State <<input/output only>> {
-    attitude: AttitudeState
-    orbit: OrbitalState
-    internal: InternalState
-    to_record()
-    from_record()
+package "noise" {
+  class Noise
+  class GaussianWhiteNoise
+  class UniformNoise
+  class GaussMarkovNoise
+  class FlickerNoise
+  class QuantizationNoise
+}
+
+package "bias" {
+  class Bias
+  class FixedBias
+  class RandomWalkBias
+  class LinearDrift
+  class ScaleFactorError
+}
+
+package "helpers" {
+  class ResultsFormat <<frozen>> {
+    N: int
+    one bool flag per recorded output
   }
-  class AttitudeState <<input/output only>> {
-    orientation
-    rates
+  package "math.rotations" {
+    class Quaternion {
+      stored: scalar-first Hamilton, q_B<-I
+      input convention: Hamilton | JPL
+    }
+    class DCM {
+      matrix: 3x3, q_B<-I
+    }
+    class RotationParameter
+    class Rodriguez_Parameters
+    class Modified_Rodriguez_Parameters {
+      automatic shadow-set switching
+    }
   }
-  class OrbitalState <<input/output only>> {
-    position | keplerian_elements
-    velocity
-    julian_date
-  }
-  class InternalState <<input/output only>> {
-    wheel_momentum
+  class "math function modules" as MathModules <<Numba kernels, not classes>> {
+    rotations.quaternion: algebra, conversions, interpolation
+    derivatives, dynamics, vector
+    frames, time
   }
 }
 
-class "NumPy state record" as StateRecord <<structured array>> {
-  quaternion: float64[4]
-  rates: float64[3]
-  position: float64[3]
-  velocity: float64[3]
-  momentum: float64[number_of_wheels]
-}
-
-package "GenADCS.backends.python.helpers.math" {
-  class DCM <<input/output only>> {
-    matrix: 3x3
-    frame: q_B_from_I
-    active rotation
+package "shared.simulationresult" {
+  class SimulationResult {
+    epoch_jd: float
+    N: int
+    backend: str
+    satellites: dict[str, SatelliteResult]
+    save()
+    load()
   }
-  class Quaternion {
-    internal storage: scalar-first Hamilton
-    frame: q_B_from_I
-    convention input/output: Hamilton | JPL
-    active rotation
-  }
-  class Rodriguez_Parameters <<input/output only>> {
-    parameters: 3-vector
-    singular at 180 degrees
-  }
-  class Modified_Rodriguez_Parameters <<input/output only>> {
-    parameters: 3-vector
-    automatic shadow-set switching
-  }
-  class QuaternionAlgebra <<numba.njit kernels>>
-  class Rotations <<numba.njit kernels>>
-  class FrameTransforms <<numba.njit kernels>>
-  class QuaternionDerivatives <<numba.njit kernels>>
-  class RigidBodyDynamics <<numba.njit kernels>>
-  class VectorOperations <<numba.njit kernels>>
-  class QuaternionInterpolation <<numba.njit kernels>>
-}
-
-package "GenADCS.backends.python.propagation" {
-  class Propagator {
-    attitude | orbital | coupled
-  }
-  class CoupledRK4Propagator {
-    dt
-  }
-  class CoupledDOP853Propagator {
-    dt
-    rtol
-    atol
-  }
-  abstract class KeplerianOrbitalPropagator <<stub>> {
-    dt
-  }
-  abstract class SGP4OrbitalPropagator <<stub>> {
-    dt
-    tle
-  }
-  abstract class RK4AttitudePropagator <<stub>> {
-    dt
-  }
-  abstract class AdaptiveRK45AttitudePropagator <<stub>> {
-    dt
-    rtol
-    atol
+  class SatelliteResult {
+    times_s
+    fields: dict[str, array]
+    satellite_config: dict
+    to_satellite()
   }
 }
 
-package "GenADCS.backends.python.solver" {
-  class Solver {
-    dynamics: DynamicsConfig
-    orbital: OrbitalSolver | null
-    attitude: AttitudeSolver | null
-    coupled: CoupledSolver | null
-  }
-  class OrbitalSolver {
-    propagator: KeplerianOrbitalPropagator | SGP4OrbitalPropagator
-    dt
-  }
-  class AttitudeSolver {
-    propagator: RK4AttitudePropagator | AdaptiveRK45AttitudePropagator
-    dt
-  }
-  class CoupledSolver {
-    propagator: CoupledRK4Propagator | CoupledDOP853Propagator
-    dt
-  }
-}
+simulate ..> ResultsFormat
+simulate ..> SimulationResult : returns
 
-class "simulate(satellite, environment, dynamics, state, solver, backend)" as simulate
+DynamicsConfig o-- ZonalForceModel : forces
+DynamicsConfig o-- LunisolarForceModel : forces
+DynamicsConfig o-- ProjectedAreaDragForceModel : forces
+DynamicsConfig o-- ProjectedAreaSRPForceModel : forces
+DynamicsConfig o-- ProjectedAreaDragTorqueModel : torques
+DynamicsConfig o-- ProjectedAreaSRPTorqueModel : torques
+DynamicsConfig o-- StaticGravityGradientModel : torques
+DynamicsConfig o-- StaticResidualDipoleModel : torques
 
-SimulationConfig *-- Satellite
-SimulationConfig *-- Environment
-SimulationConfig *-- State
-SimulationConfig *-- StateRecord
-State *-- AttitudeState
-State *-- OrbitalState
-State *-- InternalState
-State ..> StateRecord : converts at boundary
-SimulationConfig *-- Propagator
-SimulationConfig *-- Solver
 Solver *-- DynamicsConfig
 Solver o-- OrbitalSolver : split mode
 Solver o-- AttitudeSolver : split mode
 Solver o-- CoupledSolver : coupled mode
-Propagator o-- CoupledRK4Propagator : coupled mode
-Propagator o-- CoupledDOP853Propagator : coupled mode
-Propagator o-- KeplerianOrbitalPropagator
-Propagator o-- SGP4OrbitalPropagator
-Propagator o-- RK4AttitudePropagator
-Propagator o-- AdaptiveRK45AttitudePropagator
+CoupledSolver --> CoupledRK4Propagator
+CoupledSolver --> CoupledDOP853Propagator
 OrbitalSolver --> KeplerianOrbitalPropagator
 OrbitalSolver --> SGP4OrbitalPropagator
 AttitudeSolver --> RK4AttitudePropagator
 AttitudeSolver --> AdaptiveRK45AttitudePropagator
-CoupledSolver --> CoupledRK4Propagator
-CoupledSolver --> CoupledDOP853Propagator
-simulate ..> Satellite
-simulate ..> Environment
-simulate ..> DynamicsConfig
-simulate ..> State
-simulate ..> CoupledSolver
+AttitudeSolver --> ReferenceAttitudePropagator
+
+State *-- AttitudeState
+State *-- OrbitalState
+State *-- InternalState
+InternalState <|-- WheelMomentumState
+State ..> StateRecord : converts at boundary
 
 Satellite *-- SatelliteGeometry
 Satellite *-- ADCSSubsystem
+Satellite o-- OBCSubsystem
 Satellite *-- StateMachine
 SatelliteGeometry *-- "0..*" SatellitePanel
 ADCSSubsystem *-- "0..*" ReactionWheel
 ADCSSubsystem *-- "0..*" Magnetorquer
-ReactionWheel o-- "0..* ordered" Noise : effects
-ReactionWheel o-- "0..* ordered" Bias : effects
-Magnetorquer o-- "0..* ordered" Noise : effects
-Magnetorquer o-- "0..* ordered" Bias : effects
-note right of Noise
-  Actuator effects are stored in one ordered list.
-  Noise and bias operations follow that list order.
-end note
-
-Noise <|-- GaussianWhiteNoise
-Noise <|-- UniformNoise
-Noise <|-- GaussMarkovNoise
-Noise <|-- FlickerNoise
-Noise <|-- QuantizationNoise
-Bias <|-- FixedBias
-Bias <|-- RandomWalkBias
-Bias <|-- LinearDrift
-Bias <|-- ScaleFactorError
+ADCSSubsystem *-- "0..*" Sensor
+ADCSSubsystem o-- AttitudeEstimator
+ADCSSubsystem o-- ADCSStateMachine
+ADCSSubsystem o-- Controller
+OBCSubsystem o-- OBCStateMachine
+OBCSubsystem o-- FDIR
 
 Environment *-- PlanetaryBody
 Environment o-- AtmosphericModel
@@ -323,26 +424,29 @@ JGravityModel <|-- J5
 JGravityModel <|-- J6
 EphemerisModel <|-- DE421
 
+Noise <|-- GaussianWhiteNoise
+Noise <|-- UniformNoise
+Noise <|-- GaussMarkovNoise
+Noise <|-- FlickerNoise
+Noise <|-- QuantizationNoise
+Bias <|-- FixedBias
+Bias <|-- RandomWalkBias
+Bias <|-- LinearDrift
+Bias <|-- ScaleFactorError
 
-Quaternion ..> QuaternionAlgebra
-Quaternion ..> Rotations
-Quaternion ..> FrameTransforms
-QuaternionDerivatives ..> Quaternion
-DCM ..> Quaternion : converts at API boundary
-Rodriguez_Parameters ..> Quaternion : converts at API boundary
-Modified_Rodriguez_Parameters ..> Quaternion : converts at API boundary
+RotationParameter <|-- Rodriguez_Parameters
+RotationParameter <|-- Modified_Rodriguez_Parameters
+Quaternion ..> MathModules
+DCM ..> Quaternion : converts
+RotationParameter ..> Quaternion : converts
 
-DynamicsConfig ..> Environment : selected force models
-DynamicsConfig ..> SatelliteGeometry : panel force/torque models
+SimulationResult *-- "1..*" SatelliteResult
 
-note bottom of SimulationConfig
-  Configure one propagator path:
-  coupled solver, or separate orbital and attitude solvers.
-  The backend is currently a configuration stub.
-end note
 
-note bottom of simulate
-  Entry point currently raises NotImplementedError.
-  Propagation and model calls are configuration stubs.
-end note
+
+simulate -[hidden]down- SimulationConfig
+DynamicsConfig -[hidden]down- Satellite
+SatelliteGeometry -[hidden]down- Environment
+Environment -[hidden]down- Noise
+SimulationResult -[hidden]down- Bias
 @enduml
