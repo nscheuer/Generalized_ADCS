@@ -19,6 +19,8 @@ var _end_materials: Array = []  ## [MeshInstance3D, surface, original override, 
 var _after_simulation := false
 var _translucent := false
 var model_rotation := Basis.IDENTITY
+var _sim_radius := 0.5  ## target bounding radius [m] from simulation geometry
+var _model_scale := 1.0
 
 
 ## Build from the scene description and the model files received as assets.
@@ -37,10 +39,13 @@ func build(scene: Dictionary, assets: Dictionary) -> void:
 				node.name = n.get_basename()
 				add_child(node)
 				lods.append(node)
+	var fallback := _panel_boxes(scene)
+	_sim_radius = maxf(_bounding_radius(fallback), 0.05)
+	_model_scale = 1.0
 	if not lods.is_empty():
 		source = "model"
+		fallback.queue_free()
 	else:
-		var fallback := _panel_boxes(scene)
 		add_child(fallback)
 		lods.append(fallback)
 		source = "panels" if not (scene.get("panels", []) as Array).is_empty() else "box"
@@ -58,7 +63,9 @@ func set_box(scene: Dictionary) -> void:
 	add_child(fallback)
 	lods.append(fallback)
 	source = "panels" if not (scene.get("panels", []) as Array).is_empty() else "box"
-	radius = maxf(_bounding_radius(fallback), 0.05)
+	_model_scale = 1.0
+	_sim_radius = maxf(_bounding_radius(fallback), 0.05)
+	radius = _sim_radius
 	average_color = Color(0.72, 0.72, 0.75)
 	_cache_end_materials()
 	choose_lod(1e9)
@@ -73,7 +80,9 @@ func set_catalog_model(path: String, label: String) -> bool:
 		return false
 	_clear_models()
 	node.name = label
-	node.transform = Transform3D(model_rotation, Vector3.ZERO)
+	var raw_radius := _bounding_radius(node)
+	_model_scale = (_sim_radius / raw_radius) if raw_radius > 0.0 else 1.0
+	node.transform = Transform3D(model_rotation.scaled(Vector3.ONE * _model_scale), Vector3.ZERO)
 	add_child(node)
 	lods.append(node)
 	source = "model"
@@ -88,7 +97,7 @@ func set_catalog_model(path: String, label: String) -> bool:
 func rotate_model_90(axis: Vector3) -> void:
 	model_rotation = Basis(axis.normalized(), PI * 0.5) * model_rotation
 	for l in lods:
-		l.transform = Transform3D(model_rotation, Vector3.ZERO)
+		l.transform = Transform3D(model_rotation.scaled(Vector3.ONE * _model_scale), Vector3.ZERO)
 	if not lods.is_empty():
 		radius = maxf(_bounding_radius(lods[0]), 0.05)
 

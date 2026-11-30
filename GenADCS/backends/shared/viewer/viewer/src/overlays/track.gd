@@ -23,6 +23,7 @@ var ground := false
 var _anchor := PackedFloat64Array()  ## GCRS (orbit) or ITRS (ground) metres
 var _t_ref := 0.0
 var _chunk := Vector2(INF, -INF)  ## time span the mesh covers
+var _built_rows := 0
 
 
 func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
@@ -77,15 +78,11 @@ func _point_at(store: RefCounted, t: float) -> PackedFloat64Array:
 
 
 func _rebuild(store: RefCounted, t: float, anchor: PackedFloat64Array) -> void:
-	var past := float(desc.get("past_s", 5400.0))
-	var future := float(desc.get("future_s", 1800.0))
-	var k0: int = store.locate(t - 2.0 * past)[0]
-	var k1: int = mini(store.locate(t + 2.0 * future)[0] + 1, store.n_rows - 1)
-	var row_dt: float = (store.t_max() - store.t_min()) / maxf(store.n_rows - 1.0, 1.0)
-	var span := past + future
-	var spacing := span / maxf(float(desc.get("samples", 600)), 2.0)
-	var stride := maxi(1, int(spacing / maxf(row_dt, 1e-9)))
-	var subdivisions := 8 if desc.has("samples") else 1
+	var k0 := 0
+	var k1 := store.n_rows - 1
+	var target_samples := maxi(int(desc.get("samples", 2000)), 600)
+	var stride := maxi(1, int(float(k1 - k0) / float(target_samples)))
+	var subdivisions := 4 if stride > 1 else 1
 	var verts := PackedVector3Array()
 	var uvs := PackedVector2Array()
 	_anchor = anchor
@@ -95,9 +92,6 @@ func _rebuild(store: RefCounted, t: float, anchor: PackedFloat64Array) -> void:
 		var next_k := mini(k + stride, k1)
 		var t0: float = store.t(k)
 		var t1: float = store.t(next_k)
-		# Subdivide each stored interval with Hermite interpolation. Four
-		# segments smooth the visible line without allocating thousands of
-		# vertices for every rebuild.
 		for j in subdivisions:
 			var ti: float = lerpf(t0, t1, float(j) / float(subdivisions))
 			var p := _point_at(store, ti)
@@ -116,8 +110,9 @@ func _rebuild(store: RefCounted, t: float, anchor: PackedFloat64Array) -> void:
 		arrays[Mesh.ARRAY_VERTEX] = verts
 		arrays[Mesh.ARRAY_TEX_UV] = uvs
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINE_STRIP, arrays)
+	current_mesh.clear_surfaces()
 	_chunk = Vector2(store.t(k0), store.t(k1))
-	_update_current_segment(store, t)
+	_built_rows = store.n_rows
 
 
 ## Replace only the short portion of the cached line around `t` with three
@@ -159,23 +154,17 @@ func update(ctx: Dictionary) -> void:
 		here = D.scale(D.unit(D.mat_vec(r_now, here)), R_EARTH + 3000.0)
 	var here_gcrs := D.mat_t_vec(r_now, here) if ground else here
 	var stale: bool = _anchor.is_empty() \
-		or (t - past < _chunk.x and _chunk.x > store.t_min()) \
-		or (t + future > _chunk.y and store.t_max() - _chunk.y > (past + future) / float(desc.get("samples", 600))) \
+		or store.n_rows > _built_rows \
 		or D.norm(D.sub(here, _anchor)) > ANCHOR_RATIO * D.norm(D.sub(here_gcrs, cam))
 	if stale:
 		_rebuild(store, t, here)
-	else:
-		_update_current_segment(store, t)
 	var m := D.transpose(r_now) if ground else PackedFloat64Array([1, 0, 0, 0, 1, 0, 0, 0, 1])
 	var k: float = ctx["world"].info.get("k_earth", 1.0)
 	var anchor_gcrs := D.mat_vec(m, _anchor)
 	mesh_node.transform = Transform3D(D.basis_from(m).scaled(Vector3.ONE * k), D.to_godot(D.scale(D.sub(anchor_gcrs, cam), k)))
 	current_mesh_node.transform = mesh_node.transform
-	mat.set_shader_parameter("t0", t - past - _t_ref)
-	mat.set_shader_parameter("t1", t + future - _t_ref)
-	var gap := (past + future) / maxf(float(desc.get("samples", 600)), 2.0)
-	mat.set_shader_parameter("gap0", t - gap - _t_ref)
-	mat.set_shader_parameter("gap1", t + gap - _t_ref)
-	current_mat.set_shader_parameter("t0", t - gap - _t_ref)
-	current_mat.set_shader_parameter("t1", t + gap - _t_ref)
+	mat.set_shader_parameter("t0", -1.0e30)
+	mat.set_shader_parameter("t1", 1.0e30)
+	mat.set_shader_parameter("gap0", 1.0e30)
+	mat.set_shader_parameter("gap1", -1.0e30)
 	info = {"k": k, "chunk": [_chunk.x, _chunk.y], "anchor_t": _t_ref}
