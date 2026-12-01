@@ -128,9 +128,9 @@ def _reference(state, epoch_jd, runtime, mode, boresight):
     dcm[1, :] = body_y
     dcm[2, :] = z
     rate = np.empty(3)
-    rate[0] = -np.dot(body_y_dot, z)
-    rate[1] = -np.dot(z_dot, body_x)
-    rate[2] = -np.dot(body_x_dot, body_y)
+    rate[0] = np.dot(body_y_dot, z)
+    rate[1] = np.dot(z_dot, body_x)
+    rate[2] = np.dot(body_x_dot, body_y)
     if boresight[2] < 1.0 - 1e-12:
         rot = _boresight_rotation(boresight)
         dcm = rot @ dcm

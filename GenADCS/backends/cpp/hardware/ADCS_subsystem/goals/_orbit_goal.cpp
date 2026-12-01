@@ -181,9 +181,9 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
   dcm.row(2) = z;
 
   Vector3 rate;
-  rate[0] = -body_y_dot.dot(z);
-  rate[1] = -z_dot.dot(body_x);
-  rate[2] = -body_x_dot.dot(body_y);
+  rate[0] = body_y_dot.dot(z);
+  rate[1] = z_dot.dot(body_x);
+  rate[2] = body_x_dot.dot(body_y);
 
   if (boresight_[2] < 1.0 - 1e-12) {
     const Eigen::Matrix3d rot = boresight_rotation(boresight_);

@@ -82,20 +82,23 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
     return std::make_shared<g::NoGoal>();
   const std::string tname =
       py::str(py::type::handle_of(obj).attr("__name__")).cast<std::string>();
+  const auto boresight = [&]() {
+    return obj.attr("_boresight").cast<Eigen::Vector3d>();
+  };
   if (tname == "NoGoal")
     return std::make_shared<g::NoGoal>();
   if (tname == "NadirGoal")
-    return std::make_shared<g::NadirGoal>();
+    return std::make_shared<g::NadirGoal>(boresight());
   if (tname == "ZenithGoal")
-    return std::make_shared<g::ZenithGoal>();
+    return std::make_shared<g::ZenithGoal>(boresight());
   if (tname == "AlongTrackGoal")
-    return std::make_shared<g::AlongTrackGoal>();
+    return std::make_shared<g::AlongTrackGoal>(boresight());
   if (tname == "CrossTrackGoal")
-    return std::make_shared<g::CrossTrackGoal>();
+    return std::make_shared<g::CrossTrackGoal>(boresight());
   if (tname == "VelocityGoal")
-    return std::make_shared<g::VelocityGoal>();
+    return std::make_shared<g::VelocityGoal>(boresight());
   if (tname == "SunGoal")
-    return std::make_shared<g::SunGoal>();
+    return std::make_shared<g::SunGoal>(boresight());
   if (tname == "QuaternionGoal") {
     return std::make_shared<g::QuaternionGoal>(
         obj.attr("quaternion").cast<Eigen::Vector4d>());
