@@ -1,19 +1,19 @@
 @startuml
 ' One model, three backends.
-' Source: GenADCS/backends/python/simulate.py (dispatch),
+' Source: GenADCS/__init__.py (single import), GenADCS/backends/python/simulate.py (dispatch),
+'         GenADCS/backends/shared/backend_names.py (normalize_backend),
 '         GenADCS/backends/cpp/simulate.py, GenADCS/backends/rust/simulate_py.rs,
 '         GenADCS/backends/shared/simulationresult/record.py
-left to right direction
 
-rectangle "<b>Your model</b>\n<size:11>from GenADCS import ...</size>\n\nSatellite\nEnvironment\nDynamicsConfig\nState\nSolver / CoupledSolver" as model
+rectangle "<b>Your model</b>  <size:11>one import: from GenADCS import ...</size>\nSatellite · Environment · DynamicsConfig · State · Solver or CoupledSolver" as model
 
-rectangle "<b>simulate(...,</b>\n<b>backend=...)</b>\n<size:11>backends/python/simulate.py</size>" as simulate
+rectangle "<b>simulate(..., backend=...)</b>\n<size:11>backends/python/simulate.py</size>" as simulate
 
-rectangle "<b>Python</b>  <size:11>backend='Python'</size>\nNumba-compiled kernels,\nruns in-process" as py
-rectangle "<b>C++</b>  <size:11>backend='C' or 'cpp'</size>\nconverts the model to native\nclasses, runs the pybind11 core" as cpp
-rectangle "<b>Rust</b>  <size:11>backend='Rust' or 'rust'</size>\nconverts the State,\nruns the PyO3 core" as rs
+rectangle "<b>Python</b>\n<size:11>backend='Python'</size>\nNumba-compiled kernels,\nruns in-process" as py
+rectangle "<b>C++</b>\n<size:11>backend='C', 'cpp' or 'C++'</size>\nconverts sensors and estimator\nto native classes, runs the\npybind11 core" as cpp
+rectangle "<b>Rust</b>\n<size:11>backend='Rust'</size>\nconverts the State,\nruns the PyO3 core" as rs
 
-rectangle "<b>SimulationResult</b>\n<size:11>same format from every backend</size>\n\nsatellites['sat_000'].times_s\nsatellites['sat_000'].fields\n.save(path) / .load(path)" as result
+rectangle "<b>SimulationResult</b>  <size:11>same format from every backend</size>\nsatellites['sat_000'].times_s · .fields · .save(path) / .load(path)" as result
 
 model --> simulate
 simulate --> py
@@ -23,8 +23,9 @@ py --> result
 cpp --> result
 rs --> result
 
-note bottom of simulate
-  Case-sensitive: lowercase
-  backend='python' is rejected.
+note right of simulate
+  Letter case is ignored, so
+  backend='python', 'CPP' or 'rust'
+  work too.
 end note
 @enduml

@@ -73,7 +73,7 @@ initial = State(
 solver = CoupledSolver(CoupledRK4Propagator(dt=0.05), tf=180.0, progress=False)
 result = simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
                   backend=lesson.backend, seed=17,
-                  resultsformat=ResultsFormat(gyroscope_clean=True, gyroscope_reading=True, N=20))
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, gyroscope_clean=True, gyroscope_reading=True, N=20))
 
 run = result.satellites["sat_000"]
 t = run.times_s

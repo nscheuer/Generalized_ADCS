@@ -90,12 +90,12 @@ initial = State(
     ),
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=2.0), tf=round(period), progress=False)
-fmt = ResultsFormat(aerodynamic_torque=True, solar_radiation_torque=True, gravity_gradient_torque=True,
+fmt = ResultsFormat(satellite_position=True, satellite_velocity=True, aerodynamic_torque=True, solar_radiation_torque=True, gravity_gradient_torque=True,
                     magnetic_torque=True, eclipse_state=True, N=10)
 result = simulate(satellite, environment, disturbances, initial, solver,
                   backend=lesson.backend, resultsformat=fmt)
 quiet = simulate(satellite, environment, DynamicsConfig(), initial, solver,
-                 backend=lesson.backend, resultsformat=ResultsFormat(N=10))
+                 backend=lesson.backend, resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=10))
 
 TORQUES = {
     "aerodynamic_torque": "Drag",

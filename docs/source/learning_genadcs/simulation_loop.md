@@ -34,7 +34,8 @@ the steps you see above:
 | Recording | `ResultsFormat(N=...)` | `N=20` → every 5 s |
 
 Actuator commands are held constant between ADCS ticks, as on a real flight
-computer.
+computer. The controller does not command thrusters. An enabled thruster fires
+at its set thrust until a state machine switches it off.
 
 ## Choosing what to record
 

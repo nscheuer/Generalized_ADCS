@@ -111,7 +111,7 @@ for label, goal in goals.items():
                     internal=WheelMomentumState(wheel_momentum=np.zeros(len(wheels))))
     runs[label] = simulate(Satellite(geometry=geometry, adcs=adcs), environment,
                            DynamicsConfig(forces=[], torques=[]), initial, solver, backend=lesson.backend,
-                           resultsformat=ResultsFormat(N=2, goal_attitude=True, goal_rate=True))
+                           resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=2, goal_attitude=True, goal_rate=True))
 
 
 def boresight_error_deg(run):

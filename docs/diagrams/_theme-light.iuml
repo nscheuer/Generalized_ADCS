@@ -47,6 +47,16 @@ skinparam activity {
   EndColor #0066cc
   BarColor #0066cc
 }
+' This PlantUML version ignores EndColor for the stop node and draws it
+' #222222. The style block gives start and stop the brand color.
+<style>
+activityDiagram {
+  circle {
+    LineColor #0066cc
+    BackGroundColor #0066cc
+  }
+}
+</style>
 skinparam partition {
   BorderColor #79aee8
   FontColor #174b86

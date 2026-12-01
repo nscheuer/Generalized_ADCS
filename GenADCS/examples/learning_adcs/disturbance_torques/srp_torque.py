@@ -82,7 +82,7 @@ initial = State(
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=2.0), tf=1500.0, progress=False)
 result = simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend,
-                  resultsformat=ResultsFormat(solar_radiation_torque=True, eclipse_state=True, N=5))
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, solar_radiation_torque=True, eclipse_state=True, N=5))
 
 run = result.satellites["sat_000"]
 light = np.asarray(run.eclipse_state)[:, 0]

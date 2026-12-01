@@ -125,7 +125,7 @@ for label, goal in (("three-axis goal", three_axis), ("boresight goal", boresigh
     )
     runs[label] = simulate(Satellite(geometry=geometry, adcs=adcs), environment,
                            DynamicsConfig(forces=[], torques=[]), initial, solver,
-                           backend=lesson.backend, resultsformat=ResultsFormat(N=2, goal_attitude=True))
+                           backend=lesson.backend, resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=2, goal_attitude=True))
 
 
 def boresight_error_deg(run):

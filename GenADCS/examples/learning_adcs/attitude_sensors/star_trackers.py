@@ -93,7 +93,7 @@ initial = State(
 solver = CoupledSolver(CoupledRK4Propagator(dt=5.0), tf=5_700.0, progress=False)
 result = simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
                   backend=lesson.backend, seed=7,
-                  resultsformat=ResultsFormat(autonomous_star_tracker_clean=True,
+                  resultsformat=ResultsFormat(satellite_velocity=True, autonomous_star_tracker_clean=True,
                                               autonomous_star_tracker_reading=True,
                                               satellite_position=True, relative_sun_vector=True))
 

@@ -111,7 +111,7 @@ initial = State(
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=240.0, progress=False)
 result = simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend,
-                  resultsformat=ResultsFormat(N=2, goal_attitude=True, commanded_wheel_torque=True))
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=2, goal_attitude=True, commanded_wheel_torque=True))
 
 # ---------------------------------------------------------------- numbers
 run = result.satellites["sat_000"]

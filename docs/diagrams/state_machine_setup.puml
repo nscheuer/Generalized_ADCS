@@ -1,21 +1,19 @@
 @startuml
 ' How the two state machines are configured.
-' Source: GenADCS/backends/python/hardware/{satellite.py, OBC_subsystem/, ADCS_subsystem/state_machine.py}
+' Source: GenADCS/backends/python/hardware/{__init__.py, satellite.py, OBC_subsystem/,
+'         ADCS_subsystem/adcs_subsystem.py, ADCS_subsystem/state_machine.py}
 hide empty members
 hide circle
-left to right direction
 
-package "Satellite" {
-  class Satellite {
-    geometry : SatelliteGeometry
-    adcs : ADCSSubsystem
-    obc : OBCSubsystem | None
-  }
+class Satellite {
+  geometry : SatelliteGeometry
+  adcs : ADCSSubsystem
+  obc : OBCSubsystem | None
 }
 
 package "OBC (mission level)" {
   class OBCSubsystem {
-    state_machine : OBCStateMachine
+    state_machine : OBCStateMachine | None
     fdir : FDIR | None
     N : int  <i>runs every N steps</i>
     timeline : [(t, command[, goal])]
@@ -29,13 +27,13 @@ package "OBC (mission level)" {
   class Mode {
     name : str
     submodes : list[Mode]
-    initial_submode : str
+    initial_submode : str | None
     duration : float | None
     auto_target : str | None
     bindings : {"adcs", "sensors", "actuators"}
   }
   class Transition {
-    source : str  <i>"*", "parent.*", parent or leaf</i>
+    source : str  <i>"*", "parent.*" or a mode</i>
     target : str
     trigger : Trigger
     priority : int
@@ -48,6 +46,7 @@ package "OBC (mission level)" {
   class InFOV {
     lat, lon, alt
     max_off_nadir_deg
+    goal
     negate  <i>use ~InFOV(...)</i>
   }
   class Completion
@@ -72,10 +71,11 @@ package "OBC (mission level)" {
 
 package "ADCS (pointing level)" {
   class ADCSSubsystem {
-    sensors, reaction_wheels, magnetorquers
+    sensors, reaction_wheels,
+    magnetorquers, thrusters
     estimator
-    controller  <i>default</i>
-    state_machine : ADCSStateMachine
+    controller  <i>used without a state machine</i>
+    state_machine : ADCSStateMachine | None
     N : int  <i>runs every N steps</i>
   }
   class ADCSStateMachine {
@@ -105,15 +105,23 @@ Trigger <|-- InFOV
 Trigger <|-- Completion
 Trigger <|-- After
 Trigger <|-- FDIRTriggered
-FDIR *-- "1..*" FDIRMonitor
+FDIR *-- "0..*" FDIRMonitor
 FDIRMonitor <|-- AngularRateMonitor
 ADCSSubsystem *-- ADCSStateMachine
 ADCSStateMachine *-- "1..*" ADCSMode
 Mode ..> ADCSMode : "adcs" binding\nselects mode or goal
+' Stack the ADCS package under the OBC package to keep the diagram narrow.
+Telecommand -[hidden]down- ADCSSubsystem
 
 note bottom of FDIRTriggered
   Never fires on its own. It only chooses
   where FDIR sends the satellite when a
   monitor trips in the source mode.
 end note
+
+legend bottom
+  Import Satellite and ADCSSubsystem from <b>GenADCS</b>; import OBCSubsystem
+  and the state-machine classes from <b>GenADCS.backends.python.hardware</b>.
+  Actuator keys can name wheels, magnetorquers or thrusters.
+endlegend
 @enduml

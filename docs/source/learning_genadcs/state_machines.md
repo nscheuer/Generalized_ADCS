@@ -43,12 +43,12 @@ that step.
 
 ```{image} /_static/diagrams/state_machine_step-light.svg
 :class: only-light
-:alt: Activity diagram. Every obc.N steps the OBC checks FDIR first, then telecommands, then Completion and After, then InFOV, and passes the new mode's ADCS binding on. Every adcs.N steps the ADCS applies the OBC command, then its own timeline, then the sensor and actuator switches. Then the active controller runs.
+:alt: Activity diagram. Every obc.N steps the OBC checks FDIR first, then telecommands, then Completion and After, then InFOV, then switches the new mode's hardware and the telecommand's, and passes the new mode's ADCS binding on. Every adcs.N steps the ADCS applies the OBC command, then its own timeline, then the new ADCS mode's hardware switches if the mode changed. Then the active controller runs.
 ```
 
 ```{image} /_static/diagrams/state_machine_step-dark.svg
 :class: only-dark
-:alt: Activity diagram. Every obc.N steps the OBC checks FDIR first, then telecommands, then Completion and After, then InFOV, and passes the new mode's ADCS binding on. Every adcs.N steps the ADCS applies the OBC command, then its own timeline, then the sensor and actuator switches. Then the active controller runs.
+:alt: Activity diagram. Every obc.N steps the OBC checks FDIR first, then telecommands, then Completion and After, then InFOV, then switches the new mode's hardware and the telecommand's, and passes the new mode's ADCS binding on. Every adcs.N steps the ADCS applies the OBC command, then its own timeline, then the new ADCS mode's hardware switches if the mode changed. Then the active controller runs.
 ```
 
 ## Example: checkout, detumble, Sun pointing and downlink
@@ -81,11 +81,14 @@ The C++ and Rust backends print the same mode changes.
 
 - **ADCS only.** A satellite without an OBC can still switch ADCS modes:
   give `ADCSStateMachine` a `timeline=[(t, "mode_name"), ...]`.
-- **Hardware switches stack.** The ADCS mode's switches apply first, then the
-  OBC mode's, then the telecommand's; the last one wins.
+- **Hardware switches stack, and the last one wins.** On the coupled path, the
+  OBC mode's switches apply first, then the telecommand's. When the ADCS mode
+  changes, its switches apply last. The split path applies the ADCS mode's
+  switches first, then the OBC mode's, then the telecommand's.
 - **Priorities** order transitions within one trigger type only.
 - **Device keys** in `sensors={...}` and `actuators={...}` can be a class name
-  (`"Magnetometer"`), a group (`"reaction_wheels"`, `"*"`), a wheel's `name`,
+  (`"Magnetometer"`), a group (`"reaction_wheels"`, `"thrusters"`, `"*"`), a
+  device's `name`,
   or the device object itself.
 
 The full example with imaging, star-tracker switching and FDIR is

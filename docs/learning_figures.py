@@ -1,4 +1,4 @@
-"""Regenerate the Learning ADCS videos (and optionally figures) for the docs.
+"""Regenerate the Learning ADCS animations, looping GIFs (and optionally figures), for the docs.
 
 Runs every lesson script in ``GenADCS/examples/learning_adcs/<unit>/`` with
 ``--save <work>/<unit> --video`` and copies the results into
@@ -61,7 +61,7 @@ def main() -> int:
             continue
         target = STATIC / unit
         target.mkdir(parents=True, exist_ok=True)
-        patterns = ([] if args.no_video else ["*.mp4"]) + (["*.png"] if args.figures else [])
+        patterns = ([] if args.no_video else ["*.gif"]) + (["*.png"] if args.figures else [])
         copied = []
         for pattern in patterns:
             for produced in sorted(out.glob(pattern)):

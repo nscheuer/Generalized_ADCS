@@ -1,8 +1,8 @@
 @startuml
-' What the OBC and ADCS state machines do on one simulation step.
-' Source: GenADCS/backends/python/hardware/OBC_subsystem/runtime.py (_step_obc_core),
-'         hardware/ADCS_subsystem/state_machine.py (step_adcs_sm),
-'         propagation/uncoupled.py (OBC to ADCS coupling)
+' What the OBC and ADCS state machines do on one simulation step (coupled path).
+' Source: GenADCS/backends/python/propagation/_control_loop.py (step_control_and_sm),
+'         hardware/OBC_subsystem/runtime.py (_step_obc_core),
+'         hardware/ADCS_subsystem/state_machine.py (step_adcs_sm)
 start
 if (step is a multiple of obc.N?) then (yes)
   partition "OBC state machine" {
@@ -14,10 +14,13 @@ if (step is a multiple of obc.N?) then (yes)
       fire the matching Telecommand transition;
       :Completion / After fire when the
       mode's duration has run out
-      (or move to auto_target);
+      (move to auto_target);
       :InFOV / ~InFOV checks on the
       mode reached so far;
     endif
+    :Switch hardware on/off:
+    the new OBC mode's bindings,
+    then the fired telecommand's;
     :Pending ADCS command =\nnew mode's "adcs" binding\n(mode name and/or goal);
   }
 else (no)
@@ -28,19 +31,29 @@ if (step is a multiple of adcs.N?) then (yes)
     (mode first, then goal);
     :Apply ADCS timeline entries
     that are due;
-    :Switch sensors and actuators on/off:
-    ADCS mode, then OBC mode,
-    then the telecommand (last wins);
+    if (ADCS mode changed?) then (yes)
+      :Switch the new ADCS mode's
+      sensors and actuators on/off
+      (applied last, so it wins);
+    else (no)
+    endif
   }
+  :Controller of the active ADCS mode
+  computes wheel torque and dipole commands;
 else (no)
 endif
-:Controller of the active ADCS mode
-computes actuator commands;
 stop
 
 legend right
   Within each trigger type, higher <b>priority</b>
   transitions are tried first. The order of the
   trigger types themselves is fixed.
+  ----
+  "Hardware" means sensors, reaction wheels,
+  magnetorquers and thrusters.
+  ----
+  The split path (simulate_uncoupled) applies
+  the ADCS mode's switches first, then the
+  OBC mode's, then the telecommand's.
 endlegend
 @enduml

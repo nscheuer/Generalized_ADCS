@@ -92,7 +92,7 @@ results = []
 for seed in range(8):
     rng = np.random.default_rng(seed)
     results.append(simulate(satellite, environment, dynamics, random_initial_state(rng), solver,
-                            backend=lesson.backend, seed=seed, resultsformat=ResultsFormat(N=10)))
+                            backend=lesson.backend, seed=seed, resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=10)))
 
 # ---------------------------------------------------------------- numbers
 t = results[0].satellites["sat_000"].times_s

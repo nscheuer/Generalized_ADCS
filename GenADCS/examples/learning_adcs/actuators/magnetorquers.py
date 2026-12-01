@@ -81,7 +81,7 @@ initial = State(
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=5_400.0, progress=False)
 result = simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend,
-                  resultsformat=ResultsFormat(N=4, magnetic_field=True,
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=4, magnetic_field=True,
                                               commanded_magnetic_dipole=True))
 
 # ---------------------------------------------------------------- numbers

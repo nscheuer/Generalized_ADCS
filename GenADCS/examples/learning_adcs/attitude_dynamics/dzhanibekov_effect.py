@@ -67,7 +67,7 @@ def spin(inertia):
     )
     solver = CoupledSolver(CoupledRK4Propagator(dt=0.05), tf=300.0, progress=False)
     return simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend,
-                    resultsformat=ResultsFormat(N=10))
+                    resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=10))
 
 
 for name, inertia in INERTIAS.items():

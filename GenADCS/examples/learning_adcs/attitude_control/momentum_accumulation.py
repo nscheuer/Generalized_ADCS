@@ -119,7 +119,7 @@ period = 2.0 * np.pi / n
 solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=round(2.0 * period), progress=False)
 result = simulate(satellite, environment, DynamicsConfig(forces=[], torques=disturbances), initial, solver,
                   backend=lesson.backend,
-                  resultsformat=ResultsFormat(N=10, goal_attitude=True, aerodynamic_torque=True,
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=10, goal_attitude=True, aerodynamic_torque=True,
                                               solar_radiation_torque=True, gravity_gradient_torque=True,
                                               magnetic_torque=True))
 

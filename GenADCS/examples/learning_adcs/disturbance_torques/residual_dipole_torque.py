@@ -54,7 +54,7 @@ initial = State(
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=900.0, progress=False)
 result = simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend,
-                  resultsformat=ResultsFormat(magnetic_torque=True, magnetic_field=True, N=5))
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, magnetic_torque=True, magnetic_field=True, N=5))
 
 run = result.satellites["sat_000"]
 field = np.linalg.norm(np.asarray(run.magnetic_field), axis=1)

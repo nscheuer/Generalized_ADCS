@@ -81,7 +81,7 @@ def run(rates, tf, dt, n):
     solver = CoupledSolver(CoupledRK4Propagator(dt=dt), tf=tf, progress=False)
     return simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
                     backend=lesson.backend, seed=3,
-                    resultsformat=ResultsFormat(magnetometer_clean=True, magnetometer_reading=True,
+                    resultsformat=ResultsFormat(satellite_velocity=True, magnetometer_clean=True, magnetometer_reading=True,
                                                 satellite_position=True, N=n))
 
 

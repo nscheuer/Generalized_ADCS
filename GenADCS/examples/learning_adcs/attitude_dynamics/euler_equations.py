@@ -52,7 +52,7 @@ def spin(rate_deg_s):
     )
     solver = CoupledSolver(CoupledRK4Propagator(dt=0.1), tf=72.0, progress=False)
     return simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend,
-                    resultsformat=ResultsFormat(N=5))
+                    resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=5))
 
 
 for name, rate in (("largest_principal_axis", (5.0, 0.0, 0.0)),

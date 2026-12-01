@@ -11,7 +11,7 @@ class "simulate()" as simulate <<function>> {
   dynamics: DynamicsConfig
   state: State
   solver: CoupledSolver | Solver
-  backend: "Python" | "C" | "cpp" | "Rust" | "rust"
+  backend: "Python" | "C" (or "cpp", "C++") | "Rust", any case
   resultsformat: ResultsFormat | None
   seed: int = 0
   --
@@ -25,7 +25,7 @@ package "config" {
     state: State
     propagator: Propagator
     solver: Solver
-    backend: Python | C | Rust | JAX
+    backend: Python | C | Rust | JAX, any case
     state_record: structured NumPy array
     julian_date: float
   }
@@ -177,6 +177,7 @@ package "hardware" {
     class ADCSSubsystem {
       reaction_wheels: list[ReactionWheel]
       magnetorquers: list[Magnetorquer]
+      thrusters: list[Thruster]
       sensors: list[Sensor]
       N: int
       estimator: AttitudeEstimator | None
@@ -205,6 +206,17 @@ package "hardware" {
       enabled
       name
     }
+    class Thruster {
+      position
+      orientation
+      thrust
+      isp
+      misalignment
+      noise
+      bias
+      enabled
+      name
+    }
     class ADCSStateMachine {
       initial: str
       modes: list[ADCSMode]
@@ -213,7 +225,9 @@ package "hardware" {
     abstract class Controller <<ABC>>
     note bottom of Controller
       Subclasses: NoController, BDot, BCross,
-      Lovera, MagSpin, Wisniewski, AttitudeController
+      Lovera, MagSpin, Wisniewski, AttitudeController.
+      AttitudeController combines Feedback, Feedforward,
+      Allocator and Desaturation parts.
     end note
     class AttitudeEstimator
     note bottom of AttitudeEstimator
@@ -400,6 +414,7 @@ Satellite *-- StateMachine
 SatelliteGeometry *-- "0..*" SatellitePanel
 ADCSSubsystem *-- "0..*" ReactionWheel
 ADCSSubsystem *-- "0..*" Magnetorquer
+ADCSSubsystem *-- "0..*" Thruster
 ADCSSubsystem *-- "0..*" Sensor
 ADCSSubsystem o-- AttitudeEstimator
 ADCSSubsystem o-- ADCSStateMachine

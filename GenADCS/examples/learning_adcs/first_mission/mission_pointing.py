@@ -130,7 +130,7 @@ for seed in range(8):
     rng = np.random.default_rng(seed)
     results.append(simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]),
                             random_initial_state(rng), solver, backend=lesson.backend, seed=seed,
-                            resultsformat=ResultsFormat(N=2, satellite_position=True)))
+                            resultsformat=ResultsFormat(satellite_velocity=True, N=2, satellite_position=True)))
 
 
 # ---------------------------------------------------------------- numbers

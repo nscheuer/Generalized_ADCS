@@ -81,7 +81,7 @@ starts = {
     "wide_axis_near_nadir": np.vstack([body_x, near_nadir, np.cross(body_x, near_nadir)]),  # body y near nadir
 }
 solver = CoupledSolver(CoupledRK4Propagator(dt=5.0), tf=6000.0, progress=False)
-fmt = ResultsFormat(satellite_position=True, gravity_gradient_torque=True, N=4)
+fmt = ResultsFormat(satellite_velocity=True, satellite_position=True, gravity_gradient_torque=True, N=4)
 runs = {}
 for name, inertial_to_body in starts.items():
     initial = State(

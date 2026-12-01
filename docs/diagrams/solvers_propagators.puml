@@ -12,6 +12,7 @@ class Solver {
   coupled : CoupledSolver | None
   tf : float | None
   progress : bool
+  progress_chunk_steps : int
 }
 note top of Solver
   Give either <b>coupled</b>, or both
@@ -23,6 +24,7 @@ package "Coupled path: orbit and attitude integrated together" {
     propagator
     tf : float
     progress : bool
+    progress_chunk_steps : int
     dt  <i>(from propagator)</i>
   }
   class CoupledRK4Propagator {

@@ -65,7 +65,7 @@ initial = State(
 solver = CoupledSolver(CoupledRK4Propagator(dt=10.0), tf=5_700.0, progress=False)
 result = simulate(satellite, environment, DynamicsConfig(), initial, solver,
                   backend=lesson.backend, seed=7,
-                  resultsformat=ResultsFormat(gnss_clean=True, gnss_reading=True, N=2))
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, gnss_clean=True, gnss_reading=True, N=2))
 
 run = result.satellites["sat_000"]
 t_min = run.times_s / 60.0

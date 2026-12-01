@@ -93,7 +93,8 @@ initial = State(
 solver = CoupledSolver(CoupledRK4Propagator(dt=10.0), tf=6_000.0, progress=False)
 result = simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
                   backend=lesson.backend, seed=5,
-                  resultsformat=ResultsFormat(coarse_sun_sensor_clean=True, coarse_sun_sensor_reading=True,
+                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True,
+                                              coarse_sun_sensor_clean=True, coarse_sun_sensor_reading=True,
                                               relative_sun_vector=True, eclipse_state=True))
 
 run = result.satellites["sat_000"]

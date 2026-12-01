@@ -85,7 +85,7 @@ start = Quaternion.from_dcm(inertial_to_body).components
 initial = State(attitude=AttitudeState(orientation=start, rates=(0.0, 0.0, 0.0)), orbit=orbit)
 
 solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=390.0, progress=False)
-fmt = ResultsFormat(satellite_velocity=True, aerodynamic_torque=True, N=5)
+fmt = ResultsFormat(satellite_position=True, satellite_velocity=True, aerodynamic_torque=True, N=5)
 with_drag = simulate(satellite, environment, DynamicsConfig(torques=[drag]), initial, solver,
                      backend=lesson.backend, resultsformat=fmt)
 without_drag = simulate(satellite, environment, DynamicsConfig(), initial, solver,
