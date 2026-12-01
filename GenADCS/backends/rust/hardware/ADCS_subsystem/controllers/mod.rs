@@ -13,8 +13,9 @@ pub mod runtime;
 pub mod wisniewski;
 
 pub use allocator::{
-    allocate_l2, allocate_linfinity, allocate_lp, saturate_wheels, Allocator, L2Allocator,
-    LInfinityAllocator, LPAllocator, ALLOC_L2, ALLOC_LINFINITY, ALLOC_LP,
+    allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, saturate_wheels, Allocator,
+    L2Allocator, LInfinityAllocator, LPAllocator, QPAllocator, ALLOC_L2, ALLOC_LINFINITY,
+    ALLOC_LP, ALLOC_QP,
 };
 pub use attitude_controller::AttitudeController;
 pub use bcross::BCross;
@@ -77,3 +78,6 @@ mod test_linftyallocator;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_lpallocator.rs"]
 mod test_lpallocator;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_qpallocator.rs"]
+mod test_qpallocator;

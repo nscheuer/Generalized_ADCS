@@ -121,6 +121,10 @@ void bind_controllers(py::module_ &module) {
              std::shared_ptr<ctrl::LPAllocator>>(module, "LPAllocator")
       .def(py::init<>());
 
+  py::class_<ctrl::QPAllocator, ctrl::Allocator,
+             std::shared_ptr<ctrl::QPAllocator>>(module, "QPAllocator")
+      .def(py::init<>());
+
   py::class_<ctrl::Controller, std::shared_ptr<ctrl::Controller>>(module,
                                                                   "Controller")
       .def_property_readonly("kind", &ctrl::Controller::kind)
@@ -227,6 +231,9 @@ void bind_controllers(py::module_ &module) {
              py::arg("a_pinv"), py::arg("null_basis"), py::arg("null_proj"),
              py::arg("u_0"), py::arg("max_torque"));
   module.def("allocate_lp", &ctrl::allocate_lp, py::arg("tau_ref"),
+             py::arg("a_rw"), py::arg("a_mtq"), py::arg("b_body"),
+             py::arg("rw_max_torque"), py::arg("mtq_max_dipole"));
+  module.def("allocate_qp", &ctrl::allocate_qp, py::arg("tau_ref"),
              py::arg("a_rw"), py::arg("a_mtq"), py::arg("b_body"),
              py::arg("rw_max_torque"), py::arg("mtq_max_dipole"));
 }

@@ -19,8 +19,10 @@ from .._adcs_subsystem import (
     NoController,
     NoDesaturation,
     Passthrough,
+    QPAllocator,
     Wisniewski,
     allocate_lp,
+    allocate_qp,
 )
 
 __all__ = [
@@ -40,7 +42,9 @@ __all__ = [
     "L2Allocator",
     "LInfinityAllocator",
     "LPAllocator",
+    "QPAllocator",
     "allocate_lp",
+    "allocate_qp",
     "Desaturation",
     "NoDesaturation",
     "HoganSchaubManagement",

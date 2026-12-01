@@ -547,6 +547,7 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/allocator/l2allocator.cpp
     hardware/ADCS_subsystem/controllers/allocator/linftyallocator.cpp
     hardware/ADCS_subsystem/controllers/allocator/lpallocator.cpp
+    hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
     helpers/math/rotations/quaternion/conversions.cpp
     helpers/math/rotations/quaternion/algebra.cpp
     helpers/math/vector.cpp
@@ -573,6 +574,7 @@ if(BUILD_TESTING)
         allocators/test_l2allocator
         allocators/test_linftyallocator
         allocators/test_lpallocator
+        allocators/test_qpallocator
     )
         string(REPLACE "/" "_" ctrl_test_name "${ctrl_test}")
         add_executable(cpp_controllers_${ctrl_test_name}

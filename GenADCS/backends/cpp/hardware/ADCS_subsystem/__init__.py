@@ -53,8 +53,10 @@ from .controllers import (
     NoController,
     NoDesaturation,
     Passthrough,
+    QPAllocator,
     Wisniewski,
     allocate_lp,
+    allocate_qp,
 )
 __all__ += [
     "Controller",
@@ -73,7 +75,9 @@ __all__ += [
     "L2Allocator",
     "LInfinityAllocator",
     "LPAllocator",
+    "QPAllocator",
     "allocate_lp",
+    "allocate_qp",
     "Desaturation",
     "NoDesaturation",
     "HoganSchaubManagement",

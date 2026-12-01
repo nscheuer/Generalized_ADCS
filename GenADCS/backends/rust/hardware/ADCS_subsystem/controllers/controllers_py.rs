@@ -7,9 +7,10 @@ use pyo3::prelude::*;
 
 use super::allocator::{
     allocate_l2 as native_allocate_l2, allocate_linfinity as native_allocate_linfinity,
-    allocate_lp as native_allocate_lp, Allocator as NativeAllocatorTrait,
-    L2Allocator as NativeL2Allocator, LInfinityAllocator as NativeLInfinityAllocator,
-    LPAllocator as NativeLPAllocator, ALLOC_L2, ALLOC_LINFINITY, ALLOC_LP,
+    allocate_lp as native_allocate_lp, allocate_qp as native_allocate_qp,
+    Allocator as NativeAllocatorTrait, L2Allocator as NativeL2Allocator,
+    LInfinityAllocator as NativeLInfinityAllocator, LPAllocator as NativeLPAllocator,
+    QPAllocator as NativeQPAllocator, ALLOC_L2, ALLOC_LINFINITY, ALLOC_LP, ALLOC_QP,
 };
 use super::attitude_controller::AttitudeController as NativeAttitudeController;
 use super::bcross::BCross as NativeBCross;
@@ -322,6 +323,23 @@ impl PyLPAllocator {
     #[getter]
     fn kind(&self) -> i32 {
         ALLOC_LP
+    }
+}
+
+#[pyclass(name = "QPAllocator", extends = PyAllocator)]
+#[derive(Clone)]
+pub struct PyQPAllocator;
+
+#[pymethods]
+impl PyQPAllocator {
+    #[new]
+    fn new() -> (Self, PyAllocator) {
+        (Self, PyAllocator)
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        ALLOC_QP
     }
 }
 
@@ -664,6 +682,8 @@ impl PyAttitudeController {
                 Arc::new(NativeLInfinityAllocator)
             } else if alloc_py.extract::<PyRef<PyLPAllocator>>(py).is_ok() {
                 Arc::new(NativeLPAllocator)
+            } else if alloc_py.extract::<PyRef<PyQPAllocator>>(py).is_ok() {
+                Arc::new(NativeQPAllocator)
             } else {
                 return Err(PyTypeError::new_err(
                     "allocator must be an Allocator instance",
@@ -916,6 +936,39 @@ fn allocate_lp<'py>(
     Ok((u_rw.to_pyarray(py), u_mtq.to_pyarray(py)))
 }
 
+#[pyfunction]
+fn allocate_qp<'py>(
+    py: Python<'py>,
+    tau_ref: &PyAny,
+    a_rw: &PyAny,
+    a_mtq: &PyAny,
+    b_body: &PyAny,
+    rw_max_torque: &PyAny,
+    mtq_max_dipole: &PyAny,
+) -> PyResult<(&'py PyArray1<f64>, &'py PyArray1<f64>)> {
+    let tr = extract_vec3(py, tau_ref)?;
+    let arw = extract_dmatrix(py, a_rw)?;
+    let amtq = extract_dmatrix(py, a_mtq)?;
+    let bb = extract_vec3(py, b_body)?;
+    let rw_max_ro = py
+        .import("numpy")?
+        .call_method1("asarray", (rw_max_torque, "float64"))?
+        .extract::<PyReadonlyArray1<f64>>()?;
+    let mtq_max_ro = py
+        .import("numpy")?
+        .call_method1("asarray", (mtq_max_dipole, "float64"))?
+        .extract::<PyReadonlyArray1<f64>>()?;
+    let (u_rw, u_mtq) = native_allocate_qp(
+        tr,
+        &arw,
+        &amtq,
+        bb,
+        rw_max_ro.as_slice()?,
+        mtq_max_ro.as_slice()?,
+    );
+    Ok((u_rw.to_pyarray(py), u_mtq.to_pyarray(py)))
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyFeedforward>()?;
     module.add_class::<PyPassthrough>()?;
@@ -928,6 +981,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyL2Allocator>()?;
     module.add_class::<PyLInfinityAllocator>()?;
     module.add_class::<PyLPAllocator>()?;
+    module.add_class::<PyQPAllocator>()?;
     module.add_class::<PyController>()?;
     module.add_class::<PyNoController>()?;
     module.add_class::<PyBDot>()?;
@@ -942,5 +996,6 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(allocate_l2, module)?)?;
     module.add_function(wrap_pyfunction!(allocate_linfinity, module)?)?;
     module.add_function(wrap_pyfunction!(allocate_lp, module)?)?;
+    module.add_function(wrap_pyfunction!(allocate_qp, module)?)?;
     Ok(())
 }
