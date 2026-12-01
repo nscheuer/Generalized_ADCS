@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -137,7 +138,8 @@ def _as_cpp_adcs(adcs):
 
 def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0):
     """Integrate with the C++ propagator and assemble the sampled result in Python."""
-    if backend not in ("C", "cpp"):
+    backend = normalize_backend(backend)  # any letter case; "cpp" and "C++" mean "C"
+    if backend != "C":
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
     from .solver import CoupledSolver, Solver
     from .state import State as CppState

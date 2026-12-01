@@ -53,7 +53,16 @@ class Lesson:
 
     def __init__(self, description: Optional[str] = None, argv: Optional[Iterable[str]] = None):
         parser = argparse.ArgumentParser(description=(description or "").strip().splitlines()[0] if description else None)
-        parser.add_argument("--backend", default="Python", choices=BACKENDS, help="simulation backend (default: Python)")
+        from GenADCS.backends.shared.backend_names import normalize_backend
+
+        def backend_name(name: str) -> str:
+            try:
+                return normalize_backend(name)
+            except ValueError as error:
+                raise argparse.ArgumentTypeError(str(error)) from None
+
+        parser.add_argument("--backend", default="Python", type=backend_name, choices=BACKENDS,
+                            help="simulation backend: Python, C or Rust, in any letter case (default: Python)")
         parser.add_argument("--save", type=Path, default=None, metavar="DIR", help="save figures and replays here")
         parser.add_argument("--video", action="store_true", help="render replays to looping GIFs (needs --save)")
         parser.add_argument("--show", action="store_true", help="open the figures in a window")

@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 
@@ -47,23 +48,25 @@ def simulate(
     ``seed`` is a 64-bit Philox key.  A sensor's draw is identified by its
     subsystem tick and position in ``satellite.adcs.sensors``; adaptive solver
     substeps and result recording frequency do not advance its random stream.
+
+    ``backend`` is ``"Python"``, ``"C"`` (also ``"cpp"`` or ``"C++"``) or
+    ``"Rust"``, in any letter case.
     """
-    if backend in ("cpp", "C"):
+    backend = normalize_backend(backend)
+    if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 
         return cpp_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
         )
-    if backend in ("rust", "Rust"):
+    if backend == "Rust":
         from GenADCS.backends.rust.simulate import simulate as rust_simulate
 
         return rust_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
         )
-    if backend != "Python":
-        raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS")
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:
         assert isinstance(solver, Solver)
