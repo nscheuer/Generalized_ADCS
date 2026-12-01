@@ -4,6 +4,36 @@ ADCS actuators convert commanded torques or dipole moments into physical spacecr
 
 - **ReactionWheel**: stores angular momentum $h_w = I_w \Omega_w$ along spin axis $\hat{\mathbf{a}}_w$, applying reaction torque $\boldsymbol{\tau}_{\text{rw}} = -\dot{h}_w \hat{\mathbf{a}}_w$ subject to maximum torque $\tau_{\max}$ and momentum saturation $|h_w| \le h_{\max}$.
 - **Magnetorquer**: generates magnetic dipole moment $\mathbf{m} = m \, \hat{\mathbf{a}}_m$ ($|m| \le m_{\max}$), producing magnetic torque $\boldsymbol{\tau}_{\text{mtq}} = \mathbf{m} \times \mathbf{B}_{\text{body}}$.
+- **Thruster**: produces thrust force $\mathbf{F}_t = F_t \hat{\mathbf{d}}_t$ and moment-arm torque $\boldsymbol{\tau}_t = \mathbf{r}_t \times \mathbf{F}_t$ about the center of mass.
+
+## Mathematical Model
+
+For a **ReactionWheel** $w$ with unit spin axis $\hat{\mathbf{a}}_w \in \mathbb{R}^3$, rotor inertia $I_w$, torque limit $\tau_{\max}$, and momentum limit $h_{\max}$, the commanded reaction torque $u_w$ applied to the spacecraft body is saturated to $|u_w| \le \tau_{\max}$:
+
+$$
+\boldsymbol{\tau}_{\text{rw}, w} = u_w \hat{\mathbf{a}}_w, \qquad |u_w| \le \tau_{\max}
+$$
+
+The wheel angular momentum $h_w$ evolves with body angular acceleration $\dot{\boldsymbol{\omega}}_b$ as:
+
+$$
+\dot{h}_w = -u_w - I_w \left(\hat{\mathbf{a}}_w \cdot \dot{\boldsymbol{\omega}}_b\right)
+$$
+
+subject to momentum saturation $|h_w| \le h_{\max}$, with $\dot{h}_w = 0$ when $h_w \ge h_{\max}$ and $\dot{h}_w > 0$, or $h_w \le -h_{\max}$ and $\dot{h}_w < 0$.
+
+For a **Magnetorquer** with unit dipole axis $\hat{\mathbf{a}}_m \in \mathbb{R}^3$ and dipole command $m$ saturated to $|m| \le m_{\max}$, the generated magnetic dipole $\mathbf{m} = m \, \hat{\mathbf{a}}_m$ interacts with the body-frame geomagnetic field $\mathbf{B}_b = R_{b \leftarrow i}(\mathbf{q}) \mathbf{B}_i$ to produce:
+
+$$
+\boldsymbol{\tau}_{\text{mtq}} = \mathbf{m} \times \mathbf{B}_b
+$$
+
+For a **Thruster** $t$ at body-frame position $\mathbf{p}_t$ with moment arm $\mathbf{r}_t = \mathbf{p}_t - \mathbf{r}_{\text{cm}}$, nominal unit direction $\hat{\mathbf{a}}_t$, Euler misalignment $(\phi_x, \phi_y, \phi_z)$, and thrust magnitude $F_t = \max(0, F_{\text{nom}, t} + b_t)$ when enabled, the effective unit thrust direction is $\hat{\mathbf{d}}_t = R_z(\phi_z) R_y(\phi_y) R_x(\phi_x) \hat{\mathbf{a}}_t$, yielding body-frame force and torque:
+
+$$
+\mathbf{F}_b = \sum_t F_t \hat{\mathbf{d}}_t, \qquad
+\boldsymbol{\tau}_b = \sum_t \mathbf{r}_t \times \left(F_t \hat{\mathbf{d}}_t\right)
+$$
 
 ## API Reference
 

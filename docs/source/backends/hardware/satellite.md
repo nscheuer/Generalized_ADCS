@@ -2,6 +2,20 @@
 
 The top-level `Satellite` container binds together the spacecraft structural geometry $G$, the Attitude Determination and Control System (ADCS) subsystem, an optional On-Board Computer (OBC) subsystem, and the spacecraft mode state machine.
 
+## Mathematical Model
+
+The `Satellite` mass properties are encapsulated in its `geometry` (`SatelliteGeometry`), which defines the composite mass $m$, center of mass $\mathbf{r}_{\text{cm}}$, and body-frame inertia tensor $\mathbf{J} \in \mathbb{R}^{3 \times 3}$ assembled from rigid subcomponents $k$ with masses $m_k$, component centers of mass $\mathbf{c}_k$, and local CoM inertia tensors $\mathbf{J}_{\text{cm}, k}$:
+
+$$
+m = \sum_k m_k, \qquad \mathbf{r}_{\text{cm}} = \frac{1}{m} \sum_k m_k \mathbf{c}_k, \qquad \mathbf{J} = \sum_k \left[ \mathbf{J}_{\text{cm}, k} + m_k \left( \|\mathbf{d}_k\|_2^2 \mathbf{I}_3 - \mathbf{d}_k \mathbf{d}_k^T \right) \right]
+$$
+
+where $\mathbf{d}_k = \mathbf{c}_k - \mathbf{r}_{\text{cm}}$. When the ADCS subsystem includes reaction wheels with unit spin axes $\hat{\mathbf{a}}_w$ and rotor axial inertias $I_w$, the bus inertia tensor (excluding rotor spin axes) used in the rotational dynamics solve is:
+
+$$
+\mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \, \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T
+$$
+
 ## API Reference
 
 ::::{tab-set}

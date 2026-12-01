@@ -1,6 +1,6 @@
-# Bcross
+# Lpallocator
 
-`GenADCS.backends.python.hardware.ADCS_subsystem.controllers.bcross`
+`GenADCS.backends.python.hardware.ADCS_subsystem.controllers.allocator.lpallocator`
 
 The API below is generated from the module and function docstrings, including any equations they contain.
 
@@ -12,7 +12,7 @@ The API below is generated from the module and function docstrings, including an
 :sync: python
 
 ```{eval-rst}
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.controllers.bcross
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.controllers.allocator.lpallocator
    :members:
    :undoc-members: false
    :show-inheritance:

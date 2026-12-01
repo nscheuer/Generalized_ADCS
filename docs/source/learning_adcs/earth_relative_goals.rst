@@ -75,25 +75,13 @@ bottom panel shows how fast each goal turns (``ResultsFormat(goal_rate=True)``).
   rate but not its rate of change, so the controller lags a little while the
   line of sight speeds up and slows down.
 - **Nadir goal.** The boresight starts 150° from nadir and is within 5° after
-  91 s. The goal turns at a steady 0.062°/s, once per orbit. The error then
-  holds at 3.70°, instead of going to zero; see the note below.
+  78 s. After 150 s it stays below 0.006° while the goal turns at a steady
+  0.062°/s, once per orbit.
 
 .. image:: ../_static/learning_adcs/attitude_control/earth_relative_goals.png
-   :alt: Top, the boresight error falls from 120 degrees for the coordinate goal and from 150 degrees for the nadir goal; the coordinate goal settles near zero and the nadir goal levels off near 4 degrees. Bottom, the coordinate goal's rate rises from about 0.13 to 0.56 degrees per second at 240 seconds and falls again, while the nadir goal's rate stays at 0.06 degrees per second.
+   :alt: Top, the boresight error falls from 120 degrees for the coordinate goal and from 150 degrees for the nadir goal; both settle near zero. Bottom, the coordinate goal's rate rises from about 0.13 to 0.56 degrees per second at 240 seconds and falls again, while the nadir goal's rate stays at 0.06 degrees per second.
    :width: 80%
    :align: center
-
-.. admonition:: Known issue: nadir offset
-   :class: tutorial-tip
-
-   In this release the orbit-frame goals (``NadirGoal``, ``ZenithGoal``,
-   ``AlongTrackGoal``, ``CrossTrackGoal``, ``VelocityGoal`` and ``SunGoal``)
-   report their feed-forward rate with the wrong sign. The recorded nadir
-   goal rate is +0.00108 rad/s about body :math:`y`, while the body actually
-   turns at −0.00108 rad/s to follow nadir. The controller balances the
-   resulting rate error with a small, constant attitude error, 3.70° here. The
-   offset grows with the ratio :math:`K_d/K_p`. ``CoordinateGoal`` computes
-   its rate differently and is not affected.
 
 Other orbit-related goals include ``ZenithGoal`` (away from Earth),
 ``AlongTrackGoal``, ``CrossTrackGoal`` and ``VelocityGoal``. ``SunGoal``

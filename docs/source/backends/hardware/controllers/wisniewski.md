@@ -1,0 +1,65 @@
+# Wisniewski Controller
+
+`Wisniewski` implements the Wisniewski–Blanke constant-gain unit-field magnetorquer-only attitude tracking controller.
+
+## Mathematical Model
+
+Given the shortest-path quaternion vector error $\mathbf{e}_q$ and angular-rate error $\boldsymbol{\omega}_e = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{goal}}$, the desired 3-axis control torque with proportional gain $K_P \succ 0$ and derivative gain $K_D \succeq 0$ is:
+
+$$
+\boldsymbol{\tau}_{\text{des}} = -K_P \mathbf{e}_q - K_D \boldsymbol{\omega}_e
+$$
+
+Using the measured body magnetic field $\mathbf{B}_b$ (when $\|\mathbf{B}_b\|_2 > 10^{-9}$), let $\hat{\mathbf{b}} = \mathbf{B}_b / \|\mathbf{B}_b\|_2$. The commanded body dipole moment is:
+
+$$
+\mathbf{m}_{\text{body}} = \hat{\mathbf{b}} \times \boldsymbol{\tau}_{\text{des}}
+$$
+
+The dipole vector is mapped to individual magnetorquers and saturated:
+
+$$
+\mathbf{m}_{\text{cmd}} = \operatorname{clip}\!\left(A_{\text{mtq}}^+ \mathbf{m}_{\text{body}},\, -\mathbf{m}_{\max},\, \mathbf{m}_{\max}\right)
+$$
+
+## API Reference
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.controllers.wisniewski
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+```
+
+:::
+
+:::{tab-item} C++
+:sync: cpp
+
+```{eval-rst}
+.. cpp:namespace:: omni::hardware::controllers
+
+.. cpp:class:: Wisniewski
+
+   Wisniewski magnetic attitude controller.
+```
+
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```{eval-rst}
+.. describe:: struct Wisniewski
+
+   Wisniewski magnetic attitude controller.
+```
+
+:::
+
+::::

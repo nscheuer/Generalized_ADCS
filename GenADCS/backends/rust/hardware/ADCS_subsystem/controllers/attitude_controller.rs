@@ -2,8 +2,11 @@ use std::sync::Arc;
 
 use nalgebra::DMatrix;
 
-use super::allocator::{allocate_l2, allocate_linfinity, Allocator, L2Allocator, ALLOC_L2};
-use super::controller::{Controller, SensorConfig, CTRL_ATTITUDE};
+use super::allocator::{
+    allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, Allocator, L2Allocator, ALLOC_L2,
+    ALLOC_LP, ALLOC_QP,
+};
+use super::controller::{read_first_sensor_body, Controller, SensorConfig, CTRL_ATTITUDE};
 use super::desaturation::{
     hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, NoDesaturation, DESAT_HOGAN_SCHAUB,
 };
@@ -35,6 +38,7 @@ pub fn step(
     desat_mtq_gain: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
+    mtq_axes: &[[f64; 3]],
     mtq_pinv: &DMatrix<f64>,
     mtq_max_dipole: &[f64],
     wheel_commands: &mut [f64],
@@ -65,7 +69,10 @@ pub fn step(
         ff_torque
     };
 
-    if wheel_commands.is_empty() || !wheel_max_torque.iter().any(|&v| v > 0.0) {
+    if alloc_kind != ALLOC_LP
+        && alloc_kind != ALLOC_QP
+        && (wheel_commands.is_empty() || !wheel_max_torque.iter().any(|&v| v > 0.0))
+    {
         wheel_commands.fill(0.0);
         dipole_commands.fill(0.0);
         return (ff_torque, q_d, w_d, tau_c);
@@ -89,19 +96,50 @@ pub fn step(
         vec![0.0; wheel_commands.len()]
     };
 
-    let u_rw = if alloc_kind == ALLOC_L2 {
-        allocate_l2(tau_c, a_pinv, null_proj, &u_0, wheel_max_torque)
+    if alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP {
+        let (ok_mag, b_raw) = read_first_sensor_body(1, readings, sensor_config);
+        let b_body = if ok_mag { b_raw } else { [0.0; 3] };
+        let a_rw = DMatrix::from_fn(3, wheel_axes.len(), |r, c| wheel_axes[c][r]);
+        let a_mtq = DMatrix::from_fn(3, mtq_axes.len(), |r, c| mtq_axes[c][r]);
+        let (u_rw, u_mtq) = if alloc_kind == ALLOC_LP {
+            allocate_lp(
+                tau_c,
+                &a_rw,
+                &a_mtq,
+                b_body,
+                wheel_max_torque,
+                mtq_max_dipole,
+            )
+        } else {
+            allocate_qp(
+                tau_c,
+                &a_rw,
+                &a_mtq,
+                b_body,
+                wheel_max_torque,
+                mtq_max_dipole,
+            )
+        };
+        for (dst, &src) in wheel_commands.iter_mut().zip(u_rw.iter()) {
+            *dst = src;
+        }
+        for (dst, &src) in dipole_commands.iter_mut().zip(u_mtq.iter()) {
+            *dst = src;
+        }
+    } else if alloc_kind == ALLOC_L2 {
+        let u_rw = allocate_l2(tau_c, a_pinv, null_proj, &u_0, wheel_max_torque);
+        wheel_commands.copy_from_slice(&u_rw);
     } else {
-        allocate_linfinity(
+        let u_rw = allocate_linfinity(
             tau_c,
             a_pinv,
             null_basis,
             null_proj,
             &u_0,
             wheel_max_torque,
-        )
+        );
+        wheel_commands.copy_from_slice(&u_rw);
     };
-    wheel_commands.copy_from_slice(&u_rw);
 
     (ff_torque, q_d, w_d, tau_c)
 }

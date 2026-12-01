@@ -381,8 +381,9 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
         static_cast<int>(ctrl_rt.params(idx, 2)),
         static_cast<int>(ctrl_rt.params(idx, 3)), ctrl_rt.kp[ctrl_idx],
         ctrl_rt.kd[ctrl_idx], ctrl_rt.params(idx, 4), ctrl_rt.params(idx, 5),
-        ctrl_rt.params(idx, 6), readings, sensor_config, ctrl_rt.mtq_pinv,
-        ctrl_rt.mtq_max_dipole, wheel_commands, dipole_commands);
+        ctrl_rt.params(idx, 6), readings, sensor_config, ctrl_rt.mtq_axes,
+        ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole, wheel_commands,
+        dipole_commands);
   }
 
   return {nan_3, nan_q, nan_3, nan_3};

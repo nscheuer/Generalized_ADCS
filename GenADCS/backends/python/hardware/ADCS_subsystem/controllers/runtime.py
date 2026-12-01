@@ -447,6 +447,7 @@ def step_controller(
             ctrl_rt.params[ctrl_idx, 6],
             readings,
             sensor_config,
+            ctrl_rt.mtq_axes,
             ctrl_rt.mtq_pinv,
             ctrl_rt.mtq_max_dipole,
             wheel_commands,

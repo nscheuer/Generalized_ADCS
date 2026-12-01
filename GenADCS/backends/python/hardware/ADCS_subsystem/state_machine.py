@@ -458,7 +458,7 @@ def evaluate_goal(
     if kind == GOAL_NONE:
         return nan_q, nan_w
     if kind >= GOAL_NADIR and kind <= GOAL_SUN:
-        return _orbital_goal_ref(state, epoch_jd, runtime, kind - 1)
+        return _orbital_goal_ref(state, epoch_jd, runtime, kind - 1, goal_params[goal_idx, :3])
     if kind == GOAL_COORDINATE:
         return _coordinate_reference(
             state, epoch_jd, goal_params[goal_idx, :3], runtime.mu

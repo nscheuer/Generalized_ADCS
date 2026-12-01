@@ -2,6 +2,30 @@
 
 `SatelliteGeometry` defines spacecraft mass $m$, body-frame inertia tensor $\mathbf{J} \in \mathbb{R}^{3 \times 3}$, center-of-mass offset $\mathbf{r}_{\text{cm}} \in \mathbb{R}^3$, and surface panels. Each `SatellitePanel` is a flat surface element with body-frame position $\mathbf{r}_p$, outward unit normal $\hat{\mathbf{n}}$, dimensions $(w, h)$ (area $A = w h$), optical coefficients $(\eta_s, \eta_d, \eta_a)$ satisfying $\eta_s + \eta_d + \eta_a = 1$, and aerodynamic drag coefficient $C_d$.
 
+## Mathematical Model
+
+For each `SatellitePanel` with extrinsic XYZ Euler orientation $(\phi, \theta, \psi)$ (roll, pitch, yaw), the outward unit normal $\hat{\mathbf{n}}_b$ in the body frame is obtained by rotating the local $+Z$ face normal via $R_z(\psi) R_y(\theta) R_x(\phi)$:
+
+$$
+\hat{\mathbf{n}}_b = R_z(\psi) R_y(\theta) R_x(\phi) \begin{bmatrix} 0 \\ 0 \\ 1 \end{bmatrix} = \begin{bmatrix} \cos\psi \sin\theta \cos\phi + \sin\psi \sin\phi \\ \sin\psi \sin\theta \cos\phi - \cos\psi \sin\phi \\ \cos\theta \cos\phi \end{bmatrix}
+$$
+
+With width $w$, height $h$, centroid $\mathbf{p}_p$, and spacecraft center of mass $\mathbf{r}_{\text{cm}}$, the panel surface area and moment arm are:
+
+$$
+A = w h, \qquad \mathbf{r}_b = \mathbf{p}_p - \mathbf{r}_{\text{cm}}
+$$
+
+For a composite spacecraft assembled from rigid components $k$ with masses $m_k$, component centers of mass $\mathbf{c}_k$, and local CoM inertia tensors $\mathbf{J}_{\text{cm}, k}$, the total mass, center of mass, and parallel-axis theorem inertia tensor are:
+
+$$
+m = \sum_k m_k, \qquad \mathbf{r}_{\text{cm}} = \frac{1}{m} \sum_k m_k \mathbf{c}_k
+$$
+
+$$
+\mathbf{J} = \sum_k \left[ \mathbf{J}_{\text{cm}, k} + m_k \left( \left(\mathbf{d}_k \cdot \mathbf{d}_k\right) \mathbf{I}_3 - \mathbf{d}_k \mathbf{d}_k^T \right) \right], \qquad \mathbf{d}_k = \mathbf{c}_k - \mathbf{r}_{\text{cm}}
+$$
+
 ## API Reference
 
 ::::{tab-set}

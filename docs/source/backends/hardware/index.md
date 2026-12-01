@@ -13,7 +13,7 @@ adcs_subsystem
 actuators
 sensors
 goals
-controllers
+controllers/index
 estimator
 ```
 
@@ -24,6 +24,18 @@ estimator
 ```{toctree}
 :maxdepth: 1
 
+Allocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/allocator>
+L2allocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/l2allocator>
+Linftyallocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/linftyallocator>
+Lpallocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/lpallocator>
+Qpallocator <../python_reference/hardware/ADCS_subsystem/controllers/allocator/qpallocator>
+Controller <../python_reference/hardware/ADCS_subsystem/controllers/controller>
+Desaturation <../python_reference/hardware/ADCS_subsystem/controllers/desaturation/desaturation>
+Hoganschaubdesaturation <../python_reference/hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation>
+Feedback <../python_reference/hardware/ADCS_subsystem/controllers/feedback/feedback>
+Mrpfeedbacklinearization <../python_reference/hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization>
+Feedforward <../python_reference/hardware/ADCS_subsystem/controllers/feedforward/feedforward>
+Runtime <../python_reference/hardware/ADCS_subsystem/controllers/runtime>
 Fdir <../python_reference/hardware/OBC_subsystem/fdir>
 Runtime <../python_reference/hardware/OBC_subsystem/runtime>
 ```

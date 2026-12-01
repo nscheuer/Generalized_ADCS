@@ -2,6 +2,8 @@
 
 #include "allocator/l2allocator.hpp"
 #include "allocator/linftyallocator.hpp"
+#include "allocator/lpallocator.hpp"
+#include "allocator/qpallocator.hpp"
 #include "desaturation/hoganschaubdesaturation.hpp"
 #include "feedback/mrpfeedbacklinearization.hpp"
 #include "feedforward/passthrough.hpp"
@@ -26,6 +28,7 @@ attitude_controller_step(
     const Eigen::Matrix3d &kd, double desat_gain, double desat_target,
     double desat_mtq_gain, const Eigen::Ref<const Eigen::VectorXd> &readings,
     const SensorConfig &sensor_config,
+    const Eigen::Ref<const Eigen::MatrixXd> &mtq_axes,
     const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> wheel_commands,
@@ -55,8 +58,9 @@ attitude_controller_step(
     tau_c = ff_torque;
   }
 
-  if (wheel_commands.size() == 0 ||
-      (wheel_max_torque.array() <= 0.0).all()) {
+  if (alloc_kind != ALLOC_LP && alloc_kind != ALLOC_QP &&
+      (wheel_commands.size() == 0 ||
+       (wheel_max_torque.array() <= 0.0).all())) {
     wheel_commands.setZero();
     dipole_commands.setZero();
     return {ff_torque, q_d, w_d, tau_c};
@@ -75,14 +79,26 @@ attitude_controller_step(
   }
 
   // 4. Allocator
-  Eigen::VectorXd u_rw;
-  if (alloc_kind == ALLOC_L2) {
-    u_rw = allocate_l2(tau_c, a_pinv, null_proj, u_0, wheel_max_torque);
+  if (alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP) {
+    auto [ok_mag, b_body] = read_first_sensor_body(1, readings, sensor_config);
+    if (!ok_mag) {
+      b_body.setZero();
+    }
+    const auto [u_rw, u_mtq] =
+        (alloc_kind == ALLOC_LP)
+            ? allocate_lp(tau_c, wheel_axes.transpose(), mtq_axes.transpose(),
+                          b_body, wheel_max_torque, mtq_max_dipole)
+            : allocate_qp(tau_c, wheel_axes.transpose(), mtq_axes.transpose(),
+                          b_body, wheel_max_torque, mtq_max_dipole);
+    wheel_commands = u_rw;
+    dipole_commands = u_mtq;
+  } else if (alloc_kind == ALLOC_L2) {
+    wheel_commands =
+        allocate_l2(tau_c, a_pinv, null_proj, u_0, wheel_max_torque);
   } else {
-    u_rw = allocate_linfinity(tau_c, a_pinv, null_basis, null_proj, u_0,
-                              wheel_max_torque);
+    wheel_commands = allocate_linfinity(tau_c, a_pinv, null_basis, null_proj,
+                                        u_0, wheel_max_torque);
   }
-  wheel_commands = u_rw;
   return {ff_torque, q_d, w_d, tau_c};
 }
 

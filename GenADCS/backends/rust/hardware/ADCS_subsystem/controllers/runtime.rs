@@ -488,6 +488,7 @@ pub fn step_controller(
             p[6],
             readings,
             sensor_config,
+            &ctrl_rt.mtq_axes,
             &ctrl_rt.mtq_pinv,
             &ctrl_rt.mtq_max_dipole,
             wheel_commands,

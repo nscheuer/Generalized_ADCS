@@ -1,6 +1,6 @@
-# Magspin
+# Qpallocator
 
-`GenADCS.backends.python.hardware.ADCS_subsystem.controllers.magspin`
+`GenADCS.backends.python.hardware.ADCS_subsystem.controllers.allocator.qpallocator`
 
 The API below is generated from the module and function docstrings, including any equations they contain.
 
@@ -12,7 +12,7 @@ The API below is generated from the module and function docstrings, including an
 :sync: python
 
 ```{eval-rst}
-.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.controllers.magspin
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.controllers.allocator.qpallocator
    :members:
    :undoc-members: false
    :show-inheritance:

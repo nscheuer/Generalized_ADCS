@@ -2,6 +2,29 @@
 
 The attitude solver wraps an attitude propagator (e.g., RK4, adaptive RK45, or reference attitude) for split-mode simulation with a positive finite time step $\Delta t > 0$.
 
+## Mathematical Model
+
+Let $\mathbf{q} = [q_w, q_x, q_y, q_z]^T$ be the body-from-inertial attitude quaternion and $\boldsymbol{\omega} \in \mathbb{R}^3$ be the body angular velocity. The rotational state evolves under quaternion kinematics and Euler's rotational equation for a rigid spacecraft with inertia tensor $\mathbf{J}$, external torque $\boldsymbol{\tau}_{\text{ext}}$, control torque $\boldsymbol{\tau}_{\text{ctrl}}$, and reaction wheel angular momentum $\mathbf{h}_w$:
+
+$$
+\dot{\mathbf{q}} = \frac{1}{2}\,\mathbf{q} \otimes \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{bmatrix}, \qquad
+\mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + \boldsymbol{\tau}_{\text{ctrl}} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w)
+$$
+
+Writing the attitude state as $\mathbf{x} = [\mathbf{q}^T, \boldsymbol{\omega}^T]^T$ with $\dot{\mathbf{x}} = \mathbf{f}(t, \mathbf{x})$, a fixed-step 4th-order Runge-Kutta (RK4) step of size $\Delta t$ advances $\mathbf{x}_n$ to $\mathbf{x}_{n+1}$ via:
+
+$$
+\begin{aligned}
+\mathbf{k}_1 &= \mathbf{f}(t_n, \mathbf{x}_n), \\
+\mathbf{k}_2 &= \mathbf{f}\!\left(t_n + \frac{\Delta t}{2},\, \mathbf{x}_n + \frac{\Delta t}{2}\mathbf{k}_1\right), \\
+\mathbf{k}_3 &= \mathbf{f}\!\left(t_n + \frac{\Delta t}{2},\, \mathbf{x}_n + \frac{\Delta t}{2}\mathbf{k}_2\right), \\
+\mathbf{k}_4 &= \mathbf{f}(t_n + \Delta t,\, \mathbf{x}_n + \Delta t\,\mathbf{k}_3), \\
+\mathbf{x}_{n+1} &= \mathbf{x}_n + \frac{\Delta t}{6}\left(\mathbf{k}_1 + 2\mathbf{k}_2 + 2\mathbf{k}_3 + \mathbf{k}_4\right)
+\end{aligned}
+$$
+
+followed by quaternion renormalization $\mathbf{q}_{n+1} \leftarrow \mathbf{q}_{n+1} / \|\mathbf{q}_{n+1}\|_2$.
+
 ## API Reference
 
 ::::{tab-set}
