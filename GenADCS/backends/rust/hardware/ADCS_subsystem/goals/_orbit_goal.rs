@@ -178,9 +178,9 @@ pub(super) fn orbit_reference(
 
     let mut rows = [body_x, body_y, z];
     let mut rate = [
-        -vec_dot(body_y_dot, z),
-        -vec_dot(z_dot, body_x),
-        -vec_dot(body_x_dot, body_y),
+        vec_dot(body_y_dot, z),
+        vec_dot(z_dot, body_x),
+        vec_dot(body_x_dot, body_y),
     ];
     if boresight[2] < 1.0 - 1e-12 {
         let rot = boresight_rotation(boresight);

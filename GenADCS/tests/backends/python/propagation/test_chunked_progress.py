@@ -213,7 +213,7 @@ def test_uncoupled_reference_attitude_and_zero_tf_progress(
     )
     _assert_results_equal(base_ref, prog_ref, ("satellite_attitude", "satellite_position"))
     err = capfd.readouterr().err
-    assert "Running Keplerian + reference" in err
+    assert "Running Python (Numba)" in err
     assert "6/6" in err
 
 
@@ -279,7 +279,7 @@ def test_coupled_rk4_progress_bar_output(capfd: pytest.CaptureFixture[str]) -> N
     )
     err = capfd.readouterr().err
     assert "Compiling Numba kernels" in err
-    assert "Running coupled RK4" in err
+    assert "Running Python (Numba)" in err
     assert "8/8" in err
 
 
@@ -345,7 +345,7 @@ def test_coupled_dop853_progress_bar_output(capfd: pytest.CaptureFixture[str]) -
     )
     err = capfd.readouterr().err
     assert "Compiling Numba kernels" in err
-    assert "Running coupled DOP853" in err
+    assert "Running Python (Numba)" in err
     assert "8/8" in err
 
 

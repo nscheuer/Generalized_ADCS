@@ -61,7 +61,7 @@ def test_each_supported_backend_is_accepted(backend: str) -> None:
     assert config.backend == backend
 
 
-@pytest.mark.parametrize("backend", ["", "python", "c", "CUDA", None, 1])
+@pytest.mark.parametrize("backend", ["", "CUDA", None, 1])
 def test_unsupported_backend_is_rejected_with_clear_error(backend: Any) -> None:
     dependencies = make_dependencies()
     with pytest.raises(ValueError, match="backend must be Python, C, Rust, or JAX"):

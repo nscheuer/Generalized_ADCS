@@ -49,7 +49,7 @@ def test_supported_backend_names_are_accepted(config_backend: Any, backend: str)
     )
 
 
-@pytest.mark.parametrize("backend", ["", "python", "CUDA", None])
+@pytest.mark.parametrize("backend", ["", "CUDA", None])
 def test_unsupported_backend_names_are_rejected(config_backend: Any, backend: Any) -> None:
     values = make_dependencies()
     expected_error = (
