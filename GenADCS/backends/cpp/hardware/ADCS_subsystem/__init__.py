@@ -46,6 +46,7 @@ from .controllers import (
     HoganSchaubManagement,
     L2Allocator,
     LInfinityAllocator,
+    LPAllocator,
     Lovera,
     MagSpin,
     MRPFeedbackLinearized,
@@ -53,6 +54,7 @@ from .controllers import (
     NoDesaturation,
     Passthrough,
     Wisniewski,
+    allocate_lp,
 )
 __all__ += [
     "Controller",
@@ -70,6 +72,8 @@ __all__ += [
     "Allocator",
     "L2Allocator",
     "LInfinityAllocator",
+    "LPAllocator",
+    "allocate_lp",
     "Desaturation",
     "NoDesaturation",
     "HoganSchaubManagement",

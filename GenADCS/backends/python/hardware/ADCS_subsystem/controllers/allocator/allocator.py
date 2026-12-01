@@ -10,6 +10,7 @@ from numba import njit
 
 ALLOC_L2 = 0
 ALLOC_LINFINITY = 1
+ALLOC_LP = 2
 
 
 @njit(cache=True, inline="always")

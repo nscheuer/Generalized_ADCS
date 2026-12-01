@@ -7,6 +7,7 @@ namespace omni::hardware::controllers {
 
 inline constexpr int ALLOC_L2 = 0;
 inline constexpr int ALLOC_LINFINITY = 1;
+inline constexpr int ALLOC_LP = 2;
 
 Eigen::VectorXd saturate_wheels(Eigen::VectorXd u_rw,
                                 const Eigen::Ref<const Eigen::VectorXd> &max_torque);

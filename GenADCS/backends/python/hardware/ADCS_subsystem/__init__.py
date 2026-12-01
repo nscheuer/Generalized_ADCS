@@ -27,6 +27,7 @@ from .controllers import (
     HoganSchaubManagement as HoganSchaubManagement,
     L2Allocator as L2Allocator,
     LInfinityAllocator as LInfinityAllocator,
+    LPAllocator as LPAllocator,
     Lovera as Lovera,
     MagSpin as MagSpin,
     MRPFeedbackLinearized as MRPFeedbackLinearized,

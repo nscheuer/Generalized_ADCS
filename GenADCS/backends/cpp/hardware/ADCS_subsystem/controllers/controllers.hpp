@@ -4,6 +4,7 @@
 #include "allocator/allocator.hpp"
 #include "allocator/l2allocator.hpp"
 #include "allocator/linftyallocator.hpp"
+#include "allocator/lpallocator.hpp"
 #include "attitude_controller.hpp"
 #include "bcross.hpp"
 #include "bdot.hpp"

@@ -12,6 +12,7 @@ from .._adcs_subsystem import (
     HoganSchaubManagement,
     L2Allocator,
     LInfinityAllocator,
+    LPAllocator,
     Lovera,
     MagSpin,
     MRPFeedbackLinearized,
@@ -19,6 +20,7 @@ from .._adcs_subsystem import (
     NoDesaturation,
     Passthrough,
     Wisniewski,
+    allocate_lp,
 )
 
 __all__ = [
@@ -37,6 +39,8 @@ __all__ = [
     "Allocator",
     "L2Allocator",
     "LInfinityAllocator",
+    "LPAllocator",
+    "allocate_lp",
     "Desaturation",
     "NoDesaturation",
     "HoganSchaubManagement",
