@@ -386,13 +386,11 @@ macro_rules! define_py_simple_orbit_goal {
         #[pymethods]
         impl $py_name {
             #[new]
-            fn new() -> (Self, PyGoal) {
-                (
-                    Self {
-                        inner: $native_name::new(),
-                    },
-                    PyGoal,
-                )
+            #[pyo3(signature = (boresight=None))]
+            fn new(boresight: Option<[f64; 3]>) -> PyResult<(Self, PyGoal)> {
+                let inner = $native_name::with_boresight(boresight)
+                    .map_err(pyo3::exceptions::PyValueError::new_err)?;
+                Ok((Self { inner }, PyGoal))
             }
 
             #[pyo3(signature = (state, epoch_jd, runtime=None))]
@@ -434,14 +432,12 @@ pub struct PySunGoal {
 #[pymethods]
 impl PySunGoal {
     #[new]
-    fn new(py: Python<'_>) -> PyResult<(Self, PyGoal)> {
+    #[pyo3(signature = (boresight=None))]
+    fn new(py: Python<'_>, boresight: Option<[f64; 3]>) -> PyResult<(Self, PyGoal)> {
         let eph = default_ephemeris(py)?;
-        Ok((
-            Self {
-                inner: NativeSunGoal::from_ephemeris(eph),
-            },
-            PyGoal,
-        ))
+        let inner = NativeSunGoal::from_ephemeris_with_boresight(eph, boresight)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        Ok((Self { inner }, PyGoal))
     }
 
     #[pyo3(signature = (state, epoch_jd, runtime=None))]

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use ephemeris_native::NativeEphemeris;
 
 use super::goal::{Goal, GoalReference};
-use super::orbit_goal_base::{orbit_reference, OrbitMode};
+use super::orbit_goal_base::{orbit_reference, validate_boresight, OrbitMode};
 
 /// Default workspace path to the bundled DE421 SPK kernel.
 pub fn default_de421_path() -> PathBuf {
@@ -15,6 +15,7 @@ pub fn default_de421_path() -> PathBuf {
 /// Point body +Z toward the Sun using the configured DE421 ephemeris.
 pub struct SunGoal {
     ephemeris: Arc<NativeEphemeris>,
+    boresight: [f64; 3],
 }
 
 impl SunGoal {
@@ -24,16 +25,39 @@ impl SunGoal {
 
     pub fn from_path(path: &Path) -> Result<Self, String> {
         let ephemeris = Arc::new(NativeEphemeris::from_path(path)?);
-        Ok(Self { ephemeris })
+        Ok(Self {
+            ephemeris,
+            boresight: [0.0, 0.0, 1.0],
+        })
     }
 
     pub fn from_ephemeris(ephemeris: Arc<NativeEphemeris>) -> Self {
-        Self { ephemeris }
+        Self {
+            ephemeris,
+            boresight: [0.0, 0.0, 1.0],
+        }
+    }
+
+    pub fn from_ephemeris_with_boresight(
+        ephemeris: Arc<NativeEphemeris>,
+        boresight: Option<[f64; 3]>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            ephemeris,
+            boresight: validate_boresight(boresight)?,
+        })
     }
 }
 
 impl Goal for SunGoal {
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String> {
-        orbit_reference(state, epoch_jd, mu, OrbitMode::Sun, Some(&self.ephemeris))
+        orbit_reference(
+            state,
+            epoch_jd,
+            mu,
+            OrbitMode::Sun,
+            Some(&self.ephemeris),
+            self.boresight,
+        )
     }
 }

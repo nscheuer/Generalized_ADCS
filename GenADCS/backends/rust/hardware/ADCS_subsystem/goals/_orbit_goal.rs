@@ -29,12 +29,73 @@ fn unit_rate(vector: [f64; 3], derivative: [f64; 3]) -> Result<([f64; 3], [f64; 
     Ok((unit, unit_dot))
 }
 
+pub fn validate_boresight(boresight: Option<[f64; 3]>) -> Result<[f64; 3], String> {
+    match boresight {
+        None => Ok([0.0, 0.0, 1.0]),
+        Some(b) => {
+            if !b.iter().all(|v| v.is_finite()) {
+                return Err("boresight must be finite".to_string());
+            }
+            let norm = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+            if norm <= 0.0 {
+                return Err("boresight must be non-zero".to_string());
+            }
+            Ok([b[0] / norm, b[1] / norm, b[2] / norm])
+        }
+    }
+}
+
+fn boresight_rotation(boresight: [f64; 3]) -> [[f64; 3]; 3] {
+    let [bx, by, bz] = boresight;
+    if bz > 1.0 - 1e-12 {
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    }
+    if bz < -1.0 + 1e-12 {
+        return [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+    }
+    let vx = -by;
+    let vy = bx;
+    let inv_one_plus_c = 1.0 / (1.0 + bz);
+    [
+        [
+            1.0 - vy * vy * inv_one_plus_c,
+            vx * vy * inv_one_plus_c,
+            vy,
+        ],
+        [
+            vx * vy * inv_one_plus_c,
+            1.0 - vx * vx * inv_one_plus_c,
+            -vx,
+        ],
+        [-vy, vx, 1.0 - (vx * vx + vy * vy) * inv_one_plus_c],
+    ]
+}
+
+fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        }
+    }
+    out
+}
+
+fn mat3_vec(a: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
+        a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+        a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
+    ]
+}
+
 pub(super) fn orbit_reference(
     state: &[f64],
     epoch_jd: f64,
     mu: f64,
     mode: OrbitMode,
     ephemeris: Option<&NativeEphemeris>,
+    boresight: [f64; 3],
 ) -> Result<GoalReference, String> {
     if !epoch_jd.is_finite() {
         return Err("epoch_jd must be finite".into());
@@ -115,25 +176,47 @@ pub(super) fn orbit_reference(
     let body_x = vec_cross(body_y, z);
     let body_x_dot = vec_add(vec_cross(body_y_dot, z), vec_cross(body_y, z_dot));
 
-    let dcm = dcm_from_rows(body_x, body_y, z);
-    let quaternion = dcm_to_quaternion_native(dcm).map_err(|e| e.to_string())?;
-    let rate = [
-        vec_dot(body_y_dot, z),
-        vec_dot(z_dot, body_x),
-        vec_dot(body_x_dot, body_y),
+    let mut rows = [body_x, body_y, z];
+    let mut rate = [
+        -vec_dot(body_y_dot, z),
+        -vec_dot(z_dot, body_x),
+        -vec_dot(body_x_dot, body_y),
     ];
+    if boresight[2] < 1.0 - 1e-12 {
+        let rot = boresight_rotation(boresight);
+        rows = mat3_mul(rot, rows);
+        rate = mat3_vec(rot, rate);
+    }
+    let dcm = dcm_from_rows(rows[0], rows[1], rows[2]);
+    let quaternion = dcm_to_quaternion_native(dcm).map_err(|e| e.to_string())?;
     Ok((Some(quaternion), Some(rate)))
 }
 
 macro_rules! define_orbit_goal {
     ($name:ident, $mode:expr, $doc:literal) => {
         #[doc = $doc]
-        #[derive(Debug, Clone, Copy, Default)]
-        pub struct $name;
+        #[derive(Debug, Clone, Copy)]
+        pub struct $name {
+            boresight: [f64; 3],
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
 
         impl $name {
             pub fn new() -> Self {
-                Self
+                Self {
+                    boresight: [0.0, 0.0, 1.0],
+                }
+            }
+
+            pub fn with_boresight(boresight: Option<[f64; 3]>) -> Result<Self, String> {
+                Ok(Self {
+                    boresight: super::orbit_goal_base::validate_boresight(boresight)?,
+                })
             }
         }
 
@@ -144,7 +227,14 @@ macro_rules! define_orbit_goal {
                 epoch_jd: f64,
                 mu: f64,
             ) -> Result<super::goal::GoalReference, String> {
-                super::orbit_goal_base::orbit_reference(state, epoch_jd, mu, $mode, None)
+                super::orbit_goal_base::orbit_reference(
+                    state,
+                    epoch_jd,
+                    mu,
+                    $mode,
+                    None,
+                    self.boresight,
+                )
             }
         }
     };

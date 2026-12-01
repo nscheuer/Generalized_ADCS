@@ -27,7 +27,50 @@ const omni::environment::DE421 &default_de421() {
   return instance;
 }
 
+Eigen::Matrix3d boresight_rotation(const Vector3 &boresight) {
+  const double bx = boresight[0];
+  const double by = boresight[1];
+  const double bz = boresight[2];
+  if (bz > 1.0 - 1e-12) {
+    return Eigen::Matrix3d::Identity();
+  }
+  if (bz < -1.0 + 1e-12) {
+    Eigen::Matrix3d rot = Eigen::Matrix3d::Identity();
+    rot(1, 1) = -1.0;
+    rot(2, 2) = -1.0;
+    return rot;
+  }
+  const double vx = -by;
+  const double vy = bx;
+  const double inv_one_plus_c = 1.0 / (1.0 + bz);
+  Eigen::Matrix3d rot;
+  rot(0, 0) = 1.0 - vy * vy * inv_one_plus_c;
+  rot(0, 1) = vx * vy * inv_one_plus_c;
+  rot(0, 2) = vy;
+  rot(1, 0) = vx * vy * inv_one_plus_c;
+  rot(1, 1) = 1.0 - vx * vx * inv_one_plus_c;
+  rot(1, 2) = -vx;
+  rot(2, 0) = -vy;
+  rot(2, 1) = vx;
+  rot(2, 2) = 1.0 - (vx * vx + vy * vy) * inv_one_plus_c;
+  return rot;
+}
+
 } // namespace
+
+OrbitGoal::OrbitGoal(OrbitGoalMode mode, std::optional<Vector3> boresight)
+    : mode_(mode), boresight_(0.0, 0.0, 1.0) {
+  if (boresight.has_value()) {
+    if (!boresight->allFinite()) {
+      throw std::invalid_argument("boresight must be finite");
+    }
+    const double norm = boresight->norm();
+    if (norm <= 0.0) {
+      throw std::invalid_argument("boresight must be non-zero");
+    }
+    boresight_ = *boresight / norm;
+  }
+}
 
 GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                    double epoch_jd,
@@ -136,12 +179,19 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
   dcm.row(0) = body_x;
   dcm.row(1) = body_y;
   dcm.row(2) = z;
-  const Quaternion quaternion = omni::rotations::dcm_to_quaternion(dcm);
 
   Vector3 rate;
-  rate[0] = body_y_dot.dot(z);
-  rate[1] = z_dot.dot(body_x);
-  rate[2] = body_x_dot.dot(body_y);
+  rate[0] = -body_y_dot.dot(z);
+  rate[1] = -z_dot.dot(body_x);
+  rate[2] = -body_x_dot.dot(body_y);
+
+  if (boresight_[2] < 1.0 - 1e-12) {
+    const Eigen::Matrix3d rot = boresight_rotation(boresight_);
+    dcm = rot * dcm;
+    rate = rot * rate;
+  }
+
+  const Quaternion quaternion = omni::rotations::dcm_to_quaternion(dcm);
 
   return {quaternion, rate};
 }

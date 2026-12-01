@@ -22,8 +22,35 @@ def _unit_rate(vector, derivative):
     return unit, (derivative - np.dot(unit, derivative) * unit) / length
 
 
+@njit(cache=True, inline="always")
+def _boresight_rotation(boresight):
+    """Return the rotation matrix mapping +Z [0, 0, 1] to unit vector boresight."""
+    bx, by, bz = boresight[0], boresight[1], boresight[2]
+    if bz > 1.0 - 1e-12:
+        return np.eye(3)
+    if bz < -1.0 + 1e-12:
+        rot = np.eye(3)
+        rot[1, 1] = -1.0
+        rot[2, 2] = -1.0
+        return rot
+    # Rodrigues' formula for v = [0, 0, 1] x boresight = [-by, bx, 0]
+    vx, vy = -by, bx
+    inv_one_plus_c = 1.0 / (1.0 + bz)
+    rot = np.empty((3, 3))
+    rot[0, 0] = 1.0 - vy * vy * inv_one_plus_c
+    rot[0, 1] = vx * vy * inv_one_plus_c
+    rot[0, 2] = vy
+    rot[1, 0] = vx * vy * inv_one_plus_c
+    rot[1, 1] = 1.0 - vx * vx * inv_one_plus_c
+    rot[1, 2] = -vx
+    rot[2, 0] = -vy
+    rot[2, 1] = vx
+    rot[2, 2] = 1.0 - (vx * vx + vy * vy) * inv_one_plus_c
+    return rot
+
+
 @njit(cache=True)
-def _reference(state, epoch_jd, runtime, mode):
+def _reference(state, epoch_jd, runtime, mode, boresight):
     """Construct attitude/rate using the propagator's moving-frame convention.
 
     Body +Z is the primary pointing axis. The selected secondary direction
@@ -100,39 +127,43 @@ def _reference(state, epoch_jd, runtime, mode):
     dcm[0, :] = body_x
     dcm[1, :] = body_y
     dcm[2, :] = z
-    quaternion = dcm_to_quaternion(dcm)
     rate = np.empty(3)
-    rate[0] = np.dot(body_y_dot, z)
-    rate[1] = np.dot(z_dot, body_x)
-    rate[2] = np.dot(body_x_dot, body_y)
+    rate[0] = -np.dot(body_y_dot, z)
+    rate[1] = -np.dot(z_dot, body_x)
+    rate[2] = -np.dot(body_x_dot, body_y)
+    if boresight[2] < 1.0 - 1e-12:
+        rot = _boresight_rotation(boresight)
+        dcm = rot @ dcm
+        rate = rot @ rate
+    quaternion = dcm_to_quaternion(dcm)
     return quaternion, rate
 
 
 @njit(cache=True)
-def _nadir(state, epoch_jd, runtime):
-    return _reference(state, epoch_jd, runtime, 0)
+def _nadir(state, epoch_jd, runtime, boresight):
+    return _reference(state, epoch_jd, runtime, 0, boresight)
 
 
 @njit(cache=True)
-def _zenith(state, epoch_jd, runtime):
-    return _reference(state, epoch_jd, runtime, 1)
+def _zenith(state, epoch_jd, runtime, boresight):
+    return _reference(state, epoch_jd, runtime, 1, boresight)
 
 
 @njit(cache=True)
-def _alongtrack(state, epoch_jd, runtime):
-    return _reference(state, epoch_jd, runtime, 2)
+def _alongtrack(state, epoch_jd, runtime, boresight):
+    return _reference(state, epoch_jd, runtime, 2, boresight)
 
 
 @njit(cache=True)
-def _crosstrack(state, epoch_jd, runtime):
-    return _reference(state, epoch_jd, runtime, 3)
+def _crosstrack(state, epoch_jd, runtime, boresight):
+    return _reference(state, epoch_jd, runtime, 3, boresight)
 
 
 @njit(cache=True)
-def _velocity(state, epoch_jd, runtime):
-    return _reference(state, epoch_jd, runtime, 4)
+def _velocity(state, epoch_jd, runtime, boresight):
+    return _reference(state, epoch_jd, runtime, 4, boresight)
 
 
 @njit(cache=True)
-def _sun(state, epoch_jd, runtime):
-    return _reference(state, epoch_jd, runtime, 5)
+def _sun(state, epoch_jd, runtime, boresight):
+    return _reference(state, epoch_jd, runtime, 5, boresight)

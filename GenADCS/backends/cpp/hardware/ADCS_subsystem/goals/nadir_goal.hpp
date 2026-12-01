@@ -7,7 +7,8 @@ namespace omni::hardware::goals {
 
 class NadirGoal final : public OrbitGoal {
 public:
-  NadirGoal() : OrbitGoal(OrbitGoalMode::Nadir) {}
+  explicit NadirGoal(std::optional<Vector3> boresight = std::nullopt)
+      : OrbitGoal(OrbitGoalMode::Nadir, boresight) {}
 };
 
 } // namespace omni::hardware::goals

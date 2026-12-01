@@ -3,6 +3,7 @@
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 #include <memory>
 #include <stdexcept>
@@ -211,27 +212,33 @@ void bind_goals(py::module_ &module) {
 
   py::class_<goals::NadirGoal, goals::OrbitGoal,
              std::shared_ptr<goals::NadirGoal>>(module, "NadirGoal")
-      .def(py::init<>());
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
 
   py::class_<goals::ZenithGoal, goals::OrbitGoal,
              std::shared_ptr<goals::ZenithGoal>>(module, "ZenithGoal")
-      .def(py::init<>());
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
 
   py::class_<goals::AlongTrackGoal, goals::OrbitGoal,
              std::shared_ptr<goals::AlongTrackGoal>>(module, "AlongTrackGoal")
-      .def(py::init<>());
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
 
   py::class_<goals::CrossTrackGoal, goals::OrbitGoal,
              std::shared_ptr<goals::CrossTrackGoal>>(module, "CrossTrackGoal")
-      .def(py::init<>());
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
 
   py::class_<goals::VelocityGoal, goals::OrbitGoal,
              std::shared_ptr<goals::VelocityGoal>>(module, "VelocityGoal")
-      .def(py::init<>());
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
 
   py::class_<goals::SunGoal, goals::OrbitGoal,
              std::shared_ptr<goals::SunGoal>>(module, "SunGoal")
-      .def(py::init<>());
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
 
   py::class_<goals::CoordinateGoal, goals::Goal,
              std::shared_ptr<goals::CoordinateGoal>>(module, "CoordinateGoal")

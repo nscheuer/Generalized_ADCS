@@ -88,22 +88,22 @@ fn extract_goal(
     let name = obj.get_type().name()?;
     match name {
         "NoGoal" => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
-        "NadirGoal" => Ok((Arc::new(NadirGoal), GOAL_NADIR, [0.0; 4], "NadirGoal".to_string())),
-        "ZenithGoal" => Ok((Arc::new(ZenithGoal), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string())),
+        "NadirGoal" => Ok((Arc::new(NadirGoal::new()), GOAL_NADIR, [0.0; 4], "NadirGoal".to_string())),
+        "ZenithGoal" => Ok((Arc::new(ZenithGoal::new()), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string())),
         "AlongTrackGoal" => Ok((
-            Arc::new(AlongTrackGoal),
+            Arc::new(AlongTrackGoal::new()),
             GOAL_ALONG_TRACK,
             [0.0; 4],
             "AlongTrackGoal".to_string(),
         )),
         "CrossTrackGoal" => Ok((
-            Arc::new(CrossTrackGoal),
+            Arc::new(CrossTrackGoal::new()),
             GOAL_CROSS_TRACK,
             [0.0; 4],
             "CrossTrackGoal".to_string(),
         )),
         "VelocityGoal" => Ok((
-            Arc::new(VelocityGoal),
+            Arc::new(VelocityGoal::new()),
             GOAL_VELOCITY,
             [0.0; 4],
             "VelocityGoal".to_string(),

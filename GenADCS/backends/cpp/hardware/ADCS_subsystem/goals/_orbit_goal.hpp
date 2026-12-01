@@ -3,6 +3,8 @@
 
 #include "goal.hpp"
 
+#include <optional>
+
 namespace omni::hardware::goals {
 
 enum class OrbitGoalMode {
@@ -21,10 +23,12 @@ public:
                           const GoalRuntime &runtime = {}) const override;
 
 protected:
-  explicit OrbitGoal(OrbitGoalMode mode) : mode_(mode) {}
+  explicit OrbitGoal(OrbitGoalMode mode,
+                     std::optional<Vector3> boresight = std::nullopt);
 
 private:
   OrbitGoalMode mode_;
+  Vector3 boresight_;
 };
 
 } // namespace omni::hardware::goals

@@ -7,7 +7,8 @@ namespace omni::hardware::goals {
 
 class SunGoal final : public OrbitGoal {
 public:
-  SunGoal() : OrbitGoal(OrbitGoalMode::Sun) {}
+  explicit SunGoal(std::optional<Vector3> boresight = std::nullopt)
+      : OrbitGoal(OrbitGoalMode::Sun, boresight) {}
 };
 
 } // namespace omni::hardware::goals

@@ -204,3 +204,48 @@ def test_goal_validation_errors(goal_backends: dict[str, Any]) -> None:
             mod.VectorGoal((1.0, 0.0, 0.0), inertial_roll=(2.0, 0.0, 0.0))
         with pytest.raises(ValueError):
             mod.QuaternionGoal((0.0, 0.0, 0.0, 0.0))
+        with pytest.raises(ValueError):
+            mod.NadirGoal(boresight=(0.0, 0.0, 0.0))
+
+
+def test_orbit_goals_boresight_override(
+    goal_backends: dict[str, Any],
+    goal_runtime: SimpleNamespace,
+    orbital_state: np.ndarray,
+) -> None:
+    epoch_jd = 2460000.5
+    boresight = [1.0, 2.0, -0.5]
+    b_hat = np.asarray(boresight, dtype=float)
+    b_hat /= np.linalg.norm(b_hat)
+
+    py_mod = goal_backends["python"]
+    q_py, w_py = py_mod.NadirGoal(boresight=boresight).reference(
+        orbital_state, epoch_jd, goal_runtime
+    )
+    q_sun_py, w_sun_py = py_mod.SunGoal(boresight=[0.0, 1.0, 0.0]).reference(
+        orbital_state, epoch_jd, goal_runtime
+    )
+
+    # Check that body_to_inertial^T * (-r_hat) == b_hat (DCM * (-r_hat) == b_hat)
+    w, x, y, z = q_py
+    dcm_py = np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)],
+        [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)],
+        [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)],
+    ])
+    r_hat = orbital_state[7:10] / np.linalg.norm(orbital_state[7:10])
+    assert np.allclose(dcm_py.T @ (-r_hat), b_hat, atol=1e-12)
+
+    for name in ("cpp", "rust"):
+        mod = goal_backends[name]
+        q_cur, w_cur = mod.NadirGoal(boresight=boresight).reference(
+            orbital_state, epoch_jd, goal_runtime
+        )
+        _assert_quat_close(q_cur, q_py, atol=1e-10)
+        assert np.allclose(w_cur, w_py, atol=1e-10)
+
+        q_sun, w_sun = mod.SunGoal(boresight=[0.0, 1.0, 0.0]).reference(
+            orbital_state, epoch_jd, goal_runtime
+        )
+        _assert_quat_close(q_sun, q_sun_py, atol=1e-10)
+        assert np.allclose(w_sun, w_sun_py, atol=1e-10)
