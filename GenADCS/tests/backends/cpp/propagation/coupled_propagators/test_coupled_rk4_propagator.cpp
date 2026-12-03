@@ -37,5 +37,50 @@ int main() {
     throw std::runtime_error("coupled RK4 integration mismatch");
   }
 
+  // Saturated wheel must not apply phantom torque or create angular momentum.
+  Runtime rw_rt;
+  rw_rt.mu = 3.986004418e14;
+  rw_rt.radius = 6378137.0;
+  rw_rt.mass = 10.0;
+  rw_rt.inertia = Eigen::Vector3d(2.0, 3.0, 4.0).asDiagonal();
+  rw_rt.inverse_inertia = rw_rt.inertia.inverse();
+  rw_rt.wheel_axes.resize(1, 3);
+  rw_rt.wheel_axes << 0.0, 0.0, 1.0;
+  rw_rt.wheel_inertias = Eigen::VectorXd::Constant(1, 0.1);
+  Eigen::Matrix3d bus_inertia = rw_rt.inertia;
+  bus_inertia(2, 2) -= 0.1;
+  rw_rt.inverse_bus_inertia = bus_inertia.inverse();
+  rw_rt.wheel_commands = Eigen::VectorXd::Constant(1, -0.1);
+  rw_rt.wheel_max_momentum = Eigen::VectorXd::Constant(1, 0.5);
+
+  Vector rw_state = Vector::Zero(14);
+  rw_state[0] = 1.0;
+  rw_state[4] = 0.1;
+  rw_state[5] = -0.05;
+  rw_state[6] = 0.2;
+  rw_state[7] = 7.0e6;
+  rw_state[11] = 7500.0;
+  rw_state[13] = 0.5;
+
+  const Vector dy_sat = derivative(rw_state, 2460000.5, rw_rt);
+  const Eigen::Vector3d omega = rw_state.segment<3>(4);
+  const Eigen::Vector3d h_tot =
+      rw_rt.inertia * omega + rw_rt.wheel_axes.row(0).transpose() * rw_state[13];
+  const Eigen::Vector3d h_dot_sat =
+      rw_rt.inertia * dy_sat.segment<3>(4) + omega.cross(h_tot);
+  if (dy_sat[13] != 0.0 || h_dot_sat.norm() > 1e-14) {
+    throw std::runtime_error("saturated wheel created angular momentum");
+  }
+
+  // Reverse command desaturates the wheel while conserving angular momentum.
+  rw_rt.wheel_commands[0] = 0.1;
+  const Vector dy_desat = derivative(rw_state, 2460000.5, rw_rt);
+  const Eigen::Vector3d h_dot_desat =
+      rw_rt.inertia * dy_desat.segment<3>(4) +
+      rw_rt.wheel_axes.row(0).transpose() * dy_desat[13] + omega.cross(h_tot);
+  if (dy_desat[13] >= 0.0 || h_dot_desat.norm() > 1e-14) {
+    throw std::runtime_error("wheel failed to desaturate or violated H");
+  }
+
   return 0;
 }

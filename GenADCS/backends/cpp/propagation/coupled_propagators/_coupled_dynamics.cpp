@@ -145,14 +145,58 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   dy.segment<3>(4) = omegadot;
   dy.segment<3>(7) = vel;
   dy.segment<3>(10) = accel + force / r.mass;
+  bool any_at_limit = false;
   for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
-    double rate = -r.wheel_commands[i] -
-                  r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
-    if ((y[13 + i] >= r.wheel_max_momentum[i] && rate > 0) ||
-        (y[13 + i] <= -r.wheel_max_momentum[i] && rate < 0)) {
-      rate = 0;
+    if (std::abs(y[13 + i]) >= r.wheel_max_momentum[i]) {
+      any_at_limit = true;
+      break;
     }
-    dy[13 + i] = rate;
+  }
+  if (!any_at_limit) {
+    for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
+      dy[13 + i] = -r.wheel_commands[i] -
+                   r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
+    }
+    return dy;
+  }
+  const Eigen::Index n_wheels = r.wheel_commands.size();
+  std::vector<bool> active(static_cast<std::size_t>(n_wheels), true);
+  V eff_torque = torque;
+  const V gyro = omega.cross(h);
+  while (true) {
+    bool changed = false;
+    for (Eigen::Index i = 0; i < n_wheels; ++i) {
+      if (!active[static_cast<std::size_t>(i)]) {
+        continue;
+      }
+      const double rate =
+          -r.wheel_commands[i] -
+          r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
+      if ((y[13 + i] >= r.wheel_max_momentum[i] && rate > 0.0) ||
+          (y[13 + i] <= -r.wheel_max_momentum[i] && rate < 0.0)) {
+        active[static_cast<std::size_t>(i)] = false;
+        eff_torque -= r.wheel_axes.row(i).transpose() * r.wheel_commands[i];
+        changed = true;
+      }
+    }
+    if (!changed) {
+      break;
+    }
+    M eff_inertia = r.inertia;
+    for (Eigen::Index i = 0; i < n_wheels; ++i) {
+      if (active[static_cast<std::size_t>(i)]) {
+        const V axis = r.wheel_axes.row(i).transpose();
+        eff_inertia -= r.wheel_inertias[i] * (axis * axis.transpose());
+      }
+    }
+    omegadot = eff_inertia.ldlt().solve(eff_torque - gyro);
+  }
+  dy.segment<3>(4) = omegadot;
+  for (Eigen::Index i = 0; i < n_wheels; ++i) {
+    dy[13 + i] = active[static_cast<std::size_t>(i)]
+                     ? (-r.wheel_commands[i] -
+                        r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
+                     : 0.0;
   }
   return dy;
 }

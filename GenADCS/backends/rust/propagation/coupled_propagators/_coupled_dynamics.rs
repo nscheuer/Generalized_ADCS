@@ -349,7 +349,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
         }
     }
     let mut angular_momentum = mv3(p.inertia, omega);
-    let omegadot = if p.wheel_axes.is_empty() {
+    let mut omegadot = if p.wheel_axes.is_empty() {
         mv3(p.inverse_inertia, sub3(torque, cross3(omega, angular_momentum)))
     } else {
         for (wheel, axis) in p.wheel_axes.iter().enumerate() {
@@ -369,19 +369,80 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
     dy[4..7].copy_from_slice(&omegadot);
     dy[7..10].copy_from_slice(&vel);
     dy[10..13].copy_from_slice(&accel);
-    for wheel in 0..p.wheel_commands.len() {
-        let mut momentum_rate =
-            -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
-        let momentum = y[13 + wheel];
-        let limit = p.wheel_max_momentum[wheel];
-        if (momentum >= limit && momentum_rate > 0.0)
-            || (momentum <= -limit && momentum_rate < 0.0)
-        {
-            momentum_rate = 0.0;
+    let n_wheels = p.wheel_commands.len();
+    let any_at_limit = (0..n_wheels).any(|w| y[13 + w].abs() >= p.wheel_max_momentum[w]);
+    if !any_at_limit {
+        for wheel in 0..n_wheels {
+            dy[13 + wheel] =
+                -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
         }
-        dy[13 + wheel] = momentum_rate;
+    } else {
+        let mut active = vec![true; n_wheels];
+        let mut eff_torque = torque;
+        let gyro = cross3(omega, angular_momentum);
+        loop {
+            let mut changed = false;
+            for wheel in 0..n_wheels {
+                if !active[wheel] {
+                    continue;
+                }
+                let rate = -p.wheel_commands[wheel]
+                    - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot);
+                let momentum = y[13 + wheel];
+                let limit = p.wheel_max_momentum[wheel];
+                if (momentum >= limit && rate > 0.0) || (momentum <= -limit && rate < 0.0) {
+                    active[wheel] = false;
+                    eff_torque = sub3(eff_torque, scale3(p.wheel_axes[wheel], p.wheel_commands[wheel]));
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+            let mut eff_inertia = p.inertia;
+            for wheel in 0..n_wheels {
+                if active[wheel] {
+                    let axis = p.wheel_axes[wheel];
+                    let j = p.wheel_inertias[wheel];
+                    for r in 0..3 {
+                        for c in 0..3 {
+                            eff_inertia[r][c] -= j * axis[r] * axis[c];
+                        }
+                    }
+                }
+            }
+            omegadot = solve3(eff_inertia, sub3(eff_torque, gyro));
+        }
+        dy[4..7].copy_from_slice(&omegadot);
+        for wheel in 0..n_wheels {
+            dy[13 + wheel] = if active[wheel] {
+                -p.wheel_commands[wheel]
+                    - p.wheel_inertias[wheel] * dot3(p.wheel_axes[wheel], omegadot)
+            } else {
+                0.0
+            };
+        }
     }
     Ok(dy)
+}
+
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
+    let c00 = a[1][1] * a[2][2] - a[1][2] * a[2][1];
+    let c01 = a[1][2] * a[2][0] - a[1][0] * a[2][2];
+    let c02 = a[1][0] * a[2][1] - a[1][1] * a[2][0];
+    let det = a[0][0] * c00 + a[0][1] * c01 + a[0][2] * c02;
+    let c10 = a[0][2] * a[2][1] - a[0][1] * a[2][2];
+    let c11 = a[0][0] * a[2][2] - a[0][2] * a[2][0];
+    let c12 = a[0][1] * a[2][0] - a[0][0] * a[2][1];
+    let c20 = a[0][1] * a[1][2] - a[0][2] * a[1][1];
+    let c21 = a[0][2] * a[1][0] - a[0][0] * a[1][2];
+    let c22 = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    let inv = 1.0 / det;
+    [
+        (c00 * b[0] + c10 * b[1] + c20 * b[2]) * inv,
+        (c01 * b[0] + c11 * b[1] + c21 * b[2]) * inv,
+        (c02 * b[0] + c12 * b[1] + c22 * b[2]) * inv,
+    ]
 }
 
 #[cfg(test)]
@@ -475,5 +536,36 @@ mod rw_tests {
         .unwrap();
         assert!(!dop_states.is_empty());
         assert_eq!(dop_states.last().unwrap().len(), 14);
+    }
+
+    #[test]
+    fn saturated_wheel_conserves_angular_momentum_and_allows_desaturation() {
+        let mut runtime = test_runtime_with_wheel();
+        runtime.wheel_commands = vec![-0.1];
+        let y = vec![
+            1.0, 0.0, 0.0, 0.0, 0.1, -0.05, 0.2, 7_000_000.0, 0.0, 0.0, 0.0, 7_500.0, 0.0, 0.5,
+        ];
+        let dy_sat = derivative_vec(&y, 2460000.5, &runtime).unwrap();
+        assert_eq!(dy_sat[13], 0.0);
+        let omega = [y[4], y[5], y[6]];
+        let h_tot = add3(mv3(runtime.inertia, omega), [0.0, 0.0, y[13]]);
+        let h_dot_sat = add3(
+            mv3(runtime.inertia, [dy_sat[4], dy_sat[5], dy_sat[6]]),
+            cross3(omega, h_tot),
+        );
+        assert!(h_dot_sat.iter().all(|v| v.abs() < 1e-14));
+
+        // Reverse command desaturates while conserving H.
+        runtime.wheel_commands = vec![0.1];
+        let dy_desat = derivative_vec(&y, 2460000.5, &runtime).unwrap();
+        assert!(dy_desat[13] < 0.0);
+        let h_dot_desat = add3(
+            add3(
+                mv3(runtime.inertia, [dy_desat[4], dy_desat[5], dy_desat[6]]),
+                [0.0, 0.0, dy_desat[13]],
+            ),
+            cross3(omega, h_tot),
+        );
+        assert!(h_dot_desat.iter().all(|v| v.abs() < 1e-14));
     }
 }
