@@ -79,36 +79,27 @@ def _to_cpp_estimator(estimator, est_mod):
             alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa,
             record=record,
         )
-    if name == "AugmentedAttitudeMEKF":
-        return cls(
-            estimator.quaternion, estimator.rate, estimator.covariance,
-            estimator.acceleration_psd,
+    if name in ("AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"):
+        kwargs = dict(
+            sensor_bias_psd=estimator.sensor_bias_psd,
+            initial_sensor_bias=estimator.initial_sensor_bias,
             estimate_inertia=estimator.estimate_inertia,
-            inertia=estimator.inertia, inertia_psd=estimator.inertia_psd,
+            initial_inertia=estimator.initial_inertia if estimator.estimate_inertia else None,
+            inertia_psd=estimator.inertia_psd,
             estimate_residual_dipole=estimator.estimate_residual_dipole,
-            residual_dipole=estimator.residual_dipole,
+            initial_residual_dipole=estimator.initial_residual_dipole,
             residual_dipole_psd=estimator.residual_dipole_psd,
             estimate_external_torque=estimator.estimate_external_torque,
-            external_torque=estimator.external_torque,
+            initial_external_torque=estimator.initial_external_torque,
             external_torque_psd=estimator.external_torque_psd,
-            bias_psd=estimator.bias_psd,
+            inertia=estimator.inertia,
             record=record,
         )
-    if name in ("AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"):
+        if name != "AugmentedAttitudeMEKF":
+            kwargs.update(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
-            estimator.acceleration_psd,
-            alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa,
-            estimate_inertia=estimator.estimate_inertia,
-            inertia=estimator.inertia, inertia_psd=estimator.inertia_psd,
-            estimate_residual_dipole=estimator.estimate_residual_dipole,
-            residual_dipole=estimator.residual_dipole,
-            residual_dipole_psd=estimator.residual_dipole_psd,
-            estimate_external_torque=estimator.estimate_external_torque,
-            external_torque=estimator.external_torque,
-            external_torque_psd=estimator.external_torque_psd,
-            bias_psd=estimator.bias_psd,
-            record=record,
+            estimator.acceleration_psd, **kwargs,
         )
     raise TypeError(f"unsupported estimator {name!r}")
 

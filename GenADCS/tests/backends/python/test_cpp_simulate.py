@@ -74,3 +74,38 @@ def test_simulate_passes_native_integrator_samples_to_result_recorder() -> None:
     np.testing.assert_array_equal(args[1], np.arange(26.0).reshape(2, 13))
     assert args[2] == ResultsFormat(N=2)
     assert args[6:] == (2451545.0, "C")
+
+
+def test_to_cpp_estimator_converts_all_augmented_estimators() -> None:
+    from GenADCS.backends.cpp.hardware.ADCS_subsystem.estimator import (
+        attitude_estimator as cpp_est,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
+        attitude_estimator as py_est,
+    )
+
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    w = np.array([0.01, -0.02, 0.03])
+    cov = np.eye(18) * 0.1
+    kwargs: dict[str, Any] = dict(
+        sensor_bias_psd=1e-6,
+        initial_sensor_bias=np.zeros(3),
+        estimate_inertia=True,
+        initial_inertia=np.diag([1.0, 2.0, 3.0]),
+        inertia_psd=1e-5,
+        estimate_residual_dipole=True,
+        initial_residual_dipole=np.array([0.1, 0.0, -0.1]),
+        residual_dipole_psd=1e-6,
+        estimate_external_torque=True,
+        initial_external_torque=np.array([1e-5, 0.0, 0.0]),
+        external_torque_psd=1e-8,
+        inertia=np.diag([1.0, 2.0, 3.0]),
+    )
+    for cls_name in (
+        "AugmentedAttitudeMEKF",
+        "AugmentedAttitudeUKF",
+        "AugmentedAttitudeSRUKF",
+    ):
+        py_obj = getattr(py_est, cls_name)(q, w, cov, 1e-6, **kwargs)
+        cpp_obj = cpp_simulate._to_cpp_estimator(py_obj, cpp_est)
+        assert isinstance(cpp_obj, getattr(cpp_est, cls_name))
