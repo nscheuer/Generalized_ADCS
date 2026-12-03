@@ -145,3 +145,57 @@ def test_benchmark_progress_bar_covers_all_steps(
     progress_output = capfd.readouterr().err
     assert "Running Python (Numba)" in progress_output
     assert "8/8" in progress_output
+
+
+def test_separate_simulation_updates_augmented_estimator() -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
+        AugmentedAttitudeMEKF,
+    )
+
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    gyro = Gyroscope(
+        np.zeros(3),
+        identity,
+        identity,
+        10.0,
+        np.eye(3) * 1e-8,
+        np.array([0.05, -0.03, 0.02]),
+        estimate_bias=True,
+    )
+    estimator = AugmentedAttitudeMEKF(
+        identity,
+        np.array([0.2, 0.2, 0.2]),
+        np.eye(9) * 0.1,
+        1e-8,
+    )
+    satellite = Satellite(
+        SatelliteGeometry(10.0, np.eye(3)),
+        ADCSSubsystem(sensors=[gyro], estimator=estimator, N=1),
+    )
+    state = State(
+        AttitudeState(identity, np.array([0.0, 0.0, 0.1])),
+        OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2451545.0),
+    )
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(),
+        state,
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.25)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(0.25)),
+            tf=0.5,
+        ),
+        resultsformat=ResultsFormat(
+            estimated_attitude=True,
+            estimated_rate=True,
+            estimated_sensor_biases=True,
+        ),
+        seed=7,
+    )
+    fields = result.satellites["sat_000"].fields
+    assert np.isfinite(fields["estimated_attitude"]).all()
+    assert np.isfinite(fields["estimated_rate"]).all()
+    assert np.isfinite(fields["estimated_sensor_biases"]).all()
+    assert not np.allclose(fields["estimated_rate"][-1], [0.2, 0.2, 0.2])
+    assert not np.allclose(fields["estimated_sensor_biases"][-1], [0.0, 0.0, 0.0])

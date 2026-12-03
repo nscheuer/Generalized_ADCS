@@ -411,6 +411,8 @@ def update_estimator(
         q[:] = q_new
         w[:] = w_new
         covariance[:, :] = p_new
+    else:
+        raise ValueError("unsupported estimator kind")
 
 
 @njit(cache=True)

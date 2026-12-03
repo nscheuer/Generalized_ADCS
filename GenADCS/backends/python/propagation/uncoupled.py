@@ -9,8 +9,15 @@ from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    prepare_augmented_estimator,
     prepare_estimator,
+    prepare_ukf_params,
+    update_augmented_estimator,
     update_estimator,
+)
+from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
+    _estimator_actuator_state,
+    _estimator_references,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
@@ -102,6 +109,12 @@ def _init_uncoupled_step0(
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
     sm_scalars: np.ndarray,
+    aug_state: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nom_inertia: np.ndarray,
+    ukf_params: np.ndarray,
 ) -> None:
     """Evaluate initial step-0 state machines, hardware masks, sensors, and logs."""
     active_obc_mode = int(obc_work[0])
@@ -182,7 +195,43 @@ def _init_uncoupled_step0(
             seed,
             0,
         )
-        if estimator_kind:
+        if estimator_kind in (6, 7, 8):
+            refs = _estimator_references(
+                y[7:10], initial_jd, runtime, sensor_config, aug_meta
+            )
+            applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+            update_augmented_estimator(
+                estimate_q,
+                estimate_w,
+                aug_state,
+                estimate_p,
+                acceleration_psd,
+                aug_psd,
+                aug_meta,
+                sensor_bias_map,
+                nom_inertia,
+                applied_t,
+                wheel_h,
+                0.0,
+                reading[0],
+                sensor_config,
+                references=refs,
+                estimator_kind=estimator_kind,
+                ukf_params=ukf_params,
+            )
+            if estimator_flags & 1:
+                estimates[0, :4] = estimate_q
+            if estimator_flags & 2:
+                estimates[0, 4:7] = estimate_w
+            if estimator_flags & 1024:
+                estimates[0, 7:43] = estimate_p[:6, :6].ravel()
+            if estimator_flags & 4:
+                estimates[0, 78:87] = estimate_p[:3, :3].ravel()
+            if estimator_flags & 8:
+                estimates[0, 87:96] = estimate_p[3:6, 3:6].ravel()
+            if aug_state.size > 0:
+                estimates[0, 96 : 96 + aug_state.size] = aug_state
+        elif estimator_kind:
             update_estimator(
                 estimator_kind,
                 estimate_q,
@@ -263,6 +312,12 @@ def _simulate_uncoupled_loop(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
+    aug_state: np.ndarray,
+    aug_psd: np.ndarray,
+    aug_meta: np.ndarray,
+    sensor_bias_map: np.ndarray,
+    nom_inertia: np.ndarray,
+    ukf_params: np.ndarray,
 ) -> np.ndarray:
     """Advance consecutive uncoupled steps without returning to Python between them."""
     total_steps = full_steps + int(remainder > 0.0)
@@ -356,7 +411,47 @@ def _simulate_uncoupled_loop(
                 seed,
                 index,
             )
-            if estimator_kind:
+            if estimator_kind in (6, 7, 8):
+                refs = _estimator_references(
+                    y[7:10],
+                    initial_jd + completed * dt / SECONDS_PER_DAY,
+                    runtime,
+                    sensor_config,
+                    aug_meta,
+                )
+                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+                update_augmented_estimator(
+                    estimate_q,
+                    estimate_w,
+                    aug_state,
+                    estimate_p,
+                    acceleration_psd,
+                    aug_psd,
+                    aug_meta,
+                    sensor_bias_map,
+                    nom_inertia,
+                    applied_t,
+                    wheel_h,
+                    dt * sensor_every,
+                    reading[index],
+                    sensor_config,
+                    references=refs,
+                    estimator_kind=estimator_kind,
+                    ukf_params=ukf_params,
+                )
+                if estimator_flags & 1:
+                    estimates[index, :4] = estimate_q
+                if estimator_flags & 2:
+                    estimates[index, 4:7] = estimate_w
+                if estimator_flags & 1024:
+                    estimates[index, 7:43] = estimate_p[:6, :6].ravel()
+                if estimator_flags & 4:
+                    estimates[index, 78:87] = estimate_p[:3, :3].ravel()
+                if estimator_flags & 8:
+                    estimates[index, 87:96] = estimate_p[3:6, 3:6].ravel()
+                if aug_state.size > 0:
+                    estimates[index, 96 : 96 + aug_state.size] = aug_state
+            elif estimator_kind:
                 update_estimator(
                     estimator_kind,
                     estimate_q,
@@ -591,7 +686,13 @@ def simulate_uncoupled(
     estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd = (
         prepare_estimator(satellite.adcs.estimator)
     )
-    estimates = np.full((sensor_rows, 96), np.nan)
+    aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia = (
+        prepare_augmented_estimator(
+            satellite.adcs.estimator, satellite.adcs.sensors, runtime.inertia
+        )
+    )
+    ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+    estimates = np.full((sensor_rows, 96 + aug_state.size), np.nan)
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
     default_ctrl_idx = ctrl_table.register(satellite.adcs.controller)
@@ -702,6 +803,12 @@ def simulate_uncoupled(
             base_wheel_max,
             base_mtq_max,
             sm_scalars,
+            aug_state,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nom_inertia,
+            ukf_params,
         )
 
     def _run_chunk(start: int, count: int) -> np.ndarray:
@@ -752,6 +859,12 @@ def simulate_uncoupled(
             last_ff_q,
             last_ff_w,
             last_ref_torque,
+            aug_state,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nom_inertia,
+            ukf_params,
         )
 
     if progress and total_steps:

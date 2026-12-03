@@ -14,7 +14,10 @@ from GenADCS.backends.python.propagation._control_loop import (
     step_control_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    prepare_augmented_estimator,
     prepare_estimator,
+    prepare_ukf_params,
+    update_augmented_estimator,
     update_estimator,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
@@ -39,6 +42,10 @@ from ._coupled_dynamics import (
 )
 from ._coupled_dynamics import (
     project_wheel_momentum as _project_wheel_momentum,
+)
+from .coupled_rk4_propagator import (
+    _estimator_actuator_state,
+    _estimator_references,
 )
 from ._dop853_coefficients import E3, E5, A, B, C
 from ._state_layout import pack_state, unpack_state
@@ -153,6 +160,12 @@ def _integrate_adaptive_chunk(
     last_ff_w: np.ndarray | None = None,
     last_ref_torque: np.ndarray | None = None,
     ctrl_log_flags: int = 0,
+    aug_state: np.ndarray | None = None,
+    aug_psd: np.ndarray | None = None,
+    aug_meta: np.ndarray | None = None,
+    sensor_bias_map: np.ndarray | None = None,
+    nom_inertia: np.ndarray | None = None,
+    ukf_params: np.ndarray | None = None,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -278,7 +291,55 @@ def _integrate_adaptive_chunk(
                             seed,
                             sensor_index,
                         )
-                        if estimator_kind:
+                        if estimator_kind in (6, 7, 8):
+                            assert estimate_q is not None and estimate_w is not None
+                            assert estimate_p is not None and acceleration_psd is not None
+                            assert estimates is not None
+                            assert aug_state is not None and aug_psd is not None
+                            assert aug_meta is not None and sensor_bias_map is not None
+                            assert nom_inertia is not None and ukf_params is not None
+                            refs = _estimator_references(
+                                y[7:10],
+                                initial_jd + t / SECONDS_PER_DAY,
+                                p,
+                                sensor_config,
+                                aug_meta,
+                            )
+                            applied_t, wheel_h = _estimator_actuator_state(
+                                y, estimate_q, p, refs
+                            )
+                            update_augmented_estimator(
+                                estimate_q,
+                                estimate_w,
+                                aug_state,
+                                estimate_p,
+                                acceleration_psd,
+                                aug_psd,
+                                aug_meta,
+                                sensor_bias_map,
+                                nom_inertia,
+                                applied_t,
+                                wheel_h,
+                                sensor_interval,
+                                reading[sensor_index],
+                                sensor_config,
+                                references=refs,
+                                estimator_kind=estimator_kind,
+                                ukf_params=ukf_params,
+                            )
+                            if estimator_flags & 1:
+                                estimates[sensor_index, :4] = estimate_q
+                            if estimator_flags & 2:
+                                estimates[sensor_index, 4:7] = estimate_w
+                            if estimator_flags & 1024:
+                                estimates[sensor_index, 7:43] = estimate_p[:6, :6].ravel()
+                            if estimator_flags & 4:
+                                estimates[sensor_index, 78:87] = estimate_p[:3, :3].ravel()
+                            if estimator_flags & 8:
+                                estimates[sensor_index, 87:96] = estimate_p[3:6, 3:6].ravel()
+                            if aug_state.size > 0:
+                                estimates[sensor_index, 96 : 96 + aug_state.size] = aug_state
+                        elif estimator_kind:
                             assert estimate_q is not None and estimate_w is not None
                             assert estimate_p is not None and acceleration_psd is not None
                             assert estimates is not None
@@ -525,7 +586,13 @@ class CoupledDOP853Propagator:
         estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd = (
             prepare_estimator(satellite.adcs.estimator)
         )
-        estimates = np.full((sensor_rows, 96), np.nan)
+        aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia = (
+            prepare_augmented_estimator(
+                satellite.adcs.estimator, satellite.adcs.sensors, p.inertia
+            )
+        )
+        ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+        estimates = np.full((sensor_rows, 96 + aug_state.size), np.nan)
         if sensor_every:
             sample_sensors(
                 y,
@@ -537,7 +604,43 @@ class CoupledDOP853Propagator:
                 seed,
                 0,
             )
-            if estimator_kind:
+            if estimator_kind in (6, 7, 8):
+                refs = _estimator_references(
+                    y[7:10], state.orbit.julian_date, p, sensor_config, aug_meta
+                )
+                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, p, refs)
+                update_augmented_estimator(
+                    estimate_q,
+                    estimate_w,
+                    aug_state,
+                    estimate_p,
+                    acceleration_psd,
+                    aug_psd,
+                    aug_meta,
+                    sensor_bias_map,
+                    nom_inertia,
+                    applied_t,
+                    wheel_h,
+                    0.0,
+                    reading[0],
+                    sensor_config,
+                    references=refs,
+                    estimator_kind=estimator_kind,
+                    ukf_params=ukf_params,
+                )
+                if estimator_flags & 1:
+                    estimates[0, :4] = estimate_q
+                if estimator_flags & 2:
+                    estimates[0, 4:7] = estimate_w
+                if estimator_flags & 1024:
+                    estimates[0, 7:43] = estimate_p[:6, :6].ravel()
+                if estimator_flags & 4:
+                    estimates[0, 78:87] = estimate_p[:3, :3].ravel()
+                if estimator_flags & 8:
+                    estimates[0, 87:96] = estimate_p[3:6, 3:6].ravel()
+                if aug_state.size > 0:
+                    estimates[0, 96 : 96 + aug_state.size] = aug_state
+            elif estimator_kind:
                 update_estimator(
                     estimator_kind,
                     estimate_q,
@@ -796,6 +899,12 @@ class CoupledDOP853Propagator:
                     last_ff_w.copy(),
                     last_ref_torque.copy(),
                     ctrl_log_flags,
+                    aug_state.copy(),
+                    aug_psd,
+                    aug_meta,
+                    sensor_bias_map,
+                    nom_inertia,
+                    ukf_params,
                 )
                 bar.update(1)
             time_parts = [np.array([0.0])]
@@ -872,6 +981,12 @@ class CoupledDOP853Propagator:
                         last_ff_w,
                         last_ref_torque,
                         ctrl_log_flags,
+                        aug_state,
+                        aug_psd,
+                        aug_meta,
+                        sensor_bias_map,
+                        nom_inertia,
+                        ukf_params,
                     )
                     time_parts.append(times[1:])
                     state_parts.append(states[1:, :])
@@ -976,6 +1091,12 @@ class CoupledDOP853Propagator:
             last_ff_w,
             last_ref_torque,
             ctrl_log_flags,
+            aug_state,
+            aug_psd,
+            aug_meta,
+            sensor_bias_map,
+            nom_inertia,
+            ukf_params,
         )
         if has_sm:
             sm_trace[0] = init_sm_trace[0]
