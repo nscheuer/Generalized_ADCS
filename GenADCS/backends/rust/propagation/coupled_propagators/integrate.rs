@@ -443,6 +443,7 @@ where
     } else {
         dt * record_every as f64
     };
+    let mut sample_idx: usize = 1;
     let mut next_sample = sample_interval;
     let mut h = dt.min(max_step);
     let mut f = derivative_vec(&y, jd, runtime.as_ref())?;
@@ -493,16 +494,24 @@ where
             ));
         }
         if error <= 1. {
-            t += step;
+            let hit_sample = sample_interval > 0.
+                && ((t + step) - next_sample).abs() <= 1e-10 * next_sample.max(1.);
+            t = if hit_sample {
+                next_sample.min(tf)
+            } else {
+                t + step
+            };
             y = candidate;
             f = next_f;
-            let recorded =
-                sample_interval == 0. || (t - next_sample).abs() <= 1e-10 * next_sample.max(1.);
+            let recorded = sample_interval == 0. || hit_sample;
             observe(t, &y, recorded, &mut runtime).map_err(IntegrationError::Native)?;
             if recorded {
                 times.push(t);
                 states.push(y.clone());
-                next_sample += sample_interval;
+                if sample_interval > 0. {
+                    sample_idx += 1;
+                    next_sample = sample_idx as f64 * sample_interval;
+                }
             }
             if let Some(bar) = bar.as_mut() {
                 bar.advance(step);

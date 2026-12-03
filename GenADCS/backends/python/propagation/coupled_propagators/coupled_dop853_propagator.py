@@ -208,11 +208,12 @@ def _integrate_adaptive_chunk(
     states[0, :] = y
     count = 1
     accepted = 0
-    next_sample = (
-        (np.floor(t / sample_interval + 1e-10) + 1.0) * sample_interval
+    sample_idx = (
+        int(np.floor(t / sample_interval + 1e-10)) + 1
         if sample_interval > 0.0
-        else 0.0
+        else 0
     )
+    next_sample = sample_idx * sample_interval if sample_interval > 0.0 else 0.0
 
     while t < tf and accepted < max_accepted_steps:
         remaining = tf - t
@@ -239,12 +240,14 @@ def _integrate_adaptive_chunk(
         if not np.isfinite(error):
             raise ValueError("DOP853 produced a nonfinite error estimate")
         if error <= 1.0:
-            t += step
+            hit_sample = (
+                sample_interval > 0.0
+                and abs((t + step) - next_sample) <= 1e-10 * max(1.0, next_sample)
+            )
+            t = min(next_sample, tf) if hit_sample else t + step
             y = candidate
             f = next_f
-            save = sample_interval == 0.0 or abs(t - next_sample) <= 1e-10 * max(
-                1.0, next_sample
-            )
+            save = sample_interval == 0.0 or hit_sample
             if save and count == capacity:
                 new_capacity = capacity * 2
                 new_times = np.empty(new_capacity, dtype=np.float64)
@@ -460,7 +463,8 @@ def _integrate_adaptive_chunk(
                 states[count, :] = y
                 count += 1
                 if sample_interval > 0.0:
-                    next_sample += sample_interval
+                    sample_idx += 1
+                    next_sample = sample_idx * sample_interval
             accepted += 1
             factor = (
                 10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))

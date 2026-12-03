@@ -81,6 +81,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   std::size_t completed_main = 0;
   double t = 0, h = std::min(dt, max_step);
   const double interval = record_every ? dt * record_every : 0.;
+  std::size_t sample_idx = 1;
   double next_sample = interval;
   Vector f = derivative(y, jd, p);
   std::size_t trials = 0;
@@ -108,17 +109,21 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       throw std::invalid_argument("DOP853 produced a nonfinite error estimate");
     }
     if (error <= 1) {
-      t += step;
+      const bool hit_sample =
+          interval > 0 &&
+          std::abs((t + step) - next_sample) <= 1e-10 * std::max(1., next_sample);
+      t = hit_sample ? std::min(next_sample, tf) : t + step;
       y = candidate;
       f = next_f;
-      const bool recorded = interval == 0 ||
-          std::abs(t - next_sample) <= 1e-10 * std::max(1., next_sample);
+      const bool recorded = interval == 0 || hit_sample;
       if (observe) observe(t, y, recorded);
-      if (interval == 0 ||
-          std::abs(t - next_sample) <= 1e-10 * std::max(1., next_sample)) {
+      if (recorded) {
         times.push_back(t);
         states.push_back(y);
-        next_sample += interval;
+        if (interval > 0) {
+          ++sample_idx;
+          next_sample = static_cast<double>(sample_idx) * interval;
+        }
       }
       if (progress) {
         const auto main_done = std::min(
