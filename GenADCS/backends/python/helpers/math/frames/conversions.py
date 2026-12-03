@@ -56,7 +56,7 @@ def _precession_gcrf_to_mod(jd_tt: float) -> np.ndarray:
     zeta = (2306.2181 * t + 0.30188 * t * t + 0.017998 * t**3) * arcsec
     z = (2306.2181 * t + 1.09468 * t * t + 0.018203 * t**3) * arcsec
     theta = (2004.3109 * t - 0.42665 * t * t - 0.041833 * t**3) * arcsec
-    return _r3(-z) @ _r2(theta) @ _r3(-zeta)
+    return _r3(z) @ _r2(-theta) @ _r3(zeta)
 
 
 @njit(cache=True)
@@ -87,7 +87,7 @@ def _nutation_4term(jd_tt: float) -> tuple[float, float, float]:
 def _gcrf_to_teme(jd_tt: float) -> np.ndarray:
     precession = _precession_gcrf_to_mod(jd_tt)
     dpsi, deps, eps = _nutation_4term(jd_tt)
-    nutation = _r1(-(eps + deps)) @ _r3(-dpsi) @ _r1(eps)
+    nutation = _r1(eps + deps) @ _r3(dpsi) @ _r1(-eps)
     # TEME uses the mean equinox with the true equator; remove the equation of
     # equinoxes from the true equator/equinox orientation.
     equation_equinoxes = dpsi * np.cos(eps)

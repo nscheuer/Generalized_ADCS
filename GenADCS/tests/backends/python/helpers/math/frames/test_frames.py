@@ -4,8 +4,11 @@ import pytest
 from GenADCS.backends.python.helpers.math.frames import (
     body_to_inertial,
     body_to_inertial_matrix,
+    gcrf_to_ecef_matrix,
+    gcrf_to_teme_matrix,
     inertial_to_body,
     inertial_to_body_matrix,
+    teme_to_gcrf_matrix,
     transform_covariance,
     transform_vector,
 )
@@ -79,3 +82,20 @@ def test_covariance_transform_handles_diagonal_and_dense_inputs() -> None:
     np.testing.assert_array_equal(transform_covariance(diagonal, dcm), diagonal)
     dense = np.arange(9.0).reshape(3, 3)
     np.testing.assert_array_equal(transform_covariance(dense, dcm), dense)
+
+
+def test_precession_and_nutation_direction_in_2026() -> None:
+    # 2026-01-01T00:00:00 TT (t ~ 0.26 centuries): the celestial pole of date
+    # precesses westward toward +X_GCRF and the vernal equinox toward -Y/-Z_GCRF.
+    jd_2026 = 2461041.5
+    teme_to_gcrf = teme_to_gcrf_matrix(jd_2026)
+    pole_in_gcrf = teme_to_gcrf @ np.array([0.0, 0.0, 1.0])
+    equinox_in_gcrf = teme_to_gcrf @ np.array([1.0, 0.0, 0.0])
+    assert 0.002 < pole_in_gcrf[0] < 0.004
+    assert -0.007 < equinox_in_gcrf[1] < -0.004
+    assert -0.004 < equinox_in_gcrf[2] < -0.002
+    gcrf_to_ecef = gcrf_to_ecef_matrix(jd_2026, jd_2026)
+    np.testing.assert_allclose(gcrf_to_ecef @ gcrf_to_ecef.T, np.eye(3), atol=1e-14)
+    np.testing.assert_allclose(
+        gcrf_to_teme_matrix(jd_2026).T, teme_to_gcrf, atol=1e-14
+    )

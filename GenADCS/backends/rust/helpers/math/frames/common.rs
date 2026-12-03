@@ -49,7 +49,7 @@ pub fn precession(jd: f64) -> M {
     let zeta = (2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) * PI / (180. * 3600.);
     let z = (2306.2181 * t + 1.09468 * t * t + 0.018203 * t * t * t) * PI / (180. * 3600.);
     let th = (2004.3109 * t - 0.42665 * t * t - 0.041833 * t * t * t) * PI / (180. * 3600.);
-    mm(mm(r3(-z), r2(th)), r3(-zeta))
+    mm(mm(r3(z), r2(-th)), r3(zeta))
 }
 pub fn gcrf_teme(jd: f64) -> M {
     let t = (jd - 2451545.) / 36525.;
@@ -65,7 +65,7 @@ pub fn gcrf_teme(jd: f64) -> M {
         * PI
         / (180. * 3600.);
     let eps = (23.43929111 - 0.013004167 * t - 1.64e-7 * t * t + 5.04e-7 * t * t * t).to_radians();
-    let nut = mm(mm(r1(-(eps + deps)), r3(-dpsi)), r1(eps));
+    let nut = mm(mm(r1(eps + deps), r3(dpsi)), r1(-eps));
     mm(mm(r3(-dpsi * eps.cos()), nut), precession(jd))
 }
 pub fn gmst(jd: f64) -> f64 {

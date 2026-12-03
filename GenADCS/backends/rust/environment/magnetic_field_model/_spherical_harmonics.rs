@@ -222,7 +222,7 @@ fn precession(jd: f64) -> Mat {
     let zeta = (2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) * q;
     let z = (2306.2181 * t + 1.09468 * t * t + 0.018203 * t * t * t) * q;
     let th = (2004.3109 * t - 0.42665 * t * t - 0.041833 * t * t * t) * q;
-    mm(mm(r3(-z), r2(th)), r3(-zeta))
+    mm(mm(r3(z), r2(-th)), r3(zeta))
 }
 fn gcrf_teme(jd: f64) -> Mat {
     let t = (jd - 2451545.) / 36525.;
@@ -237,7 +237,7 @@ fn gcrf_teme(jd: f64) -> Mat {
         - 0.09 * (2. * om).cos())
         * q;
     let eps = (23.43929111 - 0.013004167 * t - 1.64e-7 * t * t + 5.04e-7 * t * t * t).to_radians();
-    let nut = mm(mm(r1(-(eps + de)), r3(-dp)), r1(eps));
+    let nut = mm(mm(r1(eps + de), r3(dp)), r1(-eps));
     mm(mm(r3(-dp * eps.cos()), nut), precession(jd))
 }
 pub(super) fn gcrf_ecef(utc: f64, tt: f64) -> Mat {

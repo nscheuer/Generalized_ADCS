@@ -69,3 +69,24 @@ def test_lvlh_geodetic_and_vector_conversion_agree(frame_backends: Any) -> None:
     for result in results[1:]:
         for actual, expected in zip(result, results[0]):
             np.testing.assert_allclose(actual, expected, rtol=2e-13, atol=2e-12)
+
+
+def test_gcrf_to_ecef_precession_nutation_orientation_agrees(
+    frame_backends: Any,
+) -> None:
+    # 2026-01-01T00:00:00 TT: verify all backends agree AND have the right
+    # active-matrix precession/nutation sign (not mirrored).
+    jd_2026 = 2461041.5
+    results = []
+    for module in frame_backends.values():
+        t2g = np.asarray(module.teme_to_gcrf_matrix(jd_2026))
+        g2e = np.asarray(module.gcrf_to_ecef_matrix(jd_2026, jd_2026, 0.0, 0.0))
+        pole_in_gcrf = t2g @ np.array([0.0, 0.0, 1.0])
+        equinox_in_gcrf = t2g @ np.array([1.0, 0.0, 0.0])
+        assert 0.002 < pole_in_gcrf[0] < 0.004
+        assert -0.007 < equinox_in_gcrf[1] < -0.004
+        assert -0.004 < equinox_in_gcrf[2] < -0.002
+        results.append((t2g, g2e))
+    for t2g, g2e in results[1:]:
+        np.testing.assert_allclose(t2g, results[0][0], rtol=2e-13, atol=2e-14)
+        np.testing.assert_allclose(g2e, results[0][1], rtol=2e-13, atol=2e-14)

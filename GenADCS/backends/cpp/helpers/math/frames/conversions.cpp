@@ -60,7 +60,7 @@ Matrix3 precession_gcrf_to_mod(double jd_tt) {
   const double theta =
       (2004.3109 * t - 0.42665 * t_squared - 0.041833 * t_cubed) *
       kArcsecondsToRadians;
-  return r3(-z) * r2(theta) * r3(-zeta);
+  return r3(z) * r2(-theta) * r3(zeta);
 }
 
 struct NutationTerms {
@@ -94,7 +94,7 @@ Matrix3 gcrf_to_teme_internal(double jd_tt) {
   const Matrix3 precession = precession_gcrf_to_mod(jd_tt);
   const NutationTerms terms = nutation_4term(jd_tt);
   const Matrix3 nutation =
-      r1(-(terms.eps + terms.deps)) * r3(-terms.dpsi) * r1(terms.eps);
+      r1(terms.eps + terms.deps) * r3(terms.dpsi) * r1(-terms.eps);
   const double equation_equinoxes = terms.dpsi * std::cos(terms.eps);
   return r3(-equation_equinoxes) * nutation * precession;
 }

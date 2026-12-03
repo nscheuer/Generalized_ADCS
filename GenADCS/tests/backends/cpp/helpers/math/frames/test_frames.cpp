@@ -1,3 +1,4 @@
+#include "conversions.hpp"
 #include "frames.hpp"
 #include <Eigen/LU>
 #include <cmath>
@@ -53,4 +54,16 @@ int main() {
     rejected = true;
   }
   CHECK(rejected);
+
+  // 2026-01-01T00:00:00 TT: pole of date precesses toward +X_GCRF,
+  // vernal equinox precesses westward into -Y_GCRF / -Z_GCRF.
+  const double jd_2026 = 2461041.5;
+  const Matrix3 t2g = teme_to_gcrf_matrix(jd_2026);
+  const Vector3 pole_in_gcrf = t2g * Vector3::UnitZ();
+  const Vector3 equinox_in_gcrf = t2g * Vector3::UnitX();
+  CHECK(pole_in_gcrf.x() > 0.002 && pole_in_gcrf.x() < 0.004);
+  CHECK(equinox_in_gcrf.y() < -0.004 && equinox_in_gcrf.y() > -0.007);
+  CHECK(equinox_in_gcrf.z() < -0.002 && equinox_in_gcrf.z() > -0.004);
+  const Matrix3 g2e = gcrf_to_ecef_matrix(jd_2026, jd_2026);
+  CHECK((g2e * g2e.transpose()).isApprox(Matrix3::Identity(), 1e-14));
 }

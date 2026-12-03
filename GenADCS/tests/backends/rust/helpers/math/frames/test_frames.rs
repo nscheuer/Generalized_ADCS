@@ -58,3 +58,17 @@ fn invalid_shapes_and_nonfinite_values_are_rejected() {
         assert!(transform_covariance(py, bad_covariance.as_ref(py), identity.as_ref(py)).is_err());
     });
 }
+
+#[test]
+fn precession_and_nutation_direction_in_2026() {
+    let jd_2026 = 2461041.5;
+    let g2t = gcrf_teme(jd_2026);
+    let t2g = tr(g2t);
+    let pole_in_gcrf = mv(t2g, [0.0, 0.0, 1.0]);
+    let equinox_in_gcrf = mv(t2g, [1.0, 0.0, 0.0]);
+    assert!(pole_in_gcrf[0] > 0.002 && pole_in_gcrf[0] < 0.004);
+    assert!(equinox_in_gcrf[1] < -0.004 && equinox_in_gcrf[1] > -0.007);
+    assert!(equinox_in_gcrf[2] < -0.002 && equinox_in_gcrf[2] > -0.004);
+    let g2e = gcrf_to_ecef_matrix_native(jd_2026, jd_2026, 0.0, 0.0);
+    assert!((g2e * g2e.transpose() - M::identity()).norm() < 1e-14);
+}
