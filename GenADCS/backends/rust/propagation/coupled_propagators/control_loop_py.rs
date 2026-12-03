@@ -714,14 +714,13 @@ pub(super) fn build_control_loop_context(
         adcs_sm_rt.goal_objects.push(obj);
     }
 
-    let mut ctrl_list: Vec<Option<Arc<dyn Controller>>> = Vec::new();
-    if has_adcs_sm {
-        // ControllerTable already populated by prepare_adcs_sm.
-        if ctrl_table.objects.len() > 1 {
-            has_ctrl = true;
-        }
-    } else if has_ctrl {
-        ctrl_list.push(extract_controller(ctrl_obj)?);
+    let default_ctrl_idx = if has_ctrl {
+        ctrl_table.register(extract_controller(ctrl_obj)?)
+    } else {
+        0
+    };
+    if has_adcs_sm && ctrl_table.objects.len() > 1 {
+        has_ctrl = true;
     }
 
     let mtq_axes: Vec<[f64; 3]> = runtime.mtq_axes.clone();
@@ -742,7 +741,7 @@ pub(super) fn build_control_loop_context(
     };
 
     let ctrl_rt = prepare_controllers(
-        &ctrl_list,
+        &[],
         &sensor_type_refs,
         mtq_axes,
         mtq_max_dipole,
@@ -760,6 +759,7 @@ pub(super) fn build_control_loop_context(
         has_adcs_sm,
         adcs_sm_rt,
         has_ctrl,
+        default_ctrl_idx,
         ctrl_rt,
         sampler,
         mu,

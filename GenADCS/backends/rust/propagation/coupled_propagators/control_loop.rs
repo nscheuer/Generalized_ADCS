@@ -84,6 +84,7 @@ pub struct ControlLoopContext {
     pub adcs_sm_work: [usize; 3],
 
     pub has_ctrl: bool,
+    pub default_ctrl_idx: usize,
     pub ctrl_rt: ControllerRuntime,
     pub ctrl_work: [f64; 4],
 
@@ -131,6 +132,7 @@ impl ControlLoopContext {
         has_adcs_sm: bool,
         adcs_sm_rt: ADCSSMRuntime,
         has_ctrl: bool,
+        default_ctrl_idx: usize,
         ctrl_rt: ControllerRuntime,
         sampler: &SimulationSampler,
         mu: f64,
@@ -179,6 +181,7 @@ impl ControlLoopContext {
             adcs_sm_rt,
             adcs_sm_work,
             has_ctrl,
+            default_ctrl_idx,
             ctrl_rt,
             ctrl_work,
             sensor_config,
@@ -472,7 +475,7 @@ impl ControlLoopContext {
                     .copied()
                     .unwrap_or(0)
             } else {
-                0
+                self.default_ctrl_idx
             };
 
             if ctrl_idx as i64 != self.prev_ctrl_idx {
