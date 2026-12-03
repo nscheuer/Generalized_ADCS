@@ -609,10 +609,13 @@ void bind_uncoupled(py::module_ &module) {
         const py::object estimator_object = adcs.attr("estimator");
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
-        const int sensor_every = adcs.attr("N").cast<int>();
         std::unique_ptr<omni::environment::DE421> own_eph;
         auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu,
                                               native_runtime, sensors, own_eph);
+        const int sensor_every =
+            (sensors.empty() && estimator == nullptr && !ctrl_ctx.active)
+                ? 0
+                : adcs.attr("N").cast<int>();
         py::gil_scoped_release release;
         return omni::propagation::simulate_coupled(initial, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,

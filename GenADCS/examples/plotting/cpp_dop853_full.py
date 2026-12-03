@@ -8,7 +8,7 @@ Plots are displayed and are not saved.
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backend = "cpp"
+backend = "rust"
 
 if backend not in ("rust", "cpp", "python"):
     raise ValueError("backend must be rust, cpp, or python")
@@ -61,7 +61,7 @@ from GenADCS.backends.shared.plotting import (
 
 
 def main():
-    dt, steps = 5, 4_000_000
+    dt, steps = 5, 100_000
     panels = [
         SatellitePanel((0.5, 0.0, 0.0), (0.0, np.pi / 2, 0.0), (0.3, 0.4)),
         SatellitePanel((-0.5, 0.0, 0.0), (0.0, -np.pi / 2, 0.0), (0.3, 0.4)),

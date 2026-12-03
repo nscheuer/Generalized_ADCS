@@ -310,9 +310,11 @@ SeparateSimulation simulate_coupled(
     bool progress, std::size_t chunk_steps,
     ControlLoopContext *ctrl_ctx) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
-      record_every < 1 || sensor_every < 1 || chunk_steps == 0)
+      record_every < 1 || sensor_every < 0 ||
+      (ctrl_ctx && ctrl_ctx->active && sensor_every < 1) || chunk_steps == 0)
     throw std::invalid_argument("invalid coupled simulation interval");
-  int stride = std::gcd(record_every, sensor_every);
+  int stride = sensor_every > 0 ? std::gcd(record_every, sensor_every)
+                                : record_every;
   if (ctrl_ctx && ctrl_ctx->active) {
     if (ctrl_ctx->obc_every > 0)
       stride = std::gcd(stride, ctrl_ctx->obc_every);
@@ -346,9 +348,13 @@ SeparateSimulation simulate_coupled(
       }
       return;
     }
-    const double position = time / (dt * sensor_every);
-    const auto tick = static_cast<long long>(std::llround(position));
-    const bool is_sensor_grid = std::abs(position - tick) <= 1e-9;
+    long long tick = 0;
+    bool is_sensor_grid = false;
+    if (sensor_every > 0) {
+      const double position = time / (dt * sensor_every);
+      tick = static_cast<long long>(std::llround(position));
+      is_sensor_grid = std::abs(position - tick) <= 1e-9;
+    }
     const bool sensor_tick = is_sensor_grid && (tick != last_tick) &&
                              (time <= static_cast<double>(full_steps) * dt + 1e-9);
     if (sensor_tick) {
