@@ -83,9 +83,15 @@ pub fn scalar_sun_measurement(
     with_noise: bool,
     draw: Option<f64>,
 ) -> f64 {
-    let body = rotate(attitude, sun);
-    let normal_body = mul3v(transpose(mounting(orientation, misalignment)), normal);
-    let mut out = sensitivity * dot(normal_body, body).max(0.);
+    let sun_norm = dot(sun, sun).sqrt();
+    let projection = if sun_norm > 0. {
+        let body = rotate(attitude, sun);
+        let normal_body = mul3v(transpose(mounting(orientation, misalignment)), normal);
+        (dot(normal_body, body) / sun_norm).max(0.)
+    } else {
+        0.
+    };
+    let mut out = sensitivity * projection;
     if with_bias {
         out += bias
     }
@@ -228,9 +234,13 @@ pub fn coarse_sun_available(
     if !enabled || !visible {
         return false;
     }
+    let sun_norm = dot(sun, sun).sqrt();
+    if sun_norm <= 0. {
+        return false;
+    }
     let sb = rotate(attitude, sun);
     let nb = mul3v(transpose(mounting(orientation, misalignment)), normal);
-    dot(nb, sb) >= fov.cos()
+    dot(nb, sb) >= sun_norm * fov.cos()
 }
 pub fn coarse_sun_information(
     sun: Vec3,
@@ -241,7 +251,13 @@ pub fn coarse_sun_information(
     sensitivity: f64,
     variance: f64,
 ) -> Mat3 {
-    let sb = rotate(attitude, sun);
+    let sun_norm = dot(sun, sun).sqrt();
+    if sun_norm <= 0. {
+        return [[0.; 3]; 3];
+    }
+    let inv = 1. / sun_norm;
+    let sun_unit = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
+    let sb = rotate(attitude, sun_unit);
     let nb = mul3v(transpose(mounting(orientation, misalignment)), normal);
     let d = cross(nb, sb);
     std::array::from_fn(|i| {

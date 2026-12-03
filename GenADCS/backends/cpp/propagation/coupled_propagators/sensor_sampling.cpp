@@ -59,13 +59,18 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   std::array<double, 4> q{y[0], y[1], y[2], y[3]};
   V w = array(y.segment<3>(4)), pos = array(y.segment<3>(7)),
     vel = array(y.segment<3>(10));
-  V earth{-pos[0], -pos[1], -pos[2]}, sun{}, field{}, acceleration{},
+  V earth{-pos[0], -pos[1], -pos[2]}, sun{}, sun_dir{}, field{}, acceleration{},
       gravity{};
   bool visible = false;
   if (need_sun) {
     Eigen::Vector3d sp =
         1000. * r.ephemeris->position(0, omni::time::utc_jd_to_tdb_jd(jd));
-    sun = array(sp - y.segment<3>(7));
+    const Eigen::Vector3d sun_vec = sp - y.segment<3>(7);
+    sun = array(sun_vec);
+    const double sun_norm = sun_vec.norm();
+    if (sun_norm > 0.0) {
+      sun_dir = array(sun_vec / sun_norm);
+    }
     visible = std::get<0>(omni::environment::eclipse_state(
                   y.segment<3>(7), sp, r.radius, 696340000.)) > 0;
   }
@@ -116,11 +121,11 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                     s.noisy_biased_measurement(q));
             }
           } else if constexpr (std::is_same_v<T, CoarseSunSensor>) {
-            if (s.availability(sun, q, visible)) {
+            if (s.availability(sun_dir, q, visible)) {
               store(
                   std::array<double, 1>{
-                      s.noiseless_biasfree_measurement(sun, q)},
-                  std::array<double, 1>{s.noisy_biased_measurement(sun, q)});
+                      s.noiseless_biasfree_measurement(sun_dir, q)},
+                  std::array<double, 1>{s.noisy_biased_measurement(sun_dir, q)});
             }
           } else {
             const auto &direction =

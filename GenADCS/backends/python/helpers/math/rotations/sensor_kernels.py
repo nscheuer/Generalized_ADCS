@@ -94,9 +94,12 @@ def small_rotation_noise_quaternion(covariance: np.ndarray, seed: int = 0, tick:
 def coarse_sun_measurement(
     sun_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray, normal: np.ndarray, sensitivity: float
 ) -> float:
+    sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
+    if sun_norm <= 0.0:
+        return 0.0
     sun_body = sun_in_body(sun_inertial, attitude)
     normal_body = mounting_dcm(orientation, misalignment).T @ normal
-    return sensitivity * max(0.0, np.dot(normal_body, sun_body))
+    return sensitivity * max(0.0, np.dot(normal_body, sun_body) / sun_norm)
 
 
 @njit(cache=True)
@@ -132,8 +135,11 @@ def coarse_sun_attitude_jacobian(
     kind: int,
 ) -> np.ndarray:
     """Scalar sun-angle Jacobian; kind: 0 quaternion, 1 MRP, 2 angle vector."""
+    sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
+    if sun_norm <= 0.0:
+        return np.zeros(3)
     q = attitude / np.sqrt(np.dot(attitude, attitude))
-    sun_body = sun_in_body(sun_inertial, q)
+    sun_body = sun_in_body(sun_inertial / sun_norm, q)
     normal_body = mounting_dcm(orientation, misalignment).T @ normal
     if kind == 0:
         qd = parameter / np.sqrt(np.dot(parameter, parameter))

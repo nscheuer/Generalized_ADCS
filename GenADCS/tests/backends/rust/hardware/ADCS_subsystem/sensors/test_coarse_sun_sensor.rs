@@ -122,3 +122,31 @@ fn invalid_configuration_is_rejected() {
     assert!(CoarseSunSensor::new([0.; 3], id(), id(), [1., 0., 0.], 0., 1., 1., 0., 0.5).is_err());
     assert!(CoarseSunSensor::new([0.; 3], id(), id(), [1., 0., 0.], 1., 1., 1., 0., PI).is_err());
 }
+
+#[test]
+fn unnormalized_sun_vector_in_meters_does_not_saturate() {
+    let s = sensor([0., 0., 1.], 2., 10., 0.5, 0., 0.3, id(), id());
+    let au = 1.496e11;
+    let unit_in = [0., 0.2_f64.sin(), 0.2_f64.cos()];
+    let unit_out = [0.5_f64.sin(), 0., 0.5_f64.cos()];
+    let sun_in = [au * unit_in[0], au * unit_in[1], au * unit_in[2]];
+    let sun_out = [au * unit_out[0], au * unit_out[1], au * unit_out[2]];
+    close(
+        s.noiseless_biasfree_measurement(sun_in, id()),
+        2. * 0.2_f64.cos(),
+    );
+    assert!(s.availability(sun_in, id(), true));
+    assert!(!s.availability(sun_out, id(), true));
+    let jq_scaled = s.jacobian_relative_quaternion(sun_in, id(), id());
+    let jq_unit = s.jacobian_relative_quaternion(unit_in, id(), id());
+    for i in 0..3 {
+        close(jq_scaled[i], jq_unit[i]);
+    }
+    let info_scaled = s.fisher_information_matrix(sun_in, id(), true);
+    let info_unit = s.fisher_information_matrix(unit_in, id(), true);
+    for i in 0..3 {
+        for j in 0..3 {
+            close(info_scaled[i][j], info_unit[i][j]);
+        }
+    }
+}

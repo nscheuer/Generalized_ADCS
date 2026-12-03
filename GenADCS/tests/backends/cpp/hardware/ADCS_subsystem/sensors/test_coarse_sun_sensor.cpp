@@ -115,6 +115,27 @@ void rejects_invalid_configuration() {
   CHECK(rejects([] { make_sensor({{1, 0, 0}}, 2, 10, .01, 0, 1.6); }));
   CHECK(rejects([] { make_sensor({{1, 0, 0}}, 2, 10, 0); }));
 }
+void unnormalized_sun_vector_does_not_saturate() {
+  auto f = make_sensor({{0, 0, 1}}, 2, 10, .5, 0, .3);
+  const double au = 1.496e11;
+  const CoarseSunSensor::V unit_in{{0, std::sin(.2), std::cos(.2)}};
+  const CoarseSunSensor::V unit_out{{std::sin(.5), 0, std::cos(.5)}};
+  const CoarseSunSensor::V sun_in{{au * unit_in[0], au * unit_in[1], au * unit_in[2]}};
+  const CoarseSunSensor::V sun_out{{au * unit_out[0], au * unit_out[1], au * unit_out[2]}};
+  CHECK(std::abs(f.noiseless_biasfree_measurement(sun_in, identity) -
+                 2.0 * std::cos(.2)) < 1e-12);
+  CHECK(f.availability(sun_in, identity));
+  CHECK(!f.availability(sun_out, identity));
+  const auto jac_scaled = f.jacobian_relative_quaternion(sun_in, identity, identity);
+  const auto jac_unit = f.jacobian_relative_quaternion(unit_in, identity, identity);
+  for (int i = 0; i < 3; ++i)
+    CHECK(std::abs(jac_scaled[i] - jac_unit[i]) < 1e-12);
+  const auto info_scaled = f.fisher_information_matrix(sun_in, identity);
+  const auto info_unit = f.fisher_information_matrix(unit_in, identity);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      CHECK(std::abs(info_scaled[i][j] - info_unit[i][j]) < 1e-12);
+}
 } // namespace
 
 int main() {
@@ -122,4 +143,5 @@ int main() {
   bias_saturation_and_noise();
   jacobians_availability_and_information();
   rejects_invalid_configuration();
+  unnormalized_sun_vector_does_not_saturate();
 }

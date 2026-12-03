@@ -71,11 +71,17 @@ double scalar_sun_measurement(const V &sun, const Q &attitude,
                               const V &normal, double sensitivity, double bias,
                               double noise_std, double saturation,
                               bool with_bias, bool with_noise, double draw) {
-  const V sensor_sun =
-      rotate_inertial_to_sensor(sun, attitude, orientation, misalignment);
-  const double projection = std::max(
-      0.0, Eigen::Map<const Eigen::Vector3d>(normal.data())
-               .dot(Eigen::Map<const Eigen::Vector3d>(sensor_sun.data())));
+  const double sun_norm =
+      std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+  double projection = 0.0;
+  if (sun_norm > 0.0) {
+    const V sensor_sun =
+        rotate_inertial_to_sensor(sun, attitude, orientation, misalignment);
+    projection = std::max(
+        0.0, Eigen::Map<const Eigen::Vector3d>(normal.data())
+                 .dot(Eigen::Map<const Eigen::Vector3d>(sensor_sun.data())) /
+                 sun_norm);
+  }
   double value = sensitivity * projection;
   if (with_bias) {
     value += bias;
@@ -91,18 +97,39 @@ bool coarse_sun_available(const V &sun, const Q &attitude, const Q &orientation,
   if (!enabled || !visible) {
     return false;
   }
+  const double sun_norm =
+      std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+  if (sun_norm <= 0.0) {
+    return false;
+  }
   const V body = multiply(quaternion_matrix(normalize(attitude)), sun);
   const M mounting = quaternion_matrix(multiply(misalignment, orientation));
   const V normal_body = multiply(transpose(mounting), normal);
   return Eigen::Map<const Eigen::Vector3d>(normal_body.data())
              .dot(Eigen::Map<const Eigen::Vector3d>(body.data())) >=
-         std::cos(fov);
+         sun_norm * std::cos(fov);
 }
 namespace {
+V unit_sun(const V &sun, bool &ok) {
+  const double norm =
+      std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+  if (norm <= 0.0) {
+    ok = false;
+    return {};
+  }
+  ok = true;
+  const double inv = 1.0 / norm;
+  return {{sun[0] * inv, sun[1] * inv, sun[2] * inv}};
+}
 V coarse_jacobian(const V &sun, const Q &attitude, const Q &orientation,
                   const Q &misalignment, const V &normal, double sensitivity,
                   const V &delta, int kind) {
-  const V body = multiply(quaternion_matrix(normalize(attitude)), sun);
+  bool ok = false;
+  const V sun_unit = unit_sun(sun, ok);
+  if (!ok) {
+    return {};
+  }
+  const V body = multiply(quaternion_matrix(normalize(attitude)), sun_unit);
   const M mounting = quaternion_matrix(multiply(misalignment, orientation));
   const V normal_body = multiply(transpose(mounting), normal);
   M jac{};
@@ -119,7 +146,12 @@ V coarse_sun_attitude_jacobian(const V &sun, const Q &attitude,
                                const Q &orientation, const Q &misalignment,
                                const V &normal, double sensitivity,
                                const Q &delta, int) {
-  const V body = multiply(quaternion_matrix(normalize(attitude)), sun);
+  bool ok = false;
+  const V sun_unit = unit_sun(sun, ok);
+  if (!ok) {
+    return {};
+  }
+  const V body = multiply(quaternion_matrix(normalize(attitude)), sun_unit);
   const Q q = normalize(delta);
   const V rotated = multiply(quaternion_matrix(q), body);
   const M right = scale(
@@ -145,7 +177,12 @@ V coarse_sun_attitude_jacobian(const V &sun, const Q &attitude,
 M coarse_sun_information(const V &sun, const Q &attitude, const Q &orientation,
                          const Q &misalignment, const V &normal,
                          double sensitivity, double variance) {
-  const V body = multiply(quaternion_matrix(normalize(attitude)), sun);
+  bool ok = false;
+  const V sun_unit = unit_sun(sun, ok);
+  if (!ok) {
+    return {};
+  }
+  const V body = multiply(quaternion_matrix(normalize(attitude)), sun_unit);
   const V normal_body = multiply(
       transpose(quaternion_matrix(multiply(misalignment, orientation))),
       normal);

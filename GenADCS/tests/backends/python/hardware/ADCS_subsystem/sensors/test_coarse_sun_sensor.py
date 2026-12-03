@@ -126,3 +126,27 @@ def test_fisher_information_is_rank_one_and_zero_when_unavailable() -> None:
     np.testing.assert_array_equal(
         sensor.fisher_information_matrix(sun, q, False), np.zeros((3, 3))
     )
+
+
+def test_unnormalized_sun_vector_in_meters_does_not_saturate() -> None:
+    sensor = make_sensor(
+        normal=np.array([0.0, 0.0, 1.0]), sensitivity=2.0, limit=10.0, fov=0.3
+    )
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    unit_in_fov = np.array([0.0, np.sin(0.2), np.cos(0.2)])
+    unit_out_fov = np.array([np.sin(0.5), 0.0, np.cos(0.5)])
+    au = 1.496e11
+    np.testing.assert_allclose(
+        sensor.noiseless_biasfree_measurement(au * unit_in_fov, q),
+        2.0 * np.cos(0.2),
+    )
+    assert sensor.availability(au * unit_in_fov, q)
+    assert not sensor.availability(au * unit_out_fov, q)
+    np.testing.assert_allclose(
+        sensor.jacobian_relative_quaternion(au * unit_in_fov, q, q),
+        sensor.jacobian_relative_quaternion(unit_in_fov, q, q),
+    )
+    np.testing.assert_allclose(
+        sensor.fisher_information_matrix(au * unit_in_fov, q),
+        sensor.fisher_information_matrix(unit_in_fov, q),
+    )

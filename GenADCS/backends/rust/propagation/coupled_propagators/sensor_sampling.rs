@@ -785,6 +785,7 @@ pub fn sample_sensors(
                 let vel = super::vec3(&y[10..]);
                 let earth = pos.map(|x| -x);
                 let mut sun = [0.; 3];
+                let mut sun_dir = [0.; 3];
                 let mut visible = false;
                 if sun_needed {
                     let sp = super::scale3(
@@ -799,6 +800,11 @@ pub fn sample_sensors(
                         1000.,
                     );
                     sun = super::sub3(sp, pos);
+                    let sun_norm = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt();
+                    if sun_norm > 0. {
+                        let inv = 1. / sun_norm;
+                        sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
+                    }
                     visible =
                         ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.).0 > 0.;
                 }
@@ -884,7 +890,7 @@ pub fn sample_sensors(
                             .to_vec(),
                             2 => k::star_tracker_measurement(q, ori, mis, l, noisy, z).to_vec(),
                             3 => vec![k::scalar_sun_measurement(
-                                sun,
+                                sun_dir,
                                 q,
                                 ori,
                                 mis,

@@ -188,7 +188,13 @@ fn coarse_attitude_jacobian(
     sensitivity: f64,
     param: Parameter,
 ) -> Vec3 {
-    let body = kernels::rotate(attitude, sun);
+    let sun_norm = dot(sun, sun).sqrt();
+    if sun_norm <= 0. {
+        return [0.; 3];
+    }
+    let inv = 1. / sun_norm;
+    let sun_unit = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
+    let body = kernels::rotate(attitude, sun_unit);
     let mount = kernels::mounting(orientation, misalignment);
     let nb = mul3v(transpose(mount), normal);
     let (rot, derivative) = match param {

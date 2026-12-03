@@ -186,6 +186,7 @@ def sample_sensors(
     ) = config
     q, w, pos, vel = y[:4], y[4:7], y[7:10], y[10:13]
     sun = np.zeros(3)
+    sun_dir = np.zeros(3)
     illumination = 0.0
     field = np.zeros(3)
     specific = np.zeros(3)
@@ -198,6 +199,9 @@ def sample_sensors(
             p.ephemeris_data,
         )
         sun = sun_position - pos
+        sun_norm = np.sqrt(np.dot(sun, sun))
+        if sun_norm > 0.0:
+            sun_dir = sun / sun_norm
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
     if np.any(code == 1):
         if p.magnetic_kind == 1:
@@ -283,7 +287,7 @@ def sample_sensors(
             a = np.array(
                 [
                     scalar_sun_measurement(
-                        sun,
+                        sun_dir,
                         q,
                         ori,
                         mis,
@@ -300,7 +304,7 @@ def sample_sensors(
             v = np.array(
                 [
                     scalar_sun_measurement(
-                        sun,
+                        sun_dir,
                         q,
                         ori,
                         mis,
@@ -352,6 +356,7 @@ def attitude_references(pos, jd, p, config):
     """Inertial magnetic, Sun and Earth references at a measurement epoch."""
     code = config[0]
     sun = np.zeros(3)
+    sun_dir = np.zeros(3)
     illumination = 0.0
     field = np.zeros(3)
     specific = np.zeros(3)
@@ -364,6 +369,9 @@ def attitude_references(pos, jd, p, config):
             p.ephemeris_data,
         )
         sun = sun_position - pos
+        sun_norm = np.sqrt(np.dot(sun, sun))
+        if sun_norm > 0.0:
+            sun_dir = sun / sun_norm
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
     if np.any(code == 1):
         if p.magnetic_kind == 1:

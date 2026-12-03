@@ -247,9 +247,12 @@ def coarse_sun_available(
 ) -> bool:
     if not enabled or not sun_visible:
         return False
+    sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
+    if sun_norm <= 0.0:
+        return False
     sun_body = sun_in_body(sun_inertial, attitude)
     normal_body = mounting_dcm(orientation, misalignment).T @ normal
-    return np.dot(normal_body, sun_body) >= np.cos(fov_half_angle)
+    return np.dot(normal_body, sun_body) >= sun_norm * np.cos(fov_half_angle)
 
 
 @njit(cache=True)
@@ -262,7 +265,10 @@ def coarse_sun_information(
     sensitivity: float,
     noise_variance: float,
 ) -> np.ndarray:
-    sun_body = sun_in_body(sun_inertial, attitude)
+    sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
+    if sun_norm <= 0.0:
+        return np.zeros((3, 3))
+    sun_body = sun_in_body(sun_inertial / sun_norm, attitude)
     normal_body = mounting_dcm(orientation, misalignment).T @ normal
     direction = np.cross(normal_body, sun_body)
     return (sensitivity**2 / noise_variance) * np.outer(direction, direction)
