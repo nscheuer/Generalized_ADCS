@@ -107,9 +107,16 @@ func _ready() -> void:
 	var scene: Dictionary = source.scene.duplicate()
 	if not scene.has("overlays"):  # always offer body axes (off until toggled)
 		scene["overlays"] = [{"id": "body_axes", "type": "triad", "frame": "body", "visible": false}]
-	world.overlays.build(scene, source.manifest, source.store, world.craft, world.viewport)
+	var rids: Variant = source.get("run_ids")
+	var sts: Variant = source.get("stores")
+	var stores_dict: Dictionary = sts as Dictionary if sts is Dictionary else {}
+	world.overlays.build(scene, source.manifest, source.store, world.craft, world.viewport, stores_dict, String(source.run_id))
 	world.overlays.set_label_controller(Callable(world, "set_label_visibility"))
 	world.craft.set_joint_store(source.store)
+	if rids is PackedStringArray and sts is Dictionary and (rids as PackedStringArray).size() > 1:
+		world.ensure_crafts(rids as PackedStringArray, String(source.run_id), source.scene, source.assets, sts as Dictionary, selected_model)
+	elif world.crafts.has(world.active_sat_id):
+		world.crafts[world.active_sat_id]["model"] = selected_model
 	hud.layers.setup(world.overlays)
 	hud.layers.setup_lighting_controller(world)
 	_log("overlays: %d" % world.overlays.nodes.size())
@@ -211,6 +218,8 @@ func _on_model_selected(name: String) -> void:
 		world.craft.source = "Box"
 		_fit_model_view()
 		selected_model = name
+		if world.crafts.has(world.active_sat_id):
+			world.crafts[world.active_sat_id]["model"] = name
 		hud._update_model_label(name)
 		return
 	if name == "simulation":
@@ -218,6 +227,8 @@ func _on_model_selected(name: String) -> void:
 		world.craft.source = "Simulation"
 		_fit_model_view()
 		selected_model = name
+		if world.crafts.has(world.active_sat_id):
+			world.crafts[world.active_sat_id]["model"] = name
 		hud._update_model_label(name)
 		return
 	if not NASA_MODELS.has(name):
@@ -226,6 +237,8 @@ func _on_model_selected(name: String) -> void:
 	if FileAccess.file_exists(model_path) and world.craft.set_catalog_model(model_path, NASA_MODELS[name]):
 		_fit_model_view()
 		selected_model = name
+		if world.crafts.has(world.active_sat_id):
+			world.crafts[world.active_sat_id]["model"] = name
 		hud._update_model_label(name)
 		return
 	var request_path := String(opts.get("model-request-file", ""))
@@ -265,6 +278,8 @@ func _poll_model_request() -> void:
 	if succeeded:
 		_fit_model_view()
 		selected_model = requested_name
+		if world.crafts.has(world.active_sat_id):
+			world.crafts[world.active_sat_id]["model"] = requested_name
 		hud._update_model_label(requested_name)
 	else:
 		hud._update_model_label(selected_model)
@@ -281,14 +296,27 @@ func render_at(t: float) -> Dictionary:
 	last_frame = source.store.sample_extended(t)
 	if source.has_method("apply_ephemeris"):
 		source.apply_ephemeris(last_frame, t)
+	var extra_frames := {}
+	var sts: Variant = source.get("stores")
+	if sts is Dictionary:
+		var stores_d := sts as Dictionary
+		for id: String in world.crafts:
+			if id != world.active_sat_id and stores_d.has(id):
+				var st: RefCounted = stores_d[id]
+				extra_frames[id] = st.sample_extended(t)
 	var cam: Array = rig.compute(last_frame)
-	world.update(last_frame, cam[0], cam[1])
+	world.update(last_frame, cam[0], cam[1], extra_frames)
 	return last_frame
 
 
 func _status_lines() -> PackedStringArray:
 	var f := last_frame
 	var lines := PackedStringArray()  # the time itself is on the timeline
+	var rids: Variant = source.get("run_ids")
+	if rids is PackedStringArray and (rids as PackedStringArray).size() > 1:
+		var ids := rids as PackedStringArray
+		var idx: int = ids.find(String(source.run_id)) + 1
+		lines.append("Satellite %s (%d/%d)   [Tab: switch]" % [source.run_id, idx, ids.size()])
 	var synth: Variant = source.manifest.get("synthesized_channels", [])
 	var r_omitted: bool = synth is Array and (synth as Array).has("r_sc")
 	var v_omitted: bool = synth is Array and (synth as Array).has("v_sc")
@@ -322,12 +350,13 @@ func utc_string(t: float) -> String:
 
 func _unhandled_input(event: InputEvent) -> void:
 	var mouse := event as InputEventMouseButton
-	if mouse != null and mouse.button_index == MOUSE_BUTTON_LEFT:
+	if mouse != null and mouse.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 		if mouse.pressed:
 			pointer_down = mouse.position
 		elif mouse.position.distance_to(pointer_down) < 5.0 and not last_frame.is_empty():
 			pending_focus = world.pick_body(mouse.position, last_frame)
 			if pending_focus != "":
+				focus_menu.set_item_text(0, "Focus on " + pending_focus.to_upper())
 				focus_menu.position = Vector2i(mouse.position)
 				focus_menu.popup()
 	if rig.handle_input(event):
@@ -368,8 +397,38 @@ func _unhandled_input(event: InputEvent) -> void:
 				world.set_quality(names[(names.find(world.quality) + 1) % names.size()])
 			KEY_BRACKETLEFT: world.set_exposure(world.exposure_mode, world.exposure_ev - 1.0)
 			KEY_BRACKETRIGHT: world.set_exposure(world.exposure_mode, world.exposure_ev + 1.0)
+			KEY_TAB: _switch_satellite(-1 if key.shift_pressed else 1)
 			KEY_HOME:
 				reset_camera()
+
+
+func _switch_satellite(delta: int) -> void:
+	var rids: Variant = source.get("run_ids")
+	if not (rids is PackedStringArray) or (rids as PackedStringArray).size() <= 1:
+		return
+	var ids := rids as PackedStringArray
+	var cur: int = ids.find(String(source.run_id))
+	var nxt: int = posmod(cur + delta, ids.size())
+	_select_satellite(ids[nxt])
+
+
+func _select_satellite(next_id: String) -> void:
+	if not source.has_method("select_run") or not source.select_run(next_id):
+		return
+	world.set_active_craft(next_id)
+	if world.crafts.has(next_id):
+		selected_model = String(world.crafts[next_id].get("model", selected_model))
+		hud._update_model_label(selected_model)
+	var scene: Dictionary = source.scene.duplicate()
+	if not scene.has("overlays"):
+		scene["overlays"] = [{"id": "body_axes", "type": "triad", "frame": "body", "visible": false}]
+	var sts: Variant = source.get("stores")
+	var stores_dict: Dictionary = sts as Dictionary if sts is Dictionary else {}
+	world.overlays.build(scene, source.manifest, source.store, world.craft, world.viewport, stores_dict, String(source.run_id))
+	hud.layers.setup(world.overlays)
+	_update_range()
+	hud.timeline.switch_source(source)
+	_log("switched focus to %s" % next_id)
 
 
 func reset_camera() -> void:
@@ -387,6 +446,12 @@ func _orbit(kind: String) -> void:
 
 
 func _focus(name: String) -> void:
+	var sts: Variant = source.get("stores")
+	if sts is Dictionary and (sts as Dictionary).has(name):
+		_select_satellite(name)
+		_orbit("lvlh")
+		hud.focus.text = "FOCUS: " + name.to_upper()
+		return
 	if name == "spacecraft":
 		_orbit("lvlh")
 		return
@@ -399,6 +464,17 @@ func _focus(name: String) -> void:
 	rig.earth_dist = 4.0 * radii.get(name, World.R_EARTH)
 	rig.focus_radius = radii.get(name, World.R_EARTH)
 	hud.focus.text = "FOCUS: " + name.to_upper()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		if source != null:
+			var c: Variant = source.get("client")
+			if c is RefCounted:
+				var tcp: Variant = (c as RefCounted).get("tcp")
+				if tcp is StreamPeerTCP:
+					(tcp as StreamPeerTCP).disconnect_from_host()
+		get_tree().quit(0)
 
 
 func _log(msg: String) -> void:

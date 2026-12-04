@@ -286,6 +286,7 @@ def view(
             finally:
                 model_broker.stop()
                 _stop(proc)
+                server.close(flush_timeout=0.0)
                 if completion_file is not None:
                     completion_file.unlink(missing_ok=True)
                 if ready_file is not None:
@@ -319,6 +320,13 @@ def viewer(
             ensure_planet_textures("2k", root=asset_dir)
         if missing_planet_textures("8k", root=asset_dir):
             ensure_planet_textures("8k", root=asset_dir)
+    if isinstance(model, str):
+        from GenADCS.backends.shared.viewer.assets.spacecraft import MODELS as NASA_MODELS, ensure_model_sidecar
+        key = model.lower()
+        if key in NASA_MODELS:
+            sidecar = ensure_model_sidecar(key, root=asset_dir)
+            if sidecar is not None:
+                model = sidecar
 
     tmp_root = Path(tempfile.mkdtemp(prefix="genadcs_viewer_"))
     vizlog_dir = tmp_root / "run.vizlog"

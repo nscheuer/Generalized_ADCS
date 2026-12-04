@@ -31,6 +31,8 @@ var store: RefCounted
 var live := false
 var epoch := NAN  ## unix time of t = 0
 var lanes := Lanes.new()
+var _sat_lanes: Array = []  ## [{id, lanes}] for multi-satellite timelines
+var _expanded_sats: Dictionary = {}  ## sat_id -> bool
 var bookmarks := Bookmarks.new()
 var ui := 1.0  ## UI scale (1 at 1080p)
 var font: Font
@@ -83,16 +85,46 @@ func setup(data_clock: RefCounted, source: RefCounted) -> void:
 	store = source.store
 	live = source.live
 	epoch = TF.epoch_unix(source.manifest)
-	var tl: Dictionary = source.scene.get("timeline", {})
-	var modes_desc: Dictionary = source.scene.get("modes", {})
-	lanes.setup(store, tl, modes_desc)
+	_build_sat_lanes(source)
 	var first: PackedFloat64Array = store.get_row("r_sc", 0) if store.n_rows > 0 else PackedFloat64Array()
 	bookmarks.setup(source.manifest, source.scene, String(source.run_id), first)
-	bookmarks.changed.connect(_rebuild_list)
-	bookmarks.changed.connect(queue_redraw)
+	if not bookmarks.changed.is_connected(_rebuild_list):
+		bookmarks.changed.connect(_rebuild_list)
+	if not bookmarks.changed.is_connected(queue_redraw):
+		bookmarks.changed.connect(queue_redraw)
 	view0 = clock.t_min
 	view1 = maxf(clock.t_max, clock.t_min + 1.0)
 	_relayout()
+
+
+func _build_sat_lanes(source: RefCounted) -> void:
+	var tl: Dictionary = source.scene.get("timeline", {})
+	var modes_desc: Dictionary = source.scene.get("modes", {})
+	_sat_lanes.clear()
+	var stores_v: Variant = source.get("stores")
+	var run_ids_v: Variant = source.get("run_ids")
+	if stores_v is Dictionary and run_ids_v is PackedStringArray and (run_ids_v as PackedStringArray).size() > 1:
+		for id: String in (run_ids_v as PackedStringArray):
+			var ln := Lanes.new()
+			ln.setup((stores_v as Dictionary)[id], tl, modes_desc)
+			_sat_lanes.append({"id": id, "lanes": ln})
+			if id == String(source.run_id):
+				lanes = ln
+	else:
+		lanes.setup(store, tl, modes_desc)
+		_sat_lanes.append({"id": String(source.run_id), "lanes": lanes})
+
+
+func switch_source(source: RefCounted) -> void:
+	store = source.store
+	for entry: Dictionary in _sat_lanes:
+		if String(entry["id"]) == String(source.run_id):
+			lanes = entry["lanes"]
+			break
+	var first: PackedFloat64Array = store.get_row("r_sc", 0) if store.n_rows > 0 else PackedFloat64Array()
+	bookmarks.setup(source.manifest, source.scene, String(source.run_id), first)
+	_relayout()
+	queue_redraw()
 
 
 func _ready() -> void:
@@ -130,7 +162,16 @@ func _relayout() -> void:
 		return
 	ui = clampf(get_viewport_rect().size.y / 1080.0, 1.0, 2.0)
 	var pad := 12.0 * ui
-	var n_lanes := 1 + lanes.state_lanes.size() + lanes.sites.size()
+	var n_lanes := 0
+	if _sat_lanes.size() <= 1:
+		n_lanes = 1 + lanes.state_lanes.size() + lanes.sites.size()
+	else:
+		for entry: Dictionary in _sat_lanes:
+			var sat_id := String(entry["id"])
+			var ln: Lanes = entry["lanes"]
+			n_lanes += 1  # satellite header row
+			if bool(_expanded_sats.get(sat_id, false)):
+				n_lanes += 1 + ln.state_lanes.size() + ln.sites.size()
 	var h := pad + 32.0 * ui + 8.0 * ui + 24.0 * ui + n_lanes * 16.0 * ui + 8.0 * ui + 6.0 * ui + pad
 	offset_left = 16.0 * ui
 	offset_right = -16.0 * ui
@@ -159,23 +200,38 @@ func _relayout() -> void:
 	var time_x := x + 76.0 * ui
 	_buttons.append({"name": "camera", "rect": Rect2(time_x, top.position.y, b, b)})
 	_rects["time"] = Rect2(time_x + b + 4.0 * ui, top.position.y, xr - time_x - b - 4.0 * ui, b)
-	var gutter := 70.0 * ui
+	var gutter := (92.0 if _sat_lanes.size() > 1 else 70.0) * ui
 	var y := top.end.y + 8.0 * ui
 	var track_x := pad + gutter
 	var track_w := w - pad - track_x
 	_rects["ruler"] = Rect2(track_x, y, track_w, 24.0 * ui)
 	y += 24.0 * ui
 	_lane_rows.clear()
-	_lane_rows.append({"label": "Sun", "rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui), "kind": "sky", "i": 0})
-	y += 16.0 * ui
-	for i in lanes.state_lanes.size():
-		_lane_rows.append({"label": String(lanes.state_lanes[i]["label"]), "kind": "state", "i": i,
-			"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui)})
+	var multi := _sat_lanes.size() > 1
+	var lane_groups: Array = _sat_lanes if not _sat_lanes.is_empty() else [{"id": "", "lanes": lanes}]
+	for entry: Dictionary in lane_groups:
+		var sat_id := String(entry["id"])
+		var ln: Lanes = entry["lanes"]
+		if multi:
+			var is_open := bool(_expanded_sats.get(sat_id, false))
+			var arrow := "▾ " if is_open else "▸ "
+			_lane_rows.append({"label": arrow + sat_id, "kind": "sat_header", "sat_id": sat_id, "i": 0, "lanes": ln,
+				"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui),
+				"hit": Rect2(pad, y, w - 2.0 * pad, 16.0 * ui)})
+			y += 16.0 * ui
+			if not is_open:
+				continue
+		var prefix := "  " if multi else ""
+		_lane_rows.append({"label": prefix + "Sun", "rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui), "kind": "sky", "i": 0, "lanes": ln})
 		y += 16.0 * ui
-	for i in lanes.sites.size():
-		_lane_rows.append({"label": String(lanes.sites[i].get("name", "site")), "kind": "site", "i": i,
-			"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui)})
-		y += 16.0 * ui
+		for i in ln.state_lanes.size():
+			_lane_rows.append({"label": prefix + String(ln.state_lanes[i]["label"]), "kind": "state", "i": i, "lanes": ln,
+				"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui)})
+			y += 16.0 * ui
+		for i in ln.sites.size():
+			_lane_rows.append({"label": prefix + String(ln.sites[i].get("name", "site")), "kind": "site", "i": i, "lanes": ln,
+				"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui)})
+			y += 16.0 * ui
 	_rects["track"] = Rect2(track_x, _rects["ruler"].position.y, track_w, y - _rects["ruler"].position.y)
 	_rects["overview"] = Rect2(track_x, y + 8.0 * ui, track_w, 6.0 * ui)
 	_rects["gutter_x"] = Rect2(pad, 0, gutter, 0)
@@ -256,7 +312,13 @@ func fit_view() -> void:
 # ------------------------------------------------------------------ per frame
 ## Called by the HUD every frame.
 func refresh() -> void:
-	var changed := lanes.update()
+	var changed := false
+	if _sat_lanes.is_empty():
+		changed = lanes.update()
+	else:
+		for entry: Dictionary in _sat_lanes:
+			if (entry["lanes"] as Lanes).update():
+				changed = true
 	if fit:
 		view0 = clock.t_min
 		view1 = maxf(clock.t_max, clock.t_min + 1.0)
@@ -266,7 +328,17 @@ func refresh() -> void:
 	elif _drag == "" and clock.follow_live and (clock.t > view1 or clock.t < view0):
 		var span := view1 - view0  # playing: page so the playhead is near the left edge
 		set_view(clock.t - 0.1 * span, clock.t + 0.9 * span)
-	if changed and 1 + lanes.state_lanes.size() + lanes.sites.size() != _lane_rows.size():
+	var expected_rows := 0
+	if _sat_lanes.size() <= 1:
+		expected_rows = 1 + lanes.state_lanes.size() + lanes.sites.size()
+	else:
+		for entry: Dictionary in _sat_lanes:
+			var sat_id := String(entry["id"])
+			var ln: Lanes = entry["lanes"]
+			expected_rows += 1
+			if bool(_expanded_sats.get(sat_id, false)):
+				expected_rows += 1 + ln.state_lanes.size() + ln.sites.size()
+	if changed and expected_rows != _lane_rows.size():
 		_relayout()
 	draw_us = 0
 	var key := [view0, view1, size.x, ui, _hover_btn, _hover_pin, clock.paused, clock.rate, clock.follow_live,
@@ -349,6 +421,13 @@ func _press(e: InputEventMouseButton) -> void:
 		_drag = "overview"
 		_overview_to(e.position.x)
 		return
+	for row: Dictionary in _lane_rows:
+		if String(row["kind"]) == "sat_header" and (row["hit"] as Rect2).has_point(e.position):
+			var sid := String(row["sat_id"])
+			_expanded_sats[sid] = not bool(_expanded_sats.get(sid, false))
+			_relayout()
+			queue_redraw()
+			return
 	if (_rects["track"] as Rect2).grow(4.0 * ui).has_point(e.position):
 		if e.double_click:
 			fit_view()
@@ -811,11 +890,13 @@ func _draw_lanes() -> void:
 	var gx: float = _rects["gutter_x"].position.x
 	for row: Dictionary in _lane_rows:
 		var lane: Rect2 = row["rect"]
+		var row_lanes: Lanes = row.get("lanes", lanes)
+		var is_header := String(row["kind"]) == "sat_header"
 		_ci.draw_style_box(_box["lane"], lane)
 		_text(Vector2(gx, lane.position.y + lane.size.y * 0.5 + _fs(Th.FONT_SMALL) * 0.36),
-			String(row["label"]).left(10), Th.FONT_SMALL, Th.TEXT_DIM)
-		if row["kind"] == "sky":
-			for s: Array in lanes.eclipse_spans():
+			String(row["label"]).left(14), Th.FONT_SMALL, Th.TEXT if is_header else Th.TEXT_DIM)
+		if row["kind"] == "sky" or is_header:
+			for s: Array in row_lanes.eclipse_spans():
 				if s[1] < view0 or s[0] > view1:
 					continue
 				var c: Color = [Th.SUNLIT, Th.PENUMBRA, Th.UMBRA][int(s[2])]
@@ -835,14 +916,14 @@ func _draw_lanes() -> void:
 				Color(0.68, 0.72, 0.32, 0.85),
 				Color(0.78, 0.46, 0.70, 0.85),
 			]
-			for s: Array in lanes.state_spans(idx):
+			for s: Array in row_lanes.state_spans(idx):
 				if s[1] < view0 or s[0] > view1:
 					continue
 				var val := int(s[2])
 				var c: Color = palette[posmod(val, palette.size())]
 				var sr := _span_rect(lane, s[0], s[1])
 				_ci.draw_rect(sr, c)
-				var lbl := lanes.state_label(idx, val)
+				var lbl := row_lanes.state_label(idx, val)
 				var fs := _fs(Th.FONT_SMALL)
 				var tw := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 				if sr.size.x > tw + 6.0 * ui:
@@ -851,7 +932,7 @@ func _draw_lanes() -> void:
 		else:
 			var i: int = row["i"]
 			var box: StyleBoxFlat = _box["site%d" % i]
-			for p: Array in lanes.passes(i):
+			for p: Array in row_lanes.passes(i):
 				if p[1] < view0 or p[0] > view1:
 					continue
 				var sr := _span_rect(lane, p[0], p[1])

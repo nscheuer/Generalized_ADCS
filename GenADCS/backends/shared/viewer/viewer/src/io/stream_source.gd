@@ -9,6 +9,8 @@ var manifest: Dictionary = {}
 var scene: Dictionary = {}
 var assets: Dictionary = {}
 var store: FrameStore
+var stores: Dictionary = {}  ## run_id -> FrameStore
+var run_ids := PackedStringArray()
 var run_id := ""
 var live := false
 var finished := false
@@ -27,18 +29,33 @@ func open(host: String, port: int, token: String, wanted_run: String = "") -> bo
 	scene = client.hello.get("scene", {})
 	live = String(client.hello.get("mode", "")).begins_with("live")
 	var runs: Array = manifest.get("runs", [])
-	run_id = wanted_run if wanted_run != "" else (str(runs[0]["id"]) if runs.size() > 0 else "0")
+	run_ids.clear()
+	stores.clear()
 	var available: PackedStringArray = []
-	var run_exists := false
 	for run: Dictionary in runs:
 		var id := str(run.get("id", ""))
-		available.append(id)
-		run_exists = run_exists or id == run_id
-	if not run_exists:
+		if id != "":
+			available.append(id)
+			run_ids.append(id)
+	run_id = wanted_run if wanted_run != "" else (available[0] if available.size() > 0 else "0")
+	if available.size() > 0 and not available.has(run_id):
 		error_message = "no run '%s' in stream (available: %s)" % [run_id, ", ".join(available)]
 		return false
-	store = FrameStore.new(client.names, client.widths)
+	for id: String in run_ids:
+		stores[id] = FrameStore.new(client.names, client.widths)
+	if stores.is_empty():
+		stores[run_id] = FrameStore.new(client.names, client.widths)
+		run_ids.append(run_id)
+	store = stores[run_id]
 	assets = client.assets
+	return true
+
+
+func select_run(id: String) -> bool:
+	if not stores.has(id):
+		return false
+	run_id = id
+	store = stores[id]
 	return true
 
 
@@ -60,12 +77,14 @@ func poll() -> bool:
 					request_ephemeris(_ephemeris_wanted)
 			Protocol.Msg.BLOCK:
 				var b: Array = client.decode_block(m[2])
-				if b[0] == run_id:
-					store.append_block(b[3], b[2])
+				var rid := String(b[0])
+				if stores.has(rid):
+					(stores[rid] as FrameStore).append_block(b[3], b[2])
 			Protocol.Msg.ROW:
 				var r: Array = client.decode_row(m[2])
-				if r[0] == run_id:
-					store.append_row(r[1])
+				var rid := String(r[0])
+				if stores.has(rid):
+					(stores[rid] as FrameStore).append_row(r[1])
 			Protocol.Msg.ERROR:
 				error_message = (m[2] as PackedByteArray).get_string_from_utf8()
 	finished = client.session_ended

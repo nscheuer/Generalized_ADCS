@@ -155,6 +155,7 @@ from .propagation import (
 )
 from .simulate import SimulationResult as SimulationResult
 from .simulate import simulate as simulate
+from .simulate_constellation import simulate_constellation as simulate_constellation
 from .solver import (
     AttitudeSolver as AttitudeSolver,
 )
@@ -248,4 +249,5 @@ __all__ = [
     "UniformNoise",
     "WheelMomentumState",
     "simulate",
+    "simulate_constellation",
 ]

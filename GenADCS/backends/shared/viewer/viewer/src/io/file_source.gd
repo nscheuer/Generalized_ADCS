@@ -7,6 +7,8 @@ var manifest: Dictionary = {}
 var scene: Dictionary = {}
 var assets: Dictionary = {}
 var store: FrameStore
+var stores: Dictionary = {}  ## run_id -> FrameStore
+var run_ids := PackedStringArray()
 var run_id := ""
 var live := false
 var finished := true
@@ -28,39 +30,46 @@ func open(path: String, wanted_run: String = "") -> bool:
 	if runs.is_empty():
 		error_message = "vizlog has no runs"
 		return false
-	run_id = wanted_run if wanted_run != "" else str(runs[0]["id"])
+	run_ids.clear()
+	stores.clear()
 	var available: PackedStringArray = []
-	var run_exists := false
 	for run: Dictionary in runs:
 		var id := str(run.get("id", ""))
-		available.append(id)
-		run_exists = run_exists or id == run_id
-	if not run_exists:
-		error_message = "no run '%s' in vizlog (available: %s)" % [run_id, ", ".join(available)]
+		if id != "":
+			available.append(id)
+			run_ids.append(id)
+	if wanted_run != "" and not available.has(wanted_run):
+		error_message = "no run '%s' in vizlog (available: %s)" % [wanted_run, ", ".join(available)]
 		return false
-	var run_dir := path.path_join("runs").path_join(run_id)
+	run_id = wanted_run if wanted_run != "" else available[0]
 	var names := PackedStringArray()
 	var widths := PackedInt32Array()
 	for c: Dictionary in manifest["channels"]:
 		names.append(c["name"])
 		widths.append(int(c["width"]))
-	# Usable rows: rows.json if complete, else whole rows present in every file.
-	var rows: Variant = JSON.parse_string(FileAccess.get_file_as_string(run_dir.path_join("rows.json")))
-	var n := int(rows["n_rows"]) if rows is Dictionary else 0
-	var complete := rows is Dictionary and bool(rows.get("complete", false))
-	var data := {}
-	var on_disk := 1 << 62
-	for i in names.size():
-		var bytes := FileAccess.get_file_as_bytes(run_dir.path_join(names[i] + ".f64"))
-		data[names[i]] = bytes
-		on_disk = mini(on_disk, bytes.size() / (8 * widths[i]))
-	if not complete:
-		n = on_disk
-	store = FrameStore.new(names, widths)
-	var cols := {}
-	for i in names.size():
-		cols[names[i]] = (data[names[i]] as PackedByteArray).slice(0, 8 * n * widths[i]).to_float64_array()
-	store.append_block(cols, n)
+	for id: String in run_ids:
+		var run_dir := path.path_join("runs").path_join(id)
+		var rows: Variant = JSON.parse_string(FileAccess.get_file_as_string(run_dir.path_join("rows.json")))
+		var n := int(rows["n_rows"]) if rows is Dictionary else 0
+		var complete := rows is Dictionary and bool(rows.get("complete", false))
+		var data := {}
+		var on_disk := 1 << 62
+		for i in names.size():
+			var bytes := FileAccess.get_file_as_bytes(run_dir.path_join(names[i] + ".f64"))
+			data[names[i]] = bytes
+			on_disk = mini(on_disk, bytes.size() / (8 * widths[i]))
+		if not complete:
+			n = on_disk
+		if n < 2:
+			error_message = "run '%s' has fewer than 2 usable rows" % id
+			return false
+		var st := FrameStore.new(names, widths)
+		var cols := {}
+		for i in names.size():
+			cols[names[i]] = (data[names[i]] as PackedByteArray).slice(0, 8 * n * widths[i]).to_float64_array()
+		st.append_block(cols, n)
+		stores[id] = st
+	store = stores[run_id]
 	# Model files referenced by the scene, if readable from here.
 	var mesh: Variant = scene.get("mesh")
 	if mesh is Dictionary:
@@ -72,9 +81,14 @@ func open(path: String, wanted_run: String = "") -> bool:
 			if FileAccess.file_exists(p):
 				assets[p.get_file()] = {"meta": {"kind": "model_lod", "sha256": lod.get("sha256")},
 					"data": FileAccess.get_file_as_bytes(p)}
-	if n < 2:
-		error_message = "run '%s' has fewer than 2 usable rows" % run_id
+	return true
+
+
+func select_run(id: String) -> bool:
+	if not stores.has(id):
 		return false
+	run_id = id
+	store = stores[id]
 	return true
 
 

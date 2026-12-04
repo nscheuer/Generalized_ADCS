@@ -52,6 +52,9 @@ var craft_pixel: MeshInstance3D
 var earth_pixel: MeshInstance3D
 var moon_pixel: MeshInstance3D
 var craft_label: Label
+var _label_parent: Node
+var active_sat_id := "sat_000"
+var crafts: Dictionary = {}  ## id -> {craft, pixel, label, model}
 var satellite_label_enabled := true
 var solar: RefCounted
 var fixed_size := Vector2i.ZERO
@@ -142,12 +145,55 @@ func _init(parent: Node, size: Vector2i = Vector2i.ZERO) -> void:
 	viewport.add_child(earth_pixel)
 	viewport.add_child(moon_pixel)
 	viewport.add_child(craft_pixel)
+	_label_parent = parent
 	craft_label = Label.new()
 	craft_label.add_theme_color_override("font_color", Color(0.82, 0.88, 1.0))
 	craft_label.add_theme_color_override("font_shadow_color", Color.BLACK)
 	craft_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	craft_label.visible = false
 	parent.add_child(craft_label)
+	crafts["sat_000"] = {"craft": craft, "pixel": craft_pixel, "label": craft_label, "model": "box"}
+
+
+func ensure_crafts(ids: PackedStringArray, active_id: String, scene_desc: Dictionary, assets: Dictionary, stores: Dictionary, default_model: String = "box") -> void:
+	if crafts.has("sat_000"):
+		crafts["sat_000"]["model"] = default_model
+	for i in ids.size():
+		var id := ids[i]
+		if crafts.has(id):
+			continue
+		if i == 0 and crafts.has("sat_000") and id != "sat_000" and not ids.has("sat_000"):
+			crafts[id] = crafts["sat_000"]
+			crafts.erase("sat_000")
+			continue
+		var c := Spacecraft.new()
+		viewport.add_child(c)
+		c.build(scene_desc, assets)
+		if stores.has(id):
+			c.set_joint_store(stores[id])
+		var px := _pixel_marker(c.average_color)
+		viewport.add_child(px)
+		var lbl := Label.new()
+		lbl.add_theme_color_override("font_color", Color(0.95, 0.85, 0.55))
+		lbl.add_theme_color_override("font_shadow_color", Color.BLACK)
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lbl.visible = false
+		_label_parent.add_child(lbl)
+		crafts[id] = {"craft": c, "pixel": px, "label": lbl, "model": default_model}
+	set_active_craft(active_id)
+
+
+func set_active_craft(active_id: String) -> void:
+	active_sat_id = active_id
+	if not crafts.has(active_id):
+		return
+	var entry: Dictionary = crafts[active_id]
+	craft = entry["craft"]
+	craft_pixel = entry["pixel"]
+	craft_label = entry["label"]
+	for id: String in crafts:
+		var lbl: Label = crafts[id]["label"]
+		lbl.add_theme_color_override("font_color", Color(0.82, 0.88, 1.0) if id == active_id else Color(0.95, 0.85, 0.55))
 
 
 static func _pixel_marker(color: Color) -> MeshInstance3D:
@@ -303,7 +349,7 @@ static func moon_rotation(r_moon: PackedFloat64Array) -> PackedFloat64Array:
 
 
 ## Pose everything for one frame. frame: FrameStore.sample() (metres).
-func update(frame: Dictionary, cam_pos: PackedFloat64Array, cam_rot: PackedFloat64Array) -> void:
+func update(frame: Dictionary, cam_pos: PackedFloat64Array, cam_rot: PackedFloat64Array, extra_frames: Dictionary = {}) -> void:
 	last_camera_position = cam_pos
 	craft.set_after_simulation(bool(frame.get("after_simulation", false)))
 	var r_sc: PackedFloat64Array = frame["r_sc"]
@@ -329,13 +375,54 @@ func update(frame: Dictionary, cam_pos: PackedFloat64Array, cam_rot: PackedFloat
 	craft_pixel_material.albedo_color = Color(0.65, 0.65, 0.65, 0.8) if after_simulation else craft.average_color
 	var craft_screen_ok := not camera.is_position_behind(craft_pixel.global_position)
 	var craft_screen := camera.unproject_position(craft_pixel.global_position) if craft_screen_ok else Vector2(-1, -1)
-	craft_label.visible = satellite_label_enabled and craft_px < 1.0 and craft_screen_ok and craft_screen.x >= 0.0 and craft_screen.y >= 0.0 \
+	var multi := crafts.size() > 1
+	var placed_labels: Array[Vector2] = []
+	craft_label.visible = satellite_label_enabled and (craft_px < 1.0 or multi) and craft_screen_ok and craft_screen.x >= 0.0 and craft_screen.y >= 0.0 \
 		and craft_screen.x < viewport.size.x and craft_screen.y < viewport.size.y
 	if craft_label.visible:
-		craft_label.text = "< SATELLITE"
-		craft_label.position = craft_screen + Vector2(8, -8)
+		craft_label.text = ("< " if craft_px < 1.0 else "") + active_sat_id.to_upper() if multi else "< SATELLITE"
+		var pos := craft_screen + Vector2(8, -8)
+		craft_label.position = pos
+		placed_labels.append(pos)
 	if dynamic_lighting:
 		craft.update_articulation(frame)
+
+	for id: String in crafts:
+		if id == active_sat_id or not extra_frames.has(id):
+			continue
+		var ef: Dictionary = extra_frames[id]
+		var entry: Dictionary = crafts[id]
+		var ec: Spacecraft = entry["craft"]
+		var epx: MeshInstance3D = entry["pixel"]
+		var elbl: Label = entry["label"]
+		var e_after := bool(ef.get("after_simulation", false))
+		ec.set_after_simulation(e_after)
+		var r_i: PackedFloat64Array = ef["r_sc"]
+		var d_i := D.norm(D.sub(r_i, cam_pos))
+		var k_i := 1.0 if (craft_near and d_i < 1.0e5) else origin.far_scale(d_i)
+		origin.place(ec, r_i, D.rot_mat(ef["q_gcrs_body"]), k_i)
+		var e_px := ec.radius * focal / maxf(d_i, 1.0)
+		ec.choose_lod(e_px)
+		var e_marker_r := maxf(ec.radius, 0.75 * d_i / maxf(focal, 1.0))
+		origin.place(epx, r_i, PackedFloat64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), k_i * e_marker_r)
+		epx.visible = e_px < 1.0
+		var epx_mat := epx.material_override as StandardMaterial3D
+		epx_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if e_after else BaseMaterial3D.TRANSPARENCY_DISABLED
+		epx_mat.albedo_color = Color(0.65, 0.65, 0.65, 0.8) if e_after else ec.average_color
+		var e_ok := not camera.is_position_behind(epx.global_position)
+		var e_scr := camera.unproject_position(epx.global_position) if e_ok else Vector2(-1, -1)
+		elbl.visible = satellite_label_enabled and e_ok and e_scr.x >= 0.0 and e_scr.y >= 0.0 \
+			and e_scr.x < viewport.size.x and e_scr.y < viewport.size.y
+		if elbl.visible:
+			elbl.text = ("< " if e_px < 1.0 else "") + id.to_upper()
+			var epos := e_scr + Vector2(8, -8)
+			for prev: Vector2 in placed_labels:
+				if absf(epos.x - prev.x) < 110.0 and absf(epos.y - prev.y) < 18.0:
+					epos.y = prev.y + 18.0
+			elbl.position = epos
+			placed_labels.append(epos)
+		if dynamic_lighting:
+			ec.update_articulation(ef)
 
 	# Sunlight on the spacecraft (standard PBR materials), dimmed in eclipse.
 	var sun_dir := D.unit(D.sub(r_sun, r_sc))
@@ -431,14 +518,24 @@ func update(frame: Dictionary, cam_pos: PackedFloat64Array, cam_rot: PackedFloat
 	rays_mat.set_shader_parameter("rays_strength", rays_strength)
 	info = {"near": origin.near, "far": origin.far, "k_craft": k_craft, "k_earth": k_earth, "k_moon": k_moon,
 		"craft_near": craft_near, "lod": craft.lod, "d_craft": d_craft}
-	overlays.update(frame, self, cam_pos, cam_rot)
+	overlays.update(frame, self, cam_pos, cam_rot, extra_frames)
 
 
 func pick_body(screen: Vector2, frame: Dictionary) -> String:
 	var planet: String = solar.pick(screen)
 	if planet != "":
 		return planet
-	for item: Array in [["spacecraft", craft, frame["r_sc"], craft.radius],
+	var multi := crafts.size() > 1
+	var sat_items: Array = []
+	for id: String in crafts:
+		var sc: Spacecraft = crafts[id]["craft"]
+		if id == active_sat_id:
+			sat_items.append([id if multi else "spacecraft", sc, frame["r_sc"], sc.radius])
+		elif sc.visible and not camera.is_position_behind(sc.global_position):
+			var pos := camera.unproject_position(sc.global_position)
+			if screen.distance_to(pos) <= 18.0:
+				return id
+	for item: Array in sat_items + [
 		["earth", earth, D.v3(0, 0, 0), R_EARTH],
 		["moon", moon, frame.get("r_moon", D.v3(0, 0, 0)), R_MOON],
 		["sun", sun, frame["r_sun"], 695700000.0]]:
@@ -447,7 +544,7 @@ func pick_body(screen: Vector2, frame: Dictionary) -> String:
 			continue
 		var pos := camera.unproject_position(node.global_position)
 		var px := float(item[3]) * focal_px() / maxf(D.norm(D.sub(item[2], last_camera_position)), 1.0)
-		if screen.distance_to(pos) <= maxf(14.0, px):
+		if screen.distance_to(pos) <= maxf(18.0, px):
 			return item[0]
 	return ""
 

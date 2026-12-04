@@ -21,16 +21,51 @@ var shown := {}  ## group -> bool, for the groups present
 var label_visibility := {"satellite": true, "planets": true}
 var label_setter: Callable
 var _craft: Node3D
+var _stores: Dictionary = {}
+var _active_id := ""
 var cost_us := 0  ## CPU time of the last update (all overlays + label layout)
 var layout_us := 0  ## of which label layout
 
 
-func build(scene: Dictionary, manifest: Dictionary, data_store: RefCounted, craft: Node3D, root: Node) -> void:
+func build(scene: Dictionary, manifest: Dictionary, data_store: RefCounted, craft: Node3D, root: Node,
+		stores: Dictionary = {}, active_id: String = "") -> void:
+	for old in nodes:
+		if is_instance_valid(old):
+			if old.get_parent() != null:
+				old.get_parent().remove_child(old)
+			old.queue_free()
+	nodes.clear()
+	labels.clear()
+	_label_w.clear()
+	frames.clear()
+	shown.clear()
 	store = data_store
 	_craft = craft
+	_stores = stores
+	_active_id = active_id
 	for c: Dictionary in manifest.get("channels", []):
 		frames[c["name"]] = String(c.get("frame", "-"))
 	for d: Dictionary in scene.get("overlays", []):
+		if String(d.get("type", "")) == "polyline" and stores.size() > 1:
+			var base_c := Overlay.color_of(d.get("color"), Color.LIGHT_BLUE)
+			var sat_keys := stores.keys()
+			sat_keys.sort()
+			for idx in sat_keys.size():
+				var sid := String(sat_keys[idx])
+				var d_sat := d.duplicate()
+				if idx > 0:
+					var h := fmod(base_c.h + 0.18 * float(idx), 1.0)
+					var s := clampf(maxf(base_c.s, 0.45), 0.35, 0.95)
+					var v := clampf(base_c.v, 0.75, 1.0)
+					d_sat["color"] = "#" + Color.from_hsv(h, s, v).to_html(false)
+				var ns := Registry.create(d_sat, scene)
+				if ns == null:
+					continue
+				root.add_child(ns)
+				ns.set_meta("enabled", bool(d.get("visible", true)))
+				ns.set_meta("sat_id", sid)
+				nodes.append(ns)
+			continue
 		var n := Registry.create(d, scene)
 		if n == null:
 			continue
@@ -194,7 +229,7 @@ func _apply() -> void:
 		_craft.set_translucent(enabled and bool(shown.get("hardware", false)))
 
 
-func update(frame: Dictionary, world: RefCounted, cam_pos: PackedFloat64Array, cam_rot: PackedFloat64Array) -> void:
+func update(frame: Dictionary, world: RefCounted, cam_pos: PackedFloat64Array, cam_rot: PackedFloat64Array, extra_frames: Dictionary = {}) -> void:
 	cost_us = 0
 	if not enabled or nodes.is_empty():
 		return
@@ -203,8 +238,17 @@ func update(frame: Dictionary, world: RefCounted, cam_pos: PackedFloat64Array, c
 		"focal": world.focal_px(), "rot": preload("res://src/core/dmath.gd").rot_mat(frame["q_gcrs_body"]),
 		"cam_pos": cam_pos, "cam_rot": cam_rot, "t": frame["t"], "frames": frames}
 	for n in nodes:
-		if n.visible:
-			n.update(ctx)
+		if not n.visible:
+			continue
+		if n.has_meta("sat_id"):
+			var sid := String(n.get_meta("sat_id"))
+			if sid != _active_id and _stores.has(sid) and extra_frames.has(sid):
+				var sat_ctx := ctx.duplicate()
+				sat_ctx["store"] = _stores[sid]
+				sat_ctx["frame"] = extra_frames[sid]
+				n.update(sat_ctx)
+				continue
+		n.update(ctx)
 	var t1 := Time.get_ticks_usec()
 	declutter(world.camera)
 	cost_us = Time.get_ticks_usec() - t0
