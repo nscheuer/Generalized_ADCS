@@ -100,6 +100,15 @@ int main() {
     CHECK(rotation_angle_arcsec(gcrf_to_teme_matrix(reference.jd_tt),
                                 row_major(reference.gcrf_to_teme)) < 0.5);
   }
+  // IERS Conventions (2010), ch. 5: (xp, yp) locate the CIP in the terrestrial
+  // frame, with y towards 90 deg W, so the TEME/PEF pole maps to (xp, -yp) to
+  // first order.
+  const double xp = 0.3 * kArcsecond;
+  const double yp = 0.4 * kArcsecond;
+  const Vector3 celestial_pole =
+      teme_to_ecef_matrix(jd, xp, yp) * Vector3::UnitZ();
+  CHECK(std::abs(celestial_pole.x() - xp) < 1e-13);
+  CHECK(std::abs(celestial_pole.y() + yp) < 1e-13);
 
   const auto lvlh =
       gcrf_to_lvlh_matrix(*context.position_gcrf, *context.velocity_gcrf);

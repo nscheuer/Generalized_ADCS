@@ -242,3 +242,14 @@ fn earth_orientation_matches_skyfield_reference() {
         assert!(rotation_angle_arcsec(teme_actual, M::from_fn(|i, j| teme[i][j])) < 0.5);
     }
 }
+
+#[test]
+fn polar_motion_puts_the_pole_at_xp_minus_yp() {
+    // IERS Conventions (2010), ch. 5: (xp, yp) locate the CIP in the
+    // terrestrial frame, with y towards 90 deg W, so the TEME/PEF pole maps to
+    // (xp, -yp) to first order.
+    let (xp, yp) = (0.3 * ARCSECOND, 0.4 * ARCSECOND);
+    let pole = mv(teme_to_ecef_matrix_native(2451545., xp, yp), [0., 0., 1.]);
+    assert!((pole[0] - xp).abs() < 1e-13);
+    assert!((pole[1] + yp).abs() < 1e-13);
+}

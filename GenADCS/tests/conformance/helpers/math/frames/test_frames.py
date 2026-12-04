@@ -121,6 +121,42 @@ def test_earth_fixed_and_teme_rotations_match_skyfield(
     assert _rotation_angle_arcsec(teme, gcrf_to_teme) < 0.5
 
 
+def test_polar_motion_puts_the_pole_at_xp_minus_yp(frames: Any) -> None:
+    # IERS Conventions (2010), ch. 5: (xp, yp) locate the CIP in the
+    # terrestrial frame, with y towards 90 deg W, so the TEME/PEF pole maps to
+    # (xp, -yp) to first order.
+    xp, yp = 0.3 * ARCSEC, 0.4 * ARCSEC
+    context = {"jd_ut1": 2451545.0, "jd_tt": 2451545.0, "xp": xp, "yp": yp}
+    pole = frames.frame_rotation("TEME", "ECEF", **context) @ np.array([0.0, 0.0, 1.0])
+    np.testing.assert_allclose(pole[:2], (xp, -yp), rtol=0, atol=1e-13)
+
+
+def test_polar_motion_matches_skyfield(frames: Any) -> None:
+    # skyfield 1.55 itrs.rotation_at(t) at the 2026 epoch above, with a
+    # constant polar_motion_table of xp = 0.2 arcsec, yp = 0.35 arcsec.
+    gcrf_to_itrs = np.array(
+        (
+            (-0.942437249687, 0.334373911337, 0.002473422638),
+            (-0.334372691109, -0.942440495104, 0.000903675330),
+            (0.002633219111, 0.000024612309, 0.999996532770),
+        )
+    )
+    jd_ut1, jd_tt, _, gcrf_to_teme = SKYFIELD_EARTH_ORIENTATION[2]
+    context = {
+        "jd_ut1": jd_ut1,
+        "jd_tt": jd_tt,
+        "xp": 0.2 * ARCSEC,
+        "yp": 0.35 * ARCSEC,
+    }
+    ecef = frames.frame_rotation("GCRF", "ECEF", **context)
+    teme_to_ecef = frames.frame_rotation("TEME", "ECEF", **context)
+    assert _rotation_angle_arcsec(ecef, gcrf_to_itrs) < 0.5
+    assert (
+        _rotation_angle_arcsec(teme_to_ecef, gcrf_to_itrs @ np.asarray(gcrf_to_teme).T)
+        < 0.5
+    )
+
+
 def test_lvlh_and_geodetic_public_contract(frames: Any) -> None:
     np.testing.assert_allclose(
         frames.gcrf_to_lvlh_matrix(

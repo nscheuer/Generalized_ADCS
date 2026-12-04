@@ -187,6 +187,15 @@ def test_earth_orientation_matches_skyfield_reference(
     assert _rotation_angle_arcsec(teme, gcrf_to_teme) < 0.5
 
 
+def test_polar_motion_puts_the_pole_at_xp_minus_yp_in_ecef() -> None:
+    # IERS Conventions (2010), ch. 5: (xp, yp) locate the CIP in the
+    # terrestrial frame, with y towards 90 deg W, so the TEME/PEF pole maps to
+    # (xp, -yp) to first order.
+    xp, yp = 0.3 * ARCSEC, 0.4 * ARCSEC
+    pole = teme_to_ecef_matrix(JD, xp, yp) @ np.array([0.0, 0.0, 1.0])
+    np.testing.assert_allclose(pole[:2], (xp, -yp), rtol=0, atol=1e-13)
+
+
 @pytest.mark.parametrize(
     "position,expected",
     [
