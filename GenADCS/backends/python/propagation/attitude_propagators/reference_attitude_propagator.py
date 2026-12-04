@@ -76,9 +76,9 @@ def set_reference_attitude(y, epoch_jd, mode, runtime):
     matrix[2, :] = z
     q = dcm_to_quaternion(matrix)
     y[:4] = q
-    y[4] = -np.dot(body_y_dot, z)
-    y[5] = -np.dot(z_dot, body_x)
-    y[6] = -np.dot(body_x_dot, body_y)
+    y[4] = np.dot(body_y_dot, z)
+    y[5] = np.dot(z_dot, body_x)
+    y[6] = np.dot(body_x_dot, body_y)
 
 
 class ReferenceAttitudePropagator:

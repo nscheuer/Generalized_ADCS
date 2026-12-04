@@ -61,9 +61,9 @@ magnetometer = Magnetometer(position=np.zeros(3), orientation=identity, misalign
 
 
 def sun_sensor(normal):
-    """A coarse Sun sensor whose full reading is about 1 (sensitivity = 1 / Sun distance)."""
+    """A coarse Sun sensor whose full reading is 1 at normal incidence."""
     settings = dict(position=np.zeros(3), orientation=identity, misalignment=identity,
-                    normal=np.asarray(normal, dtype=float), sensitivity=1.0 / sun_distance,
+                    normal=np.asarray(normal, dtype=float), sensitivity=1.0,
                     saturation_value=1.0, noise_variance=0.03**2, bias=0.0,
                     fov_half_angle=np.deg2rad(90.0))
     if lesson.backend == "C":

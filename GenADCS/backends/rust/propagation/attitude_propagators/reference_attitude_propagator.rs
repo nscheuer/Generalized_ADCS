@@ -148,8 +148,8 @@ pub(crate) fn set_reference(
     let body_x = cross(body_y, z);
     let body_x_dot = add(cross(body_y_dot, z), cross(body_y, z_dot));
     y[..4].copy_from_slice(&dcm_quaternion([body_x, body_y, z]));
-    y[4] = -dot(body_y_dot, z);
-    y[5] = -dot(z_dot, body_x);
-    y[6] = -dot(body_x_dot, body_y);
+    y[4] = dot(body_y_dot, z);
+    y[5] = dot(z_dot, body_x);
+    y[6] = dot(body_x_dot, body_y);
     Ok(())
 }

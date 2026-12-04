@@ -145,8 +145,8 @@ ReferenceAttitude ReferenceAttitudePropagator::attitude(
   dcm.row(2) = z.transpose();
   ReferenceAttitude result;
   result.quaternion = omni::rotations::dcm_to_quaternion(dcm);
-  result.angular_velocity << -body_y_dot.dot(z), -z_dot.dot(body_x),
-      -body_x_dot.dot(body_y);
+  result.angular_velocity << body_y_dot.dot(z), z_dot.dot(body_x),
+      body_x_dot.dot(body_y);
   return result;
 }
 

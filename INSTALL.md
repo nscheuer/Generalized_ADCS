@@ -8,10 +8,16 @@ Generalized ADCS 0.3.0 builds from source and needs Python 3.10 or newer.
 git clone https://github.com/nscheuer/Generalized_ADCS.git
 cd Generalized_ADCS
 python3 -m venv venv && source venv/bin/activate
-python -m pip install -r requirements.txt
-python -m pip install --no-deps -e .
+python -m pip install -e .
 
 python GenADCS/examples/quickstart.py
+```
+
+For a pinned development/CI environment (including docs and C++ build tooling), install `requirements.txt` first:
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip install --no-deps -e .
 ```
 
 ## C++ and Rust backends (optional)

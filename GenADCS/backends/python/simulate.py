@@ -6,8 +6,10 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.validation import validate_simulation_config
 
 from .config import DynamicsConfig
 from .environment import Environment
@@ -53,6 +55,8 @@ def simulate(
     ``"Rust"``, in any letter case.
     """
     backend = normalize_backend(backend)
+    validate_simulation_config(satellite, backend)
+    validate_simulation_config(satellite, backend)
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 

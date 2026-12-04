@@ -28,6 +28,20 @@ jobs:
           key: ${{ runner.os }}-py312-numba-${{ hashFiles('GenADCS/backends/python/**/*.py', 'pyproject.toml') }}
           restore-keys: |
             ${{ runner.os }}-py312-numba-
+      - name: Verify clean editable install
+        shell: bash
+        run: |
+          python -m venv /tmp/venv-editable
+          /tmp/venv-editable/bin/pip install -e .
+          /tmp/venv-editable/bin/python -c "import GenADCS"
+          rm -rf /tmp/venv-editable
+      - name: Verify clean standard install
+        shell: bash
+        run: |
+          python -m venv /tmp/venv-standard
+          /tmp/venv-standard/bin/pip install .
+          /tmp/venv-standard/bin/python -c "import GenADCS"
+          rm -rf /tmp/venv-standard
       - name: Build Python package
         shell: bash
         run: |

@@ -49,11 +49,22 @@ classifiers = [
 dependencies = [
     "numpy>=1.26",
     "numba>=0.59",
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "h5py>=3.10",
     "tqdm>=4.60",
 ]
 
 # Optional extras
 [project.optional-dependencies]
+viewer = [
+    "pillow",
+    "DracoPy",
+    "trimesh",
+    "fast_simplification",
+    "imageio-ffmpeg",
+]
+
 docs = [
     "sphinx>=7.2",
     "sphinx-autodoc-typehints",

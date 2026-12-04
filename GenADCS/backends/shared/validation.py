@@ -1,0 +1,227 @@
+"""Centralized configuration and backend capability validation for ``simulate()``.
+
+Validates that all configured ADCS components, controller subcomponents,
+goals, pointing boresights, and actuator parameters are supported by the
+selected backend before propagation begins, raising descriptive
+``NotImplementedError`` or ``ValueError`` exceptions rather than silently
+falling back to default behaviour.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+_NATIVE_GOALS = frozenset({
+    "NoGoal",
+    "NadirGoal",
+    "ZenithGoal",
+    "AlongTrackGoal",
+    "CrossTrackGoal",
+    "VelocityGoal",
+    "SunGoal",
+    "QuaternionGoal",
+    "AngularRateGoal",
+    "CoordinateGoal",
+    "CoordinateFMCGoal",
+})
+
+_BORESIGHT_GOALS = frozenset({
+    "NadirGoal",
+    "ZenithGoal",
+    "AlongTrackGoal",
+    "CrossTrackGoal",
+    "VelocityGoal",
+    "SunGoal",
+})
+
+_NATIVE_CONTROLLERS = frozenset({
+    "NoController",
+    "BDot",
+    "BCross",
+    "Lovera",
+    "Wisniewski",
+    "MagSpin",
+    "AttitudeController",
+})
+
+_NATIVE_ALLOCATORS = frozenset({
+    "L2Allocator",
+    "LInfinityAllocator",
+})
+
+_NATIVE_FEEDBACKS = frozenset({
+    "MRPFeedbackLinearized",
+})
+
+_NATIVE_FEEDFORWARDS = frozenset({
+    "Passthrough",
+})
+
+_NATIVE_DESATURATIONS = frozenset({
+    "NoDesaturation",
+    "HoganSchaubManagement",
+})
+
+_DEFAULT_BORESIGHT = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+
+def _type_name(obj: Any) -> str:
+    return type(obj).__name__
+
+
+def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
+    """Collect all Goal objects referenced by ADCS state machine, timeline, or OBC."""
+    goals: list[Any] = []
+    sm = getattr(adcs, "state_machine", None)
+    if sm is not None:
+        for mode in getattr(sm, "modes", ()) or ():
+            g = getattr(mode, "goal", None)
+            if g is not None:
+                goals.append(g)
+        for trig in getattr(sm, "triggers", ()) or ():
+            g = getattr(trig, "goal", None)
+            if g is not None:
+                goals.append(g)
+        for trans in getattr(sm, "transitions", ()) or ():
+            g = getattr(trans, "goal", None)
+            if g is not None:
+                goals.append(g)
+        for entry in getattr(sm, "adcs_timeline", ()) or ():
+            if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+                goals.append(entry[1])
+    if obc is not None:
+        for st in getattr(obc, "states", ()) or ():
+            g = getattr(st, "adcs_goal", None)
+            if g is not None:
+                goals.append(g)
+        for tc in getattr(obc, "telecommands", ()) or ():
+            g = getattr(tc, "goal", None)
+            if g is not None:
+                goals.append(g)
+    return goals
+
+
+def _iter_controllers_from_adcs(adcs: Any) -> list[Any]:
+    """Collect all Controller objects referenced by ADCS or its state machine."""
+    controllers: list[Any] = []
+    ctrl = getattr(adcs, "controller", None)
+    if ctrl is not None:
+        controllers.append(ctrl)
+    sm = getattr(adcs, "state_machine", None)
+    if sm is not None:
+        for mode in getattr(sm, "modes", ()) or ():
+            c = getattr(mode, "controller", None)
+            if c is not None:
+                controllers.append(c)
+    return controllers
+
+
+def _validate_magnetorquers(adcs: Any, backend: str) -> None:
+    """Reject magnetorquer noise, bias, or misalignment (unsupported on all backends)."""
+    for idx, mtq in enumerate(getattr(adcs, "magnetorquers", ()) or ()):
+        noise = float(getattr(mtq, "noise", 0.0))
+        bias = float(getattr(mtq, "bias", 0.0))
+        misalignment = getattr(mtq, "misalignment", (0.0, 0.0, 0.0))
+        if noise != 0.0:
+            raise NotImplementedError(
+                f"Magnetorquer[{idx}] has non-zero noise ({noise}), which is not "
+                f"implemented in the {backend} backend."
+            )
+        if bias != 0.0:
+            raise NotImplementedError(
+                f"Magnetorquer[{idx}] has non-zero bias ({bias}), which is not "
+                f"implemented in the {backend} backend."
+            )
+        if any(float(x) != 0.0 for x in misalignment):
+            raise NotImplementedError(
+                f"Magnetorquer[{idx}] has non-zero misalignment ({misalignment}), "
+                f"which is not implemented in the {backend} backend."
+            )
+
+
+def _validate_native_controller(ctrl: Any, backend: str) -> None:
+    """Validate that a controller and its subcomponents are supported on C/Rust."""
+    cname = _type_name(ctrl)
+    if cname not in _NATIVE_CONTROLLERS:
+        raise NotImplementedError(
+            f"Controller {cname!r} is not supported on the {backend} backend "
+            f"(supported: {sorted(_NATIVE_CONTROLLERS)})."
+        )
+    if cname != "AttitudeController":
+        return
+
+    fb = getattr(ctrl, "feedback", None)
+    if fb is not None and _type_name(fb) not in _NATIVE_FEEDBACKS:
+        raise NotImplementedError(
+            f"Feedback {_type_name(fb)!r} is not supported on the {backend} backend "
+            f"(supported: {sorted(_NATIVE_FEEDBACKS)})."
+        )
+
+    ff = getattr(ctrl, "feedforward", None)
+    if ff is not None and _type_name(ff) not in _NATIVE_FEEDFORWARDS:
+        raise NotImplementedError(
+            f"Feedforward {_type_name(ff)!r} is not supported on the {backend} backend "
+            f"(supported: {sorted(_NATIVE_FEEDFORWARDS)})."
+        )
+
+    alloc = getattr(ctrl, "allocator", None)
+    if alloc is not None and _type_name(alloc) not in _NATIVE_ALLOCATORS:
+        raise NotImplementedError(
+            f"Allocator {_type_name(alloc)!r} is not supported on the {backend} backend "
+            f"(supported: {sorted(_NATIVE_ALLOCATORS)})."
+        )
+
+    desat = getattr(ctrl, "desaturation", None)
+    if desat is not None and _type_name(desat) not in _NATIVE_DESATURATIONS:
+        raise NotImplementedError(
+            f"Desaturation {_type_name(desat)!r} is not supported on the {backend} backend "
+            f"(supported: {sorted(_NATIVE_DESATURATIONS)})."
+        )
+
+
+def _validate_native_goal(goal: Any, backend: str) -> None:
+    """Validate that a goal and its pointing boresight are supported on C/Rust."""
+    gname = _type_name(goal)
+    if gname not in _NATIVE_GOALS:
+        raise NotImplementedError(
+            f"Goal {gname!r} is not supported on the {backend} backend "
+            f"(supported: {sorted(_NATIVE_GOALS)})."
+        )
+    if backend == "Rust" and gname in _BORESIGHT_GOALS:
+        boresight = getattr(goal, "_boresight", None)
+        if boresight is not None:
+            b = np.asarray(boresight, dtype=np.float64)
+            if not np.allclose(b, _DEFAULT_BORESIGHT, atol=1e-12):
+                raise NotImplementedError(
+                    f"Custom pointing boresight {b.tolist()} on {gname!r} is not "
+                    f"supported on the Rust backend (only default [0, 0, 1] is supported)."
+                )
+
+
+def validate_simulation_config(
+    satellite: Any,
+    backend: str,
+) -> None:
+    """Validate simulation configuration against ``backend`` capabilities.
+
+    Parameters
+    ----------
+    satellite:
+        Satellite configuration object containing ``adcs`` (and optionally ``obc``).
+    backend:
+        Normalized backend name (``"Python"``, ``"C"``, or ``"Rust"``).
+    """
+    adcs = getattr(satellite, "adcs", None)
+    if adcs is None:
+        return
+
+    _validate_magnetorquers(adcs, backend)
+
+    if backend in ("C", "Rust"):
+        for ctrl in _iter_controllers_from_adcs(adcs):
+            _validate_native_controller(ctrl, backend)
+        obc = getattr(satellite, "obc", None)
+        for goal in _iter_goals_from_adcs(adcs, obc):
+            _validate_native_goal(goal, backend)

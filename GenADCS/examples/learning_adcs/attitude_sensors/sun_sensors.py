@@ -50,16 +50,14 @@ sun_position = 1000.0 * environment.ephemeris.position(0, utc_jd_to_tdb_jd(jd0))
 sun_distance = np.linalg.norm(sun_position)
 sun_direction = sun_position / sun_distance
 
-# In GenADCS 0.3.0 the coarse Sun sensor multiplies its sensitivity by the
-# spacecraft-to-Sun vector in meters, not by a unit vector. A sensitivity of
-# 1 / (Sun distance) gives a full reading of about 1, so reading ~ cos(angle).
+# Sensitivity is the nominal output at normal incidence, so 1.0 gives reading ~ cos(angle).
 identity = np.array([1.0, 0.0, 0.0, 0.0])
 sensor_settings = dict(
     position=np.zeros(3),
     orientation=identity,
     misalignment=identity,
     normal=np.array([0.0, 0.0, 1.0]),   # looks along body +z
-    sensitivity=1.0 / sun_distance,
+    sensitivity=1.0,
     saturation_value=1.0,
     noise_variance=0.01**2,             # 0.01 white noise per sample
     bias=0.0,
