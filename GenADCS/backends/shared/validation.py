@@ -23,17 +23,10 @@ _NATIVE_GOALS = frozenset({
     "SunGoal",
     "QuaternionGoal",
     "AngularRateGoal",
+    "VectorGoal",
+    "TwoVectorGoal",
     "CoordinateGoal",
     "CoordinateFMCGoal",
-})
-
-_BORESIGHT_GOALS = frozenset({
-    "NadirGoal",
-    "ZenithGoal",
-    "AlongTrackGoal",
-    "CrossTrackGoal",
-    "VelocityGoal",
-    "SunGoal",
 })
 
 _NATIVE_CONTROLLERS = frozenset({
@@ -49,6 +42,8 @@ _NATIVE_CONTROLLERS = frozenset({
 _NATIVE_ALLOCATORS = frozenset({
     "L2Allocator",
     "LInfinityAllocator",
+    "LPAllocator",
+    "QPAllocator",
 })
 
 _NATIVE_FEEDBACKS = frozenset({
@@ -63,8 +58,6 @@ _NATIVE_DESATURATIONS = frozenset({
     "NoDesaturation",
     "HoganSchaubManagement",
 })
-
-_DEFAULT_BORESIGHT = np.array([0.0, 0.0, 1.0], dtype=np.float64)
 
 
 def _type_name(obj: Any) -> str:
@@ -182,22 +175,13 @@ def _validate_native_controller(ctrl: Any, backend: str) -> None:
 
 
 def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Validate that a goal and its pointing boresight are supported on C/Rust."""
+    """Validate that a goal is supported on C/Rust."""
     gname = _type_name(goal)
     if gname not in _NATIVE_GOALS:
         raise NotImplementedError(
             f"Goal {gname!r} is not supported on the {backend} backend "
             f"(supported: {sorted(_NATIVE_GOALS)})."
         )
-    if backend == "Rust" and gname in _BORESIGHT_GOALS:
-        boresight = getattr(goal, "_boresight", None)
-        if boresight is not None:
-            b = np.asarray(boresight, dtype=np.float64)
-            if not np.allclose(b, _DEFAULT_BORESIGHT, atol=1e-12):
-                raise NotImplementedError(
-                    f"Custom pointing boresight {b.tolist()} on {gname!r} is not "
-                    f"supported on the Rust backend (only default [0, 0, 1] is supported)."
-                )
 
 
 def validate_simulation_config(

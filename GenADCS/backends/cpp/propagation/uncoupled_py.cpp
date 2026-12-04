@@ -13,6 +13,8 @@
 #include "../hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/l2allocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/linftyallocator.hpp"
+#include "../hardware/ADCS_subsystem/controllers/allocator/lpallocator.hpp"
+#include "../hardware/ADCS_subsystem/controllers/allocator/qpallocator.hpp"
 #include "../hardware/ADCS_subsystem/goals/along_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/angular_rate_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/coordinate_fmc_goal.hpp"
@@ -22,6 +24,8 @@
 #include "../hardware/ADCS_subsystem/goals/no_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/quaternion_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/sun_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/two_vector_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/vector_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/velocity_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/zenith_goal.hpp"
 
@@ -109,6 +113,22 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
     return std::make_shared<g::AngularRateGoal>(
         obj.attr("rate").cast<Eigen::Vector3d>());
   }
+  if (tname == "VectorGoal") {
+    return std::make_shared<g::VectorGoal>(
+        obj.attr("inertial_vector").cast<Eigen::Vector3d>(),
+        obj.attr("body_axis").cast<Eigen::Vector3d>(),
+        obj.attr("inertial_roll").cast<Eigen::Vector3d>(),
+        obj.attr("body_roll").cast<Eigen::Vector3d>());
+  }
+  if (tname == "TwoVectorGoal") {
+    Eigen::Matrix<double, 2, 3> iv;
+    iv.row(0) = obj.attr("inertial_first").cast<Eigen::Vector3d>();
+    iv.row(1) = obj.attr("inertial_second").cast<Eigen::Vector3d>();
+    Eigen::Matrix<double, 2, 3> bv;
+    bv.row(0) = obj.attr("body_first").cast<Eigen::Vector3d>();
+    bv.row(1) = obj.attr("body_second").cast<Eigen::Vector3d>();
+    return std::make_shared<g::TwoVectorGoal>(iv, bv);
+  }
   if (tname == "CoordinateGoal") {
     return std::make_shared<g::CoordinateGoal>(
         obj.attr("lat_deg").cast<double>(), obj.attr("lon_deg").cast<double>(),
@@ -168,11 +188,23 @@ extract_controller(const py::handle &obj) {
     auto ff = std::make_shared<c::Passthrough>();
     (void)ff_obj;
     std::shared_ptr<c::Allocator> alloc;
-    if (py::str(py::type::handle_of(alloc_obj).attr("__name__"))
-            .cast<std::string>() == "LInfinityAllocator") {
-      alloc = std::make_shared<c::LInfinityAllocator>();
-    } else {
+    if (alloc_obj.is_none()) {
       alloc = std::make_shared<c::L2Allocator>();
+    } else {
+      const std::string alloc_name =
+          py::str(py::type::handle_of(alloc_obj).attr("__name__"))
+              .cast<std::string>();
+      if (alloc_name == "L2Allocator") {
+        alloc = std::make_shared<c::L2Allocator>();
+      } else if (alloc_name == "LInfinityAllocator") {
+        alloc = std::make_shared<c::LInfinityAllocator>();
+      } else if (alloc_name == "LPAllocator") {
+        alloc = std::make_shared<c::LPAllocator>();
+      } else if (alloc_name == "QPAllocator") {
+        alloc = std::make_shared<c::QPAllocator>();
+      } else {
+        throw py::type_error("unsupported Allocator: " + alloc_name);
+      }
     }
     std::shared_ptr<c::Desaturation> desat;
     if (py::str(py::type::handle_of(desat_obj).attr("__name__"))

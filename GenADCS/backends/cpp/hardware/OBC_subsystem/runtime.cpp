@@ -3,6 +3,8 @@
 #include "hardware/ADCS_subsystem/goals/coordinate_goal.hpp"
 #include "hardware/ADCS_subsystem/goals/no_goal.hpp"
 #include "hardware/ADCS_subsystem/goals/quaternion_goal.hpp"
+#include "hardware/ADCS_subsystem/goals/two_vector_goal.hpp"
+#include "hardware/ADCS_subsystem/goals/vector_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
 
 #include <algorithm>
@@ -160,6 +162,14 @@ std::string goal_type_name(const omni::hardware::goals::Goal &goal) {
   if (dynamic_cast<const omni::hardware::goals::CoordinateGoal *>(&goal) !=
       nullptr) {
     return "CoordinateGoal";
+  }
+  if (dynamic_cast<const omni::hardware::goals::VectorGoal *>(&goal) !=
+      nullptr) {
+    return "VectorGoal";
+  }
+  if (dynamic_cast<const omni::hardware::goals::TwoVectorGoal *>(&goal) !=
+      nullptr) {
+    return "TwoVectorGoal";
   }
   return "Goal";
 }

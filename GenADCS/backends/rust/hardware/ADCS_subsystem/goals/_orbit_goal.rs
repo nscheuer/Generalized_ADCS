@@ -218,6 +218,10 @@ macro_rules! define_orbit_goal {
                     boresight: super::orbit_goal_base::validate_boresight(boresight)?,
                 })
             }
+
+            pub fn boresight(&self) -> [f64; 3] {
+                self.boresight
+            }
         }
 
         impl super::goal::Goal for $name {

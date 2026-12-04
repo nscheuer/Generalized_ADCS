@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use adcs_subsystem::controllers::allocator::{Allocator, L2Allocator, LInfinityAllocator};
+use adcs_subsystem::controllers::allocator::{
+    Allocator, L2Allocator, LInfinityAllocator, LPAllocator, QPAllocator,
+};
 use adcs_subsystem::controllers::attitude_controller::AttitudeController;
 use adcs_subsystem::controllers::bcross::BCross;
 use adcs_subsystem::controllers::bdot::BDot;
@@ -21,7 +23,8 @@ use adcs_subsystem::goals::{
 use adcs_subsystem::state_machine::{
     prepare_adcs_sm, ADCSMode, ADCSStateMachine, ADCSTimelineTarget, DeviceMaskSpec, GoalTable as AdcsGoalTable,
     GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE, GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK,
-    GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_VELOCITY, GOAL_ZENITH,
+    GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR,
+    GOAL_VECTOR, GOAL_VELOCITY, GOAL_ZENITH,
 };
 use numpy::IntoPyArray;
 use obc_subsystem::fdir::{AngularRateMonitor, FDIR};
@@ -79,6 +82,16 @@ fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
     ])
 }
 
+fn extract_boresight(obj: &PyAny) -> PyResult<Option<[f64; 3]>> {
+    if obj.hasattr("_boresight")? {
+        let attr = obj.getattr("_boresight")?;
+        if !attr.is_none() {
+            return Ok(Some(vec3_from_py(attr)?));
+        }
+    }
+    Ok(None)
+}
+
 fn extract_goal(
     obj: &PyAny,
 ) -> PyResult<(Arc<dyn Goal + Send + Sync>, i32, [f64; GOAL_PARAM_WIDTH], String)> {
@@ -88,28 +101,43 @@ fn extract_goal(
     let name = obj.get_type().name()?;
     match name {
         "NoGoal" => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
-        "NadirGoal" => Ok((Arc::new(NadirGoal::new()), GOAL_NADIR, [0.0; 4], "NadirGoal".to_string())),
-        "ZenithGoal" => Ok((Arc::new(ZenithGoal::new()), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string())),
-        "AlongTrackGoal" => Ok((
-            Arc::new(AlongTrackGoal::new()),
-            GOAL_ALONG_TRACK,
-            [0.0; 4],
-            "AlongTrackGoal".to_string(),
-        )),
-        "CrossTrackGoal" => Ok((
-            Arc::new(CrossTrackGoal::new()),
-            GOAL_CROSS_TRACK,
-            [0.0; 4],
-            "CrossTrackGoal".to_string(),
-        )),
-        "VelocityGoal" => Ok((
-            Arc::new(VelocityGoal::new()),
-            GOAL_VELOCITY,
-            [0.0; 4],
-            "VelocityGoal".to_string(),
-        )),
+        "NadirGoal" => {
+            let g = NadirGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_NADIR, [0.0; 4], "NadirGoal".to_string()))
+        }
+        "ZenithGoal" => {
+            let g = ZenithGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string()))
+        }
+        "AlongTrackGoal" => {
+            let g = AlongTrackGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((
+                Arc::new(g),
+                GOAL_ALONG_TRACK,
+                [0.0; 4],
+                "AlongTrackGoal".to_string(),
+            ))
+        }
+        "CrossTrackGoal" => {
+            let g = CrossTrackGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((
+                Arc::new(g),
+                GOAL_CROSS_TRACK,
+                [0.0; 4],
+                "CrossTrackGoal".to_string(),
+            ))
+        }
+        "VelocityGoal" => {
+            let g = VelocityGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((
+                Arc::new(g),
+                GOAL_VELOCITY,
+                [0.0; 4],
+                "VelocityGoal".to_string(),
+            ))
+        }
         "SunGoal" => {
-            let g = SunGoal::new().map_err(PyValueError::new_err)?;
+            let g = SunGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
         }
         "CoordinateGoal" => {
@@ -165,17 +193,19 @@ fn extract_goal(
         }
         "VectorGoal" => {
             let iv = vec3_from_py(obj.getattr("inertial_vector")?)?;
-            let bv = vec3_from_py(obj.getattr("body_vector")?)?;
-            let g = VectorGoal::new(iv, Some(bv), None, None).map_err(PyValueError::new_err)?;
-            Ok((Arc::new(g), GOAL_NONE, [0.0; 4], "VectorGoal".to_string()))
+            let ba = vec3_from_py(obj.getattr("body_axis")?)?;
+            let ir = vec3_from_py(obj.getattr("inertial_roll")?)?;
+            let br = vec3_from_py(obj.getattr("body_roll")?)?;
+            let g = VectorGoal::new(iv, Some(ba), Some(ir), Some(br)).map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_VECTOR, [0.0; GOAL_PARAM_WIDTH], "VectorGoal".to_string()))
         }
         "TwoVectorGoal" => {
-            let iv1 = vec3_from_py(obj.getattr("primary_inertial")?)?;
-            let iv2 = vec3_from_py(obj.getattr("secondary_inertial")?)?;
-            let bv1 = vec3_from_py(obj.getattr("primary_body")?)?;
-            let bv2 = vec3_from_py(obj.getattr("secondary_body")?)?;
+            let iv1 = vec3_from_py(obj.getattr("inertial_first")?)?;
+            let iv2 = vec3_from_py(obj.getattr("inertial_second")?)?;
+            let bv1 = vec3_from_py(obj.getattr("body_first")?)?;
+            let bv2 = vec3_from_py(obj.getattr("body_second")?)?;
             let g = TwoVectorGoal::new([iv1, iv2], [bv1, bv2]).map_err(PyValueError::new_err)?;
-            Ok((Arc::new(g), GOAL_NONE, [0.0; 4], "TwoVectorGoal".to_string()))
+            Ok((Arc::new(g), GOAL_TWO_VECTOR, [0.0; GOAL_PARAM_WIDTH], "TwoVectorGoal".to_string()))
         }
         other => Err(PyValueError::new_err(format!("unsupported goal type: {other}"))),
     }
@@ -281,6 +311,8 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
                 match alloc_obj.get_type().name()? {
                     "L2Allocator" => Some(Arc::new(L2Allocator)),
                     "LInfinityAllocator" => Some(Arc::new(LInfinityAllocator)),
+                    "LPAllocator" => Some(Arc::new(LPAllocator)),
+                    "QPAllocator" => Some(Arc::new(QPAllocator)),
                     other => {
                         return Err(PyValueError::new_err(format!(
                             "unsupported allocator type: {other}"

@@ -23,6 +23,18 @@ def _to_py_goal(goal):
         return py_goals.CoordinateFMCGoal(goal.lat_deg, goal.lon_deg, goal.alt_km, goal.fmc_level)
     if name == "QuaternionGoal":
         return py_goals.QuaternionGoal(goal.quaternion, getattr(goal, "rate", None))
+    if name == "VectorGoal":
+        return py_goals.VectorGoal(
+            goal.inertial_vector,
+            goal.body_axis,
+            inertial_roll=goal.inertial_roll,
+            body_roll=goal.body_roll,
+        )
+    if name == "TwoVectorGoal":
+        return py_goals.TwoVectorGoal(
+            [goal.inertial_first, goal.inertial_second],
+            [goal.body_first, goal.body_second],
+        )
     if name == "AngularRateGoal":
         return py_goals.AngularRateGoal(goal.rate)
     return py_goals.NoGoal()

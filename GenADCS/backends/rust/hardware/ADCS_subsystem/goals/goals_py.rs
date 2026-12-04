@@ -353,6 +353,26 @@ impl PyTwoVectorGoal {
         Ok((Self { inner }, PyGoal))
     }
 
+    #[getter]
+    fn inertial_first(&self, py: Python<'_>) -> PyObject {
+        self.inner.inertial_first.to_pyarray(py).into_py(py)
+    }
+
+    #[getter]
+    fn inertial_second(&self, py: Python<'_>) -> PyObject {
+        self.inner.inertial_second.to_pyarray(py).into_py(py)
+    }
+
+    #[getter]
+    fn body_first(&self, py: Python<'_>) -> PyObject {
+        self.inner.body_first.to_pyarray(py).into_py(py)
+    }
+
+    #[getter]
+    fn body_second(&self, py: Python<'_>) -> PyObject {
+        self.inner.body_second.to_pyarray(py).into_py(py)
+    }
+
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
     fn reference(
         &self,
@@ -387,10 +407,23 @@ macro_rules! define_py_simple_orbit_goal {
         impl $py_name {
             #[new]
             #[pyo3(signature = (boresight=None))]
-            fn new(boresight: Option<[f64; 3]>) -> PyResult<(Self, PyGoal)> {
-                let inner = $native_name::with_boresight(boresight)
+            fn new(py: Python<'_>, boresight: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
+                let b = match boresight {
+                    Some(val) => Some(extract_vec::<3>(
+                        py,
+                        val,
+                        "boresight must be a finite 3-element vector",
+                    )?),
+                    None => None,
+                };
+                let inner = $native_name::with_boresight(b)
                     .map_err(pyo3::exceptions::PyValueError::new_err)?;
                 Ok((Self { inner }, PyGoal))
+            }
+
+            #[getter]
+            fn _boresight(&self, py: Python<'_>) -> PyObject {
+                self.inner.boresight().to_pyarray(py).into_py(py)
             }
 
             #[pyo3(signature = (state, epoch_jd, runtime=None))]
@@ -433,11 +466,24 @@ pub struct PySunGoal {
 impl PySunGoal {
     #[new]
     #[pyo3(signature = (boresight=None))]
-    fn new(py: Python<'_>, boresight: Option<[f64; 3]>) -> PyResult<(Self, PyGoal)> {
+    fn new(py: Python<'_>, boresight: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
+        let b = match boresight {
+            Some(val) => Some(extract_vec::<3>(
+                py,
+                val,
+                "boresight must be a finite 3-element vector",
+            )?),
+            None => None,
+        };
         let eph = default_ephemeris(py)?;
-        let inner = NativeSunGoal::from_ephemeris_with_boresight(eph, boresight)
+        let inner = NativeSunGoal::from_ephemeris_with_boresight(eph, b)
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
+    }
+
+    #[getter]
+    fn _boresight(&self, py: Python<'_>) -> PyObject {
+        self.inner.boresight().to_pyarray(py).into_py(py)
     }
 
     #[pyo3(signature = (state, epoch_jd, runtime=None))]

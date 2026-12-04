@@ -8,6 +8,8 @@
 #include "goals/nadir_goal.hpp"
 #include "goals/quaternion_goal.hpp"
 #include "goals/sun_goal.hpp"
+#include "goals/two_vector_goal.hpp"
+#include "goals/vector_goal.hpp"
 #include "goals/velocity_goal.hpp"
 #include "goals/zenith_goal.hpp"
 
@@ -85,6 +87,13 @@ int GoalTable::register_goal(const std::shared_ptr<goals::Goal> &goal) {
     kind = GOAL_ANGULAR_RATE;
     p.head<3>() = rate->rate();
     label = "AngularRateGoal";
+  } else if (dynamic_cast<const goals::VectorGoal *>(goal.get()) != nullptr) {
+    kind = GOAL_VECTOR;
+    label = "VectorGoal";
+  } else if (dynamic_cast<const goals::TwoVectorGoal *>(goal.get()) !=
+             nullptr) {
+    kind = GOAL_TWO_VECTOR;
+    label = "TwoVectorGoal";
   } else {
     throw std::invalid_argument("unsupported Goal in ADCS state machine");
   }

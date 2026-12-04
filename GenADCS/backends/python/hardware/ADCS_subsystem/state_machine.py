@@ -25,6 +25,8 @@ from .goals import (
     NoGoal,
     QuaternionGoal,
     SunGoal,
+    TwoVectorGoal,
+    VectorGoal,
     VelocityGoal,
     ZenithGoal,
 )
@@ -41,8 +43,14 @@ GOAL_COORDINATE = 7
 GOAL_COORDINATE_FMC = 8
 GOAL_QUATERNION = 9
 GOAL_ANGULAR_RATE = 10
+GOAL_VECTOR = 11
+GOAL_TWO_VECTOR = 12
 
 _GOAL_PARAM_WIDTH = 4
+_DUMMY_GOAL_STATE = np.array(
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7e6, 0.0, 0.0, 0.0, 7500.0, 0.0],
+    dtype=np.float64,
+)
 
 
 class GoalTable:
@@ -59,21 +67,27 @@ class GoalTable:
         p = np.zeros(_GOAL_PARAM_WIDTH, dtype=np.float64)
         if isinstance(goal, NadirGoal):
             kind = GOAL_NADIR
+            p[0:3] = goal._boresight
             label = "NadirGoal"
         elif isinstance(goal, ZenithGoal):
             kind = GOAL_ZENITH
+            p[0:3] = goal._boresight
             label = "ZenithGoal"
         elif isinstance(goal, AlongTrackGoal):
             kind = GOAL_ALONG_TRACK
+            p[0:3] = goal._boresight
             label = "AlongTrackGoal"
         elif isinstance(goal, CrossTrackGoal):
             kind = GOAL_CROSS_TRACK
+            p[0:3] = goal._boresight
             label = "CrossTrackGoal"
         elif isinstance(goal, VelocityGoal):
             kind = GOAL_VELOCITY
+            p[0:3] = goal._boresight
             label = "VelocityGoal"
         elif isinstance(goal, SunGoal):
             kind = GOAL_SUN
+            p[0:3] = goal._boresight
             label = "SunGoal"
         elif isinstance(goal, CoordinateFMCGoal):
             kind = GOAL_COORDINATE_FMC
@@ -92,6 +106,16 @@ class GoalTable:
             kind = GOAL_ANGULAR_RATE
             p[0:3] = goal.rate
             label = "AngularRateGoal"
+        elif isinstance(goal, VectorGoal):
+            kind = GOAL_VECTOR
+            q, _ = goal.reference(_DUMMY_GOAL_STATE, 0.0, None)
+            p[0:4] = q
+            label = "VectorGoal"
+        elif isinstance(goal, TwoVectorGoal):
+            kind = GOAL_TWO_VECTOR
+            q, _ = goal.reference(_DUMMY_GOAL_STATE, 0.0, None)
+            p[0:4] = q
+            label = "TwoVectorGoal"
         else:
             raise TypeError(f"unsupported Goal in state machine: {type(goal).__name__}")
         idx = len(self.kinds)
@@ -475,4 +499,6 @@ def evaluate_goal(
         return goal_params[goal_idx, :4].copy(), nan_w
     if kind == GOAL_ANGULAR_RATE:
         return nan_q, goal_params[goal_idx, :3].copy()
+    if kind == GOAL_VECTOR or kind == GOAL_TWO_VECTOR:
+        return goal_params[goal_idx, :4].copy(), np.zeros(3, dtype=np.float64)
     return nan_q, nan_w

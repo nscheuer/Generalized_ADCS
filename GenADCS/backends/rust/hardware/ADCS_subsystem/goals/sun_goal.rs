@@ -47,6 +47,15 @@ impl SunGoal {
             boresight: validate_boresight(boresight)?,
         })
     }
+
+    pub fn with_boresight(boresight: Option<[f64; 3]>) -> Result<Self, String> {
+        let ephemeris = Arc::new(NativeEphemeris::from_path(&default_de421_path())?);
+        Self::from_ephemeris_with_boresight(ephemeris, boresight)
+    }
+
+    pub fn boresight(&self) -> [f64; 3] {
+        self.boresight
+    }
 }
 
 impl Goal for SunGoal {

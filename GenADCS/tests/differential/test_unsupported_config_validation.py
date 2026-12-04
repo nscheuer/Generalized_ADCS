@@ -6,16 +6,8 @@ import pytest
 
 from GenADCS.backends.python import simulate
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators import Magnetorquer
-from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
-    AttitudeController,
-    LPAllocator,
-    QPAllocator,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
-    NadirGoal,
-    TwoVectorGoal,
-    VectorGoal,
-)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal
+from GenADCS.backends.shared.validation import validate_simulation_config
 
 
 def _dummy_args():
@@ -42,6 +34,10 @@ def _sat_with_adcs(**adcs_kwargs):
     return SimpleNamespace(adcs=SimpleNamespace(**defaults), obc=None)
 
 
+class _CustomAllocator:
+    pass
+
+
 class _CustomController:
     pass
 
@@ -63,17 +59,16 @@ class _CustomGoal:
 
 
 @pytest.mark.parametrize("backend", ["C", "Rust"])
-@pytest.mark.parametrize("alloc_cls", [LPAllocator, QPAllocator])
-def test_unsupported_allocator_rejected_on_native_backends(backend, alloc_cls):
+def test_unsupported_allocator_rejected_on_native_backends(backend):
     ctrl = type("AttitudeController", (), dict(
         feedback=None,
         feedforward=None,
-        allocator=alloc_cls(),
+        allocator=_CustomAllocator(),
         desaturation=None,
     ))()
     sat = _sat_with_adcs(controller=ctrl)
     env, dyn, state, solver = _dummy_args()
-    with pytest.raises(NotImplementedError, match="Allocator"):
+    with pytest.raises(NotImplementedError, match="Allocator '_CustomAllocator'"):
         simulate(sat, env, dyn, state, solver, backend=backend)
 
 
@@ -120,38 +115,22 @@ def test_unsupported_controller_subcomponents_rejected_on_native_backends(backen
 
 
 @pytest.mark.parametrize("backend", ["C", "Rust"])
-@pytest.mark.parametrize(
-    "goal_factory,match",
-    [
-        (lambda: _CustomGoal(), "Goal '_CustomGoal'"),
-        (lambda: VectorGoal([0.0, 0.0, 1.0]), "Goal 'VectorGoal'"),
-        (
-            lambda: TwoVectorGoal(
-                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            ),
-            "Goal 'TwoVectorGoal'",
-        ),
-    ],
-)
-def test_unsupported_goals_rejected_on_native_backends(backend, goal_factory, match):
+def test_unsupported_goals_rejected_on_native_backends(backend):
     sm = SimpleNamespace(
-        modes=(SimpleNamespace(name="m", goal=goal_factory(), controller=None),),
+        modes=(SimpleNamespace(name="m", goal=_CustomGoal(), controller=None),),
     )
     sat = _sat_with_adcs(state_machine=sm)
     env, dyn, state, solver = _dummy_args()
-    with pytest.raises(NotImplementedError, match=match):
+    with pytest.raises(NotImplementedError, match="Goal '_CustomGoal'"):
         simulate(sat, env, dyn, state, solver, backend=backend)
 
 
-def test_custom_boresight_rejected_on_rust_backend():
+def test_custom_boresight_accepted_on_rust_backend():
     sm = SimpleNamespace(
         modes=(SimpleNamespace(name="nadir", goal=NadirGoal(boresight=[1.0, 0.0, 0.0]), controller=None),),
     )
     sat = _sat_with_adcs(state_machine=sm)
-    env, dyn, state, solver = _dummy_args()
-    with pytest.raises(NotImplementedError, match="Custom pointing boresight"):
-        simulate(sat, env, dyn, state, solver, backend="Rust")
+    validate_simulation_config(sat, "Rust")
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
