@@ -1,6 +1,8 @@
 use nalgebra::DMatrix;
 
-use super::allocator::{saturate_wheels, Allocator, ALLOC_LINFINITY};
+use super::allocator::{
+    apply_nullspace_desaturation, saturate_wheels, Allocator, ALLOC_LINFINITY,
+};
 
 pub fn allocate_linfinity(
     tau_c: [f64; 3],
@@ -94,15 +96,15 @@ pub fn allocate_linfinity(
         best_u
     };
 
-    let mut u_rw = vec![0.0; n_w];
+    let mut u_null = vec![0.0; n_w];
     for i in 0..n_w {
-        let mut val = u[i];
+        let mut val = 0.0;
         for j in 0..u_0.len() {
             val += null_proj[(i, j)] * u_0[j];
         }
-        u_rw[i] = val;
+        u_null[i] = val;
     }
-    saturate_wheels(u_rw, max_torque)
+    apply_nullspace_desaturation(&u, &u_null, max_torque)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

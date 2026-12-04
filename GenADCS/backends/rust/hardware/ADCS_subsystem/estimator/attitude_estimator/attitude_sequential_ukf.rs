@@ -152,27 +152,57 @@ pub(crate) fn cholesky6(a: Mat6) -> Result<Mat6, &'static str> {
 
 fn cholesky_psd(p: Mat6) -> Result<Mat6, &'static str> {
     let p_sym = sym6(p);
-    let (mut vals, vecs) = jacobi_eigh6(p_sym);
-    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
-    if min_val > 1.0e-15 {
-        return cholesky6(p_sym);
-    }
-    for v in &mut vals {
-        if *v < 0.0 {
-            *v = 0.0;
-        }
-    }
-    let mut reconstructed = [[0.0; 6]; 6];
+    let mut d = [0.0; 6];
+    let mut has_positive = false;
     for i in 0..6 {
-        for j in 0..6 {
-            let mut sum = if i == j { 1.0e-14 } else { 0.0 };
-            for k in 0..6 {
-                sum += vecs[i][k] * vals[k] * vecs[j][k];
-            }
-            reconstructed[i][j] = sum;
+        if p_sym[i][i] > 0.0 {
+            d[i] = p_sym[i][i].sqrt();
+            has_positive = true;
         }
     }
-    cholesky6(sym6(reconstructed))
+    if !has_positive {
+        return Ok([[0.0; 6]; 6]);
+    }
+    let mut c_mat = identity6();
+    for i in 0..6 {
+        if d[i] > 0.0 {
+            for j in (i + 1)..6 {
+                if d[j] > 0.0 {
+                    let val = p_sym[i][j] / (d[i] * d[j]);
+                    c_mat[i][j] = val;
+                    c_mat[j][i] = val;
+                }
+            }
+        }
+    }
+    let (mut vals, vecs) = jacobi_eigh6(c_mat);
+    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut l_c = if min_val > 1.0e-12 {
+        cholesky6(c_mat)?
+    } else {
+        for v in &mut vals {
+            if *v < 0.0 {
+                *v = 0.0;
+            }
+        }
+        let mut reconstructed = [[0.0; 6]; 6];
+        for i in 0..6 {
+            for j in 0..6 {
+                let mut sum = if i == j { 1.0e-12 } else { 0.0 };
+                for k in 0..6 {
+                    sum += vecs[i][k] * vals[k] * vecs[j][k];
+                }
+                reconstructed[i][j] = sum;
+            }
+        }
+        cholesky6(sym6(reconstructed))?
+    };
+    for i in 0..6 {
+        for j in 0..=i {
+            l_c[i][j] *= d[i];
+        }
+    }
+    Ok(l_c)
 }
 
 /// Weighted manifold mean solving sum(w_i * log(q_i * mean^-1)) = 0.

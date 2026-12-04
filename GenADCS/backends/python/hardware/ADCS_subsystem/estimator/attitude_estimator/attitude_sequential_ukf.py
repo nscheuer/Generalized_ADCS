@@ -91,17 +91,38 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
     if not np.all(np.isfinite(p_sym)):
         print("WARNING: non-finite covariance in Cholesky; using diagonal fallback")
         return 1.0e-7 * np.eye(n)
+    d = np.zeros(n)
+    has_positive = False
+    for i in range(n):
+        if p_sym[i, i] > 0.0:
+            d[i] = np.sqrt(p_sym[i, i])
+            has_positive = True
+    if not has_positive:
+        return np.zeros((n, n))
+    c_mat = np.eye(n)
+    for i in range(n):
+        if d[i] > 0.0:
+            for j in range(i + 1, n):
+                if d[j] > 0.0:
+                    val = p_sym[i, j] / (d[i] * d[j])
+                    c_mat[i, j] = val
+                    c_mat[j, i] = val
     try:
-        vals, vecs = np.linalg.eigh(p_sym)
-        if vals[0] > 1.0e-15:
-            return np.linalg.cholesky(p_sym)
+        vals, vecs = np.linalg.eigh(c_mat)
+        if vals[0] > 1.0e-12:
+            l_c = np.linalg.cholesky(c_mat)
+        else:
+            for i in range(n):
+                vals[i] = max(vals[i], 0.0)
+            reconstructed = (vecs * vals) @ vecs.T + 1.0e-12 * np.eye(n)
+            l_c = np.linalg.cholesky(0.5 * (reconstructed + reconstructed.T))
         for i in range(n):
-            vals[i] = max(vals[i], 0.0)
-        reconstructed = (vecs * vals) @ vecs.T + 1.0e-14 * np.eye(n)
-        return np.linalg.cholesky(0.5 * (reconstructed + reconstructed.T))
+            for j in range(i + 1):
+                l_c[i, j] *= d[i]
+        return l_c
     except Exception:
         print("WARNING: Cholesky decomposition failed; using diagonal fallback")
-        return 1.0e-7 * np.eye(n)
+        return np.diag(d)
 
 
 @njit(cache=True)

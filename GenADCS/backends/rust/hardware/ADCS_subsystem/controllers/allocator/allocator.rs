@@ -1,3 +1,5 @@
+use nalgebra::DMatrix;
+
 pub const ALLOC_L2: i32 = 0;
 pub const ALLOC_LINFINITY: i32 = 1;
 pub const ALLOC_LP: i32 = 2;
@@ -12,6 +14,152 @@ pub fn saturate_wheels(mut u_rw: Vec<f64>, max_torque: &[f64]) -> Vec<f64> {
         }
     }
     u_rw
+}
+
+pub fn apply_nullspace_desaturation(
+    u_ctrl: &[f64],
+    u_null: &[f64],
+    max_torque: &[f64],
+) -> Vec<f64> {
+    let mut alpha = 1.0_f64;
+    for i in 0..u_ctrl.len() {
+        let lim = max_torque[i];
+        let uc = u_ctrl[i];
+        if uc.abs() > lim {
+            alpha = 0.0;
+            break;
+        }
+        let d = u_null[i];
+        if d > 1e-15 {
+            let bound = (lim - uc) / d;
+            if bound < alpha {
+                alpha = bound;
+            }
+        } else if d < -1e-15 {
+            let bound = (lim + uc) / (-d);
+            if bound < alpha {
+                alpha = bound;
+            }
+        }
+    }
+    if alpha < 0.0 {
+        alpha = 0.0;
+    }
+    let u_rw: Vec<f64> = u_ctrl
+        .iter()
+        .zip(u_null.iter())
+        .map(|(&uc, &un)| uc + alpha * un)
+        .collect();
+    saturate_wheels(u_rw, max_torque)
+}
+
+pub fn desaturate_nullspace(
+    u_rw: Vec<f64>,
+    null_basis: &DMatrix<f64>,
+    null_proj: &DMatrix<f64>,
+    u_0: &[f64],
+    max_torque: &[f64],
+) -> Vec<f64> {
+    let n_rw = u_rw.len();
+    let r = null_basis.ncols();
+    if n_rw == 0 || r == 0 || u_0.is_empty() {
+        return u_rw;
+    }
+
+    let mut u_null = vec![0.0; n_rw];
+    let mut max_u_null = 0.0_f64;
+    for i in 0..n_rw {
+        let mut s = 0.0;
+        for j in 0..n_rw {
+            s += null_proj[(i, j)] * u_0[j];
+        }
+        u_null[i] = s;
+        let av = s.abs();
+        if av > max_u_null {
+            max_u_null = av;
+        }
+    }
+    if max_u_null <= 1e-15 {
+        return u_rw;
+    }
+
+    let mut within_bounds = true;
+    for i in 0..n_rw {
+        if (u_rw[i] + u_null[i]).abs() > max_torque[i] {
+            within_bounds = false;
+            break;
+        }
+    }
+    if within_bounds {
+        return u_rw
+            .iter()
+            .zip(u_null.iter())
+            .map(|(&u, &d)| u + d)
+            .collect();
+    }
+
+    if r == 1 {
+        let mut z_des = 0.0;
+        for i in 0..n_rw {
+            z_des += null_basis[(i, 0)] * u_0[i];
+        }
+        let mut z_lo = -1e300_f64;
+        let mut z_hi = 1e300_f64;
+        for i in 0..n_rw {
+            let lim = max_torque[i];
+            if lim <= 0.0 {
+                continue;
+            }
+            let vi = null_basis[(i, 0)];
+            if vi.abs() <= 1e-12 {
+                continue;
+            }
+            let mut lo_i = (-lim - u_rw[i]) / vi;
+            let mut hi_i = (lim - u_rw[i]) / vi;
+            if lo_i > hi_i {
+                std::mem::swap(&mut lo_i, &mut hi_i);
+            }
+            if lo_i > z_lo {
+                z_lo = lo_i;
+            }
+            if hi_i < z_hi {
+                z_hi = hi_i;
+            }
+        }
+        if z_lo > 0.0 {
+            z_lo = 0.0;
+        }
+        if z_hi < 0.0 {
+            z_hi = 0.0;
+        }
+        let z_star = z_des.clamp(z_lo, z_hi);
+        let out: Vec<f64> = (0..n_rw)
+            .map(|i| u_rw[i] + z_star * null_basis[(i, 0)])
+            .collect();
+        return saturate_wheels(out, max_torque);
+    }
+
+    let mut alpha = 1.0_f64;
+    for i in 0..n_rw {
+        let lim = max_torque[i];
+        if lim <= 0.0 {
+            continue;
+        }
+        let ui = u_null[i];
+        if ui > 1e-15 {
+            let cand = ((lim - u_rw[i]) / ui).max(0.0);
+            if cand < alpha {
+                alpha = cand;
+            }
+        } else if ui < -1e-15 {
+            let cand = ((-lim - u_rw[i]) / ui).max(0.0);
+            if cand < alpha {
+                alpha = cand;
+            }
+        }
+    }
+    let out: Vec<f64> = (0..n_rw).map(|i| u_rw[i] + alpha * u_null[i]).collect();
+    saturate_wheels(out, max_torque)
 }
 
 pub trait Allocator: Send + Sync {

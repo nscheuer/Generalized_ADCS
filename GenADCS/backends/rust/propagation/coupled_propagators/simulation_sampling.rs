@@ -182,7 +182,15 @@ impl SimulationSampler {
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let est_width = match &estimate {
             Some(EstimateState::Ekf(_)) => 109,
-            Some(est) => 96 + est.aug_state_len().unwrap_or(0),
+            Some(est) => {
+                let n_aug = est.aug_state_len().unwrap_or(0);
+                if est.aug_meta().is_some() {
+                    let n_total = 6 + n_aug;
+                    96 + n_aug + n_total * n_total
+                } else {
+                    96 + n_aug
+                }
+            }
             None => 0,
         };
         let scratch_estimate = if estimate.is_some() {

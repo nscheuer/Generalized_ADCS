@@ -111,8 +111,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
   const Eigen::Index n = p.rows();
   if (n == 1) {
     Eigen::MatrixXd out(1, 1);
-    out(0, 0) = p(0, 0) > 1.0e-15 ? std::sqrt(p(0, 0))
-                                  : std::sqrt(std::max(p(0, 0), 0.0) + 1.0e-14);
+    out(0, 0) = p(0, 0) > 0.0 ? std::sqrt(p(0, 0)) : 0.0;
     return out;
   }
   const Eigen::MatrixXd p_sym = 0.5 * (p + p.transpose());
@@ -120,28 +119,53 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
     std::cerr << "WARNING: non-finite covariance in Cholesky; using diagonal fallback\n";
     return 1.0e-7 * Eigen::MatrixXd::Identity(n, n);
   }
-  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(p_sym);
-  if (es.info() == Eigen::Success && es.eigenvalues()[0] > 1.0e-15) {
-    Eigen::LLT<Eigen::MatrixXd> llt(p_sym);
+  Eigen::VectorXd d = Eigen::VectorXd::Zero(n);
+  bool has_positive = false;
+  for (Eigen::Index i = 0; i < n; ++i) {
+    if (p_sym(i, i) > 0.0) {
+      d[i] = std::sqrt(p_sym(i, i));
+      has_positive = true;
+    }
+  }
+  if (!has_positive) {
+    return Eigen::MatrixXd::Zero(n, n);
+  }
+  Eigen::MatrixXd c_mat = Eigen::MatrixXd::Identity(n, n);
+  for (Eigen::Index i = 0; i < n; ++i) {
+    if (d[i] > 0.0) {
+      for (Eigen::Index j = i + 1; j < n; ++j) {
+        if (d[j] > 0.0) {
+          const double val = p_sym(i, j) / (d[i] * d[j]);
+          c_mat(i, j) = val;
+          c_mat(j, i) = val;
+        }
+      }
+    }
+  }
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(c_mat);
+  if (es.info() == Eigen::Success && es.eigenvalues()[0] > 1.0e-12) {
+    Eigen::LLT<Eigen::MatrixXd> llt(c_mat);
     if (llt.info() == Eigen::Success) {
-      return llt.matrixL();
+      const Eigen::MatrixXd l_c = llt.matrixL();
+      return d.asDiagonal() * l_c;
     }
   }
   if (es.info() != Eigen::Success) {
     std::cerr << "WARNING: Cholesky decomposition failed; using diagonal fallback\n";
-    return 1.0e-7 * Eigen::MatrixXd::Identity(n, n);
+    return d.asDiagonal();
   }
   const Eigen::VectorXd vals = es.eigenvalues().cwiseMax(0.0);
   const Eigen::MatrixXd rec =
       es.eigenvectors() * vals.asDiagonal() * es.eigenvectors().transpose() +
-      1.0e-14 * Eigen::MatrixXd::Identity(n, n);
+      1.0e-12 * Eigen::MatrixXd::Identity(n, n);
   const Eigen::MatrixXd rec_sym = 0.5 * (rec + rec.transpose());
   Eigen::LLT<Eigen::MatrixXd> llt(rec_sym);
   if (llt.info() != Eigen::Success) {
     std::cerr << "WARNING: Cholesky decomposition failed; using diagonal fallback\n";
-    return 1.0e-7 * Eigen::MatrixXd::Identity(n, n);
+    return d.asDiagonal();
   }
-  return llt.matrixL();
+  const Eigen::MatrixXd l_c = llt.matrixL();
+  return d.asDiagonal() * l_c;
 }
 
 inline Q quaternion_mean_dyn(const std::vector<Q> &quaternions,
@@ -781,7 +805,7 @@ inline void store_augmented_sample_diagnostics(
 
   store("estimated_attitude", current.quaternion);
   store("estimated_rate", current.rate);
-  store("estimated_covariance", current.covariance.topLeftCorner<6, 6>());
+  store("estimated_covariance", current.covariance);
   store("estimated_attitude_covariance",
         current.covariance.topLeftCorner<3, 3>());
   store("estimated_rate_covariance",

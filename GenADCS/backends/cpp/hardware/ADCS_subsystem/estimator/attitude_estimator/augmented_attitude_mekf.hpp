@@ -81,7 +81,7 @@ public:
 
   static std::map<std::string, Eigen::MatrixXd>
   allocate_samples(Eigen::Index rows, const std::set<std::string> &fields,
-                   Eigen::Index n_bias = 0);
+                   Eigen::Index n_bias = 0, Eigen::Index cov_size = 36);
 
   static void update_sample(
       AugmentedState &current, const Eigen::Matrix3d &acceleration_psd,

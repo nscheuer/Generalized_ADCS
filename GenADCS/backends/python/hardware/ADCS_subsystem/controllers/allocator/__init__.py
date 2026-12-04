@@ -1,6 +1,13 @@
 """Torque allocation components for AttitudeController."""
 
-from .allocator import ALLOC_L2, ALLOC_LINFINITY, ALLOC_LP, ALLOC_QP, Allocator
+from .allocator import (
+    ALLOC_L2,
+    ALLOC_LINFINITY,
+    ALLOC_LP,
+    ALLOC_QP,
+    Allocator,
+    desaturate_nullspace,
+)
 from .l2allocator import L2Allocator, allocate_l2
 from .linftyallocator import LInfinityAllocator, allocate_linfinity
 from .lpallocator import LPAllocator, allocate_lp
@@ -20,4 +27,5 @@ __all__ = [
     "allocate_linfinity",
     "allocate_lp",
     "allocate_qp",
+    "desaturate_nullspace",
 ]

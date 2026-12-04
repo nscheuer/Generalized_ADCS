@@ -101,20 +101,55 @@ inline void ukf_weights(double alpha, double beta, double kappa, double &gamma,
 
 inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 p_sym = 0.5 * (p + p.transpose());
-  Eigen::SelfAdjointEigenSolver<Matrix6> es(p_sym);
-  if (es.eigenvalues()[0] > 1.0e-15) {
-    Eigen::LLT<Matrix6> llt(p_sym);
-    if (llt.info() == Eigen::Success) {
-      return llt.matrixL();
+  if (!p_sym.allFinite()) {
+    return 1.0e-7 * Matrix6::Identity();
+  }
+  Vector6 d = Vector6::Zero();
+  bool has_positive = false;
+  for (int i = 0; i < 6; ++i) {
+    if (p_sym(i, i) > 0.0) {
+      d[i] = std::sqrt(p_sym(i, i));
+      has_positive = true;
     }
+  }
+  if (!has_positive) {
+    return Matrix6::Zero();
+  }
+  Matrix6 c_mat = Matrix6::Identity();
+  for (int i = 0; i < 6; ++i) {
+    if (d[i] > 0.0) {
+      for (int j = i + 1; j < 6; ++j) {
+        if (d[j] > 0.0) {
+          const double val = p_sym(i, j) / (d[i] * d[j]);
+          c_mat(i, j) = val;
+          c_mat(j, i) = val;
+        }
+      }
+    }
+  }
+  Eigen::SelfAdjointEigenSolver<Matrix6> es(c_mat);
+  Matrix6 l_c;
+  if (es.info() == Eigen::Success && es.eigenvalues()[0] > 1.0e-12) {
+    Eigen::LLT<Matrix6> llt(c_mat);
+    if (llt.info() == Eigen::Success) {
+      l_c = llt.matrixL();
+      return d.asDiagonal() * l_c;
+    }
+  }
+  if (es.info() != Eigen::Success) {
+    return d.asDiagonal();
   }
   const Vector6 vals = es.eigenvalues().cwiseMax(0.0);
   const Matrix6 rec =
       es.eigenvectors() * vals.asDiagonal() * es.eigenvectors().transpose() +
-      1.0e-14 * Matrix6::Identity();
+      1.0e-12 * Matrix6::Identity();
   const Matrix6 rec_sym = 0.5 * (rec + rec.transpose());
   Eigen::LLT<Matrix6> llt(rec_sym);
-  return llt.matrixL();
+  if (llt.info() != Eigen::Success) {
+    return d.asDiagonal();
+  }
+  l_c = llt.matrixL();
+  return d.asDiagonal() * l_c;
 }
 
 Q quaternion_mean(const SigmaQuats &quaternions, const SigmaWeights &weights) {

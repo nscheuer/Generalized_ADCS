@@ -1,6 +1,6 @@
 use nalgebra::DMatrix;
 
-use super::allocator::{saturate_wheels, Allocator, ALLOC_L2};
+use super::allocator::{apply_nullspace_desaturation, Allocator, ALLOC_L2};
 
 pub fn allocate_l2(
     tau_c: [f64; 3],
@@ -10,15 +10,18 @@ pub fn allocate_l2(
     max_torque: &[f64],
 ) -> Vec<f64> {
     let n_w = a_pinv.nrows();
-    let mut u_rw = vec![0.0; n_w];
+    let mut u_ctrl = vec![0.0; n_w];
+    let mut u_null = vec![0.0; n_w];
     for i in 0..n_w {
-        let mut val = a_pinv[(i, 0)] * tau_c[0] + a_pinv[(i, 1)] * tau_c[1] + a_pinv[(i, 2)] * tau_c[2];
+        u_ctrl[i] =
+            a_pinv[(i, 0)] * tau_c[0] + a_pinv[(i, 1)] * tau_c[1] + a_pinv[(i, 2)] * tau_c[2];
+        let mut null_val = 0.0;
         for j in 0..u_0.len() {
-            val += null_proj[(i, j)] * u_0[j];
+            null_val += null_proj[(i, j)] * u_0[j];
         }
-        u_rw[i] = val;
+        u_null[i] = null_val;
     }
-    saturate_wheels(u_rw, max_torque)
+    apply_nullspace_desaturation(&u_ctrl, &u_null, max_torque)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

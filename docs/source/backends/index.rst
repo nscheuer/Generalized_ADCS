@@ -160,4 +160,5 @@ The whole configuration API
 .. toctree::
    :hidden:
 
+   environment/index
    python_reference/simulate

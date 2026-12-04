@@ -8,7 +8,12 @@ from typing import ClassVar
 import numpy as np
 from numba import njit
 
-from .allocator import ALLOC_LINFINITY, Allocator, saturate_wheels
+from .allocator import (
+    ALLOC_LINFINITY,
+    Allocator,
+    apply_nullspace_desaturation,
+    saturate_wheels,
+)
 
 
 @njit(cache=True)
@@ -82,8 +87,8 @@ def allocate_linfinity(
             u = u_base + null_basis @ z
         u = best_u
 
-    u_rw = u + null_proj @ u_0
-    return saturate_wheels(u_rw, max_torque)
+    u_null = null_proj @ u_0
+    return apply_nullspace_desaturation(u, u_null, max_torque)
 
 
 @dataclass(slots=True)

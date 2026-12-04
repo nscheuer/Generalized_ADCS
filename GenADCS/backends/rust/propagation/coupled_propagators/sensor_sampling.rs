@@ -337,6 +337,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         let est_width = sampler.est_width;
         let e = Array2::from_shape_vec((rows, est_width), sampler.recorded_estimates.clone())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let cov_range = if let Some(n_aug) = est.aug_state_len() {
+            let n_total = 6 + n_aug;
+            (96 + n_aug, 96 + n_aug + n_total * n_total)
+        } else {
+            (7, 43)
+        };
         let slices: [(&str, usize, usize); 11] = if sampler.is_ekf {
             [
                 ("estimated_attitude", 0, 4),
@@ -355,7 +361,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             [
                 ("estimated_attitude", 0, 4),
                 ("estimated_rate", 4, 7),
-                ("estimated_covariance", 7, 43),
+                ("estimated_covariance", cov_range.0, cov_range.1),
                 ("measurement_innovation", 43, 46),
                 ("measurement_innovation_covariance", 46, 55),
                 ("normalized_innovation_squared", 55, 56),
@@ -376,9 +382,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         }
         if let Some(m) = est.aug_meta() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
-            if m.n_bias > 0 {
-                aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
-            }
+            aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
             if m.estimate_inertia {
                 aug_slices.push(("estimated_inertia", 96 + m.idx_inertia, 96 + m.idx_inertia + 6));
             }
@@ -720,13 +724,28 @@ pub fn sample_sensors(
         estimator_config.offsets.push(total);
         total += WIDTH[s.kind];
     }
-    let est_width = match &estimate {
-        Some(EstimateState::Ekf(_)) => 109,
-        Some(EstimateState::AugmentedMekf(aug)) => 96 + aug.aug_state.len(),
-        Some(EstimateState::AugmentedUkf(aug)) => 96 + aug.base.aug_state.len(),
-        Some(EstimateState::AugmentedSrukf(aug)) => 96 + aug.base.aug_state.len(),
-        Some(_) => 96,
-        None => 0,
+    let (est_width, cov_range) = match &estimate {
+        Some(EstimateState::Ekf(_)) => (109, (7, 56)),
+        Some(EstimateState::AugmentedMekf(aug)) => {
+            let n_aug = aug.aug_state.len();
+            let cov_start = 96 + n_aug;
+            let cov_end = cov_start + aug.n_total * aug.n_total;
+            (cov_end, (cov_start, cov_end))
+        }
+        Some(EstimateState::AugmentedUkf(aug)) => {
+            let n_aug = aug.base.aug_state.len();
+            let cov_start = 96 + n_aug;
+            let cov_end = cov_start + aug.base.n_total * aug.base.n_total;
+            (cov_end, (cov_start, cov_end))
+        }
+        Some(EstimateState::AugmentedSrukf(aug)) => {
+            let n_aug = aug.base.aug_state.len();
+            let cov_start = 96 + n_aug;
+            let cov_end = cov_start + aug.base.n_total * aug.base.n_total;
+            (cov_end, (cov_start, cov_end))
+        }
+        Some(_) => (96, (7, 43)),
+        None => (0, (7, 43)),
     };
     let mut estimates = estimate
         .as_ref()
@@ -1099,7 +1118,7 @@ pub fn sample_sensors(
             [
                 ("estimated_attitude", 0, 4),
                 ("estimated_rate", 4, 7),
-                ("estimated_covariance", 7, 43),
+                ("estimated_covariance", cov_range.0, cov_range.1),
                 ("measurement_innovation", 43, 46),
                 ("measurement_innovation_covariance", 46, 55),
                 ("normalized_innovation_squared", 55, 56),

@@ -90,8 +90,8 @@ Eigen::VectorXd allocate_linfinity(
     u = best_u;
   }
 
-  Eigen::VectorXd u_rw = u + null_proj * u_0;
-  return saturate_wheels(std::move(u_rw), max_torque);
+  const Eigen::VectorXd u_null = null_proj * u_0;
+  return apply_nullspace_desaturation(u, u_null, max_torque);
 }
 
 } // namespace omni::hardware::controllers

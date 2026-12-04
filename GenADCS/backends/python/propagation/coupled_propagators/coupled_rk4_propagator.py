@@ -220,6 +220,8 @@ def _integrate_chunk(
                     estimates[index, 4:7] = estimate_w
                 if estimator_flags & 1024:
                     estimates[index, 7:43] = estimate_p[:6, :6].ravel()
+                    cov_start = 96 + aug_state.size
+                    estimates[index, cov_start : cov_start + estimate_p.size] = estimate_p.ravel()
                 if estimator_flags & 4:
                     estimates[index, 78:87] = estimate_p[:3, :3].ravel()
                 if estimator_flags & 8:
@@ -457,7 +459,8 @@ class CoupledRK4Propagator:
             )
         )
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
-        estimates = np.full((sensor_rows, 96 + aug_state.size), np.nan)
+        cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
+        estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -577,6 +580,8 @@ class CoupledRK4Propagator:
                     estimates[0, 4:7] = estimate_w
                 if estimator_flags & 1024:
                     estimates[0, 7:43] = estimate_p[:6, :6].ravel()
+                    cov_start = 96 + aug_state.size
+                    estimates[0, cov_start : cov_start + estimate_p.size] = estimate_p.ravel()
                 if estimator_flags & 4:
                     estimates[0, 78:87] = estimate_p[:3, :3].ravel()
                 if estimator_flags & 8:

@@ -8,6 +8,7 @@
 #include "feedback/mrpfeedbacklinearization.hpp"
 #include "feedforward/passthrough.hpp"
 
+#include <Eigen/Geometry>
 #include <stdexcept>
 #include <utility>
 
@@ -78,26 +79,57 @@ attitude_controller_step(
     dipole_commands.setZero();
   }
 
-  // 4. Allocator
-  if (alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP) {
-    auto [ok_mag, b_body] = read_first_sensor_body(1, readings, sensor_config);
+  // 4. Compensate for known magnetic dumping torque, then allocate
+  const bool mtq_dump_active =
+      (desat_kind == DESAT_HOGAN_SCHAUB) && (desat_mtq_gain > 0.0) &&
+      (dipole_commands.size() > 0);
+  bool ok_mag = false;
+  Eigen::Vector3d b_body = Eigen::Vector3d::Zero();
+  if (alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP || mtq_dump_active) {
+    std::tie(ok_mag, b_body) =
+        read_first_sensor_body(1, readings, sensor_config);
     if (!ok_mag) {
       b_body.setZero();
     }
-    const auto [u_rw, u_mtq] =
+  }
+
+  Eigen::Vector3d tau_rw_req = tau_c;
+  if (mtq_dump_active && ok_mag) {
+    Eigen::Vector3d m_cmd_body = Eigen::Vector3d::Zero();
+    for (Eigen::Index i = 0; i < dipole_commands.size(); ++i) {
+      m_cmd_body += mtq_axes.row(i).transpose() * dipole_commands[i];
+    }
+    tau_rw_req = tau_c - m_cmd_body.cross(b_body);
+  }
+
+  if (alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP) {
+    const Eigen::MatrixXd empty_mtq_axes = Eigen::MatrixXd::Zero(3, 0);
+    const Eigen::VectorXd empty_mtq_max = Eigen::VectorXd::Zero(0);
+    const Eigen::MatrixXd a_mtq_alloc =
+        mtq_dump_active ? empty_mtq_axes : mtq_axes.transpose();
+    const Eigen::Ref<const Eigen::VectorXd> mtq_max_alloc =
+        mtq_dump_active ? Eigen::Ref<const Eigen::VectorXd>(empty_mtq_max)
+                        : Eigen::Ref<const Eigen::VectorXd>(mtq_max_dipole);
+    const auto [u_rw_raw, u_mtq] =
         (alloc_kind == ALLOC_LP)
-            ? allocate_lp(tau_c, wheel_axes.transpose(), mtq_axes.transpose(),
-                          b_body, wheel_max_torque, mtq_max_dipole)
-            : allocate_qp(tau_c, wheel_axes.transpose(), mtq_axes.transpose(),
-                          b_body, wheel_max_torque, mtq_max_dipole);
-    wheel_commands = u_rw;
-    dipole_commands = u_mtq;
+            ? allocate_lp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
+                          b_body, wheel_max_torque, mtq_max_alloc)
+            : allocate_qp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
+                          b_body, wheel_max_torque, mtq_max_alloc);
+    wheel_commands =
+        (desat_kind == DESAT_HOGAN_SCHAUB)
+            ? desaturate_nullspace(u_rw_raw, null_basis, null_proj, u_0,
+                                   wheel_max_torque)
+            : u_rw_raw;
+    if (!mtq_dump_active) {
+      dipole_commands = u_mtq;
+    }
   } else if (alloc_kind == ALLOC_L2) {
     wheel_commands =
-        allocate_l2(tau_c, a_pinv, null_proj, u_0, wheel_max_torque);
+        allocate_l2(tau_rw_req, a_pinv, null_proj, u_0, wheel_max_torque);
   } else {
-    wheel_commands = allocate_linfinity(tau_c, a_pinv, null_basis, null_proj,
-                                        u_0, wheel_max_torque);
+    wheel_commands = allocate_linfinity(tau_rw_req, a_pinv, null_basis,
+                                        null_proj, u_0, wheel_max_torque);
   }
   return {ff_torque, q_d, w_d, tau_c};
 }

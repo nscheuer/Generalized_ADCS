@@ -235,28 +235,64 @@ pub(crate) fn cholesky_dyn(a: &[f64], n: usize) -> Result<Vec<f64>, &'static str
 }
 
 pub(crate) fn cholesky_psd_dyn(p: &[f64], n: usize) -> Result<Vec<f64>, &'static str> {
+    if n == 1 {
+        let val = if p[0] > 0.0 { p[0].sqrt() } else { 0.0 };
+        return Ok(vec![val]);
+    }
     let p_sym = sym_dyn(p, n);
-    let (mut vals, vecs) = jacobi_eigh_dyn(&p_sym, n);
-    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
-    if min_val > 1.0e-15 {
-        return cholesky_dyn(&p_sym, n);
-    }
-    for v in &mut vals {
-        if *v < 0.0 {
-            *v = 0.0;
-        }
-    }
-    let mut reconstructed = vec![0.0; n * n];
+    let mut d = vec![0.0; n];
+    let mut has_positive = false;
     for i in 0..n {
-        for j in 0..n {
-            let mut sum = if i == j { 1.0e-14 } else { 0.0 };
-            for k in 0..n {
-                sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
-            }
-            reconstructed[i * n + j] = sum;
+        let diag = p_sym[i * n + i];
+        if diag > 0.0 {
+            d[i] = diag.sqrt();
+            has_positive = true;
         }
     }
-    cholesky_dyn(&sym_dyn(&reconstructed, n), n)
+    if !has_positive {
+        return Ok(vec![0.0; n * n]);
+    }
+    let mut c_mat = vec![0.0; n * n];
+    for i in 0..n {
+        c_mat[i * n + i] = 1.0;
+        if d[i] > 0.0 {
+            for j in (i + 1)..n {
+                if d[j] > 0.0 {
+                    let val = p_sym[i * n + j] / (d[i] * d[j]);
+                    c_mat[i * n + j] = val;
+                    c_mat[j * n + i] = val;
+                }
+            }
+        }
+    }
+    let (mut vals, vecs) = jacobi_eigh_dyn(&c_mat, n);
+    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut l_c = if min_val > 1.0e-12 {
+        cholesky_dyn(&c_mat, n)?
+    } else {
+        for v in &mut vals {
+            if *v < 0.0 {
+                *v = 0.0;
+            }
+        }
+        let mut reconstructed = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                let mut sum = if i == j { 1.0e-12 } else { 0.0 };
+                for k in 0..n {
+                    sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+                }
+                reconstructed[i * n + j] = sum;
+            }
+        }
+        cholesky_dyn(&sym_dyn(&reconstructed, n), n)?
+    };
+    for i in 0..n {
+        for j in 0..=i {
+            l_c[i * n + j] *= d[i];
+        }
+    }
+    Ok(l_c)
 }
 
 pub(crate) fn quaternion_mean_dyn(quaternions: &[[f64; 4]], weights: &[f64]) -> [f64; 4] {
@@ -969,7 +1005,8 @@ pub fn step_diagnostics(
 
     let n_aug = state.base.aug_state.len();
     let n_total = state.base.n_total;
-    let mut out = vec![f64::NAN; 96 + n_aug];
+    let cov_len = n_total * n_total;
+    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
     out[..4].copy_from_slice(&state.base.quaternion);
     out[4..7].copy_from_slice(&state.base.rate);
     for a in 0..6 {
@@ -986,5 +1023,6 @@ pub fn step_diagnostics(
     if n_aug > 0 {
         out[96..96 + n_aug].copy_from_slice(&state.base.aug_state);
     }
+    out[96 + n_aug..96 + n_aug + cov_len].copy_from_slice(&state.base.covariance);
     Ok(out)
 }

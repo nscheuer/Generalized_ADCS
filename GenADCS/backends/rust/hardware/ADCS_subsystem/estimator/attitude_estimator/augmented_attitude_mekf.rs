@@ -1129,23 +1129,26 @@ pub fn step_diagnostics(
     state.covariance = pn;
 
     let n_aug = state.aug_state.len();
-    let mut out = vec![f64::NAN; 96 + n_aug];
+    let n_total = state.n_total;
+    let cov_len = n_total * n_total;
+    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
     out[..4].copy_from_slice(&state.quaternion);
     out[4..7].copy_from_slice(&state.rate);
     for a in 0..6 {
         for b in 0..6 {
-            out[7 + a * 6 + b] = state.covariance[a * state.n_total + b];
+            out[7 + a * 6 + b] = state.covariance[a * n_total + b];
         }
     }
     for a in 0..3 {
         for b in 0..3 {
-            out[78 + a * 3 + b] = state.covariance[a * state.n_total + b];
-            out[87 + a * 3 + b] = state.covariance[(a + 3) * state.n_total + (b + 3)];
+            out[78 + a * 3 + b] = state.covariance[a * n_total + b];
+            out[87 + a * 3 + b] = state.covariance[(a + 3) * n_total + (b + 3)];
         }
     }
     if n_aug > 0 {
         out[96..96 + n_aug].copy_from_slice(&state.aug_state);
     }
+    out[96 + n_aug..96 + n_aug + cov_len].copy_from_slice(&state.covariance);
     Ok(out)
 }
 

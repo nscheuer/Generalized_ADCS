@@ -727,11 +727,11 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
 
 std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeMEKF::allocate_samples(
     Eigen::Index rows, const std::set<std::string> &fields,
-    Eigen::Index n_bias) {
+    Eigen::Index n_bias, Eigen::Index cov_size) {
   const std::map<std::string, Eigen::Index> widths{
       {"estimated_attitude", 4},
       {"estimated_rate", 3},
-      {"estimated_covariance", 36},
+      {"estimated_covariance", cov_size},
       {"estimated_attitude_covariance", 9},
       {"estimated_rate_covariance", 9},
       {"estimated_sensor_biases", n_bias},
@@ -793,7 +793,7 @@ void AugmentedAttitudeMEKF::update_sample(
 
   store("estimated_attitude", current.quaternion);
   store("estimated_rate", current.rate);
-  store("estimated_covariance", current.covariance.topLeftCorner<6, 6>());
+  store("estimated_covariance", current.covariance);
   store("estimated_attitude_covariance",
         current.covariance.topLeftCorner<3, 3>());
   store("estimated_rate_covariance",
@@ -853,8 +853,9 @@ AugmentedAttitudeMEKF::sample_augmented_mekf(
   }
   const AugmentedConfig config =
       estimator.build_augmented_config(sensors, satellite_inertia);
-  auto output = allocate_samples(times.size(), fields, config.aug_meta[0]);
   const State base_state = estimator.prepare();
+  auto output = allocate_samples(times.size(), fields, config.aug_meta[0],
+                                 base_state.covariance.size());
   AugmentedState current{base_state.quaternion, base_state.rate,
                          config.aug_state, base_state.covariance};
   double previous = 0.0;

@@ -19,6 +19,7 @@ from .allocator import (
     allocate_linfinity,
     allocate_lp,
     allocate_qp,
+    desaturate_nullspace,
 )
 from .controller import CTRL_ATTITUDE, Controller, read_first_sensor_body
 from .desaturation import (
@@ -130,46 +131,71 @@ def step(
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
 
-    # 4. Allocator
-    if alloc_kind == ALLOC_LP:
+    # 4. Compensate for known magnetic dumping torque, then allocate
+    mtq_dump_active = (
+        desat_kind == DESAT_HOGAN_SCHAUB
+        and desat_mtq_gain > 0.0
+        and dipole_commands.size > 0
+    )
+    if alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP or mtq_dump_active:
         ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
         if not ok_mag:
             b_body = np.zeros(3, dtype=np.float64)
-        u_rw, u_mtq = allocate_lp(
-            tau_c,
-            wheel_axes.T,
-            mtq_axes.T,
-            b_body,
-            wheel_max_torque,
-            mtq_max_dipole,
-        )
+    else:
+        ok_mag = False
+        b_body = np.zeros(3, dtype=np.float64)
+
+    if mtq_dump_active and ok_mag:
+        m_cmd_body = np.zeros(3, dtype=np.float64)
+        for i in range(dipole_commands.size):
+            m_cmd_body[0] += mtq_axes[i, 0] * dipole_commands[i]
+            m_cmd_body[1] += mtq_axes[i, 1] * dipole_commands[i]
+            m_cmd_body[2] += mtq_axes[i, 2] * dipole_commands[i]
+        tau_rw_req = tau_c - np.cross(m_cmd_body, b_body)
+    else:
+        tau_rw_req = tau_c
+
+    if alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP:
+        if mtq_dump_active:
+            a_mtq_alloc = np.zeros((3, 0), dtype=np.float64)
+            mtq_max_alloc = np.zeros(0, dtype=np.float64)
+        else:
+            a_mtq_alloc = mtq_axes.T
+            mtq_max_alloc = mtq_max_dipole
+        if alloc_kind == ALLOC_LP:
+            u_rw, u_mtq = allocate_lp(
+                tau_rw_req,
+                wheel_axes.T,
+                a_mtq_alloc,
+                b_body,
+                wheel_max_torque,
+                mtq_max_alloc,
+            )
+        else:
+            u_rw, u_mtq = allocate_qp(
+                tau_rw_req,
+                wheel_axes.T,
+                a_mtq_alloc,
+                b_body,
+                wheel_max_torque,
+                mtq_max_alloc,
+            )
+        if desat_kind == DESAT_HOGAN_SCHAUB:
+            u_rw = desaturate_nullspace(
+                u_rw, null_basis, null_proj, u_0, wheel_max_torque
+            )
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
-        for i in range(dipole_commands.size):
-            dipole_commands[i] = u_mtq[i]
-    elif alloc_kind == ALLOC_QP:
-        ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
-        if not ok_mag:
-            b_body = np.zeros(3, dtype=np.float64)
-        u_rw, u_mtq = allocate_qp(
-            tau_c,
-            wheel_axes.T,
-            mtq_axes.T,
-            b_body,
-            wheel_max_torque,
-            mtq_max_dipole,
-        )
-        for i in range(wheel_commands.size):
-            wheel_commands[i] = u_rw[i]
-        for i in range(dipole_commands.size):
-            dipole_commands[i] = u_mtq[i]
+        if not mtq_dump_active:
+            for i in range(dipole_commands.size):
+                dipole_commands[i] = u_mtq[i]
     elif alloc_kind == ALLOC_L2:
-        u_rw = allocate_l2(tau_c, a_pinv, null_proj, u_0, wheel_max_torque)
+        u_rw = allocate_l2(tau_rw_req, a_pinv, null_proj, u_0, wheel_max_torque)
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
     else:
         u_rw = allocate_linfinity(
-            tau_c, a_pinv, null_basis, null_proj, u_0, wheel_max_torque
+            tau_rw_req, a_pinv, null_basis, null_proj, u_0, wheel_max_torque
         )
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]

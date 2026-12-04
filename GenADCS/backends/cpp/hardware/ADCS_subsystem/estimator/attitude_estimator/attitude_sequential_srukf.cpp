@@ -107,25 +107,58 @@ cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
   using VecN = Eigen::Matrix<double, N, 1>;
   if constexpr (N == 1) {
     MatN out;
-    out(0, 0) = p(0, 0) > 1.0e-15 ? std::sqrt(p(0, 0))
-                                  : std::sqrt(std::max(p(0, 0), 0.0) + 1.0e-14);
+    out(0, 0) = p(0, 0) > 0.0 ? std::sqrt(p(0, 0)) : 0.0;
     return out;
   } else {
     const MatN p_sym = 0.5 * (p + p.transpose());
-    Eigen::SelfAdjointEigenSolver<MatN> es(p_sym);
-    if (es.eigenvalues()[0] > 1.0e-15) {
-      Eigen::LLT<MatN> llt(p_sym);
-      if (llt.info() == Eigen::Success) {
-        return llt.matrixL();
+    if (!p_sym.allFinite()) {
+      return 1.0e-7 * MatN::Identity();
+    }
+    VecN d = VecN::Zero();
+    bool has_positive = false;
+    for (int i = 0; i < N; ++i) {
+      if (p_sym(i, i) > 0.0) {
+        d[i] = std::sqrt(p_sym(i, i));
+        has_positive = true;
       }
+    }
+    if (!has_positive) {
+      return MatN::Zero();
+    }
+    MatN c_mat = MatN::Identity();
+    for (int i = 0; i < N; ++i) {
+      if (d[i] > 0.0) {
+        for (int j = i + 1; j < N; ++j) {
+          if (d[j] > 0.0) {
+            const double val = p_sym(i, j) / (d[i] * d[j]);
+            c_mat(i, j) = val;
+            c_mat(j, i) = val;
+          }
+        }
+      }
+    }
+    Eigen::SelfAdjointEigenSolver<MatN> es(c_mat);
+    if (es.info() == Eigen::Success && es.eigenvalues()[0] > 1.0e-12) {
+      Eigen::LLT<MatN> llt(c_mat);
+      if (llt.info() == Eigen::Success) {
+        const MatN l_c = llt.matrixL();
+        return d.asDiagonal() * l_c;
+      }
+    }
+    if (es.info() != Eigen::Success) {
+      return d.asDiagonal();
     }
     const VecN vals = es.eigenvalues().cwiseMax(0.0);
     const MatN rec =
         es.eigenvectors() * vals.asDiagonal() * es.eigenvectors().transpose() +
-        1.0e-14 * MatN::Identity();
+        1.0e-12 * MatN::Identity();
     const MatN rec_sym = 0.5 * (rec + rec.transpose());
     Eigen::LLT<MatN> llt(rec_sym);
-    return llt.matrixL();
+    if (llt.info() != Eigen::Success) {
+      return d.asDiagonal();
+    }
+    const MatN l_c = llt.matrixL();
+    return d.asDiagonal() * l_c;
   }
 }
 

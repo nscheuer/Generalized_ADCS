@@ -8,7 +8,7 @@ from typing import ClassVar
 import numpy as np
 from numba import njit
 
-from .allocator import ALLOC_L2, Allocator, saturate_wheels
+from .allocator import ALLOC_L2, Allocator, apply_nullspace_desaturation
 
 
 @njit(cache=True)
@@ -19,9 +19,10 @@ def allocate_l2(
     u_0: np.ndarray,
     max_torque: np.ndarray,
 ) -> np.ndarray:
-    """L2 minimum-norm torque allocation with nullspace desaturation."""
-    u_rw = a_pinv @ tau_c + null_proj @ u_0
-    return saturate_wheels(u_rw, max_torque)
+    """L2 minimum-norm torque allocation with constraint-aware nullspace desaturation."""
+    u_ctrl = a_pinv @ tau_c
+    u_null = null_proj @ u_0
+    return apply_nullspace_desaturation(u_ctrl, u_null, max_torque)
 
 
 @dataclass(slots=True)

@@ -146,7 +146,8 @@ SimulationSampler::SimulationSampler(
     auto diagnostics =
         is_augmented
             ? est::AugmentedAttitudeMEKF::allocate_samples(
-                  1, est_fields, aug_config_.aug_meta[0])
+                  1, est_fields, aug_config_.aug_meta[0],
+                  aug_estimate_.covariance.size())
         : ekf_ ? est::AttitudeEKF::allocate_samples(1, est_fields)
         : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, est_fields)
         : batched_ukf_

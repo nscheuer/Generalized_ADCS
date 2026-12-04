@@ -216,15 +216,21 @@ def simulate(
             AugmentedAttitudeSRUKF,
         )
         estimates = integration[4]
-        covariance_stop = (
-            43
-            if isinstance(satellite.adcs.estimator, augmented_types)
-            else 7 + satellite.adcs.estimator.covariance.size
-        )
+        is_augmented = isinstance(satellite.adcs.estimator, augmented_types)
+        if is_augmented:
+            _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
+                satellite.adcs.sensors, satellite.geometry.inertia
+            )
+            n_aug = int(aug_meta[7])
+            cov_start = 96 + n_aug
+            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
+        else:
+            cov_start = 7
+            cov_stop = 7 + satellite.adcs.estimator.covariance.size
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
-            ("estimated_covariance", 7, covariance_stop),
+            ("estimated_covariance", cov_start, cov_stop),
             ("estimated_attitude_covariance", 78, 87),
             ("estimated_rate_covariance", 87, 96),
             ("measurement_innovation", 43, 46),
@@ -234,13 +240,9 @@ def simulate(
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
         ]
-        if isinstance(satellite.adcs.estimator, augmented_types):
-            _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
-                satellite.adcs.sensors, satellite.geometry.inertia
-            )
+        if is_augmented:
             n_bias = int(aug_meta[0])
-            if n_bias > 0:
-                slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
+            slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
             if aug_meta[1] == 1:
                 idx_j = int(aug_meta[2])
                 slices_est.append(("estimated_inertia", 96 + idx_j, 96 + idx_j + 6))

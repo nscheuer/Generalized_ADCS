@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 import json
 import re
@@ -73,10 +74,14 @@ class SatelliteResult:
                      else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "estimated_sensor_biases")
                      else 6 if name == "estimated_inertia"
                      else 4 if name in ("satellite_attitude", "estimated_attitude", "goal_attitude", "feedforward_attitude")
-                     else (36, 49) if name == "estimated_covariance" else 18 if name == "kalman_gain"
+                     else None if name == "estimated_covariance" else 18 if name == "kalman_gain"
                      else 9 if name in ("estimated_attitude_covariance", "estimated_rate_covariance", "measurement_innovation_covariance") else 3)
             array = np.asarray(value, dtype=np.float64)
-            valid_width = width is None or (array.shape[1] in width if isinstance(width, tuple) else array.shape[1] == width)
+            if name == "estimated_covariance":
+                cov_side = math.isqrt(array.shape[1]) if array.ndim == 2 else 0
+                valid_width = array.ndim == 2 and cov_side * cov_side == array.shape[1] and array.shape[1] >= 36
+            else:
+                valid_width = width is None or (array.shape[1] in width if isinstance(width, tuple) else array.shape[1] == width)
             if array.ndim != 2 or array.shape[0] != len(self.times_s) or not valid_width:
                 raise ValueError(f"{name} must have one row per sample and {width or 'a fixed number of'} columns")
             self.fields[name] = array
