@@ -2,11 +2,11 @@ extends "res://src/overlays/overlay.gd"
 ## Actuator positions and state visualization:
 ## - Reaction wheels: disc with alternating white and black quarters, spinning by speed.
 ## - Magnetorquers: bar that fills up/down along the dipole direction.
-## - Thrusters: simple arrow that is hollow when off and filled when active.
+## - Thrusters: small nozzle marker with a procedural white gas plume when active.
 
 var _wheels: Array = []    ## [{pivot, disc, axis, rw_index, angle}]
 var _mtqs: Array = []      ## [{root, fill, fill_mat, axis, mtq_index, u_max}]
-var _thrusters: Array = [] ## [{root, fill, axis, thruster_index, enabled_default}]
+var _thrusters: Array = [] ## [{root, plume, axis, thruster_index, enabled_default}]
 var _last_t := NAN
 
 
@@ -96,65 +96,42 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 			root.basis = align_y(-axis, 1.0, 1.0)
 			add_child(root)
 
-			# Outer translucent arrow outline (always shown for position & direction)
-			var frame_mat := unshaded(Color(0.85, 0.85, 0.9, 0.25), true, true)
-			var shaft_frame := MeshInstance3D.new()
-			var shaft_frame_mesh := CylinderMesh.new()
-			shaft_frame_mesh.top_radius = 0.05
-			shaft_frame_mesh.bottom_radius = 0.05
-			shaft_frame_mesh.height = 0.72
-			shaft_frame_mesh.radial_segments = 12
-			shaft_frame.mesh = shaft_frame_mesh
-			shaft_frame.position = Vector3(0.0, 0.36, 0.0)
-			shaft_frame.material_override = frame_mat
-			shaft_frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			root.add_child(shaft_frame)
+			# Small translucent nozzle bell (always shown for thruster mount & exhaust direction)
+			var nozzle_mat := unshaded(Color(0.85, 0.85, 0.9, 0.35), true, false)
+			var nozzle := MeshInstance3D.new()
+			var nozzle_mesh := CylinderMesh.new()
+			nozzle_mesh.top_radius = 0.06
+			nozzle_mesh.bottom_radius = 0.03
+			nozzle_mesh.height = 0.10
+			nozzle_mesh.radial_segments = 12
+			nozzle.mesh = nozzle_mesh
+			nozzle.position = Vector3(0.0, 0.05, 0.0)
+			nozzle.material_override = nozzle_mat
+			nozzle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(nozzle)
 
-			var head_frame := MeshInstance3D.new()
-			var head_frame_mesh := CylinderMesh.new()
-			head_frame_mesh.top_radius = 0.0
-			head_frame_mesh.bottom_radius = 0.12
-			head_frame_mesh.height = 0.28
-			head_frame_mesh.radial_segments = 12
-			head_frame.mesh = head_frame_mesh
-			head_frame.position = Vector3(0.0, 0.86, 0.0)
-			head_frame.material_override = frame_mat
-			head_frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			root.add_child(head_frame)
-
-			# Inner solid fill arrow (shown only when thruster is active)
-			var fill := Node3D.new()
-			var fill_mat := unshaded(Color(1.0, 0.55, 0.15, 0.95), true, false)
-			var shaft_fill := MeshInstance3D.new()
-			var shaft_fill_mesh := CylinderMesh.new()
-			shaft_fill_mesh.top_radius = 0.038
-			shaft_fill_mesh.bottom_radius = 0.038
-			shaft_fill_mesh.height = 0.72
-			shaft_fill_mesh.radial_segments = 12
-			shaft_fill.mesh = shaft_fill_mesh
-			shaft_fill.position = Vector3(0.0, 0.36, 0.0)
-			shaft_fill.material_override = fill_mat
-			shaft_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			fill.add_child(shaft_fill)
-
-			var head_fill := MeshInstance3D.new()
-			var head_fill_mesh := CylinderMesh.new()
-			head_fill_mesh.top_radius = 0.0
-			head_fill_mesh.bottom_radius = 0.095
-			head_fill_mesh.height = 0.25
-			head_fill_mesh.radial_segments = 12
-			head_fill.mesh = head_fill_mesh
-			head_fill.position = Vector3(0.0, 0.85, 0.0)
-			head_fill.material_override = fill_mat
-			head_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			fill.add_child(head_fill)
-
-			fill.visible = bool(a.get("enabled", false))
-			root.add_child(fill)
+			# Procedural white gas plume (shown only when thruster is active)
+			var plume_mat := ShaderMaterial.new()
+			plume_mat.shader = preload("res://shaders/thruster_plume.gdshader")
+			var plume := MeshInstance3D.new()
+			var plume_mesh := CylinderMesh.new()
+			plume_mesh.top_radius = 0.24
+			plume_mesh.bottom_radius = 0.035
+			plume_mesh.height = 1.0
+			plume_mesh.radial_segments = 16
+			plume_mesh.rings = 4
+			plume_mesh.cap_top = false
+			plume_mesh.cap_bottom = false
+			plume.mesh = plume_mesh
+			plume.position = Vector3(0.0, 0.58, 0.0)
+			plume.material_override = plume_mat
+			plume.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			plume.visible = bool(a.get("enabled", false))
+			root.add_child(plume)
 
 			_thrusters.append({
 				"root": root,
-				"fill": fill,
+				"plume": plume,
 				"axis": axis,
 				"thruster_index": thr_idx,
 				"enabled_default": bool(a.get("enabled", false)),
@@ -253,5 +230,5 @@ func update(ctx: Dictionary) -> void:
 		if idx < thr_active.size() and not is_nan(thr_active[idx]):
 			is_on = thr_active[idx] > 0.5
 		var root := t_entry["root"] as Node3D
-		root.basis = align_y(t_entry["axis"] as Vector3, thr_scale, thr_scale)
-		(t_entry["fill"] as Node3D).visible = is_on
+		root.basis = align_y(-(t_entry["axis"] as Vector3), thr_scale, thr_scale)
+		(t_entry["plume"] as Node3D).visible = is_on
