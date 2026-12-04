@@ -126,8 +126,11 @@ func sample(ts: float) -> Dictionary:
 	var h := t(k1) - t(k)
 	var r0 := get_row("r_sc", k)
 	var r1 := get_row("r_sc", k1)
-	var use_hermite := h > 0.0 and has("v_sc") and D.is_finite_vec(get_row("v_sc", k)) and D.is_finite_vec(get_row("v_sc", k1))
-	var r := D.hermite(r0, get_row("v_sc", k), r1, get_row("v_sc", k1), h, s) \
+	var v0 := get_row("v_sc", k) if has("v_sc") else PackedFloat64Array()
+	var v1 := get_row("v_sc", k1) if has("v_sc") else PackedFloat64Array()
+	var use_hermite := h > 0.0 and has("v_sc") and D.is_finite_vec(v0) and D.is_finite_vec(v1) \
+		and (D.norm(v0) > 0.0 or D.norm(v1) > 0.0)
+	var r := D.hermite(r0, v0, r1, v1, h, s) \
 		if use_hermite else D.add(D.scale(r0, 1.0 - s), D.scale(r1, s))
 	var out := {
 		"t": ts,

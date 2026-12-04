@@ -313,16 +313,32 @@ func test_tracks() -> void:
 	for kind: String in ["orbit", "ground"]:
 		var tr: Node3D = Registry.create({"type": "polyline", "track": kind, "past_s": 1000.0, "future_s": 1000.0}, {})
 		tr.update(ctx)
-		var verts: PackedVector3Array = tr.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
-		expect(verts.size() == 3, "%s track: one vertex per row" % kind)
+		expect(tr.multimesh.instance_count == 2, "%s track: one instance per interval" % kind)
+		var strip: PackedVector3Array = tr.multimesh.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+		expect(strip.size() == tr.SUBSEGS + 1, "%s track: strip has SUBSEGS+1 vertices" % kind)
 		var xf: Transform3D = tr.mesh_node.transform
-		for i in verts.size():
-			var r := D.scale(store.get_row("r_sc", i), 1000.0)
-			if kind == "ground":  # Earth-fixed point above the sub-satellite point (constant rotation here)
-				r = D.scale(D.unit(r), 6378137.0 + 3000.0)
-			var want := D.to_godot(D.scale(D.sub(r, cam), 0.5))
-			var tol := 1e-4 if i == 0 and kind == "orbit" else 2.0  # metre-level far away, exact near the anchor
-			near((xf * verts[i]).distance_to(want), 0.0, tol, "%s track vertex %d" % [kind, i])
+		var anchor_v := Vector3(tr._anchor[0], tr._anchor[1], tr._anchor[2]) if kind == "ground" else Vector3.ZERO
+		for seg in tr.multimesh.instance_count:
+			var sx := (seg & 1023) * 4
+			var sy := seg >> 10
+			var d0: Color = tr.seg_image.get_pixel(sx, sy)
+			var d1: Color = tr.seg_image.get_pixel(sx + 1, sy)
+			var p0 := Vector3(d0.r, d0.g, d0.b) * (6378137.0 + 3000.0) - anchor_v if kind == "ground" else Vector3(d0.r, d0.g, d0.b)
+			var p1 := Vector3(d1.r, d1.g, d1.b) * (6378137.0 + 3000.0) - anchor_v if kind == "ground" else Vector3(d1.r, d1.g, d1.b)
+			for end_i: Array in [[seg, p0], [seg + 1, p1]]:
+				var idx: int = end_i[0]
+				var p_local: Vector3 = end_i[1]
+				var r := D.scale(store.get_row("r_sc", idx), 1000.0)
+				if kind == "ground":  # Earth-fixed point above the sub-satellite point (constant rotation here)
+					r = D.scale(D.unit(r), 6378137.0 + 3000.0)
+				var want := D.to_godot(D.scale(D.sub(r, cam), 0.5))
+				var tol := 1e-4 if idx == 0 and kind == "orbit" else 2.0  # metre-level far away, exact near the anchor
+				near((xf * p_local).distance_to(want), 0.0, tol, "%s track seg %d vertex %d" % [kind, seg, idx])
+			if kind == "ground":
+				var u0 := Vector3(d0.r, d0.g, d0.b)
+				var u1 := Vector3(d1.r, d1.g, d1.b)
+				var mid_r := (u0 + u1).normalized().length() * (6378137.0 + 3000.0)
+				near(mid_r, 6378137.0 + 3000.0, 1.0, "ground track midpoint stays above Earth")
 		tr.free()
 
 

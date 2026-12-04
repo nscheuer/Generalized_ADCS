@@ -1,29 +1,43 @@
 extends "res://src/overlays/overlay.gd"
-## Orbit track (GCRS path around now) or ground track (sub-satellite path fixed
-## on the rotating Earth). Not attached to the spacecraft.
+## Orbit track (GCRS path) or ground track (sub-satellite path fixed on the
+## rotating Earth). Not attached to the spacecraft.
 ##
-## The line is built from the log's rows for a chunk of time around now, with
-## vertices stored relative to an anchor next to the spacecraft (float64 until
-## the subtraction, so the part near the spacecraft keeps millimetre precision).
-## Each frame only the node transform changes: camera offset, scaled-space
-## factor and, for the ground track, the Earth's rotation. A shader clips the
-## line to [now - past_s, now + future_s]. The mesh is rebuilt when now leaves
-## the chunk or the spacecraft moves far from the anchor relative to the camera.
+## Coarse simulation intervals are uploaded once to a float32 RGBA data texture
+## (`seg_tex`) and evaluated on the GPU via a MultiMesh of `SUBSEGS`-segment
+## line strips: cubic Hermite for orbit tracks (with float64 anchor subtraction
+## on CPU) and spherical slerp at `R_EARTH + 3000 m` for ground tracks.
 
 const R_EARTH := 6378137.0
-const ANCHOR_RATIO := 1000.0  ## rebuild when |spacecraft - anchor| > this x camera distance
+const GROUND_ALT_M := 3000.0
+const ANCHOR_RATIO := 1000.0  ## rebuild / shift anchor when |spacecraft - anchor| > this x camera distance
+const SUBSEGS := 32           ## GPU curve subdivisions per coarse log interval
+const TEX_COLS := 1024        ## segments per texture row (4 RGBA texels per segment -> 4096 px wide)
+const MAX_TEX_ROWS := 16384   ## up to ~16.7M coarse segments
 
-var mesh := ArrayMesh.new()
-var current_mesh := ArrayMesh.new()
+var multimesh := MultiMesh.new()
 var mat := ShaderMaterial.new()
-var current_mat := ShaderMaterial.new()
-var mesh_node: MeshInstance3D
-var current_mesh_node: MeshInstance3D
+var mesh_node: MultiMeshInstance3D
+var seg_image: Image
+var seg_tex: ImageTexture
 var ground := false
 var _anchor := PackedFloat64Array()  ## GCRS (orbit) or ITRS (ground) metres
 var _t_ref := 0.0
-var _chunk := Vector2(INF, -INF)  ## time span the mesh covers
+var _chunk := Vector2(INF, -INF)  ## time span the texture covers
 var _built_rows := 0
+var _built_segs := 0
+
+
+func _build_unit_strip() -> ArrayMesh:
+	var verts := PackedVector3Array()
+	verts.resize(SUBSEGS + 1)
+	for j in SUBSEGS + 1:
+		verts[j] = Vector3(float(j) / float(SUBSEGS), 0.0, 0.0)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_LINE_STRIP, arrays)
+	return m
 
 
 func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
@@ -32,111 +46,136 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 	var c := color_of(desc.get("color"), Color.LIGHT_BLUE)
 	mat.shader = preload("res://shaders/track.gdshader")
 	mat.set_shader_parameter("color", Vector3(c.r, c.g, c.b))
-	mesh_node = MeshInstance3D.new()
-	mesh_node.mesh = mesh
+	mat.set_shader_parameter("is_ground", ground)
+	mat.set_shader_parameter("ground_radius", R_EARTH + GROUND_ALT_M)
+
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.use_colors = false
+	multimesh.use_custom_data = false
+	multimesh.mesh = _build_unit_strip()
+
+	mesh_node = MultiMeshInstance3D.new()
+	mesh_node.multimesh = multimesh
 	mesh_node.material_override = mat
 	mesh_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mesh_node.custom_aabb = AABB(Vector3.ONE * -1.0e12, Vector3.ONE * 2.0e12)
 	add_child(mesh_node)
-	# A tiny per-frame segment replaces the sampled line around the spacecraft.
-	# Only these three positions are interpolated each frame; the rest of the
-	# orbit remains in the cached mesh above.
-	current_mat.shader = preload("res://shaders/track.gdshader")
-	current_mat.set_shader_parameter("color", Vector3(c.r, c.g, c.b))
-	current_mesh_node = MeshInstance3D.new()
-	current_mesh_node.mesh = current_mesh
-	current_mesh_node.material_override = current_mat
-	current_mesh_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	current_mesh_node.custom_aabb = AABB(Vector3.ONE * -1.0e12, Vector3.ONE * 2.0e12)
-	add_child(current_mesh_node)
 
 
-## Interpolated track point: Hermite position (GCRS) and slerped Earth
-## orientation (ground), so a finite log sample interval does not become a
-## visibly faceted orbit line.
-func _point_at(store: RefCounted, t: float) -> PackedFloat64Array:
-	var ks: Array = store.locate(t)
-	var k: int = ks[0]
-	var s: float = ks[1]
-	var k1 := mini(k + 1, store.n_rows - 1)
-	var h: float = store.t(k1) - store.t(k)
-	var r0: PackedFloat64Array = store.get_row("r_sc", k)
-	var r1: PackedFloat64Array = store.get_row("r_sc", k1)
-	var r_km: PackedFloat64Array
-	if h > 0.0 and store.has("v_sc"):
-		r_km = D.hermite(r0, store.get_row("v_sc", k), r1, store.get_row("v_sc", k1), h, s)
-	else:
-		r_km = D.add(D.scale(r0, 1.0 - s), D.scale(r1, s))
-	var r := D.scale(r_km, 1000.0)
-	if not ground:
-		return r
-	var q: PackedFloat64Array = D.slerp(store.get_row("q_itrs_gcrs", k),
-		store.get_row("q_itrs_gcrs", k1), s)
+func _itrs_unit_at(store: RefCounted, k: int) -> PackedFloat64Array:
+	var r := D.scale(store.get_row("r_sc", k), 1000.0)
+	var q: PackedFloat64Array = store.get_row("q_itrs_gcrs", k)
 	var qn := sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
 	var qu := PackedFloat64Array([q[0] / qn, q[1] / qn, q[2] / qn, q[3] / qn])
-	return D.scale(D.unit(D.mat_vec(D.rot_mat(qu), r)), R_EARTH + 3000.0)
+	return D.unit(D.mat_vec(D.rot_mat(qu), r))
+
+
+func _ensure_identity_instances(n_segs: int) -> void:
+	if n_segs == _built_segs:
+		return
+	var buf := PackedFloat32Array()
+	buf.resize(n_segs * 12)
+	for i in n_segs:
+		var b := i * 12
+		buf[b] = 1.0
+		buf[b + 5] = 1.0
+		buf[b + 10] = 1.0
+	multimesh.instance_count = n_segs
+	multimesh.buffer = buf
+	_built_segs = n_segs
 
 
 func _rebuild(store: RefCounted, t: float, anchor: PackedFloat64Array) -> void:
 	var k0 := 0
 	var k1: int = store.n_rows - 1
-	var target_samples := maxi(int(desc.get("samples", 2000)), 600)
-	var stride := maxi(1, int(float(k1 - k0) / float(target_samples)))
-	var subdivisions := 4 if stride > 1 else 1
-	var verts := PackedVector3Array()
-	var uvs := PackedVector2Array()
+	var max_segs := TEX_COLS * MAX_TEX_ROWS
+	var stride := maxi(1, ceili(float(k1 - k0) / float(max_segs)))
+
+	var indices := PackedInt32Array()
+	var k := k0
+	while k < k1:
+		indices.append(k)
+		k = mini(k + stride, k1)
+	indices.append(k1)
+
+	var n_segs := indices.size() - 1
+	if n_segs < 1:
+		return
+
 	_anchor = anchor
 	_t_ref = t
-	var k := k0
-	while true:
-		var next_k := mini(k + stride, k1)
-		var t0: float = store.t(k)
-		var t1: float = store.t(next_k)
-		for j in subdivisions:
-			var ti: float = lerpf(t0, t1, float(j) / float(subdivisions))
-			var p := _point_at(store, ti)
-			verts.append(Vector3(p[0] - anchor[0], p[1] - anchor[1], p[2] - anchor[2]))
-			uvs.append(Vector2(ti - _t_ref, 0.0))
-		if next_k == k1:
-			var p_end := _point_at(store, t1)
-			verts.append(Vector3(p_end[0] - anchor[0], p_end[1] - anchor[1], p_end[2] - anchor[2]))
-			uvs.append(Vector2(t1 - _t_ref, 0.0))
-			break
-		k = next_k
-	mesh.clear_surfaces()
-	if verts.size() >= 2:
-		var arrays := []
-		arrays.resize(Mesh.ARRAY_MAX)
-		arrays[Mesh.ARRAY_VERTEX] = verts
-		arrays[Mesh.ARRAY_TEX_UV] = uvs
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINE_STRIP, arrays)
-	current_mesh.clear_surfaces()
+
+	var tex_w := TEX_COLS * 4
+	var tex_h := ceili(float(n_segs) / float(TEX_COLS))
+	var data := PackedFloat32Array()
+	data.resize(tex_w * tex_h * 4)
+
+	var has_v: bool = store.has("v_sc") and not ground
+	if ground:
+		var u_prev := _itrs_unit_at(store, indices[0])
+		var t_prev: float = store.t(indices[0])
+		for i in n_segs:
+			var idx1: int = indices[i + 1]
+			var u_next := _itrs_unit_at(store, idx1)
+			var t_next: float = store.t(idx1)
+			var base := ((i >> 10) * tex_w + (i & 1023) * 4) * 4
+			data[base + 0] = u_prev[0]
+			data[base + 1] = u_prev[1]
+			data[base + 2] = u_prev[2]
+			data[base + 3] = t_prev - _t_ref
+			data[base + 4] = u_next[0]
+			data[base + 5] = u_next[1]
+			data[base + 6] = u_next[2]
+			data[base + 7] = t_next - _t_ref
+			u_prev = u_next
+			t_prev = t_next
+	else:
+		var r_prev := D.scale(store.get_row("r_sc", indices[0]), 1000.0)
+		var v_prev := D.scale(store.get_row("v_sc", indices[0]), 1000.0) if has_v else PackedFloat64Array()
+		var t_prev: float = store.t(indices[0])
+		var p_prev := Vector3(r_prev[0] - anchor[0], r_prev[1] - anchor[1], r_prev[2] - anchor[2])
+		for i in n_segs:
+			var idx1: int = indices[i + 1]
+			var r_next := D.scale(store.get_row("r_sc", idx1), 1000.0)
+			var v_next := D.scale(store.get_row("v_sc", idx1), 1000.0) if has_v else PackedFloat64Array()
+			var t_next: float = store.t(idx1)
+			var p_next := Vector3(r_next[0] - anchor[0], r_next[1] - anchor[1], r_next[2] - anchor[2])
+			var h := t_next - t_prev
+			var use_h := has_v and h > 0.0 and D.is_finite_vec(v_prev) and D.is_finite_vec(v_next) \
+				and (D.norm(v_prev) > 0.0 or D.norm(v_next) > 0.0)
+			var hv0 := Vector3(v_prev[0] * h, v_prev[1] * h, v_prev[2] * h) if use_h else (p_next - p_prev)
+			var hv1 := Vector3(v_next[0] * h, v_next[1] * h, v_next[2] * h) if use_h else (p_next - p_prev)
+
+			var base := ((i >> 10) * tex_w + (i & 1023) * 4) * 4
+			data[base + 0] = p_prev.x
+			data[base + 1] = p_prev.y
+			data[base + 2] = p_prev.z
+			data[base + 3] = t_prev - _t_ref
+			data[base + 4] = p_next.x
+			data[base + 5] = p_next.y
+			data[base + 6] = p_next.z
+			data[base + 7] = t_next - _t_ref
+			data[base + 8] = hv0.x
+			data[base + 9] = hv0.y
+			data[base + 10] = hv0.z
+			data[base + 12] = hv1.x
+			data[base + 13] = hv1.y
+			data[base + 14] = hv1.z
+
+			p_prev = p_next
+			v_prev = v_next
+			t_prev = t_next
+
+	seg_image = Image.create_from_data(tex_w, tex_h, false, Image.FORMAT_RGBAF, data.to_byte_array())
+	if seg_tex == null or seg_tex.get_width() != tex_w or seg_tex.get_height() != tex_h:
+		seg_tex = ImageTexture.create_from_image(seg_image)
+		mat.set_shader_parameter("seg_tex", seg_tex)
+	else:
+		seg_tex.update(seg_image)
+
+	_ensure_identity_instances(n_segs)
 	_chunk = Vector2(store.t(k0), store.t(k1))
 	_built_rows = store.n_rows
-
-
-## Replace only the short portion of the cached line around `t` with three
-## exact-time Hermite points. This keeps the moving endpoint aligned with the
-## spacecraft without rebuilding or re-interpolating the full orbit each frame.
-func _update_current_segment(store: RefCounted, t: float) -> void:
-	if ground or t < store.t_min() or t > store.t_max():
-		current_mesh.clear_surfaces()
-		return
-	var dt := maxf(float(desc.get("past_s", 5400.0)) + float(desc.get("future_s", 1800.0)), 1.0) \
-		/ maxf(float(desc.get("samples", 600)), 2.0)
-	var times := [maxf(t - dt, store.t_min()), t, minf(t + dt, store.t_max())]
-	var verts := PackedVector3Array()
-	var uvs := PackedVector2Array()
-	for ti: float in times:
-		var p := _point_at(store, ti)
-		verts.append(Vector3(p[0] - _anchor[0], p[1] - _anchor[1], p[2] - _anchor[2]))
-		uvs.append(Vector2(ti - _t_ref, 0.0))
-	current_mesh.clear_surfaces()
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_TEX_UV] = uvs
-	current_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINE_STRIP, arrays)
 
 
 func update(ctx: Dictionary) -> void:
@@ -144,27 +183,28 @@ func update(ctx: Dictionary) -> void:
 	if store.n_rows < 2 or not store.has("r_sc"):
 		return
 	var t: float = ctx["t"]
-	var past := float(desc.get("past_s", 5400.0))
-	var future := float(desc.get("future_s", 1800.0))
 	var f: Dictionary = ctx["frame"]
 	var cam: PackedFloat64Array = ctx["cam_pos"]
 	var r_now := D.rot_mat(f["q_itrs_gcrs"]) if ground else PackedFloat64Array()
 	var here: PackedFloat64Array = f["r_sc"]
 	if ground:
-		here = D.scale(D.unit(D.mat_vec(r_now, here)), R_EARTH + 3000.0)
+		here = D.scale(D.unit(D.mat_vec(r_now, here)), R_EARTH + GROUND_ALT_M)
 	var here_gcrs := D.mat_t_vec(r_now, here) if ground else here
-	var stale: bool = _anchor.is_empty() \
-		or store.n_rows > _built_rows \
-		or D.norm(D.sub(here, _anchor)) > ANCHOR_RATIO * D.norm(D.sub(here_gcrs, cam))
-	if stale:
+	var rows_stale: bool = _anchor.is_empty() or store.n_rows > _built_rows
+	var anchor_stale: bool = not _anchor.is_empty() \
+		and D.norm(D.sub(here, _anchor)) > ANCHOR_RATIO * D.norm(D.sub(here_gcrs, cam))
+	if rows_stale or (anchor_stale and not ground):
 		_rebuild(store, t, here)
+	elif anchor_stale and ground:
+		_anchor = here
+	if ground:
+		mat.set_shader_parameter("anchor_pos", Vector3(_anchor[0], _anchor[1], _anchor[2]))
 	var m := D.transpose(r_now) if ground else PackedFloat64Array([1, 0, 0, 0, 1, 0, 0, 0, 1])
 	var k: float = ctx["world"].info.get("k_earth", 1.0)
 	var anchor_gcrs := D.mat_vec(m, _anchor)
 	mesh_node.transform = Transform3D(D.basis_from(m).scaled(Vector3.ONE * k), D.to_godot(D.scale(D.sub(anchor_gcrs, cam), k)))
-	current_mesh_node.transform = mesh_node.transform
 	mat.set_shader_parameter("t0", -1.0e30)
 	mat.set_shader_parameter("t1", 1.0e30)
 	mat.set_shader_parameter("gap0", 1.0e30)
 	mat.set_shader_parameter("gap1", -1.0e30)
-	info = {"k": k, "chunk": [_chunk.x, _chunk.y], "anchor_t": _t_ref}
+	info = {"k": k, "chunk": [_chunk.x, _chunk.y], "anchor_t": _t_ref, "segs": _built_segs, "subsegs": SUBSEGS}
