@@ -170,3 +170,75 @@ fn geodetic_reference_points_and_gcrf_conversion() {
         );
     });
 }
+
+const ARCSECOND: f64 = PI / (180. * 3600.);
+
+// (jd_ut1, jd_tt, GCRF->ITRS rows, GCRF->TEME rows) from skyfield 1.55,
+// computed offline with its built-in timescale: t = ts.tt_jd(jd_tt),
+// jd_ut1 = t.ut1, skyfield.framelib.itrs.rotation_at(t) (no polar-motion table)
+// and skyfield.sgp4lib.TEME.rotation_at(t). Epochs: 2000-01-01T12,
+// 2020-01-01T00 and 2026-12-02T06 TT. skyfield uses IAU 2000A/2006 and this
+// library uses IAU-76/80 with four nutation terms; the two differ by at most
+// 0.17 arcsec over 1990-2031.
+const SKYFIELD_EARTH_ORIENTATION: [(f64, f64, [[f64; 3]; 3], [[f64; 3]; 3]); 3] = [
+    (
+        2451544.999261239,
+        2451545.0,
+        [
+            [0.176980589721, -0.984214341667, -0.000022793665],
+            [0.984214341562, 0.176980588974, 0.000031477293],
+            [-0.000026946367, -0.000028004722, 0.999999999245],
+        ],
+        [
+            [0.999999999637, 0.000000010210, 0.000026946367],
+            [-0.000000010964, 0.999999999608, 0.000028004722],
+            [-0.000026946367, -0.000028004722, 0.999999999245],
+        ],
+    ),
+    (
+        2458849.499197209,
+        2458849.5,
+        [
+            [-0.166351627745, 0.986066441408, 0.000330266197],
+            [-0.986064644616, -0.166351955121, 0.001882462611],
+            [0.001911173636, -0.000012513101, 0.999998173628],
+        ],
+        [
+            [0.999988172929, -0.004472278729, -0.001911210485],
+            [0.004472294476, 0.999989999233, 0.000003965652],
+            [0.001911173636, -0.000012513101, 0.999998173628],
+        ],
+    ),
+    (
+        2461376.7492002402,
+        2461376.75,
+        [
+            [-0.942437252261, 0.334373911254, 0.002472453014],
+            [-0.334372686583, -0.942440495081, 0.000905372172],
+            [0.002632872677, 0.000026535705, 0.999996533633],
+        ],
+        [
+            [0.999978415592, -0.006019752732, -0.002632665236],
+            [0.006019662006, 0.999981880772, -0.000042384375],
+            [0.002632872677, 0.000026535705, 0.999996533633],
+        ],
+    ),
+];
+
+fn rotation_angle_arcsec(actual: M, expected: M) -> f64 {
+    let error = actual * expected.transpose();
+    let axial = (error[(2, 1)] - error[(1, 2)])
+        .hypot(error[(0, 2)] - error[(2, 0)])
+        .hypot(error[(1, 0)] - error[(0, 1)]);
+    (0.5 * axial).atan2(0.5 * (error.trace() - 1.)) / ARCSECOND
+}
+
+#[test]
+fn earth_orientation_matches_skyfield_reference() {
+    for (jd_ut1, jd_tt, itrs, teme) in SKYFIELD_EARTH_ORIENTATION {
+        let ecef = gcrf_to_ecef_matrix_native(jd_ut1, jd_tt, 0., 0.);
+        assert!(rotation_angle_arcsec(ecef, M::from_fn(|i, j| itrs[i][j])) < 0.5);
+        let teme_actual = gcrf_to_teme_matrix_native(jd_tt);
+        assert!(rotation_angle_arcsec(teme_actual, M::from_fn(|i, j| teme[i][j])) < 0.5);
+    }
+}
