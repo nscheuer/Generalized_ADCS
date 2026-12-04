@@ -35,14 +35,14 @@ void bind_reaction_wheel(py::module_ &module) {
       .def(py::init([](py::handle position, py::handle orientation,
                        double rotational_inertia, double max_torque,
                        double max_momentum, py::object misalignment,
-                       double noise, double bias,
+                       double noise, double bias, bool enabled,
                        std::optional<std::string> name) {
              if (misalignment.is_none()) {
                misalignment = py::make_tuple(0.0, 0.0, 0.0);
              }
              auto native = hardware::ReactionWheel(
                  {}, {}, rotational_inertia, max_torque, max_momentum, {},
-                 noise, bias);
+                 noise, bias, enabled);
              return BoundReactionWheel(
                  std::move(native),
                  py::reinterpret_borrow<py::object>(position),
@@ -53,7 +53,7 @@ void bind_reaction_wheel(py::module_ &module) {
            py::arg("rotational_inertia"), py::arg("max_torque"),
            py::arg("max_momentum"), py::arg("misalignment") = py::none(),
            py::arg("noise") = 0.0, py::arg("bias") = 0.0,
-           py::arg("name") = std::nullopt)
+           py::arg("enabled") = true, py::arg("name") = std::nullopt)
       .def_readwrite("name", &BoundReactionWheel::name)
       .def_readwrite("position", &BoundReactionWheel::position)
       .def_readwrite("orientation", &BoundReactionWheel::orientation)
@@ -98,6 +98,12 @@ void bind_reaction_wheel(py::module_ &module) {
             }
             self.native.bias = value;
           })
+      .def_property(
+          "enabled",
+          [](const BoundReactionWheel &self) { return self.native.enabled; },
+          [](BoundReactionWheel &self, bool value) {
+            self.native.enabled = value;
+          })
       .def("__eq__",
            [](const BoundReactionWheel &left, const BoundReactionWheel &right) {
              return same(left.position, right.position) &&
@@ -108,6 +114,7 @@ void bind_reaction_wheel(py::module_ &module) {
                     (left.native.max_momentum == right.native.max_momentum) &&
                     same(left.misalignment, right.misalignment) &&
                     (left.native.noise == right.native.noise) &&
-                    (left.native.bias == right.native.bias);
+                    (left.native.bias == right.native.bias) &&
+                    (left.native.enabled == right.native.enabled);
            });
 }

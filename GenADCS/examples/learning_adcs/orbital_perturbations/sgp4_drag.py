@@ -45,12 +45,12 @@ geometry = SatelliteGeometry(
     mass=4.0,
     inertia=np.diag((0.0333, 0.0333, 0.00667)),
     panels=[
-        SatellitePanel(position=(0.05, 0.0, 0.0), orientation=(1.0, 0.0, 0.0), dimensions=(0.1, 0.3), cd=2.2),
-        SatellitePanel(position=(-0.05, 0.0, 0.0), orientation=(-1.0, 0.0, 0.0), dimensions=(0.1, 0.3), cd=2.2),
-        SatellitePanel(position=(0.0, 0.05, 0.0), orientation=(0.0, 1.0, 0.0), dimensions=(0.1, 0.3), cd=2.2),
-        SatellitePanel(position=(0.0, -0.05, 0.0), orientation=(0.0, -1.0, 0.0), dimensions=(0.1, 0.3), cd=2.2),
-        SatellitePanel(position=(0.0, 0.0, 0.15), orientation=(0.0, 0.0, 1.0), dimensions=(0.1, 0.1), cd=2.2),
-        SatellitePanel(position=(0.0, 0.0, -0.15), orientation=(0.0, 0.0, -1.0), dimensions=(0.1, 0.1), cd=2.2),
+        SatellitePanel(position=(0.05, 0.0, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.1, 0.3), cd=2.2),
+        SatellitePanel(position=(-0.05, 0.0, 0.0), orientation=(0.0, -np.pi / 2, 0.0), dimensions=(0.1, 0.3), cd=2.2),
+        SatellitePanel(position=(0.0, 0.05, 0.0), orientation=(-np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3), cd=2.2),
+        SatellitePanel(position=(0.0, -0.05, 0.0), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3), cd=2.2),
+        SatellitePanel(position=(0.0, 0.0, 0.15), orientation=(0.0, 0.0, 0.0), dimensions=(0.1, 0.1), cd=2.2),
+        SatellitePanel(position=(0.0, 0.0, -0.15), orientation=(np.pi, 0.0, 0.0), dimensions=(0.1, 0.1), cd=2.2),
     ],
 )
 satellite = Satellite(geometry=geometry)

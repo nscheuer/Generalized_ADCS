@@ -188,11 +188,13 @@ AugmentedState AugmentedAttitudeUKF::predict_augmented_ukf(
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
     double dt, double alpha, double beta, double kappa) {
-  if (!std::isfinite(dt) || dt < 0.0) {
-    throw std::invalid_argument("dt must be nonnegative");
-  }
+  detail::validate_augmented_predict_inputs(
+      q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia,
+      applied_torque, wheel_momentum, dt);
+  detail::validate_aug_ukf_params(alpha, beta, kappa, p.rows());
   if (dt == 0.0) {
-    return {q, w, aug_state, 0.5 * (p + p.transpose())};
+    return {detail::vec(detail::quat(q)), w, aug_state,
+            0.5 * (p + p.transpose())};
   }
   const Eigen::MatrixXd s_mat = detail::cholesky_psd_dyn(p);
   std::vector<Q> q_pts;
@@ -230,6 +232,7 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
     double kappa) {
+  detail::validate_sensor_bias_map(sensor_bias_map, sensors, aug_in.size());
   Eigen::Vector3d mag_field_i =
       Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
   if (mag_field_i_override != nullptr) {

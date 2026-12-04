@@ -8,6 +8,7 @@ pub struct ReactionWheel {
     misalignment: PyObject,
     noise: f64,
     bias: f64,
+    enabled: bool,
     #[pyo3(get, set)]
     name: Option<String>,
     native: ReactionWheelData,
@@ -16,7 +17,8 @@ pub struct ReactionWheel {
 #[pymethods]
 impl ReactionWheel {
     #[new]
-    #[pyo3(signature = (position, orientation, rotational_inertia, max_torque, max_momentum, misalignment=None, noise=0.0, bias=0.0, name=None))]
+    #[pyo3(signature = (position, orientation, rotational_inertia, max_torque, max_momentum, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         position: PyObject,
@@ -27,6 +29,7 @@ impl ReactionWheel {
         misalignment: Option<PyObject>,
         noise: f64,
         bias: f64,
+        enabled: bool,
         name: Option<String>,
     ) -> PyResult<Self> {
         let misalignment = misalignment.unwrap_or_else(|| (0.0, 0.0, 0.0).into_py(py));
@@ -39,6 +42,7 @@ impl ReactionWheel {
             python_vector(py, &misalignment).unwrap_or_else(|_| vec![0.0; 3]),
             noise,
             bias,
+            enabled,
         )
         .map_err(PyValueError::new_err)?;
         Ok(Self {
@@ -50,6 +54,7 @@ impl ReactionWheel {
             misalignment,
             noise,
             bias,
+            enabled,
             name,
             native,
         })
@@ -156,6 +161,17 @@ impl ReactionWheel {
         self.bias = value;
         self.native.bias = value;
         Ok(())
+    }
+
+    #[getter]
+    fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[setter]
+    fn set_enabled(&mut self, value: bool) {
+        self.enabled = value;
+        self.native.enabled = value;
     }
 }
 

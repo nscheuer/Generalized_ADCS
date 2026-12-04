@@ -1,6 +1,6 @@
 # Satellite Geometry
 
-`SatelliteGeometry` defines spacecraft mass $m$, body-frame inertia tensor $\mathbf{J} \in \mathbb{R}^{3 \times 3}$, center-of-mass offset $\mathbf{r}_{\text{cm}} \in \mathbb{R}^3$, and surface panels. Each `SatellitePanel` is a flat surface element with body-frame position $\mathbf{r}_p$, outward unit normal $\hat{\mathbf{n}}$, dimensions $(w, h)$ (area $A = w h$), optical coefficients $(\eta_s, \eta_d, \eta_a)$ satisfying $\eta_s + \eta_d + \eta_a = 1$, and aerodynamic drag coefficient $C_d$.
+`SatelliteGeometry` defines spacecraft mass $m$, body-frame inertia tensor $\mathbf{J} \in \mathbb{R}^{3 \times 3}$, center-of-mass offset $\mathbf{r}_{\text{cm}} \in \mathbb{R}^3$, and surface panels. Each `SatellitePanel` is a flat surface element with body-frame position $\mathbf{r}_p$, extrinsic XYZ Euler orientation $(\phi, \theta, \psi)$ (roll, pitch, yaw in radians, rotating local $+Z$ $[0, 0, 1]^T$ to outward unit normal $\hat{\mathbf{n}}$), dimensions $(w, h)$ (area $A = w h$), optical coefficients $(\eta_s, \eta_d, \eta_a)$ satisfying $\eta_s + \eta_d + \eta_a = 1$, and aerodynamic drag coefficient $C_d$.
 
 ## Mathematical Model
 
@@ -67,7 +67,7 @@ $$
 
    .. cpp:function:: SatellitePanel(std::array<double, 3> position_value, std::array<double, 3> orientation_value, std::array<double, 2> dimensions_value, double eta_s_value = 0.0, double eta_d_value = 0.0, double eta_a_value = 1.0, double cd_value = 2.2)
 
-      Construct a SatellitePanel from position, normal, dimensions, and optical/drag coefficients.
+      Construct a SatellitePanel from position, extrinsic XYZ Euler orientation (roll, pitch, yaw) in radians rotating +Z [0, 0, 1] to the outward normal, dimensions, and optical/drag coefficients.
 ```
 
 :::
@@ -90,7 +90,7 @@ $$
    Rust-native surface panel used by satellite force and torque models.
 
    :field position: Panel center position in the body frame (m).
-   :field orientation: Outward unit normal vector in the body frame.
+   :field orientation: Extrinsic XYZ Euler angles (roll, pitch, yaw) in radians rotating local +Z [0, 0, 1] to the outward panel normal in the body frame via ``Rz(yaw) * Ry(pitch) * Rx(roll)``.
    :field dimensions: Panel width and height (m).
    :field eta_s: Specular reflectivity coefficient.
    :field eta_d: Diffuse reflectivity coefficient.

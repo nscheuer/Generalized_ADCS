@@ -11,7 +11,8 @@ struct ReactionWheel {
                 double rotational_inertia_value, double max_torque_value,
                 double max_momentum_value,
                 Vector3 misalignment_value = {{0.0, 0.0, 0.0}},
-                double noise_value = 0.0, double bias_value = 0.0);
+                double noise_value = 0.0, double bias_value = 0.0,
+                bool enabled_value = true);
 
   Vector3 position;
   Vector3 orientation;
@@ -21,6 +22,7 @@ struct ReactionWheel {
   Vector3 misalignment;
   double noise;
   double bias;
+  bool enabled;
 };
 } // namespace omni::hardware
 

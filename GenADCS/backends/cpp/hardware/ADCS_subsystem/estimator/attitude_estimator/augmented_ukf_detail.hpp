@@ -12,6 +12,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace omni::hardware::estimator::detail {
@@ -450,6 +451,183 @@ inline int sensor_bias_width(int code) {
     return 2;
   default:
     return 0;
+  }
+}
+
+/// Validate quaternion, rate, augmented state, and covariance dimensions.
+inline void validate_augmented_state_and_cov(const Eigen::Vector4d &q,
+                                             const Eigen::Vector3d &w,
+                                             const Eigen::VectorXd &aug_state,
+                                             const Eigen::MatrixXd &p) {
+  if (!q.allFinite() || q.norm() == 0.0) {
+    throw std::invalid_argument("quaternion must be finite and nonzero");
+  }
+  if (!w.allFinite()) {
+    throw std::invalid_argument("rate must be finite");
+  }
+  if (!aug_state.allFinite()) {
+    throw std::invalid_argument("aug_state must be finite");
+  }
+  if (p.rows() != p.cols() || p.rows() < 6) {
+    throw std::invalid_argument(
+        "covariance p must be a square matrix of size >= 6 (got " +
+        std::to_string(p.rows()) + "x" + std::to_string(p.cols()) + ")");
+  }
+  const Eigen::Index expected_dim = 6 + aug_state.size();
+  if (p.rows() != expected_dim) {
+    throw std::invalid_argument(
+        "covariance p dimension (" + std::to_string(p.rows()) + "x" +
+        std::to_string(p.cols()) + ") must match 6 + aug_state.size() (" +
+        std::to_string(expected_dim) + ")");
+  }
+  if (!p.allFinite()) {
+    throw std::invalid_argument("covariance p must be finite");
+  }
+}
+
+/// Validate aug_meta block flags and offsets against aug_state size.
+inline void validate_aug_meta(const std::array<Eigen::Index, 8> &aug_meta,
+                              Eigen::Index n_aug) {
+  if (aug_meta[0] < 0 || aug_meta[0] > n_aug) {
+    throw std::invalid_argument(
+        "aug_meta[0] (n_bias) must be in [0, aug_state.size()]");
+  }
+  if (aug_meta[1] != 0 && aug_meta[1] != 1) {
+    throw std::invalid_argument(
+        "aug_meta[1] (estimate_inertia flag) must be 0 or 1");
+  }
+  if (aug_meta[1] == 1 && (aug_meta[2] < 0 || aug_meta[2] + 6 > n_aug)) {
+    throw std::invalid_argument(
+        "aug_meta[2] (inertia index) is out of bounds for aug_state");
+  }
+  if (aug_meta[3] != 0 && aug_meta[3] != 1) {
+    throw std::invalid_argument(
+        "aug_meta[3] (estimate_residual_dipole flag) must be 0 or 1");
+  }
+  if (aug_meta[3] == 1 && (aug_meta[4] < 0 || aug_meta[4] + 3 > n_aug)) {
+    throw std::invalid_argument(
+        "aug_meta[4] (dipole index) is out of bounds for aug_state");
+  }
+  if (aug_meta[5] != 0 && aug_meta[5] != 1) {
+    throw std::invalid_argument(
+        "aug_meta[5] (estimate_external_torque flag) must be 0 or 1");
+  }
+  if (aug_meta[5] == 1 && (aug_meta[6] < 0 || aug_meta[6] + 3 > n_aug)) {
+    throw std::invalid_argument(
+        "aug_meta[6] (external torque index) is out of bounds for aug_state");
+  }
+  if (aug_meta[7] != n_aug) {
+    throw std::invalid_argument(
+        "aug_meta[7] (" + std::to_string(aug_meta[7]) +
+        ") must match aug_state.size() (" + std::to_string(n_aug) + ")");
+  }
+}
+
+/// Validate all inputs for augmented predict functions before Eigen math.
+inline void validate_augmented_predict_inputs(
+    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+    const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
+    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+    const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia,
+    const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, double dt) {
+  validate_augmented_state_and_cov(q, w, aug_state, p);
+  if (!std::isfinite(dt) || dt < 0.0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  const Eigen::Index n_aug = aug_state.size();
+  if (aug_psd.size() != n_aug) {
+    throw std::invalid_argument(
+        "aug_psd size (" + std::to_string(aug_psd.size()) +
+        ") must match aug_state.size() (" + std::to_string(n_aug) + ")");
+  }
+  if (!aug_psd.allFinite() || (aug_psd.array() < 0.0).any()) {
+    throw std::invalid_argument("aug_psd must be finite and nonnegative");
+  }
+  if (!acceleration_psd.allFinite()) {
+    throw std::invalid_argument("acceleration_psd must be finite");
+  }
+  if (!nominal_inertia.allFinite()) {
+    throw std::invalid_argument("nominal_inertia must be finite");
+  }
+  if (!applied_torque.allFinite()) {
+    throw std::invalid_argument("applied_torque must be finite");
+  }
+  if (!wheel_momentum.allFinite()) {
+    throw std::invalid_argument("wheel_momentum must be finite");
+  }
+  validate_aug_meta(aug_meta, n_aug);
+}
+
+/// Validate all inputs for augmented MEKF measurement correction.
+inline void validate_augmented_correct_inputs(
+    const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+    const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
+    const Eigen::VectorXd &residual, const Eigen::MatrixXd &h,
+    const Eigen::MatrixXd &r_cov) {
+  validate_augmented_state_and_cov(q, w, aug_state, p);
+  const Eigen::Index n_total = p.rows();
+  const Eigen::Index m = residual.size();
+  if (m <= 0) {
+    throw std::invalid_argument("residual must be non-empty");
+  }
+  if (!residual.allFinite()) {
+    throw std::invalid_argument("residual must be finite");
+  }
+  if (h.rows() != m || h.cols() != n_total) {
+    throw std::invalid_argument(
+        "measurement Jacobian H shape (" + std::to_string(h.rows()) + "x" +
+        std::to_string(h.cols()) + ") must match (residual.size() x p.rows()) = (" +
+        std::to_string(m) + "x" + std::to_string(n_total) + ")");
+  }
+  if (!h.allFinite()) {
+    throw std::invalid_argument("measurement Jacobian H must be finite");
+  }
+  if (r_cov.rows() != m || r_cov.cols() != m) {
+    throw std::invalid_argument(
+        "measurement noise covariance r_cov shape (" +
+        std::to_string(r_cov.rows()) + "x" + std::to_string(r_cov.cols()) +
+        ") must match residual.size() (" + std::to_string(m) + "x" +
+        std::to_string(m) + ")");
+  }
+  if (!r_cov.allFinite()) {
+    throw std::invalid_argument("measurement noise covariance r_cov must be finite");
+  }
+}
+
+/// Validate sensor_bias_map entries against aug_state size and sensor widths.
+inline void validate_sensor_bias_map(
+    const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
+    const std::vector<Sensor> &sensors, Eigen::Index n_aug) {
+  if (sensor_bias_map.rows() > 0 && sensor_bias_map.cols() != 2) {
+    throw std::invalid_argument("sensor_bias_map must have 2 columns");
+  }
+  for (Eigen::Index r = 0; r < sensor_bias_map.rows(); ++r) {
+    const Eigen::Index b_off = sensor_bias_map(r, 0);
+    const Eigen::Index b_len = sensor_bias_map(r, 1);
+    if (b_off >= 0) {
+      if (b_len <= 0 || b_off + b_len > n_aug) {
+        throw std::invalid_argument(
+            "sensor_bias_map row " + std::to_string(r) +
+            " is out of bounds for aug_state of size " + std::to_string(n_aug));
+      }
+    }
+  }
+  const Eigen::Index n_sensors = static_cast<Eigen::Index>(sensors.size());
+  const Eigen::Index check_rows = std::min(n_sensors, sensor_bias_map.rows());
+  for (Eigen::Index i = 0; i < check_rows; ++i) {
+    const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
+    const Eigen::Index b_off = sensor_bias_map(i, 0);
+    if (!sensor.enabled || b_off < 0) {
+      continue;
+    }
+    const int width = sensor_bias_width(sensor.code);
+    if (width > 0 && b_off + width > n_aug) {
+      throw std::invalid_argument(
+          "sensor_bias_map offset for sensor " + std::to_string(i) +
+          " is out of bounds for aug_state of size " + std::to_string(n_aug));
+    }
   }
 }
 

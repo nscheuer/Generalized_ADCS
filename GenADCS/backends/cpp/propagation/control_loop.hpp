@@ -66,7 +66,7 @@ struct ControlLoopContext {
   void on_init(const Vector &y, double initial_jd, double dt, int sensor_every,
                Runtime &runtime, SimulationSampler &sampler);
 
-  void on_step_pre_record(const Vector &y, std::size_t completed,
+  bool on_step_pre_record(const Vector &y, std::size_t completed,
                           std::size_t full_steps, double dt, double initial_jd,
                           int sensor_every, bool sensor_tick, Runtime &runtime,
                           SimulationSampler &sampler);

@@ -333,7 +333,7 @@ SeparateSimulation simulate_coupled(
   const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
   Eigen::Index row = 0;
   long long last_tick = -1;
-  Observer observe = [&](double time, const Vector &state, bool recorded) {
+  Observer observe = [&](double time, const Vector &state, bool recorded) -> bool {
     if (row == 0 && last_tick == -1) {
       if (ctrl_ctx && ctrl_ctx->active) {
         ctrl_ctx->on_init(state, epoch, dt, sensor_every, runtime, sampler);
@@ -346,7 +346,7 @@ SeparateSimulation simulate_coupled(
         sampler.record(row);
         ++row;
       }
-      return;
+      return false;
     }
     long long tick = 0;
     bool is_sensor_grid = false;
@@ -360,13 +360,14 @@ SeparateSimulation simulate_coupled(
     if (sensor_tick) {
       last_tick = tick;
     }
+    bool mutated = false;
     if (ctrl_ctx && ctrl_ctx->active) {
       const double step_pos = time / dt;
       const auto completed = static_cast<std::size_t>(std::llround(step_pos));
       if (std::abs(step_pos - static_cast<double>(completed)) <= 1e-9) {
-        ctrl_ctx->on_step_pre_record(state, completed, full_steps, dt, epoch,
-                                     sensor_every, sensor_tick, runtime,
-                                     sampler);
+        mutated = ctrl_ctx->on_step_pre_record(
+            state, completed, full_steps, dt, epoch, sensor_every,
+            sensor_tick, runtime, sampler);
       }
     } else if (sensor_tick) {
       sampler.sample(state, time, static_cast<std::uint64_t>(tick));
@@ -378,6 +379,7 @@ SeparateSimulation simulate_coupled(
       }
       ++row;
     }
+    return mutated;
   };
   std::size_t completed = 0, reported = 0;
   const auto started = std::chrono::steady_clock::now();

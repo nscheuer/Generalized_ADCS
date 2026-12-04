@@ -155,7 +155,7 @@ where
         progress_chunk_steps,
         record_every,
         poll,
-        |_, _, _, _| Ok(()),
+        |_, _, _, _| Ok(false),
     )
 }
 
@@ -175,7 +175,7 @@ pub fn integrate_rk4_observed<E, F, O>(
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
-    O: FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+    O: FnMut(f64, &[f64], bool, &mut Runtime) -> Result<bool, String>,
 {
     integrate_rk4_core(
         y,
@@ -189,7 +189,7 @@ where
         poll,
         |t, state, recorded, rt| match rt {
             RuntimeRef::Mut(r) => observe(t, state, recorded, r),
-            RuntimeRef::Shared(_) => Ok(()),
+            RuntimeRef::Shared(_) => Ok(false),
         },
     )
 }
@@ -209,7 +209,7 @@ fn integrate_rk4_core<E, F, O>(
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
-    O: FnMut(f64, &[f64], bool, &mut RuntimeRef<'_>) -> Result<(), String>,
+    O: FnMut(f64, &[f64], bool, &mut RuntimeRef<'_>) -> Result<bool, String>,
 {
     runtime.as_ref().validate()?;
     if record_every == 0 {
@@ -319,7 +319,7 @@ where
         progress_chunk_steps,
         record_every,
         poll,
-        |_, _, _, _| Ok(()),
+        |_, _, _, _| Ok(false),
     )
 }
 
@@ -343,7 +343,7 @@ pub fn integrate_dop853_observed<E, F, O>(
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
-    O: FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+    O: FnMut(f64, &[f64], bool, &mut Runtime) -> Result<bool, String>,
 {
     integrate_dop853_core(
         y,
@@ -361,7 +361,7 @@ where
         poll,
         |t, state, recorded, rt| match rt {
             RuntimeRef::Mut(r) => observe(t, state, recorded, r),
-            RuntimeRef::Shared(_) => Ok(()),
+            RuntimeRef::Shared(_) => Ok(false),
         },
     )
 }
@@ -385,7 +385,7 @@ fn integrate_dop853_core<E, F, O>(
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
     F: FnMut() -> Result<(), E>,
-    O: FnMut(f64, &[f64], bool, &mut RuntimeRef<'_>) -> Result<(), String>,
+    O: FnMut(f64, &[f64], bool, &mut RuntimeRef<'_>) -> Result<bool, String>,
 {
     runtime.as_ref().validate()?;
     if !tf.is_finite() || tf < 0. {
@@ -504,7 +504,11 @@ where
             y = candidate;
             f = next_f;
             let recorded = sample_interval == 0. || hit_sample;
-            observe(t, &y, recorded, &mut runtime).map_err(IntegrationError::Native)?;
+            let mutated =
+                observe(t, &y, recorded, &mut runtime).map_err(IntegrationError::Native)?;
+            if mutated && t < tf {
+                f = derivative_vec(&y, jd + t / 86400., runtime.as_ref())?;
+            }
             if recorded {
                 times.push(t);
                 states.push(y.clone());

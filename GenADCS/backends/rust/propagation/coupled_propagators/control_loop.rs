@@ -142,6 +142,8 @@ impl ControlLoopContext {
         ctrl_log_flags: u32,
         n_wheels: usize,
         n_mtqs: usize,
+        rw_enabled: Vec<bool>,
+        mtq_enabled: Vec<bool>,
         thruster_enabled: Vec<bool>,
     ) -> Self {
         let obc_work = if has_obc {
@@ -158,8 +160,6 @@ impl ControlLoopContext {
         let base_wheel_max = ctrl_rt.wheel_max_torque.clone();
         let base_mtq_max = ctrl_rt.mtq_max_dipole.clone();
         let sensor_enabled = sampler.estimator_config.enabled.clone();
-        let rw_enabled = vec![true; n_wheels];
-        let mtq_enabled = vec![true; n_mtqs];
         let sensor_config = AdcsSensorConfig {
             code: sampler.estimator_config.code.clone(),
             orientation: sampler.estimator_config.orientation.clone(),
@@ -263,6 +263,7 @@ impl ControlLoopContext {
 
         if !self.initialized {
             self.initialized = true;
+            hw_dirty = true;
             if self.has_obc {
                 let init_state = self.obc_work[0] as usize;
                 self.pending_cmd_mode = self

@@ -89,7 +89,7 @@ subsystem = ADCSSubsystem(reaction_wheels=[wheel])
 
 from GenADCS.backends.cpp.hardware.satellite_geometry import SatelliteGeometry, SatellitePanel
 geometry = SatelliteGeometry(12.5, [[2, 0, 0], [0, 3, 0], [0, 0, 4]],
-                             panels=[SatellitePanel((1, 0, 0), (0, 0, 1), (2, 1))])
+                             panels=[SatellitePanel((1, 0, 0), (0.0, 1.5707963267948966, 0.0), (2, 1))])
 ```
 
 Run the translation-layer check after building:

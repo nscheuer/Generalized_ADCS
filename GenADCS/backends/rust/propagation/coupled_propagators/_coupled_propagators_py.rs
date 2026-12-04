@@ -207,14 +207,16 @@ pub(super) fn simulate_coupled(
     let result = py.allow_threads(move || {
         let mut poll = || Python::with_gil(|py| py.check_signals());
         let mut observe =
-            |t: f64, state: &[f64], recorded: bool, rt: &mut Runtime| -> Result<(), String> {
+            |t: f64, state: &[f64], recorded: bool, rt: &mut Runtime| -> Result<bool, String> {
                 let on_obc = obc_every > 0
                     && (t / obc_interval - (t / obc_interval).round()).abs() < 1e-9;
                 let on_sensor = sensor_every > 0
                     && (t / sensor_interval - (t / sensor_interval).round()).abs() < 1e-9;
+                let mut mutated = false;
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
                         ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor);
+                        mutated = true;
                     }
                 }
                 if on_sensor {
@@ -222,6 +224,7 @@ pub(super) fn simulate_coupled(
                     sampler.sample(state, t, tick, rt)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
+                        mutated = true;
                     }
                 }
                 if recorded {
@@ -230,7 +233,7 @@ pub(super) fn simulate_coupled(
                         ctx.record(on_sensor);
                     }
                 }
-                Ok(())
+                Ok(mutated)
             };
         let traj = if adaptive {
             integrate_dop853_observed(

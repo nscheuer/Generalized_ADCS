@@ -1,4 +1,5 @@
 #include "augmented_attitude_mekf.hpp"
+#include "augmented_ukf_detail.hpp"
 #include "direction_correction.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -452,13 +453,13 @@ AugmentedState AugmentedAttitudeMEKF::predict_augmented(
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
     double dt) {
-  if (!std::isfinite(dt) || dt < 0.0) {
-    throw std::invalid_argument("dt must be finite and nonnegative");
-  }
+  detail::validate_augmented_predict_inputs(
+      q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia,
+      applied_torque, wheel_momentum, dt);
   const Eigen::Index n_total = p.rows();
   const Eigen::Index n_aug = aug_state.size();
   if (dt == 0.0) {
-    return {q, w, aug_state, 0.5 * (p + p.transpose())};
+    return {vec(quat(q)), w, aug_state, 0.5 * (p + p.transpose())};
   }
 
   const bool dynamic_mode =
@@ -555,6 +556,8 @@ AugmentedState AugmentedAttitudeMEKF::correct_augmented(
     const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
     const Eigen::VectorXd &residual, const Eigen::MatrixXd &h,
     const Eigen::MatrixXd &r_cov) {
+  detail::validate_augmented_correct_inputs(q, w, aug_state, p, residual, h,
+                                            r_cov);
   return correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov).state;
 }
 
@@ -569,6 +572,7 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     const Eigen::Vector3d &wheel_momentum, double dt,
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override) {
+  detail::validate_sensor_bias_map(sensor_bias_map, sensors, aug_in.size());
   Eigen::Vector3d mag_field_i =
       Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
   if (mag_field_i_override != nullptr) {

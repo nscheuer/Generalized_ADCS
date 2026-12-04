@@ -9,7 +9,7 @@ struct Trajectory {
   std::vector<double> times;
   std::vector<Vector> states;
 };
-using Observer = std::function<void(double, const Vector &, bool)>;
+using Observer = std::function<bool(double, const Vector &, bool)>;
 using SignalCheck = std::function<void()>;
 using Progress = std::function<void(std::size_t)>;
 /// Integrate coupled 6-DOF dynamics with fixed-step RK4.

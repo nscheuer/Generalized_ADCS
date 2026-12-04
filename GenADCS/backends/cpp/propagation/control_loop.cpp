@@ -117,7 +117,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
   pending_cmd_mode = -1;
   pending_cmd_goal = -1;
 
-  bool hw_dirty = false;
+  bool hw_dirty = true;
   if (obc_every > 0) {
     const int init_state = static_cast<int>(obc_work[0]);
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
@@ -209,7 +209,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
   }
 }
 
-void ControlLoopContext::on_step_pre_record(
+bool ControlLoopContext::on_step_pre_record(
     const Vector &y, std::size_t completed, std::size_t full_steps, double dt,
     double initial_jd, int sensor_every, bool sensor_tick, Runtime &runtime,
     SimulationSampler &sampler) {
@@ -308,6 +308,7 @@ void ControlLoopContext::on_step_pre_record(
               runtime.wheel_commands, runtime.dipole_commands);
     }
   }
+  return hw_dirty || (sensor_tick && ctrl_rt.enabled);
 }
 
 void ControlLoopContext::record_row(Eigen::Index row, const Vector &y,

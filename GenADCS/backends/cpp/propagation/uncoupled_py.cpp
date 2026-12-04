@@ -80,6 +80,8 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
   namespace g = hardware::goals;
   if (obj.is_none())
     return std::make_shared<g::NoGoal>();
+  if (py::isinstance<g::Goal>(obj))
+    return obj.cast<std::shared_ptr<g::Goal>>();
   const std::string tname =
       py::str(py::type::handle_of(obj).attr("__name__")).cast<std::string>();
   const auto boresight = [&]() {
@@ -125,6 +127,8 @@ extract_controller(const py::handle &obj) {
   namespace c = hardware::controllers;
   if (obj.is_none())
     return std::make_shared<c::NoController>();
+  if (py::isinstance<c::Controller>(obj))
+    return obj.cast<std::shared_ptr<c::Controller>>();
   const std::string tname =
       py::str(py::type::handle_of(obj).attr("__name__")).cast<std::string>();
   if (tname == "NoController")
@@ -194,6 +198,27 @@ hardware::DeviceMaskSpec extract_device_mask(const py::handle &obj) {
     spec[py::str(item.first).cast<std::string>()] = item.second.cast<bool>();
   }
   return spec;
+}
+
+std::vector<hardware::ADCSTimelineEntry>
+extract_adcs_timeline(const py::handle &obj) {
+  std::vector<hardware::ADCSTimelineEntry> out;
+  if (obj.is_none())
+    return out;
+  for (py::handle item : obj) {
+    py::tuple tup = item.cast<py::tuple>();
+    if (tup.size() != 2) {
+      throw py::value_error(
+          "ADCS timeline entries must be (time, mode_or_goal)");
+    }
+    const double t = tup[0].cast<double>();
+    if (py::isinstance<py::str>(tup[1])) {
+      out.emplace_back(t, tup[1].cast<std::string>());
+    } else {
+      out.emplace_back(t, extract_goal(tup[1]));
+    }
+  }
+  return out;
 }
 
 std::vector<hardware::obc::TimelineEntry>
@@ -365,7 +390,8 @@ omni::propagation::ControlLoopContext build_control_context(
     }
     rw_names.push_back(nm);
     rw_max_t.push_back(rw.attr("max_torque").cast<double>());
-    ctx.rw_enabled.push_back(true);
+    ctx.rw_enabled.push_back(
+        py::hasattr(rw, "enabled") ? rw.attr("enabled").cast<bool>() : true);
   }
   ctx.base_wheel_max = Eigen::Map<const Eigen::VectorXd>(
       rw_max_t.data(), static_cast<Eigen::Index>(rw_max_t.size()));
@@ -377,7 +403,8 @@ omni::propagation::ControlLoopContext build_control_context(
       nm = mtq.attr("name").cast<std::string>();
     }
     mtq_names.push_back(nm);
-    ctx.mtq_enabled.push_back(true);
+    ctx.mtq_enabled.push_back(
+        py::hasattr(mtq, "enabled") ? mtq.attr("enabled").cast<bool>() : true);
   }
   ctx.base_mtq_max = runtime.mtq_max_dipole;
 
@@ -408,7 +435,8 @@ omni::propagation::ControlLoopContext build_control_context(
           extract_device_mask(m.attr("actuators")));
     }
     native_adcs_sm = std::make_shared<hardware::ADCSStateMachine>(
-        adcs_sm_obj.attr("initial").cast<std::string>(), std::move(modes));
+        adcs_sm_obj.attr("initial").cast<std::string>(), std::move(modes),
+        extract_adcs_timeline(adcs_sm_obj.attr("timeline")));
   }
   ctx.adcs_sm_rt = hardware::prepare_adcs_sm(
       native_adcs_sm.get(), &goal_table, &ctrl_table, sensor_names, rw_names,

@@ -116,7 +116,9 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       y = candidate;
       f = next_f;
       const bool recorded = interval == 0 || hit_sample;
-      if (observe) observe(t, y, recorded);
+      if (observe && observe(t, y, recorded) && t < tf) {
+        f = derivative(y, jd + t / 86400., p);
+      }
       if (recorded) {
         times.push_back(t);
         states.push_back(y);

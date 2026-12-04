@@ -7,7 +7,7 @@ class SatellitePanel:
 
     :param position: Panel center position in the body frame in meters.
     :type position: tuple[float, float, float]
-    :param orientation: Outward unit normal vector in the body frame.
+    :param orientation: Extrinsic XYZ Euler angles ``(roll, pitch, yaw)`` in radians rotating the local ``+Z`` normal ``[0, 0, 1]`` to the outward panel normal in the body frame via ``Rz(yaw) @ Ry(pitch) @ Rx(roll)``.
     :type orientation: tuple[float, float, float]
     :param dimensions: Panel width and height in meters.
     :type dimensions: tuple[float, float]

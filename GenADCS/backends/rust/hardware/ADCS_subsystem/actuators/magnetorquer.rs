@@ -9,6 +9,7 @@ pub struct MagnetorquerConfig {
     pub misalignment: [f64; 3],
     pub noise: f64,
     pub bias: f64,
+    pub enabled: bool,
 }
 
 impl MagnetorquerConfig {
@@ -20,6 +21,7 @@ impl MagnetorquerConfig {
         misalignment: [f64; 3],
         noise: f64,
         bias: f64,
+        enabled: bool,
     ) -> Result<Self, &'static str> {
         if !position
             .iter()
@@ -48,6 +50,7 @@ impl MagnetorquerConfig {
             misalignment,
             noise,
             bias,
+            enabled,
         })
     }
 }

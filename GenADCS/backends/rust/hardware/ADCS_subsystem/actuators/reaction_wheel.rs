@@ -9,9 +9,11 @@ pub struct ReactionWheelData {
     pub misalignment: Vec<f64>,
     pub noise: f64,
     pub bias: f64,
+    pub enabled: bool,
 }
 
 impl ReactionWheelData {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         position: Vec<f64>,
         orientation: Vec<f64>,
@@ -21,6 +23,7 @@ impl ReactionWheelData {
         misalignment: Vec<f64>,
         noise: f64,
         bias: f64,
+        enabled: bool,
     ) -> Result<Self, &'static str> {
         if position
             .iter()
@@ -43,6 +46,7 @@ impl ReactionWheelData {
             misalignment,
             noise,
             bias,
+            enabled,
         })
     }
 }

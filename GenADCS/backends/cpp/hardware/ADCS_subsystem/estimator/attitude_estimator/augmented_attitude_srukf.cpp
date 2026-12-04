@@ -319,6 +319,14 @@ AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
     double dt, double alpha, double beta, double kappa) {
+  detail::validate_augmented_predict_inputs(
+      q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
+      nominal_inertia, applied_torque, wheel_momentum, dt);
+  detail::validate_aug_ukf_params(alpha, beta, kappa, p_in.rows());
+  if (dt == 0.0) {
+    return {detail::vec(detail::quat(q_in)), w_in, aug_in,
+            0.5 * (p_in + p_in.transpose())};
+  }
   Q q = detail::quat(q_in);
   Eigen::Vector3d w = w_in;
   Eigen::VectorXd aug_state = aug_in;
@@ -343,6 +351,11 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
     double kappa) {
+  detail::validate_augmented_predict_inputs(
+      q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
+      nominal_inertia, applied_torque, wheel_momentum, dt);
+  detail::validate_aug_ukf_params(alpha, beta, kappa, p_in.rows());
+  detail::validate_sensor_bias_map(sensor_bias_map, sensors, aug_in.size());
   Eigen::Vector3d mag_field_i =
       Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
   if (mag_field_i_override != nullptr) {

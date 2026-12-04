@@ -438,6 +438,8 @@ def _integrate_adaptive_chunk(
                         last_ff_w,
                         last_ref_torque,
                     )
+                    if t < tf:
+                        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
                 record_control_row(
                     count,
                     y,

@@ -598,6 +598,7 @@ pub(super) fn build_control_loop_context(
     let mut rw_names: Vec<String> = Vec::new();
     let mut rw_axes: Vec<[f64; 3]> = Vec::new();
     let mut rw_max_torque: Vec<f64> = Vec::new();
+    let mut rw_enabled_init: Vec<bool> = Vec::new();
     let rws_py = adcs.getattr("reaction_wheels")?;
     if !rws_py.is_none() {
         for item in rws_py.iter()? {
@@ -609,14 +610,21 @@ pub(super) fn build_control_loop_context(
             } else {
                 String::new()
             };
+            let en = if rw.hasattr("enabled")? {
+                rw.getattr("enabled")?.extract::<bool>()?
+            } else {
+                true
+            };
             rw_names.push(name);
             rw_axes.push(vec3_from_py(rw.getattr("orientation")?)?);
             rw_max_torque.push(rw.getattr("max_torque")?.extract::<f64>()?);
+            rw_enabled_init.push(en);
         }
     }
     let rw_name_refs: Vec<&str> = rw_names.iter().map(String::as_str).collect();
 
     let mut mtq_names: Vec<String> = Vec::new();
+    let mut mtq_enabled_init: Vec<bool> = Vec::new();
     let mtqs_py = adcs.getattr("magnetorquers")?;
     if !mtqs_py.is_none() {
         for item in mtqs_py.iter()? {
@@ -628,7 +636,13 @@ pub(super) fn build_control_loop_context(
             } else {
                 String::new()
             };
+            let en = if mtq.hasattr("enabled")? {
+                mtq.getattr("enabled")?.extract::<bool>()?
+            } else {
+                true
+            };
             mtq_names.push(name);
+            mtq_enabled_init.push(en);
         }
     }
     let mtq_name_refs: Vec<&str> = mtq_names.iter().map(String::as_str).collect();
@@ -769,6 +783,8 @@ pub(super) fn build_control_loop_context(
         ctrl_log_flags,
         rw_names.len(),
         mtq_names.len(),
+        rw_enabled_init,
+        mtq_enabled_init,
         thruster_enabled_init,
     )))
 }

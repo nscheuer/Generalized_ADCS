@@ -9,7 +9,8 @@ struct Magnetorquer {
 
   Magnetorquer(V position_value, V orientation_value, double max_dipole_value,
                V misalignment_value = {{0.0, 0.0, 0.0}},
-               double noise_value = 0.0, double bias_value = 0.0);
+               double noise_value = 0.0, double bias_value = 0.0,
+               bool enabled_value = true);
 
   V position;
   V orientation;
@@ -17,6 +18,7 @@ struct Magnetorquer {
   V misalignment;
   double noise;
   double bias;
+  bool enabled;
 };
 } // namespace omni::hardware
 

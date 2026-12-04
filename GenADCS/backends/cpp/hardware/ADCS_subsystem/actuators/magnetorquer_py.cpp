@@ -41,7 +41,7 @@ void bind_magnetorquer(py::module_ &module) {
   py::class_<BoundMagnetorquer>(module, "Magnetorquer")
       .def(py::init([](py::object position, py::object orientation,
                        double max_dipole, py::object misalignment,
-                       double noise, double bias,
+                       double noise, double bias, bool enabled,
                        std::optional<std::string> name) {
              if (misalignment.is_none()) {
                misalignment = py::make_tuple(0.0, 0.0, 0.0);
@@ -50,12 +50,14 @@ void bind_magnetorquer(py::module_ &module) {
                  hardware::Magnetorquer(
                      read_fixed<3>(position, "position"),
                      read_fixed<3>(orientation, "orientation"), max_dipole,
-                     read_fixed<3>(misalignment, "misalignment"), noise, bias),
+                     read_fixed<3>(misalignment, "misalignment"), noise, bias,
+                     enabled),
                  std::move(name));
            }),
            py::arg("position"), py::arg("orientation"), py::arg("max_dipole"),
            py::arg("misalignment") = py::none(), py::arg("noise") = 0.0,
-           py::arg("bias") = 0.0, py::arg("name") = std::nullopt)
+           py::arg("bias") = 0.0, py::arg("enabled") = true,
+           py::arg("name") = std::nullopt)
       .def_readwrite("name", &BoundMagnetorquer::name)
       .def_property(
           "position",
@@ -111,6 +113,12 @@ void bind_magnetorquer(py::module_ &module) {
             }
             self.native.bias = value;
           })
+      .def_property(
+          "enabled",
+          [](const BoundMagnetorquer &self) { return self.native.enabled; },
+          [](BoundMagnetorquer &self, bool value) {
+            self.native.enabled = value;
+          })
       .def("__eq__",
            [](const BoundMagnetorquer &left, const BoundMagnetorquer &right) {
              return left.native.position == right.native.position &&
@@ -118,6 +126,7 @@ void bind_magnetorquer(py::module_ &module) {
                     (left.native.max_dipole == right.native.max_dipole) &&
                     left.native.misalignment == right.native.misalignment &&
                     (left.native.noise == right.native.noise) &&
-                    (left.native.bias == right.native.bias);
+                    (left.native.bias == right.native.bias) &&
+                    (left.native.enabled == right.native.enabled);
            });
 }
