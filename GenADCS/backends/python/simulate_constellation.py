@@ -9,6 +9,7 @@ import math
 from numba import njit
 import numpy as np
 
+from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.validation import validate_simulation_config
@@ -199,16 +200,47 @@ def simulate_constellation(
     dynamics: DynamicsConfig | Sequence[DynamicsConfig],
     states: Sequence[State],
     solver: CoupledSolver | Solver,
+    backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
 ) -> SimulationResult:
-    """Simulate a constellation of satellites synchronously in Numba (Python backend).
+    """Simulate a constellation of satellites synchronously.
 
     ``satellites`` and ``dynamics`` may each be a single instance (broadcast to
-    all spacecraft) or a sequence matching ``states``.  All satellites share
-    ``environment.planetary_body``, ``epoch_jd``, and the ``CoupledRK4Propagator``
-    time grid, and advance together step by step inside a single ``@njit`` loop.
+    all spacecraft) or a sequence matching ``states``.  ``backend`` may be
+    ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
     """
+    backend = normalize_backend(backend)
+    if backend == "C":
+        from GenADCS.backends.cpp.simulate_constellation import (
+            simulate_constellation as cpp_simulate_constellation,
+        )
+
+        return cpp_simulate_constellation(
+            satellites,
+            environment,
+            dynamics,
+            states,
+            solver,
+            backend=backend,
+            resultsformat=resultsformat,
+            seed=seed,
+        )
+    if backend == "Rust":
+        from GenADCS.backends.rust.simulate_constellation import (
+            simulate_constellation as rust_simulate_constellation,
+        )
+
+        return rust_simulate_constellation(
+            satellites,
+            environment,
+            dynamics,
+            states,
+            solver,
+            backend=backend,
+            resultsformat=resultsformat,
+            seed=seed,
+        )
     if isinstance(solver, Solver):
         if solver.coupled is None:
             raise TypeError("simulate_constellation requires a CoupledSolver with CoupledRK4Propagator")

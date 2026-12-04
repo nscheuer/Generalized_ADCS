@@ -68,6 +68,7 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(propagators_py::integrate_rk4, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::integrate_dop853, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::simulate_coupled, m)?)?;
+    m.add_function(wrap_pyfunction!(propagators_py::simulate_constellation_coupled, m)?)?;
     m.add_function(wrap_pyfunction!(
         attitude_propagators::rk4_attitude_propagator_py::rk4_attitude_step,
         m

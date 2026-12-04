@@ -55,4 +55,19 @@ SeparateSimulation simulate_coupled(
     bool adaptive, double rtol, Vector atol, double max_step, double min_step,
     bool progress, std::size_t chunk_steps,
     ControlLoopContext *ctrl_ctx = nullptr);
+/// Per-satellite configuration for synchronous constellation propagation.
+struct ConstellationMember {
+  Eigen::VectorXd initial;
+  Runtime runtime;
+  std::vector<omni::hardware::Sensor> sensors;
+  const omni::hardware::estimator::AttitudeEstimator *estimator = nullptr;
+  int sensor_every = 0;
+  std::uint64_t seed = 0;
+  ControlLoopContext *ctrl_ctx = nullptr;
+};
+/// Run a coupled RK4 constellation simulation, stepping all satellites together at each step.
+std::vector<SeparateSimulation> simulate_constellation_coupled(
+    std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
+    int record_every, std::set<std::string> fields,
+    bool progress = false, std::size_t chunk_steps = 500);
 } // namespace omni::propagation

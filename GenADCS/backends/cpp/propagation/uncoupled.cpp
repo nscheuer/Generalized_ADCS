@@ -7,6 +7,7 @@
 #include "../environment/native_models.hpp"
 #include "../helpers/math/time/conversions.hpp"
 
+#include "coupled_propagators/coupled_rk4_propagator.hpp"
 #include "coupled_propagators/integrate.hpp"
 #include <numeric>
 #include <algorithm>
@@ -413,5 +414,153 @@ SeparateSimulation simulate_coupled(
     }
   }
   return {std::move(trajectory.times), std::move(states), std::move(sampler.output)};
+}
+
+std::vector<SeparateSimulation> simulate_constellation_coupled(
+    std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
+    int record_every, std::set<std::string> fields,
+    bool progress, std::size_t chunk_steps) {
+  if (members.empty())
+    throw std::invalid_argument("constellation must contain at least one satellite");
+  if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
+      record_every < 1 || chunk_steps == 0)
+    throw std::invalid_argument("invalid constellation simulation interval");
+
+  int stride = record_every;
+  for (const auto &m : members) {
+    if (m.sensor_every < 0 || (m.ctrl_ctx && m.ctrl_ctx->active && m.sensor_every < 1))
+      throw std::invalid_argument("invalid sensor_every for constellation member");
+    if (m.sensor_every > 0) stride = std::gcd(stride, m.sensor_every);
+    if (m.ctrl_ctx && m.ctrl_ctx->active) {
+      if (m.ctrl_ctx->obc_every > 0) stride = std::gcd(stride, m.ctrl_ctx->obc_every);
+      if (m.ctrl_ctx->adcs_sm_every > 0) stride = std::gcd(stride, m.ctrl_ctx->adcs_sm_every);
+    }
+  }
+
+  const Eigen::Index alloc_rows =
+      static_cast<Eigen::Index>(std::ceil(tf / (dt * stride))) + 2;
+  const std::size_t n_sats = members.size();
+
+  std::vector<SimulationSampler> samplers;
+  samplers.reserve(n_sats);
+  std::vector<Vector> states;
+  states.reserve(n_sats);
+  std::vector<std::vector<Vector>> recorded_states(n_sats);
+  std::vector<long long> last_ticks(n_sats, -1);
+
+  for (std::size_t s = 0; s < n_sats; ++s) {
+    auto &m = members[s];
+    if (m.ctrl_ctx && m.ctrl_ctx->active) {
+      m.ctrl_ctx->allocate(alloc_rows, m.runtime.wheel_commands.size(),
+                           m.runtime.dipole_commands.size(), fields);
+    }
+    samplers.emplace_back(m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields);
+    samplers.back().allocate(alloc_rows);
+    Vector y = m.initial;
+    project(y, m.runtime);
+    states.push_back(std::move(y));
+    recorded_states[s].reserve(static_cast<std::size_t>(alloc_rows));
+  }
+
+  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
+  double remainder = tf - full_steps * dt;
+  if (remainder <= 1e-12 * std::max(1.0, tf)) remainder = 0.0;
+  const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
+
+  std::vector<double> times;
+  times.reserve(static_cast<std::size_t>(alloc_rows));
+  times.push_back(0.0);
+
+  Eigen::Index row = 0;
+  for (std::size_t s = 0; s < n_sats; ++s) {
+    auto &m = members[s];
+    if (m.ctrl_ctx && m.ctrl_ctx->active) {
+      m.ctrl_ctx->on_init(states[s], epoch, dt, m.sensor_every, m.runtime, samplers[s]);
+      m.ctrl_ctx->record_row(0, states[s], epoch, m.runtime);
+    } else {
+      samplers[s].sample(states[s], 0.0, 0);
+    }
+    last_ticks[s] = 0;
+    samplers[s].record(0);
+    recorded_states[s].push_back(states[s]);
+  }
+  ++row;
+
+  const auto started = std::chrono::steady_clock::now();
+  std::size_t reported = 0;
+  for (std::size_t step = 0; step < total_steps; ++step) {
+    const double elapsed = static_cast<double>(step) * dt;
+    const double h = (step == full_steps) ? remainder : dt;
+    const double jd_step = epoch + elapsed / 86400.0;
+    const double next_time = std::min(static_cast<double>(step + 1) * dt, tf);
+    const bool recorded = ((step + 1) % static_cast<std::size_t>(stride) == 0) || (step + 1 == total_steps);
+
+    for (std::size_t s = 0; s < n_sats; ++s) {
+      auto &m = members[s];
+      states[s] = rk4_step(states[s], jd_step, h, m.runtime);
+
+      long long tick = 0;
+      bool is_sensor_grid = false;
+      if (m.sensor_every > 0) {
+        const double position = next_time / (dt * m.sensor_every);
+        tick = static_cast<long long>(std::llround(position));
+        is_sensor_grid = std::abs(position - static_cast<double>(tick)) <= 1e-9;
+      }
+      const bool sensor_tick = is_sensor_grid && (tick != last_ticks[s]) &&
+                               (next_time <= static_cast<double>(full_steps) * dt + 1e-9);
+      if (sensor_tick) last_ticks[s] = tick;
+
+      if (m.ctrl_ctx && m.ctrl_ctx->active) {
+        const double step_pos = next_time / dt;
+        const auto completed = static_cast<std::size_t>(std::llround(step_pos));
+        if (std::abs(step_pos - static_cast<double>(completed)) <= 1e-9) {
+          m.ctrl_ctx->on_step_pre_record(
+              states[s], completed, full_steps, dt, epoch, m.sensor_every,
+              sensor_tick, m.runtime, samplers[s]);
+        }
+      } else if (sensor_tick) {
+        samplers[s].sample(states[s], next_time, static_cast<std::uint64_t>(tick));
+      }
+
+      if (recorded) {
+        if (is_sensor_grid) samplers[s].record(row);
+        if (m.ctrl_ctx && m.ctrl_ctx->active) {
+          m.ctrl_ctx->record_row(row, states[s], epoch + next_time / 86400.0, m.runtime);
+        }
+        recorded_states[s].push_back(states[s]);
+      }
+    }
+    if (recorded) {
+      times.push_back(next_time);
+      ++row;
+    }
+    if (progress && ((step + 1) - reported >= chunk_steps || step + 1 == total_steps)) {
+      const double seconds = std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - started).count();
+      std::cerr << "\rRunning C++ constellation (" << n_sats << " sats): "
+                << (step + 1) << "/" << total_steps
+                << " steps (" << (step + 1) / std::max(seconds, 1e-9)
+                << " step/s)" << std::flush;
+      reported = step + 1;
+    }
+  }
+  if (progress) std::cerr << '\n';
+  if (!times.empty()) times.back() = tf;
+
+  std::vector<SeparateSimulation> out;
+  out.reserve(n_sats);
+  for (std::size_t s = 0; s < n_sats; ++s) {
+    Eigen::MatrixXd mat(recorded_states[s].size(), members[s].initial.size());
+    for (Eigen::Index r = 0; r < mat.rows(); ++r) mat.row(r) = recorded_states[s][r].transpose();
+    for (auto &[name, values] : samplers[s].output) values.conservativeResize(row, Eigen::NoChange);
+    if (members[s].ctrl_ctx && members[s].ctrl_ctx->active) {
+      for (auto &[k, v] : members[s].ctrl_ctx->output) {
+        v.conservativeResize(row, Eigen::NoChange);
+        samplers[s].output[k] = std::move(v);
+      }
+    }
+    out.emplace_back(times, std::move(mat), std::move(samplers[s].output));
+  }
+  return out;
 }
 } // namespace omni::propagation

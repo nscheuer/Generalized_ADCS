@@ -54,7 +54,10 @@ from GenADCS.backends.shared.plotting import AltitudePlot, ForcePlot, plot
 from GenADCS.backends.shared.viewer import viewer
 
 
-def main(show: bool = True):
+BACKEND = "C"  # "Python", "C", or "Rust"
+
+
+def main(backend: str = BACKEND, show: bool = True):
     earth = Earth()
     mu = earth.gravitational_parameter
     r0 = 6_378_137.0 + 300_000.0  # 300 km circular LEO
@@ -149,6 +152,7 @@ def main(show: bool = True):
         dynamics,
         [leader_state, follower_state],
         solver,
+        backend=backend,
         resultsformat=ResultsFormat(
             N=10,
             satellite_position=True,

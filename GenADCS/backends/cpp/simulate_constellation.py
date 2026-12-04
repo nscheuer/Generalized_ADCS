@@ -1,0 +1,166 @@
+"""Constellation simulation entry point for the C++ backend."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+
+import numpy as np
+
+from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.validation import validate_simulation_config
+
+from .simulate import _as_cpp_adcs, simulate as _cpp_simulate
+
+__all__ = ["simulate_constellation"]
+
+_DIAGNOSTIC_FIELDS = (
+    "estimated_attitude", "estimated_rate", "estimated_covariance",
+    "estimated_attitude_covariance", "estimated_rate_covariance",
+    "estimated_sensor_biases", "estimated_inertia",
+    "estimated_residual_dipole", "estimated_external_torque",
+    "measurement_innovation", "measurement_innovation_covariance",
+    "normalized_innovation_squared", "normalized_estimation_error_squared",
+    "measurement_residual", "kalman_gain",
+    "obc_mode", "adcs_mode", "adcs_goal",
+    "goal_attitude", "goal_rate",
+    "feedforward_torque", "feedforward_attitude", "feedforward_rate",
+    "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
+)
+
+
+def _normalize_inputs(
+    satellites,
+    dynamics,
+    states: Sequence,
+) -> tuple[list, list, list]:
+    state_list = list(states)
+    if not state_list:
+        raise ValueError("states must be a nonempty sequence of State instances")
+    n_sats = len(state_list)
+
+    if isinstance(satellites, Sequence) and not isinstance(satellites, (str, bytes)):
+        sat_list = list(satellites)
+        if len(sat_list) != n_sats:
+            raise ValueError(f"expected {n_sats} satellites to match states, got {len(sat_list)}")
+    else:
+        sat_list = [satellites] * n_sats
+
+    if isinstance(dynamics, Sequence) and not isinstance(dynamics, (str, bytes)):
+        dyn_list = list(dynamics)
+        if len(dyn_list) != n_sats:
+            raise ValueError(f"expected {n_sats} dynamics configs to match states, got {len(dyn_list)}")
+    else:
+        dyn_list = [dynamics] * n_sats
+
+    return sat_list, dyn_list, state_list
+
+
+def simulate_constellation(
+    satellites,
+    environment,
+    dynamics,
+    states: Sequence,
+    solver,
+    backend: str = "C",
+    resultsformat: ResultsFormat | None = None,
+    seed: int | np.integer = 0,
+) -> SimulationResult:
+    """Simulate a constellation of satellites synchronously in C++."""
+    backend = normalize_backend(backend)
+    if backend != "C":
+        raise ValueError(f"expected C backend, got {backend!r}")
+
+    sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
+    epoch_jd = float(state_list[0].orbit.julian_date)
+    for idx, st in enumerate(state_list):
+        if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
+            raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
+
+    for sat in sat_list:
+        validate_simulation_config(sat, "C")
+
+    if resultsformat is None:
+        resultsformat = ResultsFormat()
+    for sat in sat_list:
+        est = getattr(getattr(sat, "adcs", None), "estimator", None)
+        if est is not None and est.record:
+            resultsformat = replace(resultsformat, **{name: True for name in est.record})
+
+    base_seed = int(seed)
+    is_solver = type(solver).__name__ == "Solver"
+    coupled_solver = solver.coupled if is_solver else solver
+    separate = is_solver and getattr(solver, "coupled", None) is None
+
+    if not separate and coupled_solver is not None and type(coupled_solver.propagator).__name__ == "CoupledRK4Propagator":
+        from .propagation._separate import simulate_constellation_coupled
+        from .propagation.coupled_propagators._coupled_dynamics import _prepare
+        from .propagation.coupled_propagators._state_layout import pack_state
+
+        dt = float(coupled_solver.propagator.dt)
+        tf = float(coupled_solver.tf)
+        diagnostic_fields = {name for name in _DIAGNOSTIC_FIELDS if getattr(resultsformat, name)}
+
+        initials, runtimes, adcss, seeds, obcs = [], [], [], [], []
+        for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+            rt = _prepare(sat, environment, dyn)
+            initials.append(pack_state(st, rt.wheel_commands.size))
+            runtimes.append(rt)
+            adcss.append(_as_cpp_adcs(sat.adcs))
+            seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF)
+            obcs.append(getattr(sat, "obc", None))
+
+        raw_results = simulate_constellation_coupled(
+            initials,
+            epoch_jd,
+            dt,
+            tf,
+            resultsformat.N,
+            runtimes,
+            adcss,
+            seeds,
+            diagnostic_fields,
+            bool(coupled_solver.progress),
+            int(coupled_solver.progress_chunk_steps),
+            obcs,
+        )
+
+        interval = dt * resultsformat.N
+        sat_results: dict[str, SatelliteResult] = {}
+        for i, ((sat, dyn), (times, vectors, sensor_rows)) in enumerate(zip(zip(sat_list, dyn_list), raw_results)):
+            times_arr = np.asarray(times, dtype=float)
+            vectors_arr = np.asarray(vectors, dtype=float)
+            on_grid = np.abs(times_arr / interval - np.round(times_arr / interval)) < 1e-9
+            s_rows = {name: values[on_grid] for name, values in sensor_rows.items()} if sensor_rows else None
+            single = (
+                record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "C")
+                if s_rows is None
+                else record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "C", s_rows)
+            )
+            sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
+
+        return SimulationResult(
+            epoch_jd=epoch_jd,
+            N=resultsformat.N,
+            backend="C",
+            satellites=sat_results,
+        )
+
+    # Fallback for adaptive DOP853 or split Solver
+    sat_results = {}
+    for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+        sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF
+        single = _cpp_simulate(
+            sat, environment, dyn, st, solver, backend="C", resultsformat=resultsformat, seed=sat_seed,
+        )
+        sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
+
+    return SimulationResult(
+        epoch_jd=epoch_jd,
+        N=resultsformat.N,
+        backend="C",
+        satellites=sat_results,
+    )

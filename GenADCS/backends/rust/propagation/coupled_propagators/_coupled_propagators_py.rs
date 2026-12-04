@@ -281,3 +281,230 @@ pub(super) fn simulate_coupled(
     }
     Ok((times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py(py))
 }
+
+#[pyfunction]
+#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004418e14))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn simulate_constellation_coupled(
+    py: Python<'_>,
+    ys: Vec<&PyAny>,
+    jd: f64,
+    dt: f64,
+    tf: f64,
+    record_every: usize,
+    sensor_everys: Vec<usize>,
+    runtimes: Vec<&PyAny>,
+    sensorss: Vec<&PyAny>,
+    environment: &PyAny,
+    seeds: Vec<u64>,
+    estimators: Vec<Option<&PyAny>>,
+    nees: bool,
+    progress: bool,
+    progress_chunk_steps: usize,
+    adcss: Option<Vec<Option<&PyAny>>>,
+    obcs: Option<Vec<Option<&PyAny>>>,
+    ctrl_log_flags: u32,
+    mu: f64,
+) -> PyResult<PyObject> {
+    let n_sats = ys.len();
+    if n_sats == 0 {
+        return Err(PyValueError::new_err("constellation must contain at least one satellite"));
+    }
+    if runtimes.len() != n_sats
+        || sensorss.len() != n_sats
+        || seeds.len() != n_sats
+        || estimators.len() != n_sats
+        || sensor_everys.len() != n_sats
+    {
+        return Err(PyValueError::new_err("constellation argument lengths must match"));
+    }
+    if !dt.is_finite() || dt <= 0.0 || !tf.is_finite() || tf < 0.0 || record_every == 0 {
+        return Err(PyValueError::new_err("invalid constellation simulation interval"));
+    }
+
+    let adcs_list = adcss.unwrap_or_else(|| vec![None; n_sats]);
+    let obc_list = obcs.unwrap_or_else(|| vec![None; n_sats]);
+    if adcs_list.len() != n_sats || obc_list.len() != n_sats {
+        return Err(PyValueError::new_err("adcss/obcs lengths must match"));
+    }
+
+    let mut state_vecs = Vec::with_capacity(n_sats);
+    let mut samplers = Vec::with_capacity(n_sats);
+    let mut rt_vec = Vec::with_capacity(n_sats);
+    let mut ctrl_ctxs = Vec::with_capacity(n_sats);
+    let mut obc_everys = Vec::with_capacity(n_sats);
+
+    for i in 0..n_sats {
+        let y = numbers(py, ys[i])?;
+        let (sampler, runtime) = build_sampler_and_runtime(
+            py,
+            jd,
+            runtimes[i],
+            sensorss[i],
+            environment,
+            seeds[i],
+            estimators[i],
+            nees,
+            false,
+        )?;
+        runtime.validate().map_err(PyValueError::new_err)?;
+        let expected = runtime.state_len();
+        if y.len() != expected {
+            return Err(PyValueError::new_err(format!(
+                "coupled state must contain {expected} values"
+            )));
+        }
+        let sensor_interval = dt * sensor_everys[i] as f64;
+        let obc_every: usize = obc_list[i]
+            .filter(|o| !o.is_none())
+            .and_then(|o| o.getattr("N").ok())
+            .and_then(|v| v.extract::<usize>().ok())
+            .unwrap_or(0);
+        let obc_interval = dt * obc_every as f64;
+        let ctrl_ctx = build_control_loop_context(
+            py,
+            &sampler,
+            &runtime,
+            adcs_list[i],
+            obc_list[i],
+            jd,
+            sensor_interval,
+            obc_interval,
+            ctrl_log_flags,
+            mu,
+        )?;
+        state_vecs.push(y);
+        samplers.push(sampler);
+        rt_vec.push(runtime);
+        ctrl_ctxs.push(ctrl_ctx);
+        obc_everys.push(obc_every);
+    }
+
+    let full = (tf / dt).floor() as usize;
+    let mut remainder = tf - full as f64 * dt;
+    if remainder <= 1e-12_f64 * tf.max(1.0) {
+        remainder = 0.0;
+    }
+    let total_steps = full + usize::from(remainder > 0.0);
+
+    let result = py.allow_threads(move || -> Result<_, IntegrationError<PyErr>> {
+        let mut times = vec![0.0_f64];
+        let mut recorded_states: Vec<Vec<Vec<f64>>> = (0..n_sats).map(|_| Vec::new()).collect();
+
+        for s in 0..n_sats {
+            let sensor_every = sensor_everys[s];
+            let obc_every = obc_everys[s];
+            let sensor_interval = dt * sensor_every as f64;
+            let obc_interval = dt * obc_every as f64;
+            let on_obc = obc_every > 0;
+            let on_sensor = sensor_every > 0;
+            if let Some(ctx) = ctrl_ctxs[s].as_mut() {
+                if on_obc || on_sensor {
+                    ctx.step_state_machines(0.0, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor);
+                }
+            }
+            if on_sensor {
+                samplers[s]
+                    .sample(&state_vecs[s], 0.0, 0, &mut rt_vec[s])
+                    .map_err(IntegrationError::Native)?;
+                if let Some(ctx) = ctrl_ctxs[s].as_mut() {
+                    ctx.step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
+                        .map_err(IntegrationError::Native)?;
+                }
+            }
+            samplers[s].record(on_sensor);
+            if let Some(ctx) = ctrl_ctxs[s].as_mut() {
+                ctx.record(on_sensor);
+            }
+            recorded_states[s].push(state_vecs[s].clone());
+            let _ = (sensor_interval, obc_interval);
+        }
+
+        let started = std::time::Instant::now();
+        let mut reported = 0usize;
+        for step in 0..total_steps {
+            let elapsed = step as f64 * dt;
+            let h = if step == full { remainder } else { dt };
+            let jd_step = jd + elapsed / 86_400.0;
+            let t = ((step + 1) as f64 * dt).min(tf);
+            let recorded = (step + 1) % record_every == 0 || step + 1 == total_steps;
+
+            for s in 0..n_sats {
+                state_vecs[s] = rk4_vec(&state_vecs[s], jd_step, h, &rt_vec[s])
+                    .map_err(IntegrationError::Native)?;
+                let sensor_every = sensor_everys[s];
+                let obc_every = obc_everys[s];
+                let sensor_interval = dt * sensor_every as f64;
+                let obc_interval = dt * obc_every as f64;
+                let on_obc = obc_every > 0
+                    && (t / obc_interval - (t / obc_interval).round()).abs() < 1e-9;
+                let on_sensor = sensor_every > 0
+                    && (t / sensor_interval - (t / sensor_interval).round()).abs() < 1e-9;
+                if let Some(ctx) = ctrl_ctxs[s].as_mut() {
+                    if on_obc || on_sensor {
+                        ctx.step_state_machines(t, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor);
+                    }
+                }
+                if on_sensor {
+                    let tick = (t / sensor_interval).round() as u64;
+                    samplers[s]
+                        .sample(&state_vecs[s], t, tick, &mut rt_vec[s])
+                        .map_err(IntegrationError::Native)?;
+                    if let Some(ctx) = ctrl_ctxs[s].as_mut() {
+                        ctx.step_control(t, &state_vecs[s], &samplers[s], &mut rt_vec[s])
+                            .map_err(IntegrationError::Native)?;
+                    }
+                }
+                if recorded {
+                    samplers[s].record(on_sensor);
+                    if let Some(ctx) = ctrl_ctxs[s].as_mut() {
+                        ctx.record(on_sensor);
+                    }
+                    recorded_states[s].push(state_vecs[s].clone());
+                }
+            }
+            if recorded {
+                times.push(t);
+            }
+            if (step + 1) % 256 == 0 {
+                Python::with_gil(|py| py.check_signals()).map_err(IntegrationError::Callback)?;
+            }
+            if progress && ((step + 1) - reported >= progress_chunk_steps || step + 1 == total_steps) {
+                let secs = started.elapsed().as_secs_f64().max(1e-9);
+                eprint!(
+                    "\rRunning Rust constellation ({} sats): {}/{} steps ({:.0} step/s)",
+                    n_sats,
+                    step + 1,
+                    total_steps,
+                    (step + 1) as f64 / secs
+                );
+                reported = step + 1;
+            }
+        }
+        if progress {
+            eprintln!();
+        }
+        if let Some(last) = times.last_mut() {
+            *last = tf;
+        }
+        Ok((times, recorded_states, samplers, ctrl_ctxs))
+    });
+
+    let (times, recorded_states, samplers, ctrl_ctxs) = result.map_err(integration_error)?;
+    let out = pyo3::types::PyList::empty(py);
+    for s in 0..n_sats {
+        let states = &recorded_states[s];
+        let width = states.first().map_or(0, Vec::len);
+        let array = Array2::from_shape_vec(
+            (states.len(), width),
+            states.iter().flat_map(|v| v.iter().copied()).collect(),
+        )
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let samples_dict = sampler_to_pydict(py, &samplers[s])?;
+        if let Some(ctx) = ctrl_ctxs[s].as_ref() {
+            attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
+        }
+        out.append((times.clone().into_pyarray(py), array.into_pyarray(py), samples_dict))?;
+    }
+    Ok(out.into_py(py))
+}

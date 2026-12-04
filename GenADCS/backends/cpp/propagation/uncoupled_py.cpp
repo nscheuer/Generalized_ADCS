@@ -687,6 +687,50 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("max_step"), py::arg("min_step"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none());
+  module.def("simulate_constellation_coupled",
+      [](std::vector<Eigen::VectorXd> initials, double epoch,
+         double dt, double tf, int record_every, py::list runtimes,
+         py::list adcss, std::vector<std::uint64_t> seeds, std::set<std::string> fields,
+         bool progress, std::size_t chunk_steps, py::list obcs) {
+        if (chunk_steps == 0)
+          throw py::value_error("progress_chunk_steps must be positive");
+        const std::size_t n_sats = initials.size();
+        if (runtimes.size() != n_sats || adcss.size() != n_sats ||
+            seeds.size() != n_sats || obcs.size() != n_sats)
+          throw py::value_error("constellation argument lengths must match");
+        std::vector<omni::propagation::ConstellationMember> members;
+        members.reserve(n_sats);
+        std::vector<std::unique_ptr<omni::environment::DE421>> own_ephs(n_sats);
+        std::vector<std::unique_ptr<omni::propagation::ControlLoopContext>> ctrl_ctxs(n_sats);
+        for (std::size_t i = 0; i < n_sats; ++i) {
+          omni::propagation::ConstellationMember m;
+          m.initial = std::move(initials[i]);
+          m.runtime = omni::propagation::runtime_from_python(runtimes[i]);
+          py::object adcs = py::reinterpret_borrow<py::object>(adcss[i]);
+          py::object obc = py::reinterpret_borrow<py::object>(obcs[i]);
+          for (py::handle sensor : adcs.attr("sensors"))
+            m.sensors.push_back(as_sensor(sensor));
+          const py::object estimator_object = adcs.attr("estimator");
+          m.estimator = estimator_object.is_none() ? nullptr :
+              estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
+          ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
+              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors, own_ephs[i]));
+          m.ctrl_ctx = ctrl_ctxs[i].get();
+          m.sensor_every =
+              (m.sensors.empty() && m.estimator == nullptr && !m.ctrl_ctx->active)
+                  ? 0
+                  : adcs.attr("N").cast<int>();
+          m.seed = seeds[i];
+          members.push_back(std::move(m));
+        }
+        py::gil_scoped_release release;
+        return omni::propagation::simulate_constellation_coupled(
+            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps);
+      }, py::arg("initials"), py::arg("initial_julian_date"),
+      py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtimes"),
+      py::arg("adcss"), py::arg("seeds"), py::arg("fields"),
+      py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
+      py::arg("obcs") = py::list());
   module.def("integrate_separate_reference",
              [](const Eigen::VectorXd &initial, double mu, double epoch,
                 double dt, double tf, int record_every,
