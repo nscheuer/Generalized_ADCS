@@ -1,0 +1,153 @@
+@startuml
+' High-level simulation configuration breakdown: minimally required (green)
+' vs optional (yellow) components passed to simulate().
+' Source: GenADCS/__init__.py, GenADCS/backends/python/simulate.py,
+'         hardware/, environment/, dynamics/, state/, solver/, shared/simulationresult/
+left to right direction
+hide empty members
+hide circle
+
+skinparam class {
+  BackgroundColor<<required>> #d4edda
+  BorderColor<<required>> #28a745
+  HeaderBackgroundColor<<required>> #c3e6cb
+  FontColor<<required>> #1f2328
+  AttributeFontColor<<required>> #1f2328
+  StereotypeFontColor<<required>> #155724
+
+  BackgroundColor<<optional>> #fff3cd
+  BorderColor<<optional>> #d39e00
+  HeaderBackgroundColor<<optional>> #ffeeba
+  FontColor<<optional>> #1f2328
+  AttributeFontColor<<optional>> #1f2328
+  StereotypeFontColor<<optional>> #856404
+}
+
+' Layer 1
+class Satellite <<required>> {
+  geometry, adcs, obc
+}
+class State <<required>> {
+  attitude, orbit, internal
+}
+class Environment <<required>> {
+  planetary_body, ephemeris,
+  magnetic_field, atmosphere, j_gravity
+}
+class DynamicsConfig <<required>> {
+  forces, torques
+}
+class "CoupledSolver / Solver" as TopSolver <<required>> {
+  tf : float
+  progress : bool
+}
+class ResultsFormat <<optional>> {
+  N (save every N steps)
+  recorded field flags
+}
+
+' Layer 2 & 3: Satellite
+class SatelliteGeometry <<required>> {
+  mass, inertia, center_of_mass
+}
+class "SatellitePanel (0..*)" as SatellitePanel <<optional>> {
+  position, orientation, dimensions, cd, eta_*
+}
+class ADCSSubsystem <<optional>> {
+  N, sensors, actuators, estimator, controller, SM
+}
+class OBCSubsystem <<optional>> {
+  N, OBCStateMachine, FDIR
+}
+
+Satellite *-- SatelliteGeometry
+SatelliteGeometry *-- SatellitePanel
+Satellite *-- ADCSSubsystem
+Satellite *-- OBCSubsystem
+
+' Layer 2: State
+class AttitudeState <<required>> {
+  orientation, rates
+}
+class OrbitalState <<required>> {
+  position, velocity, julian_date
+}
+class InternalState <<optional>> {
+  WheelMomentumState
+}
+
+State *-- AttitudeState
+State *-- OrbitalState
+State *-- InternalState
+
+' Layer 2 & 3: Environment
+class PlanetaryBody <<required>>
+class Earth <<required>> {
+  mu, radius, j2
+}
+class EphemerisModel <<optional>>
+class DE421 <<optional>>
+class MagneticFieldModel <<optional>>
+class "IGRF14 · WMM · CHAOS8" as MagImpl <<optional>>
+class AtmosphericModel <<optional>>
+class NRLMSISE00 <<optional>>
+class JGravityModel <<optional>>
+class "J2 · J3 · J4 · J5 · J6" as JImpl <<optional>>
+
+Environment *-- PlanetaryBody
+PlanetaryBody <|-- Earth
+Environment *-- EphemerisModel
+EphemerisModel <|-- DE421
+Environment *-- MagneticFieldModel
+MagneticFieldModel <|-- MagImpl
+Environment *-- AtmosphericModel
+AtmosphericModel <|-- NRLMSISE00
+Environment *-- JGravityModel
+JGravityModel <|-- JImpl
+
+' Layer 2 & 3: DynamicsConfig
+class OrbitalModels <<optional>> {
+  forces : list
+}
+class AttitudeModels <<optional>> {
+  torques : list
+}
+class "Force Models" as ForceImpl <<optional>> {
+  ZonalForceModel · LunisolarForceModel
+  ProjectedAreaDragForceModel · ProjectedAreaSRPForceModel
+}
+class "Torque Models" as TorqueImpl <<optional>> {
+  StaticGravityGradientModel · StaticResidualDipoleModel
+  ProjectedAreaDragTorqueModel · ProjectedAreaSRPTorqueModel
+}
+
+DynamicsConfig *-- OrbitalModels
+OrbitalModels *-- ForceImpl
+DynamicsConfig *-- AttitudeModels
+AttitudeModels *-- TorqueImpl
+
+' Layer 2 & 3: Solver / Propagators
+class CoupledSolver <<required>>
+class OrbitalSolver <<required>>
+class AttitudeSolver <<required>>
+class "Coupled Propagators" as CoupledProps <<required>> {
+  CoupledRK4Propagator
+  CoupledDOP853Propagator
+}
+class "Orbital Propagators" as OrbitalProps <<required>> {
+  KeplerianOrbitalPropagator
+  SGP4OrbitalPropagator
+}
+class "Attitude Propagators" as AttitudeProps <<required>> {
+  RK4AttitudePropagator
+  ReferenceAttitudePropagator
+  AdaptiveRK45AttitudePropagator
+}
+
+TopSolver <|-- CoupledSolver
+CoupledSolver *-- CoupledProps
+TopSolver *-- OrbitalSolver
+OrbitalSolver *-- OrbitalProps
+TopSolver *-- AttitudeSolver
+AttitudeSolver *-- AttitudeProps
+@enduml

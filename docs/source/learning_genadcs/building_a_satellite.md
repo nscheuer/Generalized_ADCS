@@ -4,9 +4,25 @@ A `Satellite` has three parts:
 
 | Part | Class | Holds |
 |---|---|---|
-| Body | `SatelliteGeometry` | mass, inertia, center of mass, and the outer panels used by drag and solar-pressure models |
-| ADCS | `ADCSSubsystem` | sensors, reaction wheels, magnetorquers, the estimator, the controller, and an optional ADCS state machine |
-| OBC | `OBCSubsystem` (optional) | the mission state machine and FDIR; see {doc}`state_machines` |
+| Body | `SatelliteGeometry` | mass, inertia, center of mass, and `SatellitePanel` outer surfaces used by drag and solar-pressure models |
+| ADCS | `ADCSSubsystem` | sensors, reaction wheels, magnetorquers, thrusters, the attitude estimator, the controller, and an optional `ADCSStateMachine` |
+| OBC | `OBCSubsystem` (optional) | the mission-level `OBCStateMachine` and `FDIR`; see {doc}`state_machines` |
+
+```{image} /_static/diagrams/building_a_satellite-light.svg
+:class: only-light
+:alt: Zoomed-in class diagram of Satellite, showing SatelliteGeometry with SatellitePanel, ADCSSubsystem with sensors, actuators, AttitudeEstimator, Controller (including AttitudeController's 4-stage Feedforward/Feedback/Allocator/Desaturation pipeline) and ADCSStateMachine, and OBCSubsystem with OBCStateMachine, Mode, Transition, Trigger subclasses, and FDIR.
+```
+
+```{image} /_static/diagrams/building_a_satellite-dark.svg
+:class: only-dark
+:alt: Zoomed-in class diagram of Satellite, showing SatelliteGeometry with SatellitePanel, ADCSSubsystem with sensors, actuators, AttitudeEstimator, Controller (including AttitudeController's 4-stage Feedforward/Feedback/Allocator/Desaturation pipeline) and ADCSStateMachine, and OBCSubsystem with OBCStateMachine, Mode, Transition, Trigger subclasses, and FDIR.
+```
+
+## Structure in detail
+
+- **Body (`SatelliteGeometry`).** Only `mass` and `inertia` are required. Add `SatellitePanel` entries when flying with aerodynamic drag or solar radiation pressure models (`ProjectedAreaDrag*`, `ProjectedAreaSRP*`).
+- **ADCS (`ADCSSubsystem`).** Holds the hardware lists (`sensors`, `reaction_wheels`, `magnetorquers`, `thrusters`), an optional `AttitudeEstimator` (such as `AttitudeMEKF`, `AttitudeEKF`, or `AttitudeBatchedUKF`), and either a single `Controller` (`BDot`, `BCross`, `Lovera`, `MagSpin`, `Wisniewski`, or the 4-stage `AttitudeController` combining `Feedforward`, `Feedback`, `Allocator`, and `Desaturation`) or an `ADCSStateMachine` of `ADCSMode`s.
+- **OBC (`OBCSubsystem`).** Optional mission supervisor running every `obc.N` steps. Its `OBCStateMachine` switches `Mode`s via `Transition` triggers (`Telecommand`, `InFOV`, `Completion`, `After`, `FDIRTriggered`), while `FDIR` monitors faults such as `AngularRateMonitor`.
 
 Forces and torques from the environment are **not** part of the satellite.
 They go in `DynamicsConfig(forces=[...], torques=[...])`, so the same
@@ -46,7 +62,7 @@ estimated final rate: 0.0085 rad/s
 - **Sensor arguments** are, in order: position, orientation (quaternion),
   misalignment (quaternion), saturation value, noise covariance (3×3) and bias.
 - **Imports.** The model classes come from `from GenADCS import ...`. Sensors,
-  estimators, controllers and goals are imported from their subpackages under
-  `GenADCS.backends.python.hardware`, as in the example.
+  estimators, controllers, goals, and OBC classes are imported from their
+  subpackages under `GenADCS.backends.python.hardware`, as in the example.
 
 For every constructor argument, see the {doc}`hardware API reference </backends/hardware/index>`.

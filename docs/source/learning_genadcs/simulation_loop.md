@@ -1,29 +1,81 @@
-# The simulation loop
+# Detailed Generalized ADCS loop
 
-Inside `simulate()`, every backend runs the same loop. The physics is
-integrated one step at a time. The ADCS acts on a slower clock, and the
-results are recorded on a third clock that you choose.
+Inside `simulate()`, every backend runs the same multi-rate operational loop.
+The physics is integrated one step at a time, the ADCS sensors, estimator, and
+controller run on a slower flight-computer clock, and `SimulationResult` records
+outputs on a third clock that you choose.
 
-```{image} /_static/diagrams/simulation_loop-light.svg
+```{image} /_static/diagrams/simulation_loop_detailed-light.svg
 :class: only-light
-:alt: Before the first step the control loop is prepared. Each step propagates the state, then on sensor ticks samples sensors and updates the estimator, then runs the state machines and controller, then records a row on record ticks.
+:alt: Detailed Generalized ADCS operational loop showing Environment, Sensors, Estimator, OBC and ADCS State Machines, Controller and Actuators, Coupled or Split Propagators, and SimulationResult recording.
 ```
 
-```{image} /_static/diagrams/simulation_loop-dark.svg
+```{image} /_static/diagrams/simulation_loop_detailed-dark.svg
 :class: only-dark
-:alt: Before the first step the control loop is prepared. Each step propagates the state, then on sensor ticks samples sensors and updates the estimator, then runs the state machines and controller, then records a row on record ticks.
+:alt: Detailed Generalized ADCS operational loop showing Environment, Sensors, Estimator, OBC and ADCS State Machines, Controller and Actuators, Coupled or Split Propagators, and SimulationResult recording.
 ```
 
-The diagram follows the coupled propagators in
-`GenADCS/backends/python/propagation/_control_loop.py`. Its four functions are
-the steps you see above:
+## Setup before step 0
+
+The shared control-loop helpers live in
+`GenADCS/backends/python/propagation/_control_loop.py` and are called by both
+the coupled propagators (`coupled_rk4_propagator.py`,
+`coupled_dop853_propagator.py`) and the split path (`uncoupled.py`):
 
 | Function | When | What it does |
 |---|---|---|
-| `prepare_control_loop` | once | Builds the goal and controller tables, compiles the ADCS and OBC state machines, and sets the initial actuator masks. |
-| `init_control_loop_state` | once | Creates the work arrays and steps both state machines at t = 0. |
-| `step_control_and_sm` | every step | Runs the OBC state machine every `obc.N` steps and the ADCS state machine every `adcs.N` steps, applies sensor and actuator on/off switches, and runs the active controller. |
-| `record_control_row` | on record ticks | Writes the modes, goal and control logs you asked for. |
+| `prepare_control_loop` | once | Builds the `GoalTable` and `ControllerTable`, compiles the ADCS and OBC state-machine runtimes, and records base wheel/MTQ limits. |
+| `init_control_loop_state` | once | Allocates `obc_work`, `adcs_work`, and `ctrl_work`, steps both state machines at `t = 0`, applies initial hardware masks, and syncs actuator enables. |
+| `step_control_and_sm` | on SM / ADCS ticks | Steps the OBC state machine every `obc.N` steps and the ADCS state machine every `adcs.N` steps, applies hardware masks, and runs the active controller. |
+| `record_control_row` | on record ticks | Writes `sm_trace`, goal/feedforward/reference torque logs, and commanded wheel/dipole logs into the output buffers. |
+
+Before entering the main time loop, the propagator also samples sensors, runs
+the estimator, steps the state machines and controller, and records row `0` at
+`t = 0`.
+
+## Step-by-step walkthrough
+
+1. **Propagators & Dynamics (`dt`)** — Each step advances the state vector `y`
+   by `dt` using `DynamicsConfig` forces and torques:
+   - **Coupled path** (`CoupledRK4Propagator`, `CoupledDOP853Propagator`):
+     integrates attitude quaternion, body rates, inertial position, inertial
+     velocity, and reaction-wheel momenta together in one state vector.
+   - **Split path** (`uncoupled.py`): steps attitude (`RK4AttitudePropagator`
+     or `ReferenceAttitudePropagator`) alongside an independent
+     `KeplerianOrbitalPropagator`.
+   Actuator commands (`wheel_commands`, `dipole_commands`) and thruster on/off
+   masks are held constant across the integration step, as on a real flight
+   computer.
+2. **Environment** — `Environment` supplies the central `PlanetaryBody`,
+   optional `EphemerisModel`, `JGravityModel`, `AtmosphericModel`, and
+   `MagneticFieldModel` (such as IGRF-14 or CHAOS-8) used by both the dynamics
+   and sensor/estimator reference models.
+3. **Sensors (every `sensor_every` / `adcs.N` steps)** — `sample_sensors()`
+   evaluates each enabled sensor against the true state and reference fields,
+   applying orientation, misalignment, bias, noise, and field-of-view /
+   occlusion checks.
+4. **Estimator (every `sensor_every` / `adcs.N` steps)** — If an estimator is
+   configured (`AttitudeMEKF`, `AttitudeEKF`, `AttitudeSequentialUKF`,
+   `AttitudeSequentialSRUKF`, `AttitudeBatchedUKF`, or augmented filters
+   `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`, `AugmentedAttitudeSRUKF`),
+   `update_estimator()` or `update_augmented_estimator()` updates `estimate_q`,
+   `estimate_w`, covariance `estimate_p`, and any augmented states.
+5. **State Machines (`obc.N` and `adcs.N` steps)** —
+   - Every `obc.N` steps, `_step_obc_core()` checks FDIR monitors first, then
+     telecommands, `Completion`/`After` timers, and `InFOV` triggers, emitting
+     pending ADCS mode/goal commands and OBC/telecommand hardware masks.
+   - Every `adcs.N` steps, `step_adcs_sm()` applies any pending OBC command and
+     the ADCS timeline, updating the active ADCS mode, pointing goal, and
+     mode hardware masks (`apply_hw_mask` + `sync_actuator_enable`).
+6. **Subsystems & Controller (every `adcs.N` steps)** — `step_controller()`
+   evaluates the active pointing goal (`evaluate_goal`) and computes feedback,
+   feedforward, and wheel desaturation terms, allocating torque across enabled
+   reaction wheels (via pseudo-inverse / null-space projection) and
+   magnetorquers into `wheel_commands` and `dipole_commands`.
+7. **SimulationResult (every `ResultsFormat.N` steps)** — On record ticks (and
+   at the final step), the propagator writes the state row and calls
+   `record_control_row()`. When integration finishes, `simulate()` packages the
+   recorded arrays into a `SimulationResult`.
 
 ## Three clocks
 
@@ -34,7 +86,7 @@ the steps you see above:
 | Recording | `ResultsFormat(N=...)` | `N=20` → every 5 s |
 
 Actuator commands are held constant between ADCS ticks, as on a real flight
-computer. The controller does not command thrusters. An enabled thruster fires
+computer. The controller does not command thrusters: an enabled thruster fires
 at its set thrust until a state machine switches it off.
 
 ## Choosing what to record
@@ -62,6 +114,7 @@ Each switch becomes a field on the result:
 :class: tip
 
 When the satellite has an estimator, the controller acts on the **estimated**
-attitude and rate. Without one, it uses the true state. This is how sensor
-noise and estimator error reach pointing performance.
+attitude and rate (`estimate_q`, `estimate_w`). Without one, it uses the true
+state (`y[0:4]`, `y[4:7]`). This is how sensor noise and estimator error reach
+pointing performance.
 :::

@@ -1,0 +1,21 @@
+@startuml
+' Abstract closed-loop satellite control and operations cycle.
+
+left to right direction
+
+rectangle "<b>Environment</b>\n<size:11>Orbit, Sun, B-field,\natmosphere</size>" as env #e0f2fe
+rectangle "<b>Sensors</b>\n<size:11>Measure attitude, rate,\nB-field, Sun</size>" as sens #d8f3dc
+rectangle "<b>Estimator</b>\n<size:11>Estimate q_hat, omega_hat</size>" as est #f3e8ff
+rectangle "<b>State Machine</b>\n<size:11>Select active mode,\ngoal &amp; controller</size>" as sm #e8eeff
+rectangle "<b>Controller</b>\n<size:11>Compute torque / dipole\ncommands</size>" as ctrl #ffe4e6
+rectangle "<b>Actuators</b>\n<size:11>Reaction wheels,\nmagnetorquers, thrusters</size>" as act #fff1db
+rectangle "<b>Dynamics</b>\n<size:11>Propagate orbit &amp;\nattitude state</size>" as dyn #e6f4f1
+
+env --> sens : true state\n& fields
+sens --> est : sensor\nreadings
+est --> sm : estimated\nstate
+sm --> ctrl : active mode\n& pointing goal
+ctrl --> act : actuator\ncommands
+act --> dyn : applied torques\n& forces
+dyn --> env : updated orbit\n& attitude
+@enduml

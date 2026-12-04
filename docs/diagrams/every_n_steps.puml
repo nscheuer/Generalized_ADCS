@@ -1,0 +1,20 @@
+@startuml
+' Multi-rate N-step execution across integrator, ADCS, OBC, and recording.
+' Source: GenADCS/backends/python/simulate.py,
+'         GenADCS/backends/python/propagation/_control_loop.py,
+'         GenADCS/backends/python/hardware/ADCS_subsystem/adcs_subsystem.py,
+'         GenADCS/backends/python/hardware/OBC_subsystem/obc_subsystem.py
+
+top to bottom direction
+
+rectangle "<b>Step 0 (t = 0)</b>\n<size:11>Init all clocks · OBC + ADCS + Sensors + Est + Ctrl · Save row 0</size>" as t0 #e6f4f1
+rectangle "<b>Step 1 (t = dt)</b>\n<size:11>Integrator only (commands held constant)</size>" as t1 #f1f5f9
+rectangle "<b>Step 2 (t = 2 dt)</b>\n<size:11>Integrator + ADCS tick (adcs.N = 2): Sensors · Estimator · ADCS SM · Controller</size>" as t2 #d8f3dc
+rectangle "<b>Step 3 (t = 3 dt)</b>\n<size:11>Integrator only (commands held constant)</size>" as t3 #f1f5f9
+rectangle "<b>Step 4 (t = 4 dt)</b>\n<size:11>Integrator + OBC tick (obc.N = 4) + ADCS tick (adcs.N = 2) + Save row 1 (ResultsFormat.N = 4)</size>" as t4 #fff1db
+
+t0 --> t1
+t1 --> t2
+t2 --> t3
+t3 --> t4
+@enduml

@@ -1,0 +1,35 @@
+@startuml
+' Full-fidelity Generalized ADCS operational and simulation loop.
+' Source: GenADCS/backends/python/propagation/_control_loop.py,
+'         GenADCS/backends/python/propagation/coupled_propagators/coupled_rk4_propagator.py,
+'         GenADCS/backends/python/propagation/uncoupled.py
+
+left to right direction
+
+rectangle "<b>Environment</b>\n<size:11>PlanetaryBody · Ephemeris\nJGravity · Atmosphere · MagField</size>" as env #e0f2fe
+
+package "ADCS Tick  (every adcs.N)" as adcs_tick #effaf1 {
+  rectangle "<b>Sensors</b>\n<size:11>sample_sensors()\nnoise, bias, occlusion</size>" as sens #d8f3dc
+  rectangle "<b>Estimator</b>\n<size:11>MEKF / EKF / UKF / SRUKF\npredict + correct</size>" as est #f3e8ff
+}
+
+rectangle "<b>State Machines</b>\n<size:11>OBC (FDIR, triggers, timeline)\n-> ADCS (mode, goal, hw masks)</size>" as sm #e8eeff
+
+package "Control & Actuation" as sub_pkg #fff1f2 {
+  rectangle "<b>Controller</b>\n<size:11>Feedforward + Feedback\n+ Allocator + Desaturation</size>" as ctrl #ffe4e6
+  rectangle "<b>Actuators</b>\n<size:11>ReactionWheel · Magnetorquer\nThruster (held between ticks)</size>" as act #fff1db
+}
+
+rectangle "<b>Propagators & Dynamics</b>\n<size:11>DynamicsConfig forces &amp; torques\nCoupled RK4/DOP853 or Split</size>" as prop #e6f4f1
+
+rectangle "<b>SimulationResult</b>\n<size:11>record_control_row() every N_save</size>" as res #f1f5f9
+
+env --> sens
+sens --> est
+est --> sm
+sm --> ctrl
+ctrl --> act
+act --> prop
+prop --> env : next state y(t + dt)
+prop --> res : every N_save
+@enduml

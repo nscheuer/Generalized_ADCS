@@ -1,35 +1,53 @@
 # Solvers and propagators
 
-A **propagator** advances the state by one step. A **solver** holds the
-propagator, the end time and the progress-bar settings. You choose between two
-paths:
+A **propagator** advances the state by one step. A **solver** wraps the
+propagator with the end time `tf` and progress-bar settings. GenADCS provides
+two integration paths:
 
-- **Coupled**: orbit and attitude are integrated together in one state vector.
-  Use this when they affect each other, for example through drag torque or
-  gravity gradient.
-- **Split**: a Keplerian orbit and the attitude are stepped side by side.
-  Faster, and enough when the orbit is two-body.
+- **`CoupledSolver`** (or `Solver(coupled=...)`): integrates the full **6-DOF
+  orbit + attitude + wheel momentum** state vector together, including
+  **thruster forces and torques** (using spacecraft mass and center of mass).
+- **`Solver(orbital=..., attitude=...)`** (split path): pairs an
+  `OrbitalSolver` and an `AttitudeSolver` and steps a Keplerian two-body orbit
+  and the attitude side by side.
 
 ```{image} /_static/diagrams/solvers_propagators-light.svg
 :class: only-light
-:alt: Solver holds either a CoupledSolver with a CoupledRK4 or CoupledDOP853 propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses Keplerian (SGP4 is not implemented); the attitude solver uses RK4 or Reference (adaptive RK45 is not implemented).
+:alt: Solver holds either a CoupledSolver with a CoupledRK4Propagator or CoupledDOP853Propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses KeplerianOrbitalPropagator (SGP4OrbitalPropagator is not implemented); the attitude solver uses RK4AttitudePropagator or ReferenceAttitudePropagator (AdaptiveRK45AttitudePropagator is not implemented).
 ```
 
 ```{image} /_static/diagrams/solvers_propagators-dark.svg
 :class: only-dark
-:alt: Solver holds either a CoupledSolver with a CoupledRK4 or CoupledDOP853 propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses Keplerian (SGP4 is not implemented); the attitude solver uses RK4 or Reference (adaptive RK45 is not implemented).
+:alt: Solver holds either a CoupledSolver with a CoupledRK4Propagator or CoupledDOP853Propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses KeplerianOrbitalPropagator (SGP4OrbitalPropagator is not implemented); the attitude solver uses RK4AttitudePropagator or ReferenceAttitudePropagator (AdaptiveRK45AttitudePropagator is not implemented).
 ```
 
-| Propagator | Path | Use it for |
-|---|---|---|
-| `CoupledRK4Propagator(dt)` | coupled | the default: fixed step, predictable cost |
-| `CoupledDOP853Propagator(dt, rtol, atol)` | coupled | high accuracy; adaptive steps that still stop on every ADCS tick |
-| `KeplerianOrbitalPropagator(dt)` | split, orbit | two-body orbits, exact and fast |
-| `RK4AttitudePropagator(dt)` | split, attitude | attitude dynamics on a Keplerian orbit |
-| `ReferenceAttitudePropagator(dt, mode)` | split, attitude | a prescribed attitude: `"nadir"`, `"along-track"` or `"sun"` |
+## Available propagators
 
-`SGP4OrbitalPropagator` and `AdaptiveRK45AttitudePropagator` exist but raise
-`NotImplementedError` in 0.3.0.
+| Propagator | Path | How it works & when to use it |
+|---|---|---|
+| `CoupledRK4Propagator(dt)` | coupled | Fixed-step 4th-order Runge-Kutta on the full 6-DOF + wheel-momentum state. Predictable cost; the default for general missions. |
+| `CoupledDOP853Propagator(dt, rtol, atol)` | coupled | Adaptive 8(5,3) Dormand-Prince integrator on the same coupled state. Chooses internal substeps to meet `rtol`/`atol` while stopping on every `adcs.N`, `obc.N`, and `ResultsFormat.N` tick. |
+| `KeplerianOrbitalPropagator(dt)` | split, orbit | Exact, fast two-body Keplerian propagation when orbital perturbations (`J2`, drag, SRP, thrusters) are not needed. |
+| `RK4AttitudePropagator(dt)` | split, attitude | Fixed-step RK4 for attitude and reaction-wheel momentum alongside a Keplerian orbit. |
+| `ReferenceAttitudePropagator(dt, mode)` | split, attitude | Prescribed attitude (`"nadir"`, `"along-track"`, or `"sun"`) without integrating Euler's equations — useful for orbit, power, or sensor-geometry studies. |
+
+`SGP4OrbitalPropagator` and `AdaptiveRK45AttitudePropagator` exist in the API
+but raise `NotImplementedError` in 0.3.0.
+
+## Choosing between `Solver` (split) and `CoupledSolver`
+
+- **Use `CoupledSolver`** when orbit and attitude interact or when orbital
+  perturbations matter:
+  - aerodynamic drag torque or SRP torque depends on attitude;
+  - gravity-gradient or magnetic disturbances act alongside `J2`, drag, SRP,
+    or third-body forces;
+  - thrusters are enabled (coupled propagation applies thruster forces divided
+    by spacecraft mass to the orbit as well as thruster torques to attitude);
+  - you want adaptive high-order error control (`CoupledDOP853Propagator`).
+- **Use `Solver(orbital=..., attitude=...)`** when a pure two-body Keplerian
+  orbit is sufficient:
+  - fast ADCS controller, estimator, or state-machine trade studies;
+  - prescribed-attitude sweeps using `ReferenceAttitudePropagator`.
 
 ## Example: three ways to run the same spacecraft
 

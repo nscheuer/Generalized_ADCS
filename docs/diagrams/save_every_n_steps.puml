@@ -1,0 +1,43 @@
+@startuml
+' Recording every N integration steps using ResultsFormat(N=4).
+' Source: GenADCS/backends/shared/simulationresult/resultsformat.py,
+'         GenADCS/backends/shared/simulationresult/simulationresult.py
+
+left to right direction
+
+package "Integration Steps  (step size dt)" #f8fafc {
+  rectangle "<b>Step 0</b>\nt = 0" as s0 #d8f3dc
+  rectangle "Step 1\nt = dt" as s1 #f1f5f9
+  rectangle "Step 2\nt = 2 dt" as s2 #f1f5f9
+  rectangle "Step 3\nt = 3 dt" as s3 #f1f5f9
+  rectangle "<b>Step 4</b>\nt = 4 dt" as s4 #d8f3dc
+  rectangle "Step 5\nt = 5 dt" as s5 #f1f5f9
+  rectangle "Step 6\nt = 6 dt" as s6 #f1f5f9
+  rectangle "Step 7\nt = 7 dt" as s7 #f1f5f9
+  rectangle "<b>Step 8</b>\nt = 8 dt" as s8 #d8f3dc
+
+  s0 --> s1
+  s1 --> s2
+  s2 --> s3
+  s3 --> s4
+  s4 --> s5
+  s5 --> s6
+  s6 --> s7
+  s7 --> s8
+}
+
+rectangle "<b>ResultsFormat(N=4)</b>\n<size:11>Record every N-th step</size>" as gate #fff1db
+
+package "SimulationResult.times_s" #f0f9ff {
+  rectangle "<b>Row 0</b>\ntimes_s[0] = 0" as r0 #e0f2fe
+  rectangle "<b>Row 1</b>\ntimes_s[1] = 4 dt" as r1 #e0f2fe
+  rectangle "<b>Row 2</b>\ntimes_s[2] = 8 dt" as r2 #e0f2fe
+}
+
+s0 --> gate
+s4 --> gate
+s8 --> gate
+gate --> r0
+gate --> r1
+gate --> r2
+@enduml

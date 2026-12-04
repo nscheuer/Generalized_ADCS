@@ -123,6 +123,13 @@ Model the environment and errors
       Rotations and frames, time scales, random numbers, and saving and
       loading results.
 
+   .. grid-item-card:: Shared
+      :link: shared/index
+      :link-type: doc
+
+      ``SimulationResult``, ``ResultsFormat``, composable ``plot()`` and
+      ``Subplot`` classes, the 3-D viewer, and configuration validation.
+
 The whole configuration API
 ---------------------------
 
@@ -154,6 +161,7 @@ The whole configuration API
    propagation/index
    solver/index
    helpers/index
+   shared/index
 
 .. Auto-discovered API pages
 

@@ -1,15 +1,59 @@
-# State machines
+# Subsystems and state machines
 
-GenADCS has two state machines with different jobs:
+GenADCS separates spacecraft avionics into two subsystems with different clocks
+and responsibilities:
 
-- the **OBC state machine** decides *what the mission is doing*: checkout,
-  detumbling, nominal operations, a downlink pass, safe mode;
-- the **ADCS state machine** decides *how to point*: each ADCS mode pairs a
-  goal (Sun, nadir, a ground target) with a controller and the sensors and
-  actuators it needs.
+- the **OBC subsystem** (`OBCSubsystem`) runs the **OBC state machine**
+  (`OBCStateMachine`) and **FDIR** (`FDIR`), deciding *what the mission is
+  doing*: checkout, detumbling, nominal operations, a downlink pass, safe mode;
+- the **ADCS subsystem** (`ADCSSubsystem`) holds sensors, estimators,
+  controllers, actuators, and the **ADCS state machine** (`ADCSStateMachine`),
+  deciding *how to point*: each `ADCSMode` pairs a `Goal` (Sun, nadir, a ground
+  target) with a `Controller` and the sensors and actuators it needs.
 
-Each OBC mode binds to an ADCS mode. When the OBC changes mode, it tells the
-ADCS which mode, or which goal, to use next.
+Each OBC `Mode` binds to an ADCS mode (or goal). When the OBC changes mode, it
+queues the next mode or goal for the ADCS subsystem.
+
+## Multi-rate execution: every N-steps
+
+Real flight software does not run every task on every physics integration step.
+GenADCS models this with integer step dividers `N` relative to the
+propagator's base step `dt`:
+
+| Clock | Configured by | Runs every | What runs |
+|---|---|---|---|
+| Integrator step | `propagator.dt` | 1 step (`dt`) | State integration (orbit, attitude, wheel momentum) |
+| ADCS tick | `ADCSSubsystem(N=...)` | `N_adcs` steps (`N_sensor = N_est = N_sm = N_ctrl`) | Sensor sampling, estimator update, ADCS SM, controller |
+| OBC tick | `OBCSubsystem(N=...)` | `N_obc` steps | FDIR monitors, OBC state machine, telecommand timeline |
+| Recording | `ResultsFormat(N=...)` | `N_save` steps | Saves a state and telemetry row to `SimulationResult` |
+
+Between ADCS ticks, actuator commands (wheel torques and magnetorquer dipoles)
+are held constant. With `CoupledDOP853Propagator`, adaptive internal substeps
+still stop cleanly on every `adcs.N`, `obc.N`, and `ResultsFormat.N` boundary.
+
+```{image} /_static/diagrams/every_n_steps-light.svg
+:class: only-light
+:alt: Sequence diagram showing multi-rate N-step clocks: the integrator advances every dt, sensors/estimator/ADCS SM/controller run every adcs.N steps, OBC SM and FDIR run every obc.N steps, and ResultsFormat saves every N_save steps.
+```
+
+```{image} /_static/diagrams/every_n_steps-dark.svg
+:class: only-dark
+:alt: Sequence diagram showing multi-rate N-step clocks: the integrator advances every dt, sensors/estimator/ADCS SM/controller run every adcs.N steps, OBC SM and FDIR run every obc.N steps, and ResultsFormat saves every N_save steps.
+```
+
+## Setting up ADCS and OBC state machines
+
+1. **ADCS state machine (`ADCSStateMachine`)**: define a list of `ADCSMode`
+   entries, each with a `name`, a `Goal` (`NoGoal`, `SunGoal`, `NadirGoal`,
+   `CoordinateGoal`, ...), a `Controller` (`BDot`, `AttitudeController`, ...),
+   and optional hardware masks (`sensors={...}`, `actuators={...}`). For a
+   spacecraft without an OBC, pass a standalone `timeline=[(t, "mode_name"), ...]`.
+2. **OBC state machine (`OBCStateMachine`)**: define mission `Mode`s (including
+   nested `submodes`, `duration`, `auto_target`, and `bindings={"adcs": ...,
+   "sensors": ..., "actuators": ...}`), `Transition(source, target, trigger)`
+   rules, and an optional `timeline=[(t, "COMMAND"), ...]`.
+3. **FDIR (`FDIR`)**: attach monitors such as `AngularRateMonitor(max_rate=...)`
+   and a `safe_mode` target on `OBCSubsystem`.
 
 ```{image} /_static/diagrams/state_machine_setup-light.svg
 :class: only-light
@@ -38,8 +82,10 @@ or `"*"` for any mode.
 
 ## What happens on each step
 
-The order is fixed. FDIR comes first and, if it trips, nothing else happens
-that step.
+The order is fixed. On an `obc.N` tick, FDIR comes first and, if it trips,
+nothing else happens in the OBC that step. On an `adcs.N` tick, any pending OBC
+command is applied, then the ADCS timeline, then hardware masks and the active
+controller.
 
 ```{image} /_static/diagrams/state_machine_step-light.svg
 :class: only-light
@@ -56,7 +102,7 @@ that step.
 ```{literalinclude} ../../../GenADCS/examples/learning_genadcs/state_machines.py
 :language: python
 :start-at: "# --- ADCS state machine"
-:end-before: "# --- Run"
+:end-before: "# --- Print every mode change"
 ```
 
 Over three orbits, the spacecraft leaves checkout after 300 s, detumbles until
@@ -88,8 +134,7 @@ The C++ and Rust backends print the same mode changes.
 - **Priorities** order transitions within one trigger type only.
 - **Device keys** in `sensors={...}` and `actuators={...}` can be a class name
   (`"Magnetometer"`), a group (`"reaction_wheels"`, `"thrusters"`, `"*"`), a
-  device's `name`,
-  or the device object itself.
+  device's `name`, or the device object itself.
 
 The full example with imaging, star-tracker switching and FDIR is
 `GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py`.

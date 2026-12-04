@@ -146,7 +146,8 @@ What you can do with Generalized ADCS
 
       :doc:`Helpers API <backends/helpers/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>`__ ·
-      :doc:`Guide <learning_genadcs/plotting_and_viewer>`
+      :doc:`Plotting <learning_genadcs/plotting_results>` ·
+      :doc:`Viewer <learning_genadcs/viewer>`
 
    .. grid-item-card:: Add your own models
 

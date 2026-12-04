@@ -1,0 +1,129 @@
+@startuml
+' Zoomed-in view of the Satellite branch: geometry, ADCS, and OBC subsystems.
+' Source: GenADCS/backends/python/hardware/{satellite.py, satellite_geometry/,
+'         ADCS_subsystem/, OBC_subsystem/}
+left to right direction
+hide empty members
+hide circle
+
+class Satellite #e6f4f1 {
+  geometry · adcs · obc
+}
+
+package "Body" #f0f9ff {
+  class SatelliteGeometry #e0f2fe {
+    mass · inertia · center_of_mass
+  }
+  class "SatellitePanel (0..*)" as SatellitePanel #e0f2fe {
+    position · orientation · dimensions · cd · eta_*
+  }
+}
+
+package "ADCS (ADCSSubsystem)" #f4f7ff {
+  class ADCSSubsystem #e8eeff {
+    N (ADCS clock divider)
+  }
+
+  package "Sensors (0..*)" #effaf1 {
+    class Magnetometer #d8f3dc
+    class Gyroscope #d8f3dc
+    class AutonomousStarTracker #d8f3dc
+    class CoarseSunSensor #d8f3dc
+    class FineSunSensor #d8f3dc
+    class FineEarthSensor #d8f3dc
+    class GNSS #d8f3dc
+    class Accelerometer #d8f3dc
+  }
+
+  package "Actuators (0..*)" #fff9f0 {
+    class ReactionWheel #fff1db
+    class Magnetorquer #fff1db
+    class Thruster #fff1db
+  }
+
+  package "AttitudeEstimator" #faf5ff {
+    class AttitudeMEKF #f3e8ff
+    class AttitudeEKF #f3e8ff
+    class AttitudeBatchedUKF #f3e8ff
+    class AttitudeSequentialUKF #f3e8ff
+    class AttitudeSequentialSRUKF #f3e8ff
+    class AugmentedAttitudeMEKF #f3e8ff
+    class AugmentedAttitudeUKF #f3e8ff
+    class AugmentedAttitudeSRUKF #f3e8ff
+  }
+
+  package "Controller" #fff1f2 {
+    class BDot #ffe4e6
+    class BCross #ffe4e6
+    class Lovera #ffe4e6
+    class MagSpin #ffe4e6
+    class Wisniewski #ffe4e6
+    class NoController #ffe4e6
+    class AttitudeController #ffe4e6 {
+      4-stage pipeline
+    }
+    class Feedforward #ffe4e6 {
+      Passthrough
+    }
+    class Feedback #ffe4e6 {
+      MRPFeedbackLinearized
+    }
+    class Allocator #ffe4e6 {
+      L2 · LInfinity · LP · QP
+    }
+    class Desaturation #ffe4e6 {
+      NoDesaturation · HoganSchaubManagement
+    }
+  }
+
+  package "ADCSStateMachine" #f4f7ff {
+    class ADCSStateMachine #e8eeff {
+      initial · timeline
+    }
+    class ADCSMode #e8eeff {
+      goal · controller · hw masks
+    }
+    class Goal #e8eeff {
+      Sun · Velocity · Zenith · Vector
+      TwoVector · AngularRate · CrossTrack
+    }
+  }
+}
+
+package "OBC (OBCSubsystem)" #f8fafc {
+  class OBCSubsystem #f3e8ff {
+    N (OBC clock divider)
+  }
+  class OBCStateMachine #f1f5f9 {
+    Mode · Transition · timeline
+  }
+  class Triggers #f1f5f9 {
+    Telecommand · InFOV · Completion
+    After · FDIRTriggered
+  }
+  class FDIR #f1f5f9 {
+    AngularRateMonitor · safe_mode
+  }
+}
+
+Satellite *-- SatelliteGeometry
+SatelliteGeometry *-- SatellitePanel
+
+Satellite *-- ADCSSubsystem
+ADCSSubsystem *-- Magnetometer
+ADCSSubsystem *-- ReactionWheel
+ADCSSubsystem *-- AttitudeMEKF
+ADCSSubsystem *-- AttitudeController
+AttitudeController *-- Feedforward
+AttitudeController *-- Feedback
+AttitudeController *-- Allocator
+AttitudeController *-- Desaturation
+ADCSSubsystem *-- ADCSStateMachine
+ADCSStateMachine *-- ADCSMode
+ADCSMode *-- Goal
+
+Satellite *-- OBCSubsystem
+OBCSubsystem *-- OBCStateMachine
+OBCStateMachine *-- Triggers
+OBCSubsystem *-- FDIR
+@enduml

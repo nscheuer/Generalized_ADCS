@@ -1,0 +1,26 @@
+@startuml
+' Composable plotting pipeline from SimulationResult to Matplotlib figure.
+' Source: GenADCS/backends/shared/plotting/__init__.py,
+'         GenADCS/backends/shared/plotting/plot.py
+
+left to right direction
+
+rectangle "<b>ResultsFormat</b>\n<size:11>Enable fields to record</size>" as fmt #fff1db
+rectangle "<b>SimulationResult</b>\n<size:11>Single run or [r1, r2, ...]</size>" as res #e0f2fe
+
+package "Built-in Subplots" #f4f7ff {
+  rectangle "<b>Attitude &amp; Rates</b>\n<size:11>AttitudePlot · EulerAnglePlot · RatePlot</size>" as sub_att #ffe4e6
+  rectangle "<b>Orbit &amp; Environment</b>\n<size:11>PositionPlot · AltitudePlot · SunVectorPlot</size>" as sub_orb #e6f4f1
+  rectangle "<b>Sensors, Estimator &amp; Control</b>\n<size:11>GyroscopePlot · EstimatedAttitudePlot · ADCSModePlot</size>" as sub_adcs #f3e8ff
+}
+
+rectangle "<b>plot(result, *subplots, mode=...)</b>\n<size:11>modes: single, spaghetti, 1sigma, 10-90</size>" as plot_fn #e8eeff
+rectangle "<b>Matplotlib Figure</b>\n<size:11>fig.savefig(...) / plt.show()</size>" as fig #d8f3dc
+
+fmt --> res
+res --> plot_fn
+sub_att --> plot_fn
+sub_orb --> plot_fn
+sub_adcs --> plot_fn
+plot_fn --> fig
+@enduml

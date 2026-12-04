@@ -19,7 +19,7 @@ note top of Solver
   <b>orbital</b> and <b>attitude</b> (same dt).
 end note
 
-package "Coupled path: orbit and attitude integrated together" {
+package "Coupled path: 6-DOF orbit + attitude + wheels + thrusters" {
   class CoupledSolver {
     propagator
     tf : float
@@ -37,7 +37,7 @@ package "Coupled path: orbit and attitude integrated together" {
   }
 }
 
-package "Split path: orbit and attitude stepped separately" {
+package "Split path: two-body orbit + attitude stepped side by side" {
   class OrbitalSolver {
     propagator
   }

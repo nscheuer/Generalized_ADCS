@@ -1,0 +1,56 @@
+@startuml
+' End-to-end architecture across the Python, C++ and Rust backends.
+' Source: GenADCS/__init__.py, GenADCS/backends/shared/,
+'         GenADCS/backends/python/, GenADCS/backends/cpp/, GenADCS/backends/rust/
+
+left to right direction
+
+package "Python model & entry" #f2faf8 {
+  rectangle "<b>Your model</b>\nSatellite · Environment\nDynamicsConfig · State\nSolver / CoupledSolver" as model #e6f4f1
+  rectangle "<b>simulate(..., backend=...)</b>\n<size:11>python/simulate.py</size>\n<size:11>shared/backend_names.py</size>\n<size:11>shared/validation.py</size>" as dispatch #e6f4f1
+}
+
+package "C++ backend  (backends/cpp/)" as cpp_track #f4f7ff {
+  rectangle "<b>simulate.py</b>\n<size:11>converts sensors, estimator,</size>\n<size:11>ADCS &amp; dynamics runtime</size>" as cpp_py #e8eeff
+  rectangle "<b>pybind11</b>\n<size:10>*_py.cpp</size>" as cpp_bind #e8eeff
+  rectangle "<b>Compiled C++ core</b>\n<size:11>integrate.cpp · uncoupled.cpp</size>\n<size:11>control_loop.cpp · sensor_sampling.cpp</size>\n<size:11>_coupled_dynamics.cpp</size>" as cpp_core #e8eeff
+}
+
+package "Python / Numba backend  (backends/python/)" as py_track #effaf1 {
+  rectangle "<b>simulate.py</b>\n<size:11>prepares sensors,</size>\n<size:11>dynamics &amp; clocks</size>" as py_entry #d8f3dc
+  rectangle "<b>Propagators</b>\n<size:11>coupled_rk4_propagator.py</size>\n<size:11>coupled_dop853_propagator.py</size>\n<size:11>uncoupled.py</size>" as py_prop #d8f3dc
+  rectangle "<b>Numba @njit kernels</b>\n<size:11>_control_loop.py · _coupled_dynamics.py</size>\n<size:11>sensor_sampling.py · state_machine.py</size>" as py_numba #d8f3dc
+}
+
+package "Rust backend  (backends/rust/)" as rs_track #fff9f0 {
+  rectangle "<b>simulate.py</b>\n<size:11>validates &amp; calls</size>\n<size:11>_simulate.so</size>" as rs_py #fff1db
+  rectangle "<b>PyO3</b>\n<size:10>*_py.rs</size>" as rs_bind #fff1db
+  rectangle "<b>Compiled Rust core</b>\n<size:11>simulate.rs · integrate.rs · separate_solver.rs</size>\n<size:11>control_loop.rs · sensor_sampling.rs</size>\n<size:11>_coupled_dynamics.rs</size>" as rs_core #fff1db
+}
+
+package "Shared Python output  (backends/shared/)" #f2faf8 {
+  rectangle "<b>record_samples()</b>\n<size:11>simulationresult/record.py</size>" as record #e6f4f1
+  rectangle "<b>SimulationResult</b>\n<size:11>times_s · fields · satellite_config</size>" as result #e6f4f1
+  rectangle "<b>Analysis &amp; persistence</b>\n<size:11>plot() · viewer() / .vizlog · .save() / .load()</size>" as out #e6f4f1
+}
+
+model --> dispatch
+
+dispatch --> cpp_py : "backend='C'"
+cpp_py --> cpp_bind
+cpp_bind --> cpp_core
+cpp_core --> record : "arrays"
+
+dispatch --> py_entry : "backend='Python'"
+py_entry --> py_prop
+py_prop --> py_numba
+py_numba --> record : "arrays"
+
+dispatch --> rs_py : "backend='Rust'"
+rs_py --> rs_bind
+rs_bind --> rs_core
+rs_core --> record : "arrays"
+
+record --> result
+result --> out
+@enduml

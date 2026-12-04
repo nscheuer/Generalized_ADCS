@@ -1,0 +1,18 @@
+@startuml
+' Saving and loading SimulationResult with HDF5, and passing results to plot() / viewer().
+' Source: GenADCS/backends/shared/simulationresult/simulationresult.py
+
+left to right direction
+
+rectangle "<b>simulate(...)</b>\n<size:11>Python, C++, or Rust</size>" as sim #e6f4f1
+rectangle "<b>SimulationResult</b>\n<size:11>satellites['sat_000']</size>" as res #e0f2fe
+rectangle "<b>HDF5 File (.h5)</b>\n<size:11>schema_version=5</size>\n<size:11>sat_000/times_s, fields...</size>" as h5 #fff1db
+rectangle "<b>plot(result, ...)</b>\n<size:11>Matplotlib figures</size>" as plot_fn #f3e8ff
+rectangle "<b>viewer(result) / .vizlog</b>\n<size:11>3-D Godot viewer</size>" as viewer_fn #d8f3dc
+
+sim --> res
+res --> h5 : ".save(path)"
+h5 --> res : "SimulationResult.load(path)"
+res --> plot_fn
+res --> viewer_fn
+@enduml

@@ -66,15 +66,20 @@ raises `ValueError` with the list of valid names.
 ```{toctree}
 :maxdepth: 1
 
+backend_architecture
+simulation_setup
 building_a_satellite
+simple_control_loop
 simulation_loop
 state_machines
 solvers_and_propagators
-plotting_and_viewer
-examples
+saving_results
+plotting_results
+viewer
 ```
 
-Every example on these pages is a script in
+Mission-specific examples will be added under `docs/source/learning_genadcs/examples/`.
+Every script referenced on these pages lives in
 [`GenADCS/examples/learning_genadcs/`](https://github.com/nscheuer/Generalized_ADCS/tree/main/GenADCS/examples/learning_genadcs),
 tested on all three backends. For the full class reference, see
 {doc}`/backends/index`.
