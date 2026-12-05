@@ -334,7 +334,8 @@ SeparateSimulation simulate_coupled(
   const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
   Eigen::Index row = 0;
   long long last_tick = -1;
-  Observer observe = [&](double time, const Vector &state, bool recorded) -> bool {
+  Observer observe = [&](double time, const Vector &state, bool recorded,
+                         long long step) -> bool {
     if (row == 0 && last_tick == -1) {
       if (ctrl_ctx && ctrl_ctx->active) {
         ctrl_ctx->on_init(state, epoch, dt, sensor_every, runtime, sampler);
@@ -349,23 +350,25 @@ SeparateSimulation simulate_coupled(
       }
       return false;
     }
+    // Ticks follow the integrator's whole step count, never time / dt, which
+    // matches it only to within an ulp (more than 1e-9 past 2^23 steps).
+    const bool on_step = step >= 0;
+    const auto completed = static_cast<std::size_t>(on_step ? step : 0);
     long long tick = 0;
     bool is_sensor_grid = false;
     if (sensor_every > 0) {
-      const double position = time / (dt * sensor_every);
-      tick = static_cast<long long>(std::llround(position));
-      is_sensor_grid = std::abs(position - tick) <= 1e-9;
+      const auto every = static_cast<std::size_t>(sensor_every);
+      tick = static_cast<long long>(completed / every);
+      is_sensor_grid = on_step && completed % every == 0;
     }
     const bool sensor_tick = is_sensor_grid && (tick != last_tick) &&
-                             (time <= static_cast<double>(full_steps) * dt + 1e-9);
+                             (completed <= full_steps);
     if (sensor_tick) {
       last_tick = tick;
     }
     bool mutated = false;
     if (ctrl_ctx && ctrl_ctx->active) {
-      const double step_pos = time / dt;
-      const auto completed = static_cast<std::size_t>(std::llround(step_pos));
-      if (std::abs(step_pos - static_cast<double>(completed)) <= 1e-9) {
+      if (on_step) {
         mutated = ctrl_ctx->on_step_pre_record(
             state, completed, full_steps, dt, epoch, sensor_every,
             sensor_tick, runtime, sampler);

@@ -3,6 +3,50 @@
 #include <cmath>
 #include <stdexcept>
 
+namespace {
+using namespace omni::propagation;
+
+// With a control loop, ticks must follow the whole step count. Elapsed time
+// over dt is a whole number only to within an ulp of the count, and that ulp
+// exceeds 1e-9 past 2^23 (8.4e6) steps. A 10 us dt with a 1 s tick reaches 4e7
+// steps in 400 ticks. With identity mounts and negligible noise, the gyroscope
+// sample on each tick row is that row's body rate. A skipped tick keeps the
+// sample from the second before; the off-axis spin makes that rate differ.
+void dop853_control_ticks_follow_the_step_count(const Eigen::VectorXd &initial) {
+  const double dt = 1e-5, tf = 400.0;
+  const int every = 100000;
+  Runtime runtime;
+  runtime.mu = 3.986004418e14;
+  runtime.radius = 6378137.0;
+  runtime.mass = 10.0;
+  runtime.wheel_commands.resize(0);
+  runtime.inertia = Eigen::Vector3d(1.0, 2.0, 3.0).asDiagonal();
+  runtime.inverse_inertia = runtime.inertia.inverse();
+  runtime.inverse_bus_inertia = runtime.inverse_inertia;
+  Eigen::VectorXd state = initial;
+  state.segment<3>(4) << 0.1, 0.05, 0.02;
+  const omni::hardware::sensors::Gyroscope gyroscope(
+      {{0.0, 0.0, 0.0}}, {{1.0, 0.0, 0.0, 0.0}}, {{1.0, 0.0, 0.0, 0.0}}, 1.0,
+      {{{{1e-18, 0.0, 0.0}}, {{0.0, 1e-18, 0.0}}, {{0.0, 0.0, 1e-18}}}},
+      {{0.0, 0.0, 0.0}});
+  ControlLoopContext loop;
+  loop.active = true;
+  const auto [times, states, rows] = simulate_coupled(
+      state, 2451545.0, dt, tf, every, runtime, {gyroscope}, nullptr, every, 0,
+      {}, true, 1e-9, Vector::Constant(1, 1e-12), 10.0, 1e-6, false, 500,
+      &loop);
+  if (times.size() != 401 || times.back() != tf) {
+    throw std::runtime_error("controlled simulate_coupled dropped rows");
+  }
+  const auto &gyro = rows.at("gyroscope_clean");
+  for (Eigen::Index k = 0; k < states.rows(); ++k) {
+    if ((gyro.row(k) - states.row(k).segment<3>(4)).norm() > 1e-12) {
+      throw std::runtime_error("controlled simulate_coupled skipped a tick");
+    }
+  }
+}
+} // namespace
+
 int main() {
   using namespace omni::propagation;
   constexpr double mu = 3.986004418e14;
@@ -32,4 +76,5 @@ int main() {
       reference.second(2, 8) <= 0.0) {
     throw std::runtime_error("native separate reference integration failed");
   }
+  dop853_control_ticks_follow_the_step_count(initial);
 }
