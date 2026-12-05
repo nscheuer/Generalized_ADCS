@@ -168,5 +168,5 @@ The whole configuration API
 .. toctree::
    :hidden:
 
-   environment/index
    python_reference/simulate
+   python_reference/simulate_constellation

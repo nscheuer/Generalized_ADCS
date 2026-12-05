@@ -16,7 +16,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backend = "python"
+backend = "rust"
 
 if backend not in ("rust", "cpp", "python"):
     raise ValueError("backend must be rust, cpp, or python")
