@@ -31,11 +31,13 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
         .cwiseMin(sensor.saturation);
   }
   if (sensor.code == 3) {
+    // The cosine law needs the Sun direction, not the vector in metres.
     Eigen::VectorXd result(1);
-    result[0] = std::clamp(sensor.sensitivity *
-                                   std::max(0.0, sensor.normal.dot(direction)) +
-                               sensor.bias[0],
-                           0.0, sensor.saturation);
+    result[0] = std::clamp(
+        sensor.sensitivity *
+                std::max(0.0, sensor.normal.dot(direction.normalized())) +
+            sensor.bias[0],
+        0.0, sensor.saturation);
     return result;
   }
   const double angle_x = std::atan2(direction[0], direction[2]);
