@@ -497,6 +497,11 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     const double jd_step = epoch + elapsed / 86400.0;
     const double next_time = std::min(static_cast<double>(step + 1) * dt, tf);
     const bool recorded = ((step + 1) % static_cast<std::size_t>(stride) == 0) || (step + 1 == total_steps);
+    // Ticks follow the whole step count, never next_time / dt, which matches it
+    // only to within an ulp (more than 1e-9 past 2^23 steps). The tf remainder
+    // step ends off the dt grid.
+    const bool on_step = step < full_steps;
+    const std::size_t completed = on_step ? step + 1 : 0;
 
     for (std::size_t s = 0; s < n_sats; ++s) {
       auto &m = members[s];
@@ -505,18 +510,15 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       long long tick = 0;
       bool is_sensor_grid = false;
       if (m.sensor_every > 0) {
-        const double position = next_time / (dt * m.sensor_every);
-        tick = static_cast<long long>(std::llround(position));
-        is_sensor_grid = std::abs(position - static_cast<double>(tick)) <= 1e-9;
+        const auto every = static_cast<std::size_t>(m.sensor_every);
+        tick = static_cast<long long>(completed / every);
+        is_sensor_grid = on_step && completed % every == 0;
       }
-      const bool sensor_tick = is_sensor_grid && (tick != last_ticks[s]) &&
-                               (next_time <= static_cast<double>(full_steps) * dt + 1e-9);
+      const bool sensor_tick = is_sensor_grid && (tick != last_ticks[s]);
       if (sensor_tick) last_ticks[s] = tick;
 
       if (m.ctrl_ctx && m.ctrl_ctx->active) {
-        const double step_pos = next_time / dt;
-        const auto completed = static_cast<std::size_t>(std::llround(step_pos));
-        if (std::abs(step_pos - static_cast<double>(completed)) <= 1e-9) {
+        if (on_step) {
           m.ctrl_ctx->on_step_pre_record(
               states[s], completed, full_steps, dt, epoch, m.sensor_every,
               sensor_tick, m.runtime, samplers[s]);
