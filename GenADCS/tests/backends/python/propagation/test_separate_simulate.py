@@ -4,9 +4,21 @@ import pytest
 from GenADCS.backends.python import simulate
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
-from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    AttitudeController,
+    L2Allocator,
+    MRPFeedbackLinearized,
+    NoDesaturation,
+    Passthrough,
+    ReactionWheel,
+    Satellite,
+    SatelliteGeometry,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.helpers.input_output.resultsformat import ResultsFormat
 from GenADCS.backends.python.propagation import (
@@ -15,7 +27,12 @@ from GenADCS.backends.python.propagation import (
 )
 from GenADCS.backends.python.propagation.uncoupled import _simulate_uncoupled_loop
 from GenADCS.backends.python.solver import AttitudeSolver, OrbitalSolver, Solver
-from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
+from GenADCS.backends.python.state import (
+    AttitudeState,
+    OrbitalState,
+    State,
+    WheelMomentumState,
+)
 
 
 def test_simulate_uses_one_compiled_loop_for_separate_propagators() -> None:
@@ -199,3 +216,60 @@ def test_separate_simulation_updates_augmented_estimator() -> None:
     assert np.isfinite(fields["estimated_sensor_biases"]).all()
     assert not np.allclose(fields["estimated_rate"][-1], [0.2, 0.2, 0.2])
     assert not np.allclose(fields["estimated_sensor_biases"][-1], [0.0, 0.0, 0.0])
+
+
+def test_separate_simulation_commands_controller_at_step_zero() -> None:
+    """The first ADCS period is driven by the control law at the initial state."""
+    dt, n_adcs, kp, wheel_inertia = 0.05, 4, 0.5, 1e-3
+    inertia = np.diag([0.15, 0.12, 0.08])
+    q0 = np.array([np.cos(0.3), 0.6 * np.sin(0.3), 0.8 * np.sin(0.3), 0.0])
+    controller = AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=kp, kd=1.4),
+        feedforward=Passthrough(),
+        allocator=L2Allocator(),
+        desaturation=NoDesaturation(),
+    )
+    hold = ADCSMode("hold", goal=QuaternionGoal([1.0, 0.0, 0.0, 0.0]), controller=controller)
+    satellite = Satellite(
+        SatelliteGeometry(12.0, inertia),
+        ADCSSubsystem(
+            reaction_wheels=[ReactionWheel((0, 0, 0), tuple(a), wheel_inertia, 0.2, 1.0) for a in np.eye(3)],
+            N=n_adcs,
+            state_machine=ADCSStateMachine(initial="hold", modes=[hold]),
+        ),
+    )
+    state = State(
+        AttitudeState(q0, np.zeros(3)),
+        OrbitalState.from_cartesian([6_878_137.0, 0, 0], [0, 7612.6, 0], 2461000.5),
+        internal=WheelMomentumState(wheel_momentum=np.zeros(3)),
+    )
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(dt)),
+            tf=2 * n_adcs * dt,
+        ),
+        resultsformat=ResultsFormat(satellite_rate=True, commanded_wheel_torque=True),
+    )
+    fields = result.satellites["sat_000"].fields
+
+    # Hand-evaluated MRP feedback-linearized law (docs) at w = w_d = 0 and
+    # sigma_d = 0: tau_c = J_bus nu with nu = 4 B(sigma)^-1 (-K_P sigma).
+    sigma = -q0[1:] / (1.0 + q0[0])
+    s2 = sigma @ sigma
+    cross = np.array(
+        [[0.0, -sigma[2], sigma[1]], [sigma[2], 0.0, -sigma[0]], [-sigma[1], sigma[0], 0.0]]
+    )
+    b_matrix = (1.0 - s2) * np.eye(3) + 2.0 * cross + 2.0 * np.outer(sigma, sigma)
+    nu = 4.0 * (b_matrix.T / (1.0 + s2) ** 2) @ (-kp * sigma)
+    tau_c = (inertia - wheel_inertia * np.eye(3)) @ nu
+
+    # Orthogonal unit wheels: the L2 allocation is tau_c itself.
+    np.testing.assert_allclose(fields["commanded_wheel_torque"][0], tau_c, rtol=1e-12, atol=1e-15)
+    # Total momentum stays zero, so w x H = 0 and the bus accelerates at
+    # exactly nu over the first ADCS period.
+    np.testing.assert_allclose(fields["satellite_rate"][n_adcs], nu * n_adcs * dt, rtol=1e-9, atol=1e-15)
