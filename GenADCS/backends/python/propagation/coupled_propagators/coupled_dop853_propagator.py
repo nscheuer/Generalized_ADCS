@@ -392,6 +392,7 @@ def _integrate_adaptive_chunk(
                         if (sensor_interval > 0.0 and sensor_index < reading.shape[0])
                         else reading[0]
                     )
+                    cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
                     (
                         sm_scalars[0],
                         sm_scalars[1],
@@ -439,7 +440,7 @@ def _integrate_adaptive_chunk(
                         last_ff_q,
                         last_ff_w,
                         last_ref_torque,
-                        np.trace(estimate_p) if estimator_kind else np.nan,
+                        cov_tr,
                     )
                     if t < tf:
                         f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
@@ -463,7 +464,6 @@ def _integrate_adaptive_chunk(
                     last_ff_q,
                     last_ff_w,
                     last_ref_torque,
-                    np.trace(estimate_p) if estimator_kind else np.nan,
                 )
                 times[count] = t
                 states[count, :] = y
