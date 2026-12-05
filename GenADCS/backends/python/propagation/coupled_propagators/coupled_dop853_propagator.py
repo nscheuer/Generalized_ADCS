@@ -439,6 +439,7 @@ def _integrate_adaptive_chunk(
                         last_ff_q,
                         last_ff_w,
                         last_ref_torque,
+                        np.trace(estimate_p) if estimator_kind else np.nan,
                     )
                     if t < tf:
                         f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
@@ -462,6 +463,7 @@ def _integrate_adaptive_chunk(
                     last_ff_q,
                     last_ff_w,
                     last_ref_torque,
+                    np.trace(estimate_p) if estimator_kind else np.nan,
                 )
                 times[count] = t
                 states[count, :] = y

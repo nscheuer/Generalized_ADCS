@@ -22,7 +22,7 @@ struct ControlLoopContext {
 
   int obc_every = 0;
   omni::hardware::obc::OBCRuntime obc_rt;
-  std::array<double, 5> obc_work{0.0, 0.0, 0.0, 0.0, 0.0};
+  std::array<double, 6> obc_work{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
   int adcs_sm_every = 0;
   omni::hardware::ADCSSMRuntime adcs_sm_rt;

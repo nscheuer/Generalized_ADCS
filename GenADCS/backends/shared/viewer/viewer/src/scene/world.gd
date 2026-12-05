@@ -168,7 +168,9 @@ func ensure_crafts(ids: PackedStringArray, active_id: String, scene_desc: Dictio
 			continue
 		var c := Spacecraft.new()
 		viewport.add_child(c)
-		c.build(scene_desc, assets)
+		var sats_v: Variant = scene_desc.get("satellites", {})
+		var sat_scene: Dictionary = (sats_v as Dictionary).get(id, scene_desc) if sats_v is Dictionary else scene_desc
+		c.build(sat_scene, assets)
 		if stores.has(id):
 			c.set_joint_store(stores[id])
 		var px := _pixel_marker(c.average_color)

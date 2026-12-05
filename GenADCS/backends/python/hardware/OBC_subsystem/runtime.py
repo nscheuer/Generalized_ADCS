@@ -22,10 +22,45 @@ from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf
 
 from .fdir import AngularRateMonitor
 from .obc_subsystem import OBCSubsystem
-from .state_machine import After, Completion, FDIRTriggered, InFOV, Mode, Telecommand
+from .state_machine import (
+    ACEAbove,
+    ACEBelow,
+    After,
+    And,
+    Completion,
+    CovarianceAbove,
+    CovarianceBelow,
+    FDIRTriggered,
+    InEclipse,
+    InFOV,
+    Mode,
+    Not,
+    Or,
+    RateAbove,
+    RateBelow,
+    Telecommand,
+    WheelAbove,
+    WheelBelow,
+)
 
 # FDIR monitor kinds.
 _FDIR_ANGULAR_RATE = 1
+
+# Condition RPN opcodes.
+_COND_AND = 1
+_COND_OR = 2
+_COND_NOT = 3
+_COND_RATE_BELOW = 4
+_COND_RATE_ABOVE = 5
+_COND_ACE_BELOW = 6
+_COND_ACE_ABOVE = 7
+_COND_WHEEL_ABOVE = 8
+_COND_WHEEL_BELOW = 9
+_COND_COV_ABOVE = 10
+_COND_COV_BELOW = 11
+_COND_IN_ECLIPSE = 12
+_COND_IN_FOV = 13
+_COND_AFTER = 14
 
 # Earth rotation rate (rad/s) for conservative swath wake-up skipping.
 _OMEGA_EARTH = 7.2921159e-5
@@ -81,6 +116,20 @@ class OBCRuntime(NamedTuple):
     fdir_trans_end: np.ndarray
     fdir_trans_monitor: np.ndarray
     fdir_trans_target: np.ndarray
+    # CSR-indexed boolean condition transitions (RPN bytecode) per state:
+    cond_trans_start: np.ndarray
+    cond_trans_end: np.ndarray
+    cond_trans_op_start: np.ndarray
+    cond_trans_op_end: np.ndarray
+    cond_trans_target: np.ndarray
+    cond_op_kind: np.ndarray
+    cond_op_param: np.ndarray
+    cond_op_fov_idx: np.ndarray
+    cond_fov_ecef: np.ndarray
+    cond_fov_cos: np.ndarray
+    cond_fov_negate: np.ndarray
+    has_ace_cond: bool
+    has_eclipse_cond: bool
     # Human-readable state names (Python-side metadata):
     mode_names: tuple[str, ...]
 
@@ -161,6 +210,19 @@ def _disabled_runtime() -> OBCRuntime:
         fdir_trans_end=empty_i,
         fdir_trans_monitor=empty_i,
         fdir_trans_target=empty_i,
+        cond_trans_start=empty_i,
+        cond_trans_end=empty_i,
+        cond_trans_op_start=empty_i,
+        cond_trans_op_end=empty_i,
+        cond_trans_target=empty_i,
+        cond_op_kind=empty_i,
+        cond_op_param=empty_f,
+        cond_op_fov_idx=empty_i,
+        cond_fov_ecef=np.zeros((0, 3), dtype=np.float64),
+        cond_fov_cos=empty_f,
+        cond_fov_negate=np.zeros(0, dtype=np.bool_),
+        has_ace_cond=False,
+        has_eclipse_cond=False,
         mode_names=(),
     )
 
@@ -289,6 +351,95 @@ def prepare_obc(
     ] = [[] for _ in range(n_states)]
     per_state_fov: list[list[tuple[int, np.ndarray, float, bool, int, int]]] = [[] for _ in range(n_states)]
     per_state_fdir: list[list[tuple[int, int, int]]] = [[] for _ in range(n_states)]
+    per_state_cond: list[list[tuple[int, int, int, int]]] = [[] for _ in range(n_states)]
+    flat_cond_op_kind: list[int] = []
+    flat_cond_op_param: list[float] = []
+    flat_cond_op_fov_idx: list[int] = []
+    flat_cond_fov_ecef: list[np.ndarray] = []
+    flat_cond_fov_cos: list[float] = []
+    flat_cond_fov_neg: list[bool] = []
+    has_ace_cond = False
+    has_eclipse_cond = False
+
+    def _compile_cond(trig: object) -> None:
+        nonlocal has_ace_cond, has_eclipse_cond
+        if isinstance(trig, And):
+            _compile_cond(trig.triggers[0])
+            for sub in trig.triggers[1:]:
+                _compile_cond(sub)
+                flat_cond_op_kind.append(_COND_AND)
+                flat_cond_op_param.append(0.0)
+                flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, Or):
+            _compile_cond(trig.triggers[0])
+            for sub in trig.triggers[1:]:
+                _compile_cond(sub)
+                flat_cond_op_kind.append(_COND_OR)
+                flat_cond_op_param.append(0.0)
+                flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, Not):
+            _compile_cond(trig.trigger)
+            flat_cond_op_kind.append(_COND_NOT)
+            flat_cond_op_param.append(0.0)
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, RateBelow):
+            flat_cond_op_kind.append(_COND_RATE_BELOW)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, RateAbove):
+            flat_cond_op_kind.append(_COND_RATE_ABOVE)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, ACEBelow):
+            has_ace_cond = True
+            flat_cond_op_kind.append(_COND_ACE_BELOW)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, ACEAbove):
+            has_ace_cond = True
+            flat_cond_op_kind.append(_COND_ACE_ABOVE)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, WheelAbove):
+            flat_cond_op_kind.append(_COND_WHEEL_ABOVE)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, WheelBelow):
+            flat_cond_op_kind.append(_COND_WHEEL_BELOW)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, CovarianceAbove):
+            flat_cond_op_kind.append(_COND_COV_ABOVE)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, CovarianceBelow):
+            flat_cond_op_kind.append(_COND_COV_BELOW)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, InEclipse):
+            has_eclipse_cond = True
+            flat_cond_op_kind.append(_COND_IN_ECLIPSE)
+            flat_cond_op_param.append(0.0)
+            flat_cond_op_fov_idx.append(-1)
+            if trig.negate:
+                flat_cond_op_kind.append(_COND_NOT)
+                flat_cond_op_param.append(0.0)
+                flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, After):
+            flat_cond_op_kind.append(_COND_AFTER)
+            flat_cond_op_param.append(float(trig.duration))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, InFOV):
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            fov_idx = len(flat_cond_fov_ecef)
+            flat_cond_fov_ecef.append(coord.target_ecef_m)
+            flat_cond_fov_cos.append(math.cos(math.radians(trig.max_off_nadir_deg)))
+            flat_cond_fov_neg.append(bool(trig.negate))
+            flat_cond_op_kind.append(_COND_IN_FOV)
+            flat_cond_op_param.append(0.0)
+            flat_cond_op_fov_idx.append(fov_idx)
+        else:
+            raise TypeError(f"unsupported condition trigger: {type(trig).__name__}")
 
     for tr in sm.transitions:
         sources = _resolve_sources(tr.source, modes_by_name, leaf_names, leaf_ids)
@@ -348,6 +499,12 @@ def prepare_obc(
                 )
             for src in sources:
                 per_state_fdir[src].append((tr.priority, mon_idx, target_id))
+        else:
+            op_start = len(flat_cond_op_kind)
+            _compile_cond(tr.trigger)
+            op_end = len(flat_cond_op_kind)
+            for src in sources:
+                per_state_cond[src].append((tr.priority, op_start, op_end, target_id))
 
     tc_trans_start = np.empty(n_states, dtype=np.int64)
     tc_trans_end = np.empty(n_states, dtype=np.int64)
@@ -420,6 +577,26 @@ def prepare_obc(
             flat_fdir_targets.append(target_id)
             cursor += 1
         fdir_trans_end[s] = cursor
+
+    cond_trans_start = np.empty(n_states, dtype=np.int64)
+    cond_trans_end = np.empty(n_states, dtype=np.int64)
+    flat_cond_op_start: list[int] = []
+    flat_cond_op_end: list[int] = []
+    flat_cond_targets: list[int] = []
+    cursor = 0
+    for s in range(n_states):
+        cond_trans_start[s] = cursor
+        for _, os_i, oe_i, tgt in sorted(per_state_cond[s], key=lambda item: -item[0]):
+            flat_cond_op_start.append(os_i)
+            flat_cond_op_end.append(oe_i)
+            flat_cond_targets.append(tgt)
+            cursor += 1
+        cond_trans_end[s] = cursor
+    cond_fov_ecef_arr = (
+        np.vstack(flat_cond_fov_ecef)
+        if flat_cond_fov_ecef
+        else np.zeros((0, 3), dtype=np.float64)
+    )
 
     # Merge timelines from OBCSubsystem and StateMachine, sorted by time.
     combined_timeline = list(sm.timeline) + list(obc.timeline)
@@ -499,13 +676,26 @@ def prepare_obc(
         fdir_trans_end=fdir_trans_end,
         fdir_trans_monitor=np.asarray(flat_fdir_mon, dtype=np.int64),
         fdir_trans_target=np.asarray(flat_fdir_targets, dtype=np.int64),
+        cond_trans_start=cond_trans_start,
+        cond_trans_end=cond_trans_end,
+        cond_trans_op_start=np.asarray(flat_cond_op_start, dtype=np.int64),
+        cond_trans_op_end=np.asarray(flat_cond_op_end, dtype=np.int64),
+        cond_trans_target=np.asarray(flat_cond_targets, dtype=np.int64),
+        cond_op_kind=np.asarray(flat_cond_op_kind, dtype=np.int64),
+        cond_op_param=np.asarray(flat_cond_op_param, dtype=np.float64),
+        cond_op_fov_idx=np.asarray(flat_cond_op_fov_idx, dtype=np.int64),
+        cond_fov_ecef=cond_fov_ecef_arr,
+        cond_fov_cos=np.asarray(flat_cond_fov_cos, dtype=np.float64),
+        cond_fov_negate=np.asarray(flat_cond_fov_neg, dtype=np.bool_),
+        has_ace_cond=has_ace_cond,
+        has_eclipse_cond=has_eclipse_cond,
         mode_names=tuple(leaf_names),
     )
 
 
 def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
-    """Allocate mutable scalar state: ``[state, tc_idx, auto_t, fdir_latched, next_fov_t]``."""
-    work = np.empty(5, dtype=np.float64)
+    """Allocate mutable scalar state: ``[state, tc_idx, auto_t, fdir_latched, next_fov_t, enter_t]``."""
+    work = np.empty(6, dtype=np.float64)
     work[0] = float(runtime.initial_state)
     work[1] = 0.0
     if runtime.enabled and runtime.state_duration[runtime.initial_state] > 0.0:
@@ -514,6 +704,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
         work[2] = np.inf
     work[3] = 0.0
     work[4] = 0.0
+    work[5] = 0.0
     return work
 
 
@@ -529,9 +720,94 @@ def _enter_state(
     dur = obc.state_duration[target]
     work[2] = elapsed_s + dur if dur > 0.0 else np.inf
     work[4] = elapsed_s  # Allow immediate FOV evaluation in newly entered state.
+    work[5] = elapsed_s
     adcs_m = obc.state_adcs_mode[target]
     adcs_g = goal_override if goal_override >= 0 else obc.state_adcs_goal[target]
     return target, adcs_m, adcs_g
+
+
+@njit(cache=True, inline="always")
+def _eval_cond_rpn(
+    op_start: int,
+    op_end: int,
+    y: np.ndarray,
+    elapsed_s: float,
+    epoch_jd: float,
+    obc: OBCRuntime,
+    enter_t: float,
+    ace_rad: float,
+    cov_trace: float,
+    in_eclipse: bool,
+) -> bool:
+    stack = np.zeros(32, dtype=np.bool_)
+    sp = 0
+    rate_norm = np.sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6])
+    w_sq = 0.0
+    for j in range(13, y.size):
+        w_sq += y[j] * y[j]
+    wheel_norm = np.sqrt(w_sq)
+    for op_i in range(op_start, op_end):
+        kind = obc.cond_op_kind[op_i]
+        param = obc.cond_op_param[op_i]
+        if kind == _COND_AND:
+            sp -= 1
+            stack[sp - 1] = stack[sp - 1] and stack[sp]
+        elif kind == _COND_OR:
+            sp -= 1
+            stack[sp - 1] = stack[sp - 1] or stack[sp]
+        elif kind == _COND_NOT:
+            stack[sp - 1] = not stack[sp - 1]
+        elif kind == _COND_RATE_BELOW:
+            stack[sp] = rate_norm < param
+            sp += 1
+        elif kind == _COND_RATE_ABOVE:
+            stack[sp] = rate_norm > param
+            sp += 1
+        elif kind == _COND_ACE_BELOW:
+            stack[sp] = (not np.isnan(ace_rad)) and (ace_rad < param)
+            sp += 1
+        elif kind == _COND_ACE_ABOVE:
+            stack[sp] = (not np.isnan(ace_rad)) and (ace_rad > param)
+            sp += 1
+        elif kind == _COND_WHEEL_ABOVE:
+            stack[sp] = (y.size > 13) and (wheel_norm > param)
+            sp += 1
+        elif kind == _COND_WHEEL_BELOW:
+            stack[sp] = (y.size > 13) and (wheel_norm < param)
+            sp += 1
+        elif kind == _COND_COV_ABOVE:
+            stack[sp] = (not np.isnan(cov_trace)) and (cov_trace > param)
+            sp += 1
+        elif kind == _COND_COV_BELOW:
+            stack[sp] = (not np.isnan(cov_trace)) and (cov_trace < param)
+            sp += 1
+        elif kind == _COND_IN_ECLIPSE:
+            stack[sp] = in_eclipse
+            sp += 1
+        elif kind == _COND_AFTER:
+            stack[sp] = (elapsed_s - enter_t) >= param
+            sp += 1
+        elif kind == _COND_IN_FOV:
+            fidx = obc.cond_op_fov_idx[op_i]
+            t_ecef = obc.cond_fov_ecef[fidx]
+            rot = ecef_to_gcrf_matrix(epoch_jd, epoch_jd)
+            t_eci = rot @ t_ecef
+            r_sat = y[7:10]
+            r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
+            dx = t_eci[0] - r_sat[0]
+            dy = t_eci[1] - r_sat[1]
+            dz = t_eci[2] - r_sat[2]
+            dist = np.sqrt(dx * dx + dy * dy + dz * dz)
+            rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2]
+            r_horizon = np.sqrt(max(0.0, r_norm * r_norm - rt_sq))
+            if dist > r_horizon:
+                in_cone = False
+            else:
+                cos_off = -(dx * r_sat[0] + dy * r_sat[1] + dz * r_sat[2]) / (dist * r_norm)
+                in_cone = cos_off >= obc.cond_fov_cos[fidx]
+            stack[sp] = (not in_cone) if obc.cond_fov_negate[fidx] else in_cone
+            sp += 1
+    return stack[0] if sp > 0 else False
 
 
 @njit(cache=True)
@@ -542,6 +818,9 @@ def _step_obc_core(
     dt_obc: float,
     obc: OBCRuntime,
     work: np.ndarray,
+    ace_rad: float = np.nan,
+    cov_trace: float = np.nan,
+    in_eclipse: bool = False,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
     state = int(work[0])
@@ -661,6 +940,34 @@ def _step_obc_core(
             work[4] = elapsed_s + min_skip
         else:
             work[4] = elapsed_s + dt_obc
+
+    # 4. General boolean/threshold condition transitions.
+    if entered_state < 0:
+        c_start = obc.cond_trans_start[state]
+        c_end = obc.cond_trans_end[state]
+        for k in range(c_start, c_end):
+            if _eval_cond_rpn(
+                obc.cond_trans_op_start[k],
+                obc.cond_trans_op_end[k],
+                y,
+                elapsed_s,
+                epoch_jd,
+                obc,
+                work[5],
+                ace_rad,
+                cov_trace,
+                in_eclipse,
+            ):
+                c_target = obc.cond_trans_target[k]
+                if c_target != state:
+                    work[3] = 0.0
+                state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1)
+                entered_state = state
+                if cm >= 0:
+                    cmd_mode = cm
+                if cg >= 0:
+                    cmd_goal = cg
+                return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
     return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 

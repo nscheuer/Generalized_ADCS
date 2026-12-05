@@ -551,6 +551,25 @@ impl SimulationSampler {
         &self.scratch_estimate
     }
 
+    pub fn covariance_trace(&self) -> f64 {
+        let Some(ref est) = self.estimate else {
+            return f64::NAN;
+        };
+        if self.scratch_estimate.len() < 43 || !self.scratch_estimate[7].is_finite() {
+            return f64::NAN;
+        }
+        let dim = match est {
+            EstimateState::Ekf(_) => 7,
+            _ => 6,
+        };
+        if self.scratch_estimate.len() < 7 + dim * dim {
+            return f64::NAN;
+        }
+        (0..dim)
+            .map(|i| self.scratch_estimate[7 + i * dim + i])
+            .sum()
+    }
+
     pub fn record(&mut self, sampled_this_step: bool) {
         self.recorded_rows += 1;
         if sampled_this_step {

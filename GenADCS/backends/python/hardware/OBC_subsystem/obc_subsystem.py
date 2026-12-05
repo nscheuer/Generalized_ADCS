@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+from pathlib import Path
 from typing import Any, cast
 
 from .fdir import FDIR
@@ -32,3 +33,15 @@ class OBCSubsystem:
                 raise ValueError("timeline times must be finite and nonnegative")
             if not cmd:
                 raise ValueError("timeline telecommand names must be nonempty")
+
+    def to_puml(self, title: str | None = None) -> str:
+        """Render this subsystem's state machine as a PlantUML (.puml) diagram."""
+        if self.state_machine is None:
+            raise ValueError("OBCSubsystem has no state_machine")
+        return self.state_machine.to_puml(title=title)
+
+    def export_puml(self, path: str | Path, title: str | None = None) -> Path:
+        """Export this subsystem's state machine to a PlantUML (.puml) file."""
+        if self.state_machine is None:
+            raise ValueError("OBCSubsystem has no state_machine")
+        return self.state_machine.export_puml(path, title=title)

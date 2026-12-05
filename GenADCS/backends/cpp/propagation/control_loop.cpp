@@ -1,5 +1,6 @@
 #include "control_loop.hpp"
 
+#include "../environment/native_models.hpp"
 #include "../helpers/math/time/conversions.hpp"
 #include <cmath>
 #include <limits>
@@ -124,9 +125,37 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
     apply_obc_state_masks(init_state, obc_rt, sensor_enabled, rw_enabled,
                           mtq_enabled, thruster_enabled);
+    double init_ace = std::numeric_limits<double>::quiet_NaN();
+    if (obc_rt.has_ace_cond && pending_cmd_goal > 0) {
+      const auto [gq, gw] = omni::hardware::evaluate_goal(
+          pending_cmd_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
+      (void)gw;
+      if (std::isfinite(gq[0])) {
+        const Eigen::Vector4d cq =
+            sampler.has_estimator() ? sampler.estimate().quaternion
+                                    : Eigen::Vector4d(y.head<4>());
+        const double dq = std::min(1.0, std::abs(cq.dot(gq)));
+        init_ace = 2.0 * std::acos(dq);
+      }
+    }
+    const double init_cov =
+        sampler.has_estimator() ? sampler.estimate().covariance.trace()
+                                : std::numeric_limits<double>::quiet_NaN();
+    bool init_ecl = false;
+    if (obc_rt.has_eclipse_cond && goal_runtime.ephemeris != nullptr) {
+      const Eigen::Vector3d sun_pos =
+          1000.0 * goal_runtime.ephemeris->position(
+                       0, omni::time::utc_jd_to_tdb_jd(initial_jd));
+      const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
+          Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
+          696340000.0);
+      (void)sf;
+      init_ecl = in_u || in_p;
+    }
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
-                                           obc_rt, obc_work);
+                                           obc_rt, obc_work, init_ace, init_cov,
+                                           init_ecl);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
@@ -219,9 +248,37 @@ bool ControlLoopContext::on_step_pre_record(
 
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
+    double ace_rad = std::numeric_limits<double>::quiet_NaN();
+    if (obc_rt.has_ace_cond && active_adcs_goal > 0) {
+      const auto [gq, gw] = omni::hardware::evaluate_goal(
+          active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
+      (void)gw;
+      if (std::isfinite(gq[0])) {
+        const Eigen::Vector4d cq =
+            sampler.has_estimator() ? sampler.estimate().quaternion
+                                    : Eigen::Vector4d(y.head<4>());
+        const double dq = std::min(1.0, std::abs(cq.dot(gq)));
+        ace_rad = 2.0 * std::acos(dq);
+      }
+    }
+    const double cov_trace =
+        sampler.has_estimator() ? sampler.estimate().covariance.trace()
+                                : std::numeric_limits<double>::quiet_NaN();
+    bool in_eclipse = false;
+    if (obc_rt.has_eclipse_cond && goal_runtime.ephemeris != nullptr) {
+      const Eigen::Vector3d sun_pos =
+          1000.0 * goal_runtime.ephemeris->position(
+                       0, omni::time::utc_jd_to_tdb_jd(epoch_now));
+      const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
+          Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
+          696340000.0);
+      (void)sf;
+      in_eclipse = in_u || in_p;
+    }
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(
-            y, elapsed_now, epoch_now, dt * obc_every, obc_rt, obc_work);
+            y, elapsed_now, epoch_now, dt * obc_every, obc_rt, obc_work,
+            ace_rad, cov_trace, in_eclipse);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,

@@ -19,6 +19,27 @@ pub enum Trigger {
     Completion(Completion),
     After(After),
     FDIRTriggered(FDIRTriggered),
+    And(And),
+    Or(Or),
+    Not(Not),
+    RateBelow(ThresholdTrigger),
+    RateAbove(ThresholdTrigger),
+    ACEBelow(ThresholdTrigger),
+    ACEAbove(ThresholdTrigger),
+    WheelAbove(ThresholdTrigger),
+    WheelBelow(ThresholdTrigger),
+    CovarianceAbove(ThresholdTrigger),
+    CovarianceBelow(ThresholdTrigger),
+    InEclipse(InEclipse),
+}
+
+impl Trigger {
+    pub fn is_condition(&self) -> bool {
+        !matches!(
+            self,
+            Trigger::Telecommand(_) | Trigger::Completion(_) | Trigger::FDIRTriggered(_)
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -122,6 +143,101 @@ impl After {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FDIRTriggered {
     pub monitor: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct And {
+    pub triggers: Vec<Trigger>,
+}
+
+impl And {
+    pub fn new(triggers: Vec<Trigger>) -> Result<Self, String> {
+        if triggers.len() < 2 {
+            return Err("And requires at least 2 condition triggers".into());
+        }
+        let mut flat = Vec::with_capacity(triggers.len());
+        for t in triggers {
+            if !t.is_condition() {
+                return Err("Telecommand, Completion, and FDIRTriggered cannot be combined with boolean operators".into());
+            }
+            match t {
+                Trigger::And(inner) => flat.extend(inner.triggers),
+                other => flat.push(other),
+            }
+        }
+        Ok(Self { triggers: flat })
+    }
+}
+
+#[derive(Clone)]
+pub struct Or {
+    pub triggers: Vec<Trigger>,
+}
+
+impl Or {
+    pub fn new(triggers: Vec<Trigger>) -> Result<Self, String> {
+        if triggers.len() < 2 {
+            return Err("Or requires at least 2 condition triggers".into());
+        }
+        let mut flat = Vec::with_capacity(triggers.len());
+        for t in triggers {
+            if !t.is_condition() {
+                return Err("Telecommand, Completion, and FDIRTriggered cannot be combined with boolean operators".into());
+            }
+            match t {
+                Trigger::Or(inner) => flat.extend(inner.triggers),
+                other => flat.push(other),
+            }
+        }
+        Ok(Self { triggers: flat })
+    }
+}
+
+#[derive(Clone)]
+pub struct Not {
+    pub trigger: Box<Trigger>,
+}
+
+impl Not {
+    pub fn new(trigger: Trigger) -> Result<Self, String> {
+        if !trigger.is_condition() {
+            return Err("Telecommand, Completion, and FDIRTriggered cannot be combined with boolean operators".into());
+        }
+        Ok(Self {
+            trigger: Box::new(trigger),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThresholdTrigger {
+    pub threshold: f64,
+}
+
+impl ThresholdTrigger {
+    pub fn new(threshold: f64, name: &str) -> Result<Self, String> {
+        if !threshold.is_finite() || threshold < 0.0 {
+            return Err(format!("{name} threshold must be finite and nonnegative"));
+        }
+        Ok(Self { threshold })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InEclipse {
+    pub negate: bool,
+}
+
+impl InEclipse {
+    pub fn new(negate: bool) -> Self {
+        Self { negate }
+    }
+
+    pub fn inverted(&self) -> Self {
+        Self {
+            negate: !self.negate,
+        }
+    }
 }
 
 #[derive(Clone, Default)]

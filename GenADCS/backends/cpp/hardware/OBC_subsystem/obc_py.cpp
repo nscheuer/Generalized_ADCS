@@ -112,7 +112,40 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_property_readonly("monitors", &obc::FDIR::monitors)
       .def_property_readonly("safe_mode", &obc::FDIR::safe_mode);
 
-  py::class_<obc::Trigger, std::shared_ptr<obc::Trigger>>(module, "Trigger");
+  py::class_<obc::Trigger, std::shared_ptr<obc::Trigger>>(module, "Trigger")
+      .def("__and__", [](const std::shared_ptr<obc::Trigger> &a,
+                         const std::shared_ptr<obc::Trigger> &b) {
+        std::vector<std::shared_ptr<obc::Trigger>> items;
+        if (auto *aa = dynamic_cast<const obc::And *>(a.get())) {
+          items.insert(items.end(), aa->triggers().begin(), aa->triggers().end());
+        } else {
+          items.push_back(a);
+        }
+        if (auto *ab = dynamic_cast<const obc::And *>(b.get())) {
+          items.insert(items.end(), ab->triggers().begin(), ab->triggers().end());
+        } else {
+          items.push_back(b);
+        }
+        return std::make_shared<obc::And>(std::move(items));
+      })
+      .def("__or__", [](const std::shared_ptr<obc::Trigger> &a,
+                        const std::shared_ptr<obc::Trigger> &b) {
+        std::vector<std::shared_ptr<obc::Trigger>> items;
+        if (auto *oa = dynamic_cast<const obc::Or *>(a.get())) {
+          items.insert(items.end(), oa->triggers().begin(), oa->triggers().end());
+        } else {
+          items.push_back(a);
+        }
+        if (auto *ob = dynamic_cast<const obc::Or *>(b.get())) {
+          items.insert(items.end(), ob->triggers().begin(), ob->triggers().end());
+        } else {
+          items.push_back(b);
+        }
+        return std::make_shared<obc::Or>(std::move(items));
+      })
+      .def("__invert__", [](const std::shared_ptr<obc::Trigger> &a) {
+        return std::make_shared<obc::Not>(a);
+      });
 
   py::class_<obc::Telecommand, obc::Trigger, std::shared_ptr<obc::Telecommand>>(
       module, "Telecommand")
@@ -161,6 +194,71 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def(py::init<std::optional<std::string>>(),
            py::arg("monitor") = std::nullopt)
       .def_property_readonly("monitor", &obc::FDIRTriggered::monitor);
+
+  py::class_<obc::And, obc::Trigger, std::shared_ptr<obc::And>>(module, "And")
+      .def(py::init([](std::vector<std::shared_ptr<obc::Trigger>> triggers) {
+             return std::make_shared<obc::And>(std::move(triggers));
+           }),
+           py::arg("triggers"))
+      .def_property_readonly("triggers", &obc::And::triggers);
+
+  py::class_<obc::Or, obc::Trigger, std::shared_ptr<obc::Or>>(module, "Or")
+      .def(py::init([](std::vector<std::shared_ptr<obc::Trigger>> triggers) {
+             return std::make_shared<obc::Or>(std::move(triggers));
+           }),
+           py::arg("triggers"))
+      .def_property_readonly("triggers", &obc::Or::triggers);
+
+  py::class_<obc::Not, obc::Trigger, std::shared_ptr<obc::Not>>(module, "Not")
+      .def(py::init<std::shared_ptr<obc::Trigger>>(), py::arg("trigger"))
+      .def_property_readonly("trigger", &obc::Not::trigger)
+      .def("__invert__", &obc::Not::trigger);
+
+  py::class_<obc::RateBelow, obc::Trigger, std::shared_ptr<obc::RateBelow>>(
+      module, "RateBelow")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::RateBelow::threshold);
+
+  py::class_<obc::RateAbove, obc::Trigger, std::shared_ptr<obc::RateAbove>>(
+      module, "RateAbove")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::RateAbove::threshold);
+
+  py::class_<obc::ACEBelow, obc::Trigger, std::shared_ptr<obc::ACEBelow>>(
+      module, "ACEBelow")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::ACEBelow::threshold);
+
+  py::class_<obc::ACEAbove, obc::Trigger, std::shared_ptr<obc::ACEAbove>>(
+      module, "ACEAbove")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::ACEAbove::threshold);
+
+  py::class_<obc::WheelAbove, obc::Trigger, std::shared_ptr<obc::WheelAbove>>(
+      module, "WheelAbove")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::WheelAbove::threshold);
+
+  py::class_<obc::WheelBelow, obc::Trigger, std::shared_ptr<obc::WheelBelow>>(
+      module, "WheelBelow")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::WheelBelow::threshold);
+
+  py::class_<obc::CovarianceAbove, obc::Trigger,
+             std::shared_ptr<obc::CovarianceAbove>>(module, "CovarianceAbove")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::CovarianceAbove::threshold);
+
+  py::class_<obc::CovarianceBelow, obc::Trigger,
+             std::shared_ptr<obc::CovarianceBelow>>(module, "CovarianceBelow")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::CovarianceBelow::threshold);
+
+  py::class_<obc::InEclipse, obc::Trigger, std::shared_ptr<obc::InEclipse>>(
+      module, "InEclipse")
+      .def(py::init<bool>(), py::arg("negate") = false)
+      .def("__invert__", &obc::InEclipse::inverted)
+      .def_property_readonly("negate", &obc::InEclipse::negate);
 
   py::class_<obc::Mode>(module, "Mode")
       .def(py::init([](std::string name, std::vector<obc::Mode> submodes,
@@ -221,7 +319,16 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_readwrite("initial", &obc::StateMachine::initial)
       .def_readwrite("modes", &obc::StateMachine::modes)
       .def_readwrite("transitions", &obc::StateMachine::transitions)
-      .def_readwrite("timeline", &obc::StateMachine::timeline);
+      .def_readwrite("timeline", &obc::StateMachine::timeline)
+      .def("to_puml", [](const py::object &self, const py::object &title) {
+        return py::module_::import("GenADCS.backends.shared.obc_puml")
+            .attr("state_machine_to_puml")(self, title);
+      }, py::arg("title") = py::none())
+      .def("export_puml", [](const py::object &self, const py::object &path,
+                             const py::object &title) {
+        return py::module_::import("GenADCS.backends.shared.obc_puml")
+            .attr("export_state_machine_puml")(self, path, title);
+      }, py::arg("path"), py::arg("title") = py::none());
 
   py::class_<obc::OBCSubsystem, std::shared_ptr<obc::OBCSubsystem>>(
       module, "OBCSubsystem")
@@ -237,5 +344,20 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_readwrite("state_machine", &obc::OBCSubsystem::state_machine)
       .def_readwrite("fdir", &obc::OBCSubsystem::fdir)
       .def_readwrite("N", &obc::OBCSubsystem::N)
-      .def_readwrite("timeline", &obc::OBCSubsystem::timeline);
+      .def_readwrite("timeline", &obc::OBCSubsystem::timeline)
+      .def("to_puml", [](const obc::OBCSubsystem &self, const py::object &title) {
+        if (!self.state_machine) {
+          throw std::invalid_argument("OBCSubsystem has no state_machine");
+        }
+        return py::module_::import("GenADCS.backends.shared.obc_puml")
+            .attr("state_machine_to_puml")(self.state_machine, title);
+      }, py::arg("title") = py::none())
+      .def("export_puml", [](const obc::OBCSubsystem &self,
+                             const py::object &path, const py::object &title) {
+        if (!self.state_machine) {
+          throw std::invalid_argument("OBCSubsystem has no state_machine");
+        }
+        return py::module_::import("GenADCS.backends.shared.obc_puml")
+            .attr("export_state_machine_puml")(self.state_machine, path, title);
+      }, py::arg("path"), py::arg("title") = py::none());
 }

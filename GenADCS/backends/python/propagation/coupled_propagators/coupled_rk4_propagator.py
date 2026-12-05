@@ -264,6 +264,7 @@ def _integrate_chunk(
             r_idx = completed // sensor_every if sensor_every > 0 else 0
             dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
             dt_obc = dt * obc_every if obc_every > 0 else dt
+            cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
             (
                 sm_scalars[0],
                 sm_scalars[1],
@@ -311,6 +312,7 @@ def _integrate_chunk(
                 last_ff_q,
                 last_ff_w,
                 last_ref_torque,
+                cov_tr,
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -614,6 +616,7 @@ class CoupledRK4Propagator:
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
             if ctrl_rt.enabled:
+                cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
                 (
                     sm_scalars[0],
                     sm_scalars[1],

@@ -63,6 +63,9 @@ var _static_key := []
 var _hover_lines: Array = []  ## hover card text, computed when the hover moves
 var _hover_x_t := 0.0  ## x of the hover line / card
 var _time_w := Vector2.ZERO  ## (length, width) of the time readout
+var _lane_scroll := 0.0
+var _lane_scroll_max := 0.0
+var _lane_row_h := 16.0
 
 
 class Layer:
@@ -100,18 +103,19 @@ func setup(data_clock: RefCounted, source: RefCounted) -> void:
 func _build_sat_lanes(source: RefCounted) -> void:
 	var tl: Dictionary = source.scene.get("timeline", {})
 	var modes_desc: Dictionary = source.scene.get("modes", {})
+	var modes_by_sat: Dictionary = source.scene.get("modes_by_satellite", {})
 	_sat_lanes.clear()
 	var stores_v: Variant = source.get("stores")
 	var run_ids_v: Variant = source.get("run_ids")
 	if stores_v is Dictionary and run_ids_v is PackedStringArray and (run_ids_v as PackedStringArray).size() > 1:
 		for id: String in (run_ids_v as PackedStringArray):
 			var ln := Lanes.new()
-			ln.setup((stores_v as Dictionary)[id], tl, modes_desc)
+			ln.setup((stores_v as Dictionary)[id], tl, modes_by_sat.get(id, modes_desc))
 			_sat_lanes.append({"id": id, "lanes": ln})
 			if id == String(source.run_id):
 				lanes = ln
 	else:
-		lanes.setup(store, tl, modes_desc)
+		lanes.setup(store, tl, modes_by_sat.get(String(source.run_id), modes_desc))
 		_sat_lanes.append({"id": String(source.run_id), "lanes": lanes})
 
 
@@ -172,7 +176,16 @@ func _relayout() -> void:
 			n_lanes += 1  # satellite header row
 			if bool(_expanded_sats.get(sat_id, false)):
 				n_lanes += 1 + ln.state_lanes.size() + ln.sites.size()
-	var h := pad + 32.0 * ui + 8.0 * ui + 24.0 * ui + n_lanes * 16.0 * ui + 8.0 * ui + 6.0 * ui + pad
+	var row_h := 16.0 * ui
+	_lane_row_h = row_h
+	var lanes_total_h := n_lanes * row_h
+	var chrome_h := pad + 32.0 * ui + 8.0 * ui + 24.0 * ui + 8.0 * ui + 6.0 * ui + pad
+	var max_panel_h := minf(get_viewport_rect().size.y * 0.35, 340.0 * ui)
+	var max_lanes_h := maxf(row_h, floorf(maxf(row_h, max_panel_h - chrome_h) / row_h) * row_h)
+	var lanes_view_h := minf(lanes_total_h, max_lanes_h)
+	_lane_scroll_max = maxf(0.0, lanes_total_h - lanes_view_h)
+	_lane_scroll = clampf(_lane_scroll, 0.0, _lane_scroll_max)
+	var h := chrome_h + lanes_view_h
 	offset_left = 16.0 * ui
 	offset_right = -16.0 * ui
 	offset_bottom = -12.0 * ui
@@ -203,37 +216,48 @@ func _relayout() -> void:
 	var gutter := (92.0 if _sat_lanes.size() > 1 else 70.0) * ui
 	var y := top.end.y + 8.0 * ui
 	var track_x := pad + gutter
-	var track_w := w - pad - track_x
+	var sb_w := 8.0 * ui if _lane_scroll_max > 0.0 else 0.0
+	var track_w := w - pad - track_x - sb_w
 	_rects["ruler"] = Rect2(track_x, y, track_w, 24.0 * ui)
 	y += 24.0 * ui
+	var lanes_y0 := y
+	var lanes_y1 := lanes_y0 + lanes_view_h
 	_lane_rows.clear()
 	var multi := _sat_lanes.size() > 1
 	var lane_groups: Array = _sat_lanes if not _sat_lanes.is_empty() else [{"id": "", "lanes": lanes}]
+	var vy := lanes_y0 - _lane_scroll
 	for entry: Dictionary in lane_groups:
 		var sat_id := String(entry["id"])
 		var ln: Lanes = entry["lanes"]
 		if multi:
 			var is_open := bool(_expanded_sats.get(sat_id, false))
 			var arrow := "▾ " if is_open else "▸ "
-			_lane_rows.append({"label": arrow + sat_id, "kind": "sat_header", "sat_id": sat_id, "i": 0, "lanes": ln,
-				"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui),
-				"hit": Rect2(pad, y, w - 2.0 * pad, 16.0 * ui)})
-			y += 16.0 * ui
+			if vy >= lanes_y0 - 0.5 and vy + row_h <= lanes_y1 + 0.5:
+				_lane_rows.append({"label": arrow + sat_id, "kind": "sat_header", "sat_id": sat_id, "i": 0, "lanes": ln,
+					"rect": Rect2(track_x, vy + 3.0 * ui, track_w, 10.0 * ui),
+					"hit": Rect2(pad, vy, w - 2.0 * pad - sb_w, row_h)})
+			vy += row_h
 			if not is_open:
 				continue
 		var prefix := "  " if multi else ""
-		_lane_rows.append({"label": prefix + "Sun", "rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui), "kind": "sky", "i": 0, "lanes": ln})
-		y += 16.0 * ui
+		if vy >= lanes_y0 - 0.5 and vy + row_h <= lanes_y1 + 0.5:
+			_lane_rows.append({"label": prefix + "Sun", "rect": Rect2(track_x, vy + 3.0 * ui, track_w, 10.0 * ui), "kind": "sky", "i": 0, "lanes": ln})
+		vy += row_h
 		for i in ln.state_lanes.size():
-			_lane_rows.append({"label": prefix + String(ln.state_lanes[i]["label"]), "kind": "state", "i": i, "lanes": ln,
-				"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui)})
-			y += 16.0 * ui
+			if vy >= lanes_y0 - 0.5 and vy + row_h <= lanes_y1 + 0.5:
+				_lane_rows.append({"label": prefix + String(ln.state_lanes[i]["label"]), "kind": "state", "i": i, "lanes": ln,
+					"rect": Rect2(track_x, vy + 3.0 * ui, track_w, 10.0 * ui)})
+			vy += row_h
 		for i in ln.sites.size():
-			_lane_rows.append({"label": prefix + String(ln.sites[i].get("name", "site")), "kind": "site", "i": i, "lanes": ln,
-				"rect": Rect2(track_x, y + 3.0 * ui, track_w, 10.0 * ui)})
-			y += 16.0 * ui
-	_rects["track"] = Rect2(track_x, _rects["ruler"].position.y, track_w, y - _rects["ruler"].position.y)
-	_rects["overview"] = Rect2(track_x, y + 8.0 * ui, track_w, 6.0 * ui)
+			if vy >= lanes_y0 - 0.5 and vy + row_h <= lanes_y1 + 0.5:
+				_lane_rows.append({"label": prefix + String(ln.sites[i].get("name", "site")), "kind": "site", "i": i, "lanes": ln,
+					"rect": Rect2(track_x, vy + 3.0 * ui, track_w, 10.0 * ui)})
+			vy += row_h
+	_rects["lanes_clip"] = Rect2(pad, lanes_y0, w - 2.0 * pad, lanes_view_h)
+	if _lane_scroll_max > 0.0:
+		_rects["scrollbar"] = Rect2(w - pad - 5.0 * ui, lanes_y0 + 2.0 * ui, 4.0 * ui, maxf(8.0 * ui, lanes_view_h - 4.0 * ui))
+	_rects["track"] = Rect2(track_x, _rects["ruler"].position.y, track_w, 24.0 * ui + lanes_view_h)
+	_rects["overview"] = Rect2(track_x, lanes_y1 + 8.0 * ui, track_w, 6.0 * ui)
 	_rects["gutter_x"] = Rect2(pad, 0, gutter, 0)
 	_box = {"panel": Th.panel_box(ui), "lane": _round(Th.TRACK, 5.0 * ui), "pill": _round(Th.BUTTON_HOVER, 12.0 * ui),
 		"pill_hot": _round(Th.BUTTON_ACTIVE, 12.0 * ui), "pill_on": _round(Th.ACCENT_SOFT, 12.0 * ui),
@@ -374,7 +398,13 @@ func _gui_input(event: InputEvent) -> void:
 		var e := event as InputEventMouseButton
 		var in_track: bool = _rects["track"].grow(4.0 * ui).has_point(e.position)
 		var in_over: bool = _rects["overview"].grow_individual(0, 6.0 * ui, 0, 6.0 * ui).has_point(e.position)
-		if e.pressed and e.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] and (in_track or in_over):
+		var in_lanes: bool = _rects.has("lanes_clip") and (_rects["lanes_clip"] as Rect2).has_point(e.position)
+		var scroll_lanes := _lane_scroll_max > 0.0 and in_lanes and (not in_track or e.ctrl_pressed or e.alt_pressed)
+		if e.pressed and e.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] and scroll_lanes:
+			var step_y := _lane_row_h * 2.0 * (-1.0 if e.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0)
+			_lane_scroll = clampf(_lane_scroll + step_y, 0.0, _lane_scroll_max)
+			_relayout()
+		elif e.pressed and e.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] and (in_track or in_over):
 			var up := e.button_index == MOUSE_BUTTON_WHEEL_UP
 			if e.shift_pressed:
 				var d := (view1 - view0) * 0.12 * (-1.0 if up else 1.0)
@@ -420,6 +450,12 @@ func _press(e: InputEventMouseButton) -> void:
 	if _rects["overview"].grow_individual(0, 6.0 * ui, 0, 6.0 * ui).has_point(e.position):
 		_drag = "overview"
 		_overview_to(e.position.x)
+		return
+	if _rects.has("scrollbar") and (_rects["scrollbar"] as Rect2).grow(4.0 * ui).has_point(e.position):
+		var sb: Rect2 = _rects["scrollbar"]
+		var frac := clampf((e.position.y - sb.position.y) / maxf(sb.size.y, 1.0), 0.0, 1.0)
+		_lane_scroll = frac * _lane_scroll_max
+		_relayout()
 		return
 	for row: Dictionary in _lane_rows:
 		if String(row["kind"]) == "sat_header" and (row["hit"] as Rect2).has_point(e.position):
@@ -944,6 +980,14 @@ func _draw_lanes() -> void:
 				var xm := t_to_x(p[2])
 				if sr.size.x > 6.0 * ui and xm > lane.position.x and xm < lane.end.x:
 					_ci.draw_line(Vector2(xm, lane.position.y + 2.0 * ui), Vector2(xm, lane.end.y - 2.0 * ui), Color(1, 1, 1, 0.7), 1.0)
+	if _lane_scroll_max > 0.0 and _rects.has("scrollbar"):
+		var sb: Rect2 = _rects["scrollbar"]
+		_ci.draw_rect(sb, Color(1, 1, 1, 0.12))
+		var total_h := sb.size.y + _lane_scroll_max
+		var thumb_h := maxf(16.0 * ui, sb.size.y * (sb.size.y / maxf(total_h, 1.0)))
+		var frac := _lane_scroll / maxf(_lane_scroll_max, 1.0)
+		var thumb_y := sb.position.y + frac * (sb.size.y - thumb_h)
+		_ci.draw_rect(Rect2(sb.position.x, thumb_y, sb.size.x, thumb_h), Color(1, 1, 1, 0.45))
 
 
 func _draw_pins() -> void:

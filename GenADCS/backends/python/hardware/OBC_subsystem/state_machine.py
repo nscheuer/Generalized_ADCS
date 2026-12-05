@@ -4,11 +4,89 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+from pathlib import Path
 from typing import Any, cast
+
+from GenADCS.backends.shared.obc_puml import export_state_machine_puml, state_machine_to_puml
+
+
+def _check_condition_trigger(trigger: Any) -> Trigger:
+    if not isinstance(trigger, Trigger):
+        raise TypeError(f"expected Trigger, got {type(trigger).__name__}")
+    if isinstance(trigger, (Telecommand, Completion, FDIRTriggered)):
+        raise TypeError(
+            f"{type(trigger).__name__} cannot be combined in boolean trigger expressions"
+        )
+    return trigger
 
 
 class Trigger:
     """Base class for state-machine transition triggers."""
+
+    def __and__(self, other: Trigger) -> And:
+        a = _check_condition_trigger(self)
+        b = _check_condition_trigger(other)
+        items: list[Trigger] = []
+        for item in (a, b):
+            if isinstance(item, And):
+                items.extend(item.triggers)
+            else:
+                items.append(item)
+        return And(tuple(items))
+
+    def __or__(self, other: Trigger) -> Or:
+        a = _check_condition_trigger(self)
+        b = _check_condition_trigger(other)
+        items: list[Trigger] = []
+        for item in (a, b):
+            if isinstance(item, Or):
+                items.extend(item.triggers)
+            else:
+                items.append(item)
+        return Or(tuple(items))
+
+    def __invert__(self) -> Not:
+        _check_condition_trigger(self)
+        return Not(self)
+
+
+@dataclass(frozen=True, slots=True)
+class And(Trigger):
+    """Logical conjunction of two or more condition triggers."""
+
+    triggers: tuple[Trigger, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.triggers) < 2:
+            raise ValueError("And requires at least 2 triggers")
+        for tr in self.triggers:
+            _check_condition_trigger(tr)
+
+
+@dataclass(frozen=True, slots=True)
+class Or(Trigger):
+    """Logical disjunction of two or more condition triggers."""
+
+    triggers: tuple[Trigger, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.triggers) < 2:
+            raise ValueError("Or requires at least 2 triggers")
+        for tr in self.triggers:
+            _check_condition_trigger(tr)
+
+
+@dataclass(frozen=True, slots=True)
+class Not(Trigger):
+    """Logical negation of a condition trigger."""
+
+    trigger: Trigger
+
+    def __post_init__(self) -> None:
+        _check_condition_trigger(self.trigger)
+
+    def __invert__(self) -> Trigger:
+        return self.trigger
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,20 +105,7 @@ class Telecommand(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class InFOV(Trigger):
-    """Transition when a geodetic coordinate enters (or leaves) the orbital/nadir swath cone.
-
-    Parameters
-    ----------
-    lat, lon, alt:
-        Target WGS84 geodetic latitude (deg), longitude (deg), altitude (km).
-    max_off_nadir_deg:
-        Maximum off-nadir angle (deg) defining the orbital swath cone.
-    negate:
-        If True, triggers when the coordinate is outside the swath cone.
-    goal:
-        Optional ADCS ``Goal`` to command on transition (defaults to ``CoordinateGoal(lat, lon, alt)``
-        when ``negate`` is False if no mode binding overrides it).
-    """
+    """Transition when a geodetic coordinate enters (or leaves) the orbital/nadir swath cone."""
 
     lat: float
     lon: float
@@ -91,6 +156,101 @@ class FDIRTriggered(Trigger):
     """Transition when an FDIR monitor raises a fault (optional monitor filter)."""
 
     monitor: str | None = None
+
+
+def _validate_nonneg_threshold(value: float, name: str) -> None:
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{name} threshold must be finite and nonnegative")
+
+
+@dataclass(frozen=True, slots=True)
+class RateBelow(Trigger):
+    """Transition when body angular rate magnitude ||w|| < threshold (rad/s)."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "RateBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class RateAbove(Trigger):
+    """Transition when body angular rate magnitude ||w|| > threshold (rad/s)."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "RateAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class ACEBelow(Trigger):
+    """Transition when Attitude Control Error (rad) < threshold."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "ACEBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class ACEAbove(Trigger):
+    """Transition when Attitude Control Error (rad) > threshold."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "ACEAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class WheelAbove(Trigger):
+    """Transition when reaction-wheel momentum norm ||h_rw|| > threshold (N m s)."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "WheelAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class WheelBelow(Trigger):
+    """Transition when reaction-wheel momentum norm ||h_rw|| < threshold (N m s)."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "WheelBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class CovarianceAbove(Trigger):
+    """Transition when estimator covariance trace(P) > threshold."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "CovarianceAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class CovarianceBelow(Trigger):
+    """Transition when estimator covariance trace(P) < threshold."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "CovarianceBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class InEclipse(Trigger):
+    """Transition when spacecraft is in Earth's shadow (umbra or penumbra)."""
+
+    negate: bool = False
+
+    def __invert__(self) -> InEclipse:
+        return InEclipse(negate=not self.negate)
 
 
 @dataclass(slots=True)
@@ -170,3 +330,11 @@ class StateMachine:
                 raise ValueError("timeline times must be finite and nonnegative")
             if not cmd:
                 raise ValueError("timeline telecommand names must be nonempty")
+
+    def to_puml(self, title: str | None = None) -> str:
+        """Render this state machine as a PlantUML (.puml) state diagram."""
+        return state_machine_to_puml(self, title=title)
+
+    def export_puml(self, path: str | Path, title: str | None = None) -> Path:
+        """Export this state machine as a PlantUML (.puml) file."""
+        return export_state_machine_puml(self, path, title=title)

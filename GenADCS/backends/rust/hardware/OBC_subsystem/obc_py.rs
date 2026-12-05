@@ -9,10 +9,11 @@ use pyo3::types::{PyBool, PyDict, PyTuple};
 use super::fdir::{AngularRateMonitor as NativeAngularRateMonitor, FDIR as NativeFDIR};
 use super::obc_subsystem::OBCSubsystem as NativeOBCSubsystem;
 use super::state_machine::{
-    ADCSBinding, After as NativeAfter, Completion as NativeCompletion,
-    FDIRTriggered as NativeFDIRTriggered, HardwareMaskSpec, InFOV as NativeInFOV,
-    Mode as NativeMode, ModeBindings, StateMachine as NativeStateMachine,
-    Telecommand as NativeTelecommand, TimelineEntry, Transition as NativeTransition,
+    ADCSBinding, After as NativeAfter, And as NativeAnd, Completion as NativeCompletion,
+    FDIRTriggered as NativeFDIRTriggered, HardwareMaskSpec, InEclipse as NativeInEclipse,
+    InFOV as NativeInFOV, Mode as NativeMode, ModeBindings, Not as NativeNot, Or as NativeOr,
+    StateMachine as NativeStateMachine, Telecommand as NativeTelecommand,
+    ThresholdTrigger as NativeThresholdTrigger, TimelineEntry, Transition as NativeTransition,
     Trigger as NativeTrigger,
 };
 
@@ -146,6 +147,61 @@ impl PyFDIR {
 
 #[pyclass(name = "Trigger", subclass)]
 pub struct PyTrigger;
+
+fn extract_trigger(t_ref: &PyAny) -> PyResult<NativeTrigger> {
+    if let Ok(tc) = t_ref.extract::<PyRef<PyTelecommand>>() {
+        Ok(NativeTrigger::Telecommand(tc.inner.clone()))
+    } else if let Ok(fov) = t_ref.extract::<PyRef<PyInFOV>>() {
+        Ok(NativeTrigger::InFOV(fov.inner.clone()))
+    } else if t_ref.extract::<PyRef<PyCompletion>>().is_ok() {
+        Ok(NativeTrigger::Completion(NativeCompletion))
+    } else if let Ok(after) = t_ref.extract::<PyRef<PyAfter>>() {
+        Ok(NativeTrigger::After(after.inner))
+    } else if let Ok(fdir) = t_ref.extract::<PyRef<PyFDIRTriggered>>() {
+        Ok(NativeTrigger::FDIRTriggered(fdir.inner.clone()))
+    } else if let Ok(and_tr) = t_ref.extract::<PyRef<PyAnd>>() {
+        Ok(NativeTrigger::And(and_tr.inner.clone()))
+    } else if let Ok(or_tr) = t_ref.extract::<PyRef<PyOr>>() {
+        Ok(NativeTrigger::Or(or_tr.inner.clone()))
+    } else if let Ok(not_tr) = t_ref.extract::<PyRef<PyNot>>() {
+        Ok(NativeTrigger::Not(not_tr.inner.clone()))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyRateBelow>>() {
+        Ok(NativeTrigger::RateBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyRateAbove>>() {
+        Ok(NativeTrigger::RateAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyACEBelow>>() {
+        Ok(NativeTrigger::ACEBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyACEAbove>>() {
+        Ok(NativeTrigger::ACEAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyWheelAbove>>() {
+        Ok(NativeTrigger::WheelAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyWheelBelow>>() {
+        Ok(NativeTrigger::WheelBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyCovarianceAbove>>() {
+        Ok(NativeTrigger::CovarianceAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyCovarianceBelow>>() {
+        Ok(NativeTrigger::CovarianceBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyInEclipse>>() {
+        Ok(NativeTrigger::InEclipse(tr.inner))
+    } else {
+        Err(PyTypeError::new_err("invalid trigger"))
+    }
+}
+
+#[pymethods]
+impl PyTrigger {
+    fn __and__(slf: Py<PyAny>, py: Python<'_>, other: Py<PyAny>) -> PyResult<Py<PyAnd>> {
+        PyAnd::from_pair(py, slf, other)
+    }
+
+    fn __or__(slf: Py<PyAny>, py: Python<'_>, other: Py<PyAny>) -> PyResult<Py<PyOr>> {
+        PyOr::from_pair(py, slf, other)
+    }
+
+    fn __invert__(slf: Py<PyAny>, py: Python<'_>) -> PyResult<Py<PyNot>> {
+        PyNot::from_obj(py, slf)
+    }
+}
 
 #[pyclass(name = "Telecommand", extends = PyTrigger)]
 pub struct PyTelecommand {
@@ -347,6 +403,293 @@ impl PyFDIRTriggered {
     }
 }
 
+#[pyclass(name = "And", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyAnd {
+    pub(crate) inner: NativeAnd,
+    triggers_py: Vec<Py<PyAny>>,
+}
+
+impl PyAnd {
+    fn from_pair(py: Python<'_>, a: Py<PyAny>, b: Py<PyAny>) -> PyResult<Py<PyAnd>> {
+        let mut flat_native = Vec::new();
+        let mut flat_py = Vec::new();
+        for item in [a, b] {
+            let r = item.as_ref(py);
+            if let Ok(and_ref) = r.extract::<PyRef<PyAnd>>() {
+                flat_native.extend(and_ref.inner.triggers.clone());
+                for sub in &and_ref.triggers_py {
+                    flat_py.push(sub.clone_ref(py));
+                }
+            } else {
+                flat_native.push(extract_trigger(r)?);
+                flat_py.push(item.clone_ref(py));
+            }
+        }
+        let inner = NativeAnd::new(flat_native).map_err(PyValueError::new_err)?;
+        Py::new(
+            py,
+            (
+                Self {
+                    inner,
+                    triggers_py: flat_py,
+                },
+                PyTrigger,
+            ),
+        )
+    }
+}
+
+#[pymethods]
+impl PyAnd {
+    #[new]
+    #[pyo3(signature = (*triggers))]
+    fn new(py: Python<'_>, triggers: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+        let mut flat_native = Vec::new();
+        let mut flat_py = Vec::new();
+        let mut items: Vec<&PyAny> = Vec::new();
+        if triggers.len() == 1 {
+            let first = triggers.get_item(0)?;
+            if first.extract::<PyRef<PyTrigger>>().is_err() {
+                for sub in first.iter()? {
+                    items.push(sub?);
+                }
+            } else {
+                items.push(first);
+            }
+        } else {
+            for item in triggers.iter() {
+                items.push(item);
+            }
+        }
+        for item in items {
+            if let Ok(and_ref) = item.extract::<PyRef<PyAnd>>() {
+                flat_native.extend(and_ref.inner.triggers.clone());
+                for sub in &and_ref.triggers_py {
+                    flat_py.push(sub.clone_ref(py));
+                }
+            } else {
+                flat_native.push(extract_trigger(item)?);
+                flat_py.push(item.into_py(py));
+            }
+        }
+        let inner = NativeAnd::new(flat_native).map_err(PyValueError::new_err)?;
+        Ok((
+            Self {
+                inner,
+                triggers_py: flat_py,
+            },
+            PyTrigger,
+        ))
+    }
+
+    #[getter]
+    fn triggers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.triggers_py.iter().map(|t| t.clone_ref(py)).collect()
+    }
+}
+
+#[pyclass(name = "Or", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyOr {
+    pub(crate) inner: NativeOr,
+    triggers_py: Vec<Py<PyAny>>,
+}
+
+impl PyOr {
+    fn from_pair(py: Python<'_>, a: Py<PyAny>, b: Py<PyAny>) -> PyResult<Py<PyOr>> {
+        let mut flat_native = Vec::new();
+        let mut flat_py = Vec::new();
+        for item in [a, b] {
+            let r = item.as_ref(py);
+            if let Ok(or_ref) = r.extract::<PyRef<PyOr>>() {
+                flat_native.extend(or_ref.inner.triggers.clone());
+                for sub in &or_ref.triggers_py {
+                    flat_py.push(sub.clone_ref(py));
+                }
+            } else {
+                flat_native.push(extract_trigger(r)?);
+                flat_py.push(item.clone_ref(py));
+            }
+        }
+        let inner = NativeOr::new(flat_native).map_err(PyValueError::new_err)?;
+        Py::new(
+            py,
+            (
+                Self {
+                    inner,
+                    triggers_py: flat_py,
+                },
+                PyTrigger,
+            ),
+        )
+    }
+}
+
+#[pymethods]
+impl PyOr {
+    #[new]
+    #[pyo3(signature = (*triggers))]
+    fn new(py: Python<'_>, triggers: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+        let mut flat_native = Vec::new();
+        let mut flat_py = Vec::new();
+        let mut items: Vec<&PyAny> = Vec::new();
+        if triggers.len() == 1 {
+            let first = triggers.get_item(0)?;
+            if first.extract::<PyRef<PyTrigger>>().is_err() {
+                for sub in first.iter()? {
+                    items.push(sub?);
+                }
+            } else {
+                items.push(first);
+            }
+        } else {
+            for item in triggers.iter() {
+                items.push(item);
+            }
+        }
+        for item in items {
+            if let Ok(or_ref) = item.extract::<PyRef<PyOr>>() {
+                flat_native.extend(or_ref.inner.triggers.clone());
+                for sub in &or_ref.triggers_py {
+                    flat_py.push(sub.clone_ref(py));
+                }
+            } else {
+                flat_native.push(extract_trigger(item)?);
+                flat_py.push(item.into_py(py));
+            }
+        }
+        let inner = NativeOr::new(flat_native).map_err(PyValueError::new_err)?;
+        Ok((
+            Self {
+                inner,
+                triggers_py: flat_py,
+            },
+            PyTrigger,
+        ))
+    }
+
+    #[getter]
+    fn triggers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.triggers_py.iter().map(|t| t.clone_ref(py)).collect()
+    }
+}
+
+#[pyclass(name = "Not", extends = PyTrigger)]
+pub struct PyNot {
+    pub(crate) inner: NativeNot,
+    trigger_py: Py<PyAny>,
+}
+
+impl PyNot {
+    fn from_obj(py: Python<'_>, trigger: Py<PyAny>) -> PyResult<Py<PyNot>> {
+        let nat = extract_trigger(trigger.as_ref(py))?;
+        let inner = NativeNot::new(nat).map_err(PyValueError::new_err)?;
+        Py::new(
+            py,
+            (
+                Self {
+                    inner,
+                    trigger_py: trigger,
+                },
+                PyTrigger,
+            ),
+        )
+    }
+}
+
+#[pymethods]
+impl PyNot {
+    #[new]
+    fn new(py: Python<'_>, trigger: Py<PyAny>) -> PyResult<(Self, PyTrigger)> {
+        let nat = extract_trigger(trigger.as_ref(py))?;
+        let inner = NativeNot::new(nat).map_err(PyValueError::new_err)?;
+        Ok((
+            Self {
+                inner,
+                trigger_py: trigger,
+            },
+            PyTrigger,
+        ))
+    }
+
+    #[getter]
+    fn trigger(&self, py: Python<'_>) -> Py<PyAny> {
+        self.trigger_py.clone_ref(py)
+    }
+}
+
+macro_rules! def_threshold_py {
+    ($pyname:ident, $cls_str:literal) => {
+        #[pyclass(name = $cls_str, extends = PyTrigger)]
+        #[derive(Clone)]
+        pub struct $pyname {
+            pub(crate) inner: NativeThresholdTrigger,
+        }
+
+        #[pymethods]
+        impl $pyname {
+            #[new]
+            fn new(threshold: f64) -> PyResult<(Self, PyTrigger)> {
+                let inner =
+                    NativeThresholdTrigger::new(threshold, $cls_str).map_err(PyValueError::new_err)?;
+                Ok((Self { inner }, PyTrigger))
+            }
+
+            #[getter]
+            fn threshold(&self) -> f64 {
+                self.inner.threshold
+            }
+        }
+    };
+}
+
+def_threshold_py!(PyRateBelow, "RateBelow");
+def_threshold_py!(PyRateAbove, "RateAbove");
+def_threshold_py!(PyACEBelow, "ACEBelow");
+def_threshold_py!(PyACEAbove, "ACEAbove");
+def_threshold_py!(PyWheelAbove, "WheelAbove");
+def_threshold_py!(PyWheelBelow, "WheelBelow");
+def_threshold_py!(PyCovarianceAbove, "CovarianceAbove");
+def_threshold_py!(PyCovarianceBelow, "CovarianceBelow");
+
+#[pyclass(name = "InEclipse", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyInEclipse {
+    pub(crate) inner: NativeInEclipse,
+}
+
+#[pymethods]
+impl PyInEclipse {
+    #[new]
+    #[pyo3(signature = (negate=false))]
+    fn new(negate: bool) -> (Self, PyTrigger) {
+        (
+            Self {
+                inner: NativeInEclipse::new(negate),
+            },
+            PyTrigger,
+        )
+    }
+
+    fn __invert__(&self, py: Python<'_>) -> PyResult<Py<PyInEclipse>> {
+        Py::new(
+            py,
+            (
+                Self {
+                    inner: self.inner.inverted(),
+                },
+                PyTrigger,
+            ),
+        )
+    }
+
+    #[getter]
+    fn negate(&self) -> bool {
+        self.inner.negate
+    }
+}
+
 #[pyclass(name = "Mode")]
 #[derive(Clone)]
 pub struct PyMode {
@@ -468,19 +811,7 @@ impl PyTransition {
         priority: i32,
     ) -> PyResult<Self> {
         let t_ref = trigger.as_ref(py);
-        let native_trig = if let Ok(tc) = t_ref.extract::<PyRef<PyTelecommand>>() {
-            NativeTrigger::Telecommand(tc.inner.clone())
-        } else if let Ok(fov) = t_ref.extract::<PyRef<PyInFOV>>() {
-            NativeTrigger::InFOV(fov.inner.clone())
-        } else if t_ref.extract::<PyRef<PyCompletion>>().is_ok() {
-            NativeTrigger::Completion(NativeCompletion)
-        } else if let Ok(after) = t_ref.extract::<PyRef<PyAfter>>() {
-            NativeTrigger::After(after.inner)
-        } else if let Ok(fdir) = t_ref.extract::<PyRef<PyFDIRTriggered>>() {
-            NativeTrigger::FDIRTriggered(fdir.inner.clone())
-        } else {
-            return Err(PyTypeError::new_err("invalid trigger"));
-        };
+        let native_trig = extract_trigger(t_ref)?;
         let inner = NativeTransition::new(source, target, native_trig, priority)
             .map_err(PyValueError::new_err)?;
         Ok(Self {
@@ -567,6 +898,29 @@ impl PyStateMachine {
     fn timeline(&self, py: Python<'_>) -> Py<PyAny> {
         self.timeline_py.clone_ref(py)
     }
+
+    #[pyo3(signature = (title=None))]
+    fn to_puml(slf: Py<Self>, py: Python<'_>, title: Option<String>) -> PyResult<String> {
+        let mod_puml = py.import("GenADCS.backends.shared.obc_puml")?;
+        mod_puml
+            .getattr("state_machine_to_puml")?
+            .call1((slf, title))?
+            .extract()
+    }
+
+    #[pyo3(signature = (path, title=None))]
+    fn export_puml(
+        slf: Py<Self>,
+        py: Python<'_>,
+        path: Py<PyAny>,
+        title: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let mod_puml = py.import("GenADCS.backends.shared.obc_puml")?;
+        let res = mod_puml
+            .getattr("export_state_machine_puml")?
+            .call1((slf, path, title))?;
+        Ok(res.into_py(py))
+    }
 }
 
 #[pyclass(name = "OBCSubsystem")]
@@ -650,6 +1004,39 @@ impl PyOBCSubsystem {
     fn timeline(&self, py: Python<'_>) -> Py<PyAny> {
         self.timeline_py.clone_ref(py)
     }
+
+    #[pyo3(signature = (title=None))]
+    fn to_puml(&self, py: Python<'_>, title: Option<String>) -> PyResult<String> {
+        let Some(ref sm) = self.sm_py else {
+            return Err(PyValueError::new_err(
+                "OBCSubsystem has no state_machine to export",
+            ));
+        };
+        let mod_puml = py.import("GenADCS.backends.shared.obc_puml")?;
+        mod_puml
+            .getattr("state_machine_to_puml")?
+            .call1((sm.clone_ref(py), title))?
+            .extract()
+    }
+
+    #[pyo3(signature = (path, title=None))]
+    fn export_puml(
+        &self,
+        py: Python<'_>,
+        path: Py<PyAny>,
+        title: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let Some(ref sm) = self.sm_py else {
+            return Err(PyValueError::new_err(
+                "OBCSubsystem has no state_machine to export",
+            ));
+        };
+        let mod_puml = py.import("GenADCS.backends.shared.obc_puml")?;
+        let res = mod_puml
+            .getattr("export_state_machine_puml")?
+            .call1((sm.clone_ref(py), path, title))?;
+        Ok(res.into_py(py))
+    }
 }
 
 pub fn register(module: &PyModule) -> PyResult<()> {
@@ -662,6 +1049,18 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyCompletion>()?;
     module.add_class::<PyAfter>()?;
     module.add_class::<PyFDIRTriggered>()?;
+    module.add_class::<PyAnd>()?;
+    module.add_class::<PyOr>()?;
+    module.add_class::<PyNot>()?;
+    module.add_class::<PyRateBelow>()?;
+    module.add_class::<PyRateAbove>()?;
+    module.add_class::<PyACEBelow>()?;
+    module.add_class::<PyACEAbove>()?;
+    module.add_class::<PyWheelAbove>()?;
+    module.add_class::<PyWheelBelow>()?;
+    module.add_class::<PyCovarianceAbove>()?;
+    module.add_class::<PyCovarianceBelow>()?;
+    module.add_class::<PyInEclipse>()?;
     module.add_class::<PyMode>()?;
     module.add_class::<PyTransition>()?;
     module.add_class::<PyStateMachine>()?;

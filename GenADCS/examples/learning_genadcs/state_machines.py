@@ -1,15 +1,17 @@
 """Learning GenADCS: OBC and ADCS state machines.
 
-The OBC runs the mission: a short checkout, then detumbling until a
-telecommand moves the spacecraft to nominal Sun pointing, with a downlink mode
-whenever a ground station is in view. FDIR drops it into safe mode if the
-body rate ever exceeds 0.5 rad/s. The ADCS state machine holds one pointing
-mode per OBC need, each with its own goal, controller and hardware switches.
+The OBC runs the mission: a short checkout, then detumbling until either a
+telecommand or low body rate in sunlight (`RateBelow(...) & ~InEclipse()`) moves
+the spacecraft to nominal Sun pointing, with a downlink mode whenever a ground
+station is in view in sunlight (`in_view & ~InEclipse()`). FDIR drops it into
+safe mode if the body rate ever exceeds 0.5 rad/s. It also exports the OBC
+state machine as a PlantUML (`.puml`) diagram.
 
 Run from the repository root:
     python GenADCS/examples/learning_genadcs/state_machines.py [Python|C|Rust]
 """
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -44,6 +46,7 @@ from GenADCS.backends.python.hardware import (
     AngularRateMonitor,
     AttitudeController,
     BDot,
+    InEclipse,
     InFOV,
     L2Allocator,
     Mode,
@@ -51,8 +54,10 @@ from GenADCS.backends.python.hardware import (
     OBCStateMachine,
     OBCSubsystem,
     Passthrough,
+    RateBelow,
     Telecommand,
     Transition,
+    WheelAbove,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal, NoGoal, SunGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
@@ -112,14 +117,19 @@ obc = OBCSubsystem(
         transitions=[
             Transition("checkout", "detumble", After(300.0)),
             Transition("detumble", "nominal", Telecommand("ENTER_NOMINAL")),
-            Transition("nominal.sun_point", "nominal.downlink", in_view),
-            Transition("nominal.downlink", "nominal.sun_point", ~in_view),
+            Transition("detumble", "nominal", RateBelow(0.015) & ~InEclipse()),
+            Transition("nominal.sun_point", "nominal.downlink", in_view & ~InEclipse()),
+            Transition("nominal.downlink", "nominal.sun_point", ~in_view | InEclipse()),
+            Transition("nominal.*", "detumble", WheelAbove(0.5)),
             Transition("*", "safe_mode", Telecommand("ENTER_SAFE")),
         ],
     ),
     fdir=FDIR(monitors=[AngularRateMonitor(max_rate=0.5)], safe_mode="safe_mode"),
     timeline=[(2_400.0, "ENTER_NOMINAL")],
 )
+puml_path = Path(__file__).with_suffix(".puml")
+obc.export_puml(puml_path, title="Learning GenADCS OBC State Machine")
+print(f"Exported OBC state machine diagram to {puml_path}")
 satellite = Satellite(geometry=geometry, adcs=adcs, obc=obc)
 
 # --- Run -----------------------------------------------------------------

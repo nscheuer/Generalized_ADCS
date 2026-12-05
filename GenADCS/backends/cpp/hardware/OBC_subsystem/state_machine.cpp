@@ -49,6 +49,50 @@ After::After(double duration) : duration_(duration) {
   }
 }
 
+static void check_condition_trigger(const std::shared_ptr<Trigger> &t) {
+  if (!t) {
+    throw std::invalid_argument("null trigger in boolean expression");
+  }
+  if (dynamic_cast<const Telecommand *>(t.get()) ||
+      dynamic_cast<const Completion *>(t.get()) ||
+      dynamic_cast<const FDIRTriggered *>(t.get())) {
+    throw std::invalid_argument(
+        "Telecommand, Completion, and FDIRTriggered cannot be combined in boolean expressions");
+  }
+}
+
+And::And(std::vector<std::shared_ptr<Trigger>> triggers)
+    : triggers_(std::move(triggers)) {
+  if (triggers_.size() < 2) {
+    throw std::invalid_argument("And requires at least 2 triggers");
+  }
+  for (const auto &t : triggers_) {
+    check_condition_trigger(t);
+  }
+}
+
+Or::Or(std::vector<std::shared_ptr<Trigger>> triggers)
+    : triggers_(std::move(triggers)) {
+  if (triggers_.size() < 2) {
+    throw std::invalid_argument("Or requires at least 2 triggers");
+  }
+  for (const auto &t : triggers_) {
+    check_condition_trigger(t);
+  }
+}
+
+Not::Not(std::shared_ptr<Trigger> trigger) : trigger_(std::move(trigger)) {
+  check_condition_trigger(trigger_);
+}
+
+ThresholdTrigger::ThresholdTrigger(double threshold, const char *name)
+    : threshold_(threshold) {
+  if (!std::isfinite(threshold_) || threshold_ < 0.0) {
+    throw std::invalid_argument(std::string(name) +
+                                " threshold must be finite and nonnegative");
+  }
+}
+
 Mode::Mode(std::string name_val, std::vector<Mode> submodes_val,
            std::optional<std::string> initial_submode_val,
            std::optional<double> duration_val,

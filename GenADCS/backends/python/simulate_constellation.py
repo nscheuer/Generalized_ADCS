@@ -484,6 +484,7 @@ def simulate_constellation(
                     else:
                         estimates[0, 7:43] = est_p.ravel()
             if ctrl_rt.enabled:
+                cov_tr = np.trace(est_p) if est_kind else np.nan
                 (
                     sm_scalars[0], sm_scalars[1], sm_scalars[2], sm_scalars[3],
                     sm_scalars[4], sm_scalars[5], ff_t, ff_q, ff_w, ref_t,
@@ -496,6 +497,7 @@ def simulate_constellation(
                     int(sm_scalars[3]), int(sm_scalars[4]), int(sm_scalars[5]),
                     rw_en, mtq_en, base_w_max, base_m_max,
                     last_ff_t, last_ff_q, last_ff_w, last_ref_t,
+                    cov_tr,
                 )
                 last_ff_t[:] = ff_t
                 last_ff_q[:] = ff_q

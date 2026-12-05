@@ -534,15 +534,24 @@ def results_to_vizlog(
     epoch_jd = float(sim.epoch_jd)
     epoch_iso = f"JD {epoch_jd:.6f}"
     scene = build_scene(first_sat, model=model)
+    sat_scenes: Dict[str, Any] = {}
+    if len(sat_items) > 1:
+        for sid, sres in sat_items:
+            sat_scenes[sid] = build_scene(sres.to_satellite(), model=model)
+        scene["satellites"] = sat_scenes
     modes_info = _extract_mode_names(sat_items[0][1])
     if any(k in specs for k in ("user_obc_mode", "user_adcs_mode", "user_adcs_goal")):
         scene["modes"] = modes_info
+        scene["modes_by_satellite"] = {
+            sid: _extract_mode_names(sres) for sid, sres in sat_items
+        }
 
     if overlays is not None:
         from GenADCS.backends.shared.viewer.overlays import default_overlays, validate_overlays
 
         info = {c.name: c.to_json() for c in channels}
-        if isinstance(overlays, str) and overlays == "default":
+        is_default_overlays = isinstance(overlays, str) and overlays == "default"
+        if is_default_overlays:
             first = per_run[0][0]
             ref = {}
             for ch in ("tau_act_body", "tau_dist_body", "h_rw_body"):
@@ -551,8 +560,14 @@ def results_to_vizlog(
                     mags = mags[np.isfinite(mags) & (mags > 0)]
                     if len(mags):
                         ref[ch] = float(np.percentile(mags, 10))
-            overlays = default_overlays(info, scene, ref)
-        scene["overlays"] = validate_overlays(overlays, info, scene)
+            scene["overlays"] = validate_overlays(default_overlays(info, scene, ref), info, scene)
+            for sid, s_scene in sat_scenes.items():
+                s_scene["overlays"] = validate_overlays(default_overlays(info, s_scene, ref), info, s_scene)
+        else:
+            validated = validate_overlays(overlays, info, scene)
+            scene["overlays"] = validated
+            for s_scene in sat_scenes.values():
+                s_scene["overlays"] = validated
 
     if bookmarks or sites:
         from GenADCS.backends.shared.viewer.timeline import validate_timeline

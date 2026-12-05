@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import math
 import numpy as np
 from numba import njit
+
+from GenADCS.backends.python.environment.ephemeris import (
+    BODY_SUN,
+    eclipse_state,
+    ephemeris_position,
+)
+from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
@@ -118,6 +126,56 @@ def prepare_control_loop(
     )
 
 
+@njit(cache=True)
+def compute_obc_cond_inputs(
+    obc_runtime,
+    adcs_sm_runtime,
+    goal_idx: int,
+    y: np.ndarray,
+    cur_jd: float,
+    runtime,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    estimate_p: np.ndarray,
+):
+    """Compute (ace_rad, cov_trace, in_eclipse) for OBC condition evaluation."""
+    ace_rad = np.nan
+    if obc_runtime.has_ace_cond and goal_idx > 0:
+        q_g_ace, _ = evaluate_goal(
+            goal_idx,
+            adcs_sm_runtime.goal_kinds,
+            adcs_sm_runtime.goal_params,
+            y,
+            cur_jd,
+            runtime,
+        )
+        if not np.isnan(q_g_ace[0]):
+            cq = estimate_q if estimator_kind else y[0:4]
+            dot_q = abs(
+                cq[0] * q_g_ace[0]
+                + cq[1] * q_g_ace[1]
+                + cq[2] * q_g_ace[2]
+                + cq[3] * q_g_ace[3]
+            )
+            if dot_q > 1.0:
+                dot_q = 1.0
+            ace_rad = 2.0 * math.acos(dot_q)
+    cov_trace = np.trace(estimate_p) if estimator_kind else np.nan
+    in_eclipse = False
+    if obc_runtime.has_eclipse_cond:
+        if runtime.ephemeris_segments.shape[0] > 0:
+            sun_pos = 1000.0 * ephemeris_position(
+                BODY_SUN,
+                utc_jd_to_tdb_jd(cur_jd),
+                runtime.ephemeris_segments,
+                runtime.ephemeris_times,
+                runtime.ephemeris_data,
+            )
+            _, in_u, in_p = eclipse_state(y[7:10], sun_pos, 6378137.0, 695700000.0)
+            in_eclipse = in_u or in_p
+    return ace_rad, cov_trace, in_eclipse
+
+
 def init_control_loop_state(
     y: np.ndarray,
     initial_jd: float,
@@ -162,8 +220,20 @@ def init_control_loop_state(
         apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
         apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
     if obc_every > 0:
+        init_ace, init_cov, init_ecl = compute_obc_cond_inputs(
+            obc_runtime,
+            adcs_sm_runtime,
+            active_adcs_goal,
+            y,
+            initial_jd,
+            runtime,
+            0,
+            y[0:4],
+            np.empty((0, 0)),
+        )
         active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
-            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work
+            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
+            init_ace, init_cov, init_ecl,
         )
         if entered_0 >= 0:
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_0], sensor_config[8])
@@ -238,12 +308,25 @@ def step_control_and_sm(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
+    cov_trace: float = np.nan,
 ):
     """Step OBC, ADCS state machine, hardware masks, and controller."""
     hw_dirty = False
     if on_obc:
+        ace_rad, _cov_ignored, in_eclipse = compute_obc_cond_inputs(
+            obc_runtime,
+            adcs_sm_runtime,
+            active_adcs_goal,
+            y,
+            cur_jd,
+            runtime,
+            estimator_kind,
+            estimate_q,
+            np.empty((0, 0)),
+        )
         active_obc_mode, cmd_m, cmd_g, entered_s, fired_tc = _step_obc_core(
-            y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work
+            y, elapsed_s, cur_jd, dt_obc, obc_runtime, obc_work,
+            ace_rad, cov_trace, in_eclipse,
         )
         if entered_s >= 0:
             apply_hw_mask(obc_runtime.state_sensor_mask[entered_s], sensor_config[8])

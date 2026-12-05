@@ -54,6 +54,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     init_obc_work,
     prepare_obc,
 )
+from ._control_loop import compute_obc_cond_inputs
 from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator import (
     _rk4_attitude_step,
 )
@@ -128,8 +129,20 @@ def _init_uncoupled_step0(
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
         pending_cmd_goal = obc_runtime.state_adcs_goal[init_state]
+        init_ace, init_cov, init_ecl = compute_obc_cond_inputs(
+            obc_runtime,
+            adcs_sm_runtime,
+            pending_cmd_goal,
+            y,
+            initial_jd,
+            runtime,
+            estimator_kind,
+            estimate_q,
+            estimate_p,
+        )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
-            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work
+            y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
+            init_ace, init_cov, init_ecl,
         )
         if entered_obc_0 < 0:
             entered_obc_0 = init_state
@@ -349,13 +362,28 @@ def _simulate_uncoupled_loop(
         hw_changed = False
         if obc_every > 0 and completed <= full_steps and completed % obc_every == 0:
             elapsed_now = completed * dt
+            cur_jd_obc = initial_jd + elapsed_now / SECONDS_PER_DAY
+            ace_rad, cov_tr, in_ecl = compute_obc_cond_inputs(
+                obc_runtime,
+                adcs_sm_runtime,
+                active_adcs_goal,
+                y,
+                cur_jd_obc,
+                runtime,
+                estimator_kind,
+                estimate_q,
+                estimate_p,
+            )
             active_obc_mode, cm, cg, entered_obc, fired_tc = _step_obc_core(
                 y,
                 elapsed_now,
-                initial_jd + elapsed_now / SECONDS_PER_DAY,
+                cur_jd_obc,
                 dt * obc_every,
                 obc_runtime,
                 obc_work,
+                ace_rad,
+                cov_tr,
+                in_ecl,
             )
             if cm >= 0:
                 pending_cmd_mode = cm

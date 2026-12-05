@@ -136,13 +136,14 @@ OBCRuntime disabled_runtime() {
 
 std::tuple<int, int, int> enter_state(int target, double elapsed_s,
                                       const OBCRuntime &obc,
-                                      std::array<double, 5> &work,
+                                      std::array<double, 6> &work,
                                       int goal_override) {
   work[0] = static_cast<double>(target);
   const double dur = obc.state_duration[static_cast<std::size_t>(target)];
   work[2] =
       (dur > 0.0) ? (elapsed_s + dur) : std::numeric_limits<double>::infinity();
   work[4] = elapsed_s;
+  work[5] = elapsed_s;
   const int adcs_m = obc.state_adcs_mode[static_cast<std::size_t>(target)];
   const int adcs_g =
       (goal_override >= 0)
@@ -389,10 +390,105 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     int mon_idx;
     int target;
   };
+  struct CondEntry {
+    int priority;
+    int op_start;
+    int op_end;
+    int target;
+  };
 
   std::vector<std::vector<TCEntry>> per_state_tc(ns);
   std::vector<std::vector<FOVEntry>> per_state_fov(ns);
   std::vector<std::vector<FDIREntry>> per_state_fdir(ns);
+  std::vector<std::vector<CondEntry>> per_state_cond(ns);
+
+  std::function<void(const Trigger *)> compile_cond = [&](const Trigger *trig) {
+    if (const auto *a = dynamic_cast<const And *>(trig)) {
+      const auto &ts = a->triggers();
+      compile_cond(ts[0].get());
+      for (std::size_t k = 1; k < ts.size(); ++k) {
+        compile_cond(ts[k].get());
+        rt.cond_op_kind.push_back(COND_AND);
+        rt.cond_op_param.push_back(0.0);
+        rt.cond_op_fov_idx.push_back(-1);
+      }
+    } else if (const auto *o = dynamic_cast<const Or *>(trig)) {
+      const auto &ts = o->triggers();
+      compile_cond(ts[0].get());
+      for (std::size_t k = 1; k < ts.size(); ++k) {
+        compile_cond(ts[k].get());
+        rt.cond_op_kind.push_back(COND_OR);
+        rt.cond_op_param.push_back(0.0);
+        rt.cond_op_fov_idx.push_back(-1);
+      }
+    } else if (const auto *nt = dynamic_cast<const Not *>(trig)) {
+      compile_cond(nt->trigger().get());
+      rt.cond_op_kind.push_back(COND_NOT);
+      rt.cond_op_param.push_back(0.0);
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *rb = dynamic_cast<const RateBelow *>(trig)) {
+      rt.cond_op_kind.push_back(COND_RATE_BELOW);
+      rt.cond_op_param.push_back(rb->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *ra = dynamic_cast<const RateAbove *>(trig)) {
+      rt.cond_op_kind.push_back(COND_RATE_ABOVE);
+      rt.cond_op_param.push_back(ra->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *ab = dynamic_cast<const ACEBelow *>(trig)) {
+      rt.has_ace_cond = true;
+      rt.cond_op_kind.push_back(COND_ACE_BELOW);
+      rt.cond_op_param.push_back(ab->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *aa = dynamic_cast<const ACEAbove *>(trig)) {
+      rt.has_ace_cond = true;
+      rt.cond_op_kind.push_back(COND_ACE_ABOVE);
+      rt.cond_op_param.push_back(aa->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *wa = dynamic_cast<const WheelAbove *>(trig)) {
+      rt.cond_op_kind.push_back(COND_WHEEL_ABOVE);
+      rt.cond_op_param.push_back(wa->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *wb = dynamic_cast<const WheelBelow *>(trig)) {
+      rt.cond_op_kind.push_back(COND_WHEEL_BELOW);
+      rt.cond_op_param.push_back(wb->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *ca = dynamic_cast<const CovarianceAbove *>(trig)) {
+      rt.cond_op_kind.push_back(COND_COV_ABOVE);
+      rt.cond_op_param.push_back(ca->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *cb = dynamic_cast<const CovarianceBelow *>(trig)) {
+      rt.cond_op_kind.push_back(COND_COV_BELOW);
+      rt.cond_op_param.push_back(cb->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *ec = dynamic_cast<const InEclipse *>(trig)) {
+      rt.has_eclipse_cond = true;
+      rt.cond_op_kind.push_back(COND_IN_ECLIPSE);
+      rt.cond_op_param.push_back(0.0);
+      rt.cond_op_fov_idx.push_back(-1);
+      if (ec->negate()) {
+        rt.cond_op_kind.push_back(COND_NOT);
+        rt.cond_op_param.push_back(0.0);
+        rt.cond_op_fov_idx.push_back(-1);
+      }
+    } else if (const auto *af = dynamic_cast<const After *>(trig)) {
+      rt.cond_op_kind.push_back(COND_AFTER);
+      rt.cond_op_param.push_back(af->duration());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *fv = dynamic_cast<const InFOV *>(trig)) {
+      auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
+          fv->lat(), fv->lon(), fv->alt());
+      const int fidx = static_cast<int>(rt.cond_fov_ecef.size());
+      rt.cond_fov_ecef.push_back(coord->target_ecef_m());
+      const double pi = std::acos(-1.0);
+      rt.cond_fov_cos.push_back(std::cos(fv->max_off_nadir_deg() * pi / 180.0));
+      rt.cond_fov_negate.push_back(fv->negate());
+      rt.cond_op_kind.push_back(COND_IN_FOV);
+      rt.cond_op_param.push_back(0.0);
+      rt.cond_op_fov_idx.push_back(fidx);
+    } else {
+      throw std::invalid_argument("unsupported condition trigger");
+    }
+  };
 
   for (const auto &tr : sm.transitions) {
     const auto sources =
@@ -474,6 +570,14 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
         per_state_fdir[static_cast<std::size_t>(src)].push_back(
             FDIREntry{tr.priority, mon_idx, target_id});
       }
+    } else if (tr.trigger != nullptr) {
+      const int op_start = static_cast<int>(rt.cond_op_kind.size());
+      compile_cond(tr.trigger.get());
+      const int op_end = static_cast<int>(rt.cond_op_kind.size());
+      for (int src : sources) {
+        per_state_cond[static_cast<std::size_t>(src)].push_back(
+            CondEntry{tr.priority, op_start, op_end, target_id});
+      }
     }
   }
 
@@ -536,6 +640,24 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     rt.fdir_trans_end[s] = cursor;
   }
 
+  rt.cond_trans_start.resize(ns);
+  rt.cond_trans_end.resize(ns);
+  cursor = 0;
+  for (std::size_t s = 0; s < ns; ++s) {
+    rt.cond_trans_start[s] = cursor;
+    std::stable_sort(per_state_cond[s].begin(), per_state_cond[s].end(),
+                     [](const CondEntry &a, const CondEntry &b) {
+                       return a.priority > b.priority;
+                     });
+    for (const auto &e : per_state_cond[s]) {
+      rt.cond_trans_op_start.push_back(e.op_start);
+      rt.cond_trans_op_end.push_back(e.op_end);
+      rt.cond_trans_target.push_back(e.target);
+      ++cursor;
+    }
+    rt.cond_trans_end[s] = cursor;
+  }
+
   std::vector<TimelineEntry> combined = sm.timeline;
   combined.insert(combined.end(), obc->timeline.begin(), obc->timeline.end());
   std::stable_sort(combined.begin(), combined.end(),
@@ -573,7 +695,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   return rt;
 }
 
-std::array<double, 5> init_obc_work(const OBCRuntime &runtime) {
+std::array<double, 6> init_obc_work(const OBCRuntime &runtime) {
   double auto_t = std::numeric_limits<double>::infinity();
   if (runtime.enabled &&
       runtime.state_duration[static_cast<std::size_t>(runtime.initial_state)] >
@@ -581,13 +703,100 @@ std::array<double, 5> init_obc_work(const OBCRuntime &runtime) {
     auto_t =
         runtime.state_duration[static_cast<std::size_t>(runtime.initial_state)];
   }
-  return {static_cast<double>(runtime.initial_state), 0.0, auto_t, 0.0, 0.0};
+  return {static_cast<double>(runtime.initial_state), 0.0, auto_t, 0.0, 0.0, 0.0};
+}
+
+static bool eval_cond_rpn(int op_start, int op_end,
+                          const Eigen::Ref<const Eigen::VectorXd> &y,
+                          double elapsed_s, double epoch_jd,
+                          const OBCRuntime &obc, double enter_t,
+                          double ace_rad, double cov_trace, bool in_eclipse) {
+  bool stack[32] = {};
+  int sp = 0;
+  const double rate_norm = std::sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6]);
+  double w_sq = 0.0;
+  for (Eigen::Index j = 13; j < y.size(); ++j) {
+    w_sq += y[j] * y[j];
+  }
+  const double wheel_norm = std::sqrt(w_sq);
+  for (int op_i = op_start; op_i < op_end; ++op_i) {
+    const auto idx = static_cast<std::size_t>(op_i);
+    const int kind = obc.cond_op_kind[idx];
+    const double param = obc.cond_op_param[idx];
+    switch (kind) {
+    case COND_AND:
+      --sp;
+      stack[sp - 1] = stack[sp - 1] && stack[sp];
+      break;
+    case COND_OR:
+      --sp;
+      stack[sp - 1] = stack[sp - 1] || stack[sp];
+      break;
+    case COND_NOT:
+      stack[sp - 1] = !stack[sp - 1];
+      break;
+    case COND_RATE_BELOW:
+      stack[sp++] = rate_norm < param;
+      break;
+    case COND_RATE_ABOVE:
+      stack[sp++] = rate_norm > param;
+      break;
+    case COND_ACE_BELOW:
+      stack[sp++] = std::isfinite(ace_rad) && (ace_rad < param);
+      break;
+    case COND_ACE_ABOVE:
+      stack[sp++] = std::isfinite(ace_rad) && (ace_rad > param);
+      break;
+    case COND_WHEEL_ABOVE:
+      stack[sp++] = (y.size() > 13) && (wheel_norm > param);
+      break;
+    case COND_WHEEL_BELOW:
+      stack[sp++] = (y.size() > 13) && (wheel_norm < param);
+      break;
+    case COND_COV_ABOVE:
+      stack[sp++] = std::isfinite(cov_trace) && (cov_trace > param);
+      break;
+    case COND_COV_BELOW:
+      stack[sp++] = std::isfinite(cov_trace) && (cov_trace < param);
+      break;
+    case COND_IN_ECLIPSE:
+      stack[sp++] = in_eclipse;
+      break;
+    case COND_AFTER:
+      stack[sp++] = (elapsed_s - enter_t) >= param;
+      break;
+    case COND_IN_FOV: {
+      const auto fidx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
+      const Eigen::Vector3d &t_ecef = obc.cond_fov_ecef[fidx];
+      const Eigen::Matrix3d rot =
+          omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
+      const Eigen::Vector3d t_eci = rot * t_ecef;
+      const Eigen::Vector3d r_sat = y.segment<3>(7);
+      const double r_norm = r_sat.norm();
+      const Eigen::Vector3d rel = t_eci - r_sat;
+      const double dist = rel.norm();
+      const double rt_sq = t_ecef.squaredNorm();
+      const double r_horizon = std::sqrt(std::max(0.0, r_norm * r_norm - rt_sq));
+      bool in_cone = false;
+      if (dist <= r_horizon) {
+        const double cos_off = -rel.dot(r_sat) / (dist * r_norm);
+        in_cone = cos_off >= obc.cond_fov_cos[fidx];
+      }
+      stack[sp++] = obc.cond_fov_negate[fidx] ? (!in_cone) : in_cone;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  return sp > 0 ? stack[0] : false;
 }
 
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,
-              std::array<double, 5> &work) {
+              std::array<double, 6> &work, double ace_rad, double cov_trace,
+              bool in_eclipse) {
   int state = static_cast<int>(work[0]);
   int cmd_mode = -1;
   int cmd_goal = -1;
@@ -745,13 +954,41 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     }
   }
 
+  // 4. General boolean/threshold condition transitions.
+  if (entered_state < 0) {
+    const int c_start = obc.cond_trans_start[static_cast<std::size_t>(state)];
+    const int c_end = obc.cond_trans_end[static_cast<std::size_t>(state)];
+    for (int k = c_start; k < c_end; ++k) {
+      const auto ku = static_cast<std::size_t>(k);
+      if (eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
+                        y, elapsed_s, epoch_jd, obc, work[5], ace_rad, cov_trace,
+                        in_eclipse)) {
+        const int c_target = obc.cond_trans_target[ku];
+        if (c_target != state) {
+          work[3] = 0.0;
+        }
+        const auto [st, cm, cg] =
+            enter_state(c_target, elapsed_s, obc, work, -1);
+        state = st;
+        entered_state = state;
+        if (cm >= 0) {
+          cmd_mode = cm;
+        }
+        if (cg >= 0) {
+          cmd_goal = cg;
+        }
+        return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
+      }
+    }
+  }
+
   return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
 }
 
 std::tuple<int, int, int> step_obc(const Eigen::Ref<const Eigen::VectorXd> &y,
                                    double elapsed_s, double epoch_jd,
                                    double dt_obc, const OBCRuntime &obc,
-                                   std::array<double, 5> &work) {
+                                   std::array<double, 6> &work) {
   const auto [state, cmd_mode, cmd_goal, entered, tc_idx] =
       step_obc_core(y, elapsed_s, epoch_jd, dt_obc, obc, work);
   (void)entered;

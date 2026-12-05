@@ -488,44 +488,103 @@ omni::propagation::ControlLoopContext build_control_context(
       const std::string tname =
           py::str(py::type::handle_of(trig_obj).attr("__name__"))
               .cast<std::string>();
-      std::shared_ptr<hardware::obc::Trigger> trig;
-      if (tname == "Telecommand") {
-        trig = std::make_shared<hardware::obc::Telecommand>(
-            trig_obj.attr("command").cast<std::string>(),
-            trig_obj.attr("goal").is_none()
-                ? nullptr
-                : extract_goal(trig_obj.attr("goal")),
-            trig_obj.attr("sensors").is_none()
-                ? std::nullopt
-                : std::make_optional(
-                      extract_device_mask(trig_obj.attr("sensors"))),
-            trig_obj.attr("actuators").is_none()
-                ? std::nullopt
-                : std::make_optional(
-                      extract_device_mask(trig_obj.attr("actuators"))));
-      } else if (tname == "InFOV") {
-        trig = std::make_shared<hardware::obc::InFOV>(
-            trig_obj.attr("lat").cast<double>(),
-            trig_obj.attr("lon").cast<double>(),
-            trig_obj.attr("alt").cast<double>(),
-            trig_obj.attr("max_off_nadir_deg").cast<double>(),
-            trig_obj.attr("negate").cast<bool>(),
-            trig_obj.attr("goal").is_none()
-                ? nullptr
-                : extract_goal(trig_obj.attr("goal")));
-      } else if (tname == "Completion") {
-        trig = std::make_shared<hardware::obc::Completion>();
-      } else if (tname == "After") {
-        trig = std::make_shared<hardware::obc::After>(
-            trig_obj.attr("duration").cast<double>());
-      } else if (tname == "FDIRTriggered") {
-        std::optional<std::string> mon;
-        if (!trig_obj.attr("monitor").is_none())
-          mon = trig_obj.attr("monitor").cast<std::string>();
-        trig = std::make_shared<hardware::obc::FDIRTriggered>(mon);
-      } else {
+      std::function<std::shared_ptr<hardware::obc::Trigger>(py::handle)>
+          extract_trigger =
+              [&](py::handle obj) -> std::shared_ptr<hardware::obc::Trigger> {
+        const std::string tname =
+            py::str(py::type::of(obj).attr("__name__")).cast<std::string>();
+        if (tname == "Telecommand") {
+          return std::make_shared<hardware::obc::Telecommand>(
+              obj.attr("command").cast<std::string>(),
+              obj.attr("goal").is_none() ? nullptr
+                                         : extract_goal(obj.attr("goal")),
+              obj.attr("sensors").is_none()
+                  ? std::nullopt
+                  : std::make_optional(
+                        extract_device_mask(obj.attr("sensors"))),
+              obj.attr("actuators").is_none()
+                  ? std::nullopt
+                  : std::make_optional(
+                        extract_device_mask(obj.attr("actuators"))));
+        }
+        if (tname == "InFOV") {
+          return std::make_shared<hardware::obc::InFOV>(
+              obj.attr("lat").cast<double>(),
+              obj.attr("lon").cast<double>(),
+              obj.attr("alt").cast<double>(),
+              obj.attr("max_off_nadir_deg").cast<double>(),
+              obj.attr("negate").cast<bool>(),
+              obj.attr("goal").is_none() ? nullptr
+                                         : extract_goal(obj.attr("goal")));
+        }
+        if (tname == "Completion") {
+          return std::make_shared<hardware::obc::Completion>();
+        }
+        if (tname == "After") {
+          return std::make_shared<hardware::obc::After>(
+              obj.attr("duration").cast<double>());
+        }
+        if (tname == "FDIRTriggered") {
+          std::optional<std::string> mon;
+          if (!obj.attr("monitor").is_none())
+            mon = obj.attr("monitor").cast<std::string>();
+          return std::make_shared<hardware::obc::FDIRTriggered>(mon);
+        }
+        if (tname == "And") {
+          std::vector<std::shared_ptr<hardware::obc::Trigger>> items;
+          for (py::handle sub : obj.attr("triggers"))
+            items.push_back(extract_trigger(sub));
+          return std::make_shared<hardware::obc::And>(std::move(items));
+        }
+        if (tname == "Or") {
+          std::vector<std::shared_ptr<hardware::obc::Trigger>> items;
+          for (py::handle sub : obj.attr("triggers"))
+            items.push_back(extract_trigger(sub));
+          return std::make_shared<hardware::obc::Or>(std::move(items));
+        }
+        if (tname == "Not") {
+          return std::make_shared<hardware::obc::Not>(
+              extract_trigger(obj.attr("trigger")));
+        }
+        if (tname == "RateBelow") {
+          return std::make_shared<hardware::obc::RateBelow>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "RateAbove") {
+          return std::make_shared<hardware::obc::RateAbove>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "ACEBelow") {
+          return std::make_shared<hardware::obc::ACEBelow>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "ACEAbove") {
+          return std::make_shared<hardware::obc::ACEAbove>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "WheelAbove") {
+          return std::make_shared<hardware::obc::WheelAbove>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "WheelBelow") {
+          return std::make_shared<hardware::obc::WheelBelow>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "CovarianceAbove") {
+          return std::make_shared<hardware::obc::CovarianceAbove>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "CovarianceBelow") {
+          return std::make_shared<hardware::obc::CovarianceBelow>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "InEclipse") {
+          return std::make_shared<hardware::obc::InEclipse>(
+              obj.attr("negate").cast<bool>());
+        }
         throw py::type_error("unsupported Trigger: " + tname);
-      }
+      };
+      std::shared_ptr<hardware::obc::Trigger> trig = extract_trigger(trig_obj);
       obc_trans.emplace_back(tr.attr("source").cast<std::string>(),
                              tr.attr("target").cast<std::string>(),
                              std::move(trig), tr.attr("priority").cast<int>());
@@ -610,12 +669,16 @@ omni::propagation::ControlLoopContext build_control_context(
   if (runtime.ephemeris) {
     ctx.goal_runtime.ephemeris = runtime.ephemeris.get();
   } else {
+    bool need_eph = ctx.obc_rt.has_eclipse_cond;
     for (int k : ctx.adcs_sm_rt.goal_kinds) {
       if (k == hardware::GOAL_SUN) {
-        own_eph = std::make_unique<omni::environment::DE421>();
-        ctx.goal_runtime.ephemeris = own_eph.get();
+        need_eph = true;
         break;
       }
+    }
+    if (need_eph) {
+      own_eph = std::make_unique<omni::environment::DE421>();
+      ctx.goal_runtime.ephemeris = own_eph.get();
     }
   }
   return ctx;

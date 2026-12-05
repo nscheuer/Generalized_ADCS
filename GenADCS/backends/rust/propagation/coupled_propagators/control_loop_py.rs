@@ -31,8 +31,9 @@ use obc_subsystem::fdir::{AngularRateMonitor, FDIR};
 use obc_subsystem::obc_subsystem::OBCSubsystem;
 use obc_subsystem::runtime::{prepare_obc, GoalTable as ObcGoalTable};
 use obc_subsystem::state_machine::{
-    ADCSBinding, After, Completion, FDIRTriggered, HardwareMaskSpec, InFOV, Mode, ModeBindings,
-    StateMachine, Telecommand, TimelineEntry, Transition, Trigger,
+    ADCSBinding, After, And, Completion, FDIRTriggered, HardwareMaskSpec, InEclipse, InFOV, Mode,
+    ModeBindings, Not, Or, StateMachine, Telecommand, ThresholdTrigger, TimelineEntry, Transition,
+    Trigger,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -480,6 +481,109 @@ fn extract_obc_timeline(obj: &PyAny) -> PyResult<Vec<TimelineEntry>> {
     Ok(out)
 }
 
+fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
+    match trig_obj.get_type().name()? {
+        "Telecommand" => {
+            let command: String = trig_obj.getattr("command")?.extract()?;
+            let g_obj = trig_obj.getattr("goal")?;
+            let goal = if g_obj.is_none() {
+                None
+            } else {
+                Some(extract_goal(g_obj)?.0)
+            };
+            let sensors = parse_opt_mask(trig_obj.getattr("sensors")?)?;
+            let actuators = parse_opt_mask(trig_obj.getattr("actuators")?)?;
+            Ok(Trigger::Telecommand(
+                Telecommand::new(command, goal, sensors, actuators)
+                    .map_err(PyValueError::new_err)?,
+            ))
+        }
+        "InFOV" => {
+            let lat: f64 = trig_obj.getattr("lat")?.extract()?;
+            let lon: f64 = trig_obj.getattr("lon")?.extract()?;
+            let alt: f64 = trig_obj.getattr("alt")?.extract()?;
+            let max_off: f64 = trig_obj.getattr("max_off_nadir_deg")?.extract()?;
+            let negate: bool = trig_obj.getattr("negate")?.extract()?;
+            let g_obj = trig_obj.getattr("goal")?;
+            let goal = if g_obj.is_none() {
+                None
+            } else {
+                Some(extract_goal(g_obj)?.0)
+            };
+            Ok(Trigger::InFOV(
+                InFOV::new(lat, lon, alt, max_off, negate, goal)
+                    .map_err(PyValueError::new_err)?,
+            ))
+        }
+        "Completion" => Ok(Trigger::Completion(Completion)),
+        "After" => {
+            let dur: f64 = trig_obj.getattr("duration")?.extract()?;
+            Ok(Trigger::After(After::new(dur).map_err(PyValueError::new_err)?))
+        }
+        "FDIRTriggered" => {
+            let monitor: Option<String> = trig_obj.getattr("monitor")?.extract()?;
+            Ok(Trigger::FDIRTriggered(FDIRTriggered { monitor }))
+        }
+        "And" => {
+            let mut trigs = Vec::new();
+            for sub in trig_obj.getattr("triggers")?.iter()? {
+                trigs.push(extract_obc_trigger(sub?)?);
+            }
+            Ok(Trigger::And(And::new(trigs).map_err(PyValueError::new_err)?))
+        }
+        "Or" => {
+            let mut trigs = Vec::new();
+            for sub in trig_obj.getattr("triggers")?.iter()? {
+                trigs.push(extract_obc_trigger(sub?)?);
+            }
+            Ok(Trigger::Or(Or::new(trigs).map_err(PyValueError::new_err)?))
+        }
+        "Not" => {
+            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?)?;
+            Ok(Trigger::Not(Not::new(sub).map_err(PyValueError::new_err)?))
+        }
+        "RateBelow" => Ok(Trigger::RateBelow(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "RateBelow")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "RateAbove" => Ok(Trigger::RateAbove(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "RateAbove")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "ACEBelow" => Ok(Trigger::ACEBelow(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "ACEBelow")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "ACEAbove" => Ok(Trigger::ACEAbove(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "ACEAbove")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "WheelAbove" => Ok(Trigger::WheelAbove(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "WheelAbove")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "WheelBelow" => Ok(Trigger::WheelBelow(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "WheelBelow")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "CovarianceAbove" => Ok(Trigger::CovarianceAbove(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "CovarianceAbove")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "CovarianceBelow" => Ok(Trigger::CovarianceBelow(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "CovarianceBelow")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "InEclipse" => {
+            let negate: bool = trig_obj.getattr("negate")?.extract()?;
+            Ok(Trigger::InEclipse(InEclipse::new(negate)))
+        }
+        other => Err(PyValueError::new_err(format!(
+            "unsupported trigger type: {other}"
+        ))),
+    }
+}
+
 fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
     let sm_obj = obj.getattr("state_machine")?;
     let sm = if sm_obj.is_none() {
@@ -497,54 +601,7 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
             let target: String = tr.getattr("target")?.extract()?;
             let priority: i32 = tr.getattr("priority")?.extract()?;
             let trig_obj = tr.getattr("trigger")?;
-            let trig = match trig_obj.get_type().name()? {
-                "Telecommand" => {
-                    let command: String = trig_obj.getattr("command")?.extract()?;
-                    let g_obj = trig_obj.getattr("goal")?;
-                    let goal = if g_obj.is_none() {
-                        None
-                    } else {
-                        Some(extract_goal(g_obj)?.0)
-                    };
-                    let sensors = parse_opt_mask(trig_obj.getattr("sensors")?)?;
-                    let actuators = parse_opt_mask(trig_obj.getattr("actuators")?)?;
-                    Trigger::Telecommand(
-                        Telecommand::new(command, goal, sensors, actuators)
-                            .map_err(PyValueError::new_err)?,
-                    )
-                }
-                "InFOV" => {
-                    let lat: f64 = trig_obj.getattr("lat")?.extract()?;
-                    let lon: f64 = trig_obj.getattr("lon")?.extract()?;
-                    let alt: f64 = trig_obj.getattr("alt")?.extract()?;
-                    let max_off: f64 = trig_obj.getattr("max_off_nadir_deg")?.extract()?;
-                    let negate: bool = trig_obj.getattr("negate")?.extract()?;
-                    let g_obj = trig_obj.getattr("goal")?;
-                    let goal = if g_obj.is_none() {
-                        None
-                    } else {
-                        Some(extract_goal(g_obj)?.0)
-                    };
-                    Trigger::InFOV(
-                        InFOV::new(lat, lon, alt, max_off, negate, goal)
-                            .map_err(PyValueError::new_err)?,
-                    )
-                }
-                "Completion" => Trigger::Completion(Completion),
-                "After" => {
-                    let dur: f64 = trig_obj.getattr("duration")?.extract()?;
-                    Trigger::After(After::new(dur).map_err(PyValueError::new_err)?)
-                }
-                "FDIRTriggered" => {
-                    let monitor: Option<String> = trig_obj.getattr("monitor")?.extract()?;
-                    Trigger::FDIRTriggered(FDIRTriggered { monitor })
-                }
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "unsupported trigger type: {other}"
-                    )))
-                }
-            };
+            let trig = extract_obc_trigger(trig_obj)?;
             transitions.push(Transition::new(source, target, trig, priority).map_err(PyValueError::new_err)?);
         }
         let tl = extract_obc_timeline(sm_obj.getattr("timeline")?)?;
@@ -799,7 +856,7 @@ pub(super) fn build_control_loop_context(
     )
     .map_err(PyValueError::new_err)?;
 
-    Ok(Some(ControlLoopContext::new(
+    let mut ctx = ControlLoopContext::new(
         has_obc,
         obc_rt,
         has_adcs_sm,
@@ -818,7 +875,19 @@ pub(super) fn build_control_loop_context(
         rw_enabled_init,
         mtq_enabled_init,
         thruster_enabled_init,
-    )))
+    );
+    if ctx.obc_rt.has_eclipse_cond && runtime.ephemeris.is_none() {
+        let package_file: String = _py.import("GenADCS")?.getattr("__file__")?.extract()?;
+        let path = std::path::Path::new(&package_file)
+            .parent()
+            .ok_or_else(|| PyValueError::new_err("cannot locate GenADCS package directory"))?
+            .join("kernels/environment/ephemeris/de421/de421.bsp");
+        ctx.ephemeris = Some(
+            ephemeris_native::NativeEphemeris::from_path(&path)
+                .map_err(PyValueError::new_err)?,
+        );
+    }
+    Ok(Some(ctx))
 }
 
 pub(super) fn attach_control_logs_to_pydict(

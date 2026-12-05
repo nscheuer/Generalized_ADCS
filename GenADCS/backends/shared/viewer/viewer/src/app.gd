@@ -104,9 +104,7 @@ func _ready() -> void:
 		rig.mode = CameraRig.Mode.EARTH
 	world.set_exposure(String(opts.get("exposure", "artistic")), float(opts.get("ev", 0.0)))
 	world.set_quality(String(opts.get("quality", "fast")))
-	var scene: Dictionary = source.scene.duplicate()
-	if not scene.has("overlays"):  # always offer body axes (off until toggled)
-		scene["overlays"] = [{"id": "body_axes", "type": "triad", "frame": "body", "visible": false}]
+	var scene: Dictionary = _scene_for_sat(String(source.run_id))
 	var rids: Variant = source.get("run_ids")
 	var sts: Variant = source.get("stores")
 	var stores_dict: Dictionary = sts as Dictionary if sts is Dictionary else {}
@@ -412,6 +410,19 @@ func _switch_satellite(delta: int) -> void:
 	_select_satellite(ids[nxt])
 
 
+func _scene_for_sat(sat_id: String) -> Dictionary:
+	var scene: Dictionary = source.scene.duplicate()
+	var sats_v: Variant = source.scene.get("satellites", {})
+	if sats_v is Dictionary and (sats_v as Dictionary).has(sat_id):
+		var s_scene: Dictionary = (sats_v as Dictionary)[sat_id]
+		for k: String in ["spacecraft", "sensors", "actuators", "overlays"]:
+			if s_scene.has(k):
+				scene[k] = s_scene[k]
+	if not scene.has("overlays"):
+		scene["overlays"] = [{"id": "body_axes", "type": "triad", "frame": "body", "visible": false}]
+	return scene
+
+
 func _select_satellite(next_id: String) -> void:
 	if not source.has_method("select_run") or not source.select_run(next_id):
 		return
@@ -419,9 +430,7 @@ func _select_satellite(next_id: String) -> void:
 	if world.crafts.has(next_id):
 		selected_model = String(world.crafts[next_id].get("model", selected_model))
 		hud._update_model_label(selected_model)
-	var scene: Dictionary = source.scene.duplicate()
-	if not scene.has("overlays"):
-		scene["overlays"] = [{"id": "body_axes", "type": "triad", "frame": "body", "visible": false}]
+	var scene: Dictionary = _scene_for_sat(next_id)
 	var sts: Variant = source.get("stores")
 	var stores_dict: Dictionary = sts as Dictionary if sts is Dictionary else {}
 	world.overlays.build(scene, source.manifest, source.store, world.craft, world.viewport, stores_dict, String(source.run_id))

@@ -97,6 +97,98 @@ private:
   std::optional<std::string> monitor_;
 };
 
+class And final : public Trigger {
+public:
+  explicit And(std::vector<std::shared_ptr<Trigger>> triggers);
+  const std::vector<std::shared_ptr<Trigger>> &triggers() const {
+    return triggers_;
+  }
+
+private:
+  std::vector<std::shared_ptr<Trigger>> triggers_;
+};
+
+class Or final : public Trigger {
+public:
+  explicit Or(std::vector<std::shared_ptr<Trigger>> triggers);
+  const std::vector<std::shared_ptr<Trigger>> &triggers() const {
+    return triggers_;
+  }
+
+private:
+  std::vector<std::shared_ptr<Trigger>> triggers_;
+};
+
+class Not final : public Trigger {
+public:
+  explicit Not(std::shared_ptr<Trigger> trigger);
+  const std::shared_ptr<Trigger> &trigger() const { return trigger_; }
+
+private:
+  std::shared_ptr<Trigger> trigger_;
+};
+
+class ThresholdTrigger : public Trigger {
+public:
+  explicit ThresholdTrigger(double threshold, const char *name);
+  double threshold() const { return threshold_; }
+
+private:
+  double threshold_;
+};
+
+class RateBelow final : public ThresholdTrigger {
+public:
+  explicit RateBelow(double threshold) : ThresholdTrigger(threshold, "RateBelow") {}
+};
+
+class RateAbove final : public ThresholdTrigger {
+public:
+  explicit RateAbove(double threshold) : ThresholdTrigger(threshold, "RateAbove") {}
+};
+
+class ACEBelow final : public ThresholdTrigger {
+public:
+  explicit ACEBelow(double threshold) : ThresholdTrigger(threshold, "ACEBelow") {}
+};
+
+class ACEAbove final : public ThresholdTrigger {
+public:
+  explicit ACEAbove(double threshold) : ThresholdTrigger(threshold, "ACEAbove") {}
+};
+
+class WheelAbove final : public ThresholdTrigger {
+public:
+  explicit WheelAbove(double threshold) : ThresholdTrigger(threshold, "WheelAbove") {}
+};
+
+class WheelBelow final : public ThresholdTrigger {
+public:
+  explicit WheelBelow(double threshold) : ThresholdTrigger(threshold, "WheelBelow") {}
+};
+
+class CovarianceAbove final : public ThresholdTrigger {
+public:
+  explicit CovarianceAbove(double threshold)
+      : ThresholdTrigger(threshold, "CovarianceAbove") {}
+};
+
+class CovarianceBelow final : public ThresholdTrigger {
+public:
+  explicit CovarianceBelow(double threshold)
+      : ThresholdTrigger(threshold, "CovarianceBelow") {}
+};
+
+class InEclipse final : public Trigger {
+public:
+  explicit InEclipse(bool negate = false) : negate_(negate) {}
+  bool negate() const { return negate_; }
+  InEclipse inverted() const { return InEclipse(!negate_); }
+
+private:
+  bool negate_;
+};
+
 struct ModeBindings {
   std::optional<ADCSBinding> adcs;
   std::optional<HardwareMaskSpec> sensors;

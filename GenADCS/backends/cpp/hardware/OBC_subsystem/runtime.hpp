@@ -6,6 +6,7 @@
 #include <Eigen/Core>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -16,6 +17,21 @@ namespace omni::hardware::obc {
 
 inline constexpr int FDIR_ANGULAR_RATE = 1;
 inline constexpr double OMEGA_EARTH = 7.2921159e-5;
+
+inline constexpr int COND_AND = 1;
+inline constexpr int COND_OR = 2;
+inline constexpr int COND_NOT = 3;
+inline constexpr int COND_RATE_BELOW = 4;
+inline constexpr int COND_RATE_ABOVE = 5;
+inline constexpr int COND_ACE_BELOW = 6;
+inline constexpr int COND_ACE_ABOVE = 7;
+inline constexpr int COND_WHEEL_ABOVE = 8;
+inline constexpr int COND_WHEEL_BELOW = 9;
+inline constexpr int COND_COV_ABOVE = 10;
+inline constexpr int COND_COV_BELOW = 11;
+inline constexpr int COND_IN_ECLIPSE = 12;
+inline constexpr int COND_IN_FOV = 13;
+inline constexpr int COND_AFTER = 14;
 
 class GoalTable {
 public:
@@ -83,6 +99,21 @@ struct OBCRuntime {
   std::vector<int> fdir_trans_monitor;
   std::vector<int> fdir_trans_target;
 
+  // CSR-indexed boolean condition transitions (RPN bytecode) per state:
+  std::vector<int> cond_trans_start;
+  std::vector<int> cond_trans_end;
+  std::vector<int> cond_trans_op_start;
+  std::vector<int> cond_trans_op_end;
+  std::vector<int> cond_trans_target;
+  std::vector<int> cond_op_kind;
+  std::vector<double> cond_op_param;
+  std::vector<int> cond_op_fov_idx;
+  std::vector<Eigen::Vector3d> cond_fov_ecef;
+  std::vector<double> cond_fov_cos;
+  std::vector<bool> cond_fov_negate;
+  bool has_ace_cond = false;
+  bool has_eclipse_cond = false;
+
   // Human-readable state names:
   std::vector<std::string> mode_names;
 };
@@ -96,17 +127,20 @@ OBCRuntime prepare_obc(
     const std::vector<std::string> &mtq_names = {},
     const std::vector<std::string> &thruster_names = {});
 
-std::array<double, 5> init_obc_work(const OBCRuntime &runtime);
+std::array<double, 6> init_obc_work(const OBCRuntime &runtime);
 
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,
-              std::array<double, 5> &work);
+              std::array<double, 6> &work,
+              double ace_rad = std::numeric_limits<double>::quiet_NaN(),
+              double cov_trace = std::numeric_limits<double>::quiet_NaN(),
+              bool in_eclipse = false);
 
 std::tuple<int, int, int>
 step_obc(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
          double epoch_jd, double dt_obc, const OBCRuntime &obc,
-         std::array<double, 5> &work);
+         std::array<double, 6> &work);
 
 } // namespace omni::hardware::obc
 
