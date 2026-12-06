@@ -17,6 +17,7 @@ from .hardware import Satellite
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
     prepare_sensors,
+    sensor_ticks,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
@@ -187,6 +188,7 @@ def simulate(
     config = prepare_sensors(satellite.adcs.sensors, environment)
     counts, starts = config[-2:]
     sensor_rows: dict[str, np.ndarray] = {}
+    ticks = sensor_ticks(times_s, dt, sensor_every)
     for kind, name in enumerate(SENSOR_NAMES):
         width = counts[kind]
         for suffix, source in (
@@ -195,12 +197,8 @@ def simulate(
         ):
             values = np.full((len(times_s), width), np.nan)
             if source is not None:
-                for row, time in enumerate(times_s):
-                    tick = round(time / (dt * sensor_every))
-                    if (
-                        tick < source.shape[0]
-                        and abs(time - tick * dt * sensor_every) < 1e-9
-                    ):
+                for row, tick in enumerate(ticks):
+                    if 0 <= tick < source.shape[0]:
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
     if satellite.adcs.estimator is not None:
@@ -256,12 +254,8 @@ def simulate(
             if not getattr(resultsformat, name, False):
                 continue
             values = np.full((len(times_s), stop - start), np.nan)
-            for row, time in enumerate(times_s):
-                tick = round(time / (dt * sensor_every))
-                if (
-                    tick < estimates.shape[0]
-                    and abs(time - tick * dt * sensor_every) < 1e-9
-                ):
+            for row, tick in enumerate(ticks):
+                if 0 <= tick < estimates.shape[0]:
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
     sm_idx = -4 if ctrl_log_flags else -1
