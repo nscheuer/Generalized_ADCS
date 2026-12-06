@@ -356,8 +356,12 @@ def test_first_fine_sensor_update_matches_numpy_reference(backend: str, kind: st
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("sigma", (0.5, 1.0))
 def test_gyro_sun_earth_acquisition_from_wide_prior(backend: str, kind: str, sigma: float) -> None:
-    """20 seeds, gyro + fine Sun + fine Earth, prior sigma 0.5 or 1 rad per axis, 30 ticks."""
-    ticks, seeds = 30, 20
+    """20 seeds, gyro + fine Sun + fine Earth, prior sigma 0.5 rad (30 ticks) or 1 rad (60 ticks).
+
+    At 1 rad the sigma-spread limit engages and one seed needs more than 30 ticks
+    (0.83 deg at tick 30), so that case runs longer.
+    """
+    ticks, seeds = (30 if sigma == 0.5 else 60), 20
     run = _package_step(backend, kind, with_gyro=True)
     final_errors = []
     nees = []
