@@ -1,18 +1,20 @@
-# Bounded Random-Walk Bias (`bias`)
+# Sensor Bias Model (`bias`)
 
-The `bias` module models a bounded, vector-valued sensor bias that evolves as a discrete-time random walk across all three backends (`bias.py`, `bias.cpp`/`bias.hpp`, and `bias.rs`).
+The `bias` module models a vector-valued sensor bias with an initial value, a linear drift, a bounded random walk and a scale-factor error, across all three backends (`bias.py`, `bias.cpp`/`bias.hpp`, and `bias.rs`).
 
 ## Mathematical Model
 
-Given a current bias vector $\mathbf{b}_k \in \mathbb{R}^n$, per-axis diffusion rate $\boldsymbol{\sigma}_b \in \mathbb{R}_{\ge 0}^n$ (in units of $\text{bias} / \sqrt{\text{s}}$), and elementwise clamp bounds $[\mathbf{b}_{\min}, \mathbf{b}_{\max}]$, the bias advances over elapsed time $\Delta t \ge 0$ seconds as:
+Given a current bias vector $\mathbf{b}_k \in \mathbb{R}^n$, per-axis drift rate $\dot{\mathbf{b}}$ (in units of $\text{bias} / \text{s}$), per-axis diffusion rate $\boldsymbol{\sigma}_b \in \mathbb{R}_{\ge 0}^n$ (in units of $\text{bias} / \sqrt{\text{s}}$), and elementwise clamp bounds $[\mathbf{b}_{\min}, \mathbf{b}_{\max}]$, the bias advances over elapsed time $\Delta t > 0$ seconds as:
 
 $$
 \mathbf{b}_{k+1} = \operatorname{clip}\!\left(
-  \mathbf{b}_k + \boldsymbol{\sigma}_b \odot \sqrt{\Delta t}\,\mathbf{z}_k,\;
+  \mathbf{b}_k + \dot{\mathbf{b}}\,\Delta t + \boldsymbol{\sigma}_b \odot \sqrt{\Delta t}\,\mathbf{z}_k,\;
   \mathbf{b}_{\min},\;
   \mathbf{b}_{\max}
 \right), \qquad \mathbf{z}_k \sim \mathcal{N}(\mathbf{0}, \mathbf{I}_n)
 $$
+
+Nothing happens for $\Delta t \le 0$.
 
 The continuous-time process noise power spectral density (PSD) and discrete-time process covariance over $\Delta t$ are diagonal matrices:
 
@@ -21,11 +23,20 @@ $$
 \mathbf{Q}_b(\Delta t) = \mathbf{S}_b\,\Delta t
 $$
 
-When applied to a nominal measurement vector $\mathbf{y}_{\text{nom}} \in \mathbb{R}^n$, the biased measurement is:
+When applied to a nominal measurement vector $\mathbf{y}_{\text{nom}} \in \mathbb{R}^n$, with the fractional scale-factor error $\mathbf{f}$, the biased measurement is:
 
 $$
-\mathbf{y} = \mathbf{y}_{\text{nom}} + \mathbf{b}_k
+\mathbf{y} = (\mathbf{1} + \mathbf{f}) \odot \mathbf{y}_{\text{nom}} + \mathbf{b}_k
 $$
+
+## Using a model on a sensor
+
+Every sensor except the star tracker accepts a model as its `bias` argument, in place of a constant vector. The sensor keeps its own copy in `bias_model`, sized to its output (a scalar model is repeated on every axis; any other size is an error), and `sensor.bias` is always the current bias vector.
+
+- `simulate()` advances the bias once per sensor tick, also while the sensor is disabled or outside its field of view. The first sample uses the initial value. The random-walk draw for sensor $i$ at tick $k$ comes from the Philox stream `(seed, k, 0x80000000 + i)`, so a run repeats with its seed, does not depend on the other sensors, and follows the same walk on the Python, C++ and Rust backends.
+- Saturation applies to the scaled, biased value. The recorded `*_clean` reading is the ideal value: it has no bias and no scale-factor error.
+- The estimator is not told about the model. It keeps the sensor's initial bias; an augmented estimator can estimate the bias of a sensor with `estimate_bias=True`, and `Bias.process_psd()` gives the matching process noise.
+- A standalone sensor is advanced with `sensor.advance_bias(elapsed_seconds)`, optionally with your own standard-normal draw.
 
 ---
 
@@ -52,7 +63,7 @@ $$
 
 .. cpp:class:: Bias
 
-   Bounded random-walk sensor bias model defined in ``GenADCS/backends/cpp/bias/bias.hpp``.
+   Sensor bias model (initial value, drift, bounded random walk, scale factor) defined in ``GenADCS/backends/cpp/bias/bias.hpp``.
 
    .. cpp:function:: explicit Bias(Vector bias = {0.0}, Vector std_bias = {0.0}, Vector lower = {-std::numeric_limits<double>::infinity()}, Vector upper = {std::numeric_limits<double>::infinity()})
 
@@ -60,7 +71,19 @@ $$
 
    .. cpp:function:: explicit operator bool() const noexcept
 
-      Return ``true`` when either the bias or diffusion rate is non-zero.
+      Return ``true`` when the bias, diffusion rate, drift rate or scale-factor error is non-zero.
+
+   .. cpp:function:: void set_drift_rate(Vector value)
+
+      Set the linear drift rate per second (a single value is repeated).
+
+   .. cpp:function:: void set_scale_factor_error(Vector value)
+
+      Set the fractional scale-factor error (a single value is repeated).
+
+   .. cpp:function:: bool varies() const noexcept
+
+      Return ``true`` when the bias changes with time (drift or random walk).
 
    .. cpp:function:: Bias copy() const
 
@@ -82,13 +105,25 @@ $$
 
       Advance the bounded random walk using an external standard-normal draw.
 
+   .. cpp:function:: void advance(double elapsed_seconds, const Vector &standard_normal_draw)
+
+      Advance by ``elapsed_seconds`` of drift and random walk, then clamp.
+
+   .. cpp:function:: void advance(double elapsed_seconds, std::uint64_t seed = 0, std::uint32_t stream = BIAS_STREAM)
+
+      Advance with a Philox draw keyed by ``(seed, internal tick, stream)``.
+
    .. cpp:function:: Vector get_bias() const
 
       Return the current bias vector.
 
    .. cpp:function:: Vector apply(const Vector &value) const
 
-      Add the current bias vector to ``value``.
+      Apply the model to ``value``: ``(1 + scale_factor_error) * value + bias``.
+
+.. cpp:function:: Vector advance_bias(const Vector &current, const Vector &drift_rate, const Vector &standard_deviation, const Vector &lower, const Vector &upper, double dt_seconds, const Vector &standard_normal_draw)
+
+   Advance a drifting, bounded random-walk bias by ``dt_seconds``.
 ```
 :::
 
@@ -98,7 +133,7 @@ $$
 ```{eval-rst}
 .. describe:: pub struct Bias
 
-   Bounded random-walk sensor bias model defined in ``GenADCS/backends/rust/bias/bias.rs``.
+   Sensor bias model (initial value, drift, bounded random walk, scale factor) defined in ``GenADCS/backends/rust/bias/bias.rs``.
 
    :field bias: ``Vec<f64>`` — Current flattened bias vector.
    :field std_bias: ``Vec<f64>`` — Random-walk diffusion rate per :math:`\sqrt{\text{s}}`.
@@ -106,6 +141,8 @@ $$
    :field last_bias_time: ``f64`` — Last update epoch in Julian centuries past J2000.0.
    :field lower_bound: ``Vec<f64>`` — Elementwise lower clamp bounds.
    :field upper_bound: ``Vec<f64>`` — Elementwise upper clamp bounds.
+   :field drift_rate: ``Vec<f64>`` — Linear drift rate per second.
+   :field scale_factor_error: ``Vec<f64>`` — Fractional scale-factor (gain) error.
    :field shape: ``Vec<usize>`` — Broadcast shape of the bias array.
    :field random_tick: ``u64`` — Counter tick for deterministic Philox sampling.
 
@@ -119,7 +156,19 @@ $$
 
    .. describe:: pub fn is_active(&self) -> bool
 
-      Return ``true`` when any bias or diffusion entry is non-zero.
+      Return ``true`` when any bias, diffusion, drift or scale-factor entry is non-zero.
+
+   .. describe:: pub fn with_drift_rate(self, drift_rate: Vec<f64>) -> Result<Self, String>
+
+      Set the linear drift rate per second (a single value is repeated).
+
+   .. describe:: pub fn with_scale_factor_error(self, fraction: Vec<f64>) -> Result<Self, String>
+
+      Set the fractional scale-factor error (a single value is repeated).
+
+   .. describe:: pub fn varies(&self) -> bool
+
+      Return ``true`` when the bias changes with time (drift or random walk).
 
    .. describe:: pub fn copy(&self) -> Self
 
@@ -149,27 +198,26 @@ $$
 
       Advance using the default seed and bias-specific stream.
 
+   .. describe:: pub fn advance(&mut self, elapsed_seconds: f64, standard_normals: &[f64]) -> Result<(), String>
+
+      Advance by ``elapsed_seconds`` of drift and random walk, then clamp.
+
+   .. describe:: pub fn advance_seeded(&mut self, elapsed_seconds: f64, seed: u64, stream: u32) -> Result<(), String>
+
+      Advance with a Philox draw keyed by ``(seed, internal tick, stream)``.
+
    .. describe:: pub fn get_bias(&self, _j2000: f64) -> &[f64]
 
       Return a slice view of the current bias vector.
 
    .. describe:: pub fn apply(&self, value: &[f64]) -> Result<Vec<f64>, String>
 
-      Add the current bias vector to ``value``.
+      Apply the model to ``value``: ``(1 + scale_factor_error) * value + bias``.
+
+.. describe:: pub fn advance_bias(current: &[f64], drift_rate: &[f64], standard_deviation: &[f64], lower: &[f64], upper: &[f64], dt_seconds: f64, standard_normals: &[f64]) -> Result<Vec<f64>, String>
+
+   Advance a drifting, bounded random-walk bias by ``dt_seconds``.
 ```
 :::
 
 ::::
-
-<!-- Python module pages: generated start -->
-
-## Python modules
-
-```{toctree}
-:maxdepth: 1
-
-Linear Drift <../python_reference/bias/linear_drift>
-Scale Factor Error <../python_reference/bias/scale_factor_error>
-```
-
-<!-- Python module pages: generated end -->

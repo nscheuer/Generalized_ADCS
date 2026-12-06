@@ -130,7 +130,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |
-| **Bias** | fixed, linear-drift, random-walk and scale-factor bias | ✅ |
+| **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
 | **Noise** | white, Gauss-Markov, flicker, quantization and uniform noise | Rust; Gaussian only in C++ |
 | **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
 | **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |

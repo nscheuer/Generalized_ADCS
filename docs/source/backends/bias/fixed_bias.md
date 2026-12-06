@@ -10,6 +10,8 @@ $$
 \mathbf{y} = \mathbf{y}_{\text{nom}} + b\,\mathbf{1}_n
 $$
 
+Pass it as the `bias` of a sensor, for example `Gyroscope(..., bias=FixedBias(1e-3))`; it gives the same readings as the constant vector `np.full(3, 1e-3)`.
+
 ---
 
 ## API Reference
@@ -60,6 +62,10 @@ $$
    .. describe:: pub fn new(value: f64) -> Result<Self, &'static str>
 
       Construct a new ``FixedBias``, returning an error if ``value`` is not finite.
+
+   .. describe:: pub fn to_bias(&self, length: usize) -> Bias
+
+      The model record a ``length``-output sensor owns.
 
    .. describe:: pub fn apply(&self, values: &[f64]) -> Vec<f64>
 
