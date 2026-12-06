@@ -89,6 +89,9 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
+mod test_control_loop_hold;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_rk4_attitude_propagator.rs"]
 mod test_rk4_attitude_propagator;
 #[cfg(test)]
