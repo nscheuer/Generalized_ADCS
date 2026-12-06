@@ -400,10 +400,10 @@ def _integrate_adaptive_chunk(
                         sm_scalars[3],
                         sm_scalars[4],
                         sm_scalars[5],
-                        last_ff_torque,
-                        last_ff_q,
-                        last_ff_w,
-                        last_ref_torque,
+                        ff_t,
+                        ff_q,
+                        ff_w,
+                        ref_t,
                     ) = step_control_and_sm(
                         y,
                         t,
@@ -442,6 +442,10 @@ def _integrate_adaptive_chunk(
                         last_ref_torque,
                         cov_tr,
                     )
+                    last_ff_torque[:] = ff_t
+                    last_ff_q[:] = ff_q
+                    last_ff_w[:] = ff_w
+                    last_ref_torque[:] = ref_t
                     if t < tf:
                         f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
                 record_control_row(
@@ -759,10 +763,10 @@ class CoupledDOP853Propagator:
                 sm_scalars[3],
                 sm_scalars[4],
                 sm_scalars[5],
-                last_ff_torque,
-                last_ff_q,
-                last_ff_w,
-                last_ref_torque,
+                ff_t,
+                ff_q,
+                ff_w,
+                ref_t,
             ) = step_control_and_sm(
                 y,
                 0.0,
@@ -800,6 +804,10 @@ class CoupledDOP853Propagator:
                 last_ff_w,
                 last_ref_torque,
             )
+            last_ff_torque[:] = ff_t
+            last_ff_q[:] = ff_q
+            last_ff_w[:] = ff_w
+            last_ref_torque[:] = ref_t
 
         has_sm = obc_every > 0 or adcs_sm_every > 0
         init_sm_trace = (
