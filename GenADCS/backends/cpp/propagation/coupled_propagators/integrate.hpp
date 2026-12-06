@@ -9,7 +9,11 @@ struct Trajectory {
   std::vector<double> times;
   std::vector<Vector> states;
 };
-using Observer = std::function<bool(double, const Vector &, bool)>;
+/// Observer of an accepted step: elapsed time (s), state, whether the row is
+/// recorded, and the whole number of dt steps completed (-1 when the step ends
+/// between stops or on a tf that is not one). Returns true if it changed the
+/// runtime.
+using Observer = std::function<bool(double, const Vector &, bool, long long)>;
 using SignalCheck = std::function<void()>;
 using Progress = std::function<void(std::size_t)>;
 /// Integrate coupled 6-DOF dynamics with fixed-step RK4.

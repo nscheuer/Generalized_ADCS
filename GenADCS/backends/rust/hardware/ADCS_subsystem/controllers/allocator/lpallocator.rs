@@ -104,11 +104,143 @@ fn run_simplex(
     }
 }
 
+/// Minimizes `sum |y_k|` subject to `m_norm * y = b` and `|y_k| <= 1`, using
+/// `y = p - q` with `p, q >= 0` and `p_k + q_k <= 1`. `m_norm[k]` is column `k`.
+/// Returns `None` if Phase I finds no feasible point.
+fn min_effort(m_norm: &[[f64; 3]], b: [f64; 3]) -> Option<Vec<f64>> {
+    let n_a = m_norm.len();
+    let mut y = vec![0.0; n_a];
+
+    // rows: 3 torque eqs + n_a bound eqs + 1 obj row
+    // cols: p (n_a), q (n_a), bound slacks (n_a), 3 artificials, rhs
+    let m = n_a + 3;
+    let n_non_art = 3 * n_a;
+    let n_all_vars = n_non_art + 3;
+    let rhs_col = n_all_vars;
+    let stride = rhs_col + 1;
+    let mut tableau = vec![0.0; (m + 1) * stride];
+    let mut basis = vec![0usize; m];
+
+    for i in 0..3 {
+        let sgn = if b[i] >= 0.0 { 1.0 } else { -1.0 };
+        for (k, col) in m_norm.iter().enumerate() {
+            tableau[i * stride + k] = sgn * col[i];
+            tableau[i * stride + n_a + k] = -sgn * col[i];
+        }
+        tableau[i * stride + rhs_col] = sgn * b[i];
+        let art_col = n_non_art + i;
+        tableau[i * stride + art_col] = 1.0;
+        basis[i] = art_col;
+    }
+
+    for k in 0..n_a {
+        let r = 3 + k;
+        tableau[r * stride + k] = 1.0;
+        tableau[r * stride + n_a + k] = 1.0;
+        let slack_col = 2 * n_a + k;
+        tableau[r * stride + slack_col] = 1.0;
+        tableau[r * stride + rhs_col] = 1.0;
+        basis[r] = slack_col;
+    }
+
+    // Phase I objective: minimize sum of artificial variables
+    for c in 0..n_non_art {
+        tableau[m * stride + c] =
+            -(tableau[c] + tableau[stride + c] + tableau[2 * stride + c]);
+    }
+    tableau[m * stride + rhs_col] =
+        -(tableau[rhs_col] + tableau[stride + rhs_col] + tableau[2 * stride + rhs_col]);
+
+    run_simplex(
+        &mut tableau,
+        stride,
+        &mut basis,
+        m,
+        n_all_vars,
+        rhs_col,
+        None,
+        250,
+    );
+
+    if tableau[m * stride + rhs_col] < -1e-9 {
+        return None;
+    }
+
+    // Drive any zero-valued artificial variables out of the basis
+    for r in 0..m {
+        if basis[r] >= n_non_art {
+            let mut piv_c = None;
+            for c in 0..n_non_art {
+                if tableau[r * stride + c].abs() > 1e-11 {
+                    piv_c = Some(c);
+                    break;
+                }
+            }
+            if let Some(c) = piv_c {
+                pivot(
+                    &mut tableau,
+                    stride,
+                    &mut basis,
+                    m,
+                    n_non_art,
+                    rhs_col,
+                    r,
+                    c,
+                );
+            }
+        }
+    }
+
+    // Phase II objective: minimize sum(p + q)
+    for c in 0..=rhs_col {
+        tableau[m * stride + c] = 0.0;
+    }
+    for c in 0..2 * n_a {
+        tableau[m * stride + c] = 1.0;
+    }
+    for r in 0..m {
+        if basis[r] < 2 * n_a {
+            for c in 0..n_non_art {
+                tableau[m * stride + c] -= tableau[r * stride + c];
+            }
+            tableau[m * stride + rhs_col] -= tableau[r * stride + rhs_col];
+        }
+    }
+
+    run_simplex(
+        &mut tableau,
+        stride,
+        &mut basis,
+        m,
+        n_non_art,
+        rhs_col,
+        Some(n_non_art),
+        250,
+    );
+
+    for r in 0..m {
+        let j = basis[r];
+        if j < n_a {
+            y[j] += tableau[r * stride + rhs_col];
+        } else if j < 2 * n_a {
+            y[j - n_a] -= tableau[r * stride + rhs_col];
+        }
+    }
+    for v in &mut y {
+        *v = v.clamp(-1.0, 1.0);
+    }
+    Some(y)
+}
+
 /// Allocate reaction-wheel and magnetorquer commands via linear programming.
 ///
 /// Maximizes `T in [0, ||tau_ref||]` subject to:
 ///   `[A_rw  -[B]_x A_mtq] [u_rw; u_mtq] = T * (tau_ref / ||tau_ref||)`
 ///   `|u_rw| <= rw_max_torque,  |u_mtq| <= mtq_max_dipole`
+///
+/// then, at that `T`, minimizes the normalized effort
+/// `sum |u_rw| / rw_max_torque + sum |u_mtq| / mtq_max_dipole` so that
+/// redundant actuators are not driven to their limits.
 ///
 /// Returns `(u_rw, u_mtq)` and returns zeros if infeasible or `tau_ref == 0`.
 pub fn allocate_lp(
@@ -328,16 +460,39 @@ pub fn allocate_lp(
         return (u_rw, u_mtq);
     }
 
+    // Secondary objective at the optimal T: minimum normalized effort
+    let m_norm: Vec<[f64; 3]> = active_idx
+        .iter()
+        .map(|&idx| {
+            [
+                m_scaled[idx][0] / scale,
+                m_scaled[idx][1] / scale,
+                m_scaled[idx][2] / scale,
+            ]
+        })
+        .collect();
+    let b_eff = [
+        t_norm_val * tau_ref[0] / scale,
+        t_norm_val * tau_ref[1] / scale,
+        t_norm_val * tau_ref[2] / scale,
+    ];
+    let y_eff = min_effort(&m_norm, b_eff);
+
     for (k, &orig) in active_idx.iter().enumerate() {
-        let mut x_k = 0.0;
-        for r in 0..m {
-            if basis[r] == k {
-                x_k = tableau[r * stride + rhs_col];
-                break;
+        let y_k = match &y_eff {
+            Some(y) => y[k],
+            None => {
+                let mut x_k = 0.0;
+                for r in 0..m {
+                    if basis[r] == k {
+                        x_k = tableau[r * stride + rhs_col];
+                        break;
+                    }
+                }
+                x_k.clamp(0.0, 2.0) - 1.0
             }
-        }
-        x_k = x_k.clamp(0.0, 2.0);
-        let u_val = u_max[orig] * (x_k - 1.0);
+        };
+        let u_val = u_max[orig] * y_k;
         if orig < n_rw {
             u_rw[orig] = u_val;
         } else {

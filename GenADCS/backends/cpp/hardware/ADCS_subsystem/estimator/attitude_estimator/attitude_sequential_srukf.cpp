@@ -369,10 +369,12 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
               .cwiseMin(sensor.saturation);
     return out.allFinite();
   } else if constexpr (M == 1) {
-    out[0] = std::clamp(sensor.sensitivity *
-                                std::max(0.0, sensor.normal.dot(direction)) +
-                            sensor.bias[0],
-                        0.0, sensor.saturation);
+    // The cosine law needs the Sun direction, not the vector in metres.
+    out[0] = std::clamp(
+        sensor.sensitivity *
+                std::max(0.0, sensor.normal.dot(direction.normalized())) +
+            sensor.bias[0],
+        0.0, sensor.saturation);
     return std::isfinite(out[0]);
   } else {
     // No field-of-view test here: a sigma point is a hypothesis about the

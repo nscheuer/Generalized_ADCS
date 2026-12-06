@@ -271,13 +271,16 @@ ADCS/environment/kernels/*
 
 diff/
 
-# Backend environment model tests are source, despite the broad env*/ rule above.
+# Environment model tests are source, despite the broad env*/ rule above.
 !GenADCS/tests/backends/python/environment/
 !GenADCS/tests/backends/python/environment/**
 !GenADCS/tests/backends/cpp/environment/
 !GenADCS/tests/backends/cpp/environment/**
+!GenADCS/tests/conformance/environment/
+!GenADCS/tests/conformance/environment/**
 GenADCS/tests/backends/python/environment/**/__pycache__/
 GenADCS/tests/backends/cpp/environment/**/__pycache__/
+GenADCS/tests/conformance/environment/**/__pycache__/
 !GenADCS/kernels/
 !GenADCS/kernels/environment/
 !GenADCS/kernels/environment/**

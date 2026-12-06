@@ -2,7 +2,45 @@
 #include "propagation/coupled_propagators/integrate.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
+
+namespace {
+using namespace omni::propagation;
+
+// Stop k must be k * record_every * dt, never a running sum of step sizes, and
+// the last stop exactly tf. With record_every = 1 the stop is exactly k * dt;
+// otherwise it may differ by the rounding of that product (1e-15 relative).
+// 1200 s is past the ~741 s where an accumulated clock drifts more than
+// 1e-9 * dt off a dt = 0.1 s grid. A max_step that divides dt
+// ends steps within round-off of a stop (0.2 + 0.1 rounds onto 3 * 0.1), which
+// must still be flagged as the stop, and at dt = 0.2 the last step onto tf.
+// The torque-free spin about z at 0.1 rad/s has q0(t) = cos(0.05 t).
+void stops_stay_on_the_dt_grid(const Runtime &runtime, const Vector &state,
+                               double dt, std::size_t record_every,
+                               double max_step = 10.0) {
+  const double tf = 1200.0;
+  const auto trajectory =
+      integrate_dop853(state, 2451545.0, dt, tf, runtime, 1e-9,
+                       Vector::Constant(13, 1e-12), max_step, 1e-6, {},
+                       record_every);
+  const auto steps = static_cast<std::size_t>(std::llround(tf / dt));
+  if (trajectory.times.size() != steps / record_every + 1) {
+    throw std::runtime_error("coupled DOP853 dropped or added grid stops");
+  }
+  for (std::size_t k = 0; k + 1 < trajectory.times.size(); ++k) {
+    const double stop = static_cast<double>(k * record_every) * dt;
+    const double tol = record_every == 1 ? 0.0 : 1e-15 * stop;
+    if (std::abs(trajectory.times[k] - stop) > tol) {
+      throw std::runtime_error("coupled DOP853 stop is off the dt grid");
+    }
+  }
+  if (trajectory.times.back() != tf ||
+      std::abs(trajectory.states.back()[0] - std::cos(0.05 * tf)) > 1e-7) {
+    throw std::runtime_error("coupled DOP853 final stop mismatch");
+  }
+}
+} // namespace
 
 int main() {
   using namespace omni::propagation;
@@ -36,6 +74,17 @@ int main() {
       trajectory.states.back()[8] <= 0.0) {
     throw std::runtime_error("coupled DOP853 integration mismatch");
   }
+
+  stops_stay_on_the_dt_grid(runtime, state, 0.1, 1);
+  stops_stay_on_the_dt_grid(runtime, state, 0.3, 1);
+  stops_stay_on_the_dt_grid(runtime, state, 0.25, 1);
+  stops_stay_on_the_dt_grid(runtime, state, 0.1, 3);
+  stops_stay_on_the_dt_grid(runtime, state, 0.1, 1, 0.1);
+  stops_stay_on_the_dt_grid(runtime, state, 0.1, 1, 0.05);
+  stops_stay_on_the_dt_grid(runtime, state, 0.1, 1, 0.1 / 3.0);
+  stops_stay_on_the_dt_grid(runtime, state, 0.3, 1, 0.3);
+  stops_stay_on_the_dt_grid(runtime, state, 0.2, 1, 0.2);
+  stops_stay_on_the_dt_grid(runtime, state, 0.1, 3, 0.1);
 
   return 0;
 }

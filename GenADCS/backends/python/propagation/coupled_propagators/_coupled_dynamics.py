@@ -279,13 +279,101 @@ def _internal_derivative(
 
 @njit(cache=True, inline="always")
 def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
-    """Keep wheel momentum states within their ADCS-defined limits."""
+    """Keep wheel momentum states within their ADCS-defined limits.
+
+    Momentum clipped from a wheel goes to the body rate, so ``J w + sum a h``
+    is unchanged.
+    """
+    clipped = np.zeros(3)
     for wheel in range(p.wheel_commands.size):
         limit = p.wheel_max_momentum[wheel]
-        if y[13 + wheel] > limit:
+        momentum = y[13 + wheel]
+        if momentum > limit:
             y[13 + wheel] = limit
-        elif y[13 + wheel] < -limit:
+        elif momentum < -limit:
             y[13 + wheel] = -limit
+        clipped += p.wheel_axes[wheel] * (momentum - y[13 + wheel])
+    y[4:7] += p.inverse_inertia @ clipped
+
+
+@njit(cache=True, inline="always")
+def _wheel_derivative(
+    dy: np.ndarray,
+    y: np.ndarray,
+    q: np.ndarray,
+    omega: np.ndarray,
+    position: np.ndarray,
+    velocity: np.ndarray,
+    epoch_jd: float,
+    conditions: tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray],
+    torque: np.ndarray,
+    angular_momentum: np.ndarray,
+    angular_acceleration: np.ndarray,
+    p: _Runtime,
+) -> None:
+    """Fill the wheel momentum rates, holding wheels at their momentum limit.
+
+    A wheel at its limit that would be pushed further out is held
+    (``hdot = 0``) and none of its command reaches the body, which also
+    replaces the angular acceleration in ``dy[4:7]``. Shared by the coupled
+    and the attitude-only derivatives.
+    """
+    n_wheels = p.wheel_commands.size
+    any_at_limit = False
+    for wheel in range(n_wheels):
+        if abs(y[13 + wheel]) >= p.wheel_max_momentum[wheel]:
+            any_at_limit = True
+            break
+    if any_at_limit:
+        active = np.ones(n_wheels, dtype=np.bool_)
+        eff_torque = torque.copy()
+        while True:
+            changed = False
+            for wheel in range(n_wheels):
+                if not active[wheel]:
+                    continue
+                rate = -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * np.dot(
+                    p.wheel_axes[wheel], angular_acceleration
+                )
+                momentum = y[13 + wheel]
+                limit = p.wheel_max_momentum[wheel]
+                if (momentum >= limit and rate > 0.0) or (
+                    momentum <= -limit and rate < 0.0
+                ):
+                    active[wheel] = False
+                    eff_torque -= p.wheel_axes[wheel] * p.wheel_commands[wheel]
+                    changed = True
+            if not changed:
+                break
+            eff_inertia = p.inertia.copy()
+            for wheel in range(n_wheels):
+                if active[wheel]:
+                    axis = p.wheel_axes[wheel]
+                    eff_inertia -= p.wheel_inertias[wheel] * np.outer(axis, axis)
+            angular_acceleration = np.linalg.solve(
+                eff_inertia, eff_torque - np.cross(omega, angular_momentum)
+            )
+        dy[4:7] = angular_acceleration
+        for wheel in range(n_wheels):
+            dy[13 + wheel] = (
+                -p.wheel_commands[wheel]
+                - p.wheel_inertias[wheel] * np.dot(p.wheel_axes[wheel], angular_acceleration)
+                if active[wheel]
+                else 0.0
+            )
+    else:
+        _internal_derivative(
+            dy,
+            y,
+            q,
+            omega,
+            position,
+            velocity,
+            epoch_jd,
+            conditions,
+            angular_acceleration,
+            p,
+        )
 
 
 @njit(cache=True)
@@ -318,62 +406,20 @@ def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
     dy[7:10] = velocity
     dy[10:13] = acceleration
     if p.wheel_axes.shape[0] != 0:
-        n_wheels = p.wheel_commands.size
-        any_at_limit = False
-        for wheel in range(n_wheels):
-            if abs(y[13 + wheel]) >= p.wheel_max_momentum[wheel]:
-                any_at_limit = True
-                break
-        if any_at_limit:
-            active = np.ones(n_wheels, dtype=np.bool_)
-            eff_torque = torque.copy()
-            while True:
-                changed = False
-                for wheel in range(n_wheels):
-                    if not active[wheel]:
-                        continue
-                    rate = -p.wheel_commands[wheel] - p.wheel_inertias[wheel] * np.dot(
-                        p.wheel_axes[wheel], angular_acceleration
-                    )
-                    momentum = y[13 + wheel]
-                    limit = p.wheel_max_momentum[wheel]
-                    if (momentum >= limit and rate > 0.0) or (
-                        momentum <= -limit and rate < 0.0
-                    ):
-                        active[wheel] = False
-                        eff_torque -= p.wheel_axes[wheel] * p.wheel_commands[wheel]
-                        changed = True
-                if not changed:
-                    break
-                eff_inertia = p.inertia.copy()
-                for wheel in range(n_wheels):
-                    if active[wheel]:
-                        axis = p.wheel_axes[wheel]
-                        eff_inertia -= p.wheel_inertias[wheel] * np.outer(axis, axis)
-                angular_acceleration = np.linalg.solve(
-                    eff_inertia, eff_torque - np.cross(omega, angular_momentum)
-                )
-            dy[4:7] = angular_acceleration
-            for wheel in range(n_wheels):
-                dy[13 + wheel] = (
-                    -p.wheel_commands[wheel]
-                    - p.wheel_inertias[wheel] * np.dot(p.wheel_axes[wheel], angular_acceleration)
-                    if active[wheel]
-                    else 0.0
-                )
-        else:
-            _internal_derivative(
-                dy,
-                y,
-                q,
-                omega,
-                position,
-                velocity,
-                epoch_jd,
-                conditions,
-                angular_acceleration,
-                p,
-            )
+        _wheel_derivative(
+            dy,
+            y,
+            q,
+            omega,
+            position,
+            velocity,
+            epoch_jd,
+            conditions,
+            torque,
+            angular_momentum,
+            angular_acceleration,
+            p,
+        )
     return dy
 
 

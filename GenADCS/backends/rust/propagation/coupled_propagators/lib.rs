@@ -101,5 +101,8 @@ mod test_coupled_rk4_propagator;
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_dop853_propagator.rs"]
 mod test_coupled_dop853_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_wheel_saturation.rs"]
+mod test_coupled_wheel_saturation;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_uncoupled.rs"]
 mod test_uncoupled;
