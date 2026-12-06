@@ -159,6 +159,27 @@ int main() {
       css_readings, {css});
   CHECK(css_step.covariance(1, 1) < 0.1);
 
+  // CSS prediction from the satellite-to-Sun vector in metres. With a 1e-12
+  // prior the predicted mean is k cos(theta) = 2 * .8 to O(1e-12), so a 1.0
+  // reading has innovation 1.0 - 1.6 (worked by hand).
+  const double au = 1.495978707e11; // IAU 2012 Resolution B2, metres
+  Sensor css_m = css;
+  css_m.reference = Eigen::Vector3d(.6 * au, 0.0, .8 * au);
+  css_m.normal = Eigen::Vector3d(0.0, 0.0, 1.0);
+  css_m.sensitivity = 2.0;
+  css_m.saturation = 10.0;
+  auto css_out =
+      AttitudeBatchedUKF::allocate_samples(1, {"measurement_innovation"});
+  State css_state{identity, zero, Matrix6::Identity() * 1e-12};
+  Eigen::VectorXd css_truth(7);
+  css_truth << 1, 0, 0, 0, 0, 0, 0;
+  Eigen::VectorXd css_one(1);
+  css_one << 1.0;
+  AttitudeBatchedUKF::update_sample(css_state, Eigen::Matrix3d::Zero(), 0.0,
+                                    css_truth, css_one, {css_m}, css_out, 0);
+  CHECK(std::abs(css_out.at("measurement_innovation")(0, 0) - (1.0 - 1.6)) <
+        1e-9);
+
   // 7. Fine sun sensor (code 4) and fine earth sensor (code 5) + FOV dropout.
   Sensor fss;
   fss.code = 4;
