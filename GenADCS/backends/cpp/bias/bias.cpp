@@ -68,9 +68,20 @@ void Bias::set_estimated_std_bias(Vector value) {
   estimated_std_bias_ = expand(std::move(value), bias_.size());
 }
 void Bias::set_drift_rate(Vector value) {
+  for (double rate : value) {
+    if (!std::isfinite(rate)) {
+      throw std::invalid_argument("drift_rate must be finite");
+    }
+  }
   drift_rate_ = expand(std::move(value), bias_.size());
 }
 void Bias::set_scale_factor_error(Vector value) {
+  for (double fraction : value) {
+    if (!std::isfinite(fraction) || !(fraction > -1.0)) {
+      throw std::invalid_argument(
+          "scale_factor_error must be finite and greater than -1");
+    }
+  }
   scale_factor_error_ = expand(std::move(value), bias_.size());
 }
 void Bias::set_bounds(Vector lower, Vector upper) {

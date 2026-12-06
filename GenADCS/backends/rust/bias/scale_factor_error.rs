@@ -6,8 +6,8 @@ pub struct ScaleFactorError {
 
 impl ScaleFactorError {
     pub fn new(fraction: f64) -> Result<Self, &'static str> {
-        if !fraction.is_finite() {
-            return Err("scale-factor fraction must be finite");
+        if !fraction.is_finite() || !(fraction > -1.0) {
+            return Err("scale-factor fraction must be finite and greater than -1");
         }
         Ok(Self { fraction })
     }

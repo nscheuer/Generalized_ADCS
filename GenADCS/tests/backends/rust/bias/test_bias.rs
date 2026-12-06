@@ -183,6 +183,21 @@ fn broadcast_carries_every_field_and_apply_scales() {
 }
 
 #[test]
+fn scale_factor_gain_must_be_positive_and_drift_finite() {
+    // 0.2.2 rejected a sensor gain 1 + f that is not positive and finite.
+    for fraction in [-1.0, -1.5, f64::NAN, f64::INFINITY] {
+        assert!(Bias::scalar(0.0, 0.0)
+            .with_scale_factor_error(vec![fraction])
+            .is_err());
+        assert!(NativeScaleFactorError::new(fraction).is_err());
+    }
+    assert!(NativeScaleFactorError::new(-0.999).is_ok());
+    for rate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(Bias::scalar(0.0, 0.0).with_drift_rate(vec![rate]).is_err());
+    }
+}
+
+#[test]
 fn first_update_records_the_time_and_later_updates_step() {
     let mut model = Bias::scalar(1.0, 0.0).with_drift_rate(vec![0.1]).unwrap();
     model.update_bias_with_normals(0.25, &[0.0]).unwrap();

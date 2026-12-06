@@ -75,11 +75,11 @@ Every sensor except the star tracker accepts a model as its `bias` argument, in 
 
    .. cpp:function:: void set_drift_rate(Vector value)
 
-      Set the linear drift rate per second (a single value is repeated).
+      Set the linear drift rate per second (a single value is repeated). Throws ``std::invalid_argument`` unless every entry is finite.
 
    .. cpp:function:: void set_scale_factor_error(Vector value)
 
-      Set the fractional scale-factor error (a single value is repeated).
+      Set the fractional scale-factor error (a single value is repeated). Throws ``std::invalid_argument`` unless every entry is finite and greater than -1.
 
    .. cpp:function:: bool varies() const noexcept
 
@@ -160,11 +160,11 @@ Every sensor except the star tracker accepts a model as its `bias` argument, in 
 
    .. describe:: pub fn with_drift_rate(self, drift_rate: Vec<f64>) -> Result<Self, String>
 
-      Set the linear drift rate per second (a single value is repeated).
+      Set the linear drift rate per second (a single value is repeated). Every entry must be finite.
 
    .. describe:: pub fn with_scale_factor_error(self, fraction: Vec<f64>) -> Result<Self, String>
 
-      Set the fractional scale-factor error (a single value is repeated).
+      Set the fractional scale-factor error (a single value is repeated). Every entry must be finite and greater than -1.
 
    .. describe:: pub fn varies(&self) -> bool
 

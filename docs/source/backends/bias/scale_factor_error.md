@@ -10,7 +10,7 @@ $$
 \mathbf{y} = (1 + f)\,\mathbf{y}_{\text{nom}}
 $$
 
-Pass it as the `bias` of a sensor, for example `Gyroscope(..., bias=ScaleFactorError(0.01))`. The factor multiplies the ideal value before bias, noise and saturation; the recorded `*_clean` reading does not contain it.
+Pass it as the `bias` of a sensor, for example `Gyroscope(..., bias=ScaleFactorError(0.01))`. The factor multiplies the ideal value before bias, noise and saturation; the recorded `*_clean` reading does not contain it. The fraction must be finite and greater than $-1$, so the gain $1 + f$ is positive, as 0.2.2 required of `scale_factor`.
 
 ---
 

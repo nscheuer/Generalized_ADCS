@@ -190,4 +190,32 @@ int main() {
   }
   CHECK(rejected);
   CHECK(std::abs(bias.process_psd()[1][1] - 4.0) < 1e-12);
+
+  // 0.2.2 rejected a sensor gain 1 + f that is not positive and finite.
+  for (double fraction : {-1.0, -1.5, std::nan(""), HUGE_VAL}) {
+    rejected = false;
+    try {
+      bias.set_scale_factor_error({0.0, fraction});
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    CHECK(rejected);
+    rejected = false;
+    try {
+      (void)omni::bias::ScaleFactorError(fraction);
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    CHECK(rejected);
+  }
+  CHECK(omni::bias::ScaleFactorError(-0.999).scale_factor_error()[0] == -0.999);
+  for (double rate : {std::nan(""), HUGE_VAL, -HUGE_VAL}) {
+    rejected = false;
+    try {
+      (void)omni::bias::LinearDrift(rate);
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    CHECK(rejected);
+  }
 }

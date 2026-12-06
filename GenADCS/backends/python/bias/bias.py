@@ -130,9 +130,10 @@ class Bias:
     :type std_bias: ArrayLike
     :param bounds: ``(lower, upper)`` clamp bounds broadcastable to ``bias``.
     :type bounds: tuple[ArrayLike, ArrayLike]
-    :param drift_rate: Linear drift rate per second (default ``0.0``).
+    :param drift_rate: Linear drift rate per second (default ``0.0``); must be finite.
     :type drift_rate: ArrayLike
-    :param scale_factor_error: Fractional gain error :math:`f` (default ``0.0``).
+    :param scale_factor_error: Fractional gain error :math:`f` (default ``0.0``);
+        must be finite and greater than ``-1`` so that the gain :math:`1 + f` is positive.
     :type scale_factor_error: ArrayLike
 
     """
@@ -166,6 +167,10 @@ class Bias:
             raise ValueError(
                 "Each lower bound must be <= the corresponding upper bound."
             )
+        if not np.all(np.isfinite(drift_rate)):
+            raise ValueError("drift_rate must be finite")
+        if not np.all(np.isfinite(scale_factor_error) & (scale_factor_error > -1.0)):
+            raise ValueError("scale_factor_error must be finite and greater than -1")
         self.bias = bias.copy()
         self.estimated_std_bias = np.zeros_like(bias, dtype=float)
         self.std_bias = std_bias.copy()

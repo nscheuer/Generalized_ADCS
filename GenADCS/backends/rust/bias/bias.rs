@@ -110,12 +110,22 @@ impl Bias {
 
     /// Set the linear drift rate per second (a single value is repeated).
     pub fn with_drift_rate(mut self, drift_rate: Vec<f64>) -> Result<Self, String> {
+        if drift_rate.iter().any(|rate| !rate.is_finite()) {
+            return Err("drift_rate must be finite".into());
+        }
         self.drift_rate = self.expand(drift_rate, "drift_rate")?;
         Ok(self)
     }
 
     /// Set the fractional scale-factor error (a single value is repeated).
+    /// The gain `1 + fraction` must be positive, as in 0.2.2.
     pub fn with_scale_factor_error(mut self, fraction: Vec<f64>) -> Result<Self, String> {
+        if fraction
+            .iter()
+            .any(|value| !value.is_finite() || !(*value > -1.0))
+        {
+            return Err("scale_factor_error must be finite and greater than -1".into());
+        }
         self.scale_factor_error = self.expand(fraction, "scale_factor_error")?;
         Ok(self)
     }

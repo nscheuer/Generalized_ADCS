@@ -45,6 +45,26 @@ def test_default_signature_matches_v022() -> None:
     np.testing.assert_array_equal(model.process_covariance(4.0), np.diag([1.0, 16.0]))
 
 
+@pytest.mark.parametrize("fraction", [-1.0, -1.5, np.nan, np.inf])
+def test_scale_factor_gain_must_be_positive_and_finite_as_in_v022(
+    fraction: float,
+) -> None:
+    # 0.2.2 rejected Sensor(scale_factor=g) unless g > 0 and finite; here g = 1 + f.
+    with pytest.raises(ValueError, match="greater than -1"):
+        Bias(0.0, scale_factor_error=[0.0, fraction])
+    with pytest.raises(ValueError, match="greater than -1"):
+        ScaleFactorError(fraction)
+    assert ScaleFactorError(-0.999).scale_factor_error[0] == -0.999
+
+
+@pytest.mark.parametrize("rate", [np.nan, np.inf, -np.inf])
+def test_drift_rate_must_be_finite(rate: float) -> None:
+    with pytest.raises(ValueError, match="drift_rate must be finite"):
+        LinearDrift(rate)
+    with pytest.raises(ValueError, match="drift_rate must be finite"):
+        Bias([0.0, 0.0], drift_rate=[1e-6, rate])
+
+
 def test_advance_bias_kernel_is_drift_plus_scaled_draw_then_clip() -> None:
     current = np.array([1.0, -2.0, 0.5])
     drift = np.array([0.25, 0.0, -1.0])

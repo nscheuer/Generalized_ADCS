@@ -55,6 +55,22 @@ def test_named_classes_fill_the_model_record(native: str) -> None:
     assert not package.Bias()
 
 
+@pytest.mark.parametrize("fraction", [-1.0, -1.5, np.nan])
+def test_scale_factor_gain_and_drift_rate_are_checked(
+    native: str, fraction: float
+) -> None:
+    # 0.2.2 rejected a sensor gain 1 + f that is not positive and finite.
+    package = import_module(f"GenADCS.backends.{native}.bias")
+    with pytest.raises(ValueError, match="greater than -1"):
+        package.Bias([0.0, 0.0], scale_factor_error=[0.0, fraction])
+    with pytest.raises(ValueError, match="greater than -1"):
+        package.ScaleFactorError(fraction)
+    with pytest.raises(ValueError, match="finite"):
+        package.Bias([0.0, 0.0], drift_rate=[0.0, np.nan])
+    with pytest.raises(ValueError, match="finite"):
+        package.LinearDrift(np.inf)
+
+
 def test_bias_accepts_drift_and_scale_factor_keywords(native: str) -> None:
     package = import_module(f"GenADCS.backends.{native}.bias")
     model = package.Bias(
