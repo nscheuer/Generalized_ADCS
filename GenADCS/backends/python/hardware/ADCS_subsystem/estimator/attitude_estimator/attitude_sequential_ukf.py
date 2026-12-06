@@ -19,7 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeEstimator
-from .direction_updates import measurement as direction_measurement
+from .direction_updates import ungated_measurement as direction_measurement
 
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
@@ -31,6 +31,10 @@ class AttitudeSequentialUKF(AttitudeEstimator):
     with 13 sigma points, continuous white angular-acceleration process noise
     ``acceleration_psd`` (rad^2/s^3), and unscented updates across all attitude
     sensors (gyro, magnetometer, star tracker, coarse/fine sun, fine earth).
+
+    A fine Sun or Earth sensor reading is fused whenever it is finite (the
+    sensor saw the target). Sigma points are not tested against the sensor's
+    field of view.
     """
 
     def __init__(
@@ -390,6 +394,7 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
+            # No field-of-view test on sigma points: the finite reading is the gate.
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):

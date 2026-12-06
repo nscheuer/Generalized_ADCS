@@ -278,3 +278,74 @@ def test_ukf_runs_in_coupled_simulation() -> None:
     assert np.all(np.isfinite(rows.fields["estimated_rate"]))
     assert rows.fields["estimated_covariance"].shape[1:] == (36,)
     assert np.all(np.isfinite(rows.fields["normalized_estimation_error_squared"]))
+
+
+# One tick from a wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth)
+# off boresight, outside the +-60 deg fields of view. Expected values come from an
+# independent numpy UKF (textbook scaled unscented transform on the plain atan2
+# angle model), not from any GenADCS backend.
+WIDE_FOV = np.deg2rad([60.0, 60.0])
+WIDE_FES_MOUNT = np.array([0.7071067811865476, 0.0, -0.7071067811865475, 0.0])
+WIDE_SUN = np.array([0.282216260515, 0.188144173677, 0.940720868384])
+WIDE_NADIR = np.array([0.960030721475, -0.240007680369, 0.144004608221])
+WIDE_Q0 = np.array([0.986159102054, -0.124427058713, 0.0867680470827, -0.0669286074935])
+WIDE_W0 = np.array([0.01, -0.02, 0.005])
+WIDE_P0 = np.diag([0.25, 0.25, 0.25, 1e-4, 1e-4, 1e-4])
+WIDE_READINGS = np.array([0.201171, 0.157416, -0.215663, -0.196876])
+WIDE_Q_REF = np.array([0.999484281507, -0.0319880367583, -0.00224797723274, 0.00169797592265])
+WIDE_W_REF = np.array([0.00992169259504, -0.0199221276038, 0.00494109476751])
+WIDE_P_REF = np.array(
+    [
+        [
+            0.0705317568889, -0.000503417551062, 0.0141539127804,
+            -2.82666152664e-05, 2.00522710584e-06, -3.24388950617e-06,
+        ],
+        [
+            -0.000503417551062, 0.017573306382, -0.00724530865686,
+            1.21587177107e-08, -6.7152025309e-06, 3.46846613331e-06,
+        ],
+        [
+            0.0141539127804, -0.00724530865686, 0.0153472874866,
+            -5.9456995586e-06, 2.80296872875e-06, -5.82078080055e-06,
+        ],
+        [
+            -2.82666152664e-05, 1.21587177107e-08, -5.9456995586e-06,
+            9.99813564974e-05, -7.18818205711e-10, 1.40023035994e-09,
+        ],
+        [
+            2.00522710584e-06, -6.7152025309e-06, 2.80296872875e-06,
+            -7.18818205711e-10, 9.99726360097e-05, -1.27865057735e-09,
+        ],
+        [
+            -3.24388950617e-06, 3.46846613331e-06, -5.82078080055e-06,
+            1.40023035994e-09, -1.27865057735e-09, 9.99723177827e-05,
+        ],
+    ]
+)
+
+
+def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
+    sensors: list[Sensor] = [
+        FineSunSensor(
+            np.zeros(3), IDENTITY, IDENTITY, np.eye(2) * 1e-6, np.array([0.002, -0.001]), WIDE_FOV
+        ),
+        FineEarthSensor(
+            np.zeros(3), WIDE_FES_MOUNT, IDENTITY, np.eye(2) * 4e-6, np.zeros(2), WIDE_FOV
+        ),
+    ]
+    config = prepare_sensors(sensors, Environment(ephemeris=cast(EphemerisModel, object())))
+    refs = np.array([np.zeros(3), WIDE_SUN, WIDE_NADIR])
+    psd = np.eye(3) * 1e-8
+
+    q1, w1, p1 = step(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs)
+    np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
+    np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
+    np.testing.assert_allclose(p1, WIDE_P_REF, atol=1e-9)
+
+    # The reading is the gate: without fine readings the step is a prediction.
+    q_nan, _, p_nan = step(
+        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, np.full(4, np.nan), config, references=refs
+    )
+    q_pred, _, p_pred = predict(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0)
+    np.testing.assert_allclose(q_nan, q_pred, atol=1e-13)
+    np.testing.assert_allclose(p_nan, p_pred, atol=1e-13)
