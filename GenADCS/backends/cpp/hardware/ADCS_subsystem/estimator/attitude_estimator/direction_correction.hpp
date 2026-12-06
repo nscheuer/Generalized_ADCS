@@ -1,5 +1,6 @@
 #pragma once
 #include "attitude_mekf.hpp"
+#include "censored_measurement.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
@@ -13,8 +14,21 @@ struct DirectionCorrection {
   Eigen::MatrixXd gain;
   Eigen::VectorXd residual;
 };
+// Clipped-reading terms for a coarse Sun sensor whose unclipped prediction
+// sensitivity * cos(incidence) + bias has this mean and variance under the
+// state uncertainty. The sensor holds the bias below the cosine cut-off, adds
+// its noise, and clips the result to [0, saturation].
+inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
+                                          double variance) {
+  return censored_measurement_terms(mean, variance,
+                                    sensor.noise_std * sensor.noise_std,
+                                    sensor.bias[0], 0.0, sensor.saturation);
+}
+// With clipped = false the coarse Sun sensor prediction is left before the
+// cosine cut-off and the output clip (negative with the Sun behind the sensor).
 inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
-                                            const Eigen::Vector4d &q) {
+                                            const Eigen::Vector4d &q,
+                                            bool clipped = true) {
   const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
   const auto mount =
       (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
@@ -33,6 +47,11 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   if (sensor.code == 3) {
     // The cosine law needs the Sun direction, not the vector in metres.
     Eigen::VectorXd result(1);
+    if (!clipped) {
+      result[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
+                  sensor.bias[0];
+      return result;
+    }
     result[0] = std::clamp(
         sensor.sensitivity *
                 std::max(0.0, sensor.normal.dot(direction.normalized())) +
@@ -58,6 +77,8 @@ inline DirectionCorrection correct_direction(const State &prior,
                                              const Eigen::VectorXd &observed) {
   const bool full = prior.covariance.rows() == 7;
   const int n = full ? 7 : 6, width = observed.size();
+  // The coarse Sun sensor is linearised before its clip; see below.
+  const bool clipped = sensor.code != 3;
   const double epsilon = 1e-7;
   Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n);
   for (int j = 0; j < (full ? 4 : 3); ++j) {
@@ -78,16 +99,26 @@ inline DirectionCorrection correct_direction(const State &prior,
       plus = {p.w(), p.x(), p.y(), p.z()};
       minus = {m.w(), m.x(), m.y(), m.z()};
     }
-    h.col(j) = (direction_prediction(sensor, plus) -
-                direction_prediction(sensor, minus)) /
+    h.col(j) = (direction_prediction(sensor, plus, clipped) -
+                direction_prediction(sensor, minus, clipped)) /
                (2 * epsilon);
   }
   if (!h.allFinite())
     throw std::invalid_argument("direction Jacobian is non-finite");
-  const Eigen::VectorXd expected =
-      direction_prediction(sensor, prior.quaternion);
+  Eigen::VectorXd expected =
+      direction_prediction(sensor, prior.quaternion, clipped);
   if (!expected.allFinite() || !observed.allFinite())
     throw std::invalid_argument("direction prediction or observation is non-finite");
+  double coarse_sun_noise = sensor.noise_std * sensor.noise_std;
+  if (sensor.code == 3) {
+    // A clipped reading is not a point on the cosine law: use the moments of
+    // the clipped reading. Far from the limits this changes nothing.
+    const CensoredTerms terms = coarse_sun_censoring(
+        sensor, expected[0], (h * prior.covariance * h.transpose())(0, 0));
+    expected[0] = terms.expected;
+    h *= terms.slope;
+    coarse_sun_noise = terms.noise;
+  }
   Eigen::VectorXd residual = observed - expected;
   if (sensor.code == 4 || sensor.code == 5)
     for (int i = 0; i < width; ++i)
@@ -96,7 +127,7 @@ inline DirectionCorrection correct_direction(const State &prior,
       sensor.noise_cholesky.topLeftCorner(width, width) *
       sensor.noise_cholesky.topLeftCorner(width, width).transpose();
   if (sensor.code == 3)
-    r(0, 0) = sensor.noise_std * sensor.noise_std;
+    r(0, 0) = coarse_sun_noise;
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
   const auto solver = s.ldlt();
   if (solver.info() != Eigen::Success ||

@@ -1,0 +1,25 @@
+#include "censored_measurement.hpp"
+#include <pybind11/pybind11.h>
+namespace py = pybind11;
+using namespace omni::hardware::estimator;
+void bind_estimator_censored_measurement(py::module_ &m) {
+  m.def(
+      "censored_gaussian_moments",
+      [](double mean, double variance, double lower, double upper) {
+        const CensoredMoments r =
+            censored_gaussian_moments(mean, variance, lower, upper);
+        return py::make_tuple(r.expected, r.variance, r.p_unclipped, r.p_low,
+                              r.p_high);
+      },
+      py::arg("mean"), py::arg("variance"), py::arg("lower"), py::arg("upper"));
+  m.def(
+      "censored_measurement_terms",
+      [](double mean, double variance, double noise_variance, double lower,
+         double floor, double ceiling) {
+        const CensoredTerms r = censored_measurement_terms(
+            mean, variance, noise_variance, lower, floor, ceiling);
+        return py::make_tuple(r.expected, r.slope, r.noise);
+      },
+      py::arg("mean"), py::arg("variance"), py::arg("noise_variance"),
+      py::arg("lower"), py::arg("floor"), py::arg("ceiling"));
+}

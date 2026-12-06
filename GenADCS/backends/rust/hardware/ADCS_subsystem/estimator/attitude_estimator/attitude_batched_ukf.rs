@@ -8,7 +8,7 @@ use super::attitude_sequential_ukf::{
 };
 pub use super::attitude_sequential_ukf::{predict, quaternion_mean};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction, ldlt_solve};
+use super::direction_correction::{coarse_sun_censoring, latent_prediction, ldlt_solve};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const MAX_BATCH_MEAS: usize = 256;
@@ -91,6 +91,7 @@ fn step_impl(
         if m_total + meas_width > MAX_BATCH_MEAS {
             return Err("too many active attitude measurements for batched UKF stack buffer");
         }
+        let mut coarse_sun_noise = None;
 
         if kind == 0 {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
@@ -137,7 +138,7 @@ fn step_impl(
             let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
-                let (_, z_k) = direction_prediction(config, i, q_pts[k])?;
+                let (_, z_k) = latent_prediction(config, i, q_pts[k])?;
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -170,12 +171,28 @@ fn step_impl(
                         dz_t[m_total + a][k] = z_pts[k][a] - z_mean_a;
                     }
                     res_all[m_total + a] = observed[a] - z_mean_a;
+                    if kind == 3 {
+                        // Coarse Sun sensor: moments of the clipped reading.
+                        // Far from the limits this changes nothing.
+                        let variance: f64 = (0..SIGMA_COUNT)
+                            .map(|k| w_c[k] * dz_t[m_total][k] * dz_t[m_total][k])
+                            .sum();
+                        let terms = coarse_sun_censoring(config, i, z_mean_a, variance);
+                        for k in 0..SIGMA_COUNT {
+                            dz_t[m_total][k] *= terms.slope;
+                        }
+                        res_all[m_total] = observed[0] - terms.expected;
+                        coarse_sun_noise = Some(terms.noise);
+                    }
                 }
             }
         }
 
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
-        let r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
+        let mut r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
+        if let Some(noise) = coarse_sun_noise {
+            r[0][0] = noise;
+        }
         for a in 0..meas_width {
             for b in 0..meas_width {
                 p_zz[m_total + a][m_total + b] = r[a][b];

@@ -29,3 +29,11 @@ skipped. Known gyro bias is subtracted; hardware bias is never estimated.
 Propagation assumes constant body rate with white angular acceleration. The
 initial attitude and rate must be supplied by the caller; there is no
 measurement-based initializer.
+
+A coarse Sun sensor reading is clipped: zero in the dark, the saturation value
+above it. `AttitudeEKF`, `AttitudeMEKF` and the three unscented estimators use
+the moments of the clipped reading (`censored_measurement.py`), so a reading at
+a limit means "at or beyond the limit" and the gain fades with the probability
+that the sensor is unclipped. A reading more than 8.5 standard deviations from
+both limits is used exactly as before. The augmented estimators do not have
+this step.

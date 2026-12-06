@@ -26,7 +26,11 @@ from .attitude_sequential_ukf import (
     predict,
 )
 from .base import AttitudeEstimator
-from .direction_updates import measurement as direction_measurement
+from .direction_updates import (
+    coarse_sun_censoring,
+    latent_measurement,
+    measurement as direction_measurement,
+)
 
 
 class AttitudeBatchedUKF(AttitudeEstimator):
@@ -128,6 +132,7 @@ def step(
             continue
 
         meas_width = 3 if kind in (0, 1, 2) else obs_width
+        r_i = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
         if kind == 0:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
@@ -159,7 +164,7 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = direction_measurement(q_pts[k], i, sensor_config, references)
+                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
@@ -173,12 +178,17 @@ def step(
                 res_buf[m_total : m_total + meas_width] = _wrap_angles(observed - z_mean)
             else:
                 z_mean = w_m @ z_pts
-                dz_buf[m_total : m_total + meas_width, :] = (z_pts - z_mean).T
+                dz_pts = z_pts - z_mean
+                if kind == 3:
+                    # Moments of the clipped reading; no change far from the limits.
+                    z_mean[0], slope, r_i[0, 0] = coarse_sun_censoring(
+                        z_mean[0], (w_c * dz_pts[:, 0] ** 2).sum(), i, sensor_config
+                    )
+                    dz_pts *= slope
+                dz_buf[m_total : m_total + meas_width, :] = dz_pts.T
                 res_buf[m_total : m_total + meas_width] = observed - z_mean
 
-        r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = (
-            _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
-        )
+        r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
         m_total += meas_width
 
     if m_total > 0:

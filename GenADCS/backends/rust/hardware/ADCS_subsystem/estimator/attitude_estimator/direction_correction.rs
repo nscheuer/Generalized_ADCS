@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
+use super::censored_measurement::{censored_measurement_terms, CensoredTerms};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -26,6 +27,47 @@ pub fn direction_prediction(
     config: &SensorConfig,
     index: usize,
     q: [f64; 4],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    prediction(config, index, q, true)
+}
+
+/// `direction_prediction` with the coarse Sun sensor (code 3) left before its
+/// cosine cut-off and output clip: `sensitivity * cos(incidence) + bias`,
+/// negative when the Sun is behind the sensor.
+pub fn latent_prediction(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    prediction(config, index, q, false)
+}
+
+/// Clipped-reading terms for coarse Sun sensor `index`, whose unclipped
+/// prediction has this `mean` and `variance` under the state uncertainty.
+/// The sensor holds the bias below the cosine cut-off, adds its noise, and
+/// clips the result to `[0, saturation]`.
+pub fn coarse_sun_censoring(
+    config: &SensorConfig,
+    index: usize,
+    mean: f64,
+    variance: f64,
+) -> CensoredTerms {
+    let [saturation, _, noise_std] = config.scalars.get(index).copied().unwrap_or([0.0; 3]);
+    censored_measurement_terms(
+        mean,
+        variance,
+        noise_std * noise_std,
+        config.bias[index][0],
+        0.0,
+        saturation,
+    )
+}
+
+fn prediction(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    clipped: bool,
 ) -> Result<(usize, [f64; 3]), &'static str> {
     let code = config.code[index];
     let reference = config
@@ -68,6 +110,10 @@ pub fn direction_prediction(
                 .copied()
                 .unwrap_or([0.0, 0.0, 1.0]);
             // The cosine law needs the Sun direction, not the vector in metres.
+            if !clipped {
+                let val = sensitivity * dot3(normal, unit3(direction)) + bias[0];
+                return Ok((1, [val, 0.0, 0.0]));
+            }
             let val = (sensitivity * dot3(normal, unit3(direction)).max(0.0) + bias[0])
                 .max(0.0)
                 .min(sat);
@@ -101,7 +147,8 @@ pub fn correct_direction<const N: usize>(
     assert!(N == 6 || N == 7, "state dimension must be 6 or 7");
     let full = N == 7;
     let code = config.code[index];
-    let (width, expected) = direction_prediction(config, index, q)?;
+    // The coarse Sun sensor is linearised before its clip; see below.
+    let (width, mut expected) = latent_prediction(config, index, q)?;
     if expected[..width].iter().any(|x| !x.is_finite()) {
         return Ok(None);
     }
@@ -126,8 +173,8 @@ pub fn correct_direction<const N: usize>(
             let dq_m = rotation_to_q([-d[0], -d[1], -d[2]]);
             (normalize(mul(dq_p, q)), normalize(mul(dq_m, q)))
         };
-        let (_, pred_p) = direction_prediction(config, index, qp)?;
-        let (_, pred_m) = direction_prediction(config, index, qm)?;
+        let (_, pred_p) = latent_prediction(config, index, qp)?;
+        let (_, pred_m) = latent_prediction(config, index, qm)?;
         for row in 0..width {
             let deriv = (pred_p[row] - pred_m[row]) / (2.0 * eps);
             if !deriv.is_finite() {
@@ -135,6 +182,21 @@ pub fn correct_direction<const N: usize>(
             }
             h[row][j] = deriv;
         }
+    }
+
+    let mut coarse_sun_noise = 0.0;
+    if code == 3 {
+        // A clipped reading is not a point on the cosine law: use the moments
+        // of the clipped reading. Far from the limits this changes nothing.
+        let variance: f64 = (0..N)
+            .map(|a| h[0][a] * (0..N).map(|b| p[a][b] * h[0][b]).sum::<f64>())
+            .sum();
+        let terms = coarse_sun_censoring(config, index, expected[0], variance);
+        expected[0] = terms.expected;
+        for value in h[0].iter_mut() {
+            *value *= terms.slope;
+        }
+        coarse_sun_noise = terms.noise;
     }
 
     let mut residual = [f64::NAN; 3];
@@ -148,8 +210,7 @@ pub fn correct_direction<const N: usize>(
 
     let mut r_mat = [[0.0; 3]; 3];
     if code == 3 {
-        let noise_std = config.scalars.get(index).map(|s| s[2]).unwrap_or(0.0);
-        r_mat[0][0] = noise_std * noise_std;
+        r_mat[0][0] = coarse_sun_noise;
     } else {
         let chol = &config.noise_cholesky[index];
         for a in 0..width {

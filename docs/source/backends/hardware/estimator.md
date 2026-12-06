@@ -97,6 +97,14 @@ $$\dot{\hat{\mathbf{q}}} = \frac{1}{2} \hat{\mathbf{q}} \otimes \begin{bmatrix} 
 .. cpp:class:: AugmentedAttitudeSRUKF
 
    Augmented Square-Root UKF with direction-correction states.
+
+.. cpp:function:: CensoredMoments censored_gaussian_moments(double mean, double variance, double lower, double upper)
+
+   Moments of a clipped Gaussian.
+
+.. cpp:function:: CensoredTerms censored_measurement_terms(double mean, double variance, double noise_variance, double lower, double floor, double ceiling)
+
+   Predicted reading, slope and noise variance for a clipped scalar measurement.
 ```
 
 :::
@@ -136,11 +144,41 @@ $$\dot{\hat{\mathbf{q}}} = \frac{1}{2} \hat{\mathbf{q}} \otimes \begin{bmatrix} 
 .. describe:: struct AugmentedAttitudeSRUKF
 
    Augmented Square-Root UKF with direction-correction states.
+
+.. describe:: fn censored_gaussian_moments(mean, variance, lower, upper) -> CensoredMoments
+
+   Moments of a clipped Gaussian.
+
+.. describe:: fn censored_measurement_terms(mean, variance, noise_variance, lower, floor, ceiling) -> CensoredTerms
+
+   Predicted reading, slope and noise variance for a clipped scalar measurement.
 ```
 
 :::
 
 ::::
+
+## Clipped coarse Sun sensor readings
+
+A coarse Sun sensor reads
+
+$$y = \operatorname{clip}\big(k \max(0, \mathbf{n}\cdot\hat{\mathbf{s}}) + b + v,\; 0,\; y_\text{sat}\big), \qquad v \sim \mathcal{N}(0, \sigma_v^2).$$
+
+A reading at a limit is not a point on the cosine law: it says only that the Sun is at or beyond that limit. `AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeSequentialSRUKF` and `AttitudeBatchedUKF` therefore update on the moments of the clipped reading, in the manner of the Tobit Kalman filter. With $u = k\,\mathbf{n}\cdot\hat{\mathbf{s}} + b$ the unclipped prediction, of mean $\bar u$ and variance $S_u$ under the state uncertainty, `censored_measurement_terms` returns
+
+- the predicted reading $\mathrm{E}[y]$;
+- the slope $\lambda = \mathrm{Cov}(u, y) / S_u$, the probability that the reading follows $u$. The filters scale the measurement Jacobian, or the sigma-point deviations of $u$, by $\lambda$;
+- the noise variance $\mathrm{Var}[y] - \lambda^2 S_u$ that replaces $\sigma_v^2$.
+
+The gain is then $\mathbf{K} = \lambda\,\mathbf{P}_{xu} / \mathrm{Var}[y]$ and the covariance update removes $\mathbf{K}\,\mathrm{Var}[y]\,\mathbf{K}^\mathsf{T}$.
+
+What this means in use:
+
+- **Far from both limits nothing changes.** When $\bar u$ is more than 8.5 standard deviations (state and noise together) inside $(\max(b, 0),\, y_\text{sat})$ the result is exactly $(\bar u, 1, \sigma_v^2)$, and the update is the same arithmetic as without this step.
+- **Near the day/night edge or saturation** the gain fades with the probability that the sensor is unclipped. A reading of zero pulls the estimate towards the dark side instead of onto the cosine law. A valid reading still corrects an estimate that had the sensor in the dark or in saturation, where the EKF and MEKF Jacobian used to be zero.
+- **In the dark** the predicted reading is the dark reading $\max(0, b + v)$ and the gain is zero.
+
+The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` takes its limits as arguments, so other saturating channels can use it; only the coarse Sun sensor does.
 
 <!-- Python module pages: generated start -->
 
@@ -158,6 +196,7 @@ Augmented Attitude Mekf <../python_reference/hardware/ADCS_subsystem/estimator/a
 Augmented Attitude SRUKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf>
 Augmented Attitude UKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf>
 Base <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/base>
+Censored Measurement <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/censored_measurement>
 Direction Updates <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/direction_updates>
 Runtime <../python_reference/hardware/ADCS_subsystem/estimator/runtime>
 ```

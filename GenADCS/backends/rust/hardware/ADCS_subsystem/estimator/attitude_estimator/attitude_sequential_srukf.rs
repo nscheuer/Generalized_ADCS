@@ -5,7 +5,9 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::chart_limited_alpha;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction, innovation_nis};
+use super::direction_correction::{
+    coarse_sun_censoring, direction_prediction, innovation_nis, latent_prediction,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -777,7 +779,7 @@ fn step_impl(
             sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)?;
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
         let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
-        let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
+        let mut scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
 
         if kind == 0 {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
@@ -888,7 +890,7 @@ fn step_impl(
             let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
-                let (_, z_k) = direction_prediction(config, i, q_pts[k])?;
+                let (_, z_k) = latent_prediction(config, i, q_pts[k])?;
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -926,6 +928,20 @@ fn step_impl(
                         dz_pts[k][a] = z_pts[k][a] - z_mean[a];
                     }
                     residual[a] = observed[a] - z_mean[a];
+                }
+                if kind == 3 {
+                    // Coarse Sun sensor: moments of the clipped reading. Far
+                    // from the limits this changes nothing.
+                    let variance: f64 = (0..SIGMA_COUNT)
+                        .map(|k| w_c[k] * dz_pts[k][0] * dz_pts[k][0])
+                        .sum();
+                    let terms = coarse_sun_censoring(config, i, z_mean[0], variance);
+                    for k in 0..SIGMA_COUNT {
+                        dz_pts[k][0] *= terms.slope;
+                    }
+                    residual[0] = observed[0] - terms.expected;
+                    // correct_srukf reads the noise standard deviation from here.
+                    scalars_i[2] = terms.noise.sqrt();
                 }
             }
 

@@ -8,6 +8,10 @@ from ...sensors.kernels import (
     fine_direction_measurement,
     fine_direction_available,
 )
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    mounting_dcm,
+    sun_in_body,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     multiply,
     normalize_quaternion,
@@ -15,6 +19,8 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
 )
+
+from .censored_measurement import censored_measurement_terms
 
 
 @njit(cache=True)
@@ -73,6 +79,43 @@ def measurement(q, i, config, references):
 
 
 @njit(cache=True)
+def coarse_sun_latent(q, i, config, references):
+    """Coarse Sun sensor ``i`` before the cosine cut-off and the output clip.
+
+    ``sensitivity * cos(incidence) + bias``: negative when the Sun is behind
+    the sensor. Equal to ``measurement`` wherever that is not clipped.
+    """
+    sun = references[1]
+    sun_norm = np.sqrt(np.dot(sun, sun))
+    if sun_norm <= 0.0:
+        return config[3][i, 0]
+    normal_body = mounting_dcm(config[1][i], config[2][i]).T @ config[5][i]
+    cosine = np.dot(normal_body, sun_in_body(sun, q)) / sun_norm
+    return config[7][i, 1] * cosine + config[3][i, 0]
+
+
+@njit(cache=True)
+def coarse_sun_censoring(mean, variance, i, config):
+    """Clipped-reading terms ``(expected, slope, noise)`` for coarse Sun sensor ``i``.
+
+    ``mean`` and ``variance`` describe ``coarse_sun_latent`` under the state
+    uncertainty. The sensor holds the bias below the cosine cut-off, adds its
+    noise, and clips the result to ``[0, saturation]``.
+    """
+    return censored_measurement_terms(
+        mean, variance, config[7][i, 2] ** 2, config[3][i, 0], 0.0, config[7][i, 0]
+    )
+
+
+@njit(cache=True)
+def latent_measurement(q, i, config, references):
+    """``measurement`` with the coarse Sun sensor left unclipped."""
+    if config[0][i] == 3:
+        return np.array([coarse_sun_latent(q, i, config, references)])
+    return measurement(q, i, config, references)
+
+
+@njit(cache=True)
 def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
     for i in range(config[0].size):
         kind = config[0][i]
@@ -86,7 +129,7 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
             raise ValueError(
                 "magnetic and optical corrections require inertial references"
             )
-        expected = measurement(q, i, config, references)
+        expected = latent_measurement(q, i, config, references)
         if not np.all(np.isfinite(expected)):
             continue
         h = np.zeros((width, p.shape[0]))
@@ -103,14 +146,20 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
                 qp = multiply(rotation_vector_to_quaternion(d), q)
                 qm = multiply(rotation_vector_to_quaternion(-d), q)
             h[:, j] = (
-                measurement(qp, i, config, references)
-                - measurement(qm, i, config, references)
+                latent_measurement(qp, i, config, references)
+                - latent_measurement(qm, i, config, references)
             ) / (2 * eps)
         if not np.all(np.isfinite(h)):
             continue
         r = config[4][i, :width, :width] @ config[4][i, :width, :width].T
         if kind == 3:
-            r[0, 0] = config[7][i, 2] ** 2
+            # A clipped reading is not a point on the cosine law: use the
+            # moments of the clipped reading. Far from the limits this
+            # returns (expected, 1, noise variance) and changes nothing.
+            expected[0], slope, r[0, 0] = coarse_sun_censoring(
+                expected[0], (h @ p @ h.T)[0, 0], i, config
+            )
+            h *= slope
         residual = observed - expected
         if kind == 4 or kind == 5:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi

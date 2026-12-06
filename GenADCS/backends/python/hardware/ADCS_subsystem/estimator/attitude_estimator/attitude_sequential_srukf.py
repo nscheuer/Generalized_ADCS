@@ -27,7 +27,11 @@ from .attitude_sequential_ukf import (
     _wrap_angles,
 )
 from .base import AttitudeEstimator
-from .direction_updates import measurement as direction_measurement
+from .direction_updates import (
+    coarse_sun_censoring,
+    latent_measurement,
+    measurement as direction_measurement,
+)
 
 
 class AttitudeSequentialSRUKF(AttitudeEstimator):
@@ -383,7 +387,7 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = direction_measurement(q_pts[k], i, sensor_config, references)
+                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
@@ -398,6 +402,13 @@ def step(
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
+                if kind == 3:
+                    # Moments of the clipped reading; no change far from the limits.
+                    z_mean[0], slope, noise = coarse_sun_censoring(
+                        z_mean[0], (w_c * dz_pts[:, 0] ** 2).sum(), i, sensor_config
+                    )
+                    dz_pts *= slope
+                    s_r[0, 0] = np.sqrt(noise)
                 residual = observed - z_mean
             try:
                 q_next, w_next, s_next, gain, innovation = _correct_srukf(
