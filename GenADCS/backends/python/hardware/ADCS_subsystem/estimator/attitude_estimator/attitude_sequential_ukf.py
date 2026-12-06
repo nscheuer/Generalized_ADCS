@@ -85,6 +85,26 @@ def _ukf_weights(
 
 
 @njit(cache=True)
+def _chart_limited_alpha(alpha: float, kappa: float, factor: np.ndarray) -> float:
+    """Return the alpha that keeps every sigma point below the chart limit.
+
+    Shrinks the spread of the whole sigma set instead of clipping single
+    points, so the weights from ``_ukf_weights`` still reproduce
+    ``factor @ factor.T`` exactly (as v0.2.2 ``UKF._weights`` did).
+    """
+    dimension = factor.shape[1]
+    largest = 0.0
+    for i in range(dimension):
+        norm = np.sqrt(factor[0, i] ** 2 + factor[1, i] ** 2 + factor[2, i] ** 2)
+        largest = max(largest, norm)
+    root = np.sqrt(dimension + kappa)
+    spread = alpha * root * largest
+    if np.isfinite(spread) and spread > _CHART_LIMIT_ANGLE:
+        return _CHART_LIMIT_ANGLE / (root * largest)
+    return alpha
+
+
+@njit(cache=True)
 def _cholesky_psd(p: np.ndarray) -> np.ndarray:
     p_sym = 0.5 * (p + p.T)
     n = p_sym.shape[0]
@@ -135,19 +155,17 @@ def _sigma_points(
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = 6
-    gamma, w_m, w_c = _ukf_weights(alpha, beta, kappa, n)
     chol = _cholesky_psd(p)
+    gamma, w_m, w_c = _ukf_weights(
+        _chart_limited_alpha(alpha, kappa, chol), beta, kappa, n
+    )
     q_pts = np.empty((2 * n + 1, 4))
     w_pts = np.empty((2 * n + 1, 3))
     q_pts[0] = normalize_quaternion(q)
     w_pts[0] = w
     for i in range(n):
         offset = gamma * chol[:, i]
-        d_theta = offset[:3]
-        theta_norm = np.sqrt(np.dot(d_theta, d_theta))
-        if theta_norm > _CHART_LIMIT_ANGLE:
-            d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
-        dq = rotation_vector_to_quaternion(d_theta)
+        dq = rotation_vector_to_quaternion(offset[:3])
         q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
         w_pts[1 + i] = w + offset[3:]
         q_pts[1 + n + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))

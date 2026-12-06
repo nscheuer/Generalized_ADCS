@@ -19,7 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .attitude_sequential_ukf import (
-    _CHART_LIMIT_ANGLE,
+    _chart_limited_alpha,
     _cholesky_psd,
     _record_measurement_diagnostics,
     _state_deviations,
@@ -111,18 +111,16 @@ def _sigma_points_from_sqrt(
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = 6
-    gamma, w_m, w_c = _ukf_weights(alpha, beta, kappa, n)
+    gamma, w_m, w_c = _ukf_weights(
+        _chart_limited_alpha(alpha, kappa, s_mat), beta, kappa, n
+    )
     q_pts = np.empty((2 * n + 1, 4))
     w_pts = np.empty((2 * n + 1, 3))
     q_pts[0] = normalize_quaternion(q)
     w_pts[0] = w
     for i in range(n):
         offset = gamma * s_mat[:, i]
-        d_theta = offset[:3]
-        theta_norm = np.sqrt(np.dot(d_theta, d_theta))
-        if theta_norm > _CHART_LIMIT_ANGLE:
-            d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
-        dq = rotation_vector_to_quaternion(d_theta)
+        dq = rotation_vector_to_quaternion(offset[:3])
         q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
         w_pts[1 + i] = w + offset[3:]
         q_pts[1 + n + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))

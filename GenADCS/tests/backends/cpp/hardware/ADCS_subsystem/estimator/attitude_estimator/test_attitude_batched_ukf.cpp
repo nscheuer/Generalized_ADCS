@@ -102,6 +102,47 @@ int main() {
     return AttitudeBatchedUKF::predict(state, Eigen::Matrix3d::Zero(), -0.1);
   });
 
+  // 2b. Wide attitude priors (sigma above the 58.6 deg sigma-spread limit at
+  // alpha = 1), correlated 0.5 with the x rate. With dt = 0 and no process
+  // noise the exact prediction is the prior itself. A star tracker reads the
+  // rotation-vector error directly, so a reading equal to the estimate gives
+  // the linear Kalman update with H = [I 0] and no reset.
+  auto wide_prior = [](double variance) {
+    Matrix6 wide = Matrix6::Zero();
+    wide.diagonal() << variance, variance, variance, 1e-2, 1e-2, 1e-2;
+    wide(0, 3) = wide(3, 0) = 0.05 * std::sqrt(variance);
+    return wide;
+  };
+  for (const double variance : {2.0, 4.0, 9.0}) {
+    const Matrix6 wide = wide_prior(variance);
+    for (const double alpha_val : {1.0, 0.5}) {
+      const State kept = AttitudeBatchedUKF::predict(
+          {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, alpha_val);
+      CHECK((kept.quaternion - identity).norm() < 1e-12);
+      CHECK(kept.rate.norm() < 1e-12);
+      CHECK((kept.covariance - wide).cwiseAbs().maxCoeff() < 1e-10 * variance);
+    }
+  }
+  {
+    const double sigma = 1e-2;
+    const Matrix6 wide = wide_prior(4.0);
+    Sensor wide_tracker;
+    wide_tracker.code = 2;
+    wide_tracker.noise_cholesky = Eigen::Matrix3d::Identity() * sigma;
+    Eigen::VectorXd wide_reading(4);
+    wide_reading << 1.0, 0.0, 0.0, 0.0;
+    const State updated = AttitudeBatchedUKF::step(
+        {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, wide_reading,
+        {wide_tracker});
+    const Eigen::Matrix<double, 6, 3> cross = wide.leftCols<3>();
+    Eigen::Matrix3d innovation = wide.topLeftCorner<3, 3>();
+    innovation.diagonal().array() += sigma * sigma;
+    const Matrix6 expected =
+        wide - cross * innovation.inverse() * cross.transpose();
+    CHECK((updated.quaternion - identity).norm() < 1e-12);
+    CHECK((updated.covariance - expected).cwiseAbs().maxCoeff() < 1e-12);
+  }
+
   // 3. Gyroscope (code 0) and NaN skipping.
   Sensor gyro;
   gyro.code = 0;
