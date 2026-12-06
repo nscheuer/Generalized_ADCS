@@ -75,7 +75,8 @@ pub fn gmst(jd: f64) -> f64 {
     (sec / 86400. - (sec / 86400.).floor()) * 2. * PI
 }
 pub fn teme_ecef(jd: f64, xp: f64, yp: f64) -> M {
-    mm(mm(r2(-xp), r1(-yp)), r3(-gmst(jd)))
+    // Polar motion is the passive ROT2(-xp) ROT1(-yp) in active-matrix form.
+    mm(mm(r2(xp), r1(yp)), r3(-gmst(jd)))
 }
 pub fn lvlh(p: V, v: V) -> Result<M, &'static str> {
     let pn = dot(p, p).sqrt();
