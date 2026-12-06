@@ -9,7 +9,9 @@ two integration paths:
   **thruster forces and torques** (using spacecraft mass and center of mass).
 - **`Solver(orbital=..., attitude=...)`** (split path): pairs an
   `OrbitalSolver` and an `AttitudeSolver` and steps a Keplerian two-body orbit
-  and the attitude side by side.
+  and the attitude side by side. The orbit is two-body only: `simulate()`
+  raises a `ValueError` if the configuration has orbit forces or thrusters
+  (see *Rules the solvers check* below).
 
 ```{image} /_static/diagrams/solvers_propagators-light.svg
 :class: only-light
@@ -36,16 +38,17 @@ but raise `NotImplementedError` in 0.3.0.
 
 ## Choosing between `Solver` (split) and `CoupledSolver`
 
-- **Use `CoupledSolver`** when orbit and attitude interact or when orbital
-  perturbations matter:
-  - aerodynamic drag torque or SRP torque depends on attitude;
-  - gravity-gradient or magnetic disturbances act alongside `J2`, drag, SRP,
-    or third-body forces;
-  - thrusters are enabled (coupled propagation applies thruster forces divided
-    by spacecraft mass to the orbit as well as thruster torques to attitude);
+- **Use `CoupledSolver`** when anything other than two-body gravity acts on
+  the orbit:
+  - `DynamicsConfig.forces` holds `J2`–`J6`, drag, SRP, or third-body forces;
+  - the satellite has thrusters (coupled propagation applies thruster forces
+    divided by spacecraft mass to the orbit as well as thruster torques to
+    attitude);
   - you want adaptive high-order error control (`CoupledDOP853Propagator`).
 - **Use `Solver(orbital=..., attitude=...)`** when a pure two-body Keplerian
-  orbit is sufficient:
+  orbit is sufficient. Every model in `DynamicsConfig.torques` (gravity
+  gradient, residual dipole, drag torque, SRP torque) still acts on the
+  attitude:
   - fast ADCS controller, estimator, or state-machine trade studies;
   - prescribed-attitude sweeps using `ReferenceAttitudePropagator`.
 
@@ -75,6 +78,12 @@ backend: Rust  (Python times include Numba compilation on the first run)
 - A `Solver` takes either `coupled=` or both `orbital=` and `attitude=`, never
   a mix. Both halves of a split solver must use the same `dt`.
 - The split path supports a Keplerian orbit with RK4 or Reference attitude.
+- The split path cannot apply a force to the orbit. On every backend,
+  `simulate()` raises a `ValueError` before propagating if a split solver is
+  given zonal gravity terms, a drag, SRP, or third-body force model, or a
+  thruster with non-zero thrust (enabled or not, because a state machine could
+  enable it). Models in `DynamicsConfig.torques` are accepted. Use a
+  `CoupledSolver` for those cases.
 - A `CoupledSolver` can be passed to `simulate()` directly, or wrapped as
   `Solver(coupled=...)`.
 

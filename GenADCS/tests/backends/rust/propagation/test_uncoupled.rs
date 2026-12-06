@@ -164,3 +164,150 @@ fn uncoupled_rk4_attitude_is_fourth_order_under_gravity_gradient() {
     );
     assert!(rate_error < 1e-9, "rate error {rate_error} rad/s");
 }
+
+/// The split solver advances the orbit with the two-body Keplerian step, so it
+/// cannot apply a force. It must refuse a runtime that holds an orbit force or
+/// thruster thrust, for RK4 and reference attitude alike.
+#[test]
+fn uncoupled_rejects_orbit_forces_and_thrust() {
+    let thruster = |thrust: f64, enabled: bool| Runtime {
+        thruster_axes: vec![[1.0, 0.0, 0.0]],
+        thruster_arms: vec![[0.0; 3]],
+        thruster_thrust: vec![thrust],
+        thruster_enabled: vec![enabled],
+        ..torque_free_runtime()
+    };
+    let rejected = [
+        (
+            "zonal gravity terms",
+            Runtime {
+                zonals: vec![1.0826e-3, 0.0, 0.0, 0.0, 0.0],
+                ..torque_free_runtime()
+            },
+        ),
+        (
+            "a drag force",
+            Runtime {
+                drag_force: true,
+                ..torque_free_runtime()
+            },
+        ),
+        (
+            "an SRP force",
+            Runtime {
+                srp_force: true,
+                ..torque_free_runtime()
+            },
+        ),
+        (
+            "a third-body force",
+            Runtime {
+                third_body: true,
+                ..torque_free_runtime()
+            },
+        ),
+        ("thruster thrust", thruster(0.5, true)),
+        ("thruster thrust", thruster(0.5, false)),
+    ];
+    let initial = circular_initial_state();
+    for (dropped, mut runtime) in rejected {
+        for reference_mode in [-1, 0] {
+            let error = integrate_uncoupled_native(
+                initial.clone(),
+                2_461_000.5,
+                1.0,
+                600.0,
+                &mut runtime,
+                reference_mode,
+                false,
+                500,
+                1,
+                || true,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains(&format!("cannot apply {dropped}")),
+                "mode {reference_mode}: {error}"
+            );
+        }
+    }
+}
+
+const CIRCULAR_RADIUS_M: f64 = 6_878_137.0;
+const CIRCULAR_INCLINATION_RAD: f64 = 0.9;
+
+fn circular_initial_state() -> Vec<f64> {
+    let speed = (3.986_004_418e14_f64 / CIRCULAR_RADIUS_M).sqrt();
+    vec![
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.001,
+        -0.002,
+        0.003,
+        CIRCULAR_RADIUS_M,
+        0.0,
+        0.0,
+        0.0,
+        speed * CIRCULAR_INCLINATION_RAD.cos(),
+        speed * CIRCULAR_INCLINATION_RAD.sin(),
+    ]
+}
+
+/// Runtimes with no orbit force still run and follow the closed-form circular
+/// two-body orbit r(t) = r0 (cos nt, sin nt cos i, sin nt sin i),
+/// n = sqrt(mu / r0^3).
+#[test]
+fn uncoupled_without_orbit_forces_flies_the_two_body_orbit() {
+    let accepted = [
+        torque_free_runtime(),
+        Runtime {
+            gravity_gradient: true,
+            ..torque_free_runtime()
+        },
+        Runtime {
+            zonals: vec![0.0; 5],
+            ..torque_free_runtime()
+        },
+        Runtime {
+            thruster_axes: vec![[1.0, 0.0, 0.0]],
+            thruster_arms: vec![[0.0; 3]],
+            thruster_thrust: vec![0.0],
+            thruster_enabled: vec![true],
+            ..torque_free_runtime()
+        },
+    ];
+    let tf = 600.0;
+    let angle = (3.986_004_418e14_f64 / CIRCULAR_RADIUS_M.powi(3)).sqrt() * tf;
+    let expected = [
+        CIRCULAR_RADIUS_M * angle.cos(),
+        CIRCULAR_RADIUS_M * angle.sin() * CIRCULAR_INCLINATION_RAD.cos(),
+        CIRCULAR_RADIUS_M * angle.sin() * CIRCULAR_INCLINATION_RAD.sin(),
+    ];
+    for mut runtime in accepted {
+        for reference_mode in [-1, 0] {
+            let (times, states) = integrate_uncoupled_native(
+                circular_initial_state(),
+                2_461_000.5,
+                1.0,
+                tf,
+                &mut runtime,
+                reference_mode,
+                false,
+                500,
+                1,
+                || true,
+            )
+            .unwrap();
+            assert_eq!(*times.last().unwrap(), tf);
+            let last = states.last().unwrap();
+            let miss = (0..3)
+                .map(|i| (last[7 + i] - expected[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            // 4.5e6 m of arc; the universal-variable step is good to about 1e-9 of it.
+            assert!(miss < 1e-4, "mode {reference_mode}: off the two-body orbit by {miss} m");
+        }
+    }
+}

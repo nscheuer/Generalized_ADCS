@@ -1,26 +1,18 @@
 # Orbital Solver
 
-The orbital solver wraps an orbital propagator (e.g., Keplerian or SGP4) for split-mode simulation with a positive finite time step $\Delta t > 0$.
+The orbital solver wraps an orbital propagator for split-mode simulation with a positive finite time step $\Delta t > 0$. The only implemented orbital propagator is `KeplerianOrbitalPropagator`; `SGP4OrbitalPropagator` raises `NotImplementedError`.
 
 ## Mathematical Model
 
-For perturbed two-body orbital motion in inertial coordinates, Cowell's method integrates the spacecraft position $\mathbf{r} \in \mathbb{R}^3$ and velocity $\mathbf{v} = \dot{\mathbf{r}} \in \mathbb{R}^3$ directly under central-body gravity (with gravitational parameter $\mu$ and radius $r = \|\mathbf{r}\|_2$) and perturbing accelerations $\mathbf{a}_{\text{pert}}$:
+The split-mode orbit is unperturbed two-body motion in inertial coordinates. The spacecraft position $\mathbf{r} \in \mathbb{R}^3$ and velocity $\mathbf{v} = \dot{\mathbf{r}} \in \mathbb{R}^3$ obey central-body gravity only (with gravitational parameter $\mu$ and radius $r = \|\mathbf{r}\|_2$):
 
 $$
-\ddot{\mathbf{r}} = -\frac{\mu}{r^3}\mathbf{r} + \mathbf{a}_{\text{pert}}
+\ddot{\mathbf{r}} = -\frac{\mu}{r^3}\mathbf{r}
 $$
 
-In first-order state-space form $\mathbf{y} = [\mathbf{r}^T, \mathbf{v}^T]^T$ with $\dot{\mathbf{y}} = \mathbf{g}(t, \mathbf{y}) = [\mathbf{v}^T,\, (-\frac{\mu}{r^3}\mathbf{r} + \mathbf{a}_{\text{pert}})^T]^T$, a fixed-step 4th-order Runge-Kutta (RK4) step of size $\Delta t$ computes:
+Each step of size $\Delta t$ is the analytic universal-variable solution of this equation (see {doc}`/backends/propagation/orbital_propagators`), not a numerical integration, so its error does not depend on $\Delta t$.
 
-$$
-\begin{aligned}
-\mathbf{k}_1 &= \mathbf{g}(t_n, \mathbf{y}_n), \\
-\mathbf{k}_2 &= \mathbf{g}\!\left(t_n + \frac{\Delta t}{2},\, \mathbf{y}_n + \frac{\Delta t}{2}\mathbf{k}_1\right), \\
-\mathbf{k}_3 &= \mathbf{g}\!\left(t_n + \frac{\Delta t}{2},\, \mathbf{y}_n + \frac{\Delta t}{2}\mathbf{k}_2\right), \\
-\mathbf{k}_4 &= \mathbf{g}(t_n + \Delta t,\, \mathbf{y}_n + \Delta t\,\mathbf{k}_3), \\
-\mathbf{y}_{n+1} &= \mathbf{y}_n + \frac{\Delta t}{6}\left(\mathbf{k}_1 + 2\mathbf{k}_2 + 2\mathbf{k}_3 + \mathbf{k}_4\right)
-\end{aligned}
-$$
+There is no perturbing acceleration in split mode. `simulate()` raises a `ValueError` on every backend when a split `Solver` is given zonal gravity terms, a drag, SRP, or third-body force model, or a thruster with non-zero thrust. Torque models are accepted. Use a `CoupledSolver` to apply forces to the orbit.
 
 ## API Reference
 

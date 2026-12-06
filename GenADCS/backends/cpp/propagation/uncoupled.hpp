@@ -15,6 +15,11 @@ using SeparateTrajectory = std::pair<std::vector<double>, Eigen::MatrixXd>;
 /// Progress callback invoked with completed step count.
 using SeparateProgress = std::function<void(std::size_t)>;
 
+/// Throw std::invalid_argument if the runtime holds zonal gravity terms, a drag,
+/// SRP or third-body force, or a thruster with non-zero thrust. The split
+/// solver flies a two-body Keplerian orbit and would drop them.
+void require_two_body_orbit(const Runtime &runtime);
+
 /// Integrate separate Keplerian orbit and reference attitude trajectory.
 SeparateTrajectory integrate_separate_reference(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,

@@ -718,6 +718,33 @@ def _simulate_uncoupled_loop(
     return y
 
 
+def require_two_body_orbit(runtime) -> None:
+    """Reject a runtime whose orbit forces or thrust the split solver would drop.
+
+    The split solver advances the orbit with the two-body Keplerian step only.
+    Torque models are unaffected.
+
+    :raises ValueError: If the runtime holds zonal gravity terms, a drag, SRP
+        or third-body force, or a thruster with non-zero thrust.
+    """
+    if np.any(runtime.zonals != 0.0):
+        dropped = "zonal gravity terms"
+    elif runtime.drag_force:
+        dropped = "a drag force"
+    elif runtime.srp_force:
+        dropped = "an SRP force"
+    elif runtime.third_body:
+        dropped = "a third-body force"
+    elif np.any(runtime.thruster_thrust != 0.0):
+        dropped = "thruster thrust"
+    else:
+        return
+    raise ValueError(
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply "
+        f"{dropped}; use a CoupledSolver"
+    )
+
+
 def simulate_uncoupled(
     state: State,
     satellite: Satellite,
@@ -780,6 +807,7 @@ def simulate_uncoupled(
     ):
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
+    require_two_body_orbit(runtime)
     y = pack_state(state, runtime.wheel_commands.size)
     if runtime.wheel_commands.size:
         project_wheel_momentum(y, runtime)
