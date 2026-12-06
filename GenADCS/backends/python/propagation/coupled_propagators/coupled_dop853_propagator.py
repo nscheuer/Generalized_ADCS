@@ -362,6 +362,7 @@ def _integrate_adaptive_chunk(
                                 y[4:7],
                                 estimates[sensor_index, 43:],
                                 references=attitude_references(y[7:10], initial_jd + t / SECONDS_PER_DAY, p, sensor_config),
+                                ukf_params=ukf_params,
                             )
                             if estimator_flags & 1:
                                 estimates[sensor_index, :4] = estimate_q
@@ -668,6 +669,7 @@ class CoupledDOP853Propagator:
                     y[4:7],
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, p, sensor_config),
+                    ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q

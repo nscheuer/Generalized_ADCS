@@ -261,6 +261,7 @@ def _init_uncoupled_step0(
                 y[4:7],
                 estimates[0, 43:],
                 references=attitude_references(y[7:10], initial_jd, runtime, sensor_config),
+                ukf_params=ukf_params,
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -498,6 +499,7 @@ def _simulate_uncoupled_loop(
                     y[4:7],
                     estimates[index, 43:],
                     references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
+                    ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q

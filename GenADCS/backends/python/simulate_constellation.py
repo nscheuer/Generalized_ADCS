@@ -473,6 +473,7 @@ def simulate_constellation(
                     est_kind, est_q, est_w, est_p, acc_psd, 0.0, reading[0], s_cfg,
                     estimator_flags, y[:4], y[4:7], estimates[0, 43:],
                     references=attitude_references(y[7:10], epoch_jd, rt, s_cfg),
+                    ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = est_q
