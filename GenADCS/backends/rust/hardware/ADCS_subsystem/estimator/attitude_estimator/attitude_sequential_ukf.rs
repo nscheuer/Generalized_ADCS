@@ -74,6 +74,26 @@ fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_CO
     Ok((gamma, w_m, w_c))
 }
 
+/// Returns the alpha that keeps every sigma point below the chart limit.
+///
+/// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
+/// `UKF._weights` did), so the weights for the returned alpha still reproduce
+/// `factor * factor^T` exactly.
+pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 {
+    let largest = (0..COVARIANCE_SIZE)
+        .map(|i| {
+            let column = [factor[0][i], factor[1][i], factor[2][i]];
+            dot3(column, column).sqrt()
+        })
+        .fold(0.0, f64::max);
+    let root = (COVARIANCE_SIZE as f64 + kappa).sqrt();
+    let spread = alpha * root * largest;
+    if spread.is_finite() && spread > chart_limit_angle() {
+        return chart_limit_angle() / (root * largest);
+    }
+    alpha
+}
+
 fn jacobi_eigh6(mut a: Mat6) -> ([f64; 6], Mat6) {
     let mut v = identity6();
     for _ in 0..(64 * 6 * 6) {
@@ -283,21 +303,15 @@ pub(crate) fn sigma_points(
     ),
     &'static str,
 > {
-    let (gamma, w_m, w_c) = ukf_weights(alpha, beta, kappa)?;
     let chol = cholesky_psd(p)?;
+    let (gamma, w_m, w_c) = ukf_weights(chart_limited_alpha(alpha, kappa, &chol), beta, kappa)?;
     let mut q_pts = [[0.0; 4]; SIGMA_COUNT];
     let mut w_pts = [[0.0; 3]; SIGMA_COUNT];
     q_pts[0] = normalize(q);
     w_pts[0] = w;
-    let limit = chart_limit_angle();
     for i in 0..COVARIANCE_SIZE {
-        let mut d_theta = [gamma * chol[0][i], gamma * chol[1][i], gamma * chol[2][i]];
+        let d_theta = [gamma * chol[0][i], gamma * chol[1][i], gamma * chol[2][i]];
         let d_omega = [gamma * chol[3][i], gamma * chol[4][i], gamma * chol[5][i]];
-        let theta_norm = dot3(d_theta, d_theta).sqrt();
-        if theta_norm > limit {
-            let s = limit / theta_norm;
-            d_theta = [d_theta[0] * s, d_theta[1] * s, d_theta[2] * s];
-        }
         let dq = rotation_to_q(d_theta);
         q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
         w_pts[1 + i] = [w[0] + d_omega[0], w[1] + d_omega[1], w[2] + d_omega[2]];
