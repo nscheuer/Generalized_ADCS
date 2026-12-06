@@ -228,3 +228,232 @@ fn ukf_step_diagnostics_populates_96_element_layout_and_nees() {
     assert!(diag[59].is_nan());
     assert!(diag[78..96].iter().all(|x| x.is_finite()));
 }
+
+// Ill-conditioned innovation covariances. A star tracker sees the attitude
+// error directly, and from a reading equal to the estimate the unscented
+// transform is exact for it, so the update must reproduce the linear Kalman
+// posterior. These references do not use any filter code.
+
+/// Rotation matrix exp([axis]x angle) (Rodrigues).
+fn rotation_matrix(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
+    let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let [x, y, z] = [axis[0] / n, axis[1] / n, axis[2] / n];
+    let (s, c) = angle.sin_cos();
+    let v = 1.0 - c;
+    [
+        [c + x * x * v, x * y * v - z * s, x * z * v + y * s],
+        [y * x * v + z * s, c + y * y * v, y * z * v - x * s],
+        [z * x * v - y * s, z * y * v + x * s, c + z * z * v],
+    ]
+}
+
+/// Prior with attitude block U diag(d) U^T (U a fixed generic rotation) and an
+/// uncorrelated rate block 1e-4 I.
+pub(super) fn rotated_prior(d: [f64; 3]) -> [[f64; 6]; 6] {
+    let u = rotation_matrix([1.0, 2.0, 3.0], 0.7);
+    let mut p = [[0.0; 6]; 6];
+    for i in 0..3 {
+        for j in 0..3 {
+            p[i][j] = (0..3).map(|k| u[i][k] * d[k] * u[j][k]).sum();
+        }
+    }
+    for i in 0..3 {
+        for j in 0..i {
+            let avg = 0.5 * (p[i][j] + p[j][i]);
+            p[i][j] = avg;
+            p[j][i] = avg;
+        }
+        p[i + 3][i + 3] = 1e-4;
+    }
+    p
+}
+
+/// Exact attitude posterior for that prior after a direct attitude
+/// measurement with noise r I: (P_a^-1 + I/r)^-1 = U diag(d r / (d + r)) U^T.
+pub(super) fn rotated_posterior(d: [f64; 3], r: f64) -> [[f64; 3]; 3] {
+    let u = rotation_matrix([1.0, 2.0, 3.0], 0.7);
+    let post = d.map(|di| di * r / (di + r));
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (0..3).map(|k| u[i][k] * post[k] * u[j][k]).sum())
+    })
+}
+
+/// One star tracker per noise sigma, all with identity mounts.
+pub(super) fn star_trackers(sigmas: &[f64]) -> SensorConfig {
+    let n = sigmas.len();
+    SensorConfig {
+        code: vec![2; n],
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        bias: vec![[0.0; 6]; n],
+        noise_cholesky: sigmas.iter().map(|&s| eye6(s)).collect(),
+        normal: vec![[0.0, 0.0, 1.0]; n],
+        fov: vec![[0.0; 2]; n],
+        scalars: vec![[0.0; 3]; n],
+        enabled: vec![true; n],
+        offsets: (0..n).map(|i| 4 * i).collect(),
+        reference: vec![[0.0; 3]; n],
+    }
+}
+
+/// Largest attitude-block error relative to the largest exact entry, plus the
+/// largest rate-block and cross-block change.
+pub(super) fn posterior_errors(p: &[[f64; 6]; 6], exact: &[[f64; 3]; 3]) -> (f64, f64) {
+    let scale = exact.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let mut att = 0.0_f64;
+    let mut rest = 0.0_f64;
+    for i in 0..3 {
+        for j in 0..3 {
+            att = att.max((p[i][j] - exact[i][j]).abs() / scale);
+            rest = rest.max(p[i][j + 3].abs()).max(p[i + 3][j].abs());
+            let rate = if i == j { 1e-4 } else { 0.0 };
+            rest = rest.max((p[i + 3][j + 3] - rate).abs());
+        }
+    }
+    (att, rest)
+}
+
+/// Double-double (about 106-bit) number for the NIS reference.
+#[derive(Clone, Copy)]
+struct Dd(f64, f64);
+
+impl Dd {
+    fn quick(a: f64, b: f64) -> Dd {
+        let s = a + b;
+        Dd(s, b - (s - a))
+    }
+    fn add(self, o: Dd) -> Dd {
+        let s = self.0 + o.0;
+        let bb = s - self.0;
+        let e = (self.0 - (s - bb)) + (o.0 - bb);
+        Dd::quick(s, e + self.1 + o.1)
+    }
+    fn sub(self, o: Dd) -> Dd {
+        self.add(Dd(-o.0, -o.1))
+    }
+    fn mul(self, o: Dd) -> Dd {
+        let p = self.0 * o.0;
+        let e = self.0.mul_add(o.0, -p) + (self.0 * o.1 + self.1 * o.0);
+        Dd::quick(p, e)
+    }
+    fn div(self, o: Dd) -> Dd {
+        let q1 = self.0 / o.0;
+        let r = self.sub(o.mul(Dd(q1, 0.0)));
+        let q2 = r.0 / o.0;
+        let r = r.sub(o.mul(Dd(q2, 0.0)));
+        let q3 = r.0 / o.0;
+        Dd::quick(q1, q2).add(Dd(q3, 0.0))
+    }
+}
+
+/// x^T A^-1 x for the leading width x width block, by Gaussian elimination
+/// with partial pivoting in double-double arithmetic.
+pub(super) fn nis_reference(a: &[f64], x: &[f64], width: usize) -> f64 {
+    let n = width;
+    let mut m: Vec<Vec<Dd>> = (0..n)
+        .map(|i| {
+            (0..=n)
+                .map(|j| Dd(if j < n { a[i * 3 + j] } else { x[i] }, 0.0))
+                .collect()
+        })
+        .collect();
+    for c in 0..n {
+        let piv = (c..n)
+            .max_by(|&i, &j| m[i][c].0.abs().total_cmp(&m[j][c].0.abs()))
+            .unwrap();
+        m.swap(c, piv);
+        for r in (c + 1)..n {
+            let f = m[r][c].div(m[c][c]);
+            for k in c..=n {
+                m[r][k] = m[r][k].sub(f.mul(m[c][k]));
+            }
+        }
+    }
+    let mut y = vec![Dd(0.0, 0.0); n];
+    for i in (0..n).rev() {
+        let mut s = m[i][n];
+        for k in (i + 1)..n {
+            s = s.sub(m[i][k].mul(y[k]));
+        }
+        y[i] = s.div(m[i][i]);
+    }
+    let mut nis = Dd(0.0, 0.0);
+    for i in 0..n {
+        nis = nis.add(Dd(x[i], 0.0).mul(y[i]));
+    }
+    nis.0 + nis.1
+}
+
+/// Prior variances whose star-tracker P_zz = P_a + 1e-12 I has cond(P_zz) = 7e8.
+pub(super) const ILL_CONDITIONED_D: [f64; 3] = [7e-3, 1e-6, 9e-12];
+/// Star-tracker residuals (rad) for the NIS checks.
+pub(super) const NIS_RESIDUALS: [[f64; 3]; 6] = [
+    [3e-6, -1e-6, 2e-6],
+    [1e-6, 4e-6, -3e-6],
+    [-2e-6, 1e-6, 5e-6],
+    [5e-6, 2e-6, 1e-6],
+    [-1e-6, -3e-6, 4e-6],
+    [2e-6, -5e-6, -1e-6],
+];
+/// Star-tracker reading exp(eps) for the NIS checks (estimate at identity).
+pub(super) fn star_tracker_reading(eps: [f64; 3]) -> [f64; 4] {
+    let angle = (eps[0] * eps[0] + eps[1] * eps[1] + eps[2] * eps[2]).sqrt();
+    let s = (0.5 * angle).sin() / angle;
+    [(0.5 * angle).cos(), eps[0] * s, eps[1] * s, eps[2] * s]
+}
+
+#[test]
+fn ukf_star_tracker_update_on_ill_conditioned_prior_matches_information_form() {
+    let r = 1e-12_f64;
+    let (q, w, p) = step(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        rotated_prior(ILL_CONDITIONED_D),
+        [[0.0; 3]; 3],
+        0.0,
+        &[1.0, 0.0, 0.0, 0.0],
+        &star_trackers(&[r.sqrt()]),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let (att, rest) = posterior_errors(&p, &rotated_posterior(ILL_CONDITIONED_D, r));
+    assert!(att < 1e-4, "attitude posterior relative error {att:e}");
+    assert!(rest < 1e-12, "rate/cross block error {rest:e}");
+    assert!((q[0] - 1.0).abs() < 1e-12 && w.iter().all(|x| x.abs() < 1e-12));
+}
+
+#[test]
+fn ukf_nis_on_ill_conditioned_prior_matches_high_precision_solve() {
+    let ukf = AttitudeSequentialUKF::new(
+        AttitudeEstimator::new(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            rotated_prior(ILL_CONDITIONED_D),
+            [[0.0; 3]; 3],
+            vec![],
+        )
+        .unwrap(),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let mut worst = 0.0_f64;
+    for eps in NIS_RESIDUALS {
+        let mut trial = ukf.clone();
+        let diag = step_diagnostics(
+            &mut trial,
+            0.0,
+            &star_tracker_reading(eps),
+            &star_trackers(&[1e-6]),
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        let exact = nis_reference(&diag[46..55], &diag[43..46], 3);
+        worst = worst.max((diag[55] - exact).abs() / exact);
+    }
+    assert!(worst < 5e-8, "NIS relative error {worst:e}");
+}

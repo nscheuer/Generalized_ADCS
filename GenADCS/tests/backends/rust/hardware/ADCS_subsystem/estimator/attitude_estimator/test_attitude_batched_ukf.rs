@@ -3,6 +3,9 @@ use super::attitude_batched_ukf::{
 };
 use super::attitude_mekf::SensorConfig;
 use super::base::AttitudeEstimator;
+use super::test_attitude_sequential_ukf::{
+    posterior_errors, rotated_posterior, rotated_prior, star_trackers, ILL_CONDITIONED_D,
+};
 
 fn eye6(scale: f64) -> [[f64; 6]; 6] {
     std::array::from_fn(|i| std::array::from_fn(|j| if i == j { scale } else { 0.0 }))
@@ -317,4 +320,64 @@ fn batched_ukf_step_diagnostics_populates_96_element_layout_and_nees() {
     assert!(diag[57..60].iter().all(|x| x.is_finite())); // post_res
     assert!(diag[60..78].iter().all(|x| x.is_finite())); // gain 6x3
     assert!(diag[78..96].iter().all(|x| x.is_finite()));
+}
+
+#[test]
+fn batched_ukf_two_star_trackers_match_information_form() {
+    // Stacked P_zz = [[P+R, P], [P, P+R]] has cond 2p/r (5e7 and 1.25e9 here).
+    let p = 0.05_f64 * 0.05;
+    let mut errors = Vec::new();
+    for sigma in [1e-5, 2e-6] {
+        let r = sigma * sigma;
+        let prior = rotated_prior([p; 3]);
+        let (_, _, post) = step(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            prior,
+            [[0.0; 3]; 3],
+            0.0,
+            &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            &star_trackers(&[sigma, sigma]),
+            1.0,
+            2.0,
+            0.0,
+        )
+        .unwrap();
+        // (P^-1 + 2 I/r)^-1 per axis.
+        let v = p * r / (r + 2.0 * p);
+        let exact = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { v } else { 0.0 }));
+        let (att, rest) = posterior_errors(&post, &exact);
+        errors.push((sigma, att, rest));
+    }
+    for &(sigma, att, rest) in &errors {
+        assert!(
+            att < 1e-4,
+            "attitude posterior relative errors (sigma, error, _) {errors:?}"
+        );
+        assert!(
+            rest < 1e-12,
+            "sigma {sigma:e}: rate/cross block error {rest:e}"
+        );
+    }
+}
+
+#[test]
+fn batched_ukf_star_tracker_update_on_ill_conditioned_prior_matches_information_form() {
+    let r = 1e-12_f64;
+    let (_, _, post) = step(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        rotated_prior(ILL_CONDITIONED_D),
+        [[0.0; 3]; 3],
+        0.0,
+        &[1.0, 0.0, 0.0, 0.0],
+        &star_trackers(&[r.sqrt()]),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let (att, rest) = posterior_errors(&post, &rotated_posterior(ILL_CONDITIONED_D, r));
+    assert!(att < 1e-4, "attitude posterior relative error {att:e}");
+    assert!(rest < 1e-12, "rate/cross block error {rest:e}");
 }

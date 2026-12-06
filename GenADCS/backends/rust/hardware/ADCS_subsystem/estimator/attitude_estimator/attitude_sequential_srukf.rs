@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction, inverse_submatrix};
+use super::direction_correction::{direction_prediction, innovation_nis};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -737,14 +737,7 @@ fn record_measurement_diagnostics(
             };
         }
     }
-    let sinv = inverse_submatrix(p_zz, width).ok_or("innovation covariance is singular")?;
-    let mut nis = 0.0;
-    for a in 0..width {
-        for b in 0..width {
-            nis += residual[a] * sinv[a][b] * residual[b];
-        }
-    }
-    out[55] = nis;
+    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };
