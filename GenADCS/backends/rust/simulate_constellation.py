@@ -123,7 +123,8 @@ def simulate_constellation(
             has_ctrl = getattr(adcs, "controller", None) is not None
             has_adcs_sm = getattr(adcs, "state_machine", None) is not None
             obc = getattr(sat, "obc", None)
-            has_obc = obc is not None
+            # An OBC without a state machine has no modes and takes no part in the loop.
+            has_obc = obc is not None and getattr(obc, "state_machine", None) is not None
             eff_sensor_every = sensor_n if (has_sensor or est is not None or has_ctrl or has_adcs_sm or has_obc) else 0
             if has_sensor or est is not None or has_ctrl or has_adcs_sm:
                 stride = math.gcd(stride, sensor_n)
