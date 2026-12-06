@@ -90,7 +90,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     <td valign="top">
       <b>Design attitude controllers</b><br>
       B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller built from MRP feedback, L2 or L∞ allocation and Hogan–Schaub momentum desaturation.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers/index.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
     </td>
   </tr>
   <tr>

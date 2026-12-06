@@ -72,7 +72,7 @@ Model the spacecraft
       estimate bias, inertia, residual dipole or torque.
 
    .. grid-item-card:: Controllers and goals
-      :link: hardware/controllers
+      :link: hardware/controllers/index
       :link-type: doc
 
       B-dot, magnetic pointing, wheel control and momentum management.

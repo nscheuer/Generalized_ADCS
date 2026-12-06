@@ -24,19 +24,19 @@ Control laws
      - Original citation
      - Paper
    * - Lovera-Astolfi magnetic PD control
-     - :doc:`Lovera <../backends/hardware/controllers>`
+     - :doc:`Lovera <../backends/hardware/controllers/lovera>`
      - M\. Lovera and A. Astolfi, "Global Magnetic Attitude Control of Inertially Pointing Spacecraft," *Journal of Guidance, Control, and Dynamics*, Vol. 28, No. 5, 2005, pp. 1065-1072.
      - `doi:10.2514/1.11844 <https://doi.org/10.2514/1.11844>`__
    * - Wisniewski sliding mode magnetic control
-     - :doc:`Wisniewski <../backends/hardware/controllers>`
+     - :doc:`Wisniewski <../backends/hardware/controllers/wisniewski>`
      - R\. Wisniewski, "Sliding Mode Attitude Control for Magnetic Actuated Satellite," *IFAC Proceedings Volumes*, Vol. 31, No. 21, 1998, pp. 179-184.
      - `doi:10.1016/S1474-6670(17)41076-7 <https://doi.org/10.1016/S1474-6670(17)41076-7>`__
    * - Hogan-Schaub continuous momentum dumping
-     - :doc:`HoganSchaubManagement <../backends/hardware/controllers>`
+     - :doc:`HoganSchaubManagement <../backends/hardware/controllers/desaturation/hogan_schaub_desaturation>`
      - E\. A. Hogan and H. Schaub, "Three-Axis Attitude Control Using Redundant Reaction Wheels with Continuous Momentum Dumping," *Journal of Guidance, Control, and Dynamics*, Vol. 38, No. 10, 2015, pp. 1865-1871.
      - `doi:10.2514/1.G000812 <https://doi.org/10.2514/1.G000812>`__
    * - Magnetorquer-only spin-stabilized vector pointing (MagSpin)
-     - :doc:`MagSpin <../backends/hardware/controllers>`
+     - :doc:`MagSpin <../backends/hardware/controllers/magspin>`
      - Algorithm 1 of Fisch, Cachim, Holliday, Ventura, Lourenço and Manchester, IEEE Aerospace Conference, 2026.
      - (conference paper)
 
