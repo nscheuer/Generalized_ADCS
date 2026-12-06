@@ -25,6 +25,8 @@ $$
 
 followed by quaternion renormalization $\mathbf{q}_{n+1} \leftarrow \mathbf{q}_{n+1} / \|\mathbf{q}_{n+1}\|_2$.
 
+In split mode the orbit enters $\mathbf{f}$ through the torques. Each stage uses the Keplerian position and velocity at its own stage time: $t_n$ for $\mathbf{k}_1$, $t_n + \Delta t/2$ for $\mathbf{k}_2$ and $\mathbf{k}_3$, and $t_n + \Delta t$ for $\mathbf{k}_4$.
+
 ## API Reference
 
 ::::{tab-set}

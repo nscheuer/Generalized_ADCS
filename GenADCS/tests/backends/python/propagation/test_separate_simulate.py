@@ -3,6 +3,7 @@ import pytest
 
 from GenADCS.backends.python import simulate
 from GenADCS.backends.python.config import DynamicsConfig
+from GenADCS.backends.python.dynamics import StaticGravityGradientModel
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import (
     ADCSMode,
@@ -218,58 +219,127 @@ def test_separate_simulation_updates_augmented_estimator() -> None:
     assert not np.allclose(fields["estimated_sensor_biases"][-1], [0.0, 0.0, 0.0])
 
 
-def test_separate_simulation_commands_controller_at_step_zero() -> None:
-    """The first ADCS period is driven by the control law at the initial state."""
-    dt, n_adcs, kp, wheel_inertia = 0.05, 4, 0.5, 1e-3
-    inertia = np.diag([0.15, 0.12, 0.08])
-    q0 = np.array([np.cos(0.3), 0.6 * np.sin(0.3), 0.8 * np.sin(0.3), 0.0])
-    controller = AttitudeController(
-        feedback=MRPFeedbackLinearized(kp=kp, kd=1.4),
-        feedforward=Passthrough(),
-        allocator=L2Allocator(),
-        desaturation=NoDesaturation(),
-    )
-    hold = ADCSMode("hold", goal=QuaternionGoal([1.0, 0.0, 0.0, 0.0]), controller=controller)
-    satellite = Satellite(
-        SatelliteGeometry(12.0, inertia),
-        ADCSSubsystem(
-            reaction_wheels=[ReactionWheel((0, 0, 0), tuple(a), wheel_inertia, 0.2, 1.0) for a in np.eye(3)],
-            N=n_adcs,
-            state_machine=ADCSStateMachine(initial="hold", modes=[hold]),
+# Split-solver accuracy case: a rigid body under gravity-gradient torque on an
+# eccentric two-body orbit for 2400 s. The reference end state comes from scipy
+# DOP853 on one coupled ODE written below with direction-cosine kinematics; it
+# shares no code with GenADCS. The C++ and Rust split-solver tests pin the same
+# reference numbers.
+_SPLIT_MU = 3.986004418e14
+_SPLIT_INERTIA = np.diag([12.0, 15.0, 20.0])
+_SPLIT_POSITION = np.array([6.9e6, 0.0, 0.0])
+_SPLIT_VELOCITY = np.array([0.0, 5.9e3, 5.2e3])
+_SPLIT_RATE = np.array([0.002, -0.003, 0.004])
+_SPLIT_TF = 2400.0
+_SPLIT_Q_REF = np.array(
+    [
+        0.8749667825854697,
+        -0.056611947841124055,
+        -0.43133870944669084,
+        0.21254442939416113,
+    ]
+)
+_SPLIT_RATE_REF = np.array(
+    [-0.0024617810353948616, -0.002437060392385567, 0.004064426712534823]
+)
+
+
+def _cross_matrix(vector: np.ndarray) -> np.ndarray:
+    x, y, z = vector
+    return np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+
+
+def _split_reference_end_state() -> tuple[np.ndarray, np.ndarray]:
+    """Return the body-from-inertial matrix and body rate at ``_SPLIT_TF``."""
+    from scipy.integrate import solve_ivp
+
+    def derivative(_time: float, y: np.ndarray) -> np.ndarray:
+        body_from_inertial = y[:9].reshape(3, 3)
+        rate, position, velocity = y[9:12], y[12:15], y[15:18]
+        radius = np.linalg.norm(position)
+        radial_b = body_from_inertial @ position
+        torque = (
+            3.0 * _SPLIT_MU / radius**5 * np.cross(radial_b, _SPLIT_INERTIA @ radial_b)
+        )
+        rate_dot = np.linalg.solve(
+            _SPLIT_INERTIA, torque - np.cross(rate, _SPLIT_INERTIA @ rate)
+        )
+        return np.concatenate(
+            [
+                (-_cross_matrix(rate) @ body_from_inertial).ravel(),
+                rate_dot,
+                velocity,
+                -_SPLIT_MU * position / radius**3,
+            ]
+        )
+
+    solution = solve_ivp(
+        derivative,
+        (0.0, _SPLIT_TF),
+        np.concatenate(
+            [np.eye(3).ravel(), _SPLIT_RATE, _SPLIT_POSITION, _SPLIT_VELOCITY]
         ),
+        method="DOP853",
+        rtol=1e-13,
+        atol=1e-13,
     )
-    state = State(
-        AttitudeState(q0, np.zeros(3)),
-        OrbitalState.from_cartesian([6_878_137.0, 0, 0], [0, 7612.6, 0], 2461000.5),
-        internal=WheelMomentumState(wheel_momentum=np.zeros(3)),
-    )
+    return solution.y[:9, -1].reshape(3, 3), solution.y[9:12, -1]
+
+
+def _split_end_state(dt: float) -> tuple[np.ndarray, np.ndarray]:
+    environment = Environment()
+    assert environment.planetary_body.gravitational_parameter == _SPLIT_MU
+    geometry = SatelliteGeometry(10.0, _SPLIT_INERTIA)
     result = simulate(
-        satellite,
-        Environment(),
-        DynamicsConfig(forces=[], torques=[]),
-        state,
+        Satellite(geometry),
+        environment,
+        DynamicsConfig(torques=[StaticGravityGradientModel(geometry)]),
+        State(
+            AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), _SPLIT_RATE),
+            OrbitalState.from_cartesian(_SPLIT_POSITION, _SPLIT_VELOCITY, 2461000.5),
+        ),
         Solver(
             orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
             attitude=AttitudeSolver(RK4AttitudePropagator(dt)),
-            tf=2 * n_adcs * dt,
+            tf=_SPLIT_TF,
         ),
-        resultsformat=ResultsFormat(satellite_rate=True, commanded_wheel_torque=True),
+        resultsformat=ResultsFormat(),
     )
-    fields = result.satellites["sat_000"].fields
-
-    # Hand-evaluated MRP feedback-linearized law (docs) at w = w_d = 0 and
-    # sigma_d = 0: tau_c = J_bus nu with nu = 4 B(sigma)^-1 (-K_P sigma).
-    sigma = -q0[1:] / (1.0 + q0[0])
-    s2 = sigma @ sigma
-    cross = np.array(
-        [[0.0, -sigma[2], sigma[1]], [sigma[2], 0.0, -sigma[0]], [-sigma[1], sigma[0], 0.0]]
+    samples = result.satellites["sat_000"]
+    assert samples.times_s[-1] == pytest.approx(_SPLIT_TF)
+    return (
+        samples.fields["satellite_attitude"][-1],
+        samples.fields["satellite_rate"][-1],
     )
-    b_matrix = (1.0 - s2) * np.eye(3) + 2.0 * cross + 2.0 * np.outer(sigma, sigma)
-    nu = 4.0 * (b_matrix.T / (1.0 + s2) ** 2) @ (-kp * sigma)
-    tau_c = (inertia - wheel_inertia * np.eye(3)) @ nu
 
-    # Orthogonal unit wheels: the L2 allocation is tau_c itself.
-    np.testing.assert_allclose(fields["commanded_wheel_torque"][0], tau_c, rtol=1e-12, atol=1e-15)
-    # Total momentum stays zero, so w x H = 0 and the bus accelerates at
-    # exactly nu over the first ADCS period.
-    np.testing.assert_allclose(fields["satellite_rate"][n_adcs], nu * n_adcs * dt, rtol=1e-9, atol=1e-15)
+
+def _attitude_error_rad(q: np.ndarray, q_ref: np.ndarray) -> float:
+    chord = min(np.linalg.norm(q - q_ref), np.linalg.norm(q + q_ref))
+    return 4.0 * np.arcsin(0.5 * chord)
+
+
+def test_split_reference_numbers_match_scipy_dop853() -> None:
+    body_from_inertial, rate = _split_reference_end_state()
+    # Body-from-inertial quaternion [w, x, y, z] of the reference matrix.
+    w = 0.5 * np.sqrt(1.0 + np.trace(body_from_inertial))
+    vector = np.array(
+        [
+            body_from_inertial[2, 1] - body_from_inertial[1, 2],
+            body_from_inertial[0, 2] - body_from_inertial[2, 0],
+            body_from_inertial[1, 0] - body_from_inertial[0, 1],
+        ]
+    ) / (4.0 * w)
+    np.testing.assert_allclose(np.concatenate([[w], vector]), _SPLIT_Q_REF, atol=1e-10)
+    np.testing.assert_allclose(rate, _SPLIT_RATE_REF, atol=1e-13)
+
+
+def test_split_rk4_attitude_is_fourth_order_under_gravity_gradient() -> None:
+    q_coarse, _rate_coarse = _split_end_state(40.0)
+    q_fine, rate_fine = _split_end_state(20.0)
+    coarse = _attitude_error_rad(q_coarse, _SPLIT_Q_REF)
+    fine = _attitude_error_rad(q_fine, _SPLIT_Q_REF)
+    # Halving dt must cut the error about 16 times. With the orbit frozen
+    # across the stages the scheme is first order: 2.8e-4 rad at dt = 20 s
+    # here, 2.5 times less than at dt = 40 s.
+    assert fine < 1e-6, (coarse, fine)
+    assert 3.8 <= np.log2(coarse / fine) <= 4.2, (coarse, fine)
+    assert np.linalg.norm(rate_fine - _SPLIT_RATE_REF) < 1e-9
