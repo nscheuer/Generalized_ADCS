@@ -1,4 +1,5 @@
 use super::fine_earth_sensor::FineEarthSensor as Native;
+use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64; N]> {
@@ -48,15 +49,24 @@ impl PyFineEarthSensor {
         fov_half_angles: &PyAny,
         estimate_bias: bool,
     ) -> PyResult<Self> {
+        let model = bias_model(py, bias)?;
         let mut inner = Native::new(
             arr(py, position, "position")?,
             arr(py, orientation, "orientation")?,
             arr(py, misalignment, "misalignment")?,
             mat2(py, noise)?,
-            arr(py, bias, "bias")?,
+            match model {
+                Some(_) => [0.0; 2],
+                None => arr(py, bias, "bias")?,
+            },
             arr(py, fov_half_angles, "fov_half_angles")?,
         )
         .map_err(PyValueError::new_err)?;
+        if let Some(model) = model {
+            inner
+                .set_bias_model(&model, "FineEarthSensor")
+                .map_err(PyValueError::new_err)?;
+        }
         inner.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
@@ -83,6 +93,22 @@ impl PyFineEarthSensor {
     #[getter]
     fn bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         out(py, self.inner.bias)
+    }
+    #[getter]
+    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+        bias_model_object(py, &self.inner.bias_model)
+    }
+    #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
+    fn advance_bias(
+        &mut self,
+        py: Python<'_>,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&PyAny>,
+    ) -> PyResult<()> {
+        let draw = bias_draw(py, standard_normal_draw)?;
+        self.inner
+            .advance_bias(elapsed_seconds, draw.as_deref())
+            .map_err(PyValueError::new_err)
     }
     #[getter]
     fn fov_half_angles(&self, py: Python<'_>) -> PyResult<PyObject> {

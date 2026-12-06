@@ -23,6 +23,8 @@ private:
   std::array<int, 8> counts{};
   std::vector<int> offsets;
   bool need_sun;
+  bool sampled = false;
+  double previous_time = 0.0;
 };
 SampleRows sample_sensors(const Vector &, const Eigen::MatrixXd &, double, double,
                          Runtime &, std::vector<omni::hardware::Sensor>, std::uint64_t);

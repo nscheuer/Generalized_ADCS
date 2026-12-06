@@ -33,13 +33,138 @@ pub struct SensorSpec {
     pub enabled: bool,
     pub ori: [f64; 4],
     pub mis: [f64; 4],
+    /// Current truth bias; the estimator keeps the value it had at construction.
     pub bias: [f64; 6],
+    /// Truth bias model: drift rate, random-walk rate, bounds and scale-factor error.
+    pub bias_drift: [f64; 6],
+    pub bias_std: [f64; 6],
+    pub bias_lower: [f64; 6],
+    pub bias_upper: [f64; 6],
+    pub bias_scale: [f64; 6],
     pub chol: [[f64; 6]; 6],
     pub normal: [f64; 3],
     pub fov: [f64; 2],
     pub saturation: f64,
     pub sensitivity: f64,
     pub std: f64,
+}
+
+/// Advance each sensor's truth bias by `dt` seconds of drift and random walk.
+/// The draw for sensor i is keyed (seed, tick, BIAS_STREAM + i), as in Python
+/// and C++. Sensors without drift or random walk are left alone.
+pub(super) fn advance_biases(
+    specs: &mut [SensorSpec],
+    seed: u64,
+    tick: u64,
+    dt: f64,
+) -> Result<(), String> {
+    for (index, s) in specs.iter_mut().enumerate() {
+        if s.bias_drift.iter().chain(&s.bias_std).all(|x| *x == 0.0) {
+            continue;
+        }
+        let draw = philox_native::philox::standard_normals(
+            seed,
+            tick,
+            bias_native::bias::BIAS_STREAM + index as u32,
+            6,
+        );
+        let advanced = bias_native::bias::advance_bias(
+            &s.bias,
+            &s.bias_drift,
+            &s.bias_std,
+            &s.bias_lower,
+            &s.bias_upper,
+            dt,
+            &draw,
+        )?;
+        s.bias.copy_from_slice(&advanced);
+    }
+    Ok(())
+}
+
+/// Current truth bias plus the scale-factor error of the unsaturated,
+/// bias-free ideal value h, so that the reading is (1 + f) h + b.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scaled_bias(
+    s: &SensorSpec,
+    w: [f64; 3],
+    q: [f64; 4],
+    field: [f64; 3],
+    specific: [f64; 3],
+    sun_dir: [f64; 3],
+    sun: [f64; 3],
+    earth: [f64; 3],
+    pos: [f64; 3],
+    vel: [f64; 3],
+) -> [f64; 6] {
+    let mut bias = s.bias;
+    if s.bias_scale.iter().all(|f| *f == 0.0) {
+        return bias;
+    }
+    let (kind, ori, mis) = (s.kind, s.ori, s.mis);
+    let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
+    let mut ideal = [0.0; 6];
+    match kind {
+        0 => ideal[..3].copy_from_slice(&k::rate_measurement(
+            w,
+            ori,
+            mis,
+            [0.0; 3],
+            l,
+            f64::INFINITY,
+            false,
+            false,
+            None,
+        )),
+        1 | 7 => ideal[..3].copy_from_slice(&k::vector_measurement(
+            if kind == 1 { field } else { specific },
+            q,
+            ori,
+            mis,
+            [0.0; 3],
+            l,
+            f64::INFINITY,
+            false,
+            false,
+            None,
+        )),
+        3 => {
+            ideal[0] = k::scalar_sun_measurement(
+                sun_dir,
+                q,
+                ori,
+                mis,
+                s.normal,
+                s.sensitivity,
+                0.0,
+                s.std,
+                f64::INFINITY,
+                false,
+                false,
+                None,
+            )
+        }
+        4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
+            if kind == 4 { sun } else { earth },
+            q,
+            ori,
+            mis,
+            [0.0; 2],
+            [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
+            false,
+            false,
+            None,
+        )),
+        6 => {
+            ideal[..3].copy_from_slice(&pos);
+            ideal[3..].copy_from_slice(&vel);
+        }
+        _ => {}
+    }
+    for i in 0..6 {
+        bias[i] += s.bias_scale[i] * ideal[i];
+    }
+    bias
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +263,7 @@ pub struct SimulationSampler {
     pub seed: u64,
     pub nees: bool,
     pub previous_time: f64,
+    bias_time: Option<f64>,
     pub sun_needed: bool,
     pub recorded_clean: [Vec<f64>; 8],
     pub recorded_reading: [Vec<f64>; 8],
@@ -210,6 +336,7 @@ impl SimulationSampler {
             seed,
             nees,
             previous_time: 0.0,
+            bias_time: None,
             sun_needed,
             recorded_clean: std::array::from_fn(|_| Vec::new()),
             recorded_reading: std::array::from_fn(|_| Vec::new()),
@@ -232,6 +359,18 @@ impl SimulationSampler {
         for k in 0..8 {
             self.scratch_clean[k].fill(f64::NAN);
             self.scratch_reading[k].fill(f64::NAN);
+        }
+        // Truth bias models advance once per sample, also while a sensor is
+        // disabled or occulted. The first sample keeps the initial bias. The
+        // draw for sensor i is keyed (seed, tick, BIAS_STREAM + i), as in
+        // Python and C++.
+        match self.bias_time {
+            None => self.bias_time = Some(time),
+            Some(previous) if time > previous => {
+                advance_biases(&mut self.specs, self.seed, tick, time - previous)?;
+                self.bias_time = Some(time);
+            }
+            Some(_) => {}
         }
         let jd = self.epoch_jd + time / 86400.0;
         let q = [y[0], y[1], y[2], y[3]];
@@ -322,7 +461,10 @@ impl SimulationSampler {
             }
             let draw = philox_native::philox::standard_normals(self.seed, tick, index as u32, 6);
             let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
-            let b = [s.bias[0], s.bias[1], s.bias[2]];
+            // Scale-factor error acts on the unsaturated ideal value h, so
+            // the reading is (1 + f) h + b.
+            let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
+            let b = [bias[0], bias[1], bias[2]];
             let z = Some([draw[0], draw[1], draw[2]]);
             for noisy in [false, true] {
                 let dest = if noisy {
@@ -364,7 +506,7 @@ impl SimulationSampler {
                             mis,
                             s.normal,
                             s.sensitivity,
-                            s.bias[0],
+                            bias[0],
                             s.std,
                             s.saturation,
                             noisy,
@@ -379,7 +521,7 @@ impl SimulationSampler {
                             q,
                             ori,
                             mis,
-                            [s.bias[0], s.bias[1]],
+                            [bias[0], bias[1]],
                             [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
                             noisy,
                             noisy,
@@ -391,8 +533,7 @@ impl SimulationSampler {
                         for i in 0..6 {
                             let base = if i < 3 { pos[i] } else { vel[i - 3] };
                             dest[s.offset + i] = if noisy {
-                                base + s.bias[i]
-                                    + (0..6).map(|j| s.chol[i][j] * draw[j]).sum::<f64>()
+                                base + bias[i] + (0..6).map(|j| s.chol[i][j] * draw[j]).sum::<f64>()
                             } else {
                                 base
                             };

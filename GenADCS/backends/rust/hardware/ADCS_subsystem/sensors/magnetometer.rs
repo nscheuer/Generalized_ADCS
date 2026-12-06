@@ -1,5 +1,5 @@
 //! Native three-axis magnetometer.
-use super::{kernels as k, Sensor};
+use super::{bias_model, kernels as k, Sensor};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +30,21 @@ impl Magnetometer {
             noise_cholesky: l,
         })
     }
+    /// Replace the constant bias by a model (drift, random walk, bounds, scale
+    /// factor). A scalar model is repeated per axis; `bias` becomes its value.
+    pub fn set_bias_model(&mut self, model: &bias_native::bias::Bias) -> Result<(), String> {
+        self.sensor.set_bias_model(model, "Magnetometer")
+    }
+    /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
+    /// model's own Philox stream is used.
+    pub fn advance_bias(
+        &mut self,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&[f64]>,
+    ) -> Result<(), String> {
+        self.sensor
+            .advance_bias(elapsed_seconds, standard_normal_draw)
+    }
     pub fn noiseless_biasfree_measurement(&self, field: [f64; 3], attitude: [f64; 4]) -> [f64; 3] {
         self.measure(field, attitude, false, false, None)
     }
@@ -50,12 +65,30 @@ impl Magnetometer {
         with_noise: bool,
         draw: Option<[f64; 3]>,
     ) -> [f64; 3] {
+        let bias = if with_bias {
+            bias_model::effective(&self.sensor.bias_model, self.sensor.bias, || {
+                k::vector_measurement(
+                    field,
+                    attitude,
+                    self.sensor.orientation,
+                    self.sensor.misalignment,
+                    self.sensor.bias,
+                    self.noise_cholesky,
+                    f64::INFINITY,
+                    false,
+                    false,
+                    None,
+                )
+            })
+        } else {
+            self.sensor.bias
+        };
         k::vector_measurement(
             field,
             attitude,
             self.sensor.orientation,
             self.sensor.misalignment,
-            self.sensor.bias,
+            bias,
             self.noise_cholesky,
             self.sensor.saturation_value,
             with_bias,

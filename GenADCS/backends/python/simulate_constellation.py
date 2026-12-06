@@ -33,6 +33,7 @@ from .hardware.ADCS_subsystem.estimator.runtime import (
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
     attitude_references,
+    prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
 )
@@ -107,6 +108,7 @@ def _integrate_constellation_chunk(
     sensor_bias_maps,
     nom_inertias,
     ukf_paramss,
+    sensor_errorss,
 ) -> None:
     """Advance all satellites synchronously inside a single Numba loop."""
     n_sats = len(ys)
@@ -164,6 +166,7 @@ def _integrate_constellation_chunk(
                 sensor_bias_maps[i],
                 nom_inertias[i],
                 ukf_paramss[i],
+                sensor_errorss[i],
             )
             ys[i][:] = y_next
 
@@ -337,6 +340,7 @@ def simulate_constellation(
     last_ff_torques, last_ff_qs, last_ff_ws, last_ref_torques = [], [], [], []
     sm_traces, ctrl_logs, cmd_wheel_logs, cmd_dipole_logs = [], [], [], []
     aug_states, aug_psds, aug_metas, sensor_bias_maps, nom_inertias, ukf_paramss = [], [], [], [], [], []
+    sensor_errorss = []
 
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
         rt = _prepare(sat, environment, dyn)
@@ -356,6 +360,7 @@ def simulate_constellation(
         )
         sensor_everys[i] = s_every
         s_cfg = prepare_sensors(sat.adcs.sensors if s_every else [], environment)
+        s_err = prepare_sensor_errors(sat.adcs.sensors if s_every else [], dt * s_every)
         width = max(1, int(np.sum(s_cfg[-2])))
         s_rows = full_steps // s_every + 1 if s_every else 1
         clean = np.full((s_rows, width), np.nan)
@@ -446,7 +451,7 @@ def simulate_constellation(
         )
 
         if s_every:
-            sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0)
+            sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
             if est_kind in (6, 7, 8):
                 refs = _estimator_references(y[7:10], epoch_jd, rt, s_cfg, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, est_q, rt, refs)
@@ -553,6 +558,7 @@ def simulate_constellation(
         sensor_bias_maps.append(s_bias_map)
         nom_inertias.append(nom_inertia)
         ukf_paramss.append(ukf_params)
+        sensor_errorss.append(s_err)
 
     chunk_args = (
         tuple(ys), epoch_jd, dt, full_steps, remainder, tuple(runtimes), tuple(outputs),
@@ -570,6 +576,7 @@ def simulate_constellation(
         tuple(sm_traces), tuple(ctrl_logs), tuple(cmd_wheel_logs), tuple(cmd_dipole_logs),
         tuple(aug_states), tuple(aug_psds), tuple(aug_metas),
         tuple(sensor_bias_maps), tuple(nom_inertias), tuple(ukf_paramss),
+        tuple(sensor_errorss),
     )
 
     if solver.progress and step_count:

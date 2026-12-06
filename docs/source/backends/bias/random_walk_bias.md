@@ -10,6 +10,8 @@ $$
 \mathbf{y} = \mathbf{y}_{\text{nom}} + b_0\,\mathbf{1}_n + \sigma_b \sqrt{\Delta t}\,\mathbf{z}
 $$
 
+Pass it as the `bias` of a sensor, for example `Gyroscope(..., bias=RandomWalkBias(1e-5, initial_value=1e-3))`; `simulate()` then steps the walk once per sensor tick, so its variance grows as $\sigma_b^2\,t$.
+
 ---
 
 ## API Reference
@@ -65,6 +67,10 @@ $$
    .. describe:: pub fn new(standard_deviation: f64, initial_value: f64) -> Result<Self, &'static str>
 
       Construct a new ``RandomWalkBias``, validating finiteness and non-negative diffusion.
+
+   .. describe:: pub fn to_bias(&self, length: usize) -> Bias
+
+      The model record a ``length``-output sensor owns.
 
    .. describe:: pub fn apply(&self, values: &[f64], elapsed_seconds: f64, standard_normals: &[f64]) -> Result<Vec<f64>, &'static str>
 

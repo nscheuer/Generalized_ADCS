@@ -5,6 +5,7 @@ import numpy as np
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     star_tracker_angle_jacobian,
 )
+from GenADCS.backends.python.bias.bias import Bias
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import (
@@ -21,6 +22,8 @@ class AutonomousStarTracker:
 
     Readings are unavailable while Earth or Sun lies within ``fov_half_angle``
     of the sensor's forward axis. Noise covariance is in the tracker frame.
+    The tracker applies no bias: a constant ``bias`` vector is stored and
+    ignored, and a non-zero bias model is rejected.
     """
 
     def __init__(
@@ -34,6 +37,12 @@ class AutonomousStarTracker:
         fov_half_angle: float = np.pi,
         estimate_bias: bool = False,
     ) -> None:
+        if isinstance(bias, Bias):
+            if bias:
+                raise ValueError(
+                    "AutonomousStarTracker applies no bias and cannot take a bias model"
+                )
+            bias = np.zeros(3)
         base = Sensor(
             position, orientation, misalignment, saturation_value, noise, bias,
             estimate_bias=estimate_bias,

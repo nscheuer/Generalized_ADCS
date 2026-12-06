@@ -3,6 +3,7 @@
 #include "philox.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace omni::hardware::sensors {
@@ -12,6 +13,7 @@ Accelerometer::Accelerometer(V p, Q q, Q m, double saturation, M covariance,
       misalignment(kernels::normalize(m)), saturation_value(saturation),
       noise(covariance), noise_cholesky(kernels::cholesky(noise)), bias(b),
       estimate_bias(est_bias) {
+  bias_model = sensor_bias::constant(bias);
   if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");
   }
@@ -26,6 +28,15 @@ Accelerometer::V Accelerometer::specific_force(const V &acceleration,
   return force;
 }
 
+void Accelerometer::set_bias_model(const omni::bias::Bias &model) {
+  bias_model = sensor_bias::adopt(model, bias, "Accelerometer");
+}
+void Accelerometer::advance_bias(
+    double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
+  sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
+                       seed);
+}
+
 Accelerometer::V Accelerometer::measure(const V &acceleration, const V &gravity,
                                         const Q &attitude, bool with_bias,
                                         bool with_noise) {
@@ -37,8 +48,16 @@ Accelerometer::V Accelerometer::measure(const V &acceleration, const V &gravity,
       draw[i] = values[i];
     }
   }
+  V applied = bias;
+  if (with_bias) {
+    applied = sensor_bias::effective(bias_model, bias, [&] {
+      return kernels::accelerometer_measurement(
+          acceleration, gravity, attitude, orientation, misalignment, bias,
+          noise_cholesky, sensor_bias::UNSATURATED, false, false, nullptr);
+    });
+  }
   return kernels::accelerometer_measurement(
-      acceleration, gravity, attitude, orientation, misalignment, bias,
+      acceleration, gravity, attitude, orientation, misalignment, applied,
       noise_cholesky, saturation_value, with_bias, with_noise,
       with_noise ? &draw : nullptr);
 }
