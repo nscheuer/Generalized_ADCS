@@ -693,7 +693,6 @@ pub(super) fn build_control_loop_context(
     let sensor_type_refs: Vec<&str> = sensor_types.iter().map(String::as_str).collect();
 
     let mut rw_names: Vec<String> = Vec::new();
-    let mut rw_axes: Vec<[f64; 3]> = Vec::new();
     let mut rw_max_torque: Vec<f64> = Vec::new();
     let mut rw_enabled_init: Vec<bool> = Vec::new();
     let rws_py = adcs.getattr("reaction_wheels")?;
@@ -713,7 +712,6 @@ pub(super) fn build_control_loop_context(
                 true
             };
             rw_names.push(name);
-            rw_axes.push(vec3_from_py(rw.getattr("orientation")?)?);
             rw_max_torque.push(rw.getattr("max_torque")?.extract::<f64>()?);
             rw_enabled_init.push(en);
         }
@@ -834,6 +832,7 @@ pub(super) fn build_control_loop_context(
         has_ctrl = true;
     }
 
+    let rw_axes: Vec<[f64; 3]> = runtime.wheel_axes.clone();
     let mtq_axes: Vec<[f64; 3]> = runtime.mtq_axes.clone();
     let mtq_max_dipole: Vec<f64> = runtime.mtq_max_dipole.clone();
     let total_inertia = runtime.inertia;

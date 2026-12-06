@@ -25,6 +25,9 @@ impl ReactionWheelData {
         bias: f64,
         enabled: bool,
     ) -> Result<Self, &'static str> {
+        validate_wheel_limit(rotational_inertia, "rotational_inertia must be finite and positive")?;
+        validate_wheel_limit(max_torque, "max_torque must be finite and positive")?;
+        validate_wheel_limit(max_momentum, "max_momentum must be finite and positive")?;
         if position
             .iter()
             .chain(orientation.iter())
@@ -49,4 +52,25 @@ impl ReactionWheelData {
             enabled,
         })
     }
+}
+
+/// Accept a rotor inertia or wheel limit only if it is finite and positive.
+pub fn validate_wheel_limit(value: f64, message: &'static str) -> Result<(), &'static str> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(message)
+    }
+}
+
+/// Unit spin axis of a wheel orientation; an error if it is zero or not finite.
+pub fn reaction_wheel_axis(orientation: [f64; 3]) -> Result<[f64; 3], &'static str> {
+    let norm = (orientation[0] * orientation[0]
+        + orientation[1] * orientation[1]
+        + orientation[2] * orientation[2])
+        .sqrt();
+    if !norm.is_finite() || norm <= 0.0 {
+        return Err("reaction wheel orientation must be a nonzero finite vector");
+    }
+    Ok([orientation[0] / norm, orientation[1] / norm, orientation[2] / norm])
 }

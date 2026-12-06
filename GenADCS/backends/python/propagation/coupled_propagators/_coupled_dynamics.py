@@ -53,6 +53,12 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
     igrf14_field_inertial_tesla,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import ReactionWheel, Thruster
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer import (
+    magnetorquer_axis,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
+    reaction_wheel_axis,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
     thruster_body_torque,
     thruster_direction_with_misalignment,
@@ -500,7 +506,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             "compiled wheel torque bias and noise are not yet supported"
         )
     wheel_axes = np.ascontiguousarray(
-        np.array([wheel.orientation for wheel in wheels], dtype=np.float64).reshape((-1, 3))
+        np.array(
+            [reaction_wheel_axis(wheel.orientation) for wheel in wheels], dtype=np.float64
+        ).reshape((-1, 3))
     )
     wheel_inertias = np.ascontiguousarray(
         np.array([wheel.rotational_inertia for wheel in wheels], dtype=np.float64)
@@ -663,11 +671,15 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         magnetic_include_static = magnetic.include_static
     mtqs = satellite.adcs.magnetorquers
     mtq_axes = np.ascontiguousarray(
-        np.array([m.orientation for m in mtqs], dtype=np.float64).reshape((-1, 3))
+        np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape(
+            (-1, 3)
+        )
     )
     mtq_max_dipole = np.ascontiguousarray(
         np.array([m.max_dipole for m in mtqs], dtype=np.float64)
     )
+    if not np.all(np.isfinite(mtq_max_dipole)) or np.any(mtq_max_dipole <= 0.0):
+        raise ValueError("max_dipole must be finite and positive")
     dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
     thrusters = satellite.adcs.thrusters
     com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
