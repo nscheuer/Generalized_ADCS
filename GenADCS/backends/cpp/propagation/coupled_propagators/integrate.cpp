@@ -93,13 +93,19 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     if (interval > 0 && next_sample < tf) {
       step = std::min(step, next_sample - t);
     }
+    const double event_step =
+        wheel_saturation_step(y, f, jd + t / 86400., p, rtol, atol);
+    const bool event_limited = event_step < step;
+    step = std::min(step, event_step);
+    const bool cut_short = step < h;
     if (step <= 0 || t + step == t) {
       throw std::invalid_argument(
           "DOP853 step is too small to advance simulation time");
     }
     const bool boundary_limited =
         interval > 0 && next_sample < tf && next_sample - t <= min_step;
-    if (step < min_step && remaining > min_step && !boundary_limited) {
+    if (step < min_step && remaining > min_step && !boundary_limited &&
+        !event_limited) {
       throw std::invalid_argument(
           "DOP853 reached min_step before satisfying tolerances");
     }
@@ -139,7 +145,10 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       double factor =
           error == 0 ? 10.
                      : std::min(10., std::max(.2, .9 * std::pow(error, -.125)));
-      h = std::min(max_step, step * factor);
+      // A step cut short by a sample time or a saturation event does not
+      // shrink the proposed step size.
+      const double proposed = std::min(max_step, step * factor);
+      h = cut_short ? std::max(h, proposed) : proposed;
     } else {
       h = step * std::max(.2, .9 * std::pow(error, -.125));
       if (h < min_step && !boundary_limited) {
