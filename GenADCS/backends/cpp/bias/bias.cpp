@@ -1,4 +1,5 @@
 #include "bias.hpp"
+#include "../helpers/random/philox.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,28 @@ Vector expand(Vector value, std::size_t size) {
 }
 } // namespace
 
+Vector advance_bias(const Vector &current, const Vector &drift_rate,
+                    const Vector &standard_deviation, const Vector &lower,
+                    const Vector &upper, double dt_seconds,
+                    const Vector &draw) {
+  if (!std::isfinite(dt_seconds) || dt_seconds < 0.0) {
+    throw std::invalid_argument("elapsed time must be finite and non-negative");
+  }
+  const auto size = current.size();
+  if (drift_rate.size() != size || standard_deviation.size() != size ||
+      lower.size() != size || upper.size() != size || draw.size() != size) {
+    throw std::invalid_argument("random draw length must match bias length");
+  }
+  const double scale = std::sqrt(dt_seconds);
+  Vector result(size);
+  for (std::size_t i = 0; i < size; ++i) {
+    const double candidate = current[i] + drift_rate[i] * dt_seconds +
+                             standard_deviation[i] * scale * draw[i];
+    result[i] = std::min(std::max(candidate, lower[i]), upper[i]);
+  }
+  return result;
+}
+
 Bias::Bias(Vector bias, Vector std_bias, Vector lower, Vector upper) {
   if (bias.empty() || std_bias.empty() || lower.empty() || upper.empty()) {
     throw std::invalid_argument("bias values and bounds cannot be empty");
@@ -29,6 +52,8 @@ Bias::Bias(Vector bias, Vector std_bias, Vector lower, Vector upper) {
   lower_ = expand(std::move(lower), size);
   upper_ = expand(std::move(upper), size);
   estimated_std_bias_.assign(size, 0.0);
+  drift_rate_.assign(size, 0.0);
+  scale_factor_error_.assign(size, 0.0);
   set_bounds(lower_, upper_);
 }
 
@@ -40,6 +65,12 @@ void Bias::set_std_bias(Vector value) {
 }
 void Bias::set_estimated_std_bias(Vector value) {
   estimated_std_bias_ = expand(std::move(value), bias_.size());
+}
+void Bias::set_drift_rate(Vector value) {
+  drift_rate_ = expand(std::move(value), bias_.size());
+}
+void Bias::set_scale_factor_error(Vector value) {
+  scale_factor_error_ = expand(std::move(value), bias_.size());
 }
 void Bias::set_bounds(Vector lower, Vector upper) {
   lower = expand(std::move(lower), bias_.size());
@@ -55,7 +86,17 @@ void Bias::set_bounds(Vector lower, Vector upper) {
 
 Bias::operator bool() const noexcept {
   for (std::size_t i = 0; i < bias_.size(); ++i) {
-    if (bias_[i] != 0.0 || std_bias_[i] != 0.0) {
+    if (bias_[i] != 0.0 || std_bias_[i] != 0.0 || drift_rate_[i] != 0.0 ||
+        scale_factor_error_[i] != 0.0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Bias::varies() const noexcept {
+  for (std::size_t i = 0; i < bias_.size(); ++i) {
+    if (std_bias_[i] != 0.0 || drift_rate_[i] != 0.0) {
       return true;
     }
   }
@@ -75,8 +116,11 @@ Bias Bias::broadcast_to(std::size_t length, const char *) const {
     throw std::invalid_argument(
         "bias model length does not match output length");
   }
-  return Bias(Vector(length, bias_[0]), Vector(length, std_bias_[0]),
+  Bias result(Vector(length, bias_[0]), Vector(length, std_bias_[0]),
               Vector(length, lower_[0]), Vector(length, upper_[0]));
+  result.set_drift_rate({drift_rate_[0]});
+  result.set_scale_factor_error({scale_factor_error_[0]});
+  return result;
 }
 
 Matrix Bias::process_psd() const {
@@ -117,13 +161,28 @@ void Bias::update(double j2000, double elapsed_seconds, const Vector &draw) {
     last_bias_time_ = j2000;
     return;
   }
-  const double scale = std::sqrt(elapsed_seconds);
-  for (std::size_t i = 0; i < bias_.size(); ++i) {
-    bias_[i] = std::clamp(bias_[i] + std_bias_[i] * scale * draw[i], lower_[i],
-                          upper_[i]);
-  }
+  advance(elapsed_seconds, draw);
   last_bias_time_ = j2000;
   ++random_tick_;
+}
+
+void Bias::advance(double elapsed_seconds, const Vector &draw) {
+  if (!(elapsed_seconds > 0.0)) {
+    return;
+  }
+  bias_ = advance_bias(bias_, drift_rate_, std_bias_, lower_, upper_,
+                       elapsed_seconds, draw);
+}
+
+void Bias::advance(double elapsed_seconds, std::uint64_t seed,
+                   std::uint32_t stream) {
+  if (!(elapsed_seconds > 0.0)) {
+    return;
+  }
+  advance(elapsed_seconds,
+          omni::helpers::random::standard_normals(
+              seed, random_tick_++, stream,
+              static_cast<std::uint32_t>(bias_.size())));
 }
 
 Vector Bias::apply(const Vector &value) const {
@@ -132,7 +191,9 @@ Vector Bias::apply(const Vector &value) const {
   }
   Vector result(value.size());
   for (std::size_t i = 0; i < value.size(); ++i) {
-    result[i] = value[i] + bias_[i];
+    result[i] = scale_factor_error_[i] != 0.0
+                    ? value[i] + (bias_[i] + scale_factor_error_[i] * value[i])
+                    : value[i] + bias_[i];
   }
   return result;
 }

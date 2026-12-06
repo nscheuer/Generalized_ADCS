@@ -36,6 +36,16 @@ GNSS::GNSS(M6 covariance, V6 b, bool est_bias)
       }
     }
   }
+  bias_model = sensor_bias::constant(bias);
+}
+
+void GNSS::set_bias_model(const omni::bias::Bias &model) {
+  bias_model = sensor_bias::adopt(model, bias);
+}
+void GNSS::advance_bias(
+    double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
+  sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
+                       seed);
 }
 
 GNSS::V6 GNSS::measure(const V &p, const V &v, bool with_bias,
@@ -46,8 +56,10 @@ GNSS::V6 GNSS::measure(const V &p, const V &v, bool with_bias,
     result[i + 3] = v[i];
   }
   if (with_bias) {
+    const V6 applied =
+        sensor_bias::effective(bias_model, bias, [&] { return result; });
     for (std::size_t i = 0; i < 6; ++i) {
-      result[i] += bias[i];
+      result[i] += applied[i];
     }
   }
   if (with_noise) {

@@ -1,6 +1,7 @@
 #include "../../../helpers/math/rotations/sensor_kernels_py.hpp"
 #include "../adcs_subsystem.hpp"
 #include "accelerometer.hpp"
+#include "bias_model_py.hpp"
 #include "coarse_sun_sensor.hpp"
 #include "fine_earth_sensor.hpp"
 #include "fine_sun_sensor.hpp"
@@ -44,16 +45,22 @@ void bind_sensors_accelerometer(py::module_ &module) {
       .def(py::init([](py::object position, py::object orientation,
                        py::object misalignment, double saturation,
                        py::object noise, py::object bias, bool estimate_bias) {
-             return native_sensors::Accelerometer(
-                 native_sensors::kernels::read_vector3(position, "position"),
-                 native_sensors::kernels::read_quaternion(orientation,
-                                                          "orientation"),
-                 native_sensors::kernels::read_quaternion(misalignment,
-                                                          "misalignment"),
-                 saturation,
-                 native_sensors::kernels::read_matrix(noise, "noise"),
-                 native_sensors::kernels::read_vector3(bias, "bias"),
-                 estimate_bias);
+             namespace sensor_bias = native_sensors::sensor_bias;
+             return sensor_bias::with_model(
+                 native_sensors::Accelerometer(
+                     native_sensors::kernels::read_vector3(position,
+                                                           "position"),
+                     native_sensors::kernels::read_quaternion(orientation,
+                                                              "orientation"),
+                     native_sensors::kernels::read_quaternion(misalignment,
+                                                              "misalignment"),
+                     saturation,
+                     native_sensors::kernels::read_matrix(noise, "noise"),
+                     sensor_bias::is_model(bias)
+                         ? native_sensors::Accelerometer::V{}
+                         : native_sensors::kernels::read_vector3(bias, "bias"),
+                     estimate_bias),
+                 bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
@@ -161,12 +168,13 @@ void bind_sensors_accelerometer(py::module_ &module) {
       .def("availability", &native_sensors::Accelerometer::availability)
       .def(py::pickle(
           [](const native_sensors::Accelerometer &s) {
-            return py::make_tuple(s.position, s.orientation, s.misalignment,
-                                  s.saturation_value, s.noise, s.bias,
-                                  s.enabled, s.seed);
+            return py::make_tuple(
+                s.position, s.orientation, s.misalignment, s.saturation_value,
+                s.noise, s.bias, s.enabled, s.seed,
+                native_sensors::sensor_bias::model_state(s.bias_model));
           },
           [](py::tuple state) {
-            if (state.size() != 8) {
+            if (state.size() != 8 && state.size() != 9) {
               throw py::value_error("invalid accelerometer state");
             }
             native_sensors::Accelerometer sensor(
@@ -178,6 +186,16 @@ void bind_sensors_accelerometer(py::module_ &module) {
                 state[5].cast<native_sensors::Accelerometer::V>());
             sensor.enabled = state[6].cast<bool>();
             sensor.seed = state[7].cast<std::uint64_t>();
+            if (state.size() == 9) {
+              const auto bias = sensor.bias;
+              sensor.set_bias_model(
+                  native_sensors::sensor_bias::model_from_state(
+                      state[8].cast<py::tuple>()));
+              sensor.bias = bias;
+            }
             return sensor;
           }));
+  py::class_<native_sensors::Accelerometer> sensor(
+      module.attr("Accelerometer"));
+  native_sensors::sensor_bias::bind(sensor);
 }

@@ -4,11 +4,34 @@ Vectors are in metres and tesla where applicable. Orientation and misalignment
 are scalar-first quaternions rotating body coordinates into sensor coordinates.
 """
 
+from typing import Any
+
 import numpy as np
+from numpy.typing import ArrayLike
+
+from GenADCS.backends.python.bias.bias import Bias, as_bias_model
+
+
+def advance_sensor_bias(
+    sensor: Any,
+    elapsed_seconds: float,
+    standard_normal_draw: ArrayLike | None = None,
+) -> None:
+    """Advance ``sensor.bias`` by its bias model (drift and random walk)."""
+    model = sensor.bias_model
+    scalar = np.ndim(sensor.bias) == 0
+    model.bias = np.atleast_1d(np.array(sensor.bias, dtype=float))
+    model.advance(elapsed_seconds, standard_normal_draw, getattr(sensor, "seed", 0))
+    sensor.bias = model.bias.item() if scalar else model.bias.copy()
 
 
 class Sensor:
-    """Numba-compatible sensor configuration; noise is a 3x3 covariance."""
+    """Numba-compatible sensor configuration; noise is a 3x3 covariance.
+
+    ``bias`` is a constant 3-vector or a :class:`~GenADCS.backends.python.bias.Bias`
+    model. The sensor owns a copy of the model in ``bias_model``; ``bias`` is
+    always the current bias vector.
+    """
 
     def __init__(
         self,
@@ -17,7 +40,7 @@ class Sensor:
         misalignment: np.ndarray,
         saturation_value: float,
         noise: np.ndarray,
-        bias: np.ndarray,
+        bias: np.ndarray | Bias,
         estimate_bias: bool = False,
     ) -> None:
         if (
@@ -26,7 +49,7 @@ class Sensor:
             or misalignment.shape != (4,)
         ):
             raise ValueError("position must have 3 components and quaternions 4")
-        if noise.shape != (3, 3) or bias.shape != (3,):
+        if noise.shape != (3, 3) or (not isinstance(bias, Bias) and bias.shape != (3,)):
             raise ValueError("noise must be a 3x3 covariance and bias a 3-vector")
         if saturation_value <= 0.0:
             raise ValueError("saturation_value must be positive")
@@ -35,9 +58,15 @@ class Sensor:
         self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))
         self.saturation_value = saturation_value
         self.noise = noise
-        self.bias = bias
+        self.bias_model, self.bias = as_bias_model(bias, 3)
         self.estimate_bias = bool(estimate_bias)
         self.enabled = True
+
+    def advance_bias(
+        self, elapsed_seconds: float, standard_normal_draw: ArrayLike | None = None
+    ) -> None:
+        """Advance the bias by its model: drift plus a random-walk step."""
+        advance_sensor_bias(self, elapsed_seconds, standard_normal_draw)
 
     def availability(self) -> bool:
         return self.enabled

@@ -93,6 +93,11 @@ pub(super) fn build_sampler_and_runtime(
             ori: [1., 0., 0., 0.],
             mis: [1., 0., 0., 0.],
             bias: [0.; 6],
+            bias_drift: [0.; 6],
+            bias_std: [0.; 6],
+            bias_lower: [f64::NEG_INFINITY; 6],
+            bias_upper: [f64::INFINITY; 6],
+            bias_scale: [0.; 6],
             chol: [[0.; 6]; 6],
             normal: [0.; 3],
             fov: [0.; 2],
@@ -101,6 +106,31 @@ pub(super) fn build_sampler_and_runtime(
             std: 0.,
         };
         counts[kind] += SENSOR_WIDTH[kind];
+        // The truth bias model, when the sensor has one; `bias` stays the
+        // current value read below, which is also what the estimator is told.
+        if kind != 2 && s.hasattr("bias_model")? {
+            let model = s.getattr("bias_model")?;
+            let (lower, upper): (&PyAny, &PyAny) = model.getattr("bounds")?.extract()?;
+            let width = SENSOR_WIDTH[kind];
+            for (target, source) in [
+                (&mut c.bias_drift, model.getattr("drift_rate")?),
+                (&mut c.bias_std, model.getattr("std_bias")?),
+                (&mut c.bias_lower, lower),
+                (&mut c.bias_upper, upper),
+                (&mut c.bias_scale, model.getattr("scale_factor_error")?),
+            ] {
+                let values: Vec<f64> = py
+                    .import("numpy")?
+                    .call_method1("asarray", (source, "float64"))?
+                    .call_method0("ravel")?
+                    .call_method0("tolist")?
+                    .extract()?;
+                if values.len() != width {
+                    return Err(PyValueError::new_err("invalid sensor bias model"));
+                }
+                target[..width].copy_from_slice(&values);
+            }
+        }
         if kind != 6 {
             c.ori = array(py, s, "orientation")?;
             c.mis = array(py, s, "misalignment")?;

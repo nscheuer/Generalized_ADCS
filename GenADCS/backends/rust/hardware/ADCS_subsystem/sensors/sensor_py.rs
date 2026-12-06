@@ -2,6 +2,71 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::Sensor;
+use bias_native::bias::Bias;
+
+fn model_values(py: Python<'_>, value: &PyAny) -> PyResult<Vec<f64>> {
+    py.import("numpy")?
+        .call_method1("asarray", (value, "float64"))?
+        .call_method0("ravel")?
+        .call_method0("tolist")?
+        .extract()
+}
+
+/// Read a sensor's `bias` argument when it is a bias model: any object with
+/// the GenADCS `Bias` attributes (`bias`, `std_bias`, `bounds` and, when
+/// present, `drift_rate` and `scale_factor_error`). A constant bias gives `None`.
+pub(super) fn bias_model(py: Python<'_>, value: &PyAny) -> PyResult<Option<Bias>> {
+    if !value.hasattr("std_bias")? {
+        return Ok(None);
+    }
+    let bias = model_values(py, value.getattr("bias")?)?;
+    let (lower, upper): (&PyAny, &PyAny) = value.getattr("bounds")?.extract()?;
+    let size = bias.len();
+    let optional = |name: &str| -> PyResult<Vec<f64>> {
+        if value.hasattr(name)? {
+            model_values(py, value.getattr(name)?)
+        } else {
+            Ok(vec![0.0])
+        }
+    };
+    let drift_rate = optional("drift_rate")?;
+    let scale_factor_error = optional("scale_factor_error")?;
+    Bias::new(
+        bias,
+        model_values(py, value.getattr("std_bias")?)?,
+        model_values(py, lower)?,
+        model_values(py, upper)?,
+        vec![size],
+    )
+    .and_then(|model| model.with_drift_rate(drift_rate))
+    .and_then(|model| model.with_scale_factor_error(scale_factor_error))
+    .map(Some)
+    .map_err(PyValueError::new_err)
+}
+
+/// A sensor's model as a `GenADCS.backends.rust.bias.Bias`.
+pub(super) fn bias_model_object(py: Python<'_>, model: &Bias) -> PyResult<PyObject> {
+    let kwargs = pyo3::types::PyDict::new(py);
+    kwargs.set_item("drift_rate", model.drift_rate.clone())?;
+    kwargs.set_item("scale_factor_error", model.scale_factor_error.clone())?;
+    Ok(py
+        .import("GenADCS.backends.rust.bias")?
+        .getattr("Bias")?
+        .call(
+            (
+                model.bias.clone(),
+                model.std_bias.clone(),
+                (model.lower_bound.clone(), model.upper_bound.clone()),
+            ),
+            Some(kwargs),
+        )?
+        .into())
+}
+
+/// The optional standard-normal draw of `advance_bias`.
+pub(super) fn bias_draw(py: Python<'_>, draw: Option<&PyAny>) -> PyResult<Option<Vec<f64>>> {
+    draw.map(|values| model_values(py, values)).transpose()
+}
 
 pub(super) fn vector<const N: usize>(
     py: Python<'_>,
@@ -67,7 +132,11 @@ impl PySensor {
         let position = vector::<3>(py, position, "position")?;
         let orientation = vector::<4>(py, orientation, "orientation")?;
         let misalignment = vector::<4>(py, misalignment, "misalignment")?;
-        let bias = vector::<3>(py, bias, "bias")?;
+        let model = bias_model(py, bias)?;
+        let bias = match model {
+            Some(_) => [0.0; 3],
+            None => vector::<3>(py, bias, "bias")?,
+        };
         let noise = matrix3(py, noise)?;
         let mut inner = Sensor::new(
             &position,
@@ -78,6 +147,11 @@ impl PySensor {
             &bias,
         )
         .map_err(PyValueError::new_err)?;
+        if let Some(model) = model {
+            inner
+                .set_bias_model(&model)
+                .map_err(PyValueError::new_err)?;
+        }
         inner.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
@@ -140,6 +214,23 @@ impl PySensor {
     fn set_bias(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
         self.inner.bias = vector(py, value, "bias")?;
         Ok(())
+    }
+
+    #[getter]
+    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+        bias_model_object(py, &self.inner.bias_model)
+    }
+    #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
+    fn advance_bias(
+        &mut self,
+        py: Python<'_>,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&PyAny>,
+    ) -> PyResult<()> {
+        let draw = bias_draw(py, standard_normal_draw)?;
+        self.inner
+            .advance_bias(elapsed_seconds, draw.as_deref())
+            .map_err(PyValueError::new_err)
     }
 
     #[getter]

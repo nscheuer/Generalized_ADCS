@@ -3,6 +3,7 @@
 #include "philox.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace omni::hardware::sensors {
@@ -27,6 +28,20 @@ CoarseSunSensor::CoarseSunSensor(V p, Q q, Q m, V n, double sens, double sat,
   for (double &x : normal) {
     x /= norm;
   }
+  bias_model = sensor_bias::constant(std::array<double, 1>{bias});
+}
+
+void CoarseSunSensor::set_bias_model(const omni::bias::Bias &model) {
+  std::array<double, 1> value{bias};
+  bias_model = sensor_bias::adopt(model, value);
+  bias = value[0];
+}
+void CoarseSunSensor::advance_bias(
+    double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
+  std::array<double, 1> value{bias};
+  sensor_bias::advance(bias_model, value, elapsed_seconds, standard_normal_draw,
+                       seed);
+  bias = value[0];
 }
 
 double CoarseSunSensor::measure(const V &sun, const Q &attitude, bool with_bias,
@@ -37,8 +52,17 @@ double CoarseSunSensor::measure(const V &sun, const Q &attitude, bool with_bias,
         seed, random_tick++, 0x40000000U, 1);
     draw = values[0];
   }
+  double applied = bias;
+  if (with_bias) {
+    applied = sensor_bias::effective(
+        bias_model, std::array<double, 1>{bias}, [&] {
+          return std::array<double, 1>{kernels::scalar_sun_measurement(
+              sun, attitude, orientation, misalignment, normal, sensitivity,
+              bias, noise_std, sensor_bias::UNSATURATED, false, false, 0.0)};
+        })[0];
+  }
   return kernels::scalar_sun_measurement(
-      sun, attitude, orientation, misalignment, normal, sensitivity, bias,
+      sun, attitude, orientation, misalignment, normal, sensitivity, applied,
       noise_std, saturation_value, with_bias, with_noise, draw);
 }
 

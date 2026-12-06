@@ -23,6 +23,8 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
+    SensorErrors,
+    prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     attitude_references,
@@ -169,6 +171,7 @@ def _integrate_chunk(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    sensor_errors: SensorErrors,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -191,6 +194,7 @@ def _integrate_chunk(
                 reading[index],
                 seed,
                 index,
+                sensor_errors,
             )
             if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config, aug_meta)
@@ -448,6 +452,9 @@ class CoupledRK4Propagator:
         sensor_config = prepare_sensors(
             satellite.adcs.sensors if sensor_every else [], environment
         )
+        sensor_errors = prepare_sensor_errors(
+            satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every
+        )
         width = max(1, int(np.sum(sensor_config[-2])))
         sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
         clean = np.full((sensor_rows, width), np.nan)
@@ -553,6 +560,7 @@ class CoupledRK4Propagator:
                 reading[0],
                 seed,
                 0,
+                sensor_errors,
             )
             if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(y[7:10], state.orbit.julian_date, runtime, sensor_config, aug_meta)
@@ -748,6 +756,7 @@ class CoupledRK4Propagator:
                     sensor_bias_map,
                     nom_inertia,
                     ukf_params,
+                    sensor_errors,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
@@ -805,6 +814,7 @@ class CoupledRK4Propagator:
                         sensor_bias_map,
                         nom_inertia,
                         ukf_params,
+                        sensor_errors,
                     )
                     bar.update(count)
         elif step_count:
@@ -860,6 +870,7 @@ class CoupledRK4Propagator:
                 sensor_bias_map,
                 nom_inertia,
                 ukf_params,
+                sensor_errors,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)

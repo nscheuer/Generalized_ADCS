@@ -1,4 +1,6 @@
 //! Rust-native common configuration for three-axis sensors.
+use super::bias_model;
+use bias_native::bias::Bias;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sensor {
@@ -8,6 +10,7 @@ pub struct Sensor {
     pub saturation_value: f64,
     pub noise: [[f64; 3]; 3],
     pub bias: [f64; 3],
+    pub bias_model: Bias,
     pub enabled: bool,
     pub estimate_bias: bool,
 }
@@ -54,9 +57,34 @@ impl Sensor {
             saturation_value,
             noise,
             bias,
+            bias_model: bias_model::constant(bias),
             enabled: true,
             estimate_bias: false,
         })
+    }
+
+    /// Replace the constant bias by a model (drift, random walk, bounds, scale
+    /// factor). A scalar model is repeated per axis; `bias` becomes its value.
+    pub fn set_bias_model(&mut self, model: &Bias) -> Result<(), String> {
+        let (owned, bias) = bias_model::adopt(model, "sensor")?;
+        self.bias_model = owned;
+        self.bias = bias;
+        Ok(())
+    }
+
+    /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
+    /// model's own Philox stream is used.
+    pub fn advance_bias(
+        &mut self,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&[f64]>,
+    ) -> Result<(), String> {
+        bias_model::advance(
+            &mut self.bias_model,
+            &mut self.bias,
+            elapsed_seconds,
+            standard_normal_draw,
+        )
     }
 
     pub fn availability(&self) -> bool {

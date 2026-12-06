@@ -1,6 +1,6 @@
 use super::{
     gyroscope::Gyroscope as Native,
-    sensor_py::{array, matrix3, vector},
+    sensor_py::{array, bias_draw, bias_model, bias_model_object, matrix3, vector},
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -26,10 +26,17 @@ impl PyGyroscope {
         let p = vector::<3>(py, position, "position")?;
         let o = vector::<4>(py, orientation, "orientation")?;
         let m = vector::<4>(py, misalignment, "misalignment")?;
-        let b = vector::<3>(py, bias, "bias")?;
+        let model = bias_model(py, bias)?;
+        let b = match model {
+            Some(_) => [0.0; 3],
+            None => vector::<3>(py, bias, "bias")?,
+        };
         let n = matrix3(py, noise)?;
         let mut inner = Native::new(&p, &o, &m, saturation_value, &n, &b)
             .map_err(PyValueError::new_err)?;
+        if let Some(model) = model {
+            inner.set_bias_model(&model).map_err(PyValueError::new_err)?;
+        }
         inner.sensor.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
@@ -96,6 +103,22 @@ impl PyGyroscope {
     fn set_bias(&mut self, py: Python<'_>, v: &PyAny) -> PyResult<()> {
         self.inner.sensor.bias = vector(py, v, "bias")?;
         Ok(())
+    }
+    #[getter]
+    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+        bias_model_object(py, &self.inner.sensor.bias_model)
+    }
+    #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
+    fn advance_bias(
+        &mut self,
+        py: Python<'_>,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&PyAny>,
+    ) -> PyResult<()> {
+        let draw = bias_draw(py, standard_normal_draw)?;
+        self.inner
+            .advance_bias(elapsed_seconds, draw.as_deref())
+            .map_err(PyValueError::new_err)
     }
     #[getter]
     fn enabled(&self) -> bool {

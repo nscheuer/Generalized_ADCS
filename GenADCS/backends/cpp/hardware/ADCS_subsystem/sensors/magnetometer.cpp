@@ -2,6 +2,7 @@
 #include "kernels.hpp"
 #include "philox.hpp"
 
+#include <limits>
 #include <stdexcept>
 
 namespace omni::hardware::sensors {
@@ -11,6 +12,7 @@ Magnetometer::Magnetometer(V p, Q q, Q mis, double saturation, M covariance,
       misalignment(kernels::normalize(mis)), saturation_value(saturation),
       noise(covariance), noise_cholesky(kernels::cholesky(covariance)),
       bias(b), estimate_bias(est_bias) {
+  bias_model = sensor_bias::constant(bias);
   if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");
   }
@@ -20,6 +22,15 @@ Magnetometer::V Magnetometer::sensor_field(const V &field,
                                            const Q &attitude) const {
   return kernels::rotate_inertial_to_sensor(field, attitude, orientation,
                                             misalignment);
+}
+
+void Magnetometer::set_bias_model(const omni::bias::Bias &model) {
+  bias_model = sensor_bias::adopt(model, bias);
+}
+void Magnetometer::advance_bias(
+    double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
+  sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
+                       seed);
 }
 
 Magnetometer::V Magnetometer::measure(const V &field, const Q &attitude,
@@ -32,8 +43,16 @@ Magnetometer::V Magnetometer::measure(const V &field, const Q &attitude,
       draw[i] = values[i];
     }
   }
+  V applied = bias;
+  if (with_bias) {
+    applied = sensor_bias::effective(bias_model, bias, [&] {
+      return kernels::vector_measurement(
+          field, attitude, orientation, misalignment, bias, noise_cholesky,
+          sensor_bias::UNSATURATED, false, false, nullptr);
+    });
+  }
   return kernels::vector_measurement(
-      field, attitude, orientation, misalignment, bias, noise_cholesky,
+      field, attitude, orientation, misalignment, applied, noise_cholesky,
       saturation_value, with_bias, with_noise, with_noise ? &draw : nullptr);
 }
 
