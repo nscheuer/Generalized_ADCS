@@ -6,6 +6,7 @@ version = 4
 name = "adcs-omni-rust-adcs-subsystem"
 version = "0.1.0"
 dependencies = [
+ "adcs-omni-rust-bias",
  "adcs-omni-rust-ephemeris",
  "adcs-omni-rust-frames",
  "adcs-omni-rust-math",
@@ -45,6 +46,7 @@ version = "0.1.0"
 dependencies = [
  "adcs-omni-rust-adcs-subsystem",
  "adcs-omni-rust-atmosphere",
+ "adcs-omni-rust-bias",
  "adcs-omni-rust-ephemeris",
  "adcs-omni-rust-gravity",
  "adcs-omni-rust-magnetic-field",

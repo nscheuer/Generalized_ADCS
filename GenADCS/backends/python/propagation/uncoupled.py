@@ -35,6 +35,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
+    SensorErrors,
+    prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     attitude_references,
@@ -116,6 +118,7 @@ def _init_uncoupled_step0(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    sensor_errors: SensorErrors,
 ) -> None:
     """Evaluate initial step-0 state machines, hardware masks, sensors, and logs."""
     active_obc_mode = int(obc_work[0])
@@ -207,6 +210,7 @@ def _init_uncoupled_step0(
             reading[0],
             seed,
             0,
+            sensor_errors,
         )
         if estimator_kind in (6, 7, 8):
             refs = _estimator_references(
@@ -333,6 +337,7 @@ def _simulate_uncoupled_loop(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    sensor_errors: SensorErrors,
 ) -> np.ndarray:
     """Advance consecutive uncoupled steps without returning to Python between them."""
     total_steps = full_steps + int(remainder > 0.0)
@@ -440,6 +445,7 @@ def _simulate_uncoupled_loop(
                 reading[index],
                 seed,
                 index,
+                sensor_errors,
             )
             if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(
@@ -711,6 +717,9 @@ def simulate_uncoupled(
     sensor_config = prepare_sensors(
         satellite.adcs.sensors if sensor_every else [], environment
     )
+    sensor_errors = prepare_sensor_errors(
+        satellite.adcs.sensors if sensor_every else [], dt * sensor_every
+    )
     width = max(1, int(np.sum(sensor_config[-2])))
     sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
     clean = np.full((sensor_rows, width), np.nan)
@@ -842,6 +851,7 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            sensor_errors,
         )
 
     def _run_chunk(start: int, count: int) -> np.ndarray:
@@ -898,6 +908,7 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            sensor_errors,
         )
 
     if progress and total_steps:

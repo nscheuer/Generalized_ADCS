@@ -77,7 +77,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     </td>
     <td width="50%" valign="top">
       <b>Model sensors and actuators</b><br>
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; noise and bias models for each.<br>
+      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; noise for each sensor and bias models for every sensor but the star tracker.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/index.html">Hardware API</a> · <a href="GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py">Example</a>
     </td>
   </tr>
@@ -130,7 +130,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |
-| **Bias** | fixed, linear-drift, random-walk and scale-factor bias | ✅ |
+| **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
 | **Noise** | white, Gauss-Markov, flicker, quantization and uniform noise | Rust; Gaussian only in C++ |
 | **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
 | **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |

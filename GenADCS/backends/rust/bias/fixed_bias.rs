@@ -14,6 +14,13 @@ impl FixedBias {
         Ok(Self { value })
     }
 
+    /// The model record a `length`-output sensor owns: a constant bias on every axis.
+    pub fn to_bias(&self, length: usize) -> super::bias::Bias {
+        super::bias::Bias::scalar(self.value, 0.0)
+            .broadcast_to(length, "sensor")
+            .expect("a scalar model broadcasts to any length")
+    }
+
     /// Add the constant bias to each element of `values`.
     pub fn apply(&self, values: &[f64]) -> Vec<f64> {
         values.iter().map(|value| value + self.value).collect()

@@ -7,9 +7,11 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     fine_sun_attitude_jacobian,
     fine_sun_fisher_information,
 )
+from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import fine_direction_available, fine_direction_measurement
+from .sensor import advance_sensor_bias
 
 
 class FineSunSensor:
@@ -21,7 +23,7 @@ class FineSunSensor:
         orientation: np.ndarray,
         misalignment: np.ndarray,
         noise: np.ndarray,
-        bias: np.ndarray,
+        bias: np.ndarray | Bias,
         fov_half_angles: np.ndarray,
         estimate_bias: bool = False,
     ) -> None:
@@ -31,17 +33,36 @@ class FineSunSensor:
             or misalignment.shape != (4,)
         ):
             raise ValueError("position must be a 3-vector and orientations quaternions")
-        if noise.shape != (2, 2) or bias.shape != (2,) or fov_half_angles.shape != (2,):
+        if (
+            noise.shape != (2, 2)
+            or (not isinstance(bias, Bias) and bias.shape != (2,))
+            or fov_half_angles.shape != (2,)
+        ):
             raise ValueError("noise must be 2x2; bias and FOV must be 2-vectors")
         self.position = position
         self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))
         self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))
         self.noise = noise
         self.noise_cholesky = np.linalg.cholesky(noise)
-        self.bias = bias
+        self.bias_model, self.bias = as_bias_model(bias, 2, "FineSunSensor")
         self.estimate_bias = bool(estimate_bias)
         self.fov_half_angles = fov_half_angles
         self.enabled = True
+
+    def advance_bias(
+        self, elapsed_seconds: float, standard_normal_draw: np.ndarray | None = None
+    ) -> None:
+        """Advance the bias by its model: drift plus a random-walk step."""
+        advance_sensor_bias(self, elapsed_seconds, standard_normal_draw)
+
+    def _effective_bias(self, sun_inertial: np.ndarray, attitude: np.ndarray) -> np.ndarray:
+        """Current bias plus the scale-factor error of the ideal angles."""
+        scale = self.bias_model.scale_factor_error
+        if not np.any(scale != 0.0):
+            return self.bias
+        return self.bias + scale * self.noiseless_biasfree_measurement(
+            sun_inertial, attitude
+        )
 
     def noiseless_biasfree_measurement(
         self, sun_inertial: np.ndarray, attitude: np.ndarray
@@ -65,7 +86,7 @@ class FineSunSensor:
             attitude,
             self.orientation,
             self.misalignment,
-            self.bias,
+            self._effective_bias(sun_inertial, attitude),
             self.noise_cholesky,
             True,
             False,
@@ -94,7 +115,7 @@ class FineSunSensor:
             attitude,
             self.orientation,
             self.misalignment,
-            self.bias,
+            self._effective_bias(sun_inertial, attitude),
             self.noise_cholesky,
             True,
             True,

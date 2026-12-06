@@ -1,6 +1,7 @@
 #include "../../../helpers/math/rotations/sensor_kernels_py.hpp"
 #include "../adcs_subsystem.hpp"
 #include "accelerometer.hpp"
+#include "bias_model_py.hpp"
 #include "coarse_sun_sensor.hpp"
 #include "fine_earth_sensor.hpp"
 #include "fine_sun_sensor.hpp"
@@ -43,13 +44,19 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
   py::class_<native_sensors::CoarseSunSensor>(module, "CoarseSunSensor")
       .def(py::init([](py::object p, py::object q, py::object m, py::object n,
                        double sensitivity, double saturation, double variance,
-                       double bias, double fov, bool estimate_bias) {
-             return native_sensors::CoarseSunSensor(
-                 native_sensors::kernels::read_vector3(p, "position"),
-                 native_sensors::kernels::read_quaternion(q, "orientation"),
-                 native_sensors::kernels::read_quaternion(m, "misalignment"),
-                 native_sensors::kernels::read_vector3(n, "normal"),
-                 sensitivity, saturation, variance, bias, fov, estimate_bias);
+                       py::object bias, double fov, bool estimate_bias) {
+             namespace sensor_bias = native_sensors::sensor_bias;
+             return sensor_bias::with_model(
+                 native_sensors::CoarseSunSensor(
+                     native_sensors::kernels::read_vector3(p, "position"),
+                     native_sensors::kernels::read_quaternion(q, "orientation"),
+                     native_sensors::kernels::read_quaternion(m,
+                                                              "misalignment"),
+                     native_sensors::kernels::read_vector3(n, "normal"),
+                     sensitivity, saturation, variance,
+                     sensor_bias::is_model(bias) ? 0.0 : py::cast<double>(bias),
+                     fov, estimate_bias),
+                 bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("normal"), py::arg("sensitivity"),
@@ -161,4 +168,7 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
           },
           py::arg("sun_inertial"), py::arg("attitude"),
           py::arg("sun_visible") = true);
+  py::class_<native_sensors::CoarseSunSensor> sensor(
+      module.attr("CoarseSunSensor"));
+  native_sensors::sensor_bias::bind(sensor);
 }
