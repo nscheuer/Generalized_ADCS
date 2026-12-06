@@ -149,3 +149,43 @@ fn fine_sun_and_earth_sensors_gate_fov_and_update_attitude() {
     assert!(err_m < err_before * 0.1);
     assert!(err_e < err_before * 0.1);
 }
+
+#[test]
+fn coarse_sun_sensor_prediction_uses_sun_direction_not_metres() {
+    // The filters predict the CSS reading from the satellite-to-Sun vector in
+    // metres. Expected k * cos(theta) by hand: k = 2, Sun direction (.6, 0, .8).
+    // A 180 deg turn about (1, 1, 0) has matrix 2 a a^T - I in either
+    // quaternion convention and takes the Sun to (0, .6, -.8) in body axes.
+    let au = 1.495978707e11; // IAU 2012 Resolution B2, metres
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    let turned = [0.0, 0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.0];
+    let cases = [
+        (identity, [1.0, 0.0, 0.0], 1.2),
+        (identity, [0.0, 0.0, 1.0], 1.6),
+        (identity, [-1.0, 0.0, 0.0], 0.0),
+        (turned, [0.0, 1.0, 0.0], 1.2),
+        (turned, [0.0, 0.0, -1.0], 1.6),
+    ];
+    for (q, normal, expected) in cases {
+        let config = SensorConfig {
+            code: vec![3],
+            orientation: vec![identity],
+            misalignment: vec![identity],
+            bias: vec![[0.0; 6]],
+            noise_cholesky: vec![[[0.0; 6]; 6]],
+            normal: vec![normal],
+            fov: vec![[0.0, 0.0]],
+            scalars: vec![[10.0, 2.0, 0.001]],
+            enabled: vec![true],
+            offsets: vec![0],
+            reference: vec![[0.6 * au, 0.0, 0.8 * au]],
+        };
+        let (width, predicted) = direction_prediction(&config, 0, q).unwrap();
+        assert_eq!(width, 1);
+        assert!(
+            (predicted[0] - expected).abs() < 1e-12,
+            "{} != {expected}",
+            predicted[0]
+        );
+    }
+}

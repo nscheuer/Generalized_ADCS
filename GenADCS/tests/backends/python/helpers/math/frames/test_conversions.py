@@ -16,6 +16,72 @@ from GenADCS.backends.python.helpers.math.frames import (
 )
 
 JD = 2451545.0
+ARCSEC = np.pi / (180.0 * 3600.0)
+
+# (jd_ut1, jd_tt, GCRF->ITRS, GCRF->TEME) from skyfield 1.55, computed offline
+# with its built-in timescale: t = ts.tt_jd(jd_tt), jd_ut1 = t.ut1,
+# skyfield.framelib.itrs.rotation_at(t) (no polar-motion table) and
+# skyfield.sgp4lib.TEME.rotation_at(t). Epochs: 2000-01-01T12, 2020-01-01T00
+# and 2026-12-02T06 TT. skyfield uses IAU 2000A/2006 and this library uses
+# IAU-76/80 with four nutation terms; the two differ by at most 0.17 arcsec
+# over 1990-2031.
+SKYFIELD_EARTH_ORIENTATION = (
+    (
+        2451544.999261239,
+        2451545.0,
+        (
+            (0.176980589721, -0.984214341667, -0.000022793665),
+            (0.984214341562, 0.176980588974, 0.000031477293),
+            (-0.000026946367, -0.000028004722, 0.999999999245),
+        ),
+        (
+            (0.999999999637, 0.000000010210, 0.000026946367),
+            (-0.000000010964, 0.999999999608, 0.000028004722),
+            (-0.000026946367, -0.000028004722, 0.999999999245),
+        ),
+    ),
+    (
+        2458849.499197209,
+        2458849.5,
+        (
+            (-0.166351627745, 0.986066441408, 0.000330266197),
+            (-0.986064644616, -0.166351955121, 0.001882462611),
+            (0.001911173636, -0.000012513101, 0.999998173628),
+        ),
+        (
+            (0.999988172929, -0.004472278729, -0.001911210485),
+            (0.004472294476, 0.999989999233, 0.000003965652),
+            (0.001911173636, -0.000012513101, 0.999998173628),
+        ),
+    ),
+    (
+        2461376.7492002402,
+        2461376.75,
+        (
+            (-0.942437252261, 0.334373911254, 0.002472453014),
+            (-0.334372686583, -0.942440495081, 0.000905372172),
+            (0.002632872677, 0.000026535705, 0.999996533633),
+        ),
+        (
+            (0.999978415592, -0.006019752732, -0.002632665236),
+            (0.006019662006, 0.999981880772, -0.000042384375),
+            (0.002632872677, 0.000026535705, 0.999996533633),
+        ),
+    ),
+)
+
+
+def _rotation_angle_arcsec(actual: np.ndarray, expected: tuple) -> float:
+    error = np.asarray(actual) @ np.asarray(expected).T
+    axial = np.array(
+        (
+            error[2, 1] - error[1, 2],
+            error[0, 2] - error[2, 0],
+            error[1, 0] - error[0, 1],
+        )
+    )
+    angle = np.arctan2(0.5 * np.linalg.norm(axial), 0.5 * (np.trace(error) - 1.0))
+    return float(angle / ARCSEC)
 
 
 @pytest.mark.parametrize("frame", ["GCRF", "ECEF", "TEME", "LVLH", "BODY"])
@@ -107,6 +173,27 @@ def test_named_matrix_helpers_are_transposes_and_compositions() -> None:
     np.testing.assert_allclose(r_tg, r_gt.T, atol=1e-14)
     np.testing.assert_allclose(r_et, r_te.T, atol=1e-14)
     np.testing.assert_allclose(r_te @ r_gt, r_ge, atol=2e-12)
+
+
+@pytest.mark.parametrize(
+    "jd_ut1,jd_tt,gcrf_to_itrs,gcrf_to_teme", SKYFIELD_EARTH_ORIENTATION
+)
+def test_earth_orientation_matches_skyfield_reference(
+    jd_ut1: float, jd_tt: float, gcrf_to_itrs: tuple, gcrf_to_teme: tuple
+) -> None:
+    ecef = gcrf_to_ecef_matrix(jd_ut1, jd_tt)
+    teme = gcrf_to_teme_matrix(jd_tt)
+    assert _rotation_angle_arcsec(ecef, gcrf_to_itrs) < 0.5
+    assert _rotation_angle_arcsec(teme, gcrf_to_teme) < 0.5
+
+
+def test_polar_motion_puts_the_pole_at_xp_minus_yp_in_ecef() -> None:
+    # IERS Conventions (2010), ch. 5: (xp, yp) locate the CIP in the
+    # terrestrial frame, with y towards 90 deg W, so the TEME/PEF pole maps to
+    # (xp, -yp) to first order.
+    xp, yp = 0.3 * ARCSEC, 0.4 * ARCSEC
+    pole = teme_to_ecef_matrix(JD, xp, yp) @ np.array([0.0, 0.0, 1.0])
+    np.testing.assert_allclose(pole[:2], (xp, -yp), rtol=0, atol=1e-13)
 
 
 @pytest.mark.parametrize(

@@ -5,9 +5,21 @@ from GenADCS.backends.python import simulate
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.dynamics import StaticGravityGradientModel
 from GenADCS.backends.python.environment import Environment
-from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    AttitudeController,
+    L2Allocator,
+    MRPFeedbackLinearized,
+    NoDesaturation,
+    Passthrough,
+    ReactionWheel,
+    Satellite,
+    SatelliteGeometry,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.helpers.input_output.resultsformat import ResultsFormat
 from GenADCS.backends.python.propagation import (
@@ -16,7 +28,12 @@ from GenADCS.backends.python.propagation import (
 )
 from GenADCS.backends.python.propagation.uncoupled import _simulate_uncoupled_loop
 from GenADCS.backends.python.solver import AttitudeSolver, OrbitalSolver, Solver
-from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
+from GenADCS.backends.python.state import (
+    AttitudeState,
+    OrbitalState,
+    State,
+    WheelMomentumState,
+)
 
 
 def test_simulate_uses_one_compiled_loop_for_separate_propagators() -> None:

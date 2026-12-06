@@ -54,7 +54,11 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     init_obc_work,
     prepare_obc,
 )
-from ._control_loop import compute_obc_cond_inputs
+from ._control_loop import (
+    compute_obc_cond_inputs,
+    record_control_row,
+    step_control_and_sm,
+)
 from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator import (
     _rk4_attitude_step_on_orbit,
 )
@@ -100,6 +104,7 @@ def _init_uncoupled_step0(
     adcs_work: np.ndarray,
     sm_trace: np.ndarray,
     ctrl_rt: ControllerRuntime,
+    ctrl_work: np.ndarray,
     default_ctrl_idx: int,
     ctrl_log_flags: int,
     ctrl_log: np.ndarray,
@@ -110,6 +115,10 @@ def _init_uncoupled_step0(
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
     sm_scalars: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
     aug_state: np.ndarray,
     aug_psd: np.ndarray,
     aug_meta: np.ndarray,
@@ -117,7 +126,7 @@ def _init_uncoupled_step0(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
 ) -> None:
-    """Evaluate initial step-0 state machines, hardware masks, sensors, and logs."""
+    """Evaluate initial step-0 state machines, hardware masks, sensors, controller, and logs."""
     active_obc_mode = int(obc_work[0])
     active_adcs_mode = int(adcs_work[0])
     active_adcs_goal = int(adcs_work[1])
@@ -181,22 +190,7 @@ def _init_uncoupled_step0(
         runtime.wheel_commands,
         runtime.dipole_commands,
     )
-    if ctrl_log_flags:
-        if ctrl_log_flags & 1:
-            gq, gw = evaluate_goal(
-                active_adcs_goal,
-                adcs_sm_runtime.goal_kinds,
-                adcs_sm_runtime.goal_params,
-                y,
-                initial_jd,
-                runtime,
-            )
-            ctrl_log[0, 0:4] = gq
-            ctrl_log[0, 4:7] = gw
-        if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
-            cmd_wheel_log[0, :] = runtime.wheel_commands
-        if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
-            cmd_dipole_log[0, :] = runtime.dipole_commands
+    prev_ctrl_idx = -1
     if sensor_every:
         sample_sensors(
             y,
@@ -271,10 +265,88 @@ def _init_uncoupled_step0(
                     estimates[0, 7:56] = estimate_p.ravel()
                 else:
                     estimates[0, 7:43] = estimate_p.ravel()
+        if ctrl_rt.enabled:
+            # Command the first ADCS period from the t=0 state, as the
+            # coupled propagators do; the loop only re-runs control on ticks.
+            dt_obc = dt * obc_every if obc_every > 0 else dt
+            (
+                prev_ctrl_idx,
+                active_obc_mode,
+                active_adcs_mode,
+                active_adcs_goal,
+                pending_cmd_mode,
+                pending_cmd_goal,
+                ff_t,
+                ff_q,
+                ff_w,
+                ref_t,
+            ) = step_control_and_sm(
+                y,
+                0.0,
+                initial_jd,
+                dt * sensor_every,
+                dt_obc,
+                False,
+                False,
+                True,
+                runtime,
+                sensor_config,
+                reading[0],
+                estimator_kind,
+                estimate_q,
+                estimate_w,
+                ctrl_rt,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                ctrl_work,
+                default_ctrl_idx,
+                prev_ctrl_idx,
+                active_obc_mode,
+                active_adcs_mode,
+                active_adcs_goal,
+                pending_cmd_mode,
+                pending_cmd_goal,
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                last_ff_torque,
+                last_ff_q,
+                last_ff_w,
+                last_ref_torque,
+            )
+            last_ff_torque[:] = ff_t
+            last_ff_q[:] = ff_q
+            last_ff_w[:] = ff_w
+            last_ref_torque[:] = ref_t
+    if ctrl_log_flags:
+        record_control_row(
+            0,
+            y,
+            initial_jd,
+            runtime,
+            adcs_sm_runtime,
+            obc_every,
+            adcs_sm_every,
+            active_obc_mode,
+            active_adcs_mode,
+            active_adcs_goal,
+            ctrl_log_flags,
+            sm_trace,
+            ctrl_log,
+            cmd_wheel_log,
+            cmd_dipole_log,
+            last_ff_torque,
+            last_ff_q,
+            last_ff_w,
+            last_ref_torque,
+        )
     sm_scalars[0] = active_obc_mode
     sm_scalars[1] = active_adcs_mode
     sm_scalars[2] = active_adcs_goal
-    sm_scalars[3] = -1
+    sm_scalars[3] = prev_ctrl_idx
     sm_scalars[4] = pending_cmd_mode
     sm_scalars[5] = pending_cmd_goal
 
@@ -838,6 +910,7 @@ def simulate_uncoupled(
             adcs_work,
             sm_trace,
             ctrl_rt,
+            ctrl_work,
             default_ctrl_idx,
             ctrl_log_flags,
             ctrl_log,
@@ -848,6 +921,10 @@ def simulate_uncoupled(
             base_wheel_max,
             base_mtq_max,
             sm_scalars,
+            last_ff_torque,
+            last_ff_q,
+            last_ff_w,
+            last_ref_torque,
             aug_state,
             aug_psd,
             aug_meta,

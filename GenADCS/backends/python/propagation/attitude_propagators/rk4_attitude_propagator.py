@@ -14,7 +14,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     RuntimeParameters,
     _body_torque,
     _environment_conditions,
-    _internal_derivative,
+    _wheel_derivative,
     prepare_runtime,
     project_wheel_momentum,
 )
@@ -46,8 +46,19 @@ def _attitude_derivative(
     dy[:4] = quaternion_derivative(q, omega)
     dy[4:7] = omega_dot
     if p.wheel_axes.shape[0] != 0:
-        _internal_derivative(
-            dy, y, q, omega, position, velocity, epoch_jd, conditions, omega_dot, p
+        _wheel_derivative(
+            dy,
+            y,
+            q,
+            omega,
+            position,
+            velocity,
+            epoch_jd,
+            conditions,
+            torque,
+            angular_momentum,
+            omega_dot,
+            p,
         )
     return dy
 
