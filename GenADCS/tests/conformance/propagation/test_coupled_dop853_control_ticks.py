@@ -11,7 +11,6 @@ import math
 
 import numpy as np
 import pytest
-from numba.core.errors import TypingError, UnsupportedBytecodeError
 
 from GenADCS import (
     IGRF14,
@@ -34,19 +33,7 @@ from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, BDot
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NoGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
 
-# Python's coupled DOP853 kernel does not compile yet: Numba rejects a
-# conditional expression inside a long call, and record_control_row gets one
-# argument more than it takes. That is a separate issue; remove this marker once
-# the kernel compiles (the case passes then).
-BACKENDS = (
-    pytest.param(
-        "Python",
-        marks=pytest.mark.xfail(raises=(UnsupportedBytecodeError, TypingError),
-                                reason="Numba rejects the coupled DOP853 kernel"),
-    ),
-    "C",
-    "Rust",
-)
+BACKENDS = ("Python", "C", "Rust")
 
 
 def _orbit(earth):
