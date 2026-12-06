@@ -73,7 +73,15 @@ class AttitudeSequentialUKF(AttitudeEstimator):
 def _ukf_weights(
     alpha: float, beta: float, kappa: float, dimension: int = 6
 ) -> tuple[float, np.ndarray, np.ndarray]:
+    if not np.isfinite(alpha) or alpha <= 0.0:
+        raise ValueError("alpha must be finite and positive")
+    if not np.isfinite(beta):
+        raise ValueError("beta must be finite")
+    if not np.isfinite(kappa):
+        raise ValueError("kappa must be finite")
     scale = alpha * alpha * (dimension + kappa)
+    if scale <= 0.0:
+        raise ValueError("alpha and kappa must give a positive UKF scale")
     lam = scale - dimension
     gamma = np.sqrt(scale)
     count = 2 * dimension + 1

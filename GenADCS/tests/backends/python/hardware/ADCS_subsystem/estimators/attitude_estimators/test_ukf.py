@@ -11,6 +11,12 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
     AttitudeSequentialUKF,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator import (
+    predict_augmented_ukf,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_sequential_srukf import (
+    predict as srukf_predict,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_sequential_ukf import (
     predict,
     step,
@@ -278,3 +284,28 @@ def test_ukf_runs_in_coupled_simulation() -> None:
     assert np.all(np.isfinite(rows.fields["estimated_rate"]))
     assert rows.fields["estimated_covariance"].shape[1:] == (36,)
     assert np.all(np.isfinite(rows.fields["normalized_estimation_error_squared"]))
+
+
+@pytest.mark.parametrize(
+    ("alpha", "kappa", "message"),
+    [
+        (0.0, 0.0, "alpha must be finite and positive"),
+        (np.nan, 0.0, "alpha must be finite and positive"),
+        (1.0, np.inf, "kappa must be finite"),
+        (1.0, -6.0, "alpha and kappa must give a positive UKF scale"),
+        (1.0, -7.0, "alpha and kappa must give a positive UKF scale"),
+    ],
+)
+def test_ukf_kernels_reject_invalid_alpha_and_kappa(alpha: float, kappa: float, message: str) -> None:
+    """Direct kernel calls check (alpha, kappa) like the constructor, C++ and Rust do."""
+    p = np.eye(6) * 1e-3
+    with pytest.raises(ValueError, match=message):
+        predict(IDENTITY, np.zeros(3), p, np.zeros((3, 3)), 0.1, alpha, 2.0, kappa)
+    with pytest.raises(ValueError, match=message):
+        srukf_predict(IDENTITY, np.zeros(3), p, np.zeros((3, 3)), 0.1, alpha, 2.0, kappa)
+    aug_meta = np.array([0, 0, 0, 0, 0, 0, 0, 0], dtype=np.int64)
+    with pytest.raises(ValueError, match=message):
+        predict_augmented_ukf(
+            IDENTITY, np.zeros(3), np.zeros(0), p, np.zeros((3, 3)), np.zeros(0), aug_meta,
+            np.eye(3), np.zeros(3), np.zeros(3), np.full(3, np.nan), 0.1, alpha, 2.0, kappa,
+        )
