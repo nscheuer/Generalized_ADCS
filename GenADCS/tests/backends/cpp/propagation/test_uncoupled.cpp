@@ -1,7 +1,16 @@
 #include "propagation/uncoupled.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
+
+namespace {
+// Rotation angle between two unit quaternions of the same convention.
+double attitude_error(const Eigen::Vector4d &q, const Eigen::Vector4d &ref) {
+  return 4.0 * std::asin(0.5 * std::min((q - ref).norm(), (q + ref).norm()));
+}
+} // namespace
 
 namespace {
 using namespace omni::propagation;
@@ -118,6 +127,55 @@ int main() {
       std::abs(reference.second.row(0).segment<4>(0).norm() - 1.0) > 1e-12 ||
       reference.second(2, 8) <= 0.0) {
     throw std::runtime_error("native separate reference integration failed");
+  }
+
+  // Split-solver accuracy: a rigid body under gravity-gradient torque on an
+  // eccentric two-body orbit for 2400 s. The reference end state comes from
+  // scipy DOP853 (rtol = atol = 1e-13) on one coupled ODE with
+  // direction-cosine kinematics, written independently of GenADCS. The Python
+  // test tests/backends/python/propagation/test_separate_simulate.py
+  // recomputes these numbers with scipy.
+  Runtime gradient;
+  gradient.mu = mu;
+  gradient.radius = 6378137.0;
+  gradient.inertia = Eigen::Vector3d(12.0, 15.0, 20.0).asDiagonal();
+  gradient.inverse_inertia =
+      Eigen::Vector3d(1.0 / 12.0, 1.0 / 15.0, 1.0 / 20.0).asDiagonal();
+  gradient.inverse_bus_inertia = gradient.inverse_inertia;
+  gradient.gravity_gradient = true;
+  gradient.wheel_commands.resize(0);
+  Eigen::VectorXd tumbling(13);
+  tumbling << 1.0, 0.0, 0.0, 0.0, 0.002, -0.003, 0.004, 6.9e6, 0.0, 0.0, 0.0,
+      5.9e3, 5.2e3;
+  const Eigen::Vector4d q_ref(0.8749667825854697, -0.056611947841124055,
+                              -0.43133870944669084, 0.21254442939416113);
+  const Eigen::Vector3d rate_ref(-0.0024617810353948616,
+                                 -0.002437060392385567, 0.004064426712534823);
+  for (const bool general : {false, true}) {
+    double error[2];
+    double rate_error = 0.0;
+    const double steps[2] = {40.0, 20.0};
+    for (int i = 0; i < 2; ++i) {
+      const auto run = general
+          ? integrate_uncoupled(tumbling, mu, 2461000.5, steps[i], 2400.0, 1000,
+                                "rk4", {}, &gradient)
+          : integrate_separate_rk4(tumbling, mu, 2461000.5, steps[i], 2400.0,
+                                   1000, gradient);
+      const Eigen::VectorXd last = run.second.row(run.second.rows() - 1);
+      error[i] = attitude_error(last.head<4>(), q_ref);
+      rate_error = (last.segment<3>(4) - rate_ref).norm();
+    }
+    // Halving dt must cut the error about 16 times. With the orbit frozen
+    // across the stages the scheme is first order: 2.8e-4 rad at dt = 20 s
+    // here, 2.5 times less than at dt = 40 s.
+    const double order = std::log2(error[0] / error[1]);
+    if (!(error[1] < 1e-6) || !(order >= 3.8 && order <= 4.2) ||
+        !(rate_error < 1e-9)) {
+      throw std::runtime_error(
+          "split RK4 attitude is not fourth order: errors " +
+          std::to_string(error[0]) + ", " + std::to_string(error[1]) +
+          " rad, order " + std::to_string(order));
+    }
   }
   dop853_control_ticks_follow_the_step_count(initial);
   constellation_control_ticks_follow_the_step_count(initial);

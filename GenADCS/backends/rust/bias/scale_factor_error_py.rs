@@ -2,11 +2,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::{
-    bias_py::{array_values, numpy_array},
+    bias_py::{array_values, numpy_array, PyBias},
     scale_factor_error::ScaleFactorError as NativeScaleFactorError,
 };
 
-#[pyclass(name = "ScaleFactorError")]
+#[pyclass(name = "ScaleFactorError", extends = PyBias)]
 pub struct ScaleFactorError {
     inner: NativeScaleFactorError,
 }
@@ -14,18 +14,24 @@ pub struct ScaleFactorError {
 #[pymethods]
 impl ScaleFactorError {
     #[new]
-    fn new(fraction: f64) -> PyResult<Self> {
-        Ok(Self {
-            inner: NativeScaleFactorError::new(fraction).map_err(PyValueError::new_err)?,
-        })
+    fn new(fraction: f64) -> PyResult<(Self, PyBias)> {
+        let inner = NativeScaleFactorError::new(fraction).map_err(PyValueError::new_err)?;
+        Ok((
+            Self { inner },
+            PyBias {
+                inner: inner.to_bias(1),
+            },
+        ))
     }
     #[getter]
     fn fraction(&self) -> f64 {
         self.inner.fraction
     }
     #[setter]
-    fn set_fraction(&mut self, value: f64) -> PyResult<()> {
-        self.inner = NativeScaleFactorError::new(value).map_err(PyValueError::new_err)?;
+    fn set_fraction(mut self_: PyRefMut<'_, Self>, value: f64) -> PyResult<()> {
+        self_.inner = NativeScaleFactorError::new(value).map_err(PyValueError::new_err)?;
+        let model = self_.inner.to_bias(1);
+        self_.as_mut().inner = model;
         Ok(())
     }
     #[pyo3(signature = (value, dt, rng=None))]

@@ -111,6 +111,7 @@ if(BUILD_TESTING)
     add_executable(cpp_test_bias
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/bias/test_bias.cpp"
         bias/bias.cpp
+        helpers/random/philox.cpp
     )
     target_include_directories(cpp_test_bias PRIVATE bias)
     add_test(NAME cpp_bias COMMAND cpp_test_bias)
@@ -250,6 +251,7 @@ if(BUILD_TESTING)
             target_sources(cpp_test_${component} PRIVATE
                 hardware/ADCS_subsystem/sensors/kernels.cpp
                 helpers/math/rotations/sensor_kernels.cpp
+                bias/bias.cpp
             )
             target_include_directories(cpp_test_${component} PRIVATE
                 hardware/ADCS_subsystem/sensors helpers/math/rotations
@@ -425,6 +427,7 @@ endif()
 pybind11_add_module(_bias ${GENADCS_PYBIND_OPTIONS}
     bias/bias_py.cpp
     bias/bias.cpp
+    helpers/random/philox.cpp
 )
 target_compile_features(_bias PRIVATE cxx_std_17)
 set_target_properties(_bias PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/bias")
@@ -610,6 +613,7 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
+    bias/bias.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/math/rotations/sensor_kernels_py.cpp
     helpers/random/philox.cpp
@@ -788,6 +792,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
+    bias/bias.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/random/philox.cpp
     ${COUPLED_PYBIND_SOURCES}
@@ -841,6 +846,7 @@ add_library(separate_propagation_native STATIC
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
+    bias/bias.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/random/philox.cpp
     propagation/orbital_propagators/keplerian_orbit_propagator.cpp
@@ -890,6 +896,18 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_uncoupled.cpp")
     target_link_libraries(cpp_test_uncoupled PRIVATE separate_propagation_native)
     add_test(NAME cpp_uncoupled COMMAND cpp_test_uncoupled)
+    add_executable(cpp_test_sensor_bias_models
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/sensors/test_sensor_bias_models.cpp")
+    target_link_libraries(cpp_test_sensor_bias_models PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_bias_models COMMAND cpp_test_sensor_bias_models)
+    add_executable(cpp_test_sensor_sampling_bias
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_bias.cpp")
+    target_link_libraries(cpp_test_sensor_sampling_bias PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_sampling_bias COMMAND cpp_test_sensor_sampling_bias)
+    add_executable(cpp_test_recorded_rows
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_recorded_rows.cpp")
+    target_link_libraries(cpp_test_recorded_rows PRIVATE separate_propagation_native)
+    add_test(NAME cpp_recorded_rows COMMAND cpp_test_recorded_rows)
     add_executable(cpp_test_coupled_rk4_propagator
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_rk4_propagator.cpp")
     target_link_libraries(cpp_test_coupled_rk4_propagator PRIVATE separate_propagation_native)

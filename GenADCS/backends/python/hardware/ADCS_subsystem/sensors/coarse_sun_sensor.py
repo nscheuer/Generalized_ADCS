@@ -5,6 +5,7 @@ import numpy as np
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     coarse_sun_attitude_jacobian,
 )
+from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import (
@@ -12,6 +13,7 @@ from .kernels import (
     coarse_sun_information,
     scalar_sun_measurement,
 )
+from .sensor import advance_sensor_bias
 
 
 class CoarseSunSensor:
@@ -30,7 +32,7 @@ class CoarseSunSensor:
         sensitivity: float,
         saturation_value: float,
         noise_variance: float,
-        bias: float,
+        bias: float | Bias,
         fov_half_angle: float,
         estimate_bias: bool = False,
     ) -> None:
@@ -57,10 +59,37 @@ class CoarseSunSensor:
         self.saturation_value = saturation_value
         self.noise_variance = noise_variance
         self.noise_std = np.sqrt(noise_variance)
-        self.bias = bias
+        self.bias_model, self.bias = as_bias_model(bias, 1, "CoarseSunSensor")
+        if isinstance(bias, Bias):
+            self.bias = self.bias_model.bias.item()
         self.estimate_bias = bool(estimate_bias)
         self.fov_half_angle = fov_half_angle
         self.enabled = True
+
+    def advance_bias(
+        self, elapsed_seconds: float, standard_normal_draw: np.ndarray | None = None
+    ) -> None:
+        """Advance the bias by its model: drift plus a random-walk step."""
+        advance_sensor_bias(self, elapsed_seconds, standard_normal_draw)
+
+    def _effective_bias(self, sun_inertial: np.ndarray, attitude: np.ndarray) -> float:
+        """Current bias plus the scale-factor error of the unsaturated ideal value."""
+        scale = self.bias_model.scale_factor_error[0]
+        if scale == 0.0:
+            return self.bias
+        return self.bias + scale * scalar_sun_measurement(
+            sun_inertial,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.normal,
+            self.sensitivity,
+            self.bias,
+            self.noise_std,
+            np.inf,
+            False,
+            False,
+        )
 
     def noiseless_biasfree_measurement(
         self, sun_inertial: np.ndarray, attitude: np.ndarray
@@ -89,7 +118,7 @@ class CoarseSunSensor:
             self.misalignment,
             self.normal,
             self.sensitivity,
-            self.bias,
+            self._effective_bias(sun_inertial, attitude),
             self.noise_std,
             self.saturation_value,
             True,
@@ -124,7 +153,7 @@ class CoarseSunSensor:
             self.misalignment,
             self.normal,
             self.sensitivity,
-            self.bias,
+            self._effective_bias(sun_inertial, attitude),
             self.noise_std,
             self.saturation_value,
             True,

@@ -10,5 +10,6 @@ fn _simulate(py: Python<'_>, m: &PyModule) -> PyResult<()> {
         .getattr("ResultsFormat")?;
     m.add("ResultsFormat", format)?;
     m.add_function(wrap_pyfunction!(simulate_py::simulate, m)?)?;
+    m.add_function(wrap_pyfunction!(simulate_py::recorded_rows, m)?)?;
     Ok(())
 }

@@ -3,16 +3,12 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
+use super::attitude_sequential_ukf::chart_limited_alpha;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction_ungated, inverse_submatrix};
+use super::direction_correction::{direction_prediction_ungated, innovation_nis};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
-
-#[inline]
-fn chart_limit_angle() -> f64 {
-    2.0 * 0.95_f64.asin()
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeSequentialSRUKF {
@@ -400,20 +396,14 @@ fn sigma_points_from_sqrt(
     ),
     &'static str,
 > {
-    let (gamma, w_m, w_c) = ukf_weights(alpha, beta, kappa)?;
+    let (gamma, w_m, w_c) = ukf_weights(chart_limited_alpha(alpha, kappa, &s_mat), beta, kappa)?;
     let mut q_pts = [[0.0; 4]; SIGMA_COUNT];
     let mut w_pts = [[0.0; 3]; SIGMA_COUNT];
     q_pts[0] = normalize(q);
     w_pts[0] = w;
-    let limit = chart_limit_angle();
     for i in 0..COVARIANCE_SIZE {
-        let mut d_theta = [gamma * s_mat[0][i], gamma * s_mat[1][i], gamma * s_mat[2][i]];
+        let d_theta = [gamma * s_mat[0][i], gamma * s_mat[1][i], gamma * s_mat[2][i]];
         let d_omega = [gamma * s_mat[3][i], gamma * s_mat[4][i], gamma * s_mat[5][i]];
-        let theta_norm = dot3(d_theta, d_theta).sqrt();
-        if theta_norm > limit {
-            let s = limit / theta_norm;
-            d_theta = [d_theta[0] * s, d_theta[1] * s, d_theta[2] * s];
-        }
         let dq = rotation_to_q(d_theta);
         q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
         w_pts[1 + i] = [w[0] + d_omega[0], w[1] + d_omega[1], w[2] + d_omega[2]];
@@ -737,14 +727,7 @@ fn record_measurement_diagnostics(
             };
         }
     }
-    let sinv = inverse_submatrix(p_zz, width).ok_or("innovation covariance is singular")?;
-    let mut nis = 0.0;
-    for a in 0..width {
-        for b in 0..width {
-            nis += residual[a] * sinv[a][b] * residual[b];
-        }
-    }
-    out[55] = nis;
+    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };

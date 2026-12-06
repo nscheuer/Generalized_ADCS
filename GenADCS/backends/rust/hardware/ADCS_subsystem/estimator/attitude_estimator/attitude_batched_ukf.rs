@@ -8,7 +8,7 @@ use super::attitude_sequential_ukf::{
 };
 pub use super::attitude_sequential_ukf::{predict, quaternion_mean};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::direction_prediction;
+use super::direction_correction::{direction_prediction, ldlt_solve};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const MAX_BATCH_MEAS: usize = 256;
@@ -42,56 +42,6 @@ impl AttitudeBatchedUKF {
     pub fn ukf_params(&self) -> [f64; 3] {
         [self.alpha, self.beta, self.kappa]
     }
-}
-
-fn invert_submatrix(n: usize, read: impl Fn(usize, usize) -> f64) -> Option<Vec<f64>> {
-    let mut a = vec![0.0; n * n];
-    let mut inv = vec![0.0; n * n];
-    for i in 0..n {
-        inv[i * n + i] = 1.0;
-        for j in 0..n {
-            a[i * n + j] = read(i, j);
-        }
-    }
-    for col in 0..n {
-        let mut pivot_row = col;
-        let mut max_val = a[col * n + col].abs();
-        for row in (col + 1)..n {
-            let val = a[row * n + col].abs();
-            if val > max_val {
-                max_val = val;
-                pivot_row = row;
-            }
-        }
-        let pivot = a[pivot_row * n + col];
-        if !pivot.is_finite() || pivot.abs() < 1e-30 {
-            return None;
-        }
-        if pivot_row != col {
-            for j in 0..n {
-                a.swap(col * n + j, pivot_row * n + j);
-                inv.swap(col * n + j, pivot_row * n + j);
-            }
-        }
-        let inv_pivot = 1.0 / a[col * n + col];
-        for j in 0..n {
-            a[col * n + j] *= inv_pivot;
-            inv[col * n + j] *= inv_pivot;
-        }
-        for row in 0..n {
-            if row == col {
-                continue;
-            }
-            let factor = a[row * n + col];
-            if factor != 0.0 {
-                for j in 0..n {
-                    a[row * n + j] -= factor * a[col * n + j];
-                    inv[row * n + j] -= factor * inv[col * n + j];
-                }
-            }
-        }
-    }
-    Some(inv)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,18 +216,27 @@ fn step_impl(
             }
         }
 
-        let Some(sinv) = invert_submatrix(m_total, |i, j| p_zz[i][j]) else {
+        // Solve P_zz [K^T | y] = [P_xz^T | res] rather than forming inv(P_zz);
+        // the last column gives the NIS res^T y.
+        let mut a_zz = vec![0.0; m_total * m_total];
+        let mut rhs = vec![0.0; m_total * 7];
+        for a in 0..m_total {
+            for b in 0..m_total {
+                a_zz[a * m_total + b] = p_zz[a][b];
+            }
+            for b in 0..6 {
+                rhs[a * 7 + b] = p_xz[b][a];
+            }
+            rhs[a * 7 + 6] = res_all[a];
+        }
+        if ldlt_solve(&mut a_zz, m_total, &mut rhs, 7).is_none() {
             eprintln!("WARNING: batched UKF innovation covariance is singular; skipping measurement update");
             return Ok((q, w, p));
-        };
+        }
         let mut gain = [[0.0; MAX_BATCH_MEAS]; 6];
         for a in 0..6 {
             for b in 0..m_total {
-                let mut sum = 0.0;
-                for k in 0..m_total {
-                    sum += p_xz[a][k] * sinv[k * m_total + b];
-                }
-                gain[a][b] = sum;
+                gain[a][b] = rhs[b * 7 + a];
             }
         }
 
@@ -337,23 +296,11 @@ fn step_impl(
                 }
             }
 
-            let mut nis = 0.0;
-            for a in 0..m_total {
-                for b in 0..m_total {
-                    nis += res_all[a] * sinv[a * m_total + b] * res_all[b];
-                }
-            }
-            out[55] = nis;
+            out[55] = (0..m_total).map(|a| res_all[a] * rhs[a * 7 + 6]).sum();
 
-            if let Some(p_prior_inv) = invert_submatrix(6, |i, j| p_prior[i][j]) {
-                let mut p_inv_delta = [0.0; 6];
-                for k in 0..6 {
-                    let mut sum = 0.0;
-                    for c in 0..6 {
-                        sum += p_prior_inv[c * 6 + k] * delta[c];
-                    }
-                    p_inv_delta[k] = sum;
-                }
+            let mut a_prior: Vec<f64> = p_prior.iter().flatten().copied().collect();
+            let mut p_inv_delta = delta.to_vec();
+            if ldlt_solve(&mut a_prior, 6, &mut p_inv_delta, 1).is_some() {
                 for a in 0..3 {
                     if a < diag_w {
                         let mut h_delta = 0.0;

@@ -86,6 +86,9 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_obc_without_state_machine.rs"]
+mod test_obc_without_state_machine;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
@@ -106,3 +109,9 @@ mod test_coupled_wheel_saturation;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_uncoupled.rs"]
 mod test_uncoupled;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_sensor_sampling_bias.rs"]
+mod test_sensor_sampling_bias;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
+mod test_control_loop;

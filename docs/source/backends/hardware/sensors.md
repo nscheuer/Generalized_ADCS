@@ -7,6 +7,27 @@ $$\tilde{\mathbf{y}} = \mathbf{C}_{s \leftarrow b} \, \mathbf{y}_{\text{true}} +
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.
 
+## Bias models
+
+The `bias` argument of a sensor is a constant vector or a
+[bias model](../bias/index.md): `Bias`, `FixedBias`, `LinearDrift`,
+`RandomWalkBias` or `ScaleFactorError`. With a model the reading is
+
+$$\tilde{\mathbf{y}} = \operatorname{sat}\!\left((\mathbf{1} + \mathbf{f}) \odot \mathbf{C}_{s \leftarrow b} \, \mathbf{y}_{\text{true}} + \mathbf{b}(t) + \boldsymbol{\eta}\right),$$
+
+where $\mathbf{f}$ is the scale-factor error and $\mathbf{b}(t)$ drifts and
+random-walks as the model says. This works the same on the Python, C++ and
+Rust backends.
+
+- `sensor.bias` is the current bias vector and `sensor.bias_model` the model
+  the sensor owns (a copy, sized to the sensor output).
+- `simulate()` advances the bias once per sensor tick;
+  `sensor.advance_bias(elapsed_seconds)` does it for a standalone sensor.
+- The estimator only knows the initial bias. An augmented estimator can
+  estimate the bias of a sensor with `estimate_bias=True`.
+- `AutonomousStarTracker` applies no bias: it stores and ignores a constant
+  vector and raises `ValueError` for a bias model.
+
 ## Other backends
 
 ::::{tab-set}

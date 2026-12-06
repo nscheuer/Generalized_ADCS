@@ -102,6 +102,47 @@ int main() {
     return AttitudeSequentialUKF::predict(state, Eigen::Matrix3d::Zero(), -0.1);
   });
 
+  // 2b. Wide attitude priors (sigma above the 58.6 deg sigma-spread limit at
+  // alpha = 1), correlated 0.5 with the x rate. With dt = 0 and no process
+  // noise the exact prediction is the prior itself. A star tracker reads the
+  // rotation-vector error directly, so a reading equal to the estimate gives
+  // the linear Kalman update with H = [I 0] and no reset.
+  auto wide_prior = [](double variance) {
+    Matrix6 wide = Matrix6::Zero();
+    wide.diagonal() << variance, variance, variance, 1e-2, 1e-2, 1e-2;
+    wide(0, 3) = wide(3, 0) = 0.05 * std::sqrt(variance);
+    return wide;
+  };
+  for (const double variance : {2.0, 4.0, 9.0}) {
+    const Matrix6 wide = wide_prior(variance);
+    for (const double alpha_val : {1.0, 0.5}) {
+      const State kept = AttitudeSequentialUKF::predict(
+          {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, alpha_val);
+      CHECK((kept.quaternion - identity).norm() < 1e-12);
+      CHECK(kept.rate.norm() < 1e-12);
+      CHECK((kept.covariance - wide).cwiseAbs().maxCoeff() < 1e-10 * variance);
+    }
+  }
+  {
+    const double sigma = 1e-2;
+    const Matrix6 wide = wide_prior(4.0);
+    Sensor wide_tracker;
+    wide_tracker.code = 2;
+    wide_tracker.noise_cholesky = Eigen::Matrix3d::Identity() * sigma;
+    Eigen::VectorXd wide_reading(4);
+    wide_reading << 1.0, 0.0, 0.0, 0.0;
+    const State updated = AttitudeSequentialUKF::step(
+        {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, wide_reading,
+        {wide_tracker});
+    const Eigen::Matrix<double, 6, 3> cross = wide.leftCols<3>();
+    Eigen::Matrix3d innovation = wide.topLeftCorner<3, 3>();
+    innovation.diagonal().array() += sigma * sigma;
+    const Matrix6 expected =
+        wide - cross * innovation.inverse() * cross.transpose();
+    CHECK((updated.quaternion - identity).norm() < 1e-12);
+    CHECK((updated.covariance - expected).cwiseAbs().maxCoeff() < 1e-12);
+  }
+
   // 3. Gyroscope (code 0) and NaN skipping.
   Sensor gyro;
   gyro.code = 0;
@@ -220,13 +261,13 @@ int main() {
   wide_readings << 0.201171, 0.157416, -0.215663, -0.196876;
   Matrix6 wide_p = Matrix6::Zero();
   wide_p.diagonal() << 0.25, 0.25, 0.25, 1e-4, 1e-4, 1e-4;
-  const State wide_prior{
+  const State wide_fov_prior{
       Eigen::Vector4d(0.986159102054, -0.124427058713, 0.0867680470827,
                       -0.0669286074935),
       Eigen::Vector3d(0.01, -0.02, 0.005), wide_p};
   const Eigen::Matrix3d wide_psd = Eigen::Matrix3d::Identity() * 1e-8;
   const State wide_fused = AttitudeSequentialUKF::step(
-      wide_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes});
+      wide_fov_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes});
   Matrix6 wide_p_ref;
   wide_p_ref <<
       0.0705317568889, -0.000503417551062, 0.0141539127804,
@@ -251,10 +292,10 @@ int main() {
 
   // The reading is the gate: without fine readings the step is a prediction.
   const State wide_missing = AttitudeSequentialUKF::step(
-      wide_prior, wide_psd, 1.0, Eigen::VectorXd::Constant(4, nan),
+      wide_fov_prior, wide_psd, 1.0, Eigen::VectorXd::Constant(4, nan),
       {wide_fss, wide_fes});
   const State wide_predicted =
-      AttitudeSequentialUKF::predict(wide_prior, wide_psd, 1.0);
+      AttitudeSequentialUKF::predict(wide_fov_prior, wide_psd, 1.0);
   CHECK((wide_missing.quaternion - wide_predicted.quaternion).norm() < 1e-13);
   CHECK((wide_missing.covariance - wide_predicted.covariance).norm() < 1e-13);
 

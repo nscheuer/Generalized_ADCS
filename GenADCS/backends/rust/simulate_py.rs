@@ -3,6 +3,19 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
+/// Indices of the rows of `times` that end a whole step `k` with `k % every == 0`.
+#[pyfunction]
+pub fn recorded_rows(
+    py: Python<'_>,
+    times: PyReadonlyArray1<'_, f64>,
+    dt: f64,
+    every: usize,
+) -> PyResult<PyObject> {
+    let rows = crate::simulate::recorded_rows(&times.as_array().to_vec(), dt, every)
+        .map_err(PyValueError::new_err)?;
+    Ok(rows.into_pyarray(py).into_py(py))
+}
+
 #[pyfunction]
 #[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0))]
 pub fn simulate(
@@ -91,7 +104,8 @@ pub fn simulate(
     } else {
         py.None().into_ref(py)
     };
-    let has_obc = !obc.is_none();
+    // An OBC without a state machine has no modes and takes no part in the loop.
+    let has_obc = !obc.is_none() && !obc.getattr("state_machine")?.is_none();
     let obc_n: usize = if has_obc && obc.hasattr("N")? {
         obc.getattr("N")?.extract::<usize>()?
     } else {
@@ -332,18 +346,8 @@ pub fn simulate(
             "trajectory arrays must be non-empty, rectangular and aligned",
         ));
     }
-    let interval: f64 = dt * n as f64;
-    let rows: Vec<usize> = time_values
-        .iter()
-        .enumerate()
-        .filter_map(|(i, t)| {
-            if (t / interval - (t / interval).round()).abs() < 1e-9 {
-                Some(i)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let rows = crate::simulate::recorded_rows(&time_values.to_vec(), dt, n)
+        .map_err(PyValueError::new_err)?;
     let row_indices = rows.to_pyarray(py);
     let all_rows = rows.len() == time_values.len();
     let sampled_times = if all_rows {

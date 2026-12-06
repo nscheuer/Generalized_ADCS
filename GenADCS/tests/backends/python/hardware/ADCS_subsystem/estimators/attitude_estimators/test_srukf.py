@@ -101,6 +101,44 @@ def test_srukf_prediction_matches_ukf_with_positive_and_negative_w0() -> None:
         predict(IDENTITY, w, p0, psd, -0.1)
 
 
+def _wide_attitude_prior(variance: float) -> np.ndarray:
+    # Attitude sigma above 58.6 deg (the sigma-spread limit at alpha = 1),
+    # correlated 0.5 with the x rate.
+    p = np.diag([variance] * 3 + [1e-2] * 3)
+    p[0, 3] = p[3, 0] = 0.05 * np.sqrt(variance)
+    return p
+
+
+@pytest.mark.parametrize("variance", [2.0, 4.0, 9.0])
+def test_srukf_zero_dt_prediction_keeps_wide_attitude_covariance(variance: float) -> None:
+    # With dt = 0 and no process noise the exact prediction is the prior itself.
+    p0 = _wide_attitude_prior(variance)
+    for alpha in (1.0, 0.5):
+        q1, w1, p1 = predict(IDENTITY, np.zeros(3), p0, np.zeros((3, 3)), 0.0, alpha=alpha)
+        np.testing.assert_allclose(q1, IDENTITY, atol=1e-12)
+        np.testing.assert_allclose(w1, np.zeros(3), atol=1e-12)
+        np.testing.assert_allclose(p1, p0, atol=1e-10 * variance)
+
+
+def test_srukf_star_tracker_update_from_wide_prior_is_the_linear_update() -> None:
+    # A star tracker reads the rotation-vector error directly. For a reading
+    # equal to the estimate the exact update is the linear Kalman one,
+    # P - P H^T (H P H^T + R)^-1 H P with H = [I 0], and there is no reset.
+    sigma = 1e-2
+    p0 = _wide_attitude_prior(4.0)
+    tracker = AutonomousStarTracker(
+        np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * sigma**2, np.zeros(3)
+    )
+    config = prepare_sensors(
+        cast(list[Sensor], [tracker]),
+        Environment(ephemeris=cast(EphemerisModel, object())),
+    )
+    q1, _, p1 = step(IDENTITY, np.zeros(3), p0, np.zeros((3, 3)), 0.0, IDENTITY.copy(), config)
+    expected = p0 - p0[:, :3] @ np.linalg.solve(p0[:3, :3] + np.eye(3) * sigma**2, p0[:3, :])
+    np.testing.assert_allclose(q1, IDENTITY, atol=1e-12)
+    np.testing.assert_allclose(p1, expected, atol=1e-12)
+
+
 def test_srukf_step_consumes_all_attitude_sensors_and_matches_ukf() -> None:
     q_true = rotation_vector_to_quaternion(np.array([0.05, -0.03, 0.04]))
     w_true = np.array([0.02, -0.015, 0.01])

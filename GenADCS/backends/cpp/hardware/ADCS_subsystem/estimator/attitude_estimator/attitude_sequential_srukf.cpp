@@ -100,6 +100,20 @@ inline void ukf_weights(double alpha, double beta, double kappa, double &gamma,
   w_c[0] = lam / scale + (1.0 - alpha * alpha + beta);
 }
 
+// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
+// UKF._weights did), so ukf_weights() with the returned alpha still
+// reproduces factor * factor^T exactly while no point passes the chart limit.
+inline double chart_limited_alpha(double alpha, double kappa,
+                                  const Matrix6 &factor) {
+  const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
+  const double root = std::sqrt(kDim + kappa);
+  const double spread = alpha * root * largest;
+  if (std::isfinite(spread) && spread > kChartLimitAngle) {
+    return kChartLimitAngle / (root * largest);
+  }
+  return alpha;
+}
+
 template <int N>
 inline Eigen::Matrix<double, N, N>
 cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
@@ -260,17 +274,13 @@ void sigma_points_from_sqrt(const Q &q, const Eigen::Vector3d &w,
                             double kappa, SigmaQuats &q_pts, SigmaRates &w_pts,
                             SigmaWeights &w_m, SigmaWeights &w_c) {
   double gamma = 0.0;
-  ukf_weights(alpha, beta, kappa, gamma, w_m, w_c);
+  ukf_weights(chart_limited_alpha(alpha, kappa, s_mat), beta, kappa, gamma, w_m,
+              w_c);
   q_pts[0] = q.normalized();
   w_pts.row(0) = w.transpose();
   for (int i = 0; i < kDim; ++i) {
     const Vector6 offset = gamma * s_mat.col(i);
-    Eigen::Vector3d d_theta = offset.head<3>();
-    const double theta_norm = d_theta.norm();
-    if (theta_norm > kChartLimitAngle) {
-      d_theta *= (kChartLimitAngle / theta_norm);
-    }
-    const Q dq = expmap(d_theta);
+    const Q dq = expmap(offset.head<3>());
     q_pts[1 + i] = (dq * q_pts[0]).normalized();
     w_pts.row(1 + i) = (w + offset.tail<3>()).transpose();
     q_pts[1 + kDim + i] = (dq.conjugate() * q_pts[0]).normalized();

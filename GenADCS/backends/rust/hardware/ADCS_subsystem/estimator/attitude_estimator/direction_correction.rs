@@ -373,6 +373,84 @@ pub(crate) fn inverse_submatrix(a: Mat3, width: usize) -> Option<Mat3> {
     }
 }
 
+/// Solve `A X = B` for a symmetric `n x n` matrix `A` (row-major, overwritten)
+/// by an LDL^T factorisation with symmetric pivoting on the largest remaining
+/// diagonal, like the C++ backend's Eigen `ldlt()`. `B` is `n x cols`
+/// (row-major) and is overwritten with `X`. Unlike an explicit inverse, this
+/// stays accurate when `A` is ill-conditioned. Returns `None` when a pivot is
+/// non-finite or below 1e-30 in magnitude.
+pub(crate) fn ldlt_solve(a: &mut [f64], n: usize, b: &mut [f64], cols: usize) -> Option<()> {
+    let mut swaps = vec![0usize; n];
+    for k in 0..n {
+        let mut piv = k;
+        for i in (k + 1)..n {
+            if a[i * n + i].abs() > a[piv * n + piv].abs() {
+                piv = i;
+            }
+        }
+        swaps[k] = piv;
+        if piv != k {
+            for j in 0..n {
+                a.swap(k * n + j, piv * n + j);
+            }
+            for i in 0..n {
+                a.swap(i * n + k, i * n + piv);
+            }
+            for c in 0..cols {
+                b.swap(k * cols + c, piv * cols + c);
+            }
+        }
+        let d = a[k * n + k];
+        if !d.is_finite() || d.abs() < 1e-30 {
+            return None;
+        }
+        for i in (k + 1)..n {
+            for j in (k + 1)..=i {
+                let v = a[i * n + j] - a[i * n + k] * a[j * n + k] / d;
+                a[i * n + j] = v;
+                a[j * n + i] = v;
+            }
+        }
+        for i in (k + 1)..n {
+            a[i * n + k] /= d;
+        }
+    }
+    for c in 0..cols {
+        for k in 0..n {
+            for i in (k + 1)..n {
+                b[i * cols + c] -= a[i * n + k] * b[k * cols + c];
+            }
+        }
+        for k in 0..n {
+            b[k * cols + c] /= a[k * n + k];
+        }
+        for k in (0..n).rev() {
+            for i in (k + 1)..n {
+                b[k * cols + c] -= a[i * n + k] * b[i * cols + c];
+            }
+        }
+    }
+    for k in (0..n).rev() {
+        if swaps[k] != k {
+            for c in 0..cols {
+                b.swap(k * cols + c, swaps[k] * cols + c);
+            }
+        }
+    }
+    Some(())
+}
+
+/// Normalized innovation squared `x^T A^-1 x` over the leading `width x width`
+/// block of `A`, by an LDL^T solve.
+pub(crate) fn innovation_nis(a: Mat3, width: usize, x: [f64; 3]) -> Option<f64> {
+    let mut a_flat: Vec<f64> = (0..width * width)
+        .map(|k| a[k / width][k % width])
+        .collect();
+    let mut y = x[..width].to_vec();
+    ldlt_solve(&mut a_flat, width, &mut y, 1)?;
+    Some((0..width).map(|i| x[i] * y[i]).sum())
+}
+
 fn normalize(q: [f64; 4]) -> [f64; 4] {
     let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
     q.map(|x| x / n)

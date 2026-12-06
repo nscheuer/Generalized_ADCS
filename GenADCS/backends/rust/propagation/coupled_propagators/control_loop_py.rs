@@ -641,6 +641,14 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
     OBCSubsystem::new(sm, fdir, n_val, tl).map_err(PyValueError::new_err)
 }
 
+/// The OBC takes part in the loop only when it has a state machine.
+pub(super) fn active_obc(obc: Option<&PyAny>) -> PyResult<Option<&PyAny>> {
+    match obc.filter(|o| !o.is_none()) {
+        Some(o) if !o.getattr("state_machine")?.is_none() => Ok(Some(o)),
+        _ => Ok(None),
+    }
+}
+
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &SimulationSampler,
@@ -766,7 +774,7 @@ pub(super) fn build_control_loop_context(
     let has_adcs_sm = !sm_obj.is_none();
     let ctrl_obj = adcs.getattr("controller")?;
     let mut has_ctrl = !ctrl_obj.is_none();
-    let obc_obj = obc_opt.filter(|o| !o.is_none());
+    let obc_obj = active_obc(obc_opt)?;
     let has_obc = obc_obj.is_some();
 
     if !has_adcs_sm && !has_ctrl && !has_obc {
