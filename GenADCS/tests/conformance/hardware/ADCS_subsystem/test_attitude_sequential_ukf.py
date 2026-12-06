@@ -63,6 +63,42 @@ def _build_sensors(sensor_cls: Any) -> Any:
     return [s_gyro, s_tracker]
 
 
+def _star_trackers(sensor_cls: Any, sigmas: list[float]) -> Any:
+    """One identity-mounted star tracker per noise sigma (rad)."""
+    if sensor_cls is None:
+        trackers = [
+            AutonomousStarTracker(
+                np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * s**2, np.zeros(3)
+            )
+            for s in sigmas
+        ]
+        return prepare_sensors(
+            cast(list[Sensor], trackers),
+            Environment(ephemeris=cast(EphemerisModel, object())),
+        )
+    out = []
+    for i, s in enumerate(sigmas):
+        tracker = sensor_cls()
+        tracker.code = 2
+        tracker.offset = 4 * i
+        tracker.noise_cholesky = np.eye(3) * s
+        out.append(tracker)
+    return out
+
+
+def _rotated_prior(d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Prior with attitude block U diag(d) U^T and rate block 1e-4 I, and U."""
+    axis = np.array([1.0, 2.0, 3.0]) / np.sqrt(14.0)
+    k = np.array(
+        [[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]]
+    )
+    u = np.eye(3) + np.sin(0.7) * k + (1.0 - np.cos(0.7)) * k @ k
+    p = np.eye(6) * 1e-4
+    p[:3, :3] = u @ np.diag(d) @ u.T
+    p[:3, :3] = 0.5 * (p[:3, :3] + p[:3, :3].T)
+    return p, u
+
+
 def test_ukf_constructor_and_prepare_conformance(adcs_api: Any) -> None:
     record: Any = (
         {"estimated_rate"} if _backend_name(adcs_api) == "cpp" else ("estimated_rate",)
@@ -123,3 +159,28 @@ def test_ukf_predict_and_step_conformance(adcs_api: Any) -> None:
     assert np.linalg.norm(w2) < np.linalg.norm(w1)
     assert np.linalg.norm(q2[1:]) < np.linalg.norm(q1[1:])
     assert np.linalg.eigvalsh(p2).min() >= -1e-12
+
+
+def test_ukf_star_tracker_update_on_ill_conditioned_prior(adcs_api: Any) -> None:
+    """P_zz = P_a + R with cond 7e8. The star tracker sees the attitude error
+    directly and the reading equals the estimate, so the unscented update must
+    give the information-form posterior U diag(d r / (d + r)) U^T."""
+    _, step_fn, sensor_cls = _ukf_kernels(adcs_api)
+    d = np.array([7e-3, 1e-6, 9e-12])
+    r = 1e-12
+    p0, u = _rotated_prior(d)
+    _, _, p1 = step_fn(
+        IDENTITY,
+        np.zeros(3),
+        p0,
+        np.zeros((3, 3)),
+        0.0,
+        IDENTITY.copy(),
+        _star_trackers(sensor_cls, [np.sqrt(r)]),
+    )
+    exact = u @ np.diag(d * r / (d + r)) @ u.T
+    np.testing.assert_allclose(
+        p1[:3, :3], exact, rtol=0.0, atol=1e-4 * np.abs(exact).max()
+    )
+    np.testing.assert_allclose(p1[3:, 3:], np.eye(3) * 1e-4, rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(p1[:3, 3:], 0.0, rtol=0.0, atol=1e-12)

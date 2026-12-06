@@ -86,6 +86,97 @@ def _run_simplex(
 
 
 @njit(cache=True)
+def _min_effort(
+    m_norm: np.ndarray,
+    b: np.ndarray,
+    n_a: int,
+) -> tuple[bool, np.ndarray]:
+    """Minimize ``sum |y_k|`` subject to ``m_norm @ y = b`` and ``|y_k| <= 1``.
+
+    Uses ``y = p - q`` with ``p, q >= 0`` and ``p_k + q_k <= 1``.
+    Returns ``(ok, y)``; ``ok`` is False if Phase I finds no feasible point.
+    """
+    y = np.zeros(n_a, dtype=np.float64)
+
+    # rows: 3 torque eqs + n_a bound eqs + 1 obj row
+    # cols: p (n_a), q (n_a), bound slacks (n_a), 3 artificials, rhs
+    m = n_a + 3
+    n_non_art = 3 * n_a
+    n_all_vars = n_non_art + 3
+    rhs_col = n_all_vars
+    tableau = np.zeros((m + 1, rhs_col + 1), dtype=np.float64)
+    basis = np.empty(m, dtype=np.int64)
+
+    for i in range(3):
+        sgn = 1.0 if b[i] >= 0.0 else -1.0
+        for k in range(n_a):
+            tableau[i, k] = sgn * m_norm[i, k]
+            tableau[i, n_a + k] = -sgn * m_norm[i, k]
+        tableau[i, rhs_col] = sgn * b[i]
+        art_col = n_non_art + i
+        tableau[i, art_col] = 1.0
+        basis[i] = art_col
+
+    for k in range(n_a):
+        r = 3 + k
+        tableau[r, k] = 1.0
+        tableau[r, n_a + k] = 1.0
+        slack_col = 2 * n_a + k
+        tableau[r, slack_col] = 1.0
+        tableau[r, rhs_col] = 1.0
+        basis[r] = slack_col
+
+    # Phase I objective: minimize sum of artificial variables
+    for c in range(n_non_art):
+        tableau[m, c] = -(tableau[0, c] + tableau[1, c] + tableau[2, c])
+    tableau[m, rhs_col] = -(
+        tableau[0, rhs_col] + tableau[1, rhs_col] + tableau[2, rhs_col]
+    )
+
+    _run_simplex(tableau, basis, m, n_all_vars, rhs_col, -1)
+
+    if tableau[m, rhs_col] < -1e-9:
+        return False, y
+
+    # Drive any zero-valued artificial variables out of the basis
+    for r in range(m):
+        if basis[r] >= n_non_art:
+            piv_c = -1
+            for c in range(n_non_art):
+                if abs(tableau[r, c]) > 1e-11:
+                    piv_c = c
+                    break
+            if piv_c >= 0:
+                _pivot(tableau, basis, m, n_non_art, rhs_col, r, piv_c)
+
+    # Phase II objective: minimize sum(p + q)
+    for c in range(rhs_col + 1):
+        tableau[m, c] = 0.0
+    for c in range(2 * n_a):
+        tableau[m, c] = 1.0
+    for r in range(m):
+        if basis[r] < 2 * n_a:
+            for c in range(n_non_art):
+                tableau[m, c] -= tableau[r, c]
+            tableau[m, rhs_col] -= tableau[r, rhs_col]
+
+    _run_simplex(tableau, basis, m, n_non_art, rhs_col, n_non_art)
+
+    for r in range(m):
+        j = basis[r]
+        if j < n_a:
+            y[j] += tableau[r, rhs_col]
+        elif j < 2 * n_a:
+            y[j - n_a] -= tableau[r, rhs_col]
+    for k in range(n_a):
+        if y[k] < -1.0:
+            y[k] = -1.0
+        elif y[k] > 1.0:
+            y[k] = 1.0
+    return True, y
+
+
+@njit(cache=True)
 def allocate_lp(
     tau_ref: np.ndarray,
     a_rw: np.ndarray,
@@ -100,6 +191,10 @@ def allocate_lp(
 
         [A_rw  -[B]_x A_mtq] [u_rw; u_mtq] = T * (tau_ref / ||tau_ref||)
         |u_rw| <= rw_max_torque,  |u_mtq| <= mtq_max_dipole
+
+    then, at that ``T``, minimizes the normalized effort
+    ``sum |u_rw| / rw_max_torque + sum |u_mtq| / mtq_max_dipole`` so that
+    redundant actuators are not driven to their limits.
 
     Returns ``(u_rw, u_mtq)`` and returns zeros if infeasible or ``tau_ref == 0``.
     """
@@ -256,18 +351,32 @@ def allocate_lp(
     if t_norm_val <= 1e-11:
         return u_rw, u_mtq
 
+    # Secondary objective at the optimal T: minimum normalized effort
+    m_norm = np.empty((3, n_a), dtype=np.float64)
     for k in range(n_a):
-        x_k = 0.0
-        for r in range(m):
-            if basis[r] == k:
-                x_k = tableau[r, rhs_col]
-                break
-        if x_k < 0.0:
+        for i in range(3):
+            m_norm[i, k] = m_scaled[i, active_idx[k]] / scale
+    b_eff = np.empty(3, dtype=np.float64)
+    for i in range(3):
+        b_eff[i] = t_norm_val * tau_ref[i] / scale
+    ok_eff, y_eff = _min_effort(m_norm, b_eff, n_a)
+
+    for k in range(n_a):
+        if ok_eff:
+            y_k = y_eff[k]
+        else:
             x_k = 0.0
-        elif x_k > 2.0:
-            x_k = 2.0
+            for r in range(m):
+                if basis[r] == k:
+                    x_k = tableau[r, rhs_col]
+                    break
+            if x_k < 0.0:
+                x_k = 0.0
+            elif x_k > 2.0:
+                x_k = 2.0
+            y_k = x_k - 1.0
         orig = active_idx[k]
-        u_val = u_max[orig] * (x_k - 1.0)
+        u_val = u_max[orig] * y_k
         if orig < n_rw:
             u_rw[orig] = u_val
         else:

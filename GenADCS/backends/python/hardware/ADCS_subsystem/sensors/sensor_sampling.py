@@ -6,6 +6,7 @@ from typing import Any, cast
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.bias.bias import advance_bias
 from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import (
@@ -41,6 +42,9 @@ from .kernels import (
 )
 
 DEFAULT_SEED = np.uint64(0)
+# Philox stream of sensor ``i``'s bias random walk is ``BIAS_STREAM + i``;
+# measurement noise uses stream ``i``.
+BIAS_STREAM = 0x80000000
 
 SENSOR_NAMES = (
     "gyroscope",
@@ -158,6 +162,100 @@ def prepare_sensors(
     )
 
 
+# Truth-side sensor error models and their state for one run: drift rate,
+# random-walk rate, lower and upper bounds, scale-factor error and current
+# bias (all ``(n, 6)``), then the last sampled tick and the tick interval in
+# seconds (one element each).
+SensorErrors = tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]
+
+
+def prepare_sensor_errors(
+    sensors: Sequence[object], interval_seconds: float
+) -> SensorErrors:
+    """Pack each sensor's bias model and its initial bias for one simulation run.
+
+    The arrays are the truth side only: estimators keep reading the configured
+    initial bias from :func:`prepare_sensors`. ``sample_sensors`` advances the
+    current bias in place, so prepare a fresh tuple for every run.
+    """
+    n = len(sensors)
+    drift = np.zeros((n, 6))
+    std = np.zeros((n, 6))
+    lower = np.full((n, 6), -np.inf)
+    upper = np.full((n, 6), np.inf)
+    scale = np.zeros((n, 6))
+    current = np.zeros((n, 6))
+    for i, sensor in enumerate(sensors):
+        sensor = cast(Any, sensor)
+        kind = SENSOR_CLASSES.index(type(sensor).__name__)
+        if kind == 2:
+            continue
+        width = WIDTHS[kind]
+        current[i, :width] = sensor.bias
+        model = getattr(sensor, "bias_model", None)
+        if model is None:
+            continue
+        drift[i, :width] = model.drift_rate
+        std[i, :width] = model.std_bias
+        lower[i, :width] = model.bounds[0]
+        upper[i, :width] = model.bounds[1]
+        scale[i, :width] = model.scale_factor_error
+    return (
+        drift,
+        std,
+        lower,
+        upper,
+        scale,
+        current,
+        np.full(1, -1, np.int64),
+        np.full(1, float(interval_seconds)),
+    )
+
+
+@njit(cache=True)
+def advance_sensor_errors(
+    sensor_errors: SensorErrors, seed: int | np.uint64, tick: int
+) -> None:
+    """Advance every sensor's bias to ``tick``; the first sampled tick keeps the initial bias."""
+    drift, std, lower, upper, _scale, current, last_tick, interval = sensor_errors
+    previous = last_tick[0]
+    if previous < 0:
+        last_tick[0] = tick
+        return
+    if tick <= previous:
+        return
+    dt_seconds = (tick - previous) * interval[0]
+    for i in range(current.shape[0]):
+        if np.any(drift[i] != 0.0) or np.any(std[i] != 0.0):
+            current[i] = advance_bias(
+                current[i],
+                drift[i],
+                std[i],
+                lower[i],
+                upper[i],
+                dt_seconds,
+                standard_normals(seed, tick, BIAS_STREAM + i, 6),
+            )
+    last_tick[0] = tick
+
+
+@njit(cache=True)
+def _scaled_bias(bias: np.ndarray, scale: np.ndarray, ideal: np.ndarray) -> np.ndarray:
+    """Bias plus the scale-factor error of the unsaturated ideal value."""
+    result = bias.copy()
+    result[: ideal.size] += scale[: ideal.size] * ideal
+    return result
+
+
 @njit(cache=True)
 def sample_sensors(
     y: np.ndarray,
@@ -168,8 +266,13 @@ def sample_sensors(
     reading: np.ndarray,
     seed: int | np.uint64 = DEFAULT_SEED,
     tick: int = 0,
+    sensor_errors: SensorErrors | None = None,
 ) -> None:
-    """Write every sensor's clean and noisy values into preallocated rows."""
+    """Write every sensor's clean and noisy values into preallocated rows.
+
+    With ``sensor_errors`` the truth bias follows each sensor's bias model
+    (drift, random walk, scale factor); without it the configured bias is constant.
+    """
     (
         code,
         orientation,
@@ -184,6 +287,11 @@ def sample_sensors(
         _counts,
         _starts,
     ) = config
+    scale = np.zeros((0, 6))
+    if sensor_errors is not None:
+        advance_sensor_errors(sensor_errors, seed, tick)
+        scale = sensor_errors[4]
+        bias = sensor_errors[5]
     q, w, pos, vel = y[:4], y[4:7], y[7:10], y[10:13]
     sun = np.zeros(3)
     sun_dir = np.zeros(3)
@@ -230,6 +338,7 @@ def sample_sensors(
         ori = orientation[i]
         mis = misalignment[i]
         b = bias[i]
+        scaled = scale.shape[0] > 0 and np.any(scale[i] != 0.0)
         c = chol[i]
         s = scalars[i]
         draw_count = 3
@@ -242,11 +351,27 @@ def sample_sensors(
         draw = standard_normals(seed, tick, i, draw_count)
         if kind == 0:
             a = rate_measurement(w, ori, mis, b[:3], c[:3, :3], s[0], False, False)
+            if scaled:
+                b = _scaled_bias(
+                    b,
+                    scale[i],
+                    rate_measurement(
+                        w, ori, mis, b[:3], c[:3, :3], np.inf, False, False
+                    ),
+                )
             v = rate_measurement(w, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw)
         elif kind == 1:
             a = vector_measurement(
                 field, q, ori, mis, b[:3], c[:3, :3], s[0], False, False
             )
+            if scaled:
+                b = _scaled_bias(
+                    b,
+                    scale[i],
+                    vector_measurement(
+                        field, q, ori, mis, b[:3], c[:3, :3], np.inf, False, False
+                    ),
+                )
             v = vector_measurement(
                 field, q, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw
             )
@@ -301,6 +426,28 @@ def sample_sensors(
                     )
                 ]
             )
+            if scaled:
+                b = _scaled_bias(
+                    b,
+                    scale[i],
+                    np.array(
+                        [
+                            scalar_sun_measurement(
+                                sun_dir,
+                                q,
+                                ori,
+                                mis,
+                                normal[i],
+                                s[1],
+                                b[0],
+                                s[2],
+                                np.inf,
+                                False,
+                                False,
+                            )
+                        ]
+                    ),
+                )
             v = np.array(
                 [
                     scalar_sun_measurement(
@@ -334,16 +481,28 @@ def sample_sensors(
             a = fine_direction_measurement(
                 direction, q, ori, mis, b[:2], c[:2, :2], False, False
             )
+            if scaled:
+                b = _scaled_bias(b, scale[i], a)
             v = fine_direction_measurement(
                 direction, q, ori, mis, b[:2], c[:2, :2], True, True, draw
             )
         elif kind == 6:
             a = gnss_measurement(pos, vel, b, c, False, False)
+            if scaled:
+                b = _scaled_bias(b, scale[i], a)
             v = gnss_measurement(pos, vel, b, c, True, True, draw)
         else:
             a = vector_measurement(
                 specific, q, ori, mis, b[:3], c[:3, :3], s[0], False, False
             )
+            if scaled:
+                b = _scaled_bias(
+                    b,
+                    scale[i],
+                    vector_measurement(
+                        specific, q, ori, mis, b[:3], c[:3, :3], np.inf, False, False
+                    ),
+                )
             v = vector_measurement(
                 specific, q, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw
             )

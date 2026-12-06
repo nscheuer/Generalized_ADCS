@@ -83,3 +83,84 @@ fn uncoupled_rk4_and_reference_integrate_short_horizon() {
     assert!((q_norm - 1.0).abs() < 1e-12);
     assert!(states_ref[2][8] > 0.0);
 }
+
+/// Rotation angle between two unit quaternions of the same convention.
+fn attitude_error(q: &[f64], reference: &[f64; 4]) -> f64 {
+    let chord = |sign: f64| -> f64 {
+        (0..4)
+            .map(|i| (q[i] - sign * reference[i]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    4.0 * (0.5 * chord(1.0).min(chord(-1.0))).asin()
+}
+
+/// Split-solver accuracy: a rigid body under gravity-gradient torque on an
+/// eccentric two-body orbit for 2400 s. The reference end state comes from
+/// scipy DOP853 (rtol = atol = 1e-13) on one coupled ODE with
+/// direction-cosine kinematics, written independently of GenADCS. The Python
+/// test tests/backends/python/propagation/test_separate_simulate.py
+/// recomputes these numbers with scipy.
+#[test]
+fn uncoupled_rk4_attitude_is_fourth_order_under_gravity_gradient() {
+    let inverse = [
+        [1.0 / 12.0, 0.0, 0.0],
+        [0.0, 1.0 / 15.0, 0.0],
+        [0.0, 0.0, 1.0 / 20.0],
+    ];
+    let mut runtime = Runtime {
+        inertia: [[12.0, 0.0, 0.0], [0.0, 15.0, 0.0], [0.0, 0.0, 20.0]],
+        inverse_inertia: inverse,
+        inverse_bus_inertia: inverse,
+        gravity_gradient: true,
+        ..torque_free_runtime()
+    };
+    let initial = vec![
+        1.0, 0.0, 0.0, 0.0, 0.002, -0.003, 0.004, 6.9e6, 0.0, 0.0, 0.0, 5.9e3, 5.2e3,
+    ];
+    let q_ref = [
+        0.874_966_782_585_469_7,
+        -0.056_611_947_841_124_055,
+        -0.431_338_709_446_690_84,
+        0.212_544_429_394_161_13,
+    ];
+    let rate_ref = [
+        -0.002_461_781_035_394_861_6,
+        -0.002_437_060_392_385_567,
+        0.004_064_426_712_534_823,
+    ];
+    let mut errors = [0.0; 2];
+    let mut rate_error = 0.0;
+    for (slot, dt) in [40.0, 20.0].into_iter().enumerate() {
+        let (times, states) = integrate_uncoupled_native(
+            initial.clone(),
+            2_461_000.5,
+            dt,
+            2400.0,
+            &mut runtime,
+            -1,
+            false,
+            500,
+            1000,
+            || true,
+        )
+        .unwrap();
+        assert!((times.last().unwrap() - 2400.0).abs() < 1e-9);
+        let last = states.last().unwrap();
+        errors[slot] = attitude_error(&last[..4], &q_ref);
+        rate_error = (0..3)
+            .map(|i| (last[4 + i] - rate_ref[i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+    }
+    // Halving dt must cut the error about 16 times. With the orbit frozen
+    // across the stages the scheme is first order: 2.8e-4 rad at dt = 20 s
+    // here, 2.5 times less than at dt = 40 s.
+    let order = (errors[0] / errors[1]).log2();
+    assert!(errors[1] < 1e-6, "errors {errors:?} rad");
+    assert!(
+        (3.8..=4.2).contains(&order),
+        "errors {errors:?} rad, order {order}"
+    );
+    assert!(rate_error < 1e-9, "rate error {rate_error} rad/s");
+}

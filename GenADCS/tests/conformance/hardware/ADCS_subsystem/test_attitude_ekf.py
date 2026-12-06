@@ -146,3 +146,39 @@ def test_ekf_predict_correct_and_step_conformance(adcs_api: Any) -> None:
     q4, w4, _ = step_fn(q3, w3, p3, np.zeros((3, 3)), 0.1, np.full(7, np.nan), sensors)
     np.testing.assert_allclose(w4, w3, atol=1e-14)
     assert np.all(np.isfinite(q4))
+
+
+def _hamilton(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return np.concatenate((
+        [a[0] * b[0] - a[1:] @ b[1:]],
+        a[0] * b[1:] + b[0] * a[1:] + np.cross(a[1:], b[1:]),
+    ))
+
+
+def _axis_angle(v: np.ndarray) -> np.ndarray:
+    angle = np.linalg.norm(v)
+    return np.concatenate(([np.cos(angle / 2.0)], np.sin(angle / 2.0) * v / angle))
+
+
+def test_ekf_process_noise_matches_finite_difference_lift(adcs_api: Any) -> None:
+    # Reference: white angular acceleration over dt in rotation-vector/rate
+    # coordinates, lifted by central differences of exp(dtheta / 2) * q. A
+    # non-diagonal S also pins the body-frame (left) error convention.
+    predict_fn, _, _, _ = _ekf_kernels(adcs_api)
+    q = _axis_angle(np.array([0.9, -1.4, 0.6]))
+    w = np.array([0.02, -0.03, 0.01])
+    dt = 1.0
+    s = np.array([[2.0, 0.3, -0.2], [0.3, 1.0, 0.1], [-0.2, 0.1, 0.5]]) * 1e-6
+    q1, _, p1 = predict_fn(q, w, np.zeros((7, 7)), s, dt)
+
+    q6 = np.block([[s * dt**3 / 3.0, -s * dt**2 / 2.0], [-s * dt**2 / 2.0, s * dt]])
+    lift = np.zeros((7, 6))
+    eps = 1e-6
+    for j in range(3):
+        e = np.zeros(3)
+        e[j] = eps
+        plus = _hamilton(_axis_angle(e), q1)
+        minus = _hamilton(_axis_angle(-e), q1)
+        lift[:4, j] = (plus - minus) / (2.0 * eps)
+    lift[4:, 3:] = np.eye(3)
+    np.testing.assert_allclose(p1, lift @ q6 @ lift.T, rtol=0.0, atol=1e-15)

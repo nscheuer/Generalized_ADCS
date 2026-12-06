@@ -14,6 +14,18 @@ from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 
+def _sensor_bias(sensor):
+    """The sensor's bias model when it has one (drift, random walk or scale factor), else its constant bias."""
+    model = getattr(sensor, "bias_model", None)
+    if model is None or not (
+        np.any(model.drift_rate) or np.any(model.std_bias) or np.any(model.scale_factor_error)
+    ):
+        return sensor.bias
+    model = model.copy()
+    model.bias = np.atleast_1d(np.array(sensor.bias, dtype=float))
+    return model
+
+
 def _to_cpp_sensor(sensor, sensors_mod):
     name = type(sensor).__name__
     cls = getattr(sensors_mod, name, None)
@@ -24,31 +36,31 @@ def _to_cpp_sensor(sensor, sensors_mod):
     if name in ("Gyroscope", "Magnetometer", "Accelerometer"):
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.saturation_value, sensor.noise, sensor.bias,
+            sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
     elif name == "CoarseSunSensor":
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
             sensor.normal, sensor.sensitivity, sensor.saturation_value,
-            sensor.noise_variance, sensor.bias, sensor.fov_half_angle,
+            sensor.noise_variance, _sensor_bias(sensor), sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
     elif name in ("FineSunSensor", "FineEarthSensor"):
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.noise, sensor.bias, sensor.fov_half_angles,
+            sensor.noise, _sensor_bias(sensor), sensor.fov_half_angles,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
     elif name == "GNSS":
         converted = cls(
-            sensor.noise, sensor.bias,
+            sensor.noise, _sensor_bias(sensor),
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
     elif name == "AutonomousStarTracker":
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
-            sensor.saturation_value, sensor.noise, sensor.bias,
+            sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
             fov_half_angle=sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
@@ -281,8 +293,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if vectors.ndim != 2 or vectors.shape[0] != times.size or vectors.shape[1] < 13:
         raise ValueError("state vectors must have matching rows and at least 13 columns")
 
-    interval = dt * resultsformat.N
-    on_grid = np.abs(times / interval - np.round(times / interval)) < 1e-9
+    from .propagation._separate import recorded_rows
+    on_grid = recorded_rows(times, dt, resultsformat.N)
     if sensor_rows is not None:
         sensor_rows = {name: values[on_grid] for name, values in sensor_rows.items()}
     record_args = (times[on_grid], vectors[on_grid], resultsformat,

@@ -99,10 +99,15 @@ Changelog = "https://github.com/nscheuer/Generalized_ADCS/releases"
 include = ["GenADCS", "GenADCS.*"]
 exclude = ["GenADCS.tests*", "GenADCS.examples*"]
 
+# Without this, setuptools ships ONLY .py files. The viewer reads its Godot
+# project and asset source table at runtime, so they are listed here; the Godot
+# binary itself is downloaded on demand and is not part of the wheel.
 [tool.setuptools.package-data]
 "GenADCS.kernels.environment.ephemeris.de421" = ["de421.bsp"]
 "GenADCS.kernels.environment.magnetic_field_model.chaos8" = ["*.shc"]
 "GenADCS.kernels.environment.magnetic_field_model.igrf14" = ["*.shc"]
+"GenADCS.backends.shared.viewer" = ["bin/LICENSE-GODOT.txt", "bin/COPYRIGHT-GODOT.txt", "viewer/*.godot", "viewer/*.tscn", "viewer/*.json", "viewer/shaders/*.gdshader", "viewer/shaders/*.gdshaderinc", "viewer/src/*.gd", "viewer/src/*/*.gd", "viewer/src/*/*/*.gd", "viewer/tests/*.gd", "_viewer_manifest.json"]
+"GenADCS.backends.shared.viewer.assets" = ["sources.json"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["textures/*", "assets/raw/*", "assets/processed/*", "*.jpg", "*.png", "*.exr", "*.tif"]

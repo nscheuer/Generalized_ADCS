@@ -124,3 +124,54 @@ fn test_lp_allocator_returns_zero_when_infeasible_or_zero_ref() {
         assert!(v.abs() < 1e-14);
     }
 }
+
+#[test]
+fn test_lp_allocator_pyramid_min_effort_analytic() {
+    // Magic-angle pyramid: tan(b) = sqrt(2). For tau = [t, 0, 0] the unique
+    // minimum of sum |u_k| is u = [t / (2 sin b), 0, -t / (2 sin b), 0]; for
+    // tau = [0, 0, t] every minimum has sum |u_k| = t / cos b with all u_k >= 0.
+    let sb = (2.0_f64 / 3.0).sqrt();
+    let cb = (1.0_f64 / 3.0).sqrt();
+    let a_rw = DMatrix::from_row_slice(
+        3,
+        4,
+        &[sb, 0.0, -sb, 0.0, 0.0, sb, 0.0, -sb, cb, cb, cb, cb],
+    );
+    let a_mtq = DMatrix::zeros(3, 0);
+    let b_body = [2e-5, -1e-5, 3e-5];
+    let rw_max = [5e-3; 4];
+    let mtq_max: [f64; 0] = [];
+    let t = 1e-6;
+
+    let (u_x, m_x) = allocate_lp([t, 0.0, 0.0], &a_rw, &a_mtq, b_body, &rw_max, &mtq_max);
+    let expected = [t / (2.0 * sb), 0.0, -t / (2.0 * sb), 0.0];
+    for k in 0..4 {
+        assert!((u_x[k] - expected[k]).abs() <= 1e-15, "u_x = {u_x:?}");
+    }
+    assert!(m_x.is_empty());
+
+    let (u_z, _) = allocate_lp([0.0, 0.0, t], &a_rw, &a_mtq, b_body, &rw_max, &mtq_max);
+    let effort: f64 = u_z.iter().map(|v| v.abs()).sum();
+    assert!((effort - t / cb).abs() <= 1e-15, "u_z = {u_z:?}");
+    assert!(u_z.iter().all(|&v| v >= -1e-18), "u_z = {u_z:?}");
+    let tau = achieved_torque(&a_rw, &a_mtq, b_body, &u_z, &[]);
+    assert!(tau[0].abs() <= 1e-18 && tau[1].abs() <= 1e-18 && (tau[2] - t).abs() <= 1e-18);
+}
+
+#[test]
+fn test_lp_allocator_prefers_wheels_over_mtqs_for_small_request() {
+    // Wheels are far cheaper per unit of normalized effort than MTQs here,
+    // so the unique minimum is u_rw = tau_ref, u_mtq = 0.
+    let a_rw = DMatrix::identity(3, 3);
+    let a_mtq = DMatrix::identity(3, 3);
+    let b_body = [2e-5, -1e-5, 3e-5];
+    let rw_max = [5e-3; 3];
+    let mtq_max = [0.2; 3];
+    let tau_ref = [1e-6, -2e-7, 3e-7];
+
+    let (u_rw, u_mtq) = allocate_lp(tau_ref, &a_rw, &a_mtq, b_body, &rw_max, &mtq_max);
+    for i in 0..3 {
+        assert!((u_rw[i] - tau_ref[i]).abs() <= 1e-15, "u_rw = {u_rw:?}");
+        assert!(u_mtq[i].abs() <= 1e-15, "u_mtq = {u_mtq:?}");
+    }
+}

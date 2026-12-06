@@ -119,6 +119,47 @@ int main() {
                                             -0.1);
   });
 
+  // 2b. Wide attitude priors (sigma above the 58.6 deg sigma-spread limit at
+  // alpha = 1), correlated 0.5 with the x rate. With dt = 0 and no process
+  // noise the exact prediction is the prior itself. A star tracker reads the
+  // rotation-vector error directly, so a reading equal to the estimate gives
+  // the linear Kalman update with H = [I 0] and no reset.
+  auto wide_prior = [](double variance) {
+    Matrix6 wide = Matrix6::Zero();
+    wide.diagonal() << variance, variance, variance, 1e-2, 1e-2, 1e-2;
+    wide(0, 3) = wide(3, 0) = 0.05 * std::sqrt(variance);
+    return wide;
+  };
+  for (const double variance : {2.0, 4.0, 9.0}) {
+    const Matrix6 wide = wide_prior(variance);
+    for (const double alpha_val : {1.0, 0.5}) {
+      const State kept = AttitudeSequentialSRUKF::predict(
+          {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, alpha_val);
+      CHECK((kept.quaternion - identity).norm() < 1e-12);
+      CHECK(kept.rate.norm() < 1e-12);
+      CHECK((kept.covariance - wide).cwiseAbs().maxCoeff() < 1e-10 * variance);
+    }
+  }
+  {
+    const double sigma = 1e-2;
+    const Matrix6 wide = wide_prior(4.0);
+    Sensor wide_tracker;
+    wide_tracker.code = 2;
+    wide_tracker.noise_cholesky = Eigen::Matrix3d::Identity() * sigma;
+    Eigen::VectorXd wide_reading(4);
+    wide_reading << 1.0, 0.0, 0.0, 0.0;
+    const State updated = AttitudeSequentialSRUKF::step(
+        {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, wide_reading,
+        {wide_tracker});
+    const Eigen::Matrix<double, 6, 3> cross = wide.leftCols<3>();
+    Eigen::Matrix3d innovation = wide.topLeftCorner<3, 3>();
+    innovation.diagonal().array() += sigma * sigma;
+    const Matrix6 expected =
+        wide - cross * innovation.inverse() * cross.transpose();
+    CHECK((updated.quaternion - identity).norm() < 1e-12);
+    CHECK((updated.covariance - expected).cwiseAbs().maxCoeff() < 1e-12);
+  }
+
   // 3. Gyroscope (code 0) and NaN skipping.
   Sensor gyro;
   gyro.code = 0;
@@ -198,6 +239,28 @@ int main() {
     check_state_parity(srukf_css, ukf_css);
     CHECK(srukf_css.covariance(1, 1) < 0.1);
   }
+
+  // CSS prediction from the satellite-to-Sun vector in metres. With a 1e-12
+  // prior the predicted mean is k cos(theta) = 2 * .8 to O(1e-12), so a 1.0
+  // reading has innovation 1.0 - 1.6 (worked by hand).
+  const double au = 1.495978707e11; // IAU 2012 Resolution B2, metres
+  Sensor css_m = css;
+  css_m.reference = Eigen::Vector3d(.6 * au, 0.0, .8 * au);
+  css_m.normal = Eigen::Vector3d(0.0, 0.0, 1.0);
+  css_m.sensitivity = 2.0;
+  css_m.saturation = 10.0;
+  auto css_out =
+      AttitudeSequentialSRUKF::allocate_samples(1, {"measurement_innovation"});
+  State css_state{identity, zero, Matrix6::Identity() * 1e-12};
+  Eigen::VectorXd css_truth(7);
+  css_truth << 1, 0, 0, 0, 0, 0, 0;
+  Eigen::VectorXd css_one(1);
+  css_one << 1.0;
+  AttitudeSequentialSRUKF::update_sample(css_state, Eigen::Matrix3d::Zero(),
+                                         0.0, css_truth, css_one, {css_m},
+                                         css_out, 0);
+  CHECK(std::abs(css_out.at("measurement_innovation")(0, 0) - (1.0 - 1.6)) <
+        1e-9);
 
   // 7. Fine sun sensor (code 4) and fine earth sensor (code 5) + FOV dropout.
   Sensor fss;
