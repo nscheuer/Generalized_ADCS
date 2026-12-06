@@ -1,0 +1,163 @@
+"""CoupledDOP853 keeps every backend's clock, rows and ticks on the dt grid.
+
+The expected values come from the definition of the grid, not from any backend:
+row k of a run with step dt is at k * dt, a run of tf seconds has tf / dt + 1
+rows, an ADCS with N = n senses on every n-th step, and an OBC timeline event
+at time T fires on the first OBC tick at or after T. A torque-free spin about a
+principal axis has the analytic attitude q0(t) = cos(w t / 2).
+
+TF is past 741 s, where the old accumulated DOP853 clock left the grid at
+dt = 0.1 s and rows and ticks started to disappear. A max_step that divides dt
+ends steps within round-off of a stop; those steps must still land on it.
+"""
+
+import math
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledSolver,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.hardware import (
+    Mode,
+    OBCStateMachine,
+    OBCSubsystem,
+    Telecommand,
+    Transition,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+
+BACKENDS = ("Python", "C", "Rust")
+TF = 1200.0
+RATE = 0.01  # rad/s about the z principal axis
+
+
+def _environment_and_state():
+    earth = Earth()
+    radius = 6_878_137.0
+    speed = math.sqrt(earth.gravitational_parameter / radius)
+    state = State(
+        attitude=AttitudeState(orientation=(1.0, 0.0, 0.0, 0.0), rates=(0.0, 0.0, RATE)),
+        orbit=OrbitalState.from_cartesian(
+            (radius, 0.0, 0.0), (0.0, speed, 0.0), julian_date=2_461_000.5
+        ),
+    )
+    return Environment(planetary_body=earth), state
+
+
+def _geometry():
+    return SatelliteGeometry(mass=6.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
+
+
+def _gyroscope():
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    return Gyroscope(
+        position=np.zeros(3),
+        orientation=identity,
+        misalignment=identity,
+        saturation_value=1.0,
+        noise=1e-18 * np.eye(3),
+        bias=np.zeros(3),
+    )
+
+
+def _run(backend, satellite, dt, out_n, max_step=np.inf, **fields):
+    environment, state = _environment_and_state()
+    solver = CoupledSolver(
+        CoupledDOP853Propagator(dt=dt, max_step=max_step), tf=TF, progress=False
+    )
+    result = simulate(
+        satellite,
+        environment,
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        solver,
+        backend=backend,
+        resultsformat=ResultsFormat(N=out_n, **fields),
+    )
+    return result.satellites["sat_000"]
+
+
+@pytest.mark.parametrize(
+    ("dt", "adcs_n", "out_n", "max_step"),
+    [
+        (0.1, 1, 1, np.inf),
+        (0.3, 1, 1, np.inf),
+        (0.25, 1, 1, np.inf),
+        (0.1, 3, 4, np.inf),
+        # max_step = dt: 0.2 + 0.1 rounds onto the stop 3 * 0.1, and at dt = 0.2
+        # the last step rounds onto tf.
+        (0.1, 1, 1, 0.1),
+        (0.3, 1, 1, 0.3),
+        (0.2, 1, 1, 0.2),
+    ],
+    ids=[
+        "dt0.1",
+        "dt0.3",
+        "dt0.25",
+        "dt0.1-adcs3-out4",
+        "dt0.1-max_step-dt",
+        "dt0.3-max_step-dt",
+        "dt0.2-max_step-dt",
+    ],
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_dop853_rows_and_sensing_ticks_stay_on_the_dt_grid(
+    backend, dt, adcs_n, out_n, max_step
+):
+    satellite = Satellite(
+        geometry=_geometry(), adcs=ADCSSubsystem(sensors=[_gyroscope()], N=adcs_n)
+    )
+    result = _run(backend, satellite, dt, out_n, max_step, gyroscope_clean=True)
+
+    steps = np.arange(0, round(TF / dt) + 1, out_n)
+    times = np.asarray(result.times_s, dtype=float)
+    assert times.size == steps.size
+    np.testing.assert_array_equal(times[:-1], steps[:-1] * dt)
+    assert times[-1] == TF
+
+    # Every row on an ADCS tick carries a fresh sample; rows between ticks do not.
+    gyro = np.asarray(result.gyroscope_clean, dtype=float)
+    sensed = np.all(np.isfinite(gyro), axis=1)
+    np.testing.assert_array_equal(sensed, steps % adcs_n == 0)
+    np.testing.assert_allclose(gyro[sensed], np.tile([0.0, 0.0, RATE], (sensed.sum(), 1)), atol=1e-12)
+
+    q = np.asarray(result.satellite_attitude, dtype=float)
+    np.testing.assert_allclose(q[:, 0], np.cos(0.5 * RATE * times), atol=1e-7)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_dop853_obc_timeline_event_fires_on_its_tick(backend):
+    dt = 0.1
+    machine = OBCStateMachine(
+        modes=[Mode("WAIT"), Mode("GO")],
+        initial="WAIT",
+        transitions=[Transition(source="WAIT", target="GO", trigger=Telecommand("GO"))],
+        timeline=[(900.05, "GO")],
+    )
+    satellite = Satellite(
+        geometry=_geometry(),
+        adcs=ADCSSubsystem(),
+        obc=OBCSubsystem(state_machine=machine, N=1),
+    )
+    result = _run(backend, satellite, dt, 1, obc_mode=True)
+
+    rows = round(TF / dt) + 1
+    mode = np.asarray(result.obc_mode, dtype=float)[:, 0]
+    assert mode.size == rows
+    # 900.05 s lies between steps 9000 and 9001, so the command fires at step 9001.
+    expected = np.where(np.arange(rows) >= 9001, 1.0, 0.0)
+    np.testing.assert_array_equal(mode, expected)

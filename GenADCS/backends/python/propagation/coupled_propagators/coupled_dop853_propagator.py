@@ -169,6 +169,7 @@ def _integrate_adaptive_chunk(
     nom_inertia: np.ndarray | None = None,
     ukf_params: np.ndarray | None = None,
     sensor_errors: SensorErrors | None = None,
+    sample_idx: int = 0,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -180,8 +181,13 @@ def _integrate_adaptive_chunk(
     np.ndarray,
     np.ndarray,
     np.ndarray,
+    int,
 ]:
-    """Store accepted states while all adaptive trial steps stay inside Numba."""
+    """Store accepted states while all adaptive trial steps stay inside Numba.
+
+    ``sample_idx`` is the index of the next stop (0 derives it from ``t``); the
+    updated index is returned so a chunked run carries it to the next chunk.
+    """
     capacity = min(max_accepted_steps + 1, 1024)
     capacity = max(capacity, 1)
     times = np.empty(capacity, dtype=np.float64)
@@ -211,11 +217,11 @@ def _integrate_adaptive_chunk(
     states[0, :] = y
     count = 1
     accepted = 0
-    sample_idx = (
-        int(np.floor(t / sample_interval + 1e-10)) + 1
-        if sample_interval > 0.0
-        else 0
-    )
+    # A chunk that ends on stop k passes k + 1 on. Past 2^20 stops,
+    # t / sample_interval can round to the float below k, more than 1e-10 under
+    # it, and this floor would then repeat stop k with a zero step.
+    if sample_idx == 0 and sample_interval > 0.0:
+        sample_idx = int(np.floor(t / sample_interval + 1e-10)) + 1
     next_sample = sample_idx * sample_interval if sample_interval > 0.0 else 0.0
 
     while t < tf and accepted < max_accepted_steps:
@@ -495,6 +501,7 @@ def _integrate_adaptive_chunk(
         ctrl_log[:count, :],
         cmd_wheel_log[:count, :],
         cmd_dipole_log[:count, :],
+        sample_idx,
     )
 
 
@@ -927,6 +934,7 @@ class CoupledDOP853Propagator:
                     nom_inertia,
                     ukf_params,
                     sensor_errors,
+                    0,
                 )
                 bar.update(1)
             time_parts = [np.array([0.0])]
@@ -937,6 +945,7 @@ class CoupledDOP853Propagator:
             dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
             main_step_count = int(np.ceil(tf / self.dt))
             completed_main_steps = 0
+            sample_idx = 0
             with tqdm(
                 total=main_step_count,
                 desc="Running Python (Numba)",
@@ -957,6 +966,7 @@ class CoupledDOP853Propagator:
                         ctrl_chunk,
                         wheel_chunk,
                         dipole_chunk,
+                        sample_idx,
                     ) = _integrate_adaptive_chunk(
                         y,
                         f,
@@ -1010,6 +1020,7 @@ class CoupledDOP853Propagator:
                         nom_inertia,
                         ukf_params,
                         sensor_errors,
+                        sample_idx,
                     )
                     time_parts.append(times[1:])
                     state_parts.append(states[1:, :])
@@ -1068,6 +1079,7 @@ class CoupledDOP853Propagator:
             ctrl_log,
             cmd_wheel_log,
             cmd_dipole_log,
+            _,
         ) = _integrate_adaptive_chunk(
             y,
             f,
@@ -1121,6 +1133,7 @@ class CoupledDOP853Propagator:
             nom_inertia,
             ukf_params,
             sensor_errors,
+            0,
         )
         if has_sm:
             sm_trace[0] = init_sm_trace[0]

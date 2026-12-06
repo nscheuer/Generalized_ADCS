@@ -67,7 +67,8 @@ pub fn direction_prediction(
                 .get(index)
                 .copied()
                 .unwrap_or([0.0, 0.0, 1.0]);
-            let val = (sensitivity * dot3(normal, direction).max(0.0) + bias[0])
+            // The cosine law needs the Sun direction, not the vector in metres.
+            let val = (sensitivity * dot3(normal, unit3(direction)).max(0.0) + bias[0])
                 .max(0.0)
                 .min(sat);
             Ok((1, [val, 0.0, 0.0]))
@@ -402,6 +403,16 @@ fn dcm(q: [f64; 4]) -> Mat3 {
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Unit vector along `v`; a zero vector is returned unchanged.
+fn unit3(v: [f64; 3]) -> [f64; 3] {
+    let n = dot3(v, v).sqrt();
+    if n > 0.0 {
+        v.map(|x| x / n)
+    } else {
+        v
+    }
 }
 
 fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {

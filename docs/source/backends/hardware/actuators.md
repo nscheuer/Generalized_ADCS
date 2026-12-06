@@ -20,7 +20,7 @@ $$
 \dot{h}_w = -u_w - I_w \left(\hat{\mathbf{a}}_w \cdot \dot{\boldsymbol{\omega}}_b\right)
 $$
 
-subject to momentum saturation $|h_w| \le h_{\max}$, with $\dot{h}_w = 0$ when $h_w \ge h_{\max}$ and $\dot{h}_w > 0$, or $h_w \le -h_{\max}$ and $\dot{h}_w < 0$.
+subject to momentum saturation $|h_w| \le h_{\max}$, with $\dot{h}_w = 0$ when $h_w \ge h_{\max}$ and $\dot{h}_w > 0$, or $h_w \le -h_{\max}$ and $\dot{h}_w < 0$. A wheel held at its limit applies none of its commanded torque to the body; its rotor keeps a constant speed relative to the body. Momentum clipped at the end of a step is returned to the body rate, so the total angular momentum is conserved.
 
 For a **Magnetorquer** with unit dipole axis $\hat{\mathbf{a}}_m \in \mathbb{R}^3$ and dipole command $m$ saturated to $|m| \le m_{\max}$, the generated magnetic dipole $\mathbf{m} = m \, \hat{\mathbf{a}}_m$ interacts with the body-frame geomagnetic field $\mathbf{B}_b = R_{b \leftarrow i}(\mathbf{q}) \mathbf{B}_i$ to produce:
 
