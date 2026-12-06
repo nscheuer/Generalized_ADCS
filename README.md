@@ -77,7 +77,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     </td>
     <td width="50%" valign="top">
       <b>Model sensors and actuators</b><br>
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; noise and bias models for each.<br>
+      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; noise for each sensor and bias models for every sensor but the star tracker.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/index.html">Hardware API</a> · <a href="GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py">Example</a>
     </td>
   </tr>
