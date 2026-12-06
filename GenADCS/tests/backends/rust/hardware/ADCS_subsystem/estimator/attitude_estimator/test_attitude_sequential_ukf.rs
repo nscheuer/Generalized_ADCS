@@ -72,7 +72,7 @@ fn ukf_quaternion_mean_averages_symmetric_perturbations() {
 }
 
 #[test]
-fn ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout() {
+fn ukf_step_consumes_all_six_sensor_types_and_skips_nan() {
     let config = SensorConfig {
         code: vec![0, 1, 2, 3, 4, 5],
         orientation: vec![[1.0, 0.0, 0.0, 0.0]; 6],
@@ -159,36 +159,96 @@ fn ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout() {
     for j in 0..3 {
         assert!((w_nan[j] - w1[j]).abs() < 1e-14);
     }
+}
 
-    // FOV-boundary sigma-point dropout: fine sun with tight FOV and large covariance skips update.
-    let tight_fov_config = SensorConfig {
-        code: vec![4],
-        orientation: vec![[1.0, 0.0, 0.0, 0.0]],
-        misalignment: vec![[1.0, 0.0, 0.0, 0.0]],
-        bias: vec![[0.0; 6]],
-        noise_cholesky: vec![eye6(1e-3)],
-        normal: vec![[0.0, 0.0, 1.0]],
-        fov: vec![[0.05, 0.05]],
-        scalars: vec![[0.0; 3]],
-        enabled: vec![true],
-        offsets: vec![0],
-        reference: vec![[0.0, 0.0, 1.0]],
+#[test]
+fn ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
+    // Wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth) off boresight, outside
+    // the +-60 deg fields of view. Both readings exist, so both must be fused. Expected values
+    // come from an independent numpy UKF (textbook scaled unscented transform on the plain
+    // atan2 angle model), not from any GenADCS backend.
+    let fov60 = 1.0471975511965976;
+    let mut bias = vec![[0.0; 6]; 2];
+    bias[0][0] = 0.002;
+    bias[0][1] = -0.001;
+    let config = SensorConfig {
+        code: vec![4, 5],
+        orientation: vec![
+            [1.0, 0.0, 0.0, 0.0],
+            [0.7071067811865476, 0.0, -0.7071067811865475, 0.0],
+        ],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; 2],
+        bias,
+        noise_cholesky: vec![eye6(1e-3), eye6(2e-3)],
+        normal: vec![[0.0, 0.0, 1.0]; 2],
+        fov: vec![[fov60, fov60]; 2],
+        scalars: vec![[0.0; 3]; 2],
+        enabled: vec![true; 2],
+        offsets: vec![0, 2],
+        reference: vec![
+            [0.282216260515, 0.188144173677, 0.940720868384],
+            [0.960030721475, -0.240007680369, 0.144004608221],
+        ],
     };
-    let (q_fov, w_fov, _) = step(
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0; 3],
-        eye6(0.5),
-        [[0.0; 3]; 3],
-        0.0,
-        &[0.02, 0.02],
-        &tight_fov_config,
-        1.0,
-        2.0,
-        0.0,
-    )
-    .unwrap();
-    assert_eq!(q_fov, [1.0, 0.0, 0.0, 0.0]);
-    assert_eq!(w_fov, [0.0; 3]);
+    let q0 = [
+        0.986159102054,
+        -0.124427058713,
+        0.0867680470827,
+        -0.0669286074935,
+    ];
+    let w0 = [0.01, -0.02, 0.005];
+    let mut p0 = eye6(1e-4);
+    for i in 0..3 {
+        p0[i][i] = 0.25;
+    }
+    let psd = [[1e-8, 0.0, 0.0], [0.0, 1e-8, 0.0], [0.0, 0.0, 1e-8]];
+    let readings = [0.201171, 0.157416, -0.215663, -0.196876];
+    let (q1, w1, p1) = step(q0, w0, p0, psd, 1.0, &readings, &config, 1.0, 2.0, 0.0).unwrap();
+
+    let q_ref = [
+        0.999484281507,
+        -0.0319880367583,
+        -0.00224797723274,
+        0.00169797592265,
+    ];
+    let w_ref = [0.00992169259504, -0.0199221276038, 0.00494109476751];
+    #[rustfmt::skip]
+    let p_ref = [
+        [0.0705317568889, -0.000503417551062, 0.0141539127804, -2.82666152664e-05, 2.00522710584e-06, -3.24388950617e-06],
+        [-0.000503417551062, 0.017573306382, -0.00724530865686, 1.21587177107e-08, -6.7152025309e-06, 3.46846613331e-06],
+        [0.0141539127804, -0.00724530865686, 0.0153472874866, -5.9456995586e-06, 2.80296872875e-06, -5.82078080055e-06],
+        [-2.82666152664e-05, 1.21587177107e-08, -5.9456995586e-06, 9.99813564974e-05, -7.18818205711e-10, 1.40023035994e-09],
+        [2.00522710584e-06, -6.7152025309e-06, 2.80296872875e-06, -7.18818205711e-10, 9.99726360097e-05, -1.27865057735e-09],
+        [-3.24388950617e-06, 3.46846613331e-06, -5.82078080055e-06, 1.40023035994e-09, -1.27865057735e-09, 9.99723177827e-05],
+    ];
+    for i in 0..4 {
+        assert!((q1[i] - q_ref[i]).abs() < 1e-9, "q[{i}] = {}", q1[i]);
+    }
+    for i in 0..3 {
+        assert!((w1[i] - w_ref[i]).abs() < 1e-9, "w[{i}] = {}", w1[i]);
+    }
+    for i in 0..6 {
+        for j in 0..6 {
+            assert!(
+                (p1[i][j] - p_ref[i][j]).abs() < 1e-9,
+                "p[{i}][{j}] = {}",
+                p1[i][j]
+            );
+        }
+    }
+
+    // The reading is the gate: without fine readings the step is a prediction.
+    let (q_nan, _, p_nan) =
+        step(q0, w0, p0, psd, 1.0, &[f64::NAN; 4], &config, 1.0, 2.0, 0.0).unwrap();
+    let (q_pred, _, p_pred) = predict(q0, w0, p0, psd, 1.0, 1.0, 2.0, 0.0).unwrap();
+    for i in 0..4 {
+        assert!((q_nan[i] - q_pred[i]).abs() < 1e-13);
+    }
+    for i in 0..6 {
+        for j in 0..6 {
+            assert!((p_nan[i][j] - p_pred[i][j]).abs() < 1e-13);
+        }
+    }
 }
 
 #[test]
