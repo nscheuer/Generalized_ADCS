@@ -8,7 +8,7 @@ from typing import ClassVar
 import numpy as np
 from numba import njit
 
-from .allocator import ALLOC_QP, Allocator
+from .allocator import ALLOC_QP, Allocator, check_combined_sizes
 
 
 @njit(cache=True)
@@ -71,6 +71,7 @@ def allocate_qp(
 
     Returns ``(u_rw, u_mtq)``.
     """
+    check_combined_sizes(tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole)
     n_rw = a_rw.shape[1]
     n_mtq = a_mtq.shape[1]
     u_rw = np.zeros(n_rw, dtype=np.float64)

@@ -93,6 +93,7 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_lp(
     const Eigen::Ref<const Eigen::Vector3d> &b_body,
     const Eigen::Ref<const Eigen::VectorXd> &rw_max_torque,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole) {
+  check_combined_sizes(a_rw, a_mtq, rw_max_torque, mtq_max_dipole);
   const int n_rw = static_cast<int>(a_rw.cols());
   const int n_mtq = static_cast<int>(a_mtq.cols());
   Eigen::VectorXd u_rw = Eigen::VectorXd::Zero(n_rw);

@@ -575,6 +575,7 @@ if(BUILD_TESTING)
         allocators/test_linftyallocator
         allocators/test_lpallocator
         allocators/test_qpallocator
+        allocators/test_allocator_sizes
     )
         string(REPLACE "/" "_" ctrl_test_name "${ctrl_test}")
         add_executable(cpp_controllers_${ctrl_test_name}

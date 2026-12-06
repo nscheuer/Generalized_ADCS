@@ -81,3 +81,6 @@ mod test_lpallocator;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_qpallocator.rs"]
 mod test_qpallocator;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_allocator_sizes.rs"]
+mod test_allocator_sizes;
