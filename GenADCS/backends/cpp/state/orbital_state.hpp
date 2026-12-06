@@ -13,7 +13,7 @@ namespace omni {
 class EphemerisProvider {
 public:
   virtual ~EphemerisProvider() = default;
-  /// Return the position vector (in meters) of a celestial body at a given Julian date.
+  /// Return the Earth-centered position vector (in km) of a celestial body at a given TDB Julian date.
   virtual Vector3 position(int body_id, double julian_date) const = 0;
 };
 
@@ -23,12 +23,16 @@ struct OrbitalState {
   std::optional<Vector3> position;
   /// Optional Cartesian velocity vector in m/s.
   std::optional<Vector3> velocity;
-  /// Epoch Julian date.
+  /// Epoch Julian date (UTC).
   double julian_date;
   /// Optional ephemeris provider for celestial body queries.
   std::shared_ptr<const EphemerisProvider> ephemeris;
-  /// Cached celestial body positions keyed by body name.
+  /// Cached celestial body positions in meters keyed by body name.
   std::map<std::string, Vector3> body_positions;
+  /// Epoch Julian date the cached body positions were computed for.
+  double body_positions_julian_date;
+  /// Ephemeris provider the cached body positions were computed with.
+  std::shared_ptr<const EphemerisProvider> body_positions_ephemeris;
   /// Optional classical Keplerian orbital elements.
   std::optional<KeplerianElements> keplerian_elements;
 
@@ -42,7 +46,8 @@ struct OrbitalState {
   Vector3 cartesian_position() const;
   /// Return the Cartesian velocity vector in m/s.
   Vector3 cartesian_velocity() const;
-  /// Return the cached or ephemeris-computed position of a celestial body.
+  /// Return the Earth-centered position (in meters) of a celestial body at the state epoch.
+  /// The UTC epoch is converted to TDB for the ephemeris query; the cache is cleared when the epoch or ephemeris changes.
   Vector3 body_position(const std::string &cache_key, int body_id);
 };
 } // namespace omni

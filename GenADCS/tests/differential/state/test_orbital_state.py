@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 
 JD = 2451545.0
+# TDB - UTC at JD 2451545.0 UTC (skyfield): 32 leap seconds + 32.184 s - 0.1 ms.
+TDB_JD = JD + 64.18390426 / 86400.0
 
 
 class Ephemeris:
@@ -51,8 +53,12 @@ def test_ephemeris_results_and_cache_calls_agree(state_backends: Any) -> None:
         )
     for result in outputs[1:]:
         for current, reference in zip(result[:4], outputs[0][:4]):
-            np.testing.assert_array_equal(current, reference)
-        assert result[4] == outputs[0][4] == [(0, JD), (1, JD), (2, JD)]
+            np.testing.assert_allclose(current, reference, rtol=1e-13, atol=0)
+    for result in outputs:
+        # Every backend queries the ephemeris at TDB, not at the UTC epoch.
+        assert [body for body, _ in result[4]] == [0, 1, 2]
+        for _, date in result[4]:
+            assert date == pytest.approx(TDB_JD, rel=0, abs=1e-9)
 
 
 @pytest.mark.parametrize("date", [np.nan, np.inf])
