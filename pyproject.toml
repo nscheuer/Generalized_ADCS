@@ -102,6 +102,7 @@ exclude = ["GenADCS.tests*", "GenADCS.examples*"]
 [tool.setuptools.package-data]
 "GenADCS.kernels.environment.ephemeris.de421" = ["de421.bsp"]
 "GenADCS.kernels.environment.magnetic_field_model.chaos8" = ["*.shc"]
+"GenADCS.kernels.environment.magnetic_field_model.wmm" = ["*.COF"]
 "GenADCS.kernels.environment.magnetic_field_model.igrf14" = ["*.shc"]
 
 [tool.setuptools.exclude-package-data]

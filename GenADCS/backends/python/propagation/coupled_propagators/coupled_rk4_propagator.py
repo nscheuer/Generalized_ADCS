@@ -11,6 +11,9 @@ from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 impo
 from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
     igrf14_field_inertial_tesla,
 )
+from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
+    wmm_field_inertial_tesla,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_estimator,
@@ -79,6 +82,10 @@ def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: Senso
         if p.magnetic_kind == 1:
             refs[0] = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
+            )
+        elif p.magnetic_kind == 3:
+            refs[0] = wmm_field_inertial_tesla(
+                pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
         else:
             refs[0] = chaos8_field_inertial_tesla(

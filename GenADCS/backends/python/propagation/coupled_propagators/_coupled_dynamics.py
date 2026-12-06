@@ -52,6 +52,10 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
     IGRF14,
     igrf14_field_inertial_tesla,
 )
+from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
+    WMM,
+    wmm_field_inertial_tesla,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem import ReactionWheel, Thruster
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
     thruster_body_torque,
@@ -155,6 +159,10 @@ def _environment_conditions(
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
+            )
+        elif p.magnetic_kind == 3:
+            field = wmm_field_inertial_tesla(
+                position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
         else:
             field = chaos8_field_inertial_tesla(
@@ -536,8 +544,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
-    if residual_dipole and not isinstance(environment.magnetic_field, (IGRF14, CHAOS8)):
-        raise ValueError("compiled residual dipole requires IGRF14 or CHAOS8")
+    if residual_dipole and not isinstance(
+        environment.magnetic_field, (IGRF14, CHAOS8, WMM)
+    ):
+        raise ValueError("compiled residual dipole requires IGRF14, CHAOS8 or WMM")
 
     normals, arms, areas, coefficients = prepare_panels(geometry)
     for flag, model in (
@@ -582,7 +592,13 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         zonals[:] = zonal_model.zonal_coefficients
     magnetic = environment.magnetic_field
     magnetic_kind = (
-        1 if isinstance(magnetic, IGRF14) else 2 if isinstance(magnetic, CHAOS8) else 0
+        1
+        if isinstance(magnetic, IGRF14)
+        else 2
+        if isinstance(magnetic, CHAOS8)
+        else 3
+        if isinstance(magnetic, WMM)
+        else 0
     )
     dipole = residual_dipole_model.dipole_b if residual_dipole else np.zeros(3)
     ephemeris_segments = (
@@ -615,6 +631,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         magnetic_static_g = _prepared_array(magnetic, "_static_g")
         magnetic_static_h = _prepared_array(magnetic, "_static_h")
         magnetic_include_static = magnetic.include_static
+    elif isinstance(magnetic, WMM):
+        magnetic_times = _prepared_array(magnetic, "_epochs")
+        magnetic_g = _prepared_array(magnetic, "_g")
+        magnetic_h = _prepared_array(magnetic, "_h")
     mtqs = satellite.adcs.magnetorquers
     mtq_axes = np.ascontiguousarray(
         np.array([m.orientation for m in mtqs], dtype=np.float64).reshape((-1, 3))
