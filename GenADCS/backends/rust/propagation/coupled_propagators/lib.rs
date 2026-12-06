@@ -98,6 +98,9 @@ mod test_reference_attitude_propagator;
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_rk4_propagator.rs"]
 mod test_coupled_rk4_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_dop853_wheel_saturation.rs"]
+mod test_coupled_dop853_wheel_saturation;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_dop853_propagator.rs"]
 mod test_coupled_dop853_propagator;
 #[cfg(test)]
