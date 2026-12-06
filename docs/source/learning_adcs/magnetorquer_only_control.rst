@@ -29,7 +29,7 @@ field:
    \mathbf m=\frac{\mathbf B\times\boldsymbol\tau_{\mathrm{des}}}{\lVert\mathbf B\rVert^2}.
 
 The controller reads the field from a magnetometer, so the satellite carries
-one. See :doc:`../backends/hardware/controllers` and
+one. See :doc:`../backends/hardware/controllers/index` and
 :doc:`../backends/hardware/actuators`.
 
 The 4 kg 3U CubeSat has three magnetorquers along its body axes, 5 mA m² each,

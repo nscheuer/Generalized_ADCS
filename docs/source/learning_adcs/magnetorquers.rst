@@ -22,7 +22,7 @@ The cross product gives torque perpendicular to the field, so there is no
 instantaneous torque along :math:`\mathbf B^{\mathcal B}`.
 The simple ``BDot`` controller commands
 :math:`\mathbf m^{\mathcal B}=-K\dot{\mathbf B}^{\mathcal B}`
-to slow a tumbling spacecraft; see :doc:`../backends/hardware/controllers`.
+to slow a tumbling spacecraft; see :doc:`../backends/hardware/controllers/index`.
 The field changes along the orbit, so the available torque direction changes
 too.
 
