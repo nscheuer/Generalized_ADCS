@@ -7,6 +7,10 @@ use super::attitude_sequential_ukf::{
     AttitudeSequentialUKF,
 };
 use super::base::AttitudeEstimator;
+use super::test_attitude_sequential_ukf::{
+    nis_reference, rotated_prior, star_tracker_reading, star_trackers, ILL_CONDITIONED_D,
+    NIS_RESIDUALS,
+};
 
 fn eye6(scale: f64) -> [[f64; 6]; 6] {
     std::array::from_fn(|i| std::array::from_fn(|j| if i == j { scale } else { 0.0 }))
@@ -375,4 +379,38 @@ fn srukf_step_diagnostics_populates_96_element_layout_and_nees() {
             assert!((diag[i] - diag_ukf[i]).abs() < 1e-8, "mismatch at index {i}");
         }
     }
+}
+
+#[test]
+fn srukf_nis_on_ill_conditioned_prior_matches_high_precision_solve() {
+    let srukf = AttitudeSequentialSRUKF::new(
+        AttitudeEstimator::new(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            rotated_prior(ILL_CONDITIONED_D),
+            [[0.0; 3]; 3],
+            vec![],
+        )
+        .unwrap(),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let mut worst = 0.0_f64;
+    for eps in NIS_RESIDUALS {
+        let mut trial = srukf.clone();
+        let diag = step_diagnostics(
+            &mut trial,
+            0.0,
+            &star_tracker_reading(eps),
+            &star_trackers(&[1e-6]),
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        let exact = nis_reference(&diag[46..55], &diag[43..46], 3);
+        worst = worst.max((diag[55] - exact).abs() / exact);
+    }
+    assert!(worst < 5e-8, "NIS relative error {worst:e}");
 }

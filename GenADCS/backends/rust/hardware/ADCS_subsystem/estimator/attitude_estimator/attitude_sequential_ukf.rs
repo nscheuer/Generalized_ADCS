@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction, inverse_submatrix};
+use super::direction_correction::{direction_prediction, innovation_nis, ldlt_solve};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -440,15 +440,16 @@ fn correct_unscented(
         }
     }
 
-    let sinv = inverse_submatrix(p_zz, width).ok_or("innovation covariance is singular")?;
+    // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
+    let mut a_zz: Vec<f64> = (0..width * width)
+        .map(|k| p_zz[k / width][k % width])
+        .collect();
+    let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
+    ldlt_solve(&mut a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
         for b in 0..width {
-            let mut sum = 0.0;
-            for k in 0..width {
-                sum += p_xz[a][k] * sinv[k][b];
-            }
-            gain[a][b] = sum;
+            gain[a][b] = gain_t[b * 6 + a];
         }
     }
 
@@ -546,14 +547,7 @@ fn record_measurement_diagnostics(
             };
         }
     }
-    let sinv = inverse_submatrix(p_zz, width).ok_or("innovation covariance is singular")?;
-    let mut nis = 0.0;
-    for a in 0..width {
-        for b in 0..width {
-            nis += residual[a] * sinv[a][b] * residual[b];
-        }
-    }
-    out[55] = nis;
+    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };
