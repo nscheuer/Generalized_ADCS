@@ -7,6 +7,8 @@ truth bias ``b`` plus the scale-factor term ``f h``.
 
 from __future__ import annotations
 
+import importlib
+
 import numpy as np
 import pytest
 
@@ -402,3 +404,56 @@ def test_constellation_satellites_each_follow_their_bias_models(backend: str) ->
         assert np.mean(increments**2) == pytest.approx(
             sigma**2 * DT * EVERY, rel=5.0 * np.sqrt(2.0 / increments.size)
         )
+
+
+@pytest.mark.parametrize("backend", ("C", "Rust"))
+def test_post_hoc_sample_sensors_follows_the_bias_model(backend: str) -> None:
+    """The native post-hoc ``sample_sensors`` (Python has none) advances the model."""
+    rate, initial, fraction, sigma, count = 2e-6, 1e-3, 0.05, 1e-5, 100
+    model = Bias(initial, drift_rate=rate, scale_factor_error=fraction)
+    sensors = [_gyro(model)] + [_gyro(RandomWalkBias(sigma)) for _ in range(count)]
+    satellite = Satellite(
+        geometry=SatelliteGeometry(
+            mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=[]
+        ),
+        adcs=ADCSSubsystem(sensors=sensors, N=EVERY),
+    )
+    environment, dynamics = Environment(), DynamicsConfig(forces=[], torques=[])
+    times = np.arange(0.0, 100.0 + DT / 2, DT)  # rows between sensor ticks are skipped
+    states = np.zeros((times.size, 13))
+    states[:, 0] = 1.0
+    states[:, 4:7] = (0.01, -0.02, 0.03)
+    states[:, 7], states[:, 11] = 6_878_137.0, 7_612.6
+    interval = DT * EVERY
+    package = "cpp" if backend == "C" else "rust"
+    base = f"GenADCS.backends.{package}.propagation.coupled_propagators"
+    sample = importlib.import_module(f"{base}._coupled").sample_sensors
+    prepare = importlib.import_module(f"{base}._coupled_dynamics")._prepare
+    runtime = prepare(satellite, environment, dynamics)
+    if backend == "C":
+        from GenADCS.backends.cpp.simulate import _as_cpp_adcs
+
+        adcs = _as_cpp_adcs(satellite.adcs)
+        rows = sample(times, states, 2_461_000.5, interval, runtime, adcs, 7)
+    else:
+        rows = sample(
+            times, states, 2_461_000.5, interval, runtime, sensors, environment, 7
+        )
+    reading = np.asarray(rows["gyroscope_reading"], dtype=float)
+    clean = np.asarray(rows["gyroscope_clean"], dtype=float)
+    ticks = np.isfinite(reading[:, 0])
+    np.testing.assert_array_equal(
+        ticks, np.isclose(times / interval, np.round(times / interval))
+    )
+    error, clean = (reading - clean)[ticks], clean[ticks]
+    np.testing.assert_allclose(
+        error[:, :3],
+        initial + rate * times[ticks, None] + fraction * clean[:, :3],
+        atol=1e-10,
+    )
+    walks = error[:, 3:]
+    assert np.abs(walks[0]).max() < 1e-10  # the first sample uses the initial bias
+    increments = np.diff(walks, axis=0)
+    assert np.mean(increments**2) == pytest.approx(
+        sigma**2 * interval, rel=5.0 * np.sqrt(2.0 / increments.size)
+    )

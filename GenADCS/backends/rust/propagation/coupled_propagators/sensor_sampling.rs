@@ -2,7 +2,8 @@
 use super::{
     sensor_kernels as k,
     simulation_sampling::{
-        EstimateState, SensorSpec, SimulationSampler, SENSOR_CLASSES, SENSOR_NAMES, SENSOR_WIDTH,
+        advance_biases, scaled_bias, EstimateState, SensorSpec, SimulationSampler, SENSOR_CLASSES,
+        SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -66,6 +67,95 @@ fn extract_augmented_runtime_state(
     })
 }
 
+/// Read one sensor's configuration for the in-loop and post-hoc samplers.
+fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpec> {
+    let mut c = SensorSpec {
+        kind,
+        offset,
+        enabled: s.getattr("enabled")?.extract()?,
+        ori: [1., 0., 0., 0.],
+        mis: [1., 0., 0., 0.],
+        bias: [0.; 6],
+        bias_drift: [0.; 6],
+        bias_std: [0.; 6],
+        bias_lower: [f64::NEG_INFINITY; 6],
+        bias_upper: [f64::INFINITY; 6],
+        bias_scale: [0.; 6],
+        chol: [[0.; 6]; 6],
+        normal: [0.; 3],
+        fov: [0.; 2],
+        saturation: f64::INFINITY,
+        sensitivity: 0.,
+        std: 0.,
+    };
+    // The truth bias model, when the sensor has one; `bias` stays the
+    // current value read below, which is also what the estimator is told.
+    if kind != 2 && s.hasattr("bias_model")? {
+        let model = s.getattr("bias_model")?;
+        let (lower, upper): (&PyAny, &PyAny) = model.getattr("bounds")?.extract()?;
+        let width = SENSOR_WIDTH[kind];
+        for (target, source) in [
+            (&mut c.bias_drift, model.getattr("drift_rate")?),
+            (&mut c.bias_std, model.getattr("std_bias")?),
+            (&mut c.bias_lower, lower),
+            (&mut c.bias_upper, upper),
+            (&mut c.bias_scale, model.getattr("scale_factor_error")?),
+        ] {
+            let values: Vec<f64> = py
+                .import("numpy")?
+                .call_method1("asarray", (source, "float64"))?
+                .call_method0("ravel")?
+                .call_method0("tolist")?
+                .extract()?;
+            if values.len() != width {
+                return Err(PyValueError::new_err("invalid sensor bias model"));
+            }
+            target[..width].copy_from_slice(&values);
+        }
+    }
+    if kind != 6 {
+        c.ori = array(py, s, "orientation")?;
+        c.mis = array(py, s, "misalignment")?;
+    }
+    if kind == 3 {
+        c.normal = array(py, s, "normal")?;
+        c.bias[0] = s.getattr("bias")?.extract()?;
+        c.sensitivity = s.getattr("sensitivity")?.extract()?;
+        c.std = s.getattr("noise_std")?.extract()?;
+    } else {
+        let l: Vec<Vec<f64>> = s
+            .getattr("noise_cholesky")?
+            .call_method0("tolist")?
+            .extract()?;
+        let width = if kind == 2 { 3 } else { SENSOR_WIDTH[kind] };
+        if l.len() != width || l.iter().any(|r| r.len() != width) {
+            return Err(PyValueError::new_err("invalid sensor noise matrix"));
+        }
+        for i in 0..width {
+            for j in 0..width {
+                c.chol[i][j] = l[i][j];
+            }
+        }
+        if kind != 2 {
+            let b: Vec<f64> = s.getattr("bias")?.call_method0("tolist")?.extract()?;
+            if b.len() != width {
+                return Err(PyValueError::new_err("invalid sensor bias"));
+            }
+            c.bias[..width].copy_from_slice(&b);
+        }
+    }
+    if [0, 1, 3, 7].contains(&kind) {
+        c.saturation = s.getattr("saturation_value")?.extract()?;
+    }
+    if kind == 2 || kind == 3 {
+        c.fov[0] = s.getattr("fov_half_angle")?.extract()?;
+    }
+    if kind == 4 || kind == 5 {
+        c.fov = array(py, s, "fov_half_angles")?;
+    }
+    Ok(c)
+}
+
 pub(super) fn build_sampler_and_runtime(
     py: Python<'_>,
     epoch: f64,
@@ -86,92 +176,8 @@ pub(super) fn build_sampler_and_runtime(
             .iter()
             .position(|x| *x == name)
             .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        let mut c = SensorSpec {
-            kind,
-            offset: counts[kind],
-            enabled: s.getattr("enabled")?.extract()?,
-            ori: [1., 0., 0., 0.],
-            mis: [1., 0., 0., 0.],
-            bias: [0.; 6],
-            bias_drift: [0.; 6],
-            bias_std: [0.; 6],
-            bias_lower: [f64::NEG_INFINITY; 6],
-            bias_upper: [f64::INFINITY; 6],
-            bias_scale: [0.; 6],
-            chol: [[0.; 6]; 6],
-            normal: [0.; 3],
-            fov: [0.; 2],
-            saturation: f64::INFINITY,
-            sensitivity: 0.,
-            std: 0.,
-        };
+        specs.push(sensor_spec(py, s, kind, counts[kind])?);
         counts[kind] += SENSOR_WIDTH[kind];
-        // The truth bias model, when the sensor has one; `bias` stays the
-        // current value read below, which is also what the estimator is told.
-        if kind != 2 && s.hasattr("bias_model")? {
-            let model = s.getattr("bias_model")?;
-            let (lower, upper): (&PyAny, &PyAny) = model.getattr("bounds")?.extract()?;
-            let width = SENSOR_WIDTH[kind];
-            for (target, source) in [
-                (&mut c.bias_drift, model.getattr("drift_rate")?),
-                (&mut c.bias_std, model.getattr("std_bias")?),
-                (&mut c.bias_lower, lower),
-                (&mut c.bias_upper, upper),
-                (&mut c.bias_scale, model.getattr("scale_factor_error")?),
-            ] {
-                let values: Vec<f64> = py
-                    .import("numpy")?
-                    .call_method1("asarray", (source, "float64"))?
-                    .call_method0("ravel")?
-                    .call_method0("tolist")?
-                    .extract()?;
-                if values.len() != width {
-                    return Err(PyValueError::new_err("invalid sensor bias model"));
-                }
-                target[..width].copy_from_slice(&values);
-            }
-        }
-        if kind != 6 {
-            c.ori = array(py, s, "orientation")?;
-            c.mis = array(py, s, "misalignment")?;
-        }
-        if kind == 3 {
-            c.normal = array(py, s, "normal")?;
-            c.bias[0] = s.getattr("bias")?.extract()?;
-            c.sensitivity = s.getattr("sensitivity")?.extract()?;
-            c.std = s.getattr("noise_std")?.extract()?;
-        } else {
-            let l: Vec<Vec<f64>> = s
-                .getattr("noise_cholesky")?
-                .call_method0("tolist")?
-                .extract()?;
-            let width = if kind == 2 { 3 } else { SENSOR_WIDTH[kind] };
-            if l.len() != width || l.iter().any(|r| r.len() != width) {
-                return Err(PyValueError::new_err("invalid sensor noise matrix"));
-            }
-            for i in 0..width {
-                for j in 0..width {
-                    c.chol[i][j] = l[i][j];
-                }
-            }
-            if kind != 2 {
-                let b: Vec<f64> = s.getattr("bias")?.call_method0("tolist")?.extract()?;
-                if b.len() != width {
-                    return Err(PyValueError::new_err("invalid sensor bias"));
-                }
-                c.bias[..width].copy_from_slice(&b);
-            }
-        }
-        if [0, 1, 3, 7].contains(&kind) {
-            c.saturation = s.getattr("saturation_value")?.extract()?;
-        }
-        if kind == 2 || kind == 3 {
-            c.fov[0] = s.getattr("fov_half_angle")?.extract()?;
-        }
-        if kind == 4 || kind == 5 {
-            c.fov = array(py, s, "fov_half_angles")?;
-        }
-        specs.push(c);
     }
     let estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
@@ -463,20 +469,6 @@ const CLASSES: [&str; 8] = [
     "Accelerometer",
 ];
 const WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
-struct Sensor {
-    kind: usize,
-    offset: usize,
-    enabled: bool,
-    ori: [f64; 4],
-    mis: [f64; 4],
-    bias: [f64; 6],
-    chol: [[f64; 6]; 6],
-    normal: [f64; 3],
-    fov: [f64; 2],
-    saturation: f64,
-    sensitivity: f64,
-    std: f64,
-}
 fn array<const N: usize>(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<[f64; N]> {
     let a: Vec<f64> = py
         .import("numpy")?
@@ -536,62 +528,8 @@ pub fn sample_sensors(
             .iter()
             .position(|x| *x == name)
             .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        let mut c = Sensor {
-            kind,
-            offset: counts[kind],
-            enabled: s.getattr("enabled")?.extract()?,
-            ori: [1., 0., 0., 0.],
-            mis: [1., 0., 0., 0.],
-            bias: [0.; 6],
-            chol: [[0.; 6]; 6],
-            normal: [0.; 3],
-            fov: [0.; 2],
-            saturation: f64::INFINITY,
-            sensitivity: 0.,
-            std: 0.,
-        };
+        config.push(sensor_spec(py, s, kind, counts[kind])?);
         counts[kind] += WIDTH[kind];
-        if kind != 6 {
-            c.ori = array(py, s, "orientation")?;
-            c.mis = array(py, s, "misalignment")?;
-        }
-        if kind == 3 {
-            c.normal = array(py, s, "normal")?;
-            c.bias[0] = s.getattr("bias")?.extract()?;
-            c.sensitivity = s.getattr("sensitivity")?.extract()?;
-            c.std = s.getattr("noise_std")?.extract()?;
-        } else {
-            let l: Vec<Vec<f64>> = s
-                .getattr("noise_cholesky")?
-                .call_method0("tolist")?
-                .extract()?;
-            let width = if kind == 2 { 3 } else { WIDTH[kind] };
-            if l.len() != width || l.iter().any(|r| r.len() != width) {
-                return Err(PyValueError::new_err("invalid sensor noise matrix"));
-            }
-            for i in 0..width {
-                for j in 0..width {
-                    c.chol[i][j] = l[i][j];
-                }
-            }
-            if kind != 2 {
-                let b: Vec<f64> = s.getattr("bias")?.call_method0("tolist")?.extract()?;
-                if b.len() != width {
-                    return Err(PyValueError::new_err("invalid sensor bias"));
-                }
-                c.bias[..width].copy_from_slice(&b);
-            }
-        }
-        if [0, 1, 3, 7].contains(&kind) {
-            c.saturation = s.getattr("saturation_value")?.extract()?;
-        }
-        if kind == 2 || kind == 3 {
-            c.fov[0] = s.getattr("fov_half_angle")?.extract()?;
-        }
-        if kind == 4 || kind == 5 {
-            c.fov = array(py, s, "fov_half_angles")?;
-        }
-        config.push(c);
     }
     enum EstimateState {
         Mekf(super::base::AttitudeEstimator),
@@ -822,10 +760,21 @@ pub fn sample_sensors(
                     )
                 })
                 .collect();
+            let mut bias_time: Option<f64> = None;
             for (row, (&time, y)) in times.iter().zip(&states).enumerate() {
                 let tick = (time / interval).round();
                 if (time / interval - tick).abs() > 1e-9 {
                     continue;
+                }
+                // Truth bias models advance once per sample, as in
+                // SimulationSampler and the C++ sampler.
+                match bias_time {
+                    None => bias_time = Some(time),
+                    Some(previous) if time > previous => {
+                        advance_biases(&mut config, seed, tick as u64, time - previous)?;
+                        bias_time = Some(time);
+                    }
+                    Some(_) => {}
                 }
                 let jd = epoch + time / 86400.;
                 let q = [y[0], y[1], y[2], y[3]];
@@ -908,7 +857,8 @@ pub fn sample_sensors(
                     let draw =
                         philox_native::philox::standard_normals(seed, tick as u64, index as u32, 6);
                     let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
-                    let b = [s.bias[0], s.bias[1], s.bias[2]];
+                    let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
+                    let b = [bias[0], bias[1], bias[2]];
                     let z = Some([draw[0], draw[1], draw[2]]);
                     for noisy in [false, true] {
                         let value: Vec<f64> = match kind {
@@ -945,7 +895,7 @@ pub fn sample_sensors(
                                 mis,
                                 s.normal,
                                 s.sensitivity,
-                                s.bias[0],
+                                bias[0],
                                 s.std,
                                 s.saturation,
                                 noisy,
@@ -957,7 +907,7 @@ pub fn sample_sensors(
                                 q,
                                 ori,
                                 mis,
-                                [s.bias[0], s.bias[1]],
+                                [bias[0], bias[1]],
                                 [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
                                 noisy,
                                 noisy,
@@ -968,7 +918,7 @@ pub fn sample_sensors(
                                 .map(|i| {
                                     let base = if i < 3 { pos[i] } else { vel[i - 3] };
                                     if noisy {
-                                        base + s.bias[i]
+                                        base + bias[i]
                                             + (0..6).map(|j| s.chol[i][j] * draw[j]).sum::<f64>()
                                     } else {
                                         base

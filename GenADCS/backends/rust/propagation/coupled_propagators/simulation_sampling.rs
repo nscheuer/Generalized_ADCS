@@ -49,6 +49,124 @@ pub struct SensorSpec {
     pub std: f64,
 }
 
+/// Advance each sensor's truth bias by `dt` seconds of drift and random walk.
+/// The draw for sensor i is keyed (seed, tick, BIAS_STREAM + i), as in Python
+/// and C++. Sensors without drift or random walk are left alone.
+pub(super) fn advance_biases(
+    specs: &mut [SensorSpec],
+    seed: u64,
+    tick: u64,
+    dt: f64,
+) -> Result<(), String> {
+    for (index, s) in specs.iter_mut().enumerate() {
+        if s.bias_drift.iter().chain(&s.bias_std).all(|x| *x == 0.0) {
+            continue;
+        }
+        let draw = philox_native::philox::standard_normals(
+            seed,
+            tick,
+            bias_native::bias::BIAS_STREAM + index as u32,
+            6,
+        );
+        let advanced = bias_native::bias::advance_bias(
+            &s.bias,
+            &s.bias_drift,
+            &s.bias_std,
+            &s.bias_lower,
+            &s.bias_upper,
+            dt,
+            &draw,
+        )?;
+        s.bias.copy_from_slice(&advanced);
+    }
+    Ok(())
+}
+
+/// Current truth bias plus the scale-factor error of the unsaturated,
+/// bias-free ideal value h, so that the reading is (1 + f) h + b.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scaled_bias(
+    s: &SensorSpec,
+    w: [f64; 3],
+    q: [f64; 4],
+    field: [f64; 3],
+    specific: [f64; 3],
+    sun_dir: [f64; 3],
+    sun: [f64; 3],
+    earth: [f64; 3],
+    pos: [f64; 3],
+    vel: [f64; 3],
+) -> [f64; 6] {
+    let mut bias = s.bias;
+    if s.bias_scale.iter().all(|f| *f == 0.0) {
+        return bias;
+    }
+    let (kind, ori, mis) = (s.kind, s.ori, s.mis);
+    let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
+    let mut ideal = [0.0; 6];
+    match kind {
+        0 => ideal[..3].copy_from_slice(&k::rate_measurement(
+            w,
+            ori,
+            mis,
+            [0.0; 3],
+            l,
+            f64::INFINITY,
+            false,
+            false,
+            None,
+        )),
+        1 | 7 => ideal[..3].copy_from_slice(&k::vector_measurement(
+            if kind == 1 { field } else { specific },
+            q,
+            ori,
+            mis,
+            [0.0; 3],
+            l,
+            f64::INFINITY,
+            false,
+            false,
+            None,
+        )),
+        3 => {
+            ideal[0] = k::scalar_sun_measurement(
+                sun_dir,
+                q,
+                ori,
+                mis,
+                s.normal,
+                s.sensitivity,
+                0.0,
+                s.std,
+                f64::INFINITY,
+                false,
+                false,
+                None,
+            )
+        }
+        4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
+            if kind == 4 { sun } else { earth },
+            q,
+            ori,
+            mis,
+            [0.0; 2],
+            [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
+            false,
+            false,
+            None,
+        )),
+        6 => {
+            ideal[..3].copy_from_slice(&pos);
+            ideal[3..].copy_from_slice(&vel);
+        }
+        _ => {}
+    }
+    for i in 0..6 {
+        bias[i] += s.bias_scale[i] * ideal[i];
+    }
+    bias
+}
+
 #[derive(Clone, Debug)]
 pub enum EstimateState {
     Mekf(super::base::AttitudeEstimator),
@@ -249,27 +367,7 @@ impl SimulationSampler {
         match self.bias_time {
             None => self.bias_time = Some(time),
             Some(previous) if time > previous => {
-                for (index, s) in self.specs.iter_mut().enumerate() {
-                    if s.bias_drift.iter().chain(&s.bias_std).all(|x| *x == 0.0) {
-                        continue;
-                    }
-                    let draw = philox_native::philox::standard_normals(
-                        self.seed,
-                        tick,
-                        bias_native::bias::BIAS_STREAM + index as u32,
-                        6,
-                    );
-                    let advanced = bias_native::bias::advance_bias(
-                        &s.bias,
-                        &s.bias_drift,
-                        &s.bias_std,
-                        &s.bias_lower,
-                        &s.bias_upper,
-                        time - previous,
-                        &draw,
-                    )?;
-                    s.bias.copy_from_slice(&advanced);
-                }
+                advance_biases(&mut self.specs, self.seed, tick, time - previous)?;
                 self.bias_time = Some(time);
             }
             Some(_) => {}
@@ -365,70 +463,7 @@ impl SimulationSampler {
             let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
             // Scale-factor error acts on the unsaturated ideal value h, so
             // the reading is (1 + f) h + b.
-            let mut bias = s.bias;
-            if s.bias_scale.iter().any(|f| *f != 0.0) {
-                let mut ideal = [0.0; 6];
-                match kind {
-                    0 => ideal[..3].copy_from_slice(&k::rate_measurement(
-                        w,
-                        ori,
-                        mis,
-                        [0.0; 3],
-                        l,
-                        f64::INFINITY,
-                        false,
-                        false,
-                        None,
-                    )),
-                    1 | 7 => ideal[..3].copy_from_slice(&k::vector_measurement(
-                        if kind == 1 { field } else { specific },
-                        q,
-                        ori,
-                        mis,
-                        [0.0; 3],
-                        l,
-                        f64::INFINITY,
-                        false,
-                        false,
-                        None,
-                    )),
-                    3 => {
-                        ideal[0] = k::scalar_sun_measurement(
-                            sun_dir,
-                            q,
-                            ori,
-                            mis,
-                            s.normal,
-                            s.sensitivity,
-                            0.0,
-                            s.std,
-                            f64::INFINITY,
-                            false,
-                            false,
-                            None,
-                        )
-                    }
-                    4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
-                        if kind == 4 { sun } else { earth },
-                        q,
-                        ori,
-                        mis,
-                        [0.0; 2],
-                        [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
-                        false,
-                        false,
-                        None,
-                    )),
-                    6 => {
-                        ideal[..3].copy_from_slice(&pos);
-                        ideal[3..].copy_from_slice(&vel);
-                    }
-                    _ => {}
-                }
-                for i in 0..6 {
-                    bias[i] += s.bias_scale[i] * ideal[i];
-                }
-            }
+            let bias = scaled_bias(s, w, q, field, specific, sun_dir, sun, earth, pos, vel);
             let b = [bias[0], bias[1], bias[2]];
             let z = Some([draw[0], draw[1], draw[2]]);
             for noisy in [false, true] {
@@ -498,8 +533,7 @@ impl SimulationSampler {
                         for i in 0..6 {
                             let base = if i < 3 { pos[i] } else { vel[i - 3] };
                             dest[s.offset + i] = if noisy {
-                                base + bias[i]
-                                    + (0..6).map(|j| s.chol[i][j] * draw[j]).sum::<f64>()
+                                base + bias[i] + (0..6).map(|j| s.chol[i][j] * draw[j]).sum::<f64>()
                             } else {
                                 base
                             };
