@@ -180,6 +180,8 @@ class _AugmentedUKFBase(AttitudeEstimator):
         n_bias = 0
         for idx, sensor in enumerate(sensor_list):
             if getattr(sensor, "estimate_bias", False):
+                if type(sensor).__name__ == "AutonomousStarTracker":
+                    raise ValueError("AutonomousStarTracker has no bias states; set estimate_bias=False")
                 w = bias_widths.get(type(sensor).__name__, 0)
                 if w > 0:
                     sensor_bias_map[idx, 0] = n_bias

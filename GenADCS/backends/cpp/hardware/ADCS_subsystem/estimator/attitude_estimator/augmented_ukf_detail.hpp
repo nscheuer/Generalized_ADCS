@@ -689,6 +689,10 @@ inline AugmentedConfig build_augmented_config_impl(
   Eigen::Index n_bias = 0;
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     if (sensors[static_cast<std::size_t>(i)].estimate_bias) {
+      if (sensors[static_cast<std::size_t>(i)].code == 2) {
+        throw std::invalid_argument(
+            "AutonomousStarTracker has no bias states; set estimate_bias=False");
+      }
       const int w =
           sensor_bias_width(sensors[static_cast<std::size_t>(i)].code);
       if (w > 0) {
