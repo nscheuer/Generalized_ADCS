@@ -91,7 +91,10 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
           if (!s.enabled) {
             return;
           }
-          s.seed = seed + i;
+          // Noise of sensor i at this tick is Philox(seed; tick, i, block),
+          // as in Python and Rust.
+          s.seed = seed;
+          s.random_stream = static_cast<std::uint32_t>(i);
           s.random_tick = static_cast<std::uint64_t>(tick);
           auto store = [&](const auto &a, const auto &b) {
             auto &clean =

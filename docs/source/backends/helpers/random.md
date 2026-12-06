@@ -10,6 +10,8 @@ $$
 z_1 = \sqrt{-2 \ln u_1} \cos(2\pi u_2), \qquad z_2 = \sqrt{-2 \ln u_1} \sin(2\pi u_2).
 $$
 
+In `simulate()`, the seed is the key, and the noise of the sensor at position $i$ of `adcs.sensors` at subsystem tick $t$ uses the counter $(t, i, \text{block})$. A disabled sensor keeps its position. All three backends use this layout, so the same seed gives the same readings on each backend, and runs with different seeds do not reuse each other's noise.
+
 ## API Reference
 
 ::::{tab-set}

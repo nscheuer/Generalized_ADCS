@@ -35,6 +35,9 @@ struct CoarseSunSensor {
       fov_half_angle;
   bool enabled = true;
   bool estimate_bias = false;
+  // Philox counter word for the noise draw; simulate() sets it to the
+  // sensor's list position.
+  std::uint32_t random_stream = 0x40000000U;
   std::uint64_t seed = 0, random_tick = 0;
 
 private:

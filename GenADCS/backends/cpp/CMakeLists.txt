@@ -886,6 +886,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/attitude_propagators/test_rk4_attitude_propagator.cpp")
     target_link_libraries(cpp_test_rk4_attitude_propagator PRIVATE separate_propagation_native)
     add_test(NAME cpp_rk4_attitude_propagator COMMAND cpp_test_rk4_attitude_propagator)
+    add_executable(cpp_test_sensor_sampling_noise
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_noise.cpp")
+    target_link_libraries(cpp_test_sensor_sampling_noise PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_sampling_noise COMMAND cpp_test_sensor_sampling_noise)
     add_executable(cpp_test_uncoupled
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_uncoupled.cpp")
     target_link_libraries(cpp_test_uncoupled PRIVATE separate_propagation_native)

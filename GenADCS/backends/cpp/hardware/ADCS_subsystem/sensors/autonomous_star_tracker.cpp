@@ -41,7 +41,7 @@ AutonomousStarTracker::noiseless_biased_measurement(const Q &q) const {
 AutonomousStarTracker::Q
 AutonomousStarTracker::noisy_biasfree_measurement(const Q &attitude) {
   const auto draws = omni::helpers::random::standard_normals(
-      seed, random_tick++, 0x40000000U, 3);
+      seed, random_tick++, random_stream, 3);
   V eta{};
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j <= i; ++j) {
