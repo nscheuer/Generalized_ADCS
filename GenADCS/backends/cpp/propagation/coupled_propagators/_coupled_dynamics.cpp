@@ -31,10 +31,16 @@ void Runtime::initialize_models() {
   }
 }
 void project(Vector &y, const Runtime &r) {
+  // Momentum clipped from a wheel goes to the body rate, so J w + sum a h is
+  // unchanged.
+  V clipped = V::Zero();
   for (Eigen::Index i = 0; i < r.wheel_max_momentum.size(); ++i) {
+    const double momentum = y[13 + i];
     y[13 + i] = std::clamp(y[13 + i], -r.wheel_max_momentum[i],
                            r.wheel_max_momentum[i]);
+    clipped += r.wheel_axes.row(i).transpose() * (momentum - y[13 + i]);
   }
+  y.segment<3>(4) += r.inverse_inertia * clipped;
 }
 Vector derivative(const Vector &y, double jd, const Runtime &r) {
 
