@@ -70,4 +70,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
     int record_every, std::set<std::string> fields,
     bool progress = false, std::size_t chunk_steps = 500);
+/// Indices of the rows that end a whole step k = round(t / dt) with k a multiple of every.
+std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
+                                        int every);
 } // namespace omni::propagation

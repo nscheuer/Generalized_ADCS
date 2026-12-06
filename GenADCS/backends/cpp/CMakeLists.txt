@@ -904,6 +904,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_bias.cpp")
     target_link_libraries(cpp_test_sensor_sampling_bias PRIVATE separate_propagation_native)
     add_test(NAME cpp_sensor_sampling_bias COMMAND cpp_test_sensor_sampling_bias)
+    add_executable(cpp_test_recorded_rows
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_recorded_rows.cpp")
+    target_link_libraries(cpp_test_recorded_rows PRIVATE separate_propagation_native)
+    add_test(NAME cpp_recorded_rows COMMAND cpp_test_recorded_rows)
     add_executable(cpp_test_coupled_rk4_propagator
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_rk4_propagator.cpp")
     target_link_libraries(cpp_test_coupled_rk4_propagator PRIVATE separate_propagation_native)

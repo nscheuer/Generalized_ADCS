@@ -103,13 +103,20 @@ SeparateTrajectory integrate_uncoupled(
 
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
-    if (rk4)
-      state = rk4_attitude_step(state,
-          initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-          step_dt, *runtime);
     Eigen::Vector3d next_velocity;
     const Eigen::Vector3d next_position = keplerian_position_velocity_step(
         state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
+    if (rk4) {
+      // Each attitude RK4 stage sees the Keplerian orbit at its own stage time.
+      Eigen::Vector3d mid_velocity;
+      const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
+          state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
+          mid_velocity);
+      state = rk4_attitude_step_on_orbit(state,
+          initial_julian_date + static_cast<double>(step) * dt / 86400.0,
+          step_dt, *runtime, mid_position, mid_velocity, next_position,
+          next_velocity);
+    }
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
     const double elapsed = std::min(static_cast<double>(step + 1) * dt, tf);
@@ -210,14 +217,19 @@ SeparateTrajectory integrate_separate_rk4(
   }
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
-    // Match the Python split step: attitude uses this step's starting orbit,
-    // then Keplerian propagation advances the orbit for the next step.
-    state = rk4_attitude_step(
-        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-        step_dt, runtime);
+    // Match the Python split step: Keplerian propagation advances the orbit,
+    // and each attitude RK4 stage sees that orbit at its own stage time.
     Eigen::Vector3d next_velocity;
     const Eigen::Vector3d next_position = keplerian_position_velocity_step(
         state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
+    Eigen::Vector3d mid_velocity;
+    const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
+        state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
+        mid_velocity);
+    state = rk4_attitude_step_on_orbit(
+        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0,
+        step_dt, runtime, mid_position, mid_velocity, next_position,
+        next_velocity);
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
 
@@ -567,5 +579,26 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     out.emplace_back(times, std::move(mat), std::move(samplers[s].output));
   }
   return out;
+}
+
+// The step index is an integer, so the selection keeps its resolution on long
+// runs. A row ends step k when its time is k * dt within the relative 1e-12
+// that decides a tf remainder step, so only a final row off the step grid is
+// left out.
+std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
+                                        int every) {
+  if (!std::isfinite(dt) || dt <= 0 || every < 1)
+    throw std::invalid_argument("dt must be positive and every a positive integer");
+  std::vector<Eigen::Index> rows;
+  rows.reserve(static_cast<std::size_t>(times.size()));
+  for (Eigen::Index row = 0; row < times.size(); ++row) {
+    const double time = times[row];
+    const long long step = std::llround(time / dt);
+    if (step % every == 0 &&
+        std::abs(time - static_cast<double>(step) * dt) <=
+            1e-12 * std::max(1.0, std::abs(time)))
+      rows.push_back(row);
+  }
+  return rows;
 }
 } // namespace omni::propagation

@@ -123,7 +123,8 @@ def simulate_constellation(
             has_ctrl = getattr(adcs, "controller", None) is not None
             has_adcs_sm = getattr(adcs, "state_machine", None) is not None
             obc = getattr(sat, "obc", None)
-            has_obc = obc is not None
+            # An OBC without a state machine has no modes and takes no part in the loop.
+            has_obc = obc is not None and getattr(obc, "state_machine", None) is not None
             eff_sensor_every = sensor_n if (has_sensor or est is not None or has_ctrl or has_adcs_sm or has_obc) else 0
             if has_sensor or est is not None or has_ctrl or has_adcs_sm:
                 stride = math.gcd(stride, sensor_n)
@@ -158,12 +159,12 @@ def simulate_constellation(
             mu=mu,
         )
 
-        interval = dt * resultsformat.N
+        from ._simulate import recorded_rows
         sat_results: dict[str, SatelliteResult] = {}
         for i, ((sat, dyn), (times, vectors, sensor_rows)) in enumerate(zip(zip(sat_list, dyn_list), raw_results)):
             times_arr = np.asarray(times, dtype=float)
             vectors_arr = np.asarray(vectors, dtype=float)
-            on_grid = np.abs(times_arr / interval - np.round(times_arr / interval)) < 1e-9
+            on_grid = recorded_rows(times_arr, dt, resultsformat.N)
             s_rows = {name: np.asarray(values)[on_grid] for name, values in sensor_rows.items()} if sensor_rows else None
             single = (
                 record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "Rust")

@@ -56,7 +56,11 @@ For nadir, along-track, or Sun-pointing modes, the body triad $\{\hat{\mathbf{b}
 
 .. cpp:function:: Vector rk4_attitude_step(const Vector &state, double julian_date, double step_seconds, const Runtime &runtime)
 
-   Advance attitude and wheel states by one fixed RK4 step.
+   Advance attitude and wheel states by one fixed RK4 step with the orbit frozen at the input state.
+
+.. cpp:function:: Vector rk4_attitude_step_on_orbit(const Vector &state, double julian_date, double step_seconds, const Runtime &runtime, const Eigen::Vector3d &mid_position, const Eigen::Vector3d &mid_velocity, const Eigen::Vector3d &end_position, const Eigen::Vector3d &end_velocity)
+
+   Advance attitude and wheel states by one fixed RK4 step with the orbit given at the stage times: the input state at stage 1, the midpoint orbit at stages 2 and 3, and the end orbit at stage 4. The split solver uses this step.
 
 .. cpp:function:: Trajectory integrate_attitude_rk4(Vector state, double julian_date, double step_seconds, double final_seconds, const Runtime &runtime, std::size_t record_every = 1)
 
