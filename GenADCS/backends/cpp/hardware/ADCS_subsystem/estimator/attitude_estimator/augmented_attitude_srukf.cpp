@@ -520,8 +520,8 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
 
 std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeSRUKF::allocate_samples(
     Eigen::Index rows, const std::set<std::string> &fields,
-    Eigen::Index n_bias) {
-  return AugmentedAttitudeMEKF::allocate_samples(rows, fields, n_bias);
+    Eigen::Index n_bias, Eigen::Index cov_size) {
+  return AugmentedAttitudeMEKF::allocate_samples(rows, fields, n_bias, cov_size);
 }
 
 void AugmentedAttitudeSRUKF::update_sample(
@@ -559,8 +559,9 @@ AugmentedAttitudeSRUKF::sample_augmented_srukf(
   }
   const AugmentedConfig config =
       estimator.build_augmented_config(sensors, satellite_inertia);
-  auto output = allocate_samples(times.size(), fields, config.aug_meta[0]);
   const State base_state = estimator.prepare();
+  auto output = allocate_samples(times.size(), fields, config.aug_meta[0],
+                                 base_state.covariance.size());
   AugmentedState current{base_state.quaternion, base_state.rate,
                          config.aug_state, base_state.covariance};
   double previous = 0.0;
