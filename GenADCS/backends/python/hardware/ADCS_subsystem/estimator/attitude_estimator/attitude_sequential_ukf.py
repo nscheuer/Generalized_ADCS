@@ -382,7 +382,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF star tracker update failed (singular innovation); skipping measurement")
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -422,7 +422,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF direction update failed (singular innovation); skipping measurement")
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)

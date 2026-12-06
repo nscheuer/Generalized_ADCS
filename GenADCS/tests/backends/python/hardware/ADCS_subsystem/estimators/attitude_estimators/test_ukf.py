@@ -309,3 +309,19 @@ def test_ukf_kernels_reject_invalid_alpha_and_kappa(alpha: float, kappa: float, 
             IDENTITY, np.zeros(3), np.zeros(0), p, np.zeros((3, 3)), np.zeros(0), aug_meta,
             np.eye(3), np.zeros(3), np.zeros(3), np.full(3, np.nan), 0.1, alpha, 2.0, kappa,
         )
+
+
+def test_ukf_singular_star_tracker_update_warning_names_the_sensor(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    tracker = AutonomousStarTracker(
+        np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-6, np.zeros(3)
+    )
+    config = prepare_sensors(
+        [tracker], Environment(ephemeris=cast(EphemerisModel, object()))
+    )
+    config[4][:] = 0.0  # zero noise and zero covariance give a singular innovation
+    step(IDENTITY, np.zeros(3), np.zeros((6, 6)), np.zeros((3, 3)), 0.0, IDENTITY.copy(), config)
+    out = capfd.readouterr().out
+    assert "sequential UKF star tracker update failed" in out
+    assert "gyro" not in out

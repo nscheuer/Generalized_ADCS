@@ -36,8 +36,16 @@ def record_samples(
                        "measurement_innovation", "measurement_innovation_covariance",
                        "normalized_innovation_squared", "normalized_estimation_error_squared",
                        "measurement_residual", "kalman_gain"}
+    augmented_blocks = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
+                        "estimated_inertia": "estimate_inertia=True",
+                        "estimated_residual_dipole": "estimate_residual_dipole=True",
+                        "estimated_external_torque": "estimate_external_torque=True"}
     for name in requested & estimate_fields:
         if sensor_samples is None or name not in sensor_samples:
+            if name in augmented_blocks:
+                raise ValueError(
+                    f"{name} requires an augmented estimator with {augmented_blocks[name]}"
+                )
             raise ValueError(f"{name} requires an estimator")
         fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
     requested -= estimate_fields
