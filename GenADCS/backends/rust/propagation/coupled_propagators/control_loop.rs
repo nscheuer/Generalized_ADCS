@@ -127,6 +127,14 @@ fn apply_adcs_mode_masks(
     apply_hw_mask(&adcs_sm_rt.mode_thruster_mask[idx], thruster_enabled);
 }
 
+/// Attitude and rate handed to the controller: the estimate when an estimator
+/// runs, the true state otherwise. A non-finite estimate is passed through as
+/// is, never replaced by the truth (as in the Python and C++ backends).
+pub(crate) fn controller_attitude(y: &[f64], estimate: Option<&[f64]>) -> ([f64; 4], [f64; 3]) {
+    let x = estimate.unwrap_or(y);
+    ([x[0], x[1], x[2], x[3]], [x[4], x[5], x[6]])
+}
+
 pub struct ControlLoopContext {
     pub has_obc: bool,
     pub obc_rt: OBCRuntime,
@@ -588,26 +596,10 @@ impl ControlLoopContext {
                 );
             }
 
-            let mut q_est = [y[0], y[1], y[2], y[3]];
-            let mut w_est = [y[4], y[5], y[6]];
-            if sampler.has_estimator() {
-                let est = sampler.estimate_slice();
-                if est.len() >= 7
-                    && est[0].is_finite()
-                    && est[1].is_finite()
-                    && est[2].is_finite()
-                    && est[3].is_finite()
-                {
-                    q_est = [est[0], est[1], est[2], est[3]];
-                }
-                if est.len() >= 7
-                    && est[4].is_finite()
-                    && est[5].is_finite()
-                    && est[6].is_finite()
-                {
-                    w_est = [est[4], est[5], est[6]];
-                }
-            }
+            let (q_est, w_est) = controller_attitude(
+                y,
+                sampler.has_estimator().then_some(sampler.estimate_slice()),
+            );
 
             let wheel_momenta = if y.len() > 13 { &y[13..] } else { &[] };
             let (tau_ff, q_ff, w_ff, tau_ref) = step_controller(
