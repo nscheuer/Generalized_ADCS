@@ -56,7 +56,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from ._control_loop import compute_obc_cond_inputs
 from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator import (
-    _rk4_attitude_step,
+    _rk4_attitude_step_on_orbit,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
@@ -347,11 +347,23 @@ def _simulate_uncoupled_loop(
         elapsed = row * dt
         step_dt = remainder if row == full_steps else dt
         epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
-        # Attitude sees the orbit at the start of this step. The orbit then
-        # advances using its independent Keplerian two-body model.
-        if reference_mode < 0:
-            y = _rk4_attitude_step(y, epoch_jd, step_dt, runtime)
+        # The orbit advances using its independent Keplerian two-body model.
+        # Each attitude RK4 stage sees that orbit at its own stage time.
         position, velocity = keplerian_step(y[7:10], y[10:13], runtime.mu, step_dt)
+        if reference_mode < 0:
+            mid_position, mid_velocity = keplerian_step(
+                y[7:10], y[10:13], runtime.mu, 0.5 * step_dt
+            )
+            y = _rk4_attitude_step_on_orbit(
+                y,
+                epoch_jd,
+                step_dt,
+                runtime,
+                mid_position,
+                mid_velocity,
+                position,
+                velocity,
+            )
         y[7:10] = position
         y[10:13] = velocity
         if reference_mode >= 0:

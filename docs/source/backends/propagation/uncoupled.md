@@ -8,7 +8,7 @@ In an uncoupled simulation over $t \in [0, t_f]$ with step $\Delta t$:
 
 1. **Orbital state** $(\mathbf{r}, \mathbf{v})$ is advanced analytically via two-body Keplerian universal variables:
    $$\ddot{\mathbf{r}} = -\frac{\mu}{\|\mathbf{r}\|^3}\mathbf{r}.$$
-2. **Attitude state** $(\mathbf{q}, \boldsymbol{\omega}, \mathbf{h}_w)$ is either evaluated from a prescribed reference frame (nadir, along-track, or Sun pointing) or integrated with fixed-step RK4.
+2. **Attitude state** $(\mathbf{q}, \boldsymbol{\omega}, \mathbf{h}_w)$ is either evaluated from a prescribed reference frame (nadir, along-track, or Sun pointing) or integrated with fixed-step RK4. Each RK4 stage evaluates the torques with the Keplerian orbit at its own stage time ($t_n$, $t_n + \Delta t/2$, $t_n + \Delta t$), so the attitude stays 4th-order accurate under position-dependent torques.
 3. **Closed-loop control** (when active) updates the OBC mode, ADCS state machine, and controller torque commands at configured tick intervals.
 
 ## API Reference
