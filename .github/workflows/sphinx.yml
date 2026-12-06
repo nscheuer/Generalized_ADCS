@@ -28,11 +28,37 @@ jobs:
         pip install -r requirements.txt
         pip install --no-deps -e .
         pip install -r docs/requirements.txt
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-${{ runner.os }}-${{ hashFiles('GenADCS/backends/rust/Cargo.lock') }}
+    - uses: mozilla-actions/sccache-action@v0.0.11
+    - name: Build the C++ and Rust extensions
+      # The C++ and Rust API tabs autodoc the wrapper modules, which import the
+      # compiled extensions. Build them in place, as the C++ and Rust CI jobs do,
+      # so those imports succeed and the tabs are not published empty.
+      env:
+        PYO3_PYTHON: python
+        SCCACHE_GHA_ENABLED: 'on'
+        RUSTC_WRAPPER: sccache
+      run: |
+        pip install cmake ninja pybind11
+        cmake -S GenADCS/backends/cpp -B build/docs-cpp -G Ninja \
+          -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+          -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+        cmake --build build/docs-cpp --parallel "$(nproc)"
+        CARGO_BUILD_JOBS="$(nproc)" bash GenADCS/backends/rust/build_extensions.sh
     - name: Build HTML documentation
       # The latest documentation goes to the site root, so existing URLs (and
-      # the /ssc26/ poster QR codes) keep working.
+      # the /ssc26/ poster QR codes) keep working. -W fails the build on any
+      # warning, such as a dead link or an autodoc import error.
       run: |
-        sphinx-build -b html --keep-going -d _build/doctrees docs/source _build/html
+        sphinx-build -b html -W --keep-going -d _build/doctrees docs/source _build/html
     - name: Build the documentation of each release
       # Every tag vX.Y.Z is built from its own docs source into _build/html/vX.Y.Z/,
       # and _build/html/versions.json feeds the version switcher. Only on main,
