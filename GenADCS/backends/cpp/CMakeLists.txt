@@ -553,6 +553,14 @@ add_library(controllers_native_core STATIC
     helpers/math/vector.cpp
 )
 target_compile_features(controllers_native_core PUBLIC cxx_std_17)
+# Python (Numba) and Rust never fuse a*b + c into an fma; GCC and Clang may. The QP
+# allocator's effort term amplifies such last-bit differences in A into different
+# commands, so build it without contraction to match the other backends.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    set_source_files_properties(
+        hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 target_include_directories(controllers_native_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     helpers/math
