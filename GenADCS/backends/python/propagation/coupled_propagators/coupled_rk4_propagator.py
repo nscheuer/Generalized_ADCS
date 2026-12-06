@@ -485,14 +485,13 @@ class CoupledRK4Propagator:
         )
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
         cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
-        expected_width = (
-            expected_reading_width(sensor_config)
-            if estimator_flags & EXPECTED_READING_FLAG
-            else 0
-        )
-        estimates = np.full(
-            (sensor_rows, 96 + aug_state.size + cov_extra + expected_width), np.nan
-        )
+        estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
+        if estimator_flags & EXPECTED_READING_FLAG:
+            # One more column per fine Sun or Earth sensor, after everything else.
+            expected_columns = np.full(
+                (sensor_rows, expected_reading_width(sensor_config)), np.nan
+            )
+            estimates = np.hstack((estimates, expected_columns))
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
