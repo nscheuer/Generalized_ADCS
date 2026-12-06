@@ -200,6 +200,9 @@ impl ControlLoopContext {
         mtq_enabled: Vec<bool>,
         thruster_enabled: Vec<bool>,
     ) -> Self {
+        // An OBC without a state machine has no modes: its runtime is disabled
+        // and is never stepped.
+        let has_obc = has_obc && obc_rt.enabled;
         let obc_work = if has_obc {
             init_obc_work(&obc_rt)
         } else {
