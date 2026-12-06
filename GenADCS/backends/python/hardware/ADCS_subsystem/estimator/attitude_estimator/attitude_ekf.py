@@ -59,7 +59,7 @@ def predict(q, w, p, acceleration_psd, dt):
     q6[3:, :3] = q6[:3, 3:]
     q6[3:, 3:] = acceleration_psd * dt
     lift = np.zeros((7, 6))
-    lift[0, :3] = -0.5 * xp[:3]
+    lift[0, :3] = -0.5 * xp[1:4]
     lift[1:4, :3] = 0.5 * (xp[0] * np.eye(3) - _skew(xp[1:4]))
     lift[4:, 3:] = np.eye(3)
     result = f @ p @ f.T + lift @ q6 @ lift.T
