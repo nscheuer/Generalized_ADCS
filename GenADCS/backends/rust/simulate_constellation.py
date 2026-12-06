@@ -158,12 +158,12 @@ def simulate_constellation(
             mu=mu,
         )
 
-        interval = dt * resultsformat.N
+        from ._simulate import recorded_rows
         sat_results: dict[str, SatelliteResult] = {}
         for i, ((sat, dyn), (times, vectors, sensor_rows)) in enumerate(zip(zip(sat_list, dyn_list), raw_results)):
             times_arr = np.asarray(times, dtype=float)
             vectors_arr = np.asarray(vectors, dtype=float)
-            on_grid = np.abs(times_arr / interval - np.round(times_arr / interval)) < 1e-9
+            on_grid = recorded_rows(times_arr, dt, resultsformat.N)
             s_rows = {name: np.asarray(values)[on_grid] for name, values in sensor_rows.items()} if sensor_rows else None
             single = (
                 record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "Rust")
