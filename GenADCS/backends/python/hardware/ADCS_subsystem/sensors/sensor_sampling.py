@@ -24,6 +24,7 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
     igrf14_field_inertial_tesla,
 )
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.python.helpers.math.vector import skew
 from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     _derivative,  # pyright: ignore[reportPrivateUsage] -- sensor sampling shares the compiled dynamics kernel.
@@ -32,6 +33,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
 
 from .kernels import (
     fine_direction_available,
+    fine_direction_expected,
     fine_direction_measurement,
     gnss_measurement,
     rate_measurement,
@@ -67,6 +69,11 @@ SENSOR_CLASSES = (
     "Accelerometer",
 )
 WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3)
+# A fine Sun or Earth sensor reading is expected when the estimate puts the
+# target inside the field of view by this many predicted standard deviations.
+EXPECTED_READING_MARGIN_SIGMA = 3.0
+# Bit of the estimator flags that requests ``expected_reading_missing``.
+EXPECTED_READING_FLAG = 2048
 
 SensorConfig = tuple[
     np.ndarray,
@@ -549,3 +556,84 @@ def attitude_references(pos, jd, p, config):
                 p.magnetic_include_static,
             )
     return np.vstack((field, sun, -pos))
+
+
+def expected_reading_width(config: SensorConfig) -> int:
+    """Number of fine Sun and fine Earth sensors, one diagnostic column each."""
+    return int(np.sum((config[0] == 4) | (config[0] == 5)))
+
+
+@njit(cache=True)
+def count_missing_expected_readings(
+    estimator_kind: int,
+    q: np.ndarray,
+    covariance: np.ndarray,
+    reading: np.ndarray,
+    pos: np.ndarray,
+    jd: float,
+    p: _Runtime,
+    config: SensorConfig,
+    estimates: np.ndarray,
+    index: int,
+) -> None:
+    """Count consecutive ticks on which an expected fine-sensor reading is missing.
+
+    A reading is expected when the estimate ``q``, taken after this tick's
+    update, puts the target inside the field of view by
+    ``EXPECTED_READING_MARGIN_SIGMA`` predicted standard deviations and, for
+    the Sun, the spacecraft is not in eclipse. The count of
+    each fine Sun or Earth sensor, in sensor order, fills the last columns of
+    ``estimates[index]``. It restarts at zero whenever a reading arrives or
+    none is expected. The estimate itself is not changed.
+    """
+    code, orientation, misalignment = config[0], config[1], config[2]
+    fov, enabled, offsets = config[6], config[8], config[9]
+    width = 0
+    for i in range(code.size):
+        if code[i] == 4 or code[i] == 5:
+            width += 1
+    if width == 0:
+        return
+    if estimator_kind == 2:
+        # The EKF carries a quaternion covariance; map it to the rotation error.
+        jacobian = np.zeros((3, 4))
+        jacobian[:, 0] = -2.0 * q[1:]
+        jacobian[:, 1:] = 2.0 * (q[0] * np.eye(3) + skew(q[1:]))
+        attitude_covariance = jacobian @ np.ascontiguousarray(covariance[:4, :4]) @ jacobian.T
+    else:
+        attitude_covariance = np.ascontiguousarray(covariance[:3, :3])
+    sun = np.zeros(3)
+    illumination = 0.0
+    if np.any(code == 4) and p.ephemeris_segments.size:
+        sun_position = 1000.0 * ephemeris_position(
+            BODY_SUN,
+            utc_jd_to_tdb_jd(jd),
+            p.ephemeris_segments,
+            p.ephemeris_times,
+            p.ephemeris_data,
+        )
+        sun = sun_position - pos
+        illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
+    start = estimates.shape[1] - width
+    column = start
+    for i in range(code.size):
+        kind = code[i]
+        if kind != 4 and kind != 5:
+            continue
+        expected = fine_direction_expected(
+            sun if kind == 4 else -pos,
+            q,
+            orientation[i],
+            misalignment[i],
+            fov[i],
+            attitude_covariance,
+            EXPECTED_READING_MARGIN_SIGMA,
+            enabled[i],
+            illumination > 0 if kind == 4 else True,
+        )
+        arrived = np.all(np.isfinite(reading[offsets[i] : offsets[i] + 2]))
+        previous = estimates[index - 1, column] if index > 0 else 0.0
+        if not np.isfinite(previous):
+            previous = 0.0
+        estimates[index, column] = previous + 1.0 if expected and not arrived else 0.0
+        column += 1

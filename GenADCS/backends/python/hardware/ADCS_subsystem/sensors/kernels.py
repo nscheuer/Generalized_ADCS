@@ -15,6 +15,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     coarse_sun_measurement,
     fine_sun_angles,
+    fine_sun_direction_jacobian,
     mounting_dcm,
     rotate_body_to_sensor,
     rotate_inertial_to_sensor,
@@ -288,3 +289,56 @@ def fine_direction_available(
         return False
     angles = fine_sun_angles(direction_inertial, attitude, orientation, misalignment)
     return abs(angles[0]) <= fov_half_angles[0] and abs(angles[1]) <= fov_half_angles[1]
+
+
+@njit(cache=True)
+def fine_direction_angle_sigma(
+    direction_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    attitude_covariance: np.ndarray,
+) -> np.ndarray:
+    """One-sigma spread of the two predicted angles, to first order.
+
+    ``attitude_covariance`` is the 3x3 covariance of the body-frame rotation
+    vector error of ``attitude`` in rad^2.
+    """
+    s = rotate_inertial_to_sensor(direction_inertial, attitude, orientation, misalignment)
+    norm = np.sqrt(np.dot(s, s))
+    if norm == 0.0:
+        return np.full(2, np.nan)
+    s = s / norm
+    # A body-frame rotation error e moves the sensor-frame direction by s x (C e).
+    h = fine_sun_direction_jacobian(s) @ skew(s) @ mounting_dcm(orientation, misalignment)
+    covariance = h @ np.ascontiguousarray(attitude_covariance) @ h.T
+    return np.sqrt(np.array((max(covariance[0, 0], 0.0), max(covariance[1, 1], 0.0))))
+
+
+@njit(cache=True)
+def fine_direction_expected(
+    direction_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    fov_half_angles: np.ndarray,
+    attitude_covariance: np.ndarray,
+    margin_sigma: float,
+    enabled: bool,
+    visible: bool,
+) -> bool:
+    """Whether the estimate puts the target inside the FOV by ``margin_sigma`` sigma.
+
+    When this is true and the sensor returns no reading, the silence
+    contradicts the estimate.
+    """
+    if not enabled or not visible:
+        return False
+    angles = fine_sun_angles(direction_inertial, attitude, orientation, misalignment)
+    sigma = fine_direction_angle_sigma(
+        direction_inertial, attitude, orientation, misalignment, attitude_covariance
+    )
+    return (
+        abs(angles[0]) + margin_sigma * sigma[0] <= fov_half_angles[0]
+        and abs(angles[1]) + margin_sigma * sigma[1] <= fov_half_angles[1]
+    )

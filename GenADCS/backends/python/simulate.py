@@ -16,6 +16,7 @@ from .environment import Environment
 from .hardware import Satellite
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
+    expected_reading_width,
     prepare_sensors,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
@@ -146,6 +147,7 @@ def simulate(
         "measurement_residual",
         "kalman_gain",
         "estimated_covariance",
+        "expected_reading_missing",
     )
     estimator_flags = sum(
         1 << i
@@ -254,6 +256,12 @@ def simulate(
             ("normalized_estimation_error_squared", 56, 57),
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
+            # One column per fine Sun or Earth sensor, after everything else.
+            (
+                "expected_reading_missing",
+                estimates.shape[1] - expected_reading_width(config),
+                estimates.shape[1],
+            ),
         ]
         if is_augmented:
             n_bias = int(aug_meta[0])

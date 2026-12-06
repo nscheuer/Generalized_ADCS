@@ -283,6 +283,67 @@ pub fn fine_direction_available(
     s[0].atan2(s[2]).abs() <= fov[0] && s[1].atan2(s[2]).abs() <= fov[1]
 }
 
+/// One-sigma spread of the two predicted angles, to first order.
+/// `attitude_covariance` is the 3x3 covariance of the body-frame rotation
+/// vector error of `attitude` in rad^2.
+pub fn fine_direction_angle_sigma(
+    direction: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    attitude_covariance: Mat3,
+) -> Vec2 {
+    let mount = mounting(orientation, misalignment);
+    let s = mul3v(mount, rotate(attitude, direction));
+    let norm = dot(s, s).sqrt();
+    if norm == 0. {
+        return [f64::NAN; 2];
+    }
+    let s = s.map(|x| x / norm);
+    // A body-frame rotation error e moves the sensor-frame direction by
+    // s x (C e).
+    let moved = matmul(skew(s), mount);
+    let den = [s[0] * s[0] + s[2] * s[2], s[1] * s[1] + s[2] * s[2]];
+    std::array::from_fn(|axis| {
+        let row: Vec3 =
+            std::array::from_fn(|j| (s[2] * moved[axis][j] - s[axis] * moved[2][j]) / den[axis]);
+        dot(row, mul3v(attitude_covariance, row)).max(0.).sqrt()
+    })
+}
+
+/// Whether the estimate puts the target inside the FOV by `margin_sigma`
+/// sigma. When this is true and the sensor returns no reading, the silence
+/// contradicts the estimate.
+#[allow(clippy::too_many_arguments)]
+pub fn fine_direction_expected(
+    direction: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    fov: [f64; 2],
+    attitude_covariance: Mat3,
+    margin_sigma: f64,
+    enabled: bool,
+    visible: bool,
+) -> bool {
+    if !enabled || !visible {
+        return false;
+    }
+    let s = mul3v(
+        mounting(orientation, misalignment),
+        rotate(attitude, direction),
+    );
+    let sigma = fine_direction_angle_sigma(
+        direction,
+        attitude,
+        orientation,
+        misalignment,
+        attitude_covariance,
+    );
+    s[0].atan2(s[2]).abs() + margin_sigma * sigma[0] <= fov[0]
+        && s[1].atan2(s[2]).abs() + margin_sigma * sigma[1] <= fov[1]
+}
+
 pub fn rotate(q: [f64; 4], v: Vec3) -> Vec3 {
     mul3v(dcm(q), v)
 }

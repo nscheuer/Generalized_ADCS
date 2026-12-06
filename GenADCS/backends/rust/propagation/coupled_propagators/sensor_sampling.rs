@@ -416,6 +416,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
                     .into_pyarray(py),
             )?;
         }
+        let expected = Array2::from_shape_vec(
+            (rows, sampler.expected_width),
+            sampler.recorded_expected_missing.clone(),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
         if let Some(m) = est.aug_meta() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));

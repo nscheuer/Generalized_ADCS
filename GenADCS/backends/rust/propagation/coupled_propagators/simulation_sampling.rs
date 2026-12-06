@@ -26,6 +26,10 @@ pub const SENSOR_CLASSES: [&str; 8] = [
 
 pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
 
+/// A fine Sun or Earth sensor reading is expected when the estimate puts the
+/// target inside the field of view by this many predicted standard deviations.
+pub const EXPECTED_READING_MARGIN_SIGMA: f64 = 3.0;
+
 #[derive(Clone, Debug)]
 pub struct SensorSpec {
     pub kind: usize,
@@ -268,11 +272,17 @@ pub struct SimulationSampler {
     pub recorded_clean: [Vec<f64>; 8],
     pub recorded_reading: [Vec<f64>; 8],
     pub recorded_estimates: Vec<f64>,
+    /// Consecutive ticks on which each fine Sun or Earth sensor, in sensor
+    /// order, gave no reading although the estimate, after that tick's
+    /// update, expected one. The estimate itself is not changed.
+    pub recorded_expected_missing: Vec<f64>,
+    pub expected_width: usize,
     pub recorded_rows: usize,
     scratch_clean: [Vec<f64>; 8],
     scratch_reading: [Vec<f64>; 8],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
+    expected_missing: Vec<f64>,
 }
 
 impl SimulationSampler {
@@ -325,6 +335,11 @@ impl SimulationSampler {
             Vec::new()
         };
         let scratch_readings_flat = vec![f64::NAN; total_width];
+        let expected_width = if estimate.is_some() {
+            specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+        } else {
+            0
+        };
         Self {
             specs,
             counts,
@@ -341,11 +356,14 @@ impl SimulationSampler {
             recorded_clean: std::array::from_fn(|_| Vec::new()),
             recorded_reading: std::array::from_fn(|_| Vec::new()),
             recorded_estimates: Vec::new(),
+            recorded_expected_missing: Vec::new(),
+            expected_width,
             recorded_rows: 0,
             scratch_clean,
             scratch_reading,
             scratch_estimate,
             scratch_readings_flat,
+            expected_missing: vec![0.0; expected_width],
         }
     }
 
@@ -668,6 +686,42 @@ impl SimulationSampler {
                 }
             }
         }
+        if self.expected_width > 0 {
+            // The step above leaves the updated quaternion and its 3x3
+            // rotation-error covariance in the estimate row.
+            let e = &self.scratch_estimate;
+            let q_est = [e[0], e[1], e[2], e[3]];
+            let start = if self.is_ekf { 91 } else { 78 };
+            let covariance: k::Mat3 =
+                std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
+            let mut column = 0;
+            for (i, s) in self.specs.iter().enumerate() {
+                if s.kind != 4 && s.kind != 5 {
+                    continue;
+                }
+                let expected = k::fine_direction_expected(
+                    if s.kind == 4 { sun } else { earth },
+                    q_est,
+                    s.ori,
+                    s.mis,
+                    s.fov,
+                    covariance,
+                    EXPECTED_READING_MARGIN_SIGMA,
+                    s.enabled,
+                    s.kind == 5 || visible,
+                );
+                let off = self.estimator_config.offsets[i];
+                let arrived = self.scratch_readings_flat[off..off + 2]
+                    .iter()
+                    .all(|x| x.is_finite());
+                self.expected_missing[column] = if expected && !arrived {
+                    self.expected_missing[column] + 1.0
+                } else {
+                    0.0
+                };
+                column += 1;
+            }
+        }
         Ok(())
     }
 
@@ -721,6 +775,8 @@ impl SimulationSampler {
             if self.estimate.is_some() {
                 self.recorded_estimates
                     .extend_from_slice(&self.scratch_estimate);
+                self.recorded_expected_missing
+                    .extend_from_slice(&self.expected_missing);
             }
         } else {
             for k in 0..8 {
@@ -733,6 +789,10 @@ impl SimulationSampler {
                 let w = self.est_width;
                 self.recorded_estimates
                     .resize(self.recorded_estimates.len() + w, f64::NAN);
+                self.recorded_expected_missing.resize(
+                    self.recorded_expected_missing.len() + self.expected_width,
+                    f64::NAN,
+                );
             }
         }
     }

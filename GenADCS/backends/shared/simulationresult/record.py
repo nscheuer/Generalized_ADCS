@@ -35,7 +35,8 @@ def record_samples(
                        "estimated_residual_dipole", "estimated_external_torque",
                        "measurement_innovation", "measurement_innovation_covariance",
                        "normalized_innovation_squared", "normalized_estimation_error_squared",
-                       "measurement_residual", "kalman_gain"}
+                       "measurement_residual", "kalman_gain",
+                       "expected_reading_missing"}
     for name in requested & estimate_fields:
         if sensor_samples is None or name not in sensor_samples:
             raise ValueError(f"{name} requires an estimator")
