@@ -177,4 +177,6 @@ int main() {
           " rad, order " + std::to_string(order));
     }
   }
+  dop853_control_ticks_follow_the_step_count(initial);
+  constellation_control_ticks_follow_the_step_count(initial);
 }
