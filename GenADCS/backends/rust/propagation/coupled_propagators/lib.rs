@@ -103,3 +103,6 @@ mod test_coupled_dop853_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_uncoupled.rs"]
 mod test_uncoupled;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
+mod test_control_loop;
