@@ -379,7 +379,7 @@ def _integrate_adaptive_chunk(
                                 estimates[sensor_index, 4:7] = estimate_w
                             if estimator_flags & 1024:
                                 if estimator_kind == 2:
-                                    estimates[sensor_index, 7:56] = estimate_p.ravel()
+                                    estimates[sensor_index, 96:145] = estimate_p.ravel()
                                 else:
                                     estimates[sensor_index, 7:43] = estimate_p.ravel()
                 obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
@@ -616,7 +616,7 @@ class CoupledDOP853Propagator:
             )
         )
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
-        cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
+        cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
         estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
         if sensor_every:
             sample_sensors(
@@ -690,7 +690,7 @@ class CoupledDOP853Propagator:
                     estimates[0, 4:7] = estimate_w
                 if estimator_flags & 1024:
                     if estimator_kind == 2:
-                        estimates[0, 7:56] = estimate_p.ravel()
+                        estimates[0, 96:145] = estimate_p.ravel()
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
 
