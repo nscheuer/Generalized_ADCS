@@ -47,6 +47,7 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
+from .simulate import recorded_rows
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -587,8 +588,7 @@ def simulate_constellation(
         _integrate_constellation_chunk(*chunk_args, 0, step_count, *tail_args)
 
     sat_results: dict[str, SatelliteResult] = {}
-    interval = dt * resultsformat.N
-    on_grid = np.abs(elapsed / interval - np.round(elapsed / interval)) < 1e-9
+    on_grid = recorded_rows(elapsed, dt, resultsformat.N)
     times_out = elapsed[on_grid]
 
     for i, (sat, dyn) in enumerate(zip(sat_list, dyn_list)):

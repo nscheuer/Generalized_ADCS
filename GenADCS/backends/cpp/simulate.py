@@ -281,8 +281,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if vectors.ndim != 2 or vectors.shape[0] != times.size or vectors.shape[1] < 13:
         raise ValueError("state vectors must have matching rows and at least 13 columns")
 
-    interval = dt * resultsformat.N
-    on_grid = np.abs(times / interval - np.round(times / interval)) < 1e-9
+    from .propagation._separate import recorded_rows
+    on_grid = recorded_rows(times, dt, resultsformat.N)
     if sensor_rows is not None:
         sensor_rows = {name: values[on_grid] for name, values in sensor_rows.items()}
     record_args = (times[on_grid], vectors[on_grid], resultsformat,

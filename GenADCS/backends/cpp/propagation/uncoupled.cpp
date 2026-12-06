@@ -563,4 +563,25 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
   }
   return out;
 }
+
+// The step index is an integer, so the selection keeps its resolution on long
+// runs. A row ends step k when its time is k * dt within the relative 1e-12
+// that decides a tf remainder step, so only a final row off the step grid is
+// left out.
+std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
+                                        int every) {
+  if (!std::isfinite(dt) || dt <= 0 || every < 1)
+    throw std::invalid_argument("dt must be positive and every a positive integer");
+  std::vector<Eigen::Index> rows;
+  rows.reserve(static_cast<std::size_t>(times.size()));
+  for (Eigen::Index row = 0; row < times.size(); ++row) {
+    const double time = times[row];
+    const long long step = std::llround(time / dt);
+    if (step % every == 0 &&
+        std::abs(time - static_cast<double>(step) * dt) <=
+            1e-12 * std::max(1.0, std::abs(time)))
+      rows.push_back(row);
+  }
+  return rows;
+}
 } // namespace omni::propagation
