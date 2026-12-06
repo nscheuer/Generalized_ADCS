@@ -2,7 +2,9 @@ use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::control_loop_py::{attach_control_logs_to_pydict, build_control_loop_context};
+use super::control_loop_py::{
+    active_obc, attach_control_logs_to_pydict, build_control_loop_context,
+};
 use super::dynamics_py::numbers;
 use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
 use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_observed};
@@ -121,8 +123,7 @@ pub(super) fn simulate_uncoupled(
         reference_mode == 2,
     )?;
     let sensor_interval = dt * sensor_every as f64;
-    let obc_every: usize = obc
-        .filter(|o| !o.is_none())
+    let obc_every: usize = active_obc(obc)?
         .and_then(|o| o.getattr("N").ok())
         .and_then(|v| v.extract::<usize>().ok())
         .unwrap_or(0);

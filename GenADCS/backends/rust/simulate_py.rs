@@ -91,7 +91,8 @@ pub fn simulate(
     } else {
         py.None().into_ref(py)
     };
-    let has_obc = !obc.is_none();
+    // An OBC without a state machine has no modes and takes no part in the loop.
+    let has_obc = !obc.is_none() && !obc.getattr("state_machine")?.is_none();
     let obc_n: usize = if has_obc && obc.hasattr("N")? {
         obc.getattr("N")?.extract::<usize>()?
     } else {
