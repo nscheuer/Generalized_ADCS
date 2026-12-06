@@ -24,7 +24,9 @@ struct FineSunSensor {
   V2 noisy_biased_measurement(const V &sun, const Q &attitude);
   /// Replace the constant bias by a model (drift, random walk, bounds, scale
   /// factor). A scalar model is repeated per axis; `bias` becomes its value.
-  void set_bias_model(const omni::bias::Bias &model);
+  /// @p owner names the sensor in a size-mismatch error.
+  void set_bias_model(const omni::bias::Bias &model,
+                      const char *owner = "FineSunSensor");
   /// Advance `bias` by the model over @p elapsed_seconds. A null draw uses
   /// the model's own Philox stream.
   void advance_bias(double elapsed_seconds,

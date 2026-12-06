@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace omni::bias {
 namespace {
@@ -108,13 +109,15 @@ Bias Bias::copy() const {
   return result;
 }
 
-Bias Bias::broadcast_to(std::size_t length, const char *) const {
+Bias Bias::broadcast_to(std::size_t length, const char *owner) const {
   if (bias_.size() == length) {
     return copy();
   }
   if (bias_.size() != 1) {
-    throw std::invalid_argument(
-        "bias model length does not match output length");
+    throw std::invalid_argument(std::string(owner) + " bias model has " +
+                                std::to_string(bias_.size()) +
+                                " entries for a " + std::to_string(length) +
+                                "-output sensor");
   }
   Bias result(Vector(length, bias_[0]), Vector(length, std_bias_[0]),
               Vector(length, lower_[0]), Vector(length, upper_[0]));

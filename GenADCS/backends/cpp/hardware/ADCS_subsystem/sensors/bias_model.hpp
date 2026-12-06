@@ -23,11 +23,12 @@ omni::bias::Bias constant(const std::array<double, N> &bias) {
 }
 
 /// Size @p model for an N-output sensor (a scalar model is repeated per
-/// axis, any other length throws) and write its current value to @p bias.
+/// axis, any other length throws naming @p owner) and write its current value
+/// to @p bias.
 template <std::size_t N>
 omni::bias::Bias adopt(const omni::bias::Bias &model,
-                       std::array<double, N> &bias) {
-  omni::bias::Bias owned = model.broadcast_to(N);
+                       std::array<double, N> &bias, const char *owner) {
+  omni::bias::Bias owned = model.broadcast_to(N, owner);
   for (std::size_t i = 0; i < N; ++i) {
     bias[i] = owned.bias()[i];
   }

@@ -33,8 +33,9 @@ FineSunSensor::FineSunSensor(V p, Q q, Q m, M2 covariance, V2 b, V2 fov,
   bias_model = sensor_bias::constant(bias);
 }
 
-void FineSunSensor::set_bias_model(const omni::bias::Bias &model) {
-  bias_model = sensor_bias::adopt(model, bias);
+void FineSunSensor::set_bias_model(const omni::bias::Bias &model,
+                                   const char *owner) {
+  bias_model = sensor_bias::adopt(model, bias, owner);
 }
 void FineSunSensor::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {

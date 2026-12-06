@@ -24,7 +24,7 @@ class Gyroscope:
     ) -> None:
         base = Sensor(
             position, orientation, misalignment, saturation_value, noise, bias,
-            estimate_bias=estimate_bias,
+            estimate_bias=estimate_bias, owner=type(self).__name__,
         )
         self.position = base.position
         self.orientation = base.orientation

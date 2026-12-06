@@ -42,6 +42,8 @@ class Sensor:
         noise: np.ndarray,
         bias: np.ndarray | Bias,
         estimate_bias: bool = False,
+        *,
+        owner: str | None = None,
     ) -> None:
         if (
             position.shape != (3,)
@@ -58,7 +60,8 @@ class Sensor:
         self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))
         self.saturation_value = saturation_value
         self.noise = noise
-        self.bias_model, self.bias = as_bias_model(bias, 3)
+        owner = owner or type(self).__name__
+        self.bias_model, self.bias = as_bias_model(bias, 3, owner)
         self.estimate_bias = bool(estimate_bias)
         self.enabled = True
 

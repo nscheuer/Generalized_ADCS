@@ -25,7 +25,7 @@ Magnetometer::V Magnetometer::sensor_field(const V &field,
 }
 
 void Magnetometer::set_bias_model(const omni::bias::Bias &model) {
-  bias_model = sensor_bias::adopt(model, bias);
+  bias_model = sensor_bias::adopt(model, bias, "Magnetometer");
 }
 void Magnetometer::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {

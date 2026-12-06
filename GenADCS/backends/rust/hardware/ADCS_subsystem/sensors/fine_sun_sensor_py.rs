@@ -67,7 +67,7 @@ impl PyFineSunSensor {
         .map_err(PyValueError::new_err)?;
         if let Some(model) = model {
             inner
-                .set_bias_model(&model)
+                .set_bias_model(&model, "FineSunSensor")
                 .map_err(PyValueError::new_err)?;
         }
         inner.estimate_bias = estimate_bias;

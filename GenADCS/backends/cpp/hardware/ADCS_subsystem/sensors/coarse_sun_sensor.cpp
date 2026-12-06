@@ -33,7 +33,7 @@ CoarseSunSensor::CoarseSunSensor(V p, Q q, Q m, V n, double sens, double sat,
 
 void CoarseSunSensor::set_bias_model(const omni::bias::Bias &model) {
   std::array<double, 1> value{bias};
-  bias_model = sensor_bias::adopt(model, value);
+  bias_model = sensor_bias::adopt(model, value, "CoarseSunSensor");
   bias = value[0];
 }
 void CoarseSunSensor::advance_bias(

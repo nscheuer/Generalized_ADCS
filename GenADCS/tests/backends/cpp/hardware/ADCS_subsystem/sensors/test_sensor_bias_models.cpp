@@ -211,13 +211,25 @@ void models_are_sized_when_adopted() {
   auto sensor = gyroscope();
   sensor.set_bias_model(omni::bias::LinearDrift(1e-6));
   CHECK(sensor.bias_model.drift_rate().size() == 3);
-  bool rejected = false;
+  std::string message;
   try {
     sensor.set_bias_model(Bias({1.0, 2.0}));
-  } catch (const std::invalid_argument &) {
-    rejected = true;
+  } catch (const std::invalid_argument &error) {
+    message = error.what();
   }
-  CHECK(rejected);
+  CHECK(message == "Gyroscope bias model has 2 entries for a 3-output sensor");
+  const std::array<std::array<double, 2>, 2> covariance{
+      {{{1e-10, 0}}, {{0, 1e-10}}}};
+  FineEarthSensor earth({{0, 0, 0}}, identity, identity, covariance, {{0, 0}},
+                        {{1.0, 1.0}});
+  message.clear();
+  try {
+    earth.set_bias_model(Bias({1.0, 2.0, 3.0}));
+  } catch (const std::invalid_argument &error) {
+    message = error.what();
+  }
+  CHECK(message ==
+        "FineEarthSensor bias model has 3 entries for a 2-output sensor");
 }
 } // namespace
 

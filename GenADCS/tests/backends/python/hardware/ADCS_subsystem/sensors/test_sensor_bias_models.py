@@ -193,7 +193,9 @@ def test_gnss_scales_position_and_velocity() -> None:
 def test_models_are_sized_at_construction() -> None:
     assert three_axis(Gyroscope, LinearDrift(1e-6)).bias_model.drift_rate.shape == (3,)
     assert GNSS(np.eye(6), RandomWalkBias(1.0)).bias_model.std_bias.shape == (6,)
-    with pytest.raises(ValueError, match="2 entries for a 3-output sensor"):
+    with pytest.raises(
+        ValueError, match="Gyroscope bias model has 2 entries for a 3-output sensor"
+    ):
         three_axis(Gyroscope, Bias([1.0, 2.0]))
     with pytest.raises(ValueError, match="CoarseSunSensor bias model has 3 entries"):
         coarse(Bias([1.0, 2.0, 3.0]))

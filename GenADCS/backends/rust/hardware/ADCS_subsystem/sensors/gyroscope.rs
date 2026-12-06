@@ -33,7 +33,7 @@ impl Gyroscope {
     /// Replace the constant bias by a model (drift, random walk, bounds, scale
     /// factor). A scalar model is repeated per axis; `bias` becomes its value.
     pub fn set_bias_model(&mut self, model: &bias_native::bias::Bias) -> Result<(), String> {
-        self.sensor.set_bias_model(model)
+        self.sensor.set_bias_model(model, "Gyroscope")
     }
     /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
     /// model's own Philox stream is used.

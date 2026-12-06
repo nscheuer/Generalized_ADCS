@@ -19,7 +19,7 @@ Gyroscope::Gyroscope(V p, Q q, Q mis, double saturation, M covariance, V b,
 }
 
 void Gyroscope::set_bias_model(const omni::bias::Bias &model) {
-  bias_model = sensor_bias::adopt(model, bias);
+  bias_model = sensor_bias::adopt(model, bias, "Gyroscope");
 }
 void Gyroscope::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {

@@ -221,7 +221,7 @@ fn fine_direction_sensors_scale_both_angles() {
     for sensor in [&mut earth, &mut sun] {
         let ideal = sensor.noiseless_biasfree_measurement(direction, IDENTITY);
         assert!(ideal[0].abs() > 0.05 && ideal[1].abs() > 0.05);
-        sensor.set_bias_model(&source).unwrap();
+        sensor.set_bias_model(&source, "FineSunSensor").unwrap();
         let biased = sensor.noiseless_biased_measurement(direction, IDENTITY);
         assert!(close(biased[0], 1.01 * ideal[0] + 1e-3));
         assert!(close(biased[1], 0.97 * ideal[1] - 2e-3));
@@ -263,5 +263,8 @@ fn models_are_sized_when_adopted() {
         .set_bias_model(&LinearDrift::new(1e-6, 0.0).unwrap().to_bias(1))
         .unwrap();
     assert_eq!(sensor.sensor.bias_model.drift_rate.len(), 3);
-    assert!(sensor.set_bias_model(&model(&[1.0, 2.0])).is_err());
+    assert_eq!(
+        sensor.set_bias_model(&model(&[1.0, 2.0])).unwrap_err(),
+        "Gyroscope bias model has 2 entries for a 3-output sensor"
+    );
 }

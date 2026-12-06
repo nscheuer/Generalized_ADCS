@@ -40,7 +40,7 @@ GNSS::GNSS(M6 covariance, V6 b, bool est_bias)
 }
 
 void GNSS::set_bias_model(const omni::bias::Bias &model) {
-  bias_model = sensor_bias::adopt(model, bias);
+  bias_model = sensor_bias::adopt(model, bias, "GNSS");
 }
 void GNSS::advance_bias(
     double elapsed_seconds, const std::vector<double> *standard_normal_draw) {

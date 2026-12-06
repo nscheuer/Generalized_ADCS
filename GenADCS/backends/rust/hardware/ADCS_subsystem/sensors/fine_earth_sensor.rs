@@ -42,8 +42,9 @@ impl FineEarthSensor {
     }
     /// Replace the constant bias by a model (drift, random walk, bounds, scale
     /// factor). A scalar model is repeated per axis; `bias` becomes its value.
-    pub fn set_bias_model(&mut self, model: &Bias) -> Result<(), String> {
-        let (owned, bias) = bias_model::adopt::<2>(model, "fine direction sensor")?;
+    /// `owner` names the sensor in a size-mismatch error.
+    pub fn set_bias_model(&mut self, model: &Bias, owner: &str) -> Result<(), String> {
+        let (owned, bias) = bias_model::adopt::<2>(model, owner)?;
         self.bias_model = owned;
         self.bias = bias;
         Ok(())

@@ -35,7 +35,9 @@ impl PyAccelerometer {
         let mut inner = Native::new(&p, &o, &m, saturation_value, &n, &b)
             .map_err(PyValueError::new_err)?;
         if let Some(model) = model {
-            inner.set_bias_model(&model).map_err(PyValueError::new_err)?;
+            inner
+                .set_bias_model(&model)
+                .map_err(PyValueError::new_err)?;
         }
         inner.sensor.estimate_bias = estimate_bias;
         Ok(Self { inner })
