@@ -43,7 +43,7 @@ first instant and sets the spacecraft rotating.
 .. literalinclude:: ../../../GenADCS/examples/learning_adcs/disturbance_torques/residual_dipole_torque.py
    :language: python
    :caption: GenADCS/examples/learning_adcs/disturbance_torques/residual_dipole_torque.py
-   :start-at: geometry = SatelliteGeometry
+   :start-at: # The residual dipole torque uses only
    :end-before: run = result.satellites
 
 Torque and rate

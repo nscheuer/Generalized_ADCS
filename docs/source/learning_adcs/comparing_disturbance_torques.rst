@@ -91,7 +91,7 @@ a mean density about 8 times lower at solar minimum (F10.7 = 70 sfu, Ap = 4)
 and about 4 times higher at solar maximum (F10.7 = 250 sfu, Ap = 15), which
 would put the orbit-mean drag torque near 120 nN m, still below the 175 nN m
 of the residual dipole. In a polar or sun-synchronous orbit the field, and
-with it the dipole torque, can be about 1.5 times stronger (up to about 49 µT
+with it the dipole torque, can be about 1.5 times stronger (up to about 50 µT
 at 500 km, against 33 µT on the equator), and the eclipse fraction differs.
 
 .. image:: ../_static/learning_adcs/disturbance_torques/environmental_torques.png
@@ -117,8 +117,8 @@ at 500 km, against 33 µT on the equator), and the eclipse fraction differs.
 Across altitudes
 ----------------
 
-To see which torque dominates at other altitudes, use worst-case estimates
-for the same 3U:
+To see which torque dominates at other altitudes, use order-of-magnitude
+estimates for the same 3U:
 
 .. math::
 
@@ -130,10 +130,11 @@ for the same 3U:
 with :math:`\Delta J = J_x - J_z = 0.0267` kg·m², :math:`m = 0.01` A·m²,
 :math:`B` the largest IGRF-14 field strength along an equatorial orbit, a
 broadside face :math:`A = 0.03` m², :math:`C_D = 2.2`, moment arm
-:math:`\delta = 2` cm, reflectivity :math:`q = \eta_s + \eta_d = 0.6`, and
-the orbit-mean NRLMSISE-00 density at F10.7 = 150 sfu, Ap = 4.
+:math:`\delta = 2` cm, reflectivity :math:`q = \eta_s + \eta_d = 0.6`,
+:math:`v` the speed relative to the co-rotating atmosphere, and the drag
+torque averaged over the orbit with NRLMSISE-00 at F10.7 = 150 sfu, Ap = 4.
 
-.. list-table:: Worst-case torque estimates for the 3U [nN m]
+.. list-table:: Order-of-magnitude torque estimates for the 3U [nN m]
    :header-rows: 1
 
    * - Altitude
@@ -144,33 +145,33 @@ the orbit-mean NRLMSISE-00 density at F10.7 = 150 sfu, Ap = 4.
    * - 300 km
      - 54
      - 365
-     - 1,090
+     - 954
      - 4.4
    * - 400 km
      - 51
      - 347
-     - 174
+     - 152
      - 4.4
    * - 500 km
      - 49
      - 330
-     - 35
+     - 31
      - 4.4
    * - 600 km
      - 47
      - 314
-     - 8.2
+     - 7.2
      - 4.4
    * - 800 km
      - 43
      - 285
-     - 0.7
+     - 0.6
      - 4.4
 
 Gravity gradient and the dipole torque scale as :math:`r^{-3}` and change
 little over this range. Drag falls roughly exponentially with altitude, and
 SRP does not depend on altitude apart from eclipses. For this spacecraft, drag
-dominates below roughly 370 km and the residual dipole above it. At 500 km the
+dominates below roughly 350 km and the residual dipole above it. At 500 km the
 estimates are close to the simulated values above (drag is an orbit mean
 here, the others are peaks).
 

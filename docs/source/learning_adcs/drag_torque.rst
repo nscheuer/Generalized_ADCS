@@ -56,8 +56,8 @@ shows the first turn toward the flow, without rotational damping.
    :class: tutorial-tip
 
    Specify a drag coefficient for each panel in the geometry. The script uses
-   :math:`C_D=2.2` [2]_, a conventional whole-body free-molecular value applied
-   here to each panel; practical values range from about 2 to 4 [1]_. A
+   :math:`C_D=2.2` [1]_, a conventional whole-body free-molecular value applied
+   here to each panel; practical values range from about 2 to 4 [2]_. A
    panel's ``orientation`` is a
    (roll, pitch, yaw) rotation, in radians, of a :math:`+z` normal. Only its
    outward side meets the flow, so a closed body needs one panel per face.
@@ -69,12 +69,12 @@ shows the first turn toward the flow, without rotational damping.
 
    See :doc:`../backends/hardware/satellite_geometry`.
 
-.. [1] D. L. Oltrogge and K. Leveque, `An Evaluation of CubeSat Orbital Decay
+.. [1] D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
+   4th ed., Microcosm Press, 2013.
+
+.. [2] D. L. Oltrogge and K. Leveque, `An Evaluation of CubeSat Orbital Decay
    <https://digitalcommons.usu.edu/smallsat/2011/all2011/48/>`_,
    Small Satellite Conference, SSC11-VII-2 (2011).
-
-.. [2] D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
-   4th ed., Microcosm Press, 2013, Sec. 8.6.
 
 Plots
 -----

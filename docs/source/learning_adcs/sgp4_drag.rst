@@ -87,11 +87,12 @@ orbits drift apart, their oscillations fall out of step.
    :width: 80%
    :align: center
 
-The altitude swings by about 20 km around each orbit. About 12 km of that is
+The altitude swings by about 20 km around each orbit. About 12 km comes from
 the small eccentricity J2 gives an orbit started at the two-body circular
 speed (the distance from Earth's center dips once per orbit), and up to about
 12.5 km comes from the ellipsoid: Earth's surface is lower at 50° latitude
-than at the equator (:math:`R_E f \sin^2 50°`). Along the orbit, the density
+than at the equator (:math:`R_E f \sin^2 50°`). The two do not peak
+together, so they partly offset. Along the orbit, the density
 varies between :math:`2.0\times10^{-11}` and :math:`4.0\times10^{-11}` kg/m³
 with altitude, latitude, and local time (the atmosphere is denser on the day
 side).
@@ -103,7 +104,7 @@ mean density of :math:`1.01\times10^{-11}` kg/m³ at F10.7 = 70 sfu, Ap = 4
 (solar minimum) and :math:`6.55\times10^{-11}` kg/m³ at F10.7 = 250 sfu,
 Ap = 15 (solar maximum), about 6.5 times more.
 
-A quick check is the classic decay rate for a circular orbit [3]_,
+A quick check is the classic decay rate for a circular orbit [1]_,
 
 .. math::
 
@@ -131,14 +132,14 @@ the ballistic coefficient :math:`m/(C_D A)`) is
 
 where :math:`C_D` is drag coefficient, :math:`A` is effective area, and
 :math:`m` is spacecraft mass. :math:`\rho_0 = 0.15696615` kg·m⁻²·ER⁻¹ is
-SGP4's reference-density constant [1]_, so :math:`B^*` has units of inverse
+SGP4's reference-density constant [1]_ [2]_, so :math:`B^*` has units of inverse
 Earth radii. See T. S. Kelso, `"Frequently Asked Questions: Two-Line Element
 Set Format" <https://celestrak.org/columns/v04n03/>`_, *Satellite Times*
 4(3), 1998, for the TLE field and its units.
 
 In a TLE, :math:`B^*` is fitted to tracking data together with SGP4's
 simplified atmosphere. It absorbs model errors, can even be negative, and
-should not be read as a measured ballistic coefficient [2]_.
+should not be read as a measured ballistic coefficient [3]_.
 
 For this spacecraft, the tumble-averaged area
 :math:`\overline{A} = \tfrac14\sum_i A_i = 0.035` m² gives
@@ -162,11 +163,11 @@ ER⁻¹. The script prints this value next to the simulated decay.
    ``ResultsFormat`` to record the density or the drag force. The same panels
    also produce a drag *torque*; see :doc:`drag_torque`.
 
-.. [1] F. R. Hoots and R. L. Roehrich, *Models for Propagation of NORAD
+.. [1] D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
+   4th ed., Microcosm Press, 2013.
+
+.. [2] F. R. Hoots and R. L. Roehrich, *Models for Propagation of NORAD
    Element Sets*, Spacetrack Report No. 3, 1980.
 
-.. [2] D. A. Vallado, P. Crawford, R. Hujsak, and T. S. Kelso, "Revisiting
+.. [3] D. A. Vallado, P. Crawford, R. Hujsak, and T. S. Kelso, "Revisiting
    Spacetrack Report #3," AIAA 2006-6753, 2006.
-
-.. [3] D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
-   4th ed., Microcosm Press, 2013.
