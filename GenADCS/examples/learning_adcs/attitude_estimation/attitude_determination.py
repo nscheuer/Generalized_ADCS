@@ -110,7 +110,7 @@ times, errors = [], []
 for k, t in enumerate(run.times_s):
     if not (np.any(np.isfinite(sun_readings[k])) and np.all(np.isfinite(mag_readings[k]))):
         continue  # no Sun or field reading (for example, in eclipse)
-    # A sensor facing away from the Sun reads 0 (NaN on the C backend).
+    # A sensor facing away from the Sun reads about 0 (NaN on the C backend).
     sun = np.nan_to_num(sun_readings[k])
     # Opposite faces see opposite halves of the sky: (+x) - (-x) etc. is the Sun direction.
     sun_body = unit(sun[:3] - sun[3:])

@@ -53,7 +53,7 @@ estimate is [2.23, −1.18, 1.45] mrad/s after 300 s and
 [1.92, −1.31, 0.92] mrad/s after 1200 s; the true bias is
 [2.0, −1.5, 1.0] mrad/s. The bias converges slowly because each component
 shows up only through the small attitude drift it causes between updates.
-The filter's own bias 1-sigma is 0.24 mrad/s per axis at 300 s and
+The filter's own bias 1-sigma is about 0.23 mrad/s per axis at 300 s and
 0.11 mrad/s at 1200 s, so the remaining 0.19 mrad/s error in y is within two
 sigma.
 

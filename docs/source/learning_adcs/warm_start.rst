@@ -5,8 +5,8 @@ An MEKF must be given an initial state. Here we compute one from the first
 sensor readings with **QUEST** (Shuster and Oh, 1981 [#shuster]_), written in
 NumPy because GenADCS 0.3.0 has no initializer. QUEST uses the Sun and
 magnetic field directions to solve for the initial attitude, and the first
-gyro reading gives the initial angular rate. The gyro bias still starts at zero and
-is estimated by the filter.
+gyro reading gives the initial angular rate. The gyro bias still starts at
+zero and is estimated by the filter.
 
 QUEST solves Wahba's problem [#wahba]_: find the attitude matrix :math:`A` that
 minimizes
@@ -31,8 +31,9 @@ start assumes the identity attitude and zero rate, with a 0.5 rad attitude
 uncertainty and a 0.003 rad/s rate uncertainty per axis, so its initial
 errors are 3.1 sigma in attitude (90° against 0.5 rad) and about 5.8 sigma in
 rate (0 against a true 0.0175 rad/s). The warm start uses the QUEST
-attitude and the first gyro reading, with a 0.1 rad attitude uncertainty. The first readings do not depend on the
-filter, so the script takes them from the cold run.
+attitude and the first gyro reading, with a 0.1 rad attitude uncertainty. The
+first readings do not depend on the filter, so the script takes them from the
+cold run.
 
 .. admonition:: Run it
    :class: run-it
@@ -58,8 +59,8 @@ filter, so the script takes them from the cold run.
 QUEST puts the initial attitude within 3.5° of the truth, against 90° for
 the cold start. After its first update the warm-started filter is 3.1° off
 and stays below 5° from then on. The cold-started filter's first update
-brings it to 14.5°, and it does not stay below 5° until 80 s. After 300 s both runs
-average 1.8 to 1.9° and follow almost the same curve, because they now see
+brings it to 14.5°, and it does not stay below 5° until 80 s. After 300 s
+both runs average 1.9° and follow almost the same curve, because they now see
 the same measurements with similar uncertainty.
 
 The attitude angle errors are overlaid so the initial difference and later
@@ -70,7 +71,7 @@ convergence can be compared directly.
    :width: 100%
 
 Here the coarse Sun sensors and magnetometer are good enough that even the
-cold start recovers within a few updates. With fewer sensors, larger initial
+cold start recovers within a few updates (on Python and Rust). With fewer sensors, larger initial
 errors or a filter whose covariance is too small, a cold start can converge
 slowly or not at all, which is why flight software usually warm-starts.
 The warm start's initial covariance should describe QUEST's own error (here

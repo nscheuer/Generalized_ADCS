@@ -20,7 +20,7 @@ error is folded back into the quaternion,
 and reset to zero. This keeps the quaternion normalized and avoids a 4×4
 covariance for a quantity with only three degrees of freedom. Between samples
 the filter assumes a constant body rate with white angular acceleration of
-spectral density :math:`q`, set by ``acceleration_psd``, so the estimate
+spectral density :math:`S_a` (the 3×3 ``acceleration_psd``), so the estimate
 propagates as
 :math:`\hat q_{k+1} = \delta q(-\hat{\boldsymbol\omega}\,\Delta t) \otimes \hat q_k`.
 
@@ -39,7 +39,7 @@ so over one step :math:`\Delta t` the covariance propagates as
 
    \Phi = \begin{bmatrix} R(-\hat{\boldsymbol\omega}\Delta t) & -J_l(-\hat{\boldsymbol\omega}\Delta t)\,\Delta t \\ 0 & I \end{bmatrix},
    \qquad
-   Q = q \begin{bmatrix} \tfrac13\Delta t^3\, I & -\tfrac12\Delta t^2\, I \\ -\tfrac12\Delta t^2\, I & \Delta t\, I \end{bmatrix},
+   Q = \begin{bmatrix} \tfrac13\Delta t^3\, S_a & -\tfrac12\Delta t^2\, S_a \\ -\tfrac12\Delta t^2\, S_a & \Delta t\, S_a \end{bmatrix},
 
 where :math:`R(\mathbf v)` is the attitude matrix of :math:`\delta q(\mathbf v)`
 and :math:`J_l` is the left Jacobian of SO(3). A vector measurement
@@ -67,7 +67,7 @@ Because the rate is modeled as constant between samples,
 ``acceleration_psd`` must cover the real angular accelerations, including
 commanded torques and the gyroscopic term
 :math:`\boldsymbol\omega \times J\boldsymbol\omega`: roughly
-:math:`q \approx a^2\,\Delta t` for an angular acceleration :math:`a`. Here
+:math:`S_a \approx a^2\,\Delta t\, I` for an angular acceleration :math:`a`. Here
 the torque-free tumble has :math:`a \approx 1.2\times10^{-4}\ \text{rad/s}^2`,
 so :math:`a^2\,\Delta t \approx 1.5\times10^{-7}\ \text{rad}^2/\text{s}^3`
 with :math:`\Delta t = 10` s, close to the :math:`10^{-7}` used. For slews,

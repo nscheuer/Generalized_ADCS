@@ -13,12 +13,10 @@ satellite is pointing, and how it moves, using only these measurements.
    :alt: A grid of twelve time series: six Sun sensor readings between 0 and 1, three gyro rates of about plus or minus 0.015 rad/s, and three magnetometer components of about plus or minus 40 microtesla.
    :width: 100%
 
-At any moment, at most three of the Sun sensors see the Sun. Faces turned
-away from the Sun read noise clipped at zero (0 or a small positive value)
-on Python and Rust, and ``NaN`` on C. The gyro gives the rate, but not the orientation it started
-from, and its bias makes any integrated angle drift. The magnetometer gives
-the field direction in the body frame, which by itself leaves the rotation
-about that direction unknown. Does every possible orientation produce a
+At any moment, at most three of the Sun sensors see the Sun. The gyro gives
+the rate, but not the orientation it started from, and its bias makes any
+integrated angle drift. The magnetometer gives the field direction in the
+body frame, which by itself leaves the rotation about that direction unknown. Does every possible orientation produce a
 different set of readings?
 
 .. admonition:: Run it

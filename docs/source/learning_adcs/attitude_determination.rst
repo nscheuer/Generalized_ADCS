@@ -43,9 +43,9 @@ error about the first direction grows roughly as
 :math:`\sigma_2 / \sin\theta_{12}`, where :math:`\sigma_2` is the noise on
 the second direction and :math:`\theta_{12}` the angle between the two
 (Shuster and Oh, 1981 [#shuster]_), so the accuracy degrades quickly below
-about 20 to 30° of separation. The directions must not be parallel, and the Sun must be visible. The gyro
-readings provide angular rate, but TRIAD does not need them for a single
-attitude solution. GenADCS 0.3.0 has no TRIAD function, so the script
+about 20 to 30° of separation. The directions must not be parallel, and the
+Sun must be visible. The gyro readings provide angular rate, but TRIAD does
+not need them for a single attitude solution. GenADCS 0.3.0 has no TRIAD function, so the script
 writes it out in a few lines of NumPy.
 
 .. admonition:: Run it
@@ -73,8 +73,8 @@ the run, TRIAD is applied to every 10 s sample:
    :end-before: times, errors = np.array
 
 The plot shows the angle between the TRIAD result and the simulated attitude.
-Over these 10 minutes the Sun and the field are 44 to 62° apart, so TRIAD has
-a solution at all 61 samples. The error is 4.7° on average (median 4.2°) and
+Over these 10 minutes the Sun and the field are 44 to 61° apart, so TRIAD has
+a solution at all 61 samples. The error is 4.7° on average (median 4.3°) and
 reaches 10.8°. Because the references are exact, these are noise-only lower
 bounds. Each solution uses one instant's noisy readings and nothing
 else, so the error jumps from sample to sample. The gyros have a fixed bias,

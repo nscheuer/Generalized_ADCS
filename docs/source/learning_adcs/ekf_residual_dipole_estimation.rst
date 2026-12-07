@@ -12,7 +12,7 @@ Its interaction with Earth's magnetic field produces a torque
 
 that changes the satellite's motion (see :doc:`residual_dipole_torque`).
 Over the 25-minute run the body rate changes from 1.01 °/s to as much as
-1.72 °/s, ending at 1.34 °/s.
+1.72 °/s, ending at 1.32 °/s.
 
 The augmented MEKF predicts how the rate changes with Euler's equations,
 using the spacecraft's inertia and the torque from its own dipole estimate

@@ -52,9 +52,9 @@ satellite it changes direction all the time, with a magnitude between
 The torque estimate follows the true torque, but about 30 s late: the
 filter sees a torque only after it has changed the rate by more than the gyro
 noise. Over the second half of the 1500 s run the torque error averages
-0.80 µN·m against a mean true magnitude of 1.44 µN·m (0.59 µN·m once the
-30 s lag is removed), the attitude error averages 1.5° (up to 3.6°), and the gyro bias
-ends at [1.93, −1.28, 1.03] mrad/s against the true
+0.81 µN·m against a mean true magnitude of 1.44 µN·m (about 0.6 µN·m once the
+30 s lag is removed), the attitude error averages 1.5° (up to 3.5°), and the
+gyro bias ends at [1.93, −1.28, 1.03] mrad/s against the true
 [2.0, −1.5, 1.0] mrad/s.
 
 ``external_torque_psd`` sets how fast the filter lets the torque estimate

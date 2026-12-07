@@ -52,22 +52,22 @@ unobserved. Between samples that rotation is carried forward by integrating
 noisy gyro readings through the constant-rate model, so it drifts as an angle
 random walk whose size depends on the gyro noise, the sample interval and the
 dynamics model. Over the eclipse, however, the field direction in the
-inertial frame turns by almost 50°, so successive magnetometer readings pin
+inertial frame turns by up to 55°, so successive magnetometer readings pin
 down different axes and the full attitude becomes observable again; this is
 the principle behind magnetometer-only attitude filters. The filter's 1-sigma
 rises from 2.1° to a peak of 6.9° at about 53 minutes, then shrinks to 5.8°
 by the end of the eclipse. In this run the error averages 11.1° in eclipse,
 peaks at 24.7° near 48 minutes, and is back to 1.5° before the Sun returns.
 At the first Sun update after eclipse the error drops to 1.4°; from then on
-it averages 1.7°, as before the eclipse.
+it averages 1.8°, close to the 1.6° before the eclipse.
 
-This run (seed 17) is an unlucky one. Over 200 noise seeds, the median
-eclipse-average error is 4.7° and the median eclipse peak is 10.9°; only
-three seeds did worse than seed 17. Across those runs the filter's 1-sigma
-(the square root of the trace of its attitude covariance) matches the RMS
-attitude error, in eclipse (ratio 1.03) as well as in sunlight (1.00), so the
+This run (seed 17) is an unlucky one. Over 110 noise seeds, the median
+eclipse-average error is 4.7° and the median eclipse peak is 11.2°; only one
+seed did worse than seed 17. Across those runs the filter's 1-sigma (the
+square root of the trace of its attitude covariance) matches the RMS
+attitude error, in eclipse (ratio 1.05) as well as in sunlight (0.99), so the
 filter's uncertainty is consistent with its actual error. A single run can
-still stray to two or three sigma for a while, as this one does.
+still stray to three or four sigma for a while, as this one does.
 
 .. admonition:: Tips and tricks
    :class: tutorial-tip
