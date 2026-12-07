@@ -81,5 +81,5 @@ viewer
 Mission-specific examples will be added under `docs/source/learning_genadcs/examples/`.
 Every script referenced on these pages lives in
 [`GenADCS/examples/learning_genadcs/`](https://github.com/nscheuer/Generalized_ADCS/tree/main/GenADCS/examples/learning_genadcs),
-tested on all three backends. For the full class reference, see
+written to run on all three backends. For the full class reference, see
 {doc}`/backends/index`.

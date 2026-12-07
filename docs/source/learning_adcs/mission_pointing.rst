@@ -13,7 +13,7 @@ The spacecraft is the 4 kg 3U CubeSat with one wheel along each body axis
 points body +z at the station and body +x along the flight direction, and
 the controller from :doc:`earth_relative_goals` (``AttitudeController``
 with ``MRPFeedbackLinearized``, ``Passthrough`` and ``L2Allocator``; see
-:doc:`../backends/hardware/controllers`) tracks it inside an
+:doc:`../backends/hardware/controllers/index`) tracks it inside an
 ``ADCSStateMachine`` mode.
 
 The orbit is circular and equatorial with a 7000 km radius (about 620 km

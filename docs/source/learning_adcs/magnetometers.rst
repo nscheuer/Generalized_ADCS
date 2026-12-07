@@ -89,7 +89,7 @@ The rapid body-frame change is related to
 when the spin is much faster than the orbital field change. This gives
 information about the rate perpendicular to :math:`\mathbf{B}` only; it does
 not recover the full angular rate. The B-dot controller (``BDot``,
-:doc:`../backends/hardware/controllers`) uses this measured field derivative
+:doc:`../backends/hardware/controllers/index`) uses this measured field derivative
 to detumble a spacecraft; see :doc:`detumbling`.
 
 .. admonition:: Tips and tricks

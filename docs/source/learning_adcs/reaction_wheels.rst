@@ -77,7 +77,7 @@ disturbance torques are configured.
    MRP law, with gains ``kp`` and ``kd``), a feedforward term, and an allocator
    that turns the requested body torque into wheel commands. Put it in an
    ``ADCSStateMachine`` mode together with a goal, such as a
-   ``QuaternionGoal``. See :doc:`../backends/hardware/controllers` and
+   ``QuaternionGoal``. See :doc:`../backends/hardware/controllers/index` and
    :doc:`../backends/hardware/goals`.
 
 .. image:: ../_static/learning_adcs/actuators/reaction_wheel_rates.png

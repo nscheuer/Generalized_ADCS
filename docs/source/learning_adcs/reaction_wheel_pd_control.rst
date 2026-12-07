@@ -42,7 +42,7 @@ This is the smallest set of wheel torques (in the least-squares sense) that
 produces the requested torque. It works for any arrangement whose axes span
 three-dimensional torque space, including the four-wheel pyramid here. Each
 wheel command is then clipped to that wheel's torque limit. See
-:doc:`../backends/hardware/controllers` and
+:doc:`../backends/hardware/controllers/index` and
 :doc:`../backends/hardware/actuators`.
 
 .. admonition:: Run it

@@ -19,10 +19,15 @@ You will get the most out of the lessons with:
 - **Linear algebra**: vectors, matrices, cross products and rotation matrices.
 - **Calculus and ordinary differential equations.**
 - **Rigid-body dynamics**: angular momentum and the inertia tensor.
+- **Attitude kinematics**: quaternions and modified Rodrigues parameters
+  (MRPs). Markley and Crassidis (2014) ch. 2-3 and Schaub and Junkins ch. 3
+  cover both; Unit 1 summarises the quaternion convention GenADCS uses.
 - **Basic Python**, enough to read a short script and change its parameters.
 
 An introductory controls course helps for Unit 5, and basic probability
-(Gaussian random variables) helps for Units 6 and 7.
+(Gaussian random variables) helps for Units 6 and 7. Unit 7 also assumes the
+linear Kalman filter (predict and update steps); Markley and Crassidis (2014)
+ch. 6 reviews it before extending it to attitude.
 
 How the lessons work
 --------------------
@@ -32,9 +37,13 @@ one, and runs a simulation that shows it: a plot, a 3-D animation, or both. A
 **Run it** box gives the command for the lesson's script. The scripts are in
 the repository's ``GenADCS/examples/learning_adcs/`` folder, one subfolder per
 unit; see :doc:`../installation/index` to set up a source checkout. Every
-script takes ``--backend Python|C|Rust``, and ``--save DIR`` to keep its
-figures. Changing a script's parameters and running it again is the best way
-to build intuition.
+script takes ``--backend Python|C|Rust``, ``--save DIR`` to keep its
+figures, ``--show`` to open them in a window, and ``--video`` (with
+``--save``) to render its 3-D replays to GIFs. ``--video`` needs the 3-D viewer
+(``python -m GenADCS.backends.shared.viewer install-viewer``) and ffmpeg,
+either on your ``PATH`` or from ``pip install imageio-ffmpeg``; the package's
+``viewer`` extra installs ``imageio-ffmpeg``. Changing a script's parameters
+and running it again is the best way to build intuition.
 
 Work through the units in order: each one assumes the ones before it. To learn
 how to *use* the package itself, such as building a satellite, choosing a
@@ -117,11 +126,33 @@ These textbooks cover the theory behind the lessons in depth:
   Determination and Control*, Springer, 2014.
 - J. R. Wertz (ed.), *Spacecraft Attitude Determination and Control*,
   D. Reidel, 1978.
-- H. Schaub and J. L. Junkins, *Analytical Mechanics of Space Systems*, AIAA
-  Education Series.
+- H. Schaub and J. L. Junkins, *Analytical Mechanics of Space Systems*, 4th
+  ed., AIAA, 2018.
+- D. A. Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed.,
+  Microcosm Press, 2013.
 
 The sources for the specific algorithms and models used in Generalized ADCS
 are on the :doc:`../contributing/citations` page.
+
+Credits
+-------
+
+The course was written by William Goldman, building on Niclas Scheuer's
+0.2.2 tutorials, and derives from the education section of the
+``docs/redesign`` branch.
+
+The 3-D animations use these third-party assets:
+
+- Spacecraft models (CubeSat - ICECube, CubeSat - 1 RU Generic, CubeSat
+  MiRaTa) from `NASA 3D Resources <https://science.nasa.gov/3d-resources/>`__.
+  They are illustrative only and are not models of the simulated spacecraft.
+- NASA Earth Observatory, Blue Marble Next Generation (R. Stöckli et al.),
+  Black Marble 2016 (NASA/NOAA Suomi NPP VIIRS), and Blue Marble 2002 clouds
+  (R. Stöckli, R. Simmon; MODIS).
+- NASA Earth Observatory elevation and bathymetry maps, derived from the
+  GEBCO_08 grid (GEBCO).
+- Stars from D. Hoffleit and W. H. Warren, *The Bright Star Catalogue*, 5th
+  revised ed., Yale University Observatory, 1991 (CDS VizieR catalogue V/50).
 
 .. toctree::
    :hidden:

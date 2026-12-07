@@ -16,7 +16,7 @@ The spacecraft is the 4 kg 3U CubeSat from :doc:`magnetorquers`, with three
 :math:`K = 5\times10^{4}` running once per second in the IGRF-14 field; see
 ``Magnetorquer`` in :doc:`../backends/hardware/actuators`, ``Magnetometer``
 in :doc:`../backends/hardware/sensors`, and ``BDot`` in
-:doc:`../backends/hardware/controllers`. Each run uses its own seed,
+:doc:`../backends/hardware/controllers/index`. Each run uses its own seed,
 ``numpy.random.default_rng(seed)``, to draw:
 
 * a random attitude (a normalized random quaternion),
