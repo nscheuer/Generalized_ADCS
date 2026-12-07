@@ -3,6 +3,7 @@
 #include "coupled_propagators/_coupled_dynamics.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
+#include "orbital_propagators/sgp4_orbit_propagator.hpp"
 #include <tuple>
 #include <Eigen/Dense>
 #include <utility>
@@ -21,13 +22,20 @@ SeparateTrajectory integrate_separate_reference(
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress = {});
 
+/// Reject orbit forces that SGP4 cannot apply (it has its own WGS-72 J2-J4
+/// gravity and B* drag; a drag force is accepted as the B* source).
+void require_sgp4_orbit(const Runtime &runtime);
+
 /// Integrate uncoupled orbit and attitude (reference or RK4) with optional sampling and control loop.
+/// With @p sgp4 the orbit is SGP4 at the absolute time of every stage and
+/// the initial orbit is replaced by SGP4 at the initial epoch; otherwise it
+/// is the Keplerian two-body step with @p mu.
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler = nullptr, int sensor_every = 1,
-    ControlLoopContext *ctrl_ctx = nullptr);
+    ControlLoopContext *ctrl_ctx = nullptr, const Sgp4Record *sgp4 = nullptr);
 
 /// Integrate separate Keplerian orbit and RK4 attitude dynamics.
 SeparateTrajectory integrate_separate_rk4(
@@ -45,7 +53,7 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress = false, std::size_t chunk_steps = 500,
-    ControlLoopContext *ctrl_ctx = nullptr);
+    ControlLoopContext *ctrl_ctx = nullptr, const Sgp4Record *sgp4 = nullptr);
 /// Run a coupled 6-DOF simulation (RK4 or adaptive DOP853) with sensors, estimator, and optional control loop.
 SeparateSimulation simulate_coupled(
     const Eigen::VectorXd &initial, double epoch, double dt, double tf,

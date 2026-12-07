@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace omni {
 /// Abstract interface for querying celestial body positions at a Julian date.
@@ -44,6 +45,14 @@ struct OrbitalState {
   Vector3 cartesian_velocity() const;
   /// Return the cached or ephemeris-computed position of a celestial body.
   Vector3 body_position(const std::string &cache_key, int body_id);
+  /// Evaluate a TLE with SGP4 at @p julian_date (UTC; default the TLE epoch)
+  /// and return the GCRF state in metres and m/s.
+  static OrbitalState from_tle(const std::string &line1, const std::string &line2,
+                               std::optional<double> julian_date = std::nullopt);
+  /// Format the osculating state as an approximate TLE with B* = 0 (not an
+  /// SGP4 fit; see omni::propagation::fit_tle).
+  std::pair<std::string, std::string> to_tle(int satellite_number = 99999,
+                                             char classification = 'U') const;
 };
 } // namespace omni
 

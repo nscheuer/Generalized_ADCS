@@ -1,6 +1,7 @@
 #include "orbital_state.hpp"
 
 #include "state_validation.hpp"
+#include "../propagation/orbital_propagators/tle.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -54,5 +55,22 @@ Vector3 OrbitalState::body_position(const std::string &cache_key, int body_id) {
   detail::require_finite(result, "body position");
   body_positions.emplace(cache_key, result);
   return result;
+}
+OrbitalState OrbitalState::from_tle(const std::string &line1,
+                                    const std::string &line2,
+                                    std::optional<double> julian_date) {
+  const propagation::Sgp4Record record = propagation::tle_record(line1, line2);
+  const double jd = julian_date.value_or(record.elements.epoch_jd);
+  Vector3 position_m, velocity_m_s;
+  propagation::throw_if_sgp4_error(
+      propagation::sgp4_gcrf(record, jd, position_m, velocity_m_s));
+  return OrbitalState(position_m, velocity_m_s, jd);
+}
+
+std::pair<std::string, std::string>
+OrbitalState::to_tle(int satellite_number, char classification) const {
+  return propagation::osculating_tle(cartesian_position(), cartesian_velocity(),
+                                     julian_date, satellite_number,
+                                     classification);
 }
 } // namespace omni

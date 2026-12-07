@@ -214,12 +214,20 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             ReferenceAttitudePropagator,
         )
 
+        from .propagation.orbital_propagators import SGP4OrbitalPropagator
+
+        sgp4_source = None
         if type(orbital_source).__name__ == "KeplerianOrbitalPropagator" and not isinstance(orbital_source, KeplerianOrbitalPropagator):
             orbital = KeplerianOrbitalPropagator(dt)
         elif isinstance(orbital_source, KeplerianOrbitalPropagator):
             orbital = orbital_source
+        elif type(orbital_source).__name__ == "SGP4OrbitalPropagator":
+            # A Python- or Rust-backend instance works too: only its TLE and
+            # fit settings cross over, and the fitted TLE is written back.
+            sgp4_source = orbital_source
+            orbital = orbital_source
         else:
-            raise TypeError("C++ separate simulation requires a Keplerian orbit propagator")
+            raise TypeError("C++ separate simulation requires a Keplerian or SGP4 orbit propagator")
 
         if type(attitude_source).__name__ == "RK4AttitudePropagator":
             attitude = RK4AttitudePropagator(dt)
@@ -253,11 +261,14 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
         runtime = _prepare(satellite, environment, dynamics)
         native_adcs = _as_cpp_adcs(satellite.adcs)
+        sgp4_tle = None
+        if sgp4_source is not None:
+            sgp4_tle = _bind_sgp4(sgp4_source, state.orbit, runtime)
         times, vectors, sensor_rows = simulate_uncoupled(
             initial, mu, epoch, dt, tf, resultsformat.N, runtime,
             native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
-            getattr(satellite, "obc", None),
+            getattr(satellite, "obc", None), sgp4_tle,
         )
         dt = orbital.dt
     else:
@@ -302,6 +313,17 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if sensor_rows is None:
         return record_samples(*record_args)
     return record_samples(*record_args, sensor_rows)
+
+
+def _bind_sgp4(propagator, orbit, runtime):
+    """Fit or reuse the propagator's TLE; B* comes from a drag force if any."""
+    from .propagation.orbital_propagators import average_bstar
+
+    bstar = None
+    if bool(runtime.drag_force):
+        bstar = average_bstar(runtime.areas, runtime.drag_coefficients, runtime.mass)
+    propagator.bind(orbit, bstar)
+    return tuple(propagator.tle)
 
 
 __all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
