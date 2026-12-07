@@ -21,7 +21,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeEstimator
-from .direction_updates import update as update_directions
+from .direction_updates import update_one as update_direction
 
 
 class AttitudeMEKF(AttitudeEstimator):
@@ -127,12 +127,12 @@ def step(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
+    Readings are applied one sensor at a time in sensor-list order.
     References contain inertial magnetic, Sun and Earth vectors (three rows).
     Accelerometer and GNSS readings are excluded.
     NaN readings, including occulted trackers, are skipped.
     """
     q, w, p = predict(q, w, p, acceleration_psd, dt)
-    q, w, p = update_directions(q, w, p, readings, sensor_config, references, False)
     (
         code,
         orientation,
@@ -151,6 +151,11 @@ def step(
         if not enabled[i]:
             continue
         kind = code[i]
+        if kind == 1 or kind == 3 or kind == 4 or kind == 5:
+            q, w, p = update_direction(
+                q, w, p, readings, sensor_config, references, False, i
+            )
+            continue
         if kind != 0 and kind != 2:
             continue
         offset = offsets[i]
@@ -197,10 +202,11 @@ def step_with_diagnostics(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compiled update; diagnostics describe the last valid measurement at a tick.
 
-    A tick with no valid measurement leaves measurement fields as NaN.
+    Sensors are applied in sensor-list order, so "last" is the last valid
+    sensor in that list. A tick with no valid measurement leaves measurement
+    fields as NaN.
     """
     q, w, p = predict(q, w, p, acceleration_psd, dt)
-    q, w, p = update_directions(q, w, p, readings, sensor_config, references, False, flags, diagnostics)
     (
         code,
         orientation,
@@ -217,6 +223,11 @@ def step_with_diagnostics(
     ) = sensor_config
     for i in range(code.size):
         kind = code[i]
+        if enabled[i] and (kind == 1 or kind == 3 or kind == 4 or kind == 5):
+            q, w, p = update_direction(
+                q, w, p, readings, sensor_config, references, False, i, flags, diagnostics
+            )
+            continue
         if not enabled[i] or (kind != 0 and kind != 2):
             continue
         value = readings[offsets[i] : offsets[i] + (3 if kind == 0 else 4)]
