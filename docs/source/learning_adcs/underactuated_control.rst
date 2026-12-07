@@ -7,19 +7,29 @@ Underactuated Control: 3+1
 
 A spacecraft is *underactuated* when it cannot make torque about every axis
 at every instant. The 3+1 architecture pairs three magnetorquers with a
-single reaction wheel. The wheel gives fast, precise torque about one body
-axis. The magnetorquers supply torque about the other axes, but only
-perpendicular to the local magnetic field
-(:math:`\boldsymbol{\tau}=\boldsymbol{m}\times\boldsymbol{B}`), as in
-:doc:`magnetorquer_only_control`. Together they can track a target, such as a
-ground location in daylight offset from nadir, with far less hardware than a
-full set of three or four wheels. This architecture is discussed in [1]_.
+single reaction wheel. The wheel gives fast, precise torque about its axis
+:math:`\hat{\mathbf a}`. The magnetorquers make torque
+:math:`\boldsymbol{\tau}=\boldsymbol{m}\times\boldsymbol{B}`, which spans the
+plane perpendicular to the local magnetic field, as in
+:doc:`magnetorquer_only_control`. Together they have full three-axis
+authority whenever the wheel axis is not perpendicular to the field
+(:math:`\hat{\mathbf a}\cdot\mathbf B\ne0`); a 3+1 is underactuated only
+when :math:`\hat{\mathbf a}\perp\mathbf B`, and its authority is weak when
+:math:`|\hat{\mathbf a}\cdot\hat{\mathbf B}|` is near zero. A 3+1 can track a
+target, such as a ground location offset from nadir,
+with far less hardware than a full set of three or four wheels. This
+architecture is discussed in [1]_.
 
-The single wheel also limits momentum management. Its momentum lies along
-one body axis, and it cannot be unloaded while the pointing is preserved, so
-a 3+1 pointing controller runs with wheel unloading turned off. Compare
-:doc:`momentum_dumping`, where three wheels and three magnetorquers point and
-unload at the same time.
+The single wheel also complicates momentum management. Its momentum lies
+along one body axis, and the magnetorquers can only unload it while that
+axis is not along the field, so unloading is intermittent or costs some
+pointing accuracy; a 3+1 must still unload against secular disturbances [1]_.
+In GenADCS, ``HoganSchaubManagement`` with ``mtq_gain`` above zero gives the
+magnetorquers to the dump law and leaves the ``LPAllocator`` only the
+wheels, which would leave a 3+1 with one control axis. This example has no
+disturbance torques and keeps the default ``NoDesaturation`` stage, so the
+wheel is not unloaded. Compare :doc:`momentum_dumping`, where three wheels
+and three magnetorquers point and unload at the same time.
 
 LP Torque Allocation
 --------------------
@@ -71,4 +81,5 @@ initial slew.
 
 .. [1] N. Scheuer, P. McKeen, and K. Cahoy, “One Wheel Is Enough: Control
    Strategies for the 3+1 Actuator Architecture Across Small Satellite
-   Mission Profiles”.
+   Mission Profiles,” 77th International Astronautical Congress (IAC 2026),
+   Antalya, Türkiye, 5–9 October 2026, IAC-26-B4.6A.2.

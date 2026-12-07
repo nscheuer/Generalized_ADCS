@@ -257,7 +257,7 @@ def average_linear(images: Sequence[np.ndarray], supersample: int, sharp: Option
 
 # ------------------------------------------------------------------ ffmpeg
 def find_ffmpeg() -> Optional[str]:
-    """ffmpeg on PATH, else the binary shipped with the ``imageio-ffmpeg`` package (extra ``viz-video``)."""
+    """ffmpeg on PATH, else the binary shipped with the ``imageio-ffmpeg`` package (extra ``viewer``)."""
     exe = shutil.which("ffmpeg")
     if exe:
         return exe
@@ -330,7 +330,7 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
         raise ValueError(f"codec must be one of {list(CODECS)}")
     ffmpeg = find_ffmpeg() if codec != "none" else None
     if codec != "none" and ffmpeg is None:
-        raise RuntimeError("ffmpeg not found: install it, or `pip install imageio-ffmpeg` (extra viz-video), "
+        raise RuntimeError("ffmpeg not found: install it, or `pip install imageio-ffmpeg` (extra viewer), "
                            "or use codec='none' for PNG frames")
     out = Path(out)
     if codec != "none":

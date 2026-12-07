@@ -3,6 +3,10 @@ Attitude Determination and Estimation
 
 Estimators combine sensor readings with a dynamics model to infer the spacecraft state. This unit starts from why raw measurements are not enough, determines attitude from two vector measurements, then builds up a multiplicative extended Kalman filter step by step.
 
+The numbers quoted on these pages come from the Python backend with seed 17.
+The Rust backend reproduces them; the C backend draws a different noise
+sequence, so its numbers differ.
+
 After this unit you should be able to:
 
 - Explain why raw sensor readings do not directly give the attitude.

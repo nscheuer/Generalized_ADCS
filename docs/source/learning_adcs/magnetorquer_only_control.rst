@@ -10,7 +10,7 @@ instantaneous control torque must be perpendicular to the local magnetic
 field: :math:`\boldsymbol{\tau}=\boldsymbol{m}\times\boldsymbol{B}`.
 As the spacecraft orbits, the field direction changes and the missing
 torque direction becomes available at other times. The
-``Lovera`` controller (Lovera and Astolfi's magnetic attitude controller)
+``Lovera`` controller (Lovera and Astolfi's magnetic attitude controller [1]_)
 uses this changing field to reduce pointing error. It first asks for a PD
 torque,
 
@@ -20,7 +20,11 @@ torque,
    =-\left(\varepsilon^2K_p\,\mathbf e_q+\varepsilon K_d\,\boldsymbol\omega_e\right),
 
 where :math:`\mathbf e_q` is the attitude error, :math:`\boldsymbol\omega_e`
-the rate error and :math:`\varepsilon` a gain scale. It then commands the
+the rate error and :math:`\varepsilon` a small two-time-scale parameter.
+Lovera and Astolfi prove almost-global stability only for
+:math:`\varepsilon` in some interval :math:`(0,\varepsilon^*)`; with
+:math:`\varepsilon=1`, as here, there is no such guarantee and the gains alone
+set the behavior. It then commands the
 dipole that produces the part of that torque perpendicular to the measured
 field:
 
@@ -85,10 +89,19 @@ swings back and forth instead of settling within three orbits.
    :class: tutorial-tip
 
    ``Wisniewski`` is another magnetorquer-only attitude controller; it
-   projects the PD torque with the unit field direction,
-   :math:`\mathbf m=\hat{\mathbf B}\times\boldsymbol\tau_{\mathrm{des}}`.
+   crosses the PD command with the unit field direction,
+   :math:`\mathbf m=\hat{\mathbf B}\times\boldsymbol\tau_{\mathrm{des}}`
+   with :math:`\boldsymbol\tau_{\mathrm{des}}=-(K_p\mathbf e_q+K_d\boldsymbol\omega_e)`.
+   Its gains act directly on the dipole, so :math:`\boldsymbol\tau_{\mathrm{des}}`
+   is a scaled command in A m², not a torque; the realized torque is
+   :math:`\lVert\mathbf B\rVert\,\boldsymbol\tau_{\mathrm{des},\perp}`, its
+   part perpendicular to the field times the field strength.
    ``BDot`` and ``BCross`` damp body rates (see :doc:`detumbling`), and
    ``MagSpin`` points one axis by spinning about it. When reaction wheels are
    also on board, an ``AttitudeController`` with ``HoganSchaubManagement``
    uses the magnetorquers to unload wheel momentum; see
    :doc:`momentum_dumping`.
+
+.. [1] M. Lovera and A. Astolfi, “Spacecraft Attitude Control Using Magnetic
+   Actuators,” *Automatica*, 40(8), 1405–1414, 2004.
+   `doi:10.1016/j.automatica.2004.02.022 <https://doi.org/10.1016/j.automatica.2004.02.022>`__.

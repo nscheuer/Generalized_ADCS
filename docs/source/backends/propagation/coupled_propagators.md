@@ -6,9 +6,11 @@ Coupled 6-DOF propagators integrate the full translational and rotational state 
 
 The coupled state vector $\mathbf{y} = [\mathbf{q}^T, \boldsymbol{\omega}^T, \mathbf{r}^T, \mathbf{v}^T, \mathbf{h}_w^T]^T$ evolves according to:
 
-$$\dot{\mathbf{q}} = \frac{1}{2}\,\mathbf{q} \otimes \begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix}, \qquad \mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}}(\mathbf{y}, t) - \boldsymbol{\tau}_w - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w),$$
+$$\dot{\mathbf{q}} = -\frac{1}{2}\begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix} \otimes \mathbf{q}, \qquad \mathbf{J}_{\text{bus}}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}}(\mathbf{y}, t) + \sum_w u_w \hat{\mathbf{a}}_w - \boldsymbol{\omega} \times \Big(\mathbf{J}\boldsymbol{\omega} + \sum_w h_w \hat{\mathbf{a}}_w\Big),$$
 
-$$\dot{\mathbf{r}} = \mathbf{v}, \qquad \dot{\mathbf{v}} = \mathbf{a}_{\text{grav}}(\mathbf{r}, \mathbf{q}, t) + \mathbf{a}_{\text{pert}}(\mathbf{y}, t), \qquad \dot{\mathbf{h}}_w = \boldsymbol{\tau}_w.$$
+$$\dot{\mathbf{r}} = \mathbf{v}, \qquad \dot{\mathbf{v}} = \mathbf{a}_{\text{grav}}(\mathbf{r}, \mathbf{q}, t) + \mathbf{a}_{\text{pert}}(\mathbf{y}, t), \qquad \dot{h}_w = -u_w - I_w\,\hat{\mathbf{a}}_w \cdot \dot{\boldsymbol{\omega}}.$$
+
+The wheel terms are as in [Attitude Propagators](attitude_propagators.md), with $\mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T$ and $u_w$ the torque wheel $w$ applies to the body. Here $\mathbf{q} = \mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ is the scalar-first Hamilton quaternion that maps inertial components to body components, and $\boldsymbol{\omega}$ is the body rate expressed in the body frame; equivalently $\dot{\mathbf{q}} = \tfrac{1}{2}\,\mathbf{q} \otimes [0;\, -\boldsymbol{\omega}^{\mathcal{I}}]$.
 
 - **RK4**: Fixed step $\Delta t$ with 4 stages per step.
 - **DOP853**: Adaptive 12-stage 8(5,3) Dormand-Prince method with componentwise error control:

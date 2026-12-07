@@ -14,8 +14,27 @@ sample gets an independent random error
 standard deviation :math:`\sigma` and no correlation,
 :math:`\mathbf R = \sigma^2\mathbf I`. Every GenADCS sensor takes its noise as
 this covariance matrix (``noise=``; a scalar ``noise_variance`` for the
-one-output coarse Sun sensor), in the units of the reading squared. See
+one-output coarse Sun sensor), in the units of the reading squared (for the
+star tracker, rad² of small rotation angles about the tracker axes). See
 :doc:`../backends/hardware/sensors`.
+
+Gyro datasheets give white rate noise as an angle random walk (ARW)
+coefficient :math:`N` instead of a per-sample :math:`\sigma`. A gyro that
+averages its rate over each sample interval :math:`\Delta t` has
+
+.. math::
+
+   \sigma = \frac{N}{\sqrt{\Delta t}},
+
+with :math:`N` in rad/√s. For example, 0.01 °/s per sample at 1 Hz is
+:math:`N` = 0.01 °/√s = 0.6 °/√h, and the 0.05 °/s at 1 Hz in the
+:doc:`gyroscopes` lesson is 3 °/√h. Typical values are about 0.1–0.5 °/√h
+for MEMS gyros and about 0.01 °/√h for fiber-optic gyros. On an Allan
+deviation plot, ARW is the slope −1/2 line and rate random walk (the
+bias random walk of :doc:`sensor_bias`) the slope +1/2 line (IEEE Std
+952-1997; Farrenkopf 1978). GenADCS takes the per-sample :math:`\sigma`, so
+changing the sample interval at a fixed :math:`\sigma` changes the effective
+ARW.
 
 Three noise levels
 ------------------
@@ -82,8 +101,10 @@ one physical error source affects two of its outputs.
 
    - Pass a different ``seed`` to ``simulate(..., seed=k)`` for a new noise
      sequence. The same seed repeats a run exactly. Python and Rust draw the
-     same sequence; the C backend draws a different, statistically equivalent
-     one.
+     same sequence; the C backend draws a different one. On C, sensor
+     :math:`i` uses ``seed + i``, so runs with consecutive seeds share noise
+     between sensors; space seeds far apart when you compare runs with
+     several sensors.
    - Several sensors of one kind are recorded side by side:
      ``run.gyroscope_reading`` has three columns per gyroscope, in the order
      they were given to ``ADCSSubsystem``. ``run.gyroscope_clean`` holds the

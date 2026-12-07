@@ -10,11 +10,13 @@ $$
 J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times (J\boldsymbol{\omega}).
 $$
 
-With $N$ reaction wheels having spin axes $A \in \mathbb{R}^{N\times 3}$ (rows) and wheel angular momenta $\mathbf{h}_w \in \mathbb{R}^N$, the coupled bus and wheel equations are:
+With $N$ reaction wheels having spin axes $A \in \mathbb{R}^{N\times 3}$ (rows), rotor inertias $D = \operatorname{diag}(I_{w,1}, \dots, I_{w,N})$, and wheel angular momenta $\mathbf{h}_w \in \mathbb{R}^N$ relative to the body, the coupled bus and wheel equations are:
 
 $$
-J_{\text{bus}}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times \left(J_{\text{bus}}\boldsymbol{\omega} + A^T \mathbf{h}_w\right), \qquad \dot{\mathbf{h}}_w = \boldsymbol{\tau}_w - A\dot{\boldsymbol{\omega}}.
+J_{\text{bus}}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times \left(J_{\text{bus}}\boldsymbol{\omega} + A^T \mathbf{h}_w\right), \qquad \dot{\mathbf{h}}_w = -\mathbf{u}_w - D A\dot{\boldsymbol{\omega}},
 $$
+
+where $\mathbf{u}_w$ are the wheels' reaction torques on the body (included in $\boldsymbol{\tau}$ as $A^T\mathbf{u}_w$), as in [Actuators](../../hardware/actuators.md). The simulator integrates this law; the `wheel_momentum_derivative` helper below returns $\boldsymbol{\tau}_w - A\dot{\boldsymbol{\omega}}$ and omits the rotor inertia.
 
 ## API Reference
 

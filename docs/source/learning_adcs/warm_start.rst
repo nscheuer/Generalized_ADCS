@@ -1,13 +1,14 @@
 Warm Start
 ==========
 
-An MEKF can begin with a supplied state estimate or build one from its first
-sensor readings. This warm start uses **QUEST** with the Sun and magnetic
-field directions to solve for the initial attitude, and the first gyro
-reading for the initial angular rate. The gyro bias still starts at zero and
+An MEKF must be given an initial state. Here we compute one from the first
+sensor readings with **QUEST** (Shuster and Oh, 1981 [#shuster]_), written in
+NumPy because GenADCS 0.3.0 has no initializer. QUEST uses the Sun and
+magnetic field directions to solve for the initial attitude, and the first
+gyro reading gives the initial angular rate. The gyro bias still starts at zero and
 is estimated by the filter.
 
-QUEST solves Wahba's problem: find the attitude matrix :math:`A` that
+QUEST solves Wahba's problem [#wahba]_: find the attitude matrix :math:`A` that
 minimizes
 
 .. math::
@@ -22,14 +23,15 @@ optimal quaternion is the eigenvector of Davenport's 4×4 matrix :math:`K`
 with the largest eigenvalue. QUEST finds that eigenvalue with a few Newton
 steps on :math:`K`'s characteristic equation, starting from
 :math:`\sum_i a_i`, and then gets the quaternion without a full eigenvalue
-decomposition. GenADCS 0.3.0 has no measurement-based initializer, so the
-script writes QUEST out in NumPy.
+decomposition.
 
 The two runs below use the same satellite, orbit, sensor noise, and true
 initial state: the spacecraft starts 90° from the identity attitude. The cold
 start assumes the identity attitude and zero rate, with a 0.5 rad attitude
-uncertainty. The warm start uses the QUEST attitude and the first gyro reading,
-with a 0.1 rad attitude uncertainty. The first readings do not depend on the
+uncertainty and a 0.003 rad/s rate uncertainty per axis, so its initial
+errors are 3.1 sigma in attitude (90° against 0.5 rad) and about 5.8 sigma in
+rate (0 against a true 0.0175 rad/s). The warm start uses the QUEST
+attitude and the first gyro reading, with a 0.1 rad attitude uncertainty. The first readings do not depend on the
 filter, so the script takes them from the cold run.
 
 .. admonition:: Run it
@@ -71,6 +73,10 @@ Here the coarse Sun sensors and magnetometer are good enough that even the
 cold start recovers within a few updates. With fewer sensors, larger initial
 errors or a filter whose covariance is too small, a cold start can converge
 slowly or not at all, which is why flight software usually warm-starts.
+The warm start's initial covariance should describe QUEST's own error (here
+0.1 rad against an actual 3.5°). This script also lets the filter's first
+update use the same readings QUEST used, so that sample is counted twice; a
+flight implementation would start the filter at the next sample.
 
 .. admonition:: Tips and tricks
    :class: tutorial-tip
@@ -81,3 +87,12 @@ slowly or not at all, which is why flight software usually warm-starts.
    - The first gyro reading still contains the gyro bias. Keep the initial
      rate and bias uncertainties large enough for the filter to separate
      them.
+   - Further reading is listed on the
+     :doc:`citations page <../contributing/citations>`.
+
+.. [#shuster] M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination
+   from Vector Observations," *Journal of Guidance and Control* 4(1):70–77,
+   1981. `doi:10.2514/3.19717 <https://doi.org/10.2514/3.19717>`__
+.. [#wahba] G. Wahba, "A Least Squares Estimate of Satellite Attitude,"
+   *SIAM Review* 7(3):409, 1965.
+   `doi:10.1137/1007077 <https://doi.org/10.1137/1007077>`__

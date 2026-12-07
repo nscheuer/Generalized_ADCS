@@ -16,7 +16,11 @@ Over the 25-minute run the body rate changes from 1.01 °/s to as much as
 
 The augmented MEKF predicts how the rate changes with Euler's equations,
 using the spacecraft's inertia and the torque from its own dipole estimate
-and the field model.
+and the field model. It does so because the dipole states are switched on;
+with only bias states, as on the previous page, it uses the constant-rate
+model. Because the dynamics explain most of the rate change,
+``acceleration_psd`` can be as small as
+:math:`10^{-9}\ \text{rad}^2/\text{s}^3` here.
 It starts with a zero dipole estimate, an uncertainty of 0.1 A·m² per axis,
 and updates the three components alongside attitude, rate, and gyro bias.
 When the predicted rate change disagrees with what the gyro and the

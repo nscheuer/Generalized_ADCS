@@ -30,12 +30,16 @@ The body-frame gravity-gradient torque is
 
    \boldsymbol{\tau}_{\mathrm{GG}}^{\mathcal B}
    = \frac{3\mu_{\oplus}}{r^3}\,
-     \hat{\mathbf n}^{\mathcal B}\times
-     \left(\mathbf J^{\mathcal B}\hat{\mathbf n}^{\mathcal B}\right),
+     \hat{\mathbf r}^{\mathcal B}\times
+     \left(\mathbf J^{\mathcal B}\hat{\mathbf r}^{\mathcal B}\right)
+   = 3n^2\,
+     \hat{\mathbf r}^{\mathcal B}\times
+     \left(\mathbf J^{\mathcal B}\hat{\mathbf r}^{\mathcal B}\right),
 
-where :math:`r` is the distance from Earth's center and
-:math:`\hat{\mathbf n}^{\mathcal B}` is the unit vector along the local
-vertical, in body coordinates (the sign does not matter). It depends only on
+where :math:`r` is the distance from Earth's center,
+:math:`n = \sqrt{\mu_{\oplus}/r^3}` is the orbital rate of a circular orbit,
+and :math:`\hat{\mathbf r}^{\mathcal B}` is the unit vector along the local
+vertical, in body coordinates (the sign does not matter) [1]_. It depends only on
 the inertia matrix. The panels in the example define the 3U shape in the
 replay; they do not enter the torque calculation. See
 :doc:`../backends/dynamics/gravity_gradient_model`.
@@ -78,10 +82,12 @@ Angle and torque
 A small custom panel measures the angle between the long axis and the local
 vertical, from the recorded attitude and position. In the stable run, the
 long axis rocks between 0° and 10° from the vertical, swinging from one side
-to the other. It passes the vertical every 1,840 s, so one full libration
-takes about 3,700 s, close to the small-angle value
-:math:`2\pi / (n\sqrt{3(J_x - J_z)/J_x}) \approx 3{,}670` s for this inertia,
-where :math:`n` is the orbital rate. The torque is
+to the other. It passes the vertical about every 1,850 s, so one full libration
+takes about 3,700 s, close to the small-angle pitch value
+:math:`2\pi / (n\sqrt{3(J_y - J_z)/J_x}) \approx 3{,}670` s [2]_, with body
+:math:`x` along the orbit normal, :math:`y` along-track and :math:`z` toward
+nadir. (Here :math:`J_x = J_y`, so writing :math:`J_x - J_z` would give the
+same number, but not in general.) The torque is
 16.7 nN m at the start and falls to zero each time the axis passes the
 vertical.
 
@@ -89,6 +95,16 @@ In the unstable run, the torque at the start is also 16.7 nN m, but it pushes
 the long axis away from the flight direction. The axis swings all the way
 through the vertical to 80° on the other side and back, and the torque peaks
 at 48.9 nN m on the way.
+
+The rule behind this: pitch (rotation about the orbit normal) is stable when
+the along-track moment of inertia is larger than the nadir one,
+:math:`J_\text{along-track} > J_\text{nadir}`. Full (Lagrange) stability in
+roll, pitch and yaw needs
+:math:`J_\text{orbit normal} > J_\text{along-track} > J_\text{nadir}` [2]_.
+The "wide axis near nadir" start sits near an unstable equilibrium (long axis
+along-track, small inertia along-track), so the body librates through about
+±80° around the stable one, long axis vertical. With :math:`J_x = J_y`, this
+body lies on the neutral-yaw boundary of that rule.
 
 .. code-block:: python
 
@@ -111,3 +127,9 @@ at 48.9 nN m on the way.
 
       run = runs["long_axis_near_nadir"].satellites["sat_000"]
       run.gravity_gradient_torque   # N m, shape (samples, 3)
+
+.. [1] F. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft
+   Attitude Determination and Control*, Springer, 2014, Ch. 3.
+
+.. [2] P. C. Hughes, *Spacecraft Attitude Dynamics*, Wiley, 1986 (Dover
+   reprint 2004).

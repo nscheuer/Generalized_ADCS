@@ -1,6 +1,6 @@
 """J2 perturbation: two-body, J2 and J2-J6 gravity on the same orbit.
 
-A 4 kg CubeSat starts at about 500 km altitude on a 50 deg inclined orbit and
+A 4 kg CubeSat starts at about 500 km altitude on a 49.8 deg inclined orbit and
 is propagated for two days three times: with central (two-body) gravity
 only, with J2, and with J2 through J6. The script compares the orbits and the
 drift of the ascending node, and prints the J2 node rate from theory.

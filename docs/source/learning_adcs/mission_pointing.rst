@@ -16,6 +16,12 @@ with ``MRPFeedbackLinearized``, ``Passthrough`` and ``L2Allocator``; see
 :doc:`../backends/hardware/controllers/index`) tracks it inside an
 ``ADCSStateMachine`` mode.
 
+The spacecraft has no sensors or estimator: the controller sees the true
+attitude and rate. No disturbance torques act
+(``DynamicsConfig(torques=[])``). The pointing errors below therefore leave
+out determination error, typically 0.1° to 1° or more for a CubeSat sensor
+suite, and disturbances.
+
 The orbit is circular and equatorial with a 7000 km radius (about 620 km
 altitude). The station is on the equator at 46.8° W, the longitude the
 spacecraft passes over 240 s into the 480 s window. It stays above the
@@ -23,10 +29,14 @@ horizon the whole time: its elevation is 14.0° at the start and end of the
 window and 88.4° at the pass.
 
 Eight runs sample small errors around this pass, each from its own seed:
-orbit injection errors (10 m and 0.01 m/s standard deviation per axis), an
-attitude error of 2° to 8° about a random axis, and residual rates of up to
-0.1 °/s per axis. This standalone example samples small entry rates to
-represent the end of detumbling. In a continuous mission simulation, carry
+small orbit-state perturbations (10 m and 0.01 m/s standard deviation per
+axis), an attitude error of 2° to 8° about a random axis, and residual rates
+of up to 0.1 °/s per axis. The orbit perturbations have no visible effect,
+because the controller sees the true position. The example starts after an
+acquisition slew: detumbling leaves the spacecraft in an arbitrary attitude
+at a few tenths of a degree per second, and a slew with the wheels, which
+also absorb that body momentum (about 0.2 mN·m·s at 0.3 °/s), brings it
+within a few degrees of the goal. In a continuous mission simulation, carry
 each detumbling run's final state and orbit into its pointing phase. The
 animation shows the first run.
 

@@ -9,9 +9,15 @@ Three orthogonal reaction wheels hold nadir pointing through drag, solar
 radiation pressure, gravity-gradient torque and residual magnetic torque. A
 reaction wheel can only move angular momentum between itself and the body.
 Every disturbance torque adds momentum to the spacecraft as a whole, so to
-keep the body on target the wheels must absorb it. The part of a disturbance
-that repeats each orbit comes back out; the part that does not (its average)
-builds up. This controller does not unload the wheels.
+keep the body on target the wheels must absorb it. What builds up is the
+torque integrated in inertial space,
+:math:`\mathbf H_I(t)-\mathbf H_I(0)=\int\mathbf R_{IB}\,\boldsymbol\tau_B\,dt`.
+A nadir-pointing body turns once per orbit, so a constant body-frame torque
+about body :math:`x` or :math:`z` turns with it, points the opposite way half
+an orbit later and gives only bounded, cyclic momentum. Only the part with a
+nonzero inertial average, such as a steady torque about the orbit normal
+(body :math:`y`), builds up secularly [1]_. This controller does not unload
+the wheels.
 
 The 4 kg 3U CubeSat carries the four disturbance models from
 :doc:`disturbance_torques`, with a residual dipole of

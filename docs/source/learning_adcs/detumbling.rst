@@ -13,7 +13,8 @@ the pointing phase.
 
 The spacecraft is the 4 kg 3U CubeSat from :doc:`magnetorquers`, with three
 0.2 A·m² magnetorquers (one per body axis), a magnetometer, and B-dot with
-:math:`K = 5\times10^{4}` running once per second in the IGRF-14 field; see
+:math:`K = 5\times10^{4}` A·m²·s/T running once per second in the IGRF-14
+field; see
 ``Magnetorquer`` in :doc:`../backends/hardware/actuators`, ``Magnetometer``
 in :doc:`../backends/hardware/sensors`, and ``BDot`` in
 :doc:`../backends/hardware/controllers/index`. Each run uses its own seed,
@@ -21,7 +22,14 @@ in :doc:`../backends/hardware/sensors`, and ``BDot`` in
 
 * a random attitude (a normalized random quaternion),
 * a spin of 1 to 5 °/s about a random axis,
-* a random circular orbit with a 7000 km radius (about 620 km altitude).
+* a random right ascension of the ascending node and argument of latitude
+  on a circular 51.6° orbit (the ISS's inclination) with a 7000 km radius
+  (about 620 km altitude).
+
+The tip-off range is illustrative. The NanoRacks CubeSat Deployer interface
+document (NR-NRCSD-S0003, section 4.1.6) allows up to 5 °/s per axis, about
+8.7 °/s in total. B-dot runs continuously, and the model assumes the
+magnetorquers do not disturb the magnetometer (see :doc:`magnetorquers`).
 
 Each run lasts 6000 s, about one orbit. The same seed also sets the
 magnetometer noise through ``simulate(..., seed=seed)``. The animation shows

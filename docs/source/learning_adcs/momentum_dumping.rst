@@ -11,7 +11,8 @@ magnetorquers are the usual choice. ``HoganSchaubManagement``, the
 desaturation stage of the ``AttitudeController``, commands a magnetic dipole
 from the wheel momentum error
 :math:`\mathbf h_{\mathrm{err}}=\mathbf h-\mathbf h^{*}` (summed along the
-wheel axes, in body coordinates) and the measured field:
+wheel axes, in body coordinates) and the measured field, with the classical
+cross-product unloading law [1]_:
 
 .. math::
 
@@ -21,10 +22,14 @@ The resulting torque :math:`\mathbf m\times\mathbf B` opposes the part of
 :math:`\mathbf h_{\mathrm{err}}` perpendicular to the field. As it pushes on
 the body, the pointing controller holds the attitude by letting the wheels
 slow down, so the momentum leaves the wheels instead of turning the
-spacecraft. The part along the field cannot be removed at that moment, but
+spacecraft. The controller also feeds the known dump torque
+:math:`\mathbf m\times\mathbf B` forward to the wheels, subtracting it from
+the torque it asks of them, so they cancel it before it becomes a pointing
+error; Basilisk's ``mtbFeedforward`` module applies the same idea. The part along the field cannot be removed at that moment, but
 the field direction changes around the orbit. For a set of more than three
 wheels, its ``gain`` also redistributes momentum among the wheels through
-their null space, following Hogan and Schaub [1]_.
+their null space, following Hogan and Schaub's continuous momentum dumping
+with redundant wheels [2]_.
 
 This run is the :doc:`momentum_accumulation` setup with three magnetorquers
 (0.2 A m² each) and a magnetometer added, and :math:`k_m=0.002` s⁻¹. Drag,
@@ -84,14 +89,22 @@ is 8.84 µN m, far below the 1 mN m limit.
 .. admonition:: Tuning tip
    :class: tutorial-tip
 
-   :math:`k_m` sets how fast momentum is unloaded: for momentum perpendicular
-   to the field, the dumping torque is :math:`k_m\mathbf h_{\mathrm{err}}`,
-   a time constant of :math:`1/k_m` (500 s here). A larger :math:`k_m` asks
+   :math:`k_m` sets how fast momentum is unloaded: the dumping torque is
+   :math:`-k_m\mathbf h_{\mathrm{err},\perp}`, so the momentum perpendicular
+   to the field decays with time constant :math:`1/k_m` (500 s here). The
+   effective rate is about :math:`k_m\langle\sin^2\angle(\mathbf h,\mathbf B)\rangle`,
+   lower in practice: the ideal half-life is :math:`\ln 2/k_m=347` s, but this
+   run takes HALFLIFE s to halve its momentum. A larger :math:`k_m` asks
    for more dipole, and a saturated magnetorquer cannot follow the law.
    Recording the commands needs
    ``ResultsFormat(commanded_magnetic_dipole=True, commanded_wheel_torque=True)``.
 
-.. [1] E. A. Hogan and H. Schaub, “Three-Axis Attitude Control Using Redundant
+.. [1] P. J. Camillo and F. L. Markley, “Orbit-Averaged Behavior of Magnetic
+   Control Laws for Momentum Unloading,” *Journal of Guidance and Control*,
+   3(6), 563–568, 1980.
+   `doi:10.2514/3.19725 <https://doi.org/10.2514/3.19725>`__.
+
+.. [2] E. A. Hogan and H. Schaub, “Three-Axis Attitude Control Using Redundant
    Reaction Wheels with Continuous Momentum Dumping,” *Journal of Guidance,
    Control, and Dynamics*, 38(10), 1865–1871, 2015.
    `doi:10.2514/1.G000812 <https://doi.org/10.2514/1.G000812>`__.

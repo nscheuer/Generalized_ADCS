@@ -5,10 +5,11 @@ The previous :doc:`goal comparison <pointing_goals>` used fixed inertial
 targets. These two goals move as the spacecraft orbits Earth. A
 **coordinate goal** (``CoordinateGoal``) tracks a location fixed on the
 rotating Earth; a **nadir goal** (``NadirGoal``) tracks the direction toward
-Earth's center. Both point body +z at their target. Like every GenADCS goal,
-they also fix the rotation around that axis: body +x follows the flight
-direction, projected into the plane normal to body +z. See
-:doc:`../backends/hardware/goals`.
+Earth's center. Both point body +z at their target and also fix the rotation
+around that axis: for ``CoordinateGoal`` body +x follows the inertial velocity
+projected into the plane normal to body +z, and for ``NadirGoal`` it follows
+the orbit tangent. Other goals use other roll conventions; each class's
+docstring gives its own. See :doc:`../backends/hardware/goals`.
 
 Both runs use the 3U CubeSat, four-wheel pyramid and controller from
 :doc:`reaction_wheel_pd_control`, and the same starting attitude as
@@ -85,6 +86,9 @@ bottom panel shows how fast each goal turns (``ResultsFormat(goal_rate=True)``).
 
 Other orbit-related goals include ``ZenithGoal`` (away from Earth),
 ``AlongTrackGoal``, ``CrossTrackGoal`` and ``VelocityGoal``. ``SunGoal``
-points at the Sun. ``CoordinateFMCGoal`` tilts the boresight from nadir
-toward a ground coordinate by a set forward-motion-compensation (FMC) level,
-which slows the boresight's sweep across the ground.
+points at the Sun. ``CoordinateFMCGoal`` tilts the boresight from nadir by a
+fixed angle :math:`\arccos(1/n)` for forward-motion-compensation (FMC) level
+:math:`n`, in the horizontal direction of a ground coordinate. It adds no
+pitch rate, so the tilt stays fixed and does not slow the footprint. From level
+3 (70.5°) up, the tilt is larger than the angle to Earth's limb above about
+390 km altitude, so the boresight misses the Earth in a typical LEO orbit.

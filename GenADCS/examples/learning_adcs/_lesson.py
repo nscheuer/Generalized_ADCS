@@ -100,7 +100,9 @@ class Lesson:
 
         ``keys`` is a list of :class:`~GenADCS.backends.shared.viewer.render.CameraKey`;
         the default is an orbit camera in the orbit (LVLH) frame with Earth behind the
-        spacecraft. ``night_vision`` (on by default) keeps the spacecraft lit in eclipse.
+        spacecraft. ``night_vision`` (on by default) lights the whole scene, the night
+        side of Earth as well as the spacecraft, so eclipse does not look dark; pass
+        ``night_vision=False`` to show the shadow.
         The video draws the spacecraft as a NASA CubeSat model: 3U for a long body,
         otherwise 1U. ``model="box"`` keeps the plain panel boxes instead.
         """
