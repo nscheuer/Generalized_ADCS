@@ -74,6 +74,42 @@ impl OrbitalState {
             ]),
         )
     }
+    #[staticmethod]
+    #[pyo3(signature = (line1, line2, julian_date=None, ephemeris=None))]
+    pub fn from_tle(
+        py: Python<'_>,
+        line1: &str,
+        line2: &str,
+        julian_date: Option<f64>,
+        ephemeris: Option<Py<PyAny>>,
+    ) -> PyResult<Self> {
+        let core = crate::orbital_state::OrbitalState::from_tle(line1, line2, julian_date)
+            .map_err(PyValueError::new_err)?;
+        let _ = py;
+        Ok(Self {
+            position: core.position,
+            velocity: core.velocity,
+            julian_date: core.julian_date,
+            ephemeris,
+            keplerian_elements: None,
+            body_positions: HashMap::new(),
+        })
+    }
+    #[pyo3(signature = (*, satellite_number=99999, classification="U"))]
+    fn to_tle(&self, satellite_number: i64, classification: &str) -> PyResult<(String, String)> {
+        let mut chars = classification.chars();
+        let class = match (chars.next(), chars.next()) {
+            (Some(c), None) => c,
+            _ => return Err(PyValueError::new_err("classification must be 'U', 'C', or 'S'")),
+        };
+        let core = crate::orbital_state::OrbitalState {
+            position: self.position,
+            velocity: self.velocity,
+            julian_date: self.julian_date,
+            keplerian_elements: self.keplerian_elements,
+        };
+        core.to_tle(satellite_number, class).map_err(PyValueError::new_err)
+    }
     #[getter(_position)]
     fn get_position(&self, py: Python<'_>) -> PyResult<PyObject> {
         option_vec3(py, self.position)

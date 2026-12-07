@@ -126,4 +126,21 @@ impl OrbitalState {
             },
         }
     }
+
+    /// Evaluate a TLE with SGP4 at UTC Julian date `julian_date` (default:
+    /// the TLE epoch) and return the GCRF state in metres and m/s.
+    pub fn from_tle(line1: &str, line2: &str, julian_date: Option<f64>) -> Result<Self, String> {
+        let record = crate::tle::tle_record(line1, line2, true)?;
+        let jd = julian_date.unwrap_or(record.elements.epoch_jd);
+        let (code, position, velocity) = crate::sgp4_orbital_propagator::sgp4_gcrf(&record, jd)?;
+        crate::sgp4_orbital_propagator::check_sgp4(code)?;
+        Self::new_cartesian(Some(position), Some(velocity), jd).map_err(str::to_owned)
+    }
+
+    /// Format the osculating state as an approximate TLE with B* = 0 (not an
+    /// SGP4 fit; GenADCS 0.2.2 `to_TLE`).
+    pub fn to_tle(&self, satellite_number: i64, classification: char) -> Result<(String, String), String> {
+        let (position, velocity) = self.cartesian().map_err(str::to_owned)?;
+        crate::tle::osculating_tle(position, velocity, self.julian_date, satellite_number, classification)
+    }
 }

@@ -93,3 +93,24 @@ fn setters_preserve_valid_state_after_error() {
         assert_eq!(orbit.position.unwrap(), [1.0, 2.0, 3.0]);
     });
 }
+
+#[test]
+fn from_tle_and_to_tle() {
+    // Reference: Skyfield 1.55 EarthSatellite.at GCRS position of the
+    // SGP4-VER case 00005 at its epoch (tests/vv/propagation/sgp4).
+    let l1 = "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753";
+    let l2 = "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667";
+    let orbit = crate::orbital_state::OrbitalState::from_tle(l1, l2, None).unwrap();
+    assert!((orbit.julian_date - 2451723.28495062).abs() < 1e-9);
+    let p = orbit.position.unwrap();
+    let expected = [7022312.4694, -1400849.3105, -110.8066];
+    let error = ((p[0] - expected[0]).powi(2) + (p[1] - expected[1]).powi(2) + (p[2] - expected[2]).powi(2)).sqrt();
+    assert!(error < 0.17 * std::f64::consts::PI / 648000.0 * 7.16e6 + 1.0);
+    // to_tle formats the osculating elements in the 0.2.2 layout (B* = 0).
+    let (t1, t2) = orbit.to_tle(5, 'U').unwrap();
+    assert!(t1.starts_with("1 00005U 00000A   00179.78495062  .00000000  00000-0  00000-0 0  999"));
+    assert!(t2.starts_with("2 00005 "));
+    assert_eq!(t1.len(), 69);
+    assert_eq!(t2.len(), 69);
+    assert!(crate::orbital_state::OrbitalState::from_tle(&l1.replace("4753", "4754"), l2, None).is_err());
+}

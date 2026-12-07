@@ -28,6 +28,59 @@ pub(super) fn integrate_uncoupled_native(
 }
 
 pub(super) fn integrate_uncoupled_observed(
+    y: Vec<f64>,
+    jd: f64,
+    dt: f64,
+    tf: f64,
+    runtime: &mut Runtime,
+    reference_mode: i32,
+    progress: bool,
+    progress_chunk_steps: usize,
+    record_every: usize,
+    poll: impl FnMut() -> bool,
+    observe: impl FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
+    integrate_uncoupled_on_orbit(
+        y,
+        jd,
+        dt,
+        tf,
+        runtime,
+        reference_mode,
+        progress,
+        progress_chunk_steps,
+        record_every,
+        poll,
+        observe,
+        None,
+    )
+}
+
+/// Reject orbit forces that SGP4 cannot apply.
+///
+/// SGP4 has its own WGS-72 J2-J4 gravity and B* drag; a drag force is
+/// accepted as the B* source and torque models are unaffected.
+pub(super) fn require_sgp4_orbit(runtime: &Runtime) -> Result<(), String> {
+    let dropped = if runtime.zonals.iter().any(|v| *v != 0.0) {
+        "zonal gravity terms"
+    } else if runtime.srp_force {
+        "an SRP force"
+    } else if runtime.third_body {
+        "a third-body force"
+    } else if runtime.thruster_thrust.iter().any(|v| *v != 0.0) {
+        "thruster thrust"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; it cannot apply {dropped}"
+    ))
+}
+
+/// Split-solver loop; with `sgp4` the orbit is SGP4 at the absolute time of
+/// every stage (initial orbit replaced by SGP4 at `jd`), otherwise Keplerian.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn integrate_uncoupled_on_orbit(
     mut y: Vec<f64>,
     jd: f64,
     dt: f64,
@@ -39,7 +92,27 @@ pub(super) fn integrate_uncoupled_observed(
     record_every: usize,
     mut poll: impl FnMut() -> bool,
     mut observe: impl FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+    sgp4: Option<&super::orbital_propagators::sgp4_orbital_propagator::Sgp4Record>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
+    if sgp4.is_some() {
+        require_sgp4_orbit(runtime)?;
+    }
+    // The orbit advances with its independent Keplerian or SGP4 model.
+    let orbit_after = |y: &[f64], elapsed: f64, h: f64, mu: f64| -> Result<([f64; 3], [f64; 3]), String> {
+        match sgp4 {
+            Some(record) => super::orbital_propagators::sgp4_orbital_propagator::sgp4_orbit_at(
+                record,
+                jd,
+                elapsed + h,
+            ),
+            None => super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
+                [y[7], y[8], y[9]],
+                [y[10], y[11], y[12]],
+                mu,
+                h,
+            ),
+        }
+    };
     runtime.validate()?;
     if !dt.is_finite() || dt <= 0.0 {
         return Err("dt must be finite and positive seconds".into());
@@ -58,6 +131,11 @@ pub(super) fn integrate_uncoupled_observed(
         return Err("reference_mode must be -1, 0, 1, or 2".into());
     }
     normalize_q(&mut y)?;
+    if sgp4.is_some() {
+        let (position, velocity) = orbit_after(&y, 0.0, 0.0, runtime.mu)?;
+        y[7..10].copy_from_slice(&position);
+        y[10..13].copy_from_slice(&velocity);
+    }
     if !runtime.wheel_commands.is_empty() {
         project_wheel_momentum(&mut y, runtime)?;
     }
@@ -96,22 +174,10 @@ pub(super) fn integrate_uncoupled_observed(
         let elapsed = row as f64 * dt;
         let step_dt = if row == full { remainder } else { dt };
         let epoch = jd + elapsed / 86400.0;
-        let (position, velocity) =
-            super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
-                [y[7], y[8], y[9]],
-                [y[10], y[11], y[12]],
-                runtime.mu,
-                step_dt,
-            )?;
+        let (position, velocity) = orbit_after(&y, elapsed, step_dt, runtime.mu)?;
         if reference_mode < 0 {
-            // Each attitude RK4 stage sees the Keplerian orbit at its own stage time.
-            let (mid_position, mid_velocity) =
-                super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
-                    [y[7], y[8], y[9]],
-                    [y[10], y[11], y[12]],
-                    runtime.mu,
-                    step_dt * 0.5,
-                )?;
+            // Each attitude RK4 stage sees the orbit at its own stage time.
+            let (mid_position, mid_velocity) = orbit_after(&y, elapsed, step_dt * 0.5, runtime.mu)?;
             y = super::attitude_propagators::rk4_attitude_propagator::attitude_rk4_on_orbit(
                 &y,
                 epoch,
