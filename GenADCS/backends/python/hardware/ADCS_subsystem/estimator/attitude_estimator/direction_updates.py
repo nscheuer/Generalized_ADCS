@@ -20,7 +20,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     rotation_vector_to_quaternion,
 )
 
-from .censored_measurement import censored_measurement_terms
+from .censored_measurement import censored_measurement_update
 
 
 @njit(cache=True)
@@ -95,15 +95,28 @@ def coarse_sun_latent(q, i, config, references):
 
 
 @njit(cache=True)
-def coarse_sun_censoring(mean, variance, i, config):
+def coarse_sun_censoring(mean, variance, reading, i, config):
     """Clipped-reading terms ``(expected, slope, noise)`` for coarse Sun sensor ``i``.
 
     ``mean`` and ``variance`` describe ``coarse_sun_latent`` under the state
     uncertainty. The sensor holds the bias below the cosine cut-off, adds its
     noise, and clips the result to ``[0, saturation]``.
+
+    The unclipped value lies within ``bias +/- sensitivity``; the update uses
+    that range to stay stable when the prior is wide (about 1 rad).
     """
-    return censored_measurement_terms(
-        mean, variance, config[7][i, 2] ** 2, config[3][i, 0], 0.0, config[7][i, 0]
+    bias = config[3][i, 0]
+    reach = abs(config[7][i, 1])
+    return censored_measurement_update(
+        reading,
+        mean,
+        variance,
+        config[7][i, 2] ** 2,
+        bias,
+        0.0,
+        config[7][i, 0],
+        bias - reach,
+        bias + reach,
     )
 
 
@@ -157,7 +170,7 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
             # moments of the clipped reading. Far from the limits this
             # returns (expected, 1, noise variance) and changes nothing.
             expected[0], slope, r[0, 0] = coarse_sun_censoring(
-                expected[0], (h @ p @ h.T)[0, 0], i, config
+                expected[0], (h @ p @ h.T)[0, 0], observed[0], i, config
             )
             h *= slope
         residual = observed - expected

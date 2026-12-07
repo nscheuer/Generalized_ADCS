@@ -177,7 +177,8 @@ fn step_impl(
                         let variance: f64 = (0..SIGMA_COUNT)
                             .map(|k| w_c[k] * dz_t[m_total][k] * dz_t[m_total][k])
                             .sum();
-                        let terms = coarse_sun_censoring(config, i, z_mean_a, variance);
+                        let terms =
+                            coarse_sun_censoring(config, i, z_mean_a, variance, observed[0]);
                         for k in 0..SIGMA_COUNT {
                             dz_t[m_total][k] *= terms.slope;
                         }

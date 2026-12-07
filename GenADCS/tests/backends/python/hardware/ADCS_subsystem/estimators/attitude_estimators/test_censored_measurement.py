@@ -14,6 +14,7 @@ import pytest
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.censored_measurement import (
     censored_gaussian_moments,
     censored_measurement_terms,
+    censored_measurement_update,
 )
 
 
@@ -161,3 +162,91 @@ def test_update_terms_match_the_sampled_sensor(noise_ratio, bias_in_noise, offse
     assert expected == pytest.approx(y.mean(), abs=4e-3 * scale)
     assert slope == pytest.approx(sampled_slope, abs=6e-3 * (1.0 + r / s))
     assert slope * slope * s * s + noise == pytest.approx(y.var(), rel=4e-2, abs=1e-5 * scale**2)
+
+
+def _step(terms, variance: float, reading: float) -> float:
+    """Change of the prediction of ``u`` in a Kalman update with these terms."""
+    expected, slope, noise = terms
+    return slope * variance / (slope * slope * variance + noise) * (reading - expected)
+
+
+def test_update_for_a_reading_is_unchanged_while_no_bound_is_active() -> None:
+    # Far from every limit: exactly the unclipped update.
+    assert censored_measurement_update(0.52, 0.5, 1e-4, 6.25e-10, 0.0, 0.0, 2.5, -1.0, 1.0) == (
+        0.5,
+        1.0,
+        6.25e-10,
+    )
+    # (reading, mean, variance, noise variance, lower, floor, ceiling):
+    # 0.5 sigma dark with a reading 1 sigma lit; a reading at the floor; a
+    # reading two noise sigma above the floor; a reading at the ceiling.
+    for reading, *case in [
+        (0.005, -0.0025, 2.5e-5, 6.25e-8, 0.0, 0.0, 2.5),
+        (0.0, 0.0025, 2.5e-5, 6.25e-8, 0.0, 0.0, 2.5),
+        (0.0005, 0.0025, 2.5e-5, 6.25e-8, 0.0, 0.0, 2.5),
+        (0.9, 0.88, 4e-4, 1e-6, 0.0, 0.0, 0.9),
+    ]:
+        assert censored_measurement_update(reading, *case, -1.0, 1.0) == (
+            censored_measurement_terms(*case)
+        )
+
+
+@pytest.mark.parametrize(
+    "reading, mean, variance, noise_variance, ceiling",
+    [
+        (0.3, -0.05, 2.5e-3, 2.5e-5, 2.5),  # estimate 1 sigma in the dark
+        (0.8, 0.92, 4e-4, 2.5e-5, 0.9),  # estimate 1 sigma in saturation
+    ],
+)
+def test_unclipped_reading_moves_the_prediction_by_the_kalman_step_at_most(
+    reading: float, mean: float, variance: float, noise_variance: float, ceiling: float
+) -> None:
+    # The reading is u + v, so the posterior mean of u is the Kalman one. The
+    # best linear update alone would pass the reading (about 2.3 times the
+    # distance to the limit at 1 sigma).
+    kalman = variance / (variance + noise_variance) * (reading - mean)
+    free = censored_measurement_terms(mean, variance, noise_variance, 0.0, 0.0, ceiling)
+    assert abs(_step(free, variance, reading)) > 1.5 * abs(kalman)
+    bounded = censored_measurement_update(
+        reading, mean, variance, noise_variance, 0.0, 0.0, ceiling, -1.0, 1.0
+    )
+    assert _step(bounded, variance, reading) == pytest.approx(kalman, rel=1e-12)
+    assert bounded[:2] == free[:2] and bounded[2] > free[2]
+
+
+def test_step_away_from_an_unclipped_reading_is_dropped() -> None:
+    # Estimate 1 sigma in saturation: the predicted reading (0.896) is below
+    # the reading (0.899), which is below the estimate (0.95). The linear
+    # update would move the estimate up, away from the reading.
+    case = (0.95, 2.5e-3, 1e-6, 0.0, 0.0, 0.9)
+    free = censored_measurement_terms(*case)
+    assert _step(free, 2.5e-3, 0.899) > 0.0
+    dropped = censored_measurement_update(0.899, *case, -1.0, 1.0)
+    assert _step(dropped, 2.5e-3, 0.899) == 0.0
+    assert dropped[1:] == free[1:]
+
+
+def test_variance_is_capped_at_an_even_spread_over_the_range() -> None:
+    # Range of width sqrt(12 * 0.24): the terms are those of variance 0.24
+    # whatever the prediction variance. With noise variance 0.01 and no
+    # cut-off that is the clipped Gaussian N(0.4, 0.5^2) on [0, 0.9] of the
+    # quadrature table above.
+    least = -0.6
+    expected, slope, noise = censored_measurement_update(
+        0.0, 0.4, 100.0, 0.01, -inf, 0.0, 0.9, least, least + sqrt(2.88)
+    )
+    assert expected == pytest.approx(0.4184458816535295, rel=1e-9)
+    assert slope == pytest.approx(0.6294893474851464, rel=1e-9)
+    assert slope * slope * 0.24 + noise == pytest.approx(0.11216177189543061, rel=1e-8)
+    # No range: no cap.
+    wide = censored_measurement_update(0.0, 0.4, 100.0, 0.01, -inf, 0.0, 0.9, -inf, inf)
+    assert wide == censored_measurement_terms(0.4, 100.0, 0.01, -inf, 0.0, 0.9)
+    assert wide[1] < 0.05
+
+
+def test_predicted_reading_stays_inside_the_clip_interval() -> None:
+    # Ceiling one noise sigma above the cut-off: outside the documented range
+    # of the moments, but the predicted reading is still a possible reading.
+    expected, slope, noise = censored_measurement_terms(-0.036, 2.8e-4, 0.084, 0.0, 0.0, 0.0102)
+    assert 0.0 <= expected <= 0.0102
+    assert 0.0 <= slope <= 1.0 and noise > 0.0

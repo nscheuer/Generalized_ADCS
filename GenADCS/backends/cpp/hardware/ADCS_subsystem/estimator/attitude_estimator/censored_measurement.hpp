@@ -23,6 +23,10 @@ inline constexpr double kCensoredExactSigmas = 8.5;
 // variance, so a surely clipped reading does not make the innovation singular.
 inline constexpr double kCensoredNoiseFloor = 1e-6;
 
+// A reading more than this many noise standard deviations above the cut-off
+// and the floor is taken to be unclipped there.
+inline constexpr double kCensoredUnclippedSigmas = 5.0;
+
 struct CensoredMoments {
   double expected;
   double variance;
@@ -54,10 +58,40 @@ CensoredMoments censored_gaussian_moments(double mean, double variance,
 // With every limit more than kCensoredExactSigmas standard deviations away
 // the result is exactly {mean, 1.0, noise_variance}, the unclipped update.
 // With no cut-off in reach these are the moments of the two-limit Tobit model.
-// With the cut-off in reach the ceiling is taken to be many noise standard
-// deviations above it.
+// With the cut-off in reach the ceiling is taken to be at least five noise
+// standard deviations above max(lower, floor); closer than that the moments
+// are approximate (expected stays inside the clip interval).
 CensoredTerms censored_measurement_terms(double mean, double variance,
                                          double noise_variance, double lower,
                                          double floor, double ceiling);
+
+// censored_measurement_terms for one reading, with the step bounded.
+//
+// The terms give the best linear update over all readings under a Gaussian
+// prediction of u. On its own that update can move the prediction of u
+// further than one reading can justify, so two bounds apply:
+//
+// * u lies in [least, greatest] (-inf/inf for none). The terms are computed
+//   with variance capped at that of an even spread over this range,
+//   (greatest - least)^2 / 12, so a prediction that is much wider than the
+//   range does not make a clipped reading look uninformative;
+// * a reading below the ceiling and more than kCensoredUnclippedSigmas noise
+//   standard deviations above the cut-off and the floor is u + v. The step of
+//   the prediction of u,
+//   slope * variance / (slope^2 * variance + noise) * (reading - expected),
+//   is then no longer than the unclipped Kalman step
+//   variance / (variance + noise_variance) * (reading - mean): the returned
+//   noise variance is raised until it is. If the step would point away from
+//   the reading, expected is set to the reading and the prediction does not
+//   move. An upward step is bounded in the same way for any reading below the
+//   ceiling.
+//
+// Far from every limit the result is exactly {mean, 1.0, noise_variance};
+// while no bound is active it is censored_measurement_terms unchanged.
+CensoredTerms censored_measurement_update(double reading, double mean,
+                                          double variance,
+                                          double noise_variance, double lower,
+                                          double floor, double ceiling,
+                                          double least, double greatest);
 
 } // namespace omni::hardware::estimator

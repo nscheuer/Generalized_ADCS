@@ -386,7 +386,7 @@ bool append_direction_sensor(const Sensor &sensor,
       // limits this changes nothing.
       const CensoredTerms terms = coarse_sun_censoring(
           sensor, z_mean[0],
-          w_c.dot(dz_buf.row(m_total).transpose().cwiseAbs2()));
+          w_c.dot(dz_buf.row(m_total).transpose().cwiseAbs2()), observed[0]);
       dz_buf.row(m_total) *= terms.slope;
       res_buf(m_total) = observed[0] - terms.expected;
       r_buf(m_total, m_total) = terms.noise;

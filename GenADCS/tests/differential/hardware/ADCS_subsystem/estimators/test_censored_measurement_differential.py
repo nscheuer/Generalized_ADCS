@@ -43,6 +43,18 @@ TERM_CASES = [
     (1e-5, 1e-10, 6.25e-10, 0.0, 0.0, 2.5),
 ]
 
+# (reading, mean, variance, noise variance, lower, floor, ceiling, least, greatest)
+UPDATE_CASES = [
+    (0.52, 0.5, 1e-4, 6.25e-10, 0.0, 0.0, 2.5, -1.0, 1.0),
+    (0.005, -0.0025, 2.5e-5, 6.25e-8, 0.0, 0.0, 2.5, -1.0, 1.0),
+    (0.3, -0.05, 2.5e-3, 2.5e-5, 0.0, 0.0, 2.5, -1.0, 1.0),
+    (0.8, 0.92, 4e-4, 2.5e-5, 0.0, 0.0, 0.9, -1.0, 1.0),
+    (0.899, 0.95, 2.5e-3, 1e-6, 0.0, 0.0, 0.9, -1.0, 1.0),
+    (0.0, 0.4, 100.0, 0.01, -inf, 0.0, 0.9, -0.6, 1.1),
+    (0.02, 0.7, 3.0, 2.5e-5, 2e-3, 0.0, 1.0, -0.998, 1.002),
+    (0.4, -0.3, 0.5, 4e-6, 0.0, 0.0, 2.5, -inf, inf),
+]
+
 
 @pytest.mark.parametrize("backend", ["cpp", "rust"])
 def test_censored_kernels_match_the_python_reference(backend: str) -> None:
@@ -58,6 +70,13 @@ def test_censored_kernels_match_the_python_reference(backend: str) -> None:
         np.testing.assert_allclose(
             native.censored_measurement_terms(*case),
             reference.censored_measurement_terms(*case),
+            rtol=1e-12,
+            atol=1e-300,
+        )
+    for case in UPDATE_CASES:
+        np.testing.assert_allclose(
+            native.censored_measurement_update(*case),
+            reference.censored_measurement_update(*case),
             rtol=1e-12,
             atol=1e-300,
         )

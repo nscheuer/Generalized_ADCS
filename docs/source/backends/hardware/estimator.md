@@ -105,6 +105,10 @@ $$\dot{\hat{\mathbf{q}}} = \frac{1}{2} \hat{\mathbf{q}} \otimes \begin{bmatrix} 
 .. cpp:function:: CensoredTerms censored_measurement_terms(double mean, double variance, double noise_variance, double lower, double floor, double ceiling)
 
    Predicted reading, slope and noise variance for a clipped scalar measurement.
+
+.. cpp:function:: CensoredTerms censored_measurement_update(double reading, double mean, double variance, double noise_variance, double lower, double floor, double ceiling, double least, double greatest)
+
+   The same terms for one reading, with the step of the prediction bounded.
 ```
 
 :::
@@ -152,6 +156,10 @@ $$\dot{\hat{\mathbf{q}}} = \frac{1}{2} \hat{\mathbf{q}} \otimes \begin{bmatrix} 
 .. describe:: fn censored_measurement_terms(mean, variance, noise_variance, lower, floor, ceiling) -> CensoredTerms
 
    Predicted reading, slope and noise variance for a clipped scalar measurement.
+
+.. describe:: fn censored_measurement_update(reading, mean, variance, noise_variance, lower, floor, ceiling, least, greatest) -> CensoredTerms
+
+   The same terms for one reading, with the step of the prediction bounded.
 ```
 
 :::
@@ -178,7 +186,14 @@ What this means in use:
 - **Near the day/night edge or saturation** the gain fades with the probability that the sensor is unclipped. A reading of zero pulls the estimate towards the dark side instead of onto the cosine law. A valid reading still corrects an estimate that had the sensor in the dark or in saturation, where the EKF and MEKF Jacobian used to be zero.
 - **In the dark** the predicted reading is the dark reading $\max(0, b + v)$ and the gain is zero.
 
-The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` takes its limits as arguments, so other saturating channels can use it; only the coarse Sun sensor does.
+These terms give the best *linear* update over all readings, under a Gaussian $u$. Two bounds, applied by `censored_measurement_update`, keep one reading from moving the estimate further than it can justify:
+
+- **An unclipped reading is not overshot.** A reading below saturation and more than 5 $\sigma_v$ above the dark level is $u + v$. The step of $\bar u$ is then no longer than the plain Kalman step $S_u / (S_u + \sigma_v^2)\,(y - \bar u)$: the noise variance is raised until it is. Without this, an estimate 1 standard deviation in the dark moves almost twice too far on a clearly lit reading.
+- **A wide prior stays stable.** $u$ lies within $b \pm k$, so the terms are computed with $S_u$ capped at $k^2/3$, the variance of the cosine for an attitude that is not known at all. With a prior near 1 rad the linearised $S_u$ exceeds that, a clipped reading would look uninformative, and the MEKF covariance would grow without limit.
+
+The cap is inactive for a prior below 0.57 rad.
+
+The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` and `censored_measurement_update` take their limits as arguments, so other saturating channels can use them; only the coarse Sun sensor does.
 
 <!-- Python module pages: generated start -->
 

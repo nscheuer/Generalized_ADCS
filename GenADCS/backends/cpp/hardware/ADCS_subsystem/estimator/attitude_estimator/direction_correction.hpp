@@ -17,12 +17,16 @@ struct DirectionCorrection {
 // Clipped-reading terms for a coarse Sun sensor whose unclipped prediction
 // sensitivity * cos(incidence) + bias has this mean and variance under the
 // state uncertainty. The sensor holds the bias below the cosine cut-off, adds
-// its noise, and clips the result to [0, saturation].
+// its noise, and clips the result to [0, saturation]. The unclipped value lies
+// within bias +/- sensitivity; the update uses that range to stay stable when
+// the prior is wide (about 1 rad).
 inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
-                                          double variance) {
-  return censored_measurement_terms(mean, variance,
-                                    sensor.noise_std * sensor.noise_std,
-                                    sensor.bias[0], 0.0, sensor.saturation);
+                                          double variance, double reading) {
+  const double reach = std::abs(sensor.sensitivity);
+  return censored_measurement_update(
+      reading, mean, variance, sensor.noise_std * sensor.noise_std,
+      sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
+      sensor.bias[0] + reach);
 }
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
@@ -114,7 +118,8 @@ inline DirectionCorrection correct_direction(const State &prior,
     // A clipped reading is not a point on the cosine law: use the moments of
     // the clipped reading. Far from the limits this changes nothing.
     const CensoredTerms terms = coarse_sun_censoring(
-        sensor, expected[0], (h * prior.covariance * h.transpose())(0, 0));
+        sensor, expected[0], (h * prior.covariance * h.transpose())(0, 0),
+        observed[0]);
     expected[0] = terms.expected;
     h *= terms.slope;
     coarse_sun_noise = terms.noise;

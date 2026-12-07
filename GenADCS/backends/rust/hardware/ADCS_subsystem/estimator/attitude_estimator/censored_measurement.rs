@@ -19,6 +19,10 @@ pub const EXACT_SIGMAS: f64 = 8.5;
 /// variance, so a surely clipped reading does not make the innovation singular.
 pub const NOISE_FLOOR: f64 = 1e-6;
 
+/// A reading more than this many noise standard deviations above the cut-off
+/// and the floor is taken to be unclipped there.
+pub const UNCLIPPED_SIGMAS: f64 = 5.0;
+
 const INV_SQRT_2: f64 = 0.7071067811865476;
 const INV_SQRT_2PI: f64 = 0.3989422804014327;
 
@@ -274,8 +278,9 @@ fn shortfall_moments(mean: f64, sigma: f64, noise_std: f64, lower: f64, floor: f
 /// With every limit more than [`EXACT_SIGMAS`] standard deviations away the
 /// result is exactly `(mean, 1.0, noise_variance)`, the unclipped update. With
 /// no cut-off in reach these are the moments of the two-limit Tobit model.
-/// With the cut-off in reach the ceiling is taken to be many noise standard
-/// deviations above it.
+/// With the cut-off in reach the ceiling is taken to be at least five noise
+/// standard deviations above `max(lower, floor)`; closer than that the moments
+/// are approximate (`expected` stays inside the clip interval).
 pub fn censored_measurement_terms(
     mean: f64,
     variance: f64,
@@ -350,8 +355,77 @@ pub fn censored_measurement_terms(
     let slope = slope.max(0.0).min(1.0);
     let spread = second - first * first;
     CensoredTerms {
-        expected: c + first,
+        expected: (c + first).max(floor).min(ceiling),
         slope,
         noise: (spread - slope * slope * state_variance).max(NOISE_FLOOR * noise_variance),
     }
+}
+
+/// [`censored_measurement_terms`] for one `reading`, with the step bounded.
+///
+/// The terms give the best linear update over all readings under a Gaussian
+/// prediction of `u`. On its own that update can move the prediction of `u`
+/// further than one reading can justify, so two bounds apply:
+///
+/// * `u` lies in `[least, greatest]` (`-inf`/`inf` for none). The terms are
+///   computed with `variance` capped at that of an even spread over this
+///   range, `(greatest - least)^2 / 12`, so a prediction that is much wider
+///   than the range does not make a clipped reading look uninformative;
+/// * a reading below the ceiling and more than [`UNCLIPPED_SIGMAS`] noise
+///   standard deviations above the cut-off and the floor is `u + v`. The step
+///   of the prediction of `u`,
+///   `slope * variance / (slope^2 * variance + noise) * (reading - expected)`,
+///   is then no longer than the unclipped Kalman step
+///   `variance / (variance + noise_variance) * (reading - mean)`: the returned
+///   noise variance is raised until it is. If the step would point away from
+///   the reading, `expected` is set to the reading and the prediction does
+///   not move. An upward step is bounded in the same way for any reading
+///   below the ceiling.
+///
+/// Far from every limit the result is exactly `(mean, 1.0, noise_variance)`;
+/// while no bound is active it is [`censored_measurement_terms`] unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn censored_measurement_update(
+    reading: f64,
+    mean: f64,
+    variance: f64,
+    noise_variance: f64,
+    lower: f64,
+    floor: f64,
+    ceiling: f64,
+    least: f64,
+    greatest: f64,
+) -> CensoredTerms {
+    let state_variance = variance.max(0.0);
+    let noise_variance = noise_variance.max(0.0);
+    let span = greatest - least;
+    let mut terms = censored_measurement_terms(
+        mean,
+        state_variance.min(span * span / 12.0),
+        noise_variance,
+        lower,
+        floor,
+        ceiling,
+    );
+    if terms.slope == 1.0 && terms.expected == mean {
+        return terms;
+    }
+    let gained = terms.slope * state_variance;
+    if !(gained > 0.0) || !(reading < ceiling) {
+        return terms;
+    }
+    let innovation = terms.slope * gained + terms.noise;
+    let step = gained / innovation * (reading - terms.expected);
+    let kalman = state_variance / (state_variance + noise_variance) * (reading - mean);
+    let unclipped = reading > lower.max(floor) + UNCLIPPED_SIGMAS * noise_variance.sqrt();
+    if !(unclipped || (step > 0.0 && kalman > 0.0)) {
+        return terms;
+    }
+    if !(step * kalman > 0.0) {
+        terms.expected = reading;
+    } else if step.abs() > kalman.abs() {
+        // Innovation variance at which the step equals the Kalman step.
+        terms.noise = gained * (reading - terms.expected) / kalman - terms.slope * gained;
+    }
+    terms
 }

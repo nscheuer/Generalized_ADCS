@@ -18,6 +18,16 @@ bool close(double value, double expected, double rel, double abs_tol = 0.0) {
   return std::abs(value - expected) <= abs_tol + rel * std::abs(expected);
 }
 
+// Change of the prediction of u in a Kalman update with these terms.
+double step(const CensoredTerms &t, double variance, double reading) {
+  return t.slope * variance / (t.slope * t.slope * variance + t.noise) *
+         (reading - t.expected);
+}
+
+bool same(const CensoredTerms &a, const CensoredTerms &b) {
+  return a.expected == b.expected && a.slope == b.slope && a.noise == b.noise;
+}
+
 struct Case {
   double mean, sigma, lower, upper;
   double expected, variance, p_unclipped, p_low, p_high;
@@ -152,5 +162,73 @@ int main() {
   CHECK(close(sat.expected,
               2.475 - 0.05 * (phi_half - 0.5 * (1.0 - cdf_half)), 1e-13));
   CHECK(close(sat.slope, cdf_half, 1e-13));
+
+  // The update for one reading. Far from every limit: exactly the unclipped
+  // update.
+  const CensoredTerms plain = censored_measurement_update(
+      0.52, 0.5, 1e-4, 6.25e-10, 0.0, 0.0, 2.5, -1.0, 1.0);
+  CHECK(plain.expected == 0.5 && plain.slope == 1.0 && plain.noise == 6.25e-10);
+  // Unchanged while no bound is active: {reading, mean, variance, noise
+  // variance, ceiling}. 0.5 sigma dark with a reading 1 sigma lit; a reading
+  // at the floor; a reading two noise sigma above the floor; a reading at the
+  // ceiling.
+  const double inactive[][5] = {{0.005, -0.0025, 2.5e-5, 6.25e-8, 2.5},
+                                {0.0, 0.0025, 2.5e-5, 6.25e-8, 2.5},
+                                {0.0005, 0.0025, 2.5e-5, 6.25e-8, 2.5},
+                                {0.9, 0.88, 4e-4, 1e-6, 0.9}};
+  for (const auto &c : inactive) {
+    CHECK(same(censored_measurement_update(c[0], c[1], c[2], c[3], 0.0, 0.0,
+                                           c[4], -1.0, 1.0),
+               censored_measurement_terms(c[1], c[2], c[3], 0.0, 0.0, c[4])));
+  }
+  // An unclipped reading is u + v, so the posterior mean of u is the Kalman
+  // one. The best linear update alone would pass the reading. Estimate
+  // 1 sigma in the dark, then 1 sigma in saturation.
+  const double active[][5] = {{0.3, -0.05, 2.5e-3, 2.5e-5, 2.5},
+                              {0.8, 0.92, 4e-4, 2.5e-5, 0.9}};
+  for (const auto &c : active) {
+    const double kalman = c[2] / (c[2] + c[3]) * (c[0] - c[1]);
+    const CensoredTerms free_terms =
+        censored_measurement_terms(c[1], c[2], c[3], 0.0, 0.0, c[4]);
+    CHECK(std::abs(step(free_terms, c[2], c[0])) > 1.5 * std::abs(kalman));
+    const CensoredTerms bounded = censored_measurement_update(
+        c[0], c[1], c[2], c[3], 0.0, 0.0, c[4], -1.0, 1.0);
+    CHECK(close(step(bounded, c[2], c[0]), kalman, 1e-12));
+    CHECK(bounded.expected == free_terms.expected &&
+          bounded.slope == free_terms.slope && bounded.noise > free_terms.noise);
+  }
+  // Estimate 1 sigma in saturation, predicted reading (0.896) below the
+  // reading (0.899) below the estimate (0.95): the linear update would move
+  // the estimate away from the reading, so the step is dropped.
+  {
+    const CensoredTerms free_terms =
+        censored_measurement_terms(0.95, 2.5e-3, 1e-6, 0.0, 0.0, 0.9);
+    CHECK(step(free_terms, 2.5e-3, 0.899) > 0.0);
+    const CensoredTerms dropped = censored_measurement_update(
+        0.899, 0.95, 2.5e-3, 1e-6, 0.0, 0.0, 0.9, -1.0, 1.0);
+    CHECK(step(dropped, 2.5e-3, 0.899) == 0.0);
+    CHECK(dropped.slope == free_terms.slope &&
+          dropped.noise == free_terms.noise);
+  }
+  // Range of width sqrt(12 * 0.24): the terms are those of variance 0.24
+  // whatever the prediction variance. With noise variance 0.01 and no cut-off
+  // that is the clipped Gaussian N(0.4, 0.5^2) on [0, 0.9] of the table above.
+  const CensoredTerms capped = censored_measurement_update(
+      0.0, 0.4, 100.0, 0.01, -kInf, 0.0, 0.9, -0.6, -0.6 + std::sqrt(2.88));
+  CHECK(close(capped.expected, 0.4184458816535295, 1e-9));
+  CHECK(close(capped.slope, 0.6294893474851464, 1e-9));
+  CHECK(close(capped.slope * capped.slope * 0.24 + capped.noise,
+              0.11216177189543061, 1e-8));
+  const CensoredTerms wide = censored_measurement_update(
+      0.0, 0.4, 100.0, 0.01, -kInf, 0.0, 0.9, -kInf, kInf);
+  CHECK(same(wide,
+             censored_measurement_terms(0.4, 100.0, 0.01, -kInf, 0.0, 0.9)));
+  CHECK(wide.slope < 0.05);
+  // Ceiling one noise sigma above the cut-off: outside the documented range
+  // of the moments, but the predicted reading is still a possible reading.
+  const CensoredTerms tight =
+      censored_measurement_terms(-0.036, 2.8e-4, 0.084, 0.0, 0.0, 0.0102);
+  CHECK(tight.expected >= 0.0 && tight.expected <= 0.0102);
+  CHECK(tight.slope >= 0.0 && tight.slope <= 1.0 && tight.noise > 0.0);
   return 0;
 }

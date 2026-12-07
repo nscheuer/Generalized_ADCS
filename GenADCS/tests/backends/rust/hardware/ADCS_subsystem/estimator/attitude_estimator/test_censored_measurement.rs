@@ -8,7 +8,8 @@
 use std::f64::consts::PI;
 
 use super::censored_measurement::{
-    censored_gaussian_moments, censored_measurement_terms, erfc,
+    censored_gaussian_moments, censored_measurement_terms, censored_measurement_update, erfc,
+    CensoredTerms,
 };
 
 const INF: f64 = f64::INFINITY;
@@ -175,4 +176,92 @@ fn update_terms_in_the_dark_without_a_cut_off_and_in_saturation() {
     let sat = censored_measurement_terms(2.475, 0.0024, 0.0001, 0.0, 0.0, 2.5);
     assert!(close(sat.expected, 2.475 - 0.05 * (phi_half - 0.5 * (1.0 - cdf_half)), 1e-13, 0.0));
     assert!(close(sat.slope, cdf_half, 1e-13, 0.0));
+}
+
+/// Change of the prediction of `u` in a Kalman update with these terms.
+fn step(t: &CensoredTerms, variance: f64, reading: f64) -> f64 {
+    t.slope * variance / (t.slope * t.slope * variance + t.noise) * (reading - t.expected)
+}
+
+#[test]
+fn update_for_a_reading_is_unchanged_while_no_bound_is_active() {
+    // Far from every limit: exactly the unclipped update.
+    let plain = censored_measurement_update(0.52, 0.5, 1e-4, 6.25e-10, 0.0, 0.0, 2.5, -1.0, 1.0);
+    assert_eq!((plain.expected, plain.slope, plain.noise), (0.5, 1.0, 6.25e-10));
+    // (reading, mean, variance, noise variance, ceiling): 0.5 sigma dark with
+    // a reading 1 sigma lit; a reading at the floor; a reading two noise
+    // sigma above the floor; a reading at the ceiling.
+    for (reading, mean, variance, noise, ceiling) in [
+        (0.005, -0.0025, 2.5e-5, 6.25e-8, 2.5),
+        (0.0, 0.0025, 2.5e-5, 6.25e-8, 2.5),
+        (0.0005, 0.0025, 2.5e-5, 6.25e-8, 2.5),
+        (0.9, 0.88, 4e-4, 1e-6, 0.9),
+    ] {
+        assert_eq!(
+            censored_measurement_update(reading, mean, variance, noise, 0.0, 0.0, ceiling, -1.0, 1.0),
+            censored_measurement_terms(mean, variance, noise, 0.0, 0.0, ceiling)
+        );
+    }
+}
+
+#[test]
+fn unclipped_reading_moves_the_prediction_by_the_kalman_step_at_most() {
+    // The reading is u + v, so the posterior mean of u is the Kalman one. The
+    // best linear update alone would pass the reading. Estimate 1 sigma in
+    // the dark, then 1 sigma in saturation.
+    for (reading, mean, variance, noise, ceiling) in
+        [(0.3, -0.05, 2.5e-3, 2.5e-5, 2.5), (0.8, 0.92, 4e-4, 2.5e-5, 0.9)]
+    {
+        let kalman = variance / (variance + noise) * (reading - mean);
+        let free = censored_measurement_terms(mean, variance, noise, 0.0, 0.0, ceiling);
+        assert!(step(&free, variance, reading).abs() > 1.5 * kalman.abs());
+        let bounded =
+            censored_measurement_update(reading, mean, variance, noise, 0.0, 0.0, ceiling, -1.0, 1.0);
+        assert!(close(step(&bounded, variance, reading), kalman, 1e-12, 0.0));
+        assert_eq!((bounded.expected, bounded.slope), (free.expected, free.slope));
+        assert!(bounded.noise > free.noise);
+    }
+}
+
+#[test]
+fn step_away_from_an_unclipped_reading_is_dropped() {
+    // Estimate 1 sigma in saturation, predicted reading (0.896) below the
+    // reading (0.899) below the estimate (0.95): the linear update would move
+    // the estimate away from the reading.
+    let free = censored_measurement_terms(0.95, 2.5e-3, 1e-6, 0.0, 0.0, 0.9);
+    assert!(step(&free, 2.5e-3, 0.899) > 0.0);
+    let dropped = censored_measurement_update(0.899, 0.95, 2.5e-3, 1e-6, 0.0, 0.0, 0.9, -1.0, 1.0);
+    assert_eq!(step(&dropped, 2.5e-3, 0.899), 0.0);
+    assert_eq!((dropped.slope, dropped.noise), (free.slope, free.noise));
+}
+
+#[test]
+fn variance_is_capped_at_an_even_spread_over_the_range() {
+    // Range of width sqrt(12 * 0.24): the terms are those of variance 0.24
+    // whatever the prediction variance. With noise variance 0.01 and no
+    // cut-off that is the clipped Gaussian N(0.4, 0.5^2) on [0, 0.9] of the
+    // quadrature table above.
+    let greatest = -0.6 + 2.88_f64.sqrt();
+    let capped = censored_measurement_update(0.0, 0.4, 100.0, 0.01, -INF, 0.0, 0.9, -0.6, greatest);
+    assert!(close(capped.expected, 0.4184458816535295, 1e-9, 0.0));
+    assert!(close(capped.slope, 0.6294893474851464, 1e-9, 0.0));
+    assert!(close(
+        capped.slope * capped.slope * 0.24 + capped.noise,
+        0.11216177189543061,
+        1e-8,
+        0.0
+    ));
+    // No range: no cap.
+    let wide = censored_measurement_update(0.0, 0.4, 100.0, 0.01, -INF, 0.0, 0.9, -INF, INF);
+    assert_eq!(wide, censored_measurement_terms(0.4, 100.0, 0.01, -INF, 0.0, 0.9));
+    assert!(wide.slope < 0.05);
+}
+
+#[test]
+fn predicted_reading_stays_inside_the_clip_interval() {
+    // Ceiling one noise sigma above the cut-off: outside the documented range
+    // of the moments, but the predicted reading is still a possible reading.
+    let tight = censored_measurement_terms(-0.036, 2.8e-4, 0.084, 0.0, 0.0, 0.0102);
+    assert!((0.0..=0.0102).contains(&tight.expected));
+    assert!((0.0..=1.0).contains(&tight.slope) && tight.noise > 0.0);
 }

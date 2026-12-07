@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <vector>
 using namespace omni::hardware::estimator;
 
@@ -24,6 +25,9 @@ const double kPi = 3.14159265358979323846;
 const double kSigma = 0.005;   // prior attitude standard deviation, rad
 const double kNoise = 0.00025; // sensor noise standard deviation
 const double kRateVariance = 1e-8;
+// Largest covariance entry allowed in the wide-prior acquisition (the prior
+// itself is 2.25 rad^2).
+const double kWidePriorLimit = 1e3;
 
 double simpson_weight(int i, int n) {
   return (i == 0 || i == n) ? 1.0 : (i % 2 == 1 ? 4.0 : 2.0);
@@ -125,6 +129,85 @@ Update run(const Filter &filter, bool full, double incidence, double reading,
   return {shift[0], variance_x,
           std::max(std::abs(shift[1]), std::abs(shift[2]))};
 }
+using Stepper = std::function<State(const State &, const Eigen::Matrix3d &,
+                                    double, const Eigen::VectorXd &,
+                                    const std::vector<Sensor> &)>;
+
+Eigen::Vector4d qexp(const Eigen::Vector3d &v) {
+  const double angle = v.norm();
+  if (angle < 1e-300)
+    return {1.0, 0.0, 0.0, 0.0};
+  const Eigen::Vector3d xyz = std::sin(0.5 * angle) / angle * v;
+  return {std::cos(0.5 * angle), xyz[0], xyz[1], xyz[2]};
+}
+
+// Acquisition from a 1.5 rad prior with the given initial attitude error:
+// gyro and six coarse Sun sensors (saturation equal to the sensitivity) on a
+// body spinning at 0.05 rad/s about an axis 20 deg from the Sun line, 60
+// noise-free ticks. Returns the largest covariance entry seen, or infinity if
+// the covariance stops being finite (and, for the 6-state filters, positive
+// definite).
+double wide_prior_loop(const Stepper &filter, bool full,
+                       const Eigen::Vector3d &error) {
+  const double inf = std::numeric_limits<double>::infinity();
+  const double prior = 1.5, tilt = 20.0 * kPi / 180.0;
+  const Eigen::Vector3d sun(0.0, 0.0, 1.0);
+  const Eigen::Vector3d rate =
+      0.05 * Eigen::Vector3d(std::sin(tilt), 0.0, std::cos(tilt));
+  std::vector<Sensor> sensors(7);
+  sensors[0].code = 0;
+  sensors[0].noise_cholesky = 1e-3 * Eigen::Matrix3d::Identity();
+  for (int i = 0; i < 6; ++i) {
+    Sensor &css = sensors[1 + i];
+    css.code = 3;
+    css.offset = 3 + i;
+    css.reference = sun;
+    css.normal = Eigen::Vector3d::Zero();
+    css.normal[i / 2] = i % 2 == 0 ? 1.0 : -1.0;
+    css.sensitivity = 1.0;
+    css.saturation = 1.0;
+    css.noise_std = 5e-3;
+  }
+  Eigen::Vector4d q_true(1.0, 0.0, 0.0, 0.0);
+  const Eigen::Vector4d q0 = qmul(qexp(error), q_true);
+  Matrix6 p6 = Matrix6::Zero();
+  p6.diagonal() << prior * prior, prior * prior, prior * prior, 0.01, 0.01,
+      0.01;
+  Eigen::MatrixXd covariance = p6;
+  if (full) {
+    Eigen::Matrix<double, 7, 6> lift = Eigen::Matrix<double, 7, 6>::Zero();
+    lift.topLeftCorner<4, 3>() = error_to_quaternion(q0);
+    lift.bottomRightCorner<3, 3>().setIdentity();
+    covariance = lift * p6 * lift.transpose();
+  }
+  State state{q0, Eigen::Vector3d::Zero(), covariance};
+  const Eigen::Matrix3d psd = 1e-10 * Eigen::Matrix3d::Identity();
+  double largest = 0.0;
+  for (int tick = 0; tick < 60; ++tick) {
+    q_true = qmul(qexp(-rate), q_true);
+    const Eigen::Vector3d sun_body =
+        Eigen::Quaterniond(q_true[0], q_true[1], q_true[2], q_true[3])
+            .toRotationMatrix() *
+        sun;
+    Eigen::VectorXd readings(9);
+    readings.head<3>() = rate;
+    for (int i = 0; i < 6; ++i)
+      readings[3 + i] =
+          std::clamp(std::max(sensors[1 + i].normal.dot(sun_body), 0.0), 0.0, 1.0);
+    try {
+      state = filter(state, psd, 1.0, readings, sensors);
+    } catch (const std::exception &) {
+      return inf;
+    }
+    if (!state.covariance.allFinite() || !state.quaternion.allFinite())
+      return inf;
+    if (!full && Eigen::LLT<Eigen::MatrixXd>(state.covariance).info() !=
+                     Eigen::Success)
+      return inf;
+    largest = std::max(largest, state.covariance.cwiseAbs().maxCoeff());
+  }
+  return largest;
+}
 } // namespace
 
 int main() {
@@ -164,8 +247,11 @@ int main() {
       {edge + 0.0025, 0.005, 2.5}, // estimate in the dark, valid reading
       {edge - 0.0025, 0.0, 2.5},   // estimate lit, reading clipped at zero
       {knee + 0.0025, 0.9, 0.9},   // estimate unsaturated, saturated reading
-      {knee - 0.0025, 0.897, 0.9}, // estimate saturated, valid reading
+      {knee - 0.0025, 0.898, 0.9}, // estimate saturated, valid reading
   };
+  // The two valid readings are within 1 sigma of the limit. Further out the
+  // best linear update would pass the reading and the step is bounded
+  // instead: see below.
   for (const auto &c : cases) {
     const double incidence = c[0], reading = c[1], saturation = c[2];
     const double mu = std::cos(incidence);
@@ -202,6 +288,50 @@ int main() {
       CHECK(std::abs((kSigma * kSigma - u.variance_x) - gain * gain * variance) <
             tol * gain * gain * variance);
     }
+  }
+
+  // Estimate 1 sigma in the dark, reading 0.03 (6 sigma of the cosine above
+  // the dark level): the reading is the cosine plus noise, so the estimate
+  // moves by the Kalman step on the unclipped cosine, 0.0349 rad (0.0350 rad
+  // explains the reading exactly). The best linear update over all readings
+  // would move it 0.068 rad.
+  {
+    const double incidence = edge + kSigma, reading = 0.03;
+    const double slope = -std::sin(incidence);
+    const double variance = slope * slope * kSigma * kSigma + kNoise * kNoise;
+    const double shift =
+        slope * kSigma * kSigma / variance * (reading - std::cos(incidence));
+    for (const auto &[filter, full] : filters) {
+      const Update u = run(filter, full, incidence, reading, 2.5);
+      CHECK(std::abs(u.shift_x - shift) < 0.03 * std::abs(shift));
+      CHECK(u.variance_x > kSigma * kSigma * kNoise * kNoise / variance);
+    }
+  }
+
+  // Acquisition from a 1.5 rad prior. The cosine's spread exceeds its range,
+  // so the linearised update is crude, but the covariance must stay finite
+  // and positive definite. The clipped-reading step without its bounds made
+  // the MEKF covariance exceed 1e11 rad^2 within three ticks in both cases.
+  const std::vector<std::pair<Stepper, bool>> steppers = {
+      {[](const State &s, const Eigen::Matrix3d &psd, double dt,
+          const Eigen::VectorXd &z, const std::vector<Sensor> &sensors) {
+         return AttitudeMEKF::step(s, psd, dt, z, sensors);
+       },
+       false},
+      {[](const State &s, const Eigen::Matrix3d &psd, double dt,
+          const Eigen::VectorXd &z, const std::vector<Sensor> &sensors) {
+         return AttitudeEKF::step(s, psd, dt, z, sensors);
+       },
+       true},
+      {[](const State &s, const Eigen::Matrix3d &psd, double dt,
+          const Eigen::VectorXd &z, const std::vector<Sensor> &sensors) {
+         return AttitudeBatchedUKF::step(s, psd, dt, z, sensors);
+       },
+       false},
+  };
+  for (const auto &[stepper, full] : steppers) {
+    CHECK(wide_prior_loop(stepper, full, {-0.7, 1.1, 0.4}) < kWidePriorLimit);
+    CHECK(wide_prior_loop(stepper, full, {0.3, 0.2, -1.4}) < kWidePriorLimit);
   }
   return 0;
 }

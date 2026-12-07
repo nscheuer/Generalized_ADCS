@@ -25,6 +25,10 @@ EXACT_SIGMAS = 8.5
 # variance, so a surely clipped reading does not make the innovation singular.
 NOISE_FLOOR = 1e-6
 
+# A reading more than this many noise standard deviations above the cut-off
+# and the floor is taken to be unclipped there.
+UNCLIPPED_SIGMAS = 5.0
+
 _INV_SQRT_2 = 0.7071067811865476
 _INV_SQRT_2PI = 0.3989422804014327
 
@@ -170,8 +174,9 @@ def censored_measurement_terms(
     With every limit more than ``EXACT_SIGMAS`` standard deviations away the
     result is exactly ``(mean, 1.0, noise_variance)``, the unclipped update.
     With no cut-off in reach these are the moments of the two-limit Tobit
-    model. With the cut-off in reach the ceiling is taken to be many noise
-    standard deviations above it.
+    model. With the cut-off in reach the ceiling is taken to be at least five
+    noise standard deviations above ``max(lower, floor)``; closer than that the
+    moments are approximate (``expected`` stays inside the clip interval).
     """
     state_variance = max(variance, 0.0)
     noise_variance = max(noise_variance, 0.0)
@@ -232,7 +237,75 @@ def censored_measurement_terms(
     slope = min(max(slope, 0.0), 1.0)
     spread = second - first * first
     return (
-        c + first,
+        min(max(c + first, floor), ceiling),
         slope,
         max(spread - slope * slope * state_variance, NOISE_FLOOR * noise_variance),
     )
+
+
+@njit(cache=True)
+def censored_measurement_update(
+    reading: float,
+    mean: float,
+    variance: float,
+    noise_variance: float,
+    lower: float,
+    floor: float,
+    ceiling: float,
+    least: float,
+    greatest: float,
+) -> tuple[float, float, float]:
+    """``censored_measurement_terms`` for one ``reading``, with the step bounded.
+
+    The terms give the best *linear* update over all readings under a Gaussian
+    prediction of ``u``. On its own that update can move the prediction of
+    ``u`` further than one reading can justify, so two bounds apply:
+
+    * ``u`` lies in ``[least, greatest]`` (``-inf``/``inf`` for none). The
+      terms are computed with ``variance`` capped at that of an even spread
+      over this range, ``(greatest - least)**2 / 12``, so a prediction that is
+      much wider than the range does not make a clipped reading look
+      uninformative;
+    * a reading below the ceiling and more than ``UNCLIPPED_SIGMAS`` noise
+      standard deviations above the cut-off and the floor is ``u + v``. The
+      step of the prediction of ``u``,
+      ``slope * variance / (slope**2 * variance + noise) * (reading - expected)``,
+      is then no longer than the unclipped Kalman step
+      ``variance / (variance + noise_variance) * (reading - mean)``: the
+      returned noise variance is raised until it is. If the step would point
+      away from the reading, ``expected`` is set to the reading and the
+      prediction does not move. An upward step is bounded in the same way for
+      any reading below the ceiling.
+
+    Returns ``(expected, slope, noise)`` as ``censored_measurement_terms``. Far
+    from every limit that is exactly ``(mean, 1.0, noise_variance)``; while no
+    bound is active it is ``censored_measurement_terms`` unchanged.
+    """
+    state_variance = max(variance, 0.0)
+    noise_variance = max(noise_variance, 0.0)
+    span = greatest - least
+    expected, slope, noise = censored_measurement_terms(
+        mean,
+        min(state_variance, span * span / 12.0),
+        noise_variance,
+        lower,
+        floor,
+        ceiling,
+    )
+    if slope == 1.0 and expected == mean:
+        return expected, slope, noise
+    gained = slope * state_variance
+    if not gained > 0.0 or not reading < ceiling:
+        return expected, slope, noise
+    innovation = slope * gained + noise
+    step = gained / innovation * (reading - expected)
+    kalman = state_variance / (state_variance + noise_variance) * (reading - mean)
+    unclipped = reading > max(lower, floor) + UNCLIPPED_SIGMAS * math.sqrt(noise_variance)
+    if not (unclipped or (step > 0.0 and kalman > 0.0)):
+        return expected, slope, noise
+    if not step * kalman > 0.0:
+        return reading, slope, noise
+    if abs(step) <= abs(kalman):
+        return expected, slope, noise
+    # Innovation variance at which the step equals the Kalman step.
+    return expected, slope, gained * (reading - expected) / kalman - slope * gained

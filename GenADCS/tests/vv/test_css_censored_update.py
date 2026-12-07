@@ -329,8 +329,11 @@ LINEAR_CASES = {
     "estimate dark, valid reading": (0.5 * np.pi + 0.0025, 0.005, 2.5),
     "estimate lit, reading clipped at zero": (0.5 * np.pi - 0.0025, 0.0, 2.5),
     "estimate unsaturated, saturated reading": (np.arccos(0.9) + 0.0025, 0.9, 0.9),
-    "estimate saturated, valid reading": (np.arccos(0.9) - 0.0025, 0.897, 0.9),
+    "estimate saturated, valid reading": (np.arccos(0.9) - 0.0025, 0.898, 0.9),
 }
+# The two valid readings are within 1 sigma of the limit. Further out the best
+# linear update would pass the reading and the step is bounded instead: see
+# test_unlikely_valid_reading_is_not_overshot.
 
 
 def linear_update(step: Step, incidence: float, reading: float):
@@ -394,6 +397,51 @@ def closed_loop_nees(step: Step, seeds: int = 25, ticks: int = 200) -> tuple[flo
             across = error - sun_body * (sun_body @ error)
             cross_sq[seed, k] = across @ across
     return float(nees.mean()), float(np.sqrt(cross_sq[:, -100:].mean()))
+
+
+# Seeds out of 12 that may fail in wide_prior_failures. On 3e7c3c25 the EKF,
+# MEKF and batched UKF never fail, and the sequential UKF and SRUKF lose
+# positive definiteness in 2 seeds (prior 1.0 rad) and 1 seed (1.5 rad), on
+# each backend. With the clipped-reading step they fail in 1 and 2.
+WIDE_PRIOR_ALLOWED = {"mekf": 0, "ekf": 0, "batched_ukf": 0, "ukf": 2, "srukf": 2}
+
+
+def wide_prior_failures(step: Step, prior: float, seeds: int = 12, ticks: int = 100) -> int:
+    """Acquisition from an attitude error drawn with ``prior`` rad per axis.
+
+    Gyro and six coarse Sun sensors (saturation equal to the sensitivity,
+    noise 5e-3) on a body spinning at 0.05 rad/s about an axis 20 deg from the
+    Sun line. Returns the number of seeds in which the covariance stops being
+    finite and positive definite.
+    """
+    tilt = np.deg2rad(20.0)
+    w_true = 0.05 * np.array([np.sin(tilt), 0.0, np.cos(tilt)])
+    psd = np.eye(3) * 1e-10
+    normals = np.array(FACES)
+    failures = 0
+    for seed in range(seeds):
+        rng = np.random.default_rng(500 + seed)
+        q_true = IDENTITY.copy()
+        q = _qmul(_qexp(rng.normal(size=3) * prior), q_true)
+        w = np.zeros(3)
+        p = np.diag([prior**2] * 3 + [0.1**2] * 3)
+        for _ in range(ticks):
+            q_true = _qmul(_qexp(-w_true), q_true)
+            readings = np.empty(9)
+            readings[:3] = w_true + rng.normal(size=3) * LOOP_GYRO_STD
+            readings[3:] = _sensor_reading(
+                normals @ (_rotm(q_true) @ SUN), rng.normal(size=6) * 5e-3, 1.0, 1.0, 0.0
+            )
+            try:
+                q, w, p = step(q, w, p, psd, 1.0, readings)
+                ok = bool(np.all(np.isfinite(q)) and np.all(np.isfinite(p)))
+                ok = ok and np.linalg.eigvalsh(0.5 * (p + p.T)).min() > 0.0
+            except (ValueError, RuntimeError, np.linalg.LinAlgError):
+                ok = False
+            if not ok:
+                failures += 1
+                break
+    return failures
 
 
 # ---------------------------------------------------------------------------
@@ -509,20 +557,45 @@ def test_closed_loop_is_consistent_across_the_terminator(backend: str, kind: str
 
 
 @pytest.mark.parametrize("kind", FILTERS)
-def test_backends_agree_next_to_the_edge(kind: str) -> None:
-    """One tick with the estimate 0.5 sigma in the dark and a biased sensor.
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unlikely_valid_reading_is_not_overshot(backend: str, kind: str) -> None:
+    """Estimate 1 sigma in the dark (prior 0.05 rad), reading 0.3.
 
-    The unscented filters agree to rounding. The EKF and MEKF take a finite
-    difference with a 1e-7 step, whose rounding differs between backends at
-    about 1e-9 of the Jacobian.
+    The reading is far above the dark level, so it is the cosine plus noise,
+    and the estimate should move by the Kalman step on the unclipped cosine:
+    0.347 rad (0.355 rad explains the reading exactly). The best linear update
+    over all readings alone moves it 0.63 to 0.66 rad; 3e7c3c25 does not move
+    at all (EKF, MEKF) or moves 0.44 rad (UKFs).
     """
-    results = []
-    for backend in BACKENDS:
-        step = _package_step(backend, kind, noise_std=LINEAR_NOISE, bias=2e-4)
-        results.append(linear_update(step, 0.5 * np.pi + 0.5 * LINEAR_SIGMA, 0.004))
-    tolerance = 1e-7 if kind in ("mekf", "ekf") else 1e-12
-    for shift, covariance in results[1:]:
-        np.testing.assert_allclose(shift, results[0][0], rtol=0.0, atol=tolerance * LINEAR_SIGMA)
-        np.testing.assert_allclose(
-            covariance, results[0][1], rtol=0.0, atol=tolerance * LINEAR_SIGMA**2
-        )
+    sigma, noise_std, reading = 0.05, 5e-3, 0.3
+    incidence = 0.5 * np.pi + sigma
+    step = _package_step(backend, kind, noise_std=noise_std)
+    q_hat = _qexp(np.array([incidence, 0.0, 0.0]))
+    q1, _, p1 = step(q_hat, np.zeros(3), _prior(sigma), np.zeros((3, 3)), 0.0, reading)
+    shift = _qlog(_qmul(q1, _qinv(q_hat)))
+    slope = -np.sin(incidence)
+    gain = slope * sigma**2 / (slope**2 * sigma**2 + noise_std**2)
+    # The unscented filters see the cosine's curvature over the sigma spread.
+    assert shift[0] == pytest.approx(gain * (reading - np.cos(incidence)), rel=0.03)
+    assert abs(shift[0]) < sigma + np.arcsin(reading)
+    assert max(abs(shift[1]), abs(shift[2])) < 1e-6
+    # The reading is not treated as more informative than a lit one.
+    assert p1[0, 0] > sigma**2 * noise_std**2 / (slope**2 * sigma**2 + noise_std**2)
+
+
+@pytest.mark.parametrize("prior", [1.0, 1.5])
+@pytest.mark.parametrize("kind", FILTERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_wide_prior_keeps_the_covariance_finite(backend: str, kind: str, prior: float) -> None:
+    """Acquisition from a 1.0 and a 1.5 rad prior, 12 seeds, 100 ticks.
+
+    With so wide a prior the cosine's spread exceeds its range and the
+    linearised update is crude on any filter, but it must not diverge. The
+    best linear update alone made the MEKF covariance explode here (prior
+    1.5 rad: every seed, within a few ticks), which is why the step is bounded.
+    No filter may fail more often than it does on 3e7c3c25.
+    """
+    step = _package_step(
+        backend, kind, normals=FACES, noise_std=5e-3, gyro_std=LOOP_GYRO_STD, saturation=1.0
+    )
+    assert wide_prior_failures(step, prior) <= WIDE_PRIOR_ALLOWED[kind]

@@ -477,7 +477,7 @@ void process_direction_sensor(
     // Coarse Sun sensor: moments of the clipped reading. Far from the limits
     // this changes nothing.
     const CensoredTerms terms = coarse_sun_censoring(
-        sensor, z_mean[0], w_c.dot(dz_pts.col(0).cwiseAbs2()));
+        sensor, z_mean[0], w_c.dot(dz_pts.col(0).cwiseAbs2()), observed[0]);
     dz_pts *= terms.slope;
     residual[0] = observed[0] - terms.expected;
     r(0, 0) = terms.noise;

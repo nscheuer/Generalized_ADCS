@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
-use super::censored_measurement::{censored_measurement_terms, CensoredTerms};
+use super::censored_measurement::{censored_measurement_update, CensoredTerms};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -45,21 +45,30 @@ pub fn latent_prediction(
 /// Clipped-reading terms for coarse Sun sensor `index`, whose unclipped
 /// prediction has this `mean` and `variance` under the state uncertainty.
 /// The sensor holds the bias below the cosine cut-off, adds its noise, and
-/// clips the result to `[0, saturation]`.
+/// clips the result to `[0, saturation]`. The unclipped value lies within
+/// `bias +/- sensitivity`; the update uses that range to stay stable when the
+/// prior is wide (about 1 rad).
 pub fn coarse_sun_censoring(
     config: &SensorConfig,
     index: usize,
     mean: f64,
     variance: f64,
+    reading: f64,
 ) -> CensoredTerms {
-    let [saturation, _, noise_std] = config.scalars.get(index).copied().unwrap_or([0.0; 3]);
-    censored_measurement_terms(
+    let [saturation, sensitivity, noise_std] =
+        config.scalars.get(index).copied().unwrap_or([0.0; 3]);
+    let bias = config.bias[index][0];
+    let reach = sensitivity.abs();
+    censored_measurement_update(
+        reading,
         mean,
         variance,
         noise_std * noise_std,
-        config.bias[index][0],
+        bias,
         0.0,
         saturation,
+        bias - reach,
+        bias + reach,
     )
 }
 
@@ -191,7 +200,7 @@ pub fn correct_direction<const N: usize>(
         let variance: f64 = (0..N)
             .map(|a| h[0][a] * (0..N).map(|b| p[a][b] * h[0][b]).sum::<f64>())
             .sum();
-        let terms = coarse_sun_censoring(config, index, expected[0], variance);
+        let terms = coarse_sun_censoring(config, index, expected[0], variance, observed[0]);
         expected[0] = terms.expected;
         for value in h[0].iter_mut() {
             *value *= terms.slope;

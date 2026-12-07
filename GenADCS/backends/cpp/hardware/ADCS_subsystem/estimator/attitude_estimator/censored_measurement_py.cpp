@@ -22,4 +22,17 @@ void bind_estimator_censored_measurement(py::module_ &m) {
       },
       py::arg("mean"), py::arg("variance"), py::arg("noise_variance"),
       py::arg("lower"), py::arg("floor"), py::arg("ceiling"));
+  m.def(
+      "censored_measurement_update",
+      [](double reading, double mean, double variance, double noise_variance,
+         double lower, double floor, double ceiling, double least,
+         double greatest) {
+        const CensoredTerms r = censored_measurement_update(
+            reading, mean, variance, noise_variance, lower, floor, ceiling,
+            least, greatest);
+        return py::make_tuple(r.expected, r.slope, r.noise);
+      },
+      py::arg("reading"), py::arg("mean"), py::arg("variance"),
+      py::arg("noise_variance"), py::arg("lower"), py::arg("floor"),
+      py::arg("ceiling"), py::arg("least"), py::arg("greatest"));
 }

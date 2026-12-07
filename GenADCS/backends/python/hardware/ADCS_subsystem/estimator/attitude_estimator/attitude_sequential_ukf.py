@@ -433,7 +433,11 @@ def step(
                 if kind == 3:
                     # Moments of the clipped reading; no change far from the limits.
                     z_mean[0], slope, r[0, 0] = coarse_sun_censoring(
-                        z_mean[0], (w_c * dz_pts[:, 0] ** 2).sum(), i, sensor_config
+                        z_mean[0],
+                        (w_c * dz_pts[:, 0] ** 2).sum(),
+                        observed[0],
+                        i,
+                        sensor_config,
                     )
                     dz_pts *= slope
                 residual = observed - z_mean

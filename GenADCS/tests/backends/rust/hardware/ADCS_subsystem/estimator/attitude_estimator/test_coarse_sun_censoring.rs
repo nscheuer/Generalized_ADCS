@@ -159,8 +159,11 @@ fn clipped_readings_give_the_best_linear_update() {
         (edge + 0.0025, 0.005, 2.5), // estimate in the dark, valid reading
         (edge - 0.0025, 0.0, 2.5),   // estimate lit, reading clipped at zero
         (knee + 0.0025, 0.9, 0.9),   // estimate unsaturated, saturated reading
-        (knee - 0.0025, 0.897, 0.9), // estimate saturated, valid reading
+        (knee - 0.0025, 0.898, 0.9), // estimate saturated, valid reading
     ];
+    // The two valid readings are within 1 sigma of the limit. Further out the
+    // best linear update would pass the reading and the step is bounded
+    // instead: see unlikely_valid_reading_is_not_overshot.
     for (incidence, reading, saturation) in cases {
         let mu = incidence.cos();
         let slope = -incidence.sin(); // d cos / d (rotation about x)
@@ -206,5 +209,175 @@ fn readings_far_from_the_limits_give_the_textbook_update() {
                 < 1e-2 * gain * gain * variance,
             "{filter}: variance {variance_x}"
         );
+    }
+}
+
+#[test]
+fn unlikely_valid_reading_is_not_overshot() {
+    // Estimate 1 sigma in the dark, reading 0.03 (6 sigma of the cosine above
+    // the dark level): the reading is the cosine plus noise, so the estimate
+    // moves by the Kalman step on the unclipped cosine, 0.0349 rad (0.0350 rad
+    // explains the reading exactly). The best linear update over all readings
+    // would move it 0.068 rad.
+    let (incidence, reading) = (0.5 * PI + SIGMA, 0.03);
+    let slope = -incidence.sin();
+    let variance = slope * slope * SIGMA * SIGMA + NOISE * NOISE;
+    let shift = slope * SIGMA * SIGMA / variance * (reading - incidence.cos());
+    for filter in FILTERS {
+        let (shift_x, variance_x, _) = run(filter, incidence, reading, 2.5);
+        assert!(
+            (shift_x - shift).abs() < 0.03 * shift.abs(),
+            "{filter}: shift {shift_x}, reference {shift}"
+        );
+        assert!(variance_x > SIGMA * SIGMA * NOISE * NOISE / variance, "{filter}: {variance_x}");
+    }
+}
+
+fn qexp(v: [f64; 3]) -> [f64; 4] {
+    let angle = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if angle < 1e-300 {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
+    let scale = (0.5 * angle).sin() / angle;
+    [(0.5 * angle).cos(), scale * v[0], scale * v[1], scale * v[2]]
+}
+
+/// Third column of the rotation matrix of `q`: the Sun direction `[0, 0, 1]` in the body.
+fn sun_in_body(q: [f64; 4]) -> [f64; 3] {
+    let [w, x, y, z] = q;
+    [2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)]
+}
+
+fn positive_definite(p: &Mat6) -> bool {
+    let mut l = [[0.0; 6]; 6];
+    for i in 0..6 {
+        for j in 0..=i {
+            let sum: f64 = p[i][j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
+            if i == j {
+                if !(sum > 0.0) {
+                    return false;
+                }
+                l[i][i] = sum.sqrt();
+            } else {
+                l[i][j] = sum / l[j][j];
+            }
+        }
+    }
+    true
+}
+
+/// Acquisition from a 1.5 rad prior with the given initial attitude error:
+/// gyro and six coarse Sun sensors (saturation equal to the sensitivity) on a
+/// body spinning at 0.05 rad/s about an axis 20 deg from the Sun line, 60
+/// noise-free ticks. Returns the largest covariance entry seen, or infinity
+/// if the covariance stops being finite (and, for the 6-state filters,
+/// positive definite).
+fn wide_prior_loop(filter: &str, error: [f64; 3]) -> f64 {
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    let prior: f64 = 1.5;
+    let tilt = 20.0 * PI / 180.0;
+    let rate = [0.05 * tilt.sin(), 0.0, 0.05 * tilt.cos()];
+    let mut gyro_cholesky = [[0.0; 6]; 6];
+    for i in 0..3 {
+        gyro_cholesky[i][i] = 1e-3;
+    }
+    let mut normals = vec![[0.0, 0.0, 1.0]];
+    for i in 0..6 {
+        let mut normal = [0.0; 3];
+        normal[i / 2] = if i % 2 == 0 { 1.0 } else { -1.0 };
+        normals.push(normal);
+    }
+    let mut noise_cholesky = vec![[[0.0; 6]; 6]; 7];
+    noise_cholesky[0] = gyro_cholesky;
+    let mut scalars = vec![[1.0, 1.0, 5e-3]; 7];
+    scalars[0] = [0.0; 3];
+    let config = SensorConfig {
+        code: vec![0, 3, 3, 3, 3, 3, 3],
+        orientation: vec![identity; 7],
+        misalignment: vec![identity; 7],
+        bias: vec![[0.0; 6]; 7],
+        noise_cholesky,
+        normal: normals.clone(),
+        fov: vec![[0.0, 0.0]; 7],
+        scalars,
+        enabled: vec![true; 7],
+        offsets: vec![0, 3, 4, 5, 6, 7, 8],
+        reference: vec![[0.0, 0.0, 1.0]; 7],
+    };
+    let mut q_true = identity;
+    let mut q = qmul(qexp(error), q_true);
+    let mut w = [0.0; 3];
+    let mut p6: Mat6 = [[0.0; 6]; 6];
+    for i in 0..6 {
+        p6[i][i] = if i < 3 { prior * prior } else { 0.01 };
+    }
+    let mut p7: Mat7 = [[0.0; 7]; 7];
+    let g = error_to_quaternion(q);
+    for a in 0..4 {
+        for b in 0..4 {
+            p7[a][b] = (0..3).map(|i| g[i][a] * prior * prior * g[i][b]).sum();
+        }
+    }
+    for i in 4..7 {
+        p7[i][i] = 0.01;
+    }
+    let mut psd = [[0.0; 3]; 3];
+    for i in 0..3 {
+        psd[i][i] = 1e-10;
+    }
+    let mut largest: f64 = 0.0;
+    for _ in 0..60 {
+        q_true = qmul(qexp([-rate[0], -rate[1], -rate[2]]), q_true);
+        let sun = sun_in_body(q_true);
+        let mut z = [0.0; 9];
+        z[..3].copy_from_slice(&rate);
+        for i in 0..6 {
+            let n = normals[1 + i];
+            z[3 + i] = (n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]).max(0.0).min(1.0);
+        }
+        let entries: Vec<f64> = match filter {
+            "ekf" => {
+                let Ok((q1, w1, p1)) = attitude_ekf::step(q, w, p7, psd, 1.0, &z, &config) else {
+                    return f64::INFINITY;
+                };
+                (q, w, p7) = (q1, w1, p1);
+                p7.iter().flatten().copied().collect()
+            }
+            _ => {
+                let result = if filter == "mekf" {
+                    attitude_mekf::step(q, w, p6, psd, 1.0, &z, &config)
+                } else {
+                    attitude_batched_ukf::step(q, w, p6, psd, 1.0, &z, &config, 1.0, 2.0, 0.0)
+                };
+                let Ok((q1, w1, p1)) = result else {
+                    return f64::INFINITY;
+                };
+                (q, w, p6) = (q1, w1, p1);
+                if !positive_definite(&p6) {
+                    return f64::INFINITY;
+                }
+                p6.iter().flatten().copied().collect()
+            }
+        };
+        if !entries.iter().chain(q.iter()).all(|x| x.is_finite()) {
+            return f64::INFINITY;
+        }
+        largest = entries.iter().fold(largest, |m, x| m.max(x.abs()));
+    }
+    largest
+}
+
+#[test]
+fn wide_prior_keeps_the_covariance_finite() {
+    // Acquisition from a 1.5 rad prior. The cosine's spread exceeds its
+    // range, so the linearised update is crude, but the covariance must stay
+    // finite and positive definite. The clipped-reading step without its
+    // bounds made the MEKF covariance exceed 1e11 rad^2 within three ticks in
+    // both cases. The prior itself is 2.25 rad^2.
+    for filter in ["mekf", "ekf", "batched_ukf"] {
+        for error in [[-0.7, 1.1, 0.4], [0.3, 0.2, -1.4]] {
+            let largest = wide_prior_loop(filter, error);
+            assert!(largest < 1e3, "{filter} from {error:?}: {largest}");
+        }
     }
 }

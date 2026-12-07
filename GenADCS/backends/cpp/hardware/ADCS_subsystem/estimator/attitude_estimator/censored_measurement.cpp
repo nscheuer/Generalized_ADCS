@@ -168,9 +168,47 @@ CensoredTerms censored_measurement_terms(double mean, double variance,
   }
   slope = std::min(std::max(slope, 0.0), 1.0);
   const double spread = second - first * first;
-  return {c + first, slope,
+  return {std::min(std::max(c + first, floor), ceiling), slope,
           std::max(spread - slope * slope * state_variance,
                    kCensoredNoiseFloor * noise_variance)};
+}
+
+CensoredTerms censored_measurement_update(double reading, double mean,
+                                          double variance,
+                                          double noise_variance, double lower,
+                                          double floor, double ceiling,
+                                          double least, double greatest) {
+  const double state_variance = std::max(variance, 0.0);
+  noise_variance = std::max(noise_variance, 0.0);
+  const double span = greatest - least;
+  CensoredTerms terms = censored_measurement_terms(
+      mean, std::min(state_variance, span * span / 12.0), noise_variance,
+      lower, floor, ceiling);
+  if (terms.slope == 1.0 && terms.expected == mean) {
+    return terms;
+  }
+  const double gained = terms.slope * state_variance;
+  if (!(gained > 0.0) || !(reading < ceiling)) {
+    return terms;
+  }
+  const double innovation = terms.slope * gained + terms.noise;
+  const double step = gained / innovation * (reading - terms.expected);
+  const double kalman =
+      state_variance / (state_variance + noise_variance) * (reading - mean);
+  const bool unclipped =
+      reading > std::max(lower, floor) +
+                    kCensoredUnclippedSigmas * std::sqrt(noise_variance);
+  if (!(unclipped || (step > 0.0 && kalman > 0.0))) {
+    return terms;
+  }
+  if (!(step * kalman > 0.0)) {
+    terms.expected = reading;
+  } else if (std::abs(step) > std::abs(kalman)) {
+    // Innovation variance at which the step equals the Kalman step.
+    terms.noise =
+        gained * (reading - terms.expected) / kalman - terms.slope * gained;
+  }
+  return terms;
 }
 
 } // namespace omni::hardware::estimator
