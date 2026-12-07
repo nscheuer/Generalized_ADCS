@@ -226,3 +226,31 @@ def test_placement_and_split_solver_errors(backend: str) -> None:
         _run(backend, "split", inertia=inertia, forces=[BodyFixedForceModel([1e-3, 0.0, 0.0])])
     # A zero force is harmless and the split solver accepts it.
     _run(backend, "split", inertia=inertia, tf=1.0, forces=[BodyFixedForceModel(np.zeros(3))])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_records_the_draw_each_satellite_flies(backend: str) -> None:
+    """Each satellite's recorded draw equals its own J dw / dt (isotropic J)."""
+    from GenADCS import simulate_constellation
+
+    j, dt, n_steps = 0.2, 0.5, 40
+    speed = np.sqrt(MU / R0)
+    states = [
+        State(AttitudeState(IDENTITY, np.zeros(3)),
+              OrbitalState.from_cartesian((R0, 0.0, 0.0), (0.0, speed, 0.0), 2_461_000.5)),
+        State(AttitudeState(IDENTITY, np.zeros(3)),
+              OrbitalState.from_cartesian((0.0, R0, 0.0), (-speed, 0.0, 0.0), 2_461_000.5)),
+    ]
+    model = ConstantTorqueModel([1e-6, 0.0, -1e-6], noise=GaussianWhiteNoise(1e-6))
+    result = simulate_constellation(
+        Satellite(SatelliteGeometry(10.0, j * np.eye(3), []), ADCSSubsystem(N=1)),
+        Environment(planetary_body=Earth()), DynamicsConfig(torques=[model]), states,
+        CoupledSolver(CoupledRK4Propagator(dt), tf=n_steps * dt, progress=False),
+        backend=backend, resultsformat=ResultsFormat(N=1, disturbance_torque=True), seed=5,
+    )
+    sats = list(result.satellites.values())
+    for sat in sats:
+        momentum = j * np.asarray(sat.fields["satellite_rate"])
+        np.testing.assert_allclose(np.diff(momentum, axis=0) / dt, sat.fields["disturbance_torque"][:-1],
+                                   rtol=0, atol=1e-15)
+    assert not np.array_equal(sats[0].fields["disturbance_torque"], sats[1].fields["disturbance_torque"])
