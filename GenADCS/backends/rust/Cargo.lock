@@ -60,6 +60,7 @@ dependencies = [
 name = "adcs-omni-rust-dynamics"
 version = "0.1.0"
 dependencies = [
+ "adcs-omni-rust-random",
  "numpy",
  "pyo3",
 ]

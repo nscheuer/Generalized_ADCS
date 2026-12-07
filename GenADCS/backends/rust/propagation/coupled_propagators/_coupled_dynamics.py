@@ -2,10 +2,11 @@
 from types import SimpleNamespace
 from pathlib import Path
 import numpy as np
+from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 SECONDS_PER_DAY=86400.0
-_FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel"})
-_TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel"})
+_FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel","BodyFixedForceModel"})
+_TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel","ConstantTorqueModel"})
 
 
 def _thruster_direction_with_misalignment(orientation, misalignment):
@@ -106,7 +107,10 @@ def _prepare(satellite, environment, dynamics):
         thruster_arms = np.zeros((0, 3), dtype=np.float64)
         thruster_thrust = np.zeros(0, dtype=np.float64)
         thruster_enabled = np.zeros(0, dtype=np.bool_)
+    disturbances=prepare_body_disturbances(forces,torques,com)
     return SimpleNamespace(
+        **disturbances,
+        disturbance_seed=0,
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
         zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
         normals=normals,arms=arms,areas=areas,

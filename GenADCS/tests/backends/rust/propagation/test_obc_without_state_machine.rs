@@ -46,6 +46,7 @@ fn two_thruster_runtime() -> Runtime {
         thruster_arms: vec![[0.0; 3], [0.0; 3]],
         thruster_thrust: vec![0.0, 0.0],
         thruster_enabled: vec![true, false],
+        body_disturbances: crate::BodyDisturbances::default(),
         drag_force: false,
         drag_torque: false,
         srp_force: false,

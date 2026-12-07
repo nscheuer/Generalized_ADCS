@@ -57,6 +57,11 @@ pub(super) fn integrate_uncoupled_observed(
     if reference_mode < -1 || reference_mode > 2 {
         return Err("reference_mode must be -1, 0, 1, or 2".into());
     }
+    if runtime.body_disturbances.body_fixed_force {
+        // The orbit is a two-body Keplerian step; its torque alone can be
+        // given as a ConstantTorqueModel.
+        return Err("the split (Keplerian) solver flies a two-body orbit and cannot apply a body-fixed force; use a CoupledSolver, or a ConstantTorqueModel for its torque alone".into());
+    }
     normalize_q(&mut y)?;
     if !runtime.wheel_commands.is_empty() {
         project_wheel_momentum(&mut y, runtime)?;
@@ -96,6 +101,7 @@ pub(super) fn integrate_uncoupled_observed(
         let elapsed = row as f64 * dt;
         let step_dt = if row == full { remainder } else { dt };
         let epoch = jd + elapsed / 86400.0;
+        runtime.body_disturbances.refresh(row as u64);
         let (position, velocity) =
             super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
                 [y[7], y[8], y[9]],

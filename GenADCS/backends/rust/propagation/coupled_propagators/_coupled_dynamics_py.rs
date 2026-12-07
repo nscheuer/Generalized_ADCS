@@ -1,4 +1,4 @@
-use super::{derivative_vec, project_wheel_momentum, Runtime};
+use super::{derivative_vec, project_wheel_momentum, BodyDisturbances, Runtime};
 use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -130,6 +130,46 @@ impl Runtime {
             .call_method0("tolist")?
             .extract()?;
 
+        let factor_rows: Vec<Vec<Vec<f64>>> = value
+            .getattr("disturbance_factors")?
+            .call_method0("tolist")?
+            .extract()?;
+        let mut factors = Vec::with_capacity(factor_rows.len());
+        for rows in factor_rows {
+            if rows.len() != 3 || rows.iter().any(|row| row.len() != 3) {
+                return Err(PyValueError::new_err("disturbance factors must be 3x3"));
+            }
+            factors.push([
+                [rows[0][0], rows[0][1], rows[0][2]],
+                [rows[1][0], rows[1][1], rows[1][2]],
+                [rows[2][0], rows[2][1], rows[2][2]],
+            ]);
+        }
+        let vector3 = |name: &str| -> PyResult<[f64; 3]> {
+            numbers(py, value.getattr(name)?)?
+                .try_into()
+                .map_err(|_| PyValueError::new_err(format!("{name} must be a finite 3-vector")))
+        };
+        let torque_nominal = vector3("disturbance_torque_nominal")?;
+        let force_nominal = vector3("disturbance_force_nominal")?;
+        let body_disturbances = BodyDisturbances {
+            torque_nominal,
+            force_nominal,
+            factors,
+            arms: rows3(py, value.getattr("disturbance_arms")?)?,
+            is_force: value
+                .getattr("disturbance_is_force")?
+                .call_method0("tolist")?
+                .extract()?,
+            streams: value
+                .getattr("disturbance_streams")?
+                .call_method0("tolist")?
+                .extract()?,
+            seed: value.getattr("disturbance_seed")?.extract()?,
+            body_fixed_force: value.getattr("body_fixed_force")?.extract()?,
+            torque_b: std::cell::Cell::new(torque_nominal),
+            force_b: std::cell::Cell::new(force_nominal),
+        };
         let runtime = Self {
             mu: value.getattr("mu")?.extract()?,
             radius: value.getattr("radius")?.extract()?,
@@ -163,6 +203,7 @@ impl Runtime {
             thruster_arms,
             thruster_thrust,
             thruster_enabled,
+            body_disturbances,
         };
         runtime.validate().map_err(PyValueError::new_err)?;
         Ok(runtime)

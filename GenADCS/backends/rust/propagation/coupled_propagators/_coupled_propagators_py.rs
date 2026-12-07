@@ -39,6 +39,8 @@ pub(super) fn rk4_step(
 ) -> PyResult<PyObject> {
     let y = numbers(py, y)?;
     let runtime = Runtime::from_py(py, runtime)?;
+    // A single step holds the draw of step 0, like integrate over one step.
+    runtime.body_disturbances.refresh(0);
     let result = rk4_vec(&y, jd, dt, &runtime).map_err(PyValueError::new_err)?;
     Ok(py_array(py, &result))
 }
@@ -430,6 +432,7 @@ pub(super) fn simulate_constellation_coupled(
             let recorded = (step + 1) % record_every == 0 || step + 1 == total_steps;
 
             for s in 0..n_sats {
+                rt_vec[s].body_disturbances.refresh(step as u64);
                 state_vecs[s] = rk4_vec(&state_vecs[s], jd_step, h, &rt_vec[s])
                     .map_err(IntegrationError::Native)?;
                 let sensor_every = sensor_everys[s];

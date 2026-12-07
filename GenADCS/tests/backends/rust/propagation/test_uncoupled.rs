@@ -23,6 +23,7 @@ fn torque_free_runtime() -> Runtime {
         thruster_arms: Vec::new(),
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
+        body_disturbances: crate::BodyDisturbances::default(),
         drag_force: false,
         drag_torque: false,
         srp_force: false,
