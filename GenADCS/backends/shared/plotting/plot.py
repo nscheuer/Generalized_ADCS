@@ -519,7 +519,8 @@ class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
             return np.asarray(sat.total_torque, dtype=float)
         torque_parts = [
             getattr(sat, name)
-            for name in ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque")
+            for name in ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
+                         "disturbance_torque", "body_fixed_torque")
             if getattr(sat, name) is not None
         ]
         if torque_parts:
