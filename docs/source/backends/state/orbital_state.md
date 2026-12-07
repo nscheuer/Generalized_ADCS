@@ -10,6 +10,17 @@ $$p = a(1 - e^2), \qquad r = \frac{p}{1 + e\cos\nu}$$
 
 $$\mathbf{r}_{\mathrm{PQW}} = \begin{bmatrix} r\cos\nu \\ r\sin\nu \\ 0 \end{bmatrix}, \qquad \mathbf{v}_{\mathrm{PQW}} = \sqrt{\frac{\mu}{p}} \begin{bmatrix} -\sin\nu \\ e + \cos\nu \\ 0 \end{bmatrix}$$
 
+## Two-line element sets
+
+`OrbitalState.from_tle(line1, line2, julian_date=None)` evaluates a TLE with
+SGP4 at its epoch (or at the UTC `julian_date`) and returns the GCRF state in
+metres and metres per second (see
+[Orbital Propagators](../propagation/orbital_propagators.md)).
+`to_tle(satellite_number=99999, classification="U")` formats the osculating
+elements of the state as TLE lines with B\* = 0. A TLE holds SGP4 mean
+elements, so these lines are an approximation, not an SGP4 fit; `fit_tle` in
+the propagation package fits one.
+
 ## API Reference
 
 ::::{tab-set}

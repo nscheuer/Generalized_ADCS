@@ -1,0 +1,136 @@
+"""simulate() with an SGP4 orbit on the split Solver, in every backend.
+
+Expected orbit rows are Skyfield 1.55 ``EarthSatellite.at`` GCRS vectors for
+SGP4-VER case 28057 at its epoch and 1.25 days later (independent of GenADCS;
+see ``tests/vv/propagation/sgp4``).  The package's frame model is within
+0.17 arcsec of Skyfield's, so rows must agree to 0.17 arcsec of arc + 1 m.
+"""
+
+import math
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    NRLMSISE00,
+    AttitudeSolver,
+    AttitudeState,
+    DynamicsConfig,
+    Environment,
+    OrbitalSolver,
+    OrbitalState,
+    RK4AttitudePropagator,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    SatellitePanel,
+    SGP4OrbitalPropagator,
+    Solver,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import (
+    ProjectedAreaDragForceModel,
+    ZonalForceModel,
+)
+from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
+from GenADCS.tests.vv.propagation.sgp4.sgp4_reference import GCRF_CASES, TEME_CASES
+
+BACKENDS = ("Python", "C", "Rust")
+ARCSEC = math.pi / 648000.0
+LINE1, LINE2, EPOCH, R0, V0 = GCRF_CASES[4]
+_, _, LATER, R1, V1 = GCRF_CASES[5]
+TF = (LATER - EPOCH) * 86400.0  # 1.25 days
+
+
+def _setup(**geometry):
+    state = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.01]),
+        # Placeholder orbit: SGP4 replaces it at the initial epoch.
+        OrbitalState.from_cartesian([7.0e6, 0.0, 0.0], [0.0, 7.5e3, 0.0], EPOCH),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.diag([0.1, 0.12, 0.08]), **geometry))
+    return state, satellite
+
+
+def _solver(attitude, tle=(LINE1, LINE2), dt=60.0, tf=TF):
+    return Solver(
+        orbital=OrbitalSolver(SGP4OrbitalPropagator(dt, tle)),
+        attitude=AttitudeSolver(attitude),
+        tf=tf,
+    )
+
+
+def _close(row, expected, scale):
+    return np.linalg.norm(row - expected) < 0.17 * ARCSEC * np.linalg.norm(expected) + scale
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("attitude", ["rk4", "reference"])
+def test_split_solver_records_sgp4_rows(backend: str, attitude: str) -> None:
+    state, satellite = _setup()
+    propagator = (
+        RK4AttitudePropagator(60.0)
+        if attitude == "rk4"
+        else ReferenceAttitudePropagator(60.0, "nadir")
+    )
+    result = simulate(
+        satellite, Environment(), DynamicsConfig(), state, _solver(propagator),
+        backend=backend,
+        resultsformat=ResultsFormat(N=1800, satellite_position=True, satellite_velocity=True),
+    )
+    samples = result.satellites["sat_000"]
+    np.testing.assert_allclose(samples.times_s, [0.0, TF])
+    position = samples.fields["satellite_position"]
+    velocity = samples.fields["satellite_velocity"]
+    assert _close(position[0], np.asarray(R0), 1.0)
+    assert _close(position[-1], np.asarray(R1), 1.0)
+    assert _close(velocity[0], np.asarray(V0), 1e-3)
+    assert _close(velocity[-1], np.asarray(V1), 1e-3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_orbit_forces_are_rejected_and_drag_sets_bstar(backend: str) -> None:
+    state, satellite = _setup()
+    environment = Environment()
+    zonal = DynamicsConfig(forces=[ZonalForceModel(satellite.geometry, environment)])
+    with pytest.raises(ValueError, match="cannot apply zonal gravity terms"):
+        simulate(
+            satellite, environment, zonal, state,
+            _solver(RK4AttitudePropagator(60.0), tf=120.0), backend=backend,
+        )
+    # Without a TLE, the drag model's panels and mass set B* for the fit:
+    # 0.5 * 0.15696615 * (2.2 * 0.04 / 4) / 10 kg = 1.7266e-4 by hand.
+    panel = SatellitePanel(
+        position=(0.1, 0.0, 0.0), orientation=(0.0, math.pi / 2, 0.0),
+        dimensions=(0.2, 0.2), eta_s=0.0, eta_d=0.0, eta_a=1.0, cd=2.2,
+    )
+    state, satellite = _setup(panels=[panel])
+    state = State(state.attitude, OrbitalState.from_cartesian(R0, V0, EPOCH))
+    environment = Environment(atmosphere=NRLMSISE00())
+    drag = DynamicsConfig(forces=[ProjectedAreaDragForceModel(satellite.geometry)])
+    propagator = SGP4OrbitalPropagator(60.0)
+    solver = Solver(
+        orbital=OrbitalSolver(propagator),
+        attitude=AttitudeSolver(RK4AttitudePropagator(60.0)),
+        tf=120.0,
+    )
+    simulate(satellite, environment, drag, state, solver, backend=backend)
+    assert propagator.bstar == pytest.approx(0.5 * 0.15696615 * 2.2 * 0.04 / 4 / 10.0, rel=1e-12)
+    assert propagator.tle[0][53:61] == " 17266-3"
+    assert propagator.fit_residual_m <= 20.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_sgp4_error_mid_run_raises(backend: str) -> None:
+    # SGP4-VER case 29141 decays (SGP4 error 6) between 220 and 440 minutes.
+    line1, line2, rows = TEME_CASES[9]
+    epoch = 2453735.5 + 170.26783845  # 0 Jan 2006 + day 170.26783845
+    state, satellite = _setup()
+    state = State(state.attitude, OrbitalState.from_cartesian([7e6, 0, 0], [0, 7.5e3, 0], epoch))
+    with pytest.raises(ValueError, match="SGP4 error 6"):
+        simulate(
+            satellite, Environment(), DynamicsConfig(), state,
+            _solver(RK4AttitudePropagator(60.0), (line1, line2), tf=rows[-1][0] * 60.0),
+            backend=backend,
+        )
