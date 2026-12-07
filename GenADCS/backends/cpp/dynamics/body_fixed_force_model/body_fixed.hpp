@@ -1,0 +1,29 @@
+#pragma once
+#include "../_geometry.hpp"
+#include "../constant_torque_model/constant.hpp"
+#include <cstdint>
+#include <utility>
+namespace omni::dynamics {
+/// Return the body-fixed force plus its noise, held over plant step @p tick.
+/// @param force Nominal force in body coordinates [N].
+/// @param noise_factor 3x3 factor L of the per-step noise covariance [N].
+/// @param seed Simulation seed.
+/// @param tick Plant step whose draw is used.
+/// @param stream Philox stream of this model.
+/// @return force + L z in body coordinates [N]; no draw when L is zero.
+V body_fixed_force_body(const V &force, const M &noise_factor,
+                        std::uint64_t seed, std::uint64_t tick,
+                        std::uint32_t stream = disturbance_stream);
+/// Return the inertial force [N] and the body torque arm x F [N m].
+/// @param q Attitude quaternion transforming inertial to body coordinates.
+/// @param force Nominal force in body coordinates [N].
+/// @param arm Point of application minus the center of mass, body frame [m].
+/// @param noise_factor 3x3 factor L of the per-step noise covariance [N].
+/// @param seed Simulation seed.
+/// @param tick Plant step whose draw is used.
+/// @param stream Philox stream of this model.
+std::pair<V, V> body_fixed_force(const Q &q, const V &force, const V &arm,
+                                 const M &noise_factor, std::uint64_t seed,
+                                 std::uint64_t tick,
+                                 std::uint32_t stream = disturbance_stream);
+} // namespace omni::dynamics

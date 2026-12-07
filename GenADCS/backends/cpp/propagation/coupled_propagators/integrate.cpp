@@ -37,6 +37,7 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
   }
   for (std::size_t i = 0; i < full + (remainder > 0); ++i) {
     double elapsed = i * dt, h = i == full ? remainder : dt;
+    refresh_body_disturbances(p, i);
     y = rk4_step(y, jd + elapsed / 86400., h, p);
     const bool recorded = (i + 1) % record_every == 0 || i + 1 == full + (remainder > 0);
     if (observe)
@@ -85,6 +86,12 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   const double interval = record_every ? dt * record_every : 0.;
   std::size_t sample_idx = 1;
   double next_sample = interval;
+  // Noisy constant torques and leak forces are held over each plant step dt,
+  // so steps stop at every multiple of dt and the draw is refreshed there.
+  const double hold = p.disturbance_factors.empty() ? 0. : dt;
+  std::uint64_t hold_tick = 0;
+  double next_hold = hold;
+  refresh_body_disturbances(p, 0);
   Vector f = derivative(y, jd, p);
   std::size_t trials = 0;
   while (t < tf) {
@@ -95,12 +102,16 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     if (interval > 0 && next_sample < tf) {
       step = std::min(step, next_sample - t);
     }
+    if (hold > 0 && next_hold < tf) {
+      step = std::min(step, next_hold - t);
+    }
     if (step <= 0 || t + step == t) {
       throw std::invalid_argument(
           "DOP853 step is too small to advance simulation time");
     }
     const bool boundary_limited =
-        interval > 0 && next_sample < tf && next_sample - t <= min_step;
+        (interval > 0 && next_sample < tf && next_sample - t <= min_step) ||
+        (hold > 0 && next_hold < tf && next_hold - t <= min_step);
     if (step < min_step && remaining > min_step && !boundary_limited) {
       throw std::invalid_argument(
           "DOP853 reached min_step before satisfying tolerances");
@@ -114,7 +125,10 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       const bool hit_sample =
           interval > 0 &&
           std::abs((t + step) - next_sample) <= 1e-10 * std::max(1., next_sample);
-      t = hit_sample ? std::min(next_sample, tf) : t + step;
+      const bool hit_hold =
+          hold > 0 && next_hold < tf &&
+          std::abs((t + step) - next_hold) <= 1e-10 * std::max(1., next_hold);
+      t = hit_sample ? std::min(next_sample, tf) : hit_hold ? next_hold : t + step;
       y = candidate;
       f = next_f;
       const bool recorded = interval == 0 || hit_sample;
@@ -132,6 +146,12 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
           ++sample_idx;
           next_sample = static_cast<double>(sample_idx) * interval;
         }
+      }
+      if (hit_hold) {
+        ++hold_tick;
+        next_hold = static_cast<double>(hold_tick + 1) * hold;
+        refresh_body_disturbances(p, hold_tick);
+        f = derivative(y, jd + t / 86400., p);
       }
       if (progress) {
         const auto main_done = std::min(

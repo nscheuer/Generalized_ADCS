@@ -1,6 +1,7 @@
 """Prepare C backend model data for the native coupled integrators."""
 from types import SimpleNamespace
 import numpy as np
+from GenADCS.backends.cpp.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
 
 SECONDS_PER_DAY = 86400.0
@@ -10,12 +11,14 @@ _SUPPORTED_FORCE_NAMES = frozenset({
     "ProjectedAreaDragForceModel",
     "ProjectedAreaSRPForceModel",
     "LunisolarForceModel",
+    "BodyFixedForceModel",
 })
 _SUPPORTED_TORQUE_NAMES = frozenset({
     "StaticGravityGradientModel",
     "ProjectedAreaDragTorqueModel",
     "ProjectedAreaSRPTorqueModel",
     "StaticResidualDipoleModel",
+    "ConstantTorqueModel",
 })
 
 def _prepare(satellite, environment, dynamics):
@@ -111,7 +114,10 @@ def _prepare(satellite, environment, dynamics):
     normals, arms, areas, coefficients = prepare_panels(geometry)
     if gg and not np.array_equal(gg.inertia_b, inertia):
         raise ValueError("gravity gradient inertia differs from satellite.geometry")
+    disturbances = prepare_body_disturbances(forces, torques, com)
     return SimpleNamespace(
+        **disturbances,
+        disturbance_seed=0,
         mu=mu, radius=radius, mass=mass, inertia=inertia,
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
         zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),

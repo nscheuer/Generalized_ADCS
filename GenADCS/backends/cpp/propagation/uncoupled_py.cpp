@@ -696,6 +696,7 @@ void bind_uncoupled(py::module_ &module) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
+        native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
         for (py::handle sensor : adcs.attr("sensors"))
           sensors.push_back(as_sensor(sensor));
@@ -726,6 +727,7 @@ void bind_uncoupled(py::module_ &module) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
+        native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
         for (py::handle sensor : adcs.attr("sensors"))
           sensors.push_back(as_sensor(sensor));
@@ -769,6 +771,7 @@ void bind_uncoupled(py::module_ &module) {
           omni::propagation::ConstellationMember m;
           m.initial = std::move(initials[i]);
           m.runtime = omni::propagation::runtime_from_python(runtimes[i]);
+          m.runtime.disturbance_seed = seeds[i];
           py::object adcs = py::reinterpret_borrow<py::object>(adcss[i]);
           py::object obc = py::reinterpret_borrow<py::object>(obcs[i]);
           for (py::handle sensor : adcs.attr("sensors"))
