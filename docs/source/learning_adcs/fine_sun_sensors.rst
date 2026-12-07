@@ -59,8 +59,7 @@ noise and a ±20° field of view.
 
 The 3U CubeSat starts with its sensor pointed at the Sun and turns slowly for
 75 minutes. The figure compares the clean angles with the noisy readings;
-gray shading marks eclipse, when the sensor has no measurement even if its
-boresight would otherwise be aligned.
+gray shading marks eclipse, when the sensor has no measurement.
 
 .. image:: ../_static/learning_adcs/attitude_sensors/fine_sun_sensor.png
    :alt: Fine Sun sensor alpha falls from 0 to about minus 7 degrees and beta rises from 0 to about 18 degrees over the first 30 minutes, with readings on top of the clean angles. There are no readings during eclipse from 30 to 65 minutes, nor in sunlight from 65 to 75 minutes, when the Sun is outside the field of view.

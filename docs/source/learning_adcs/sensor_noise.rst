@@ -31,10 +31,9 @@ with :math:`N` in rad/√s. For example, 0.01 °/s per sample at 1 Hz is
 :doc:`gyroscopes` lesson is 3 °/√h. Typical values are about 0.1–0.5 °/√h
 for MEMS gyros and about 0.01 °/√h for fiber-optic gyros. On an Allan
 deviation plot, ARW is the slope −1/2 line and rate random walk (the
-bias random walk of :doc:`sensor_bias`) the slope +1/2 line (IEEE Std
-952-1997; Farrenkopf 1978). GenADCS takes the per-sample :math:`\sigma`, so
-changing the sample interval at a fixed :math:`\sigma` changes the effective
-ARW.
+bias random walk of :doc:`sensor_bias`) the slope +1/2 line [1]_ [2]_.
+GenADCS takes the per-sample :math:`\sigma`, so changing the sample interval
+at a fixed :math:`\sigma` changes the effective ARW.
 
 Three noise levels
 ------------------
@@ -114,3 +113,9 @@ one physical error source affects two of its outputs.
      only hold noise parameters in GenADCS 0.3.0: sensors take a covariance
      matrix. A nonzero reaction wheel ``noise`` is not yet supported in
      simulation.
+
+.. [1] IEEE Std 952-1997, *IEEE Standard Specification Format Guide and Test
+   Procedure for Single-Axis Interferometric Fiber Optic Gyros*, 1997.
+.. [2] R. L. Farrenkopf, "Analytic Steady-State Accuracy Solutions for Two
+   Common Spacecraft Attitude Estimators," *Journal of Guidance and Control*,
+   1(4), 282–284, 1978.

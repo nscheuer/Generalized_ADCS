@@ -17,9 +17,10 @@ swamp the reading while they are on, so flight software often samples the
 magnetometer only while the torquers are briefly switched off (duty cycling).
 The sensor axes also have scale-factor and misalignment errors, and the field
 model itself differs from the real field, which includes external
-(ionospheric and magnetospheric) currents. Calibration estimates the bias,
-scale factors and misalignment in orbit, for example with the TWOSTEP
-algorithm (Alonso and Shuster [2]_); see also Markley and Crassidis [3]_.
+(ionospheric and magnetospheric) currents. Calibration estimates the bias in
+orbit, for example with the TWOSTEP algorithm (Alonso and Shuster [2]_), and
+its extension also estimates the scale factors and misalignment [4]_; see also
+Markley and Crassidis [3]_.
 
 The example flies a 3U CubeSat in a 500 km, 51.6° orbit, with a magnetometer
 that has 100 nT of white noise per axis:
@@ -125,3 +126,6 @@ to detumble a spacecraft; see :doc:`detumbling`.
    Astronautical Sciences*, 50(4), 433–451, 2002.
 .. [3] F. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft
    Attitude Determination and Control*, Springer, 2014, Ch. 4.
+.. [4] R. Alonso and M. D. Shuster, "Complete Linear Attitude-Independent
+   Magnetometer Calibration," *Journal of the Astronautical Sciences*, 50(4),
+   477–490, 2002.

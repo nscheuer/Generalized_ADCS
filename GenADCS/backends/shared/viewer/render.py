@@ -72,7 +72,7 @@ class RenderJob:
     :param motion_blur: Sub-frames per frame, spread over ``shutter`` of the frame interval (1 = none).
     :param overlays: Overlay groups to show, e.g. ``{"vectors": False}``; others keep the log's setting.
     :param ui: Draw the timeline and HUD into the video (needs ``supersample=1`` and at least 960x540).
-    :param night_vision: Keep the spacecraft lit while it passes through eclipse.
+    :param night_vision: Light the whole scene, Earth's night side as well as the spacecraft, so eclipse does not look dark.
     :param model: Draw the spacecraft as one of the NASA models in the viewer's model menu
         (a key of :data:`GenADCS.backends.shared.viewer.assets.spacecraft.MODELS`, such as
         ``"cubesat_1ru"``), scaled to the size of the simulated spacecraft. Default: the model
