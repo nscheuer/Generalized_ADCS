@@ -87,11 +87,12 @@ def _to_cpp_estimator(estimator, est_mod):
             estimator.acceleration_psd, record=record,
         )
     if name in ("AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF"):
+        kwargs = dict(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
+        if name != "AttitudeBatchedUKF":
+            kwargs["fine_sensor_underweighting"] = estimator.fine_sensor_underweighting
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
-            estimator.acceleration_psd,
-            alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa,
-            record=record,
+            estimator.acceleration_psd, record=record, **kwargs,
         )
     if name in ("AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"):
         kwargs = dict(

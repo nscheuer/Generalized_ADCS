@@ -24,6 +24,7 @@ from .attitude_sequential_ukf import (
     _record_measurement_diagnostics,
     _state_deviations,
     _ukf_weights,
+    _second_order_noise,
     _wrap_angles,
 )
 from .base import AttitudeEstimator
@@ -41,6 +42,11 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
     A fine Sun or Earth sensor reading is fused whenever it is finite (the
     sensor saw the target). Sigma points are not tested against the sensor's
     field of view.
+
+    ``fine_sensor_underweighting=True`` (default off) underweights such an
+    update from a wide prior, as in ``AttitudeSequentialUKF``: the computed
+    second-order covariance is added to ``R`` and the square-root noise factor
+    is refactored.
     """
 
     def __init__(
@@ -53,6 +59,7 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float = 0.0,
+        fine_sensor_underweighting: bool = False,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -77,6 +84,7 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
         self.beta = beta_f
         self.kappa = kappa_f
         self.ukf_params = np.array([alpha_f, beta_f, kappa_f], dtype=np.float64)
+        self.fine_sensor_underweighting = bool(fine_sensor_underweighting)
 
 
 @njit(cache=True)
@@ -216,6 +224,18 @@ def _sensor_noise_sqrt(
 
 
 @njit(cache=True)
+def _noise_sqrt_plus(s_r: np.ndarray, extra: np.ndarray) -> np.ndarray:
+    """Lower Cholesky factor of ``s_r @ s_r.T + extra`` for a 2x2 noise factor."""
+    r = s_r @ s_r.T + extra
+    out = np.zeros((2, 2))
+    out[0, 0] = np.sqrt(max(r[0, 0], 0.0))
+    if out[0, 0] > 0.0:
+        out[1, 0] = 0.5 * (r[1, 0] + r[0, 1]) / out[0, 0]
+    out[1, 1] = np.sqrt(max(r[1, 1] - out[1, 0] * out[1, 0], 0.0))
+    return out
+
+
+@njit(cache=True)
 def _correct_srukf(
     q: np.ndarray,
     w: np.ndarray,
@@ -288,6 +308,7 @@ def step(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float = 0.0,
+    fine_sensor_underweighting: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings in square-root form."""
     s_mat = _cholesky_psd(p)
@@ -400,6 +421,13 @@ def step(
                 z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
+                if fine_sensor_underweighting:
+                    extra = _second_order_noise(
+                        q, i, sensor_config, references, dx_pts, w_m, z_pts[0]
+                    )
+                    if not np.all(np.isfinite(extra)):
+                        continue
+                    s_r = _noise_sqrt_plus(s_r, extra)
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean

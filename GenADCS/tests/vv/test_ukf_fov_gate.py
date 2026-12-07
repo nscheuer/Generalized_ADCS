@@ -12,8 +12,9 @@ The exact-reference and short acquisition cases keep both targets within 15 deg
 of the sensor boresights, with both fine sensors present, on purpose: that is
 where acquisition from a wide prior is quick and consistent. One longer case
 puts the targets 35 to 58 deg off boresight, where a few runs take 100 or more
-ticks. A single fine sensor with a gyro is not covered here: from a 1 rad prior
-about half of the runs or more end with a NEES above its 99% bound.
+ticks. A single fine sensor with a gyro is covered in
+``test_ukf_fine_sensor_underweighting.py``, on the observable part of the
+attitude only.
 
 Conventions: scalar-first quaternion ``q_body<-inertial``, left error
 ``q_true = Exp(e) * q_hat``, kinematics ``q(t + dt) = Exp(-w dt) * q(t)``.
@@ -141,8 +142,33 @@ def _deviations(qs, ws, q, w) -> np.ndarray:
     )
 
 
-def _reference_step(q, w, p, sensors, readings, sun, nadir):
-    """Predict, then fuse every finite reading in list order. Returns (q, w, P, max_angle)."""
+def _second_order_noise(q, p, mount, direction) -> np.ndarray:
+    """Cross terms of ``(1/2) tr(H_a P H_b P)`` for the two fine-sensor angles.
+
+    ``P = C C^T``; the terms are ``sum_{i<j} M_a,ij M_b,ij`` with
+    ``M_a = C^T H_a C``, and ``n M_ij`` is the four-point second difference of
+    the angles at ``(+-sqrt(n) c_i +- sqrt(n) c_j) / 2`` (``n`` = 6).
+    """
+    n = 6
+    root = np.linalg.cholesky(p)[:3] * np.sqrt(n)
+    center = _angles(q, mount, direction)
+    extra = np.zeros((2, 2))
+    for i in range(n):
+        for j in range(i + 1, n):
+            diff = np.zeros(2)
+            for si, sj in ((0.5, 0.5), (0.5, -0.5), (-0.5, 0.5), (-0.5, -0.5)):
+                moved = _qmul(_qexp(si * root[:, i] + sj * root[:, j]), q)
+                diff += 4.0 * si * sj * _wrap(_angles(moved, mount, direction) - center)
+            extra += np.outer(diff, diff) / n**2
+    return extra
+
+
+def _reference_step(q, w, p, sensors, readings, sun, nadir, underweighting=False, added=None):
+    """Predict, then fuse every finite reading in list order. Returns (q, w, P, max_angle).
+
+    ``underweighting`` adds ``_second_order_noise`` to each fine sensor's noise;
+    ``tr(R + B) / tr(R)`` is appended to ``added`` when a list is given.
+    """
     qs, ws, w_m, w_c = _sigma_points(q, w, p)
     q_prop = [_qmul(_qexp(-wk * DT), qk) for qk, wk in zip(qs, ws)]
     q = _rotation_mean(q_prop, w_m)
@@ -171,7 +197,13 @@ def _reference_step(q, w, p, sensors, readings, sun, nadir):
             max_angle = max(max_angle, float(np.abs(z_pts).max()))
             z_mean = _wrap(z_pts[0] + w_m @ _wrap(z_pts - z_pts[0]))
             dz, residual = _wrap(z_pts - z_mean), _wrap(z - z_mean)
-        s = (dz.T * w_c) @ dz + np.eye(len(z)) * STD[name] ** 2
+        noise = np.eye(len(z)) * STD[name] ** 2
+        if underweighting and name != "gyro":
+            extra = _second_order_noise(q, p, mount, direction)
+            if added is not None:
+                added.append(np.trace(noise + extra) / np.trace(noise))
+            noise = noise + extra
+        s = (dz.T * w_c) @ dz + noise
         gain = np.linalg.solve(s, ((dx.T * w_c) @ dz).T).T
         delta = gain @ residual
         q = _qmul(_qexp(delta[:3]), q)
@@ -266,8 +298,12 @@ def _reference_run(seed: int, sigma: float, ticks: int, with_gyro: bool):
 # ---------------------------------------------------------------------------
 
 
-def _package_step(backend: str, kind: str, with_gyro: bool):
-    """Return f(q, w, P, reading_row, sun, nadir) -> (q, w, P) for one backend and filter."""
+def _package_step(backend: str, kind: str, with_gyro: bool, underweighting: bool = False):
+    """Return f(q, w, P, reading_row, sun, nadir) -> (q, w, P) for one backend and filter.
+
+    ``underweighting`` is passed as ``fine_sensor_underweighting`` when it is on.
+    """
+    extra = {"fine_sensor_underweighting": True} if underweighting else {}
     base = f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator.attitude_estimator"
     fov = np.array([FOV, FOV])
     sensors: list[Sensor] = [
@@ -290,7 +326,7 @@ def _package_step(backend: str, kind: str, with_gyro: bool):
 
         def run(q, w, p, row, sun, nadir):
             refs = np.array([np.zeros(3), sun, nadir])
-            return step(q, w, p, PSD, DT, row[first:], config, references=refs)
+            return step(q, w, p, PSD, DT, row[first:], config, references=refs, **extra)
 
         return run
     if backend == "rust":
@@ -298,7 +334,7 @@ def _package_step(backend: str, kind: str, with_gyro: bool):
 
         def run(q, w, p, row, sun, nadir):
             refs = np.array([np.zeros(3), sun, nadir])
-            return step(q, w, p, PSD, DT, row[first:], config, refs)
+            return step(q, w, p, PSD, DT, row[first:], config, refs, **extra)
 
         return run
 
@@ -320,7 +356,7 @@ def _package_step(backend: str, kind: str, with_gyro: bool):
                 item.fov = fov
                 item.reference = sun if item.code == 4 else nadir
             native_sensors.append(item)
-        return step(q, w, p, PSD, DT, row[first:], native_sensors)
+        return step(q, w, p, PSD, DT, row[first:], native_sensors, **extra)
 
     return run
 

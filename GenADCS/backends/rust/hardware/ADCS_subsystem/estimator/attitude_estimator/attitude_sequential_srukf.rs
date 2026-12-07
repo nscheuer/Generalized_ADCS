@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::chart_limited_alpha;
+use super::attitude_sequential_ukf::{chart_limited_alpha, second_order_noise};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{direction_prediction_ungated, innovation_nis};
 
@@ -16,6 +16,10 @@ pub struct AttitudeSequentialSRUKF {
     pub alpha: f64,
     pub beta: f64,
     pub kappa: f64,
+    /// `true`: a fine Sun/Earth update adds the computed second-order
+    /// covariance to its noise, as in `AttitudeSequentialUKF`, and refactors
+    /// the square-root noise factor. Default `false`.
+    pub fine_sensor_underweighting: bool,
 }
 
 impl AttitudeSequentialSRUKF {
@@ -33,7 +37,14 @@ impl AttitudeSequentialSRUKF {
             alpha,
             beta,
             kappa,
+            fine_sensor_underweighting: false,
         })
+    }
+
+    /// Same estimator with the fine-sensor underweighting switched on or off.
+    pub fn with_fine_sensor_underweighting(mut self, enabled: bool) -> Self {
+        self.fine_sensor_underweighting = enabled;
+        self
     }
 
     pub fn ukf_params(&self) -> [f64; 3] {
@@ -677,6 +688,7 @@ fn correct_srukf(
     scalars_i: [f64; 3],
     residual: [f64; 3],
     width: usize,
+    extra_noise: Option<[[f64; 2]; 2]>,
 ) -> Result<SquareRootCorrection, &'static str> {
     match width {
         1 => {
@@ -688,7 +700,16 @@ fn correct_srukf(
             correct_srukf_m::<1>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
         }
         2 => {
-            let s_r = [[chol_i[0][0], chol_i[0][1]], [chol_i[1][0], chol_i[1][1]]];
+            let mut s_r = [[chol_i[0][0], chol_i[0][1]], [chol_i[1][0], chol_i[1][1]]];
+            if let Some(extra) = extra_noise {
+                // Lower Cholesky factor of s_r s_r^T + extra.
+                let r00 = s_r[0][0] * s_r[0][0] + s_r[0][1] * s_r[0][1] + extra[0][0];
+                let r10 = s_r[1][0] * s_r[0][0] + s_r[1][1] * s_r[0][1] + 0.5 * (extra[1][0] + extra[0][1]);
+                let r11 = s_r[1][0] * s_r[1][0] + s_r[1][1] * s_r[1][1] + extra[1][1];
+                let l00 = r00.max(0.0).sqrt();
+                let l10 = if l00 > 0.0 { r10 / l00 } else { 0.0 };
+                s_r = [[l00, 0.0], [l10, (r11 - l10 * l10).max(0.0).sqrt()]];
+            }
             correct_srukf_m::<2>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
         }
         3 => {
@@ -748,6 +769,7 @@ fn step_impl(
     alpha: f64,
     beta: f64,
     kappa: f64,
+    fine_sensor_underweighting: bool,
     mut diagnostics: Option<&mut [f64; 96]>,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let s_init = cholesky_psd_n(p_init)?;
@@ -820,6 +842,7 @@ fn step_impl(
                 scalars_i,
                 residual,
                 3,
+                None,
             ) {
                 Ok(corr) => corr,
                 Err(msg) => {
@@ -867,6 +890,7 @@ fn step_impl(
                 scalars_i,
                 residual,
                 3,
+                None,
             ) {
                 Ok(corr) => corr,
                 Err(msg) => {
@@ -902,6 +926,7 @@ fn step_impl(
 
             let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut residual = [0.0; 3];
+            let mut extra_noise = None;
             if kind == 4 || kind == 5 {
                 let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
@@ -914,6 +939,12 @@ fn step_impl(
                         dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
                     }
                     residual[a] = wrap_angle(observed[a] - z_mean[a]);
+                }
+                if fine_sensor_underweighting {
+                    extra_noise = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])?;
+                    if extra_noise.is_none() {
+                        continue;
+                    }
                 }
             } else {
                 let mut z_mean = [0.0; 3];
@@ -942,6 +973,7 @@ fn step_impl(
                 scalars_i,
                 residual,
                 meas_width,
+                extra_noise,
             ) {
                 Ok(corr) => corr,
                 Err(msg) => {
@@ -983,6 +1015,7 @@ fn step_impl(
 }
 
 /// Predict and process valid attitude sensor readings from prepared sensor rows.
+/// The fine-sensor underweighting is off.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
@@ -996,6 +1029,36 @@ pub fn step(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    step_with_underweighting(
+        q,
+        w,
+        p,
+        acceleration_psd,
+        dt,
+        readings,
+        config,
+        alpha,
+        beta,
+        kappa,
+        false,
+    )
+}
+
+/// `step` with the fine-sensor underweighting switched on or off.
+#[allow(clippy::too_many_arguments)]
+pub fn step_with_underweighting(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    fine_sensor_underweighting: bool,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     step_impl(
         q,
         w,
@@ -1007,6 +1070,7 @@ pub fn step(
         alpha,
         beta,
         kappa,
+        fine_sensor_underweighting,
         None,
     )
 }
@@ -1033,6 +1097,7 @@ pub fn step_diagnostics(
         state.alpha,
         state.beta,
         state.kappa,
+        state.fine_sensor_underweighting,
         Some(&mut out),
     )?;
 

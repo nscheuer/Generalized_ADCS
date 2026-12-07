@@ -107,3 +107,14 @@ Recursive estimators
 Citations for the EKF, MEKF, UKF, square-root UKF and batched UKF
 implementations (:doc:`../backends/hardware/estimator`) should be added here
 once the formulations they follow are recorded in the code.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 60 15
+
+   * - Method
+     - Original citation
+     - Paper
+   * - Second-order measurement underweighting (``fine_sensor_underweighting`` in the sequential UKF and SRUKF)
+     - R\. Zanetti, K. J. DeMars, and R. H. Bishop, "Underweighting Nonlinear Measurements," *Journal of Guidance, Control, and Dynamics*, Vol. 33, No. 5, 2010, pp. 1670-1675. GenADCS adds only the part of the second-order covariance that the sigma points do not already contain.
+     - `doi:10.2514/1.50596 <https://doi.org/10.2514/1.50596>`__

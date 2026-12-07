@@ -170,6 +170,84 @@ WIDE_P_REF = np.array(
     ]
 )
 
+# The same tick with ``fine_sensor_underweighting``. A numpy filter (no GenADCS
+# code) adds to each fine sensor's R the cross terms of (1/2) tr(H_a P H_b P),
+# from second differences of the atan2 angles half-way between its own sigma
+# points; here tr(R + B) / tr(R) is 2.2e4 (Sun) and 1.8e3 (Earth).
+WIDE_UNDERWEIGHTED_Q_REF = np.array([0.999234726716, -0.039066247735, -0.00183754247823, -0.000642377930568])
+WIDE_UNDERWEIGHTED_W_REF = np.array([0.00992743601526, -0.0199226954475, 0.00494247236684])
+WIDE_UNDERWEIGHTED_P_REF = np.array(
+    [
+        [
+            0.0829654281769, 0.00362838357346, 0.0181479985635,
+            -3.3426004112e-05, 6.01572025247e-07, -4.27623179814e-06,
+        ],
+        [
+            0.00362838357346, 0.0263708259686, -0.00545757965282,
+            -1.89294929135e-06, -1.0148968232e-05, 3.15554791831e-06,
+        ],
+        [
+            0.0181479985635, -0.00545757965282, 0.0187825198172,
+            -7.6890841341e-06, 2.14460459047e-06, -6.96862654845e-06,
+        ],
+        [
+            -3.3426004112e-05, -1.89294929135e-06, -7.6890841341e-06,
+            9.99835048418e-05, -5.94386292593e-11, 1.85646599423e-09,
+        ],
+        [
+            6.01572025247e-07, -1.0148968232e-05, 2.14460459047e-06,
+            -5.94386292593e-11, 9.99739795535e-05, -1.16563682754e-09,
+        ],
+        [
+            -4.27623179814e-06, 3.15554791831e-06, -6.96862654845e-06,
+            1.85646599423e-09, -1.16563682754e-09, 9.99727183062e-05,
+        ],
+    ]
+)
+
+# From a 1 mrad attitude prior (10 mrad after the prediction) the same numpy
+# filter computes the cross terms from a numerical Hessian of the angles at the
+# estimate, B_ab = sum_(i<j) (C^T H_a C)_ij (C^T H_b C)_ij. The update without
+# underweighting is 9e-6 away in the quaternion.
+SMALL_UNDERWEIGHTED_Q_REF = np.array([0.999447393788, 0.0154554268253, -0.0262183759154, 0.0133653879717])
+SMALL_UNDERWEIGHTED_W_REF = np.array([-0.275533025003, 0.225254539883, -0.160243908346])
+SMALL_UNDERWEIGHTED_P_REF = np.array(
+    [
+        [
+            1.35266557878e-06, 4.29892718834e-07, 1.28692409922e-06,
+            -1.48847757611e-06, -4.43331767114e-07, -1.03480858026e-06,
+        ],
+        [
+            4.29892718834e-07, 9.42469152333e-07, 6.49603335457e-07,
+            -5.57007655524e-07, -9.51123982078e-07, -4.52675799192e-07,
+        ],
+        [
+            1.28692409922e-06, 6.49603335457e-07, 3.43380636806e-06,
+            -1.69445124254e-06, -9.29432964589e-07, -3.06884525276e-06,
+        ],
+        [
+            -1.48847757611e-06, -5.57007655524e-07, -1.69445124254e-06,
+            2.67017620825e-06, 6.03751934286e-07, 1.39416070245e-06,
+        ],
+        [
+            -4.43331767114e-07, -9.51123982078e-07, -9.29432964589e-07,
+            6.03751934286e-07, 1.98644747616e-06, 7.18157124682e-07,
+        ],
+        [
+            -1.03480858026e-06, -4.52675799192e-07, -3.06884525276e-06,
+            1.39416070245e-06, 7.18157124682e-07, 3.76511961565e-06,
+        ],
+    ]
+)
+SMALL_P0 = np.diag([1e-6, 1e-6, 1e-6, 1e-4, 1e-4, 1e-4])
+
+
+def test_srukf_fine_sensor_underweighting_switch_conformance(adcs_api: Any) -> None:
+    args = (IDENTITY, np.zeros(3), np.eye(6) * 0.1, 1e-5)
+    estimator_cls = adcs_api.AttitudeSequentialSRUKF
+    assert estimator_cls(*args).fine_sensor_underweighting is False
+    assert estimator_cls(*args, fine_sensor_underweighting=True).fine_sensor_underweighting is True
+
 
 def test_srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov(adcs_api: Any) -> None:
     predict_fn, step_fn, sensor_cls = _srukf_kernels(adcs_api)
@@ -214,6 +292,24 @@ def test_srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov(adcs_api: 
     np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
     np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
     np.testing.assert_allclose(p1, WIDE_P_REF, atol=1e-9)
+
+    # Underweighting on: the computed second-order covariance is added to R.
+    q2, w2, p2 = step_fn(
+        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, sensors,
+        fine_sensor_underweighting=True, **extra,
+    )
+    np.testing.assert_allclose(q2, WIDE_UNDERWEIGHTED_Q_REF, atol=1e-9)
+    np.testing.assert_allclose(w2, WIDE_UNDERWEIGHTED_W_REF, atol=1e-9)
+    np.testing.assert_allclose(p2, WIDE_UNDERWEIGHTED_P_REF, atol=1e-9)
+
+    # Small prior: the added term equals the Hessian form of the second-order covariance.
+    q3, w3, p3 = step_fn(
+        WIDE_Q0, WIDE_W0, SMALL_P0, psd, 1.0, WIDE_READINGS, sensors,
+        fine_sensor_underweighting=True, **extra,
+    )
+    np.testing.assert_allclose(q3, SMALL_UNDERWEIGHTED_Q_REF, atol=2e-8)
+    np.testing.assert_allclose(w3, SMALL_UNDERWEIGHTED_W_REF, atol=2e-8)
+    np.testing.assert_allclose(p3, SMALL_UNDERWEIGHTED_P_REF, atol=1e-11)
 
     # The reading is the gate: without fine readings the step is a prediction.
     q_nan, _, p_nan = step_fn(
