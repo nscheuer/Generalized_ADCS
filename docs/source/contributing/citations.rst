@@ -107,3 +107,16 @@ Recursive estimators
 Citations for the EKF, MEKF, UKF, square-root UKF and batched UKF
 implementations (:doc:`../backends/hardware/estimator`) should be added here
 once the formulations they follow are recorded in the code.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Paper
+   * - Censored (clipped) coarse Sun sensor update
+     - :doc:`Estimator <../backends/hardware/estimator>`
+     - B\. Allik, C. Miller, M. J. Piovoso and R. Zurakowski, "The Tobit Kalman Filter: An Estimator for Censored Measurements," *IEEE Transactions on Control Systems Technology*, Vol. 24, No. 1, 2016, pp. 365-371. GenADCS clips the noise-free reading and adds the noise afterwards, as its sensor does, and bounds the step for wide priors; see the estimator page.
+     - `doi:10.1109/TCST.2015.2432155 <https://doi.org/10.1109/TCST.2015.2432155>`__
