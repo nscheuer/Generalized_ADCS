@@ -80,6 +80,26 @@ Environment models
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__
 
+Dynamics models and test references
+-----------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Reference
+   * - Constant torque and body-fixed force (Euler's equation, torque about the center of mass)
+     - :doc:`Constant torque <../backends/dynamics/constant_torque_model>`, :doc:`Body-fixed force <../backends/dynamics/body_fixed_force_model>`
+     - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014, Chapter 3 (attitude kinematics and dynamics).
+     - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
+   * - Relative motion under constant thrust (test reference for the leak force)
+     - :doc:`Body-fixed force <../backends/dynamics/body_fixed_force_model>`
+     - W\. H. Clohessy and R. S. Wiltshire, "Terminal Guidance System for Satellite Rendezvous," *Journal of the Aerospace Sciences*, Vol. 27, No. 9, 1960, pp. 653-658.
+     - `doi:10.2514/8.8704 <https://doi.org/10.2514/8.8704>`__
+
 Single-frame attitude determination
 -----------------------------------
 
