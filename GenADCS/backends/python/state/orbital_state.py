@@ -122,6 +122,82 @@ class OrbitalState:
         )
         return cls(None, None, julian_date, ephemeris, elements)
 
+    @classmethod
+    def from_tle(
+        cls,
+        line1: str,
+        line2: str,
+        julian_date: float | None = None,
+        ephemeris: EphemerisModel | None = None,
+    ) -> "OrbitalState":
+        r"""Construct an ``OrbitalState`` by evaluating a TLE with SGP4.
+
+        SGP4's TEME output is rotated to GCRF metres and metres per second
+        with the package's frame model.
+
+        :param line1: First TLE line.
+        :type line1: str
+        :param line2: Second TLE line.
+        :type line2: str
+        :param julian_date: UTC Julian date to sample; defaults to the TLE epoch.
+        :type julian_date: float | None
+        :param ephemeris: Optional ephemeris model for celestial body queries.
+        :type ephemeris: EphemerisModel | None
+        :return: Initialized ``OrbitalState``.
+        :rtype: OrbitalState
+        :raises ValueError: If the TLE is malformed or SGP4 reports an error.
+
+        """
+        from GenADCS.backends.python.propagation.orbital_propagators._sgp4_kernel import (
+            error_message,
+            sgp4_gcrf,
+        )
+        from GenADCS.backends.python.propagation.orbital_propagators._tle import (
+            tle_record,
+        )
+
+        record, epoch_jd = tle_record(line1, line2)
+        jd = epoch_jd if julian_date is None else float(julian_date)
+        code, position, velocity = sgp4_gcrf(record, jd)
+        if code:
+            raise ValueError(error_message(code))
+        return cls(position, velocity, jd, ephemeris)
+
+    def to_tle(
+        self, *, satellite_number: int = 99999, classification: str = "U"
+    ) -> tuple[str, str]:
+        r"""Format the osculating state as an approximate two-line element set.
+
+        TLEs hold SGP4 mean elements, so these lines are an approximation and
+        not an SGP4 fit to the state (B* is 0); use
+        :func:`GenADCS.backends.python.propagation.fit_tle` for a fitted set.
+
+        :param satellite_number: Five-digit catalogue number, 0 to 99999.
+        :type satellite_number: int
+        :param classification: ``"U"``, ``"C"`` or ``"S"``.
+        :type classification: str
+        :return: ``(line1, line2)``.
+        :rtype: tuple[str, str]
+
+        """
+        import math
+
+        from GenADCS.backends.python.propagation.orbital_propagators._tle import (
+            EARTH_MU,
+            _mean_anomaly,
+            classical_from_rv,
+            format_tle,
+        )
+
+        a, e, inc, raan, argp, nu = classical_from_rv(
+            self.position, self.velocity, EARTH_MU
+        )
+        mean_motion = math.sqrt(EARTH_MU / a**3) * 86400.0 / (2.0 * math.pi)
+        return format_tle(
+            self.julian_date, inc, raan, e, argp, _mean_anomaly(e, nu), mean_motion,
+            satellite_number=satellite_number, classification=classification,
+        )
+
     def _load_cartesian(self) -> None:
         if self._position is None or self._velocity is None:
             raise NotImplementedError(

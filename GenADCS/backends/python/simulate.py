@@ -27,6 +27,10 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import CoupledRK4Pr
 from .propagation.orbital_propagators.keplerian_orbital_propagator import (
     KeplerianOrbitalPropagator,
 )
+from .propagation.orbital_propagators.sgp4_orbital_propagator import (
+    SGP4OrbitalPropagator,
+    bstar_from_dynamics,
+)
 from .propagation.uncoupled import simulate_uncoupled
 from .propagation.attitude_propagators.reference_attitude_propagator import ReferenceAttitudePropagator
 from .solver import CoupledSolver, Solver
@@ -92,12 +96,16 @@ def simulate(
         assert isinstance(solver, Solver)
         if not (
             solver.orbital is not None
-            and isinstance(solver.orbital.propagator, KeplerianOrbitalPropagator)
+            and isinstance(
+                solver.orbital.propagator,
+                (KeplerianOrbitalPropagator, SGP4OrbitalPropagator),
+            )
             and solver.attitude is not None
             and isinstance(solver.attitude.propagator, (RK4AttitudePropagator, ReferenceAttitudePropagator))
         ):
             raise TypeError(
-                "separate simulation requires Keplerian and RK4 attitude propagators"
+                "separate simulation requires a Keplerian or SGP4 orbit propagator "
+                "and an RK4 or reference attitude propagator"
             )
         dt = solver.orbital.dt
         tf = solver.tf
@@ -163,6 +171,11 @@ def simulate(
     )
     if separate:
         assert tf is not None
+        sgp4_record = None
+        if isinstance(solver.orbital.propagator, SGP4OrbitalPropagator):
+            sgp4_record = solver.orbital.propagator.bind(
+                state.orbit, bstar_from_dynamics(satellite, dynamics)
+            )
         integration = simulate_uncoupled(
             state,
             satellite,
@@ -178,6 +191,7 @@ def simulate(
             progress_chunk_steps=solver.progress_chunk_steps,
             reference_mode=solver.attitude.propagator.mode if isinstance(solver.attitude.propagator, ReferenceAttitudePropagator) else -1,
             ctrl_log_flags=ctrl_log_flags,
+            sgp4_record=sgp4_record,
         )
     else:
         integration = solver.propagator.integrate(
