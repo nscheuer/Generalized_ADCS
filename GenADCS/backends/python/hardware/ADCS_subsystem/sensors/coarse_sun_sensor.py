@@ -209,15 +209,17 @@ class CoarseSunSensor:
     def availability(
         self, sun_inertial: np.ndarray, attitude: np.ndarray, sun_visible: bool = True
     ) -> bool:
-        return coarse_sun_available(
-            sun_inertial,
-            attitude,
-            self.orientation,
-            self.misalignment,
-            self.normal,
-            self.fov_half_angle,
-            self.enabled,
-            sun_visible,
+        return bool(
+            coarse_sun_available(
+                sun_inertial,
+                attitude,
+                self.orientation,
+                self.misalignment,
+                self.normal,
+                self.fov_half_angle,
+                self.enabled,
+                sun_visible,
+            )
         )
 
     def fisher_information_matrix(

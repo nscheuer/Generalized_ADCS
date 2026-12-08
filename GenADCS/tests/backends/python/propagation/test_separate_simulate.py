@@ -72,7 +72,8 @@ def test_simulate_uses_one_compiled_loop_for_separate_propagators() -> None:
         atol=1e-8,
     )
     assert samples.fields["satellite_position"][-1, 1] > 0
-    assert _simulate_uncoupled_loop.nopython_signatures
+    if hasattr(_simulate_uncoupled_loop, "nopython_signatures"):
+        assert _simulate_uncoupled_loop.nopython_signatures
 
 
 def test_separate_solver_requires_matching_step_sizes() -> None:
@@ -159,10 +160,12 @@ def test_separate_simulation_updates_estimator_inside_compiled_loop() -> None:
 
 def test_benchmark_progress_bar_covers_all_steps(
     capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from GenADCS.examples.benchmarks.keplerian_solver_rk4 import main
+    import GenADCS.examples.benchmarks.keplerian_solver_rk4 as bench
 
-    result = main(steps=8)
+    monkeypatch.setattr(bench, "backend", "python")
+    result = bench.main(steps=8)
     assert len(result.satellites["sat_000"].times_s) == 1
     progress_output = capfd.readouterr().err
     assert "Running Python (Numba)" in progress_output

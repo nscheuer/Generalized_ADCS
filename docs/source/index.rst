@@ -115,7 +115,7 @@ What you can do with Generalized ADCS
       magnetic control, and a modular controller built from MRP feedback,
       L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
 
-      :doc:`Controllers API <backends/hardware/controllers>` ·
+      :doc:`Controllers API <backends/hardware/controllers/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>`__ ·
       :doc:`Lesson <learning_adcs/attitude_control>`
 
