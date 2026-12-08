@@ -116,6 +116,51 @@ def _dop853_attempt(
 
 
 @njit(cache=True)
+def _wheel_saturation_step(
+    y: np.ndarray,
+    f: np.ndarray,
+    epoch_jd: float,
+    p: _Runtime,
+    rtol: float,
+    atol: np.ndarray,
+) -> tuple[np.ndarray, float]:
+    """Treat a wheel reaching its momentum limit as an event.
+
+    The held-wheel switch in ``_derivative`` is a discontinuity, so no step may
+    straddle it. A wheel driven outward and within its error scale
+    ``atol + rtol * limit`` of the limit is set onto the limit, its momentum
+    goes to the body rate so ``J w + sum a h`` is unchanged, and ``f`` is
+    recomputed so the next step starts with the wheel held. Otherwise the
+    step is limited to end just short of the predicted crossing. Returns the
+    derivative and that step limit (``inf`` if no wheel is near its limit).
+    """
+    changed = True
+    while changed:
+        changed = False
+        for wheel in range(p.wheel_commands.size):
+            limit = p.wheel_max_momentum[wheel]
+            rate = f[13 + wheel]
+            gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
+            if rate != 0.0 and 0.0 < gap <= atol[13 + wheel] + rtol * limit:
+                held = limit if rate > 0.0 else -limit
+                moved = p.wheel_axes[wheel] * (y[13 + wheel] - held)
+                y[4:7] += p.inverse_inertia @ moved
+                y[13 + wheel] = held
+                changed = True
+        if changed:
+            f = _derivative(y, epoch_jd, p)
+    step = np.inf
+    for wheel in range(p.wheel_commands.size):
+        limit = p.wheel_max_momentum[wheel]
+        rate = f[13 + wheel]
+        gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
+        if rate != 0.0 and gap > 0.0:
+            band = atol[13 + wheel] + rtol * limit
+            step = min(step, (gap - 0.5 * band) / abs(rate))
+    return f, step
+
+
+@njit(cache=True)
 def _integrate_adaptive_chunk(
     y: np.ndarray,
     f: np.ndarray,
@@ -229,12 +274,23 @@ def _integrate_adaptive_chunk(
         step = min(h, max_step, remaining)
         if sample_interval > 0.0 and next_sample < tf:
             step = min(step, next_sample - t)
+        f, event_step = _wheel_saturation_step(
+            y, f, initial_jd + t / SECONDS_PER_DAY, p, rtol, atol
+        )
+        event_limited = event_step < step
+        step = min(step, event_step)
+        cut_short = step < h
         if step <= 0.0 or t + step == t:
             raise ValueError("DOP853 step is too small to advance simulation time")
         boundary_limited = (
             sample_interval > 0.0 and next_sample < tf and next_sample - t <= min_step
         )
-        if step < min_step and remaining > min_step and not boundary_limited:
+        if (
+            step < min_step
+            and remaining > min_step
+            and not boundary_limited
+            and not event_limited
+        ):
             raise ValueError("DOP853 reached min_step before satisfying tolerances")
 
         candidate, next_f, error = _dop853_attempt(
@@ -485,7 +541,10 @@ def _integrate_adaptive_chunk(
             factor = (
                 10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))
             )
-            h = min(max_step, step * factor)
+            # A step cut short by a sample time or a saturation event does not
+            # shrink the proposed step size.
+            proposed = min(max_step, step * factor)
+            h = max(h, proposed) if cut_short else proposed
         else:
             h = step * max(0.2, 0.9 * error ** (-0.125))
             if h < min_step and not boundary_limited:
