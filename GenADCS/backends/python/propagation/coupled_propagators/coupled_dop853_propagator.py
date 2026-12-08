@@ -12,6 +12,7 @@ from GenADCS.backends.python.propagation._control_loop import (
     prepare_control_loop,
     record_control_row,
     step_control_and_sm,
+    step_state_machines,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
@@ -283,6 +284,55 @@ def _integrate_adaptive_chunk(
                     cmd_dipole_log = new_cd
                 capacity = new_capacity
             if save:
+                obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
+                adcs_sm_interval = (
+                    dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
+                )
+                on_obc = (
+                    obc_interval > 0.0
+                    and abs(t - np.round(t / obc_interval) * obc_interval)
+                    < 1e-9 * max(1.0, t)
+                )
+                on_adcs_sm = (
+                    adcs_sm_interval > 0.0
+                    and abs(t - np.round(t / adcs_sm_interval) * adcs_sm_interval)
+                    < 1e-9 * max(1.0, t)
+                )
+                if on_obc or on_adcs_sm:
+                    # State machines first, so a switch masks this tick's readings.
+                    (
+                        sm_scalars[1],
+                        sm_scalars[2],
+                        sm_scalars[3],
+                        sm_scalars[4],
+                        sm_scalars[5],
+                    ) = step_state_machines(
+                        y,
+                        t,
+                        initial_jd + t / SECONDS_PER_DAY,
+                        obc_interval,
+                        on_obc,
+                        on_adcs_sm,
+                        p,
+                        sensor_config,
+                        estimator_kind,
+                        estimate_q,
+                        ctrl_rt,
+                        adcs_sm_runtime,
+                        obc_runtime,
+                        obc_work,
+                        adcs_work,
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        int(sm_scalars[4]),
+                        int(sm_scalars[5]),
+                        rw_enabled,
+                        mtq_enabled,
+                        base_wheel_max,
+                        base_mtq_max,
+                        np.trace(estimate_p) if estimator_kind else np.nan,
+                    )
                 sensor_index = 0
                 on_ctrl = False
                 if sensor_interval > 0.0:
@@ -382,27 +432,8 @@ def _integrate_adaptive_chunk(
                                     estimates[sensor_index, 7:56] = estimate_p.ravel()
                                 else:
                                     estimates[sensor_index, 7:43] = estimate_p.ravel()
-                obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
-                adcs_sm_interval = (
-                    dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
-                )
-                on_obc = (
-                    obc_interval > 0.0
-                    and abs(t - np.round(t / obc_interval) * obc_interval)
-                    < 1e-9 * max(1.0, t)
-                )
-                on_adcs_sm = (
-                    adcs_sm_interval > 0.0
-                    and abs(t - np.round(t / adcs_sm_interval) * adcs_sm_interval)
-                    < 1e-9 * max(1.0, t)
-                )
-                if on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled):
-                    reading_row = (
-                        reading[sensor_index]
-                        if (sensor_interval > 0.0 and sensor_index < reading.shape[0])
-                        else reading[0]
-                    )
-                    cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
+                if on_ctrl and ctrl_rt.enabled:
+                    reading_row = reading[sensor_index]
                     (
                         sm_scalars[0],
                         sm_scalars[1],
@@ -420,9 +451,9 @@ def _integrate_adaptive_chunk(
                         initial_jd + t / SECONDS_PER_DAY,
                         sensor_interval,
                         obc_interval,
-                        on_obc,
-                        on_adcs_sm,
-                        on_ctrl,
+                        False,
+                        False,
+                        True,
                         p,
                         sensor_config,
                         reading_row,
@@ -450,10 +481,10 @@ def _integrate_adaptive_chunk(
                         last_ff_q,
                         last_ff_w,
                         last_ref_torque,
-                        cov_tr,
                     )
-                    if t < tf:
-                        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
+                if (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled)) and t < tf:
+                    # Masks or commands may have changed the derivative.
+                    f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
                 record_control_row(
                     count,
                     y,
@@ -618,6 +649,64 @@ class CoupledDOP853Propagator:
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
         cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
         estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
+        wheel_torque_limits = np.asarray(
+            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
+        )
+        bus_inertia = p.inertia.copy()
+        for w_i in range(p.wheel_axes.shape[0]):
+            bus_inertia -= p.wheel_inertias[w_i] * np.outer(
+                p.wheel_axes[w_i], p.wheel_axes[w_i]
+            )
+        (
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            default_ctrl_idx,
+            obc_every,
+            adcs_sm_every,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+        ) = prepare_control_loop(
+            satellite,
+            p,
+            wheel_torque_limits,
+            bus_inertia,
+        )
+        if ctrl_rt.enabled and sensor_every == 0:
+            raise ValueError(
+                "ADCS controller requires sensor sampling (set adcs.N >= 1)"
+            )
+        (
+            obc_work,
+            adcs_work,
+            ctrl_work,
+            active_obc_mode,
+            active_adcs_mode,
+            active_adcs_goal,
+            pending_cmd_mode,
+            pending_cmd_goal,
+        ) = init_control_loop_state(
+            y,
+            state.orbit.julian_date,
+            self.dt,
+            p,
+            sensor_config,
+            ctrl_rt,
+            adcs_sm_runtime,
+            obc_runtime,
+            obc_every,
+            adcs_sm_every,
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+            estimator_kind,
+            estimate_q,
+            estimate_p,
+        )
+        # Sample at t=0 after the state machines have applied their masks.
         if sensor_every:
             sample_sensors(
                 y,
@@ -693,61 +782,6 @@ class CoupledDOP853Propagator:
                         estimates[0, 7:56] = estimate_p.ravel()
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
-
-        wheel_torque_limits = np.asarray(
-            [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
-        )
-        bus_inertia = p.inertia.copy()
-        for w_i in range(p.wheel_axes.shape[0]):
-            bus_inertia -= p.wheel_inertias[w_i] * np.outer(
-                p.wheel_axes[w_i], p.wheel_axes[w_i]
-            )
-        (
-            ctrl_rt,
-            adcs_sm_runtime,
-            obc_runtime,
-            default_ctrl_idx,
-            obc_every,
-            adcs_sm_every,
-            rw_enabled,
-            mtq_enabled,
-            base_wheel_max,
-            base_mtq_max,
-        ) = prepare_control_loop(
-            satellite,
-            p,
-            wheel_torque_limits,
-            bus_inertia,
-        )
-        if ctrl_rt.enabled and sensor_every == 0:
-            raise ValueError(
-                "ADCS controller requires sensor sampling (set adcs.N >= 1)"
-            )
-        (
-            obc_work,
-            adcs_work,
-            ctrl_work,
-            active_obc_mode,
-            active_adcs_mode,
-            active_adcs_goal,
-            pending_cmd_mode,
-            pending_cmd_goal,
-        ) = init_control_loop_state(
-            y,
-            state.orbit.julian_date,
-            self.dt,
-            p,
-            sensor_config,
-            ctrl_rt,
-            adcs_sm_runtime,
-            obc_runtime,
-            obc_every,
-            adcs_sm_every,
-            rw_enabled,
-            mtq_enabled,
-            base_wheel_max,
-            base_mtq_max,
-        )
         sm_scalars = np.array(
             [
                 -1,
@@ -766,7 +800,7 @@ class CoupledDOP853Propagator:
 
         dt_ctrl = self.dt * sensor_every if sensor_every else 0.0
         dt_obc = self.dt * obc_every if obc_every else 0.0
-        if obc_every > 0 or adcs_sm_every > 0 or ctrl_rt.enabled:
+        if ctrl_rt.enabled:
             (
                 sm_scalars[0],
                 sm_scalars[1],
@@ -784,8 +818,8 @@ class CoupledDOP853Propagator:
                 state.orbit.julian_date,
                 dt_ctrl,
                 dt_obc,
-                obc_every > 0,
-                adcs_sm_every > 0,
+                False,
+                False,
                 sensor_every > 0,
                 p,
                 sensor_config,

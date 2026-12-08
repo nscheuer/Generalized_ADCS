@@ -85,7 +85,9 @@ or `"*"` for any mode.
 The order is fixed. On an `obc.N` tick, FDIR comes first and, if it trips,
 nothing else happens in the OBC that step. On an `adcs.N` tick, any pending OBC
 command is applied, then the ADCS timeline, then hardware masks and the active
-controller.
+controller. The sensors are sampled after the masks and before the controller,
+so a reading taken on a switch tick already uses the new masks. The same order
+holds at t=0: an FDIR trip or telecommand at t=0 reaches the ADCS at t=0.
 
 ```{image} /_static/diagrams/state_machine_step-light.svg
 :class: only-light

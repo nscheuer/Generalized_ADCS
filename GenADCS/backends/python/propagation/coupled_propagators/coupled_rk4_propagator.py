@@ -35,6 +35,7 @@ from GenADCS.backends.python.propagation._control_loop import (
     prepare_control_loop,
     record_control_row,
     step_control_and_sm,
+    step_state_machines,
 )
 from GenADCS.backends.python.state import State
 
@@ -179,11 +180,49 @@ def _integrate_chunk(
         step_dt = remainder if row == full_steps else dt
         y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
         completed = row + 1
-        if (
-            sensor_every > 0
-            and completed <= full_steps
-            and completed % sensor_every == 0
-        ):
+        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+        on_adcs = (
+            adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+        )
+        on_ctrl = (
+            sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
+        )
+        if on_obc or on_adcs:
+            # State machines first, so a switch masks this tick's readings.
+            (
+                sm_scalars[1],
+                sm_scalars[2],
+                sm_scalars[3],
+                sm_scalars[4],
+                sm_scalars[5],
+            ) = step_state_machines(
+                y,
+                completed * dt,
+                initial_jd + completed * dt / SECONDS_PER_DAY,
+                dt * obc_every if obc_every > 0 else dt,
+                on_obc,
+                on_adcs,
+                p,
+                sensor_config,
+                estimator_kind,
+                estimate_q,
+                ctrl_rt,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                int(sm_scalars[4]),
+                int(sm_scalars[5]),
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                np.trace(estimate_p) if estimator_kind else np.nan,
+            )
+        if on_ctrl:
             index = completed // sensor_every
             sample_sensors(
                 y,
@@ -257,18 +296,10 @@ def _integrate_chunk(
                         estimates[index, 7:56] = estimate_p.ravel()
                     else:
                         estimates[index, 7:43] = estimate_p.ravel()
-        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
-        on_adcs = (
-            adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
-        )
-        on_ctrl = (
-            sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
-        )
-        if on_obc or on_adcs or (on_ctrl and ctrl_rt.enabled):
-            r_idx = completed // sensor_every if sensor_every > 0 else 0
-            dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
+        if on_ctrl and ctrl_rt.enabled:
+            r_idx = completed // sensor_every
+            dt_ctrl = dt * sensor_every
             dt_obc = dt * obc_every if obc_every > 0 else dt
-            cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
             (
                 sm_scalars[0],
                 sm_scalars[1],
@@ -286,9 +317,9 @@ def _integrate_chunk(
                 initial_jd + completed * dt / SECONDS_PER_DAY,
                 dt_ctrl,
                 dt_obc,
-                on_obc,
-                on_adcs,
-                on_ctrl,
+                False,
+                False,
+                True,
                 p,
                 sensor_config,
                 reading[r_idx],
@@ -316,7 +347,6 @@ def _integrate_chunk(
                 last_ff_q,
                 last_ff_w,
                 last_ref_torque,
-                cov_tr,
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -514,6 +544,9 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            estimator_kind,
+            estimate_q,
+            estimate_p,
         )
         sm_scalars = np.array(
             [

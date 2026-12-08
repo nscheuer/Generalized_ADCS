@@ -420,6 +420,9 @@ def simulate_constellation(
             mtq_en,
             base_w_max,
             base_m_max,
+            est_kind,
+            est_q,
+            est_p,
         )
         sm_scalars = np.array(
             [-1, act_obc_mode, act_adcs_mode, act_adcs_goal, pend_cmd_mode, pend_cmd_goal],

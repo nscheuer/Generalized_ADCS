@@ -191,8 +191,18 @@ def init_control_loop_state(
     mtq_enabled: np.ndarray,
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
+    estimator_kind: int = 0,
+    estimate_q: np.ndarray | None = None,
+    estimate_p: np.ndarray | None = None,
 ):
-    """Initialize OBC, ADCS SM, and controller work arrays and apply t=0 masks."""
+    """Initialize OBC, ADCS SM, and controller work arrays and apply t=0 masks.
+
+    The t=0 order is the one every tick uses: the OBC steps first (its
+    initial-state masks, then the masks of a state or telecommand entered at
+    t=0), then the ADCS state machine takes the OBC's command and applies its
+    mode masks. The t=0 sensor sample and controller call come after this.
+    OBC conditions see the initial estimate, as on later ticks.
+    """
     obc_work = init_obc_work(obc_runtime)
     adcs_work = init_adcs_work(adcs_sm_runtime)
     ctrl_work = init_controller_work()
@@ -209,27 +219,16 @@ def init_control_loop_state(
         apply_hw_mask(obc_runtime.state_rw_mask[init_obc_state], rw_enabled)
         apply_hw_mask(obc_runtime.state_mtq_mask[init_obc_state], mtq_enabled)
         apply_hw_mask(obc_runtime.state_thruster_mask[init_obc_state], runtime.thruster_enabled)
-    if adcs_sm_every > 0:
-        active_adcs_mode, active_adcs_goal = step_adcs_sm(
-            0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
-        )
-        pending_cmd_mode = -1
-        pending_cmd_goal = -1
-        apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
-        apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
-        apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
-        apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
-    if obc_every > 0:
         init_ace, init_cov, init_ecl = compute_obc_cond_inputs(
             obc_runtime,
             adcs_sm_runtime,
-            active_adcs_goal,
+            pending_cmd_goal,
             y,
             initial_jd,
             runtime,
-            0,
-            y[0:4],
-            np.empty((0, 0)),
+            estimator_kind,
+            y[0:4] if estimate_q is None else estimate_q,
+            np.empty((0, 0)) if estimate_p is None else estimate_p,
         )
         active_obc_mode, cmd_m_0, cmd_g_0, entered_0, fired_tc_0 = _step_obc_core(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
@@ -245,11 +244,20 @@ def init_control_loop_state(
             apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
             apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
             apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
         if cmd_m_0 >= 0:
             pending_cmd_mode = cmd_m_0
         if cmd_g_0 >= 0:
             pending_cmd_goal = cmd_g_0
+    if adcs_sm_every > 0:
+        active_adcs_mode, active_adcs_goal = step_adcs_sm(
+            0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
+        )
+        pending_cmd_mode = -1
+        pending_cmd_goal = -1
+        apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
+        apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
+        apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+        apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
     sync_actuator_enable(
         rw_enabled,
         mtq_enabled,
@@ -272,29 +280,22 @@ def init_control_loop_state(
 
 
 @njit(cache=True)
-def step_control_and_sm(
+def step_state_machines(
     y: np.ndarray,
     elapsed_s: float,
     cur_jd: float,
-    dt_ctrl: float,
     dt_obc: float,
     on_obc: bool,
     on_adcs_sm: bool,
-    on_ctrl: bool,
     runtime,
     sensor_config: SensorConfig,
-    reading_row: np.ndarray,
     estimator_kind: int,
     estimate_q: np.ndarray,
-    estimate_w: np.ndarray,
     ctrl_rt: ControllerRuntime,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_runtime: OBCRuntime,
     obc_work: np.ndarray,
     adcs_work: np.ndarray,
-    ctrl_work: np.ndarray,
-    default_ctrl_idx: int,
-    prev_ctrl_idx: int,
     active_obc_mode: int,
     active_adcs_mode: int,
     active_adcs_goal: int,
@@ -304,13 +305,13 @@ def step_control_and_sm(
     mtq_enabled: np.ndarray,
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
-    last_ff_torque: np.ndarray,
-    last_ff_q: np.ndarray,
-    last_ff_w: np.ndarray,
-    last_ref_torque: np.ndarray,
     cov_trace: float = np.nan,
 ):
-    """Step OBC, ADCS state machine, hardware masks, and controller."""
+    """Step the OBC, then the ADCS state machine, and apply their hardware masks.
+
+    Run this before the tick's sensor sample, so readings taken at a switch
+    use the new masks, as in the C++ and Rust loops.
+    """
     hw_dirty = False
     if on_obc:
         ace_rad, _cov_ignored, in_eclipse = compute_obc_cond_inputs(
@@ -371,6 +372,88 @@ def step_control_and_sm(
             runtime.wheel_commands,
             runtime.dipole_commands,
         )
+    return (
+        active_obc_mode,
+        active_adcs_mode,
+        active_adcs_goal,
+        pending_cmd_mode,
+        pending_cmd_goal,
+    )
+
+
+@njit(cache=True)
+def step_control_and_sm(
+    y: np.ndarray,
+    elapsed_s: float,
+    cur_jd: float,
+    dt_ctrl: float,
+    dt_obc: float,
+    on_obc: bool,
+    on_adcs_sm: bool,
+    on_ctrl: bool,
+    runtime,
+    sensor_config: SensorConfig,
+    reading_row: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
+    ctrl_rt: ControllerRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    obc_runtime: OBCRuntime,
+    obc_work: np.ndarray,
+    adcs_work: np.ndarray,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    prev_ctrl_idx: int,
+    active_obc_mode: int,
+    active_adcs_mode: int,
+    active_adcs_goal: int,
+    pending_cmd_mode: int,
+    pending_cmd_goal: int,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+    cov_trace: float = np.nan,
+):
+    """Step OBC, ADCS state machine, hardware masks, and controller."""
+    (
+        active_obc_mode,
+        active_adcs_mode,
+        active_adcs_goal,
+        pending_cmd_mode,
+        pending_cmd_goal,
+    ) = step_state_machines(
+        y,
+        elapsed_s,
+        cur_jd,
+        dt_obc,
+        on_obc,
+        on_adcs_sm,
+        runtime,
+        sensor_config,
+        estimator_kind,
+        estimate_q,
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        obc_work,
+        adcs_work,
+        active_obc_mode,
+        active_adcs_mode,
+        active_adcs_goal,
+        pending_cmd_mode,
+        pending_cmd_goal,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        cov_trace,
+    )
 
     if on_ctrl and ctrl_rt.enabled:
         ctrl_idx = (
