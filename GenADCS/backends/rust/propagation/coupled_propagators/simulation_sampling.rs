@@ -1,6 +1,9 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
 use super::{sensor_kernels as k, Runtime};
+use adcs_subsystem::estimator::orbit_estimator::base::{
+    orbit_update, Mat6, OrbitEstimate, OrbitEstimator, OrbitMeasurement, ORBIT_RECORD_WIDTH,
+};
 
 pub const SENSOR_NAMES: [&str; 8] = [
     "gyroscope",
@@ -252,6 +255,40 @@ fn compute_augmented_torques(
     (applied_torque, wheel_momentum)
 }
 
+/// In-loop orbit estimator: its configuration, run-time estimate and the
+/// recorded rows (position, velocity, row-major covariance).
+pub struct OrbitSampler {
+    pub estimator: OrbitEstimator,
+    pub estimate: OrbitEstimate,
+    pub use_estimated: bool,
+    previous_time: f64,
+    scratch: Vec<f64>,
+    pub recorded: Vec<f64>,
+}
+
+impl OrbitSampler {
+    pub fn new(estimator: OrbitEstimator, use_estimated: bool) -> Self {
+        let estimate = estimator.prepare();
+        Self {
+            estimator,
+            estimate,
+            use_estimated,
+            previous_time: 0.0,
+            scratch: vec![f64::NAN; ORBIT_RECORD_WIDTH],
+            recorded: Vec::new(),
+        }
+    }
+
+    /// The orbit the attitude references and the goal use.
+    pub fn reference(&self, truth_pos: [f64; 3], truth_vel: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+        if self.use_estimated && self.estimate.valid {
+            (self.estimate.position, self.estimate.velocity)
+        } else {
+            (truth_pos, truth_vel)
+        }
+    }
+}
+
 pub struct SimulationSampler {
     pub specs: Vec<SensorSpec>,
     pub counts: [usize; 8],
@@ -273,6 +310,7 @@ pub struct SimulationSampler {
     scratch_reading: [Vec<f64>; 8],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
+    pub orbit: Option<OrbitSampler>,
 }
 
 impl SimulationSampler {
@@ -346,7 +384,79 @@ impl SimulationSampler {
             scratch_reading,
             scratch_estimate,
             scratch_readings_flat,
+            orbit: None,
         }
+    }
+
+    /// Attach an orbit estimator; it runs on the GNSS readings at every
+    /// sample and, with `use_estimated`, feeds the attitude references.
+    pub fn set_orbit_estimator(&mut self, estimator: OrbitEstimator, use_estimated: bool) -> Result<(), String> {
+        if self.counts[6] == 0 {
+            return Err("an orbit estimator requires at least one GNSS sensor".to_owned());
+        }
+        self.orbit = Some(OrbitSampler::new(estimator, use_estimated));
+        Ok(())
+    }
+
+    /// `y` with [7..13] replaced by the orbit the goal should use.
+    pub fn goal_state(&self, y: &[f64]) -> Vec<f64> {
+        let mut out = y.to_vec();
+        if let Some(orbit) = self.orbit.as_ref() {
+            let (r, v) = orbit.reference(super::vec3(&y[7..]), super::vec3(&y[10..]));
+            out[7..10].copy_from_slice(&r);
+            out[10..13].copy_from_slice(&v);
+        }
+        out
+    }
+
+    /// Whether an orbit estimate currently replaces the true orbit.
+    pub fn uses_estimated_orbit(&self) -> bool {
+        self.orbit
+            .as_ref()
+            .is_some_and(|o| o.use_estimated && o.estimate.valid)
+    }
+
+    fn update_orbit(&mut self, time: f64, jd: f64) -> Result<(), String> {
+        let Some(orbit) = self.orbit.as_mut() else {
+            return Ok(());
+        };
+        let measurements: Vec<OrbitMeasurement> = self
+            .specs
+            .iter()
+            .filter(|s| s.kind == 6)
+            .map(|s| {
+                let noise: Mat6 = std::array::from_fn(|i| {
+                    std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
+                });
+                let mut value = [f64::NAN; 6];
+                if s.enabled {
+                    value.copy_from_slice(&self.scratch_reading[6][s.offset..s.offset + 6]);
+                }
+                OrbitMeasurement { value, noise }
+            })
+            .collect();
+        let dt = if orbit.estimate.predicted { time - orbit.previous_time } else { 0.0 };
+        orbit_update(
+            orbit.estimator.kind,
+            &mut orbit.estimate,
+            &orbit.estimator.process_noise,
+            orbit.estimator.gravity_degree,
+            orbit.estimator.ecef_axes(),
+            dt,
+            &measurements,
+            jd,
+        )
+        .map_err(str::to_owned)?;
+        orbit.previous_time = time;
+        orbit.scratch.fill(f64::NAN);
+        if orbit.estimate.valid {
+            orbit.scratch[..3].copy_from_slice(&orbit.estimate.position);
+            orbit.scratch[3..6].copy_from_slice(&orbit.estimate.velocity);
+            for i in 0..6 {
+                orbit.scratch[6 + 6 * i..12 + 6 * i].copy_from_slice(&orbit.estimate.covariance[i]);
+            }
+        }
+        Ok(())
     }
 
     pub fn sample(
@@ -543,6 +653,34 @@ impl SimulationSampler {
             }
         }
 
+        self.update_orbit(time, jd)?;
+        // The attitude references follow the orbit estimate when one exists
+        // and is selected; the sensor readings above always use the truth.
+        let (field, sun, earth) = if self.uses_estimated_orbit() {
+            let orbit = self.orbit.as_ref().expect("orbit estimate in use");
+            let ref_pos = orbit.estimate.position;
+            let ref_sun = if self.sun_needed {
+                let eph = r.ephemeris.as_ref().ok_or_else(|| {
+                    "Sun and star tracker sensors require an ephemeris".to_owned()
+                })?;
+                let tdb = magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?;
+                let sp = super::scale3(eph.position_km(0, tdb).map_err(|e| e.to_string())?, 1000.0);
+                super::sub3(sp, ref_pos)
+            } else {
+                sun
+            };
+            let ref_field = if field.iter().all(|v| v.is_finite()) && field != [0.0; 3] {
+                match r.magnetic.as_ref() {
+                    Some(mag) => mag.field_inertial_tesla(ref_pos, jd).map_err(|e| e.to_string())?,
+                    None => field,
+                }
+            } else {
+                field
+            };
+            (ref_field, ref_sun, ref_pos.map(|x| -x))
+        } else {
+            (field, sun, earth)
+        };
         self.scratch_readings_flat.fill(f64::NAN);
         for (i, s) in self.specs.iter().enumerate() {
             self.estimator_config.reference[i] = match s.kind {
@@ -713,6 +851,13 @@ impl SimulationSampler {
 
     pub fn record(&mut self, sampled_this_step: bool) {
         self.recorded_rows += 1;
+        if let Some(orbit) = self.orbit.as_mut() {
+            if sampled_this_step {
+                orbit.recorded.extend_from_slice(&orbit.scratch);
+            } else {
+                orbit.recorded.resize(orbit.recorded.len() + ORBIT_RECORD_WIDTH, f64::NAN);
+            }
+        }
         if sampled_this_step {
             for k in 0..8 {
                 self.recorded_clean[k].extend_from_slice(&self.scratch_clean[k]);

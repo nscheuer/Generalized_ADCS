@@ -18,6 +18,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     update_augmented_estimator,
     update_estimator,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+    goal_state,
+    orbit_record_width,
+    orbit_tick,
+    prepare_orbit_runtime,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
@@ -172,12 +179,14 @@ def _integrate_chunk(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     sensor_errors: SensorErrors,
+    orbit_rt: OrbitRuntime,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
         elapsed_s = row * dt
         step_dt = remainder if row == full_steps else dt
         y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
+        goal_y = y
         completed = row + 1
         if (
             sensor_every > 0
@@ -196,8 +205,18 @@ def _integrate_chunk(
                 index,
                 sensor_errors,
             )
+            orbit = orbit_tick(
+                orbit_rt,
+                y,
+                initial_jd + completed * dt / SECONDS_PER_DAY,
+                dt * sensor_every,
+                reading[index],
+                sensor_config,
+                estimates[index],
+            )
+            goal_y = goal_state(y, orbit)
             if estimator_kind in (6, 7, 8):
-                refs = _estimator_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config, aug_meta)
+                refs = _estimator_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, p, refs)
                 update_augmented_estimator(
                     estimate_q,
@@ -246,7 +265,7 @@ def _integrate_chunk(
                     y[:4],
                     y[4:7],
                     estimates[index, 43:],
-                    references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config),
+                    references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config),
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -317,6 +336,7 @@ def _integrate_chunk(
                 last_ff_w,
                 last_ref_torque,
                 cov_tr,
+                goal_y,
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -469,7 +489,15 @@ class CoupledRK4Propagator:
         )
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
         cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
-        estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
+        orbit_rt = prepare_orbit_runtime(
+            getattr(satellite.adcs, "orbit_estimator", None),
+            getattr(satellite.adcs, "use_estimated_orbit", True),
+            satellite.adcs.sensors,
+        )
+        estimates = np.full(
+            (sensor_rows, 96 + aug_state.size + cov_extra + orbit_record_width(orbit_rt)),
+            np.nan,
+        )
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -562,8 +590,17 @@ class CoupledRK4Propagator:
                 0,
                 sensor_errors,
             )
+            orbit = orbit_tick(
+                orbit_rt,
+                y,
+                state.orbit.julian_date,
+                0.0,
+                reading[0],
+                sensor_config,
+                estimates[0],
+            )
             if estimator_kind in (6, 7, 8):
-                refs = _estimator_references(y[7:10], state.orbit.julian_date, runtime, sensor_config, aug_meta)
+                refs = _estimator_references(orbit[0:3], state.orbit.julian_date, runtime, sensor_config, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
                 update_augmented_estimator(
                     estimate_q,
@@ -612,7 +649,7 @@ class CoupledRK4Propagator:
                     y[:4],
                     y[4:7],
                     estimates[0, 43:],
-                    references=attitude_references(y[7:10], state.orbit.julian_date, runtime, sensor_config),
+                    references=attitude_references(orbit[0:3], state.orbit.julian_date, runtime, sensor_config),
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -672,6 +709,7 @@ class CoupledRK4Propagator:
                     last_ff_q,
                     last_ff_w,
                     last_ref_torque,
+                    goal_y=goal_state(y, orbit),
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -757,6 +795,7 @@ class CoupledRK4Propagator:
                     nom_inertia,
                     ukf_params,
                     sensor_errors,
+                    orbit_rt,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
@@ -815,6 +854,7 @@ class CoupledRK4Propagator:
                         nom_inertia,
                         ukf_params,
                         sensor_errors,
+                        orbit_rt,
                     )
                     bar.update(count)
         elif step_count:
@@ -871,10 +911,11 @@ class CoupledRK4Propagator:
                 nom_inertia,
                 ukf_params,
                 sensor_errors,
+                orbit_rt,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)
-            if estimator_kind
+            if estimator_kind or orbit_rt.kind
             else (elapsed, output, clean, reading)
             if sensor_every
             else (elapsed, output)

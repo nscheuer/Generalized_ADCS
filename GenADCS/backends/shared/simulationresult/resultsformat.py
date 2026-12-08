@@ -57,6 +57,9 @@ class ResultsFormat:
     estimated_inertia: bool = False
     estimated_residual_dipole: bool = False
     estimated_external_torque: bool = False
+    estimated_position: bool = False
+    estimated_velocity: bool = False
+    estimated_orbit_covariance: bool = False
     measurement_innovation: bool = False
     measurement_innovation_covariance: bool = False
     normalized_innovation_squared: bool = False

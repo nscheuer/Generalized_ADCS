@@ -904,6 +904,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_bias.cpp")
     target_link_libraries(cpp_test_sensor_sampling_bias PRIVATE separate_propagation_native)
     add_test(NAME cpp_sensor_sampling_bias COMMAND cpp_test_sensor_sampling_bias)
+    add_executable(cpp_test_orbit_sampling
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/attitude_propagators/test_orbit_sampling.cpp")
+    target_link_libraries(cpp_test_orbit_sampling PRIVATE separate_propagation_native)
+    add_test(NAME cpp_orbit_sampling COMMAND cpp_test_orbit_sampling)
     add_executable(cpp_test_recorded_rows
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_recorded_rows.cpp")
     target_link_libraries(cpp_test_recorded_rows PRIVATE separate_propagation_native)

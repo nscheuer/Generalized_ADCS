@@ -15,6 +15,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     update_augmented_estimator,
     update_estimator,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+    goal_state,
+    orbit_record_width,
+    orbit_tick,
+    prepare_orbit_runtime,
+)
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
     _estimator_actuator_state,
     _estimator_references,
@@ -128,6 +135,7 @@ def _init_uncoupled_step0(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     sensor_errors: SensorErrors,
+    orbit_rt: OrbitRuntime,
 ) -> None:
     """Evaluate initial step-0 state machines, hardware masks, sensors, controller, and logs."""
     active_obc_mode = int(obc_work[0])
@@ -206,9 +214,12 @@ def _init_uncoupled_step0(
             0,
             sensor_errors,
         )
+        orbit = orbit_tick(
+            orbit_rt, y, initial_jd, 0.0, reading[0], sensor_config, estimates[0]
+        )
         if estimator_kind in (6, 7, 8):
             refs = _estimator_references(
-                y[7:10], initial_jd, runtime, sensor_config, aug_meta
+                orbit[0:3], initial_jd, runtime, sensor_config, aug_meta
             )
             applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
             update_augmented_estimator(
@@ -258,7 +269,7 @@ def _init_uncoupled_step0(
                 y[:4],
                 y[4:7],
                 estimates[0, 43:],
-                references=attitude_references(y[7:10], initial_jd, runtime, sensor_config),
+                references=attitude_references(orbit[0:3], initial_jd, runtime, sensor_config),
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -320,6 +331,7 @@ def _init_uncoupled_step0(
                 last_ff_q,
                 last_ff_w,
                 last_ref_torque,
+                goal_y=goal_state(y, orbit),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -410,6 +422,7 @@ def _simulate_uncoupled_loop(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     sensor_errors: SensorErrors,
+    orbit_rt: OrbitRuntime,
 ) -> np.ndarray:
     """Advance consecutive uncoupled steps without returning to Python between them."""
     total_steps = full_steps + int(remainder > 0.0)
@@ -531,9 +544,18 @@ def _simulate_uncoupled_loop(
                 index,
                 sensor_errors,
             )
+            orbit = orbit_tick(
+                orbit_rt,
+                y,
+                initial_jd + completed * dt / SECONDS_PER_DAY,
+                dt * sensor_every,
+                reading[index],
+                sensor_config,
+                estimates[index],
+            )
             if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(
-                    y[7:10],
+                    orbit[0:3],
                     initial_jd + completed * dt / SECONDS_PER_DAY,
                     runtime,
                     sensor_config,
@@ -587,7 +609,7 @@ def _simulate_uncoupled_loop(
                     y[:4],
                     y[4:7],
                     estimates[index, 43:],
-                    references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
+                    references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -620,7 +642,7 @@ def _simulate_uncoupled_loop(
                         active_adcs_goal,
                         adcs_sm_runtime.goal_kinds,
                         adcs_sm_runtime.goal_params,
-                        y,
+                        goal_state(y, orbit),
                         cur_jd_ctrl,
                         runtime,
                     )
@@ -818,7 +840,16 @@ def simulate_uncoupled(
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
     cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
-    estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
+    orbit_rt = prepare_orbit_runtime(
+        getattr(satellite.adcs, "orbit_estimator", None),
+        getattr(satellite.adcs, "use_estimated_orbit", True),
+        satellite.adcs.sensors,
+    )
+    estimates = np.full(
+        (sensor_rows, 96 + aug_state.size + cov_extra + orbit_record_width(orbit_rt)),
+        np.nan,
+    )
+    has_estimates = bool(estimator_kind or orbit_rt.kind)
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
     default_ctrl_idx = ctrl_table.register(satellite.adcs.controller)
@@ -941,6 +972,7 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             sensor_errors,
+            orbit_rt,
         )
 
     def _run_chunk(start: int, count: int) -> np.ndarray:
@@ -998,6 +1030,7 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             sensor_errors,
+            orbit_rt,
         )
 
     if progress and total_steps:
@@ -1024,18 +1057,18 @@ def simulate_uncoupled(
     if ctrl_log_flags > 0:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
-            if estimator_kind
+            if has_estimates
             else (elapsed, output, clean, reading, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log) if sensor_every
             else (elapsed, output, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
         )
     if has_sm:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace)
-            if estimator_kind
+            if has_estimates
             else (elapsed, output, clean, reading, sm_trace) if sensor_every else (elapsed, output, sm_trace)
         )
     return (
         (elapsed, output, clean, reading, estimates)
-        if estimator_kind
+        if has_estimates
         else (elapsed, output, clean, reading) if sensor_every else (elapsed, output)
     )

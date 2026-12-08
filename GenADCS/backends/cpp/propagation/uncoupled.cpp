@@ -269,7 +269,9 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx) {
+    ControlLoopContext *ctrl_ctx,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator,
+    bool use_estimated_orbit) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid separate simulation time or sampling interval");
@@ -287,7 +289,8 @@ SeparateSimulation simulate_uncoupled(
                        runtime.dipole_commands.size(), fields);
   }
   SimulationSampler sampler(runtime, std::move(sensors), estimator, epoch,
-                            seed, std::move(fields));
+                            seed, std::move(fields), orbit_estimator,
+                            use_estimated_orbit);
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
@@ -321,7 +324,9 @@ SeparateSimulation simulate_coupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     bool adaptive, double rtol, Vector atol, double max_step, double min_step,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx) {
+    ControlLoopContext *ctrl_ctx,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator,
+    bool use_estimated_orbit) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 0 ||
       (ctrl_ctx && ctrl_ctx->active && sensor_every < 1) || chunk_steps == 0)
@@ -341,7 +346,8 @@ SeparateSimulation simulate_coupled(
                        runtime.dipole_commands.size(), fields);
   }
   SimulationSampler sampler(runtime, std::move(sensors), estimator, epoch,
-                            seed, std::move(fields));
+                            seed, std::move(fields), orbit_estimator,
+                            use_estimated_orbit);
   sampler.allocate(alloc_rows);
   const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
   Eigen::Index row = 0;
@@ -469,7 +475,9 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       m.ctrl_ctx->allocate(alloc_rows, m.runtime.wheel_commands.size(),
                            m.runtime.dipole_commands.size(), fields);
     }
-    samplers.emplace_back(m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields);
+    samplers.emplace_back(m.runtime, std::move(m.sensors), m.estimator, epoch,
+                          m.seed, fields, m.orbit_estimator,
+                          m.use_estimated_orbit);
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
     project(y, m.runtime);

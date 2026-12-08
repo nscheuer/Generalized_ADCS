@@ -113,6 +113,11 @@ def simulate(
         resultsformat = replace(
             resultsformat, **{name: True for name in satellite.adcs.estimator.record}
         )
+    orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)
+    if orbit_estimator is not None and orbit_estimator.record:
+        resultsformat = replace(
+            resultsformat, **{name: True for name in orbit_estimator.record}
+        )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     seed = int(validate_seed(seed))
@@ -268,6 +273,25 @@ def simulate(
                 idx_t = int(aug_meta[6])
                 slices_est.append(("estimated_external_torque", 96 + idx_t, 96 + idx_t + 3))
         for name, start, stop in slices_est:
+            if not getattr(resultsformat, name, False):
+                continue
+            values = np.full((len(times_s), stop - start), np.nan)
+            for row, time in enumerate(times_s):
+                tick = round(time / (dt * sensor_every))
+                if (
+                    tick < estimates.shape[0]
+                    and abs(time - tick * dt * sensor_every) < 1e-9
+                ):
+                    values[row] = estimates[tick, start:stop]
+            sensor_rows[name] = values
+    if orbit_estimator is not None:
+        estimates = integration[4]
+        orbit_start = estimates.shape[1] - 42
+        for name, start, stop in (
+            ("estimated_position", orbit_start, orbit_start + 3),
+            ("estimated_velocity", orbit_start + 3, orbit_start + 6),
+            ("estimated_orbit_covariance", orbit_start + 6, orbit_start + 42),
+        ):
             if not getattr(resultsformat, name, False):
                 continue
             values = np.full((len(times_s), stop - start), np.nan)

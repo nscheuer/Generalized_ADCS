@@ -33,6 +33,7 @@ def record_samples(
                        "estimated_attitude_covariance", "estimated_rate_covariance",
                        "estimated_sensor_biases", "estimated_inertia",
                        "estimated_residual_dipole", "estimated_external_torque",
+                       "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
                        "measurement_innovation", "measurement_innovation_covariance",
                        "normalized_innovation_squared", "normalized_estimation_error_squared",
                        "measurement_residual", "kalman_gain"}
