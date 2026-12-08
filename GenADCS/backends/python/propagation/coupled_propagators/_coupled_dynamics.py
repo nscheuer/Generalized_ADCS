@@ -34,6 +34,10 @@ from GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00 import
     NRLMSISE00,
     nrlmsise00_density,
 )
+from GenADCS.backends.python.environment.atmosphere.SMAD.smad import (
+    SMADAtmosphere,
+    smad_density,
+)
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_MOON,
     BODY_SUN,
@@ -63,6 +67,9 @@ from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivati
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 SECONDS_PER_DAY = 86400.0
+# Compiled atmosphere selection; 0 means no atmosphere (drag disabled).
+ATMOSPHERE_NRLMSISE00 = 1
+ATMOSPHERE_SMAD = 2
 
 
 def _prepared_array(model: object, attribute: str) -> np.ndarray:
@@ -90,6 +97,9 @@ class _Runtime(NamedTuple):
     drag_coefficients: np.ndarray
     optical_coefficients: np.ndarray
     dipole: np.ndarray
+    atmosphere_kind: int
+    atmosphere_altitude_km: np.ndarray
+    atmosphere_log_density: np.ndarray
     ephemeris_segments: np.ndarray
     ephemeris_times: np.ndarray
     ephemeris_data: np.ndarray
@@ -132,7 +142,15 @@ def _environment_conditions(
     illumination = 0.0
     field = position
     if p.drag_force or p.drag_torque:
-        density = nrlmsise00_density(position, epoch_jd)
+        if p.atmosphere_kind == ATMOSPHERE_SMAD:
+            density = smad_density(
+                position,
+                epoch_jd,
+                p.atmosphere_altitude_km,
+                p.atmosphere_log_density,
+            )
+        else:
+            density = nrlmsise00_density(position, epoch_jd)
         relative_velocity = velocity - co_rotating_atmosphere_velocity(
             position, epoch_jd
         )
@@ -576,8 +594,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise TypeError("torque models must be placed in dynamics.torques")
     has_drag = drag_force or drag_torque
     has_srp = srp_force or srp_torque
-    if has_drag and not isinstance(environment.atmosphere, NRLMSISE00):
-        raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00()")
+    atmosphere = environment.atmosphere
+    if has_drag and not isinstance(atmosphere, (NRLMSISE00, SMADAtmosphere)):
+        raise ValueError(
+            "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
+        )
     if (has_srp or third_body) and not isinstance(environment.ephemeris, DE421):
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
@@ -623,6 +644,19 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
             )
+    atmosphere_kind = 0
+    atmosphere_altitude_km = np.empty(0)
+    atmosphere_log_density = np.empty(0)
+    if isinstance(atmosphere, NRLMSISE00):
+        atmosphere_kind = ATMOSPHERE_NRLMSISE00
+    elif isinstance(atmosphere, SMADAtmosphere):
+        atmosphere_kind = ATMOSPHERE_SMAD
+        atmosphere_altitude_km = np.ascontiguousarray(
+            atmosphere.altitude_range, dtype=np.float64
+        )
+        atmosphere_log_density = np.ascontiguousarray(
+            atmosphere.log_density, dtype=np.float64
+        )
     zonals = np.zeros(5)
     if zonal_model is not None:
         zonals[:] = zonal_model.zonal_coefficients
@@ -717,6 +751,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         np.ascontiguousarray(coefficients[:, 0]),
         np.ascontiguousarray(coefficients[:, 1:4]),
         np.ascontiguousarray(dipole),
+        atmosphere_kind,
+        atmosphere_altitude_km,
+        atmosphere_log_density,
         ephemeris_segments,
         ephemeris_times,
         ephemeris_data,

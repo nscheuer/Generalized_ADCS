@@ -50,6 +50,9 @@ from .environment import (
     NRMLSISE as NRMLSISE,
 )
 from .environment import (
+    SMADAtmosphere as SMADAtmosphere,
+)
+from .environment import (
     WMM as WMM,
 )
 from .environment import (
@@ -196,6 +199,7 @@ __all__ = [
     "J6",
     "NRLMSISE00",
     "NRMLSISE",
+    "SMADAtmosphere",
     "WMM",
     "ADCSSubsystem",
     "AdaptiveRK45AttitudePropagator",
