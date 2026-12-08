@@ -171,3 +171,4 @@ The whole configuration API
    environment/index
    python_reference/simulate
    python_reference/simulate_constellation
+   satellite_factory/index

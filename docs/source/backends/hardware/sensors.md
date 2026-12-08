@@ -159,6 +159,8 @@ q = np.array([1.0, 0.0, 0.0, 0.0])
 pair = CoarseSunSensorPair(np.zeros(3), q, q, np.array([1.0, 0.0, 0.0]), (0.3, 0.2), 9e-8, 0.0)
 ```
 
+Ready-made sensors with sourced noise and bias values are in the {doc}`../../satellite_factory`.
+
 <!-- Python module pages: generated start -->
 
 ## Python modules

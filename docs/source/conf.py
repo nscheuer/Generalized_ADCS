@@ -62,7 +62,7 @@ html_title = 'Generalized ADCS'
 html_favicon = '_static/favicon.png'
 html_static_path = ['_static']
 html_css_files = ['custom.css']
-html_js_files = ['version-switcher.js']
+html_js_files = ['version-switcher.js', 'factory-tables.js']
 
 # Canonical URL. Needed so that pages linked from print material (the SSC26
 # poster QR codes point at /ssc26/) resolve to absolute URLs in link previews

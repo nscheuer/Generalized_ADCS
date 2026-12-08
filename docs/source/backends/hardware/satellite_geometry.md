@@ -102,6 +102,8 @@ $$
 
 ::::
 
+For a rectangular box spacecraft, `satellite_factory.box_geometry` builds the six panels (see {doc}`../../satellite_factory/satellites`).
+
 <!-- Python module pages: generated start -->
 
 ## Python modules

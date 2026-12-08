@@ -64,6 +64,65 @@ Sensor models
      - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014, Ch. 4, "Sensors and Actuators." The pair is GenADCS 0.2.2's ``SunPair``.
      - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
 
+Satellite factory presets
+-------------------------
+
+Mission and part sources for the presets in :doc:`../satellite_factory`. Each
+preset's docstring and table row names the values it takes from its source.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Data
+     - Factory
+     - Original citation
+     - Paper
+   * - ESTCube-1 inertia, HMC5883L, ITG-3200 and S3931 error models
+     - ``create_estcube1_cubesat`` and its parts
+     - A\. Slavinskis, H. Ehrpais, H. Kuuste, I. Sünter et al., "Flight Results of ESTCube-1 Attitude Determination System," *Journal of Aerospace Engineering*, Vol. 29, No. 1, 2016.
+     - `doi:10.1061/(ASCE)AS.1943-5525.0000504 <https://doi.org/10.1061/(ASCE)AS.1943-5525.0000504>`__
+   * - ESTCube-1 coil dipole
+     - ``create_estcube1_magnetorquers``
+     - H\. Ehrpais, J. Kütt, I. Sünter et al., "Nanosatellite spin-up using magnetic actuators: ESTCube-1 flight results," *Acta Astronautica*, Vol. 128, 2016, pp. 210-216.
+     - `doi:10.1016/j.actaastro.2016.07.032 <https://doi.org/10.1016/j.actaastro.2016.07.032>`__
+   * - MOVE-II inertia
+     - ``create_moveii_cubesat``
+     - J\. Kiesbye, D. Messmann, M. Preisinger, G. Reina et al., "Hardware-In-The-Loop and Software-In-The-Loop Testing of the MOVE-II CubeSat," *Aerospace*, Vol. 6, No. 12, 2019, 130.
+     - `doi:10.3390/aerospace6120130 <https://doi.org/10.3390/aerospace6120130>`__
+   * - MOVE-II PCB coil dipole and residual dipole
+     - ``create_moveii_pcb_magnetorquers``
+     - D\. Messmann, F. Coelho, P. Niermeyer, M. Langer, H. Huang and U. Walter, "Magnetic Attitude Control for the MOVE-II Mission," *7th European Conference for Aeronautics and Aerospace Sciences (EUCASS)*, 2017.
+     - `doi:10.13009/EUCASS2017-664 <https://doi.org/10.13009/EUCASS2017-664>`__
+   * - BMX055 and NANO-ISS60 error models
+     - ``create_bmx055_magnetometers``, ``create_bmx055_gyros``, ``create_nano_iss60_sun_sensors``
+     - J\. Kiesbye, "Hardware-in-the-Loop Verification of the Distributed, Magnetorquer-Based Attitude Determination & Control System of the CubeSat MOVE-II," Master's thesis RT-MA 2017/16, Technical University of Munich, 2017.
+     - `mediaTUM <https://mediatum.ub.tum.de/doc/1483411/document.pdf>`__
+   * - RAX inertia and layout
+     - ``create_rax1_cubesat``
+     - J\. C. Springmann, A. J. Sloboda, A. T. Klesh, M. W. Bennett and J. W. Cutler, "The attitude determination system of the RAX satellite," *Acta Astronautica*, Vol. 75, 2012, pp. 120-135.
+     - `doi:10.1016/j.actaastro.2012.02.001 <https://doi.org/10.1016/j.actaastro.2012.02.001>`__
+   * - RAX-2 flight results
+     - ``create_rax2_cubesat``
+     - J\. C. Springmann and J. W. Cutler, "Flight results of a low-cost attitude determination system," *Acta Astronautica*, Vol. 99, 2014, pp. 201-214.
+     - `doi:10.1016/j.actaastro.2014.02.026 <https://doi.org/10.1016/j.actaastro.2014.02.026>`__
+   * - SFH2430 photodiode gain and noise
+     - ``create_osram_sfh2430_sun_sensors``
+     - J\. C. Springmann and J. W. Cutler, "On-Orbit Calibration of Photodiodes for Attitude Determination," *Journal of Guidance, Control, and Dynamics*, Vol. 37, No. 6, 2014, pp. 1808-1823.
+     - `doi:10.2514/1.G000175 <https://doi.org/10.2514/1.G000175>`__
+   * - ADIS16405 and MicroMag3 error models
+     - ``create_adis16405_gyros``, ``create_adis16405_magnetometers``, ``create_micromag3_magnetometers``
+     - J\. C. Springmann, *Satellite Attitude Determination with Low-Cost Sensors*, Ph.D. dissertation, University of Michigan, 2013.
+     - `hdl:2027.42/102312 <https://hdl.handle.net/2027.42/102312>`__
+   * - LightSail 2 inertia, COM, wheel, magnetometers, gyros
+     - ``create_lightsail2`` and its parts
+     - J\. R. Mansell, J. M. Bellardo, B. Betts, B. Plante et al., "LightSail 2 Solar Sail Control and Orbit Evolution," *Aerospace*, Vol. 10, No. 7, 2023, 579.
+     - `doi:10.3390/aerospace10070579 <https://doi.org/10.3390/aerospace10070579>`__
+   * - LightSail 2 torque rods and sail
+     - ``create_stras_space_torque_rods``, ``create_lightsail2``
+     - D\. A. Spencer, B. Betts, J. M. Bellardo et al., "The LightSail 2 solar sailing technology demonstration," *Advances in Space Research*, Vol. 67, No. 9, 2021, pp. 2878-2889.
+     - `doi:10.1016/j.asr.2020.06.029 <https://doi.org/10.1016/j.asr.2020.06.029>`__
+
 Environment models
 ------------------
 
