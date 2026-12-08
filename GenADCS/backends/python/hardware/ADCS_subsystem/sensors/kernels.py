@@ -13,6 +13,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     quaternion_to_dcm,
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    coarse_sun_attitude_jacobian,
     coarse_sun_measurement,
     fine_sun_angles,
     mounting_dcm,
@@ -89,10 +90,14 @@ def scalar_sun_measurement(
     with_bias: bool,
     with_noise: bool,
     noise_draw: np.ndarray | None = None,
+    earthshine: float = 0.0,
 ) -> float:
+    """Coarse Sun reading; ``earthshine`` adds before bias, noise and clamping."""
     result = coarse_sun_measurement(
         sun_inertial, attitude, orientation, misalignment, normal, sensitivity
     )
+    if earthshine != 0.0:
+        result += earthshine
     if with_bias:
         result += bias
     if with_noise:
@@ -102,6 +107,91 @@ def scalar_sun_measurement(
             else noise_draw[0]
         )
     return min(max(result, 0.0), saturation)
+
+
+@njit(cache=True)
+def earthshine_scale(
+    sun_from_earth: np.ndarray,
+    position: np.ndarray,
+    albedo: float,
+    earth_radius: float,
+) -> float:
+    r"""Attitude-free earthshine factor :math:`a (R/|r|)^2 \max(\hat r\cdot\hat s_\oplus, 0)`.
+
+    ``sun_from_earth`` is the Sun position from the Earth's centre and
+    ``position`` the satellite position, both inertial. The last factor is the
+    solar elevation at the sub-satellite point, so the term is zero over the
+    night side. Lambertian Earth seen as a point at the sub-satellite point,
+    as in GenADCS 0.2.2; Bhanderi and Bak (2005, doi:10.2514/6.2005-6465)
+    give the full disc-integrated model this approximates.
+    """
+    radius = np.sqrt(np.dot(position, position))
+    sun_norm = np.sqrt(np.dot(sun_from_earth, sun_from_earth))
+    if albedo == 0.0 or radius <= 0.0 or sun_norm <= 0.0:
+        return 0.0
+    elevation = max(np.dot(position, sun_from_earth) / (radius * sun_norm), 0.0)
+    return albedo * (earth_radius / radius) ** 2 * elevation
+
+
+@njit(cache=True)
+def earthshine_measurement(
+    sun_from_earth: np.ndarray,
+    position: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    normal: np.ndarray,
+    sensitivity: float,
+    albedo: float,
+    earth_radius: float,
+) -> float:
+    """Earthshine reading of one photodiode: the factor times its cosine to nadir."""
+    factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius)
+    if factor == 0.0:
+        return 0.0
+    return factor * coarse_sun_measurement(
+        -position, attitude, orientation, misalignment, normal, sensitivity
+    )
+
+
+@njit(cache=True)
+def earthshine_attitude_jacobian(
+    sun_from_earth: np.ndarray,
+    position: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    normal: np.ndarray,
+    sensitivity: float,
+    albedo: float,
+    earth_radius: float,
+    parameter: np.ndarray,
+    kind: int,
+) -> np.ndarray:
+    """Attitude Jacobian of :func:`earthshine_measurement`; zero unless facing the Earth.
+
+    Only the nadir direction depends on attitude, so this is the factor times
+    the cosine-law Jacobian with nadir as the direction (kind: 0 quaternion,
+    1 MRP, 2 angle vector).
+    """
+    factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius)
+    if factor == 0.0 or (
+        coarse_sun_measurement(
+            -position, attitude, orientation, misalignment, normal, sensitivity
+        )
+        <= 0.0
+    ):
+        return np.zeros(3)
+    return factor * coarse_sun_attitude_jacobian(
+        -position,
+        attitude,
+        orientation,
+        misalignment,
+        normal,
+        sensitivity,
+        parameter,
+        kind,
+    )
 
 
 @njit(cache=True)
