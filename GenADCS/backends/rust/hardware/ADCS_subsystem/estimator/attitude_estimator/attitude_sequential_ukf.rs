@@ -5,7 +5,8 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
-    coarse_sun_censoring, direction_prediction, innovation_nis, latent_prediction, ldlt_solve,
+    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
+    ldlt_solve,
 };
 
 pub const COVARIANCE_SIZE: usize = 6;
@@ -684,7 +685,8 @@ fn step_impl(
             let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
-                let (_, z_k) = latent_prediction(config, i, q_pts[k])?;
+                // No field-of-view test on sigma points: the finite reading is the gate.
+                let (_, z_k) = latent_prediction_ungated(config, i, q_pts[k])?;
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -747,7 +749,7 @@ fn step_impl(
                 }
             };
             if let Some(out) = diagnostics.as_deref_mut() {
-                let (_, post_pred) = direction_prediction(config, i, corr.q)?;
+                let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;
                 let mut post_res = [f64::NAN; 3];
                 if post_pred[..meas_width].iter().all(|x| x.is_finite()) {
                     for a in 0..meas_width {

@@ -155,10 +155,12 @@ def test_separate_simulation_updates_estimator_inside_compiled_loop() -> None:
 
 def test_benchmark_progress_bar_covers_all_steps(
     capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from GenADCS.examples.benchmarks.keplerian_solver_rk4 import main
+    import GenADCS.examples.benchmarks.keplerian_solver_rk4 as bench
 
-    result = main(steps=8)
+    monkeypatch.setattr(bench, "backend", "python")
+    result = bench.main(steps=8)
     assert len(result.satellites["sat_000"].times_s) == 1
     progress_output = capfd.readouterr().err
     assert "Running Python (Numba)" in progress_output

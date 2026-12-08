@@ -21,20 +21,48 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .base import AttitudeEstimator
 from .direction_updates import (
     coarse_sun_censoring,
-    latent_measurement,
-    measurement as direction_measurement,
+    ungated_latent_measurement as latent_measurement,
+    ungated_measurement as direction_measurement,
 )
 
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
 
 class AttitudeSequentialUKF(AttitudeEstimator):
-    """Right-state / left-error unscented Kalman attitude estimator.
+    """Multiplicative unscented Kalman attitude estimator, one sensor at a time.
+
+    The state is the Hamilton quaternion (scalar first) q_B←I, which maps
+    inertial vectors into the body frame, and the body rate. The attitude
+    error is a body-frame rotation vector ``delta_theta`` applied by left
+    multiplication, ``q = Exp(delta_theta) ⊗ q_hat``; sigma points, residuals
+    and the post-update reset all use this convention, as in ``AttitudeMEKF``.
 
     Uses a 6-dimensional tangent error state ``[delta_theta, delta_omega]``
     with 13 sigma points, continuous white angular-acceleration process noise
     ``acceleration_psd`` (rad^2/s^3), and unscented updates across all attitude
     sensors (gyro, magnetometer, star tracker, coarse/fine sun, fine earth).
+
+    A fine Sun or Earth sensor reading is fused whenever it is finite (the
+    sensor saw the target). Sigma points are not tested against the sensor's
+    field of view.
+    Args:
+        quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
+            normalized on input.
+        rate: Initial body angular rate estimate [rad/s], body frame.
+        covariance: Initial 6x6 error covariance over ``[delta_theta,
+            delta_omega]`` [rad^2, (rad/s)^2].
+        acceleration_psd: Spectral density of the white angular acceleration
+            [rad^2/s^3]: a scalar or a symmetric 3x3 matrix.
+        alpha: Spread of the sigma points in the scaled unscented
+            transform; must be positive. Default 1.0. If the widest sigma
+            point would rotate more than 2*arcsin(0.95) (about 144 deg), alpha
+            is reduced for that step.
+        beta: Prior-distribution parameter of the scaled unscented transform
+            (2 is optimal for a Gaussian prior). Default 2.0.
+        kappa: Secondary scaling parameter of the scaled unscented transform.
+            Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
+        record: Names of extra diagnostic fields to record (see
+            ``DIAGNOSTIC_FIELDS``). Default: none.
     """
 
     def __init__(
@@ -412,6 +440,7 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
+            # No field-of-view test on sigma points: the finite reading is the gate.
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):

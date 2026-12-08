@@ -28,7 +28,7 @@ pub fn direction_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    prediction(config, index, q, true)
+    predict_direction(config, index, q, true, true)
 }
 
 /// `direction_prediction` with the coarse Sun sensor (code 3) left before its
@@ -39,7 +39,30 @@ pub fn latent_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    prediction(config, index, q, false)
+    predict_direction(config, index, q, false, true)
+}
+
+/// Same as [`direction_prediction`], but fine sensors (codes 4 and 5) return their two angles
+/// for any attitude, without the field-of-view test.
+///
+/// The sequential UKF and SRUKF use this for sigma points: a sigma point is a hypothesis about
+/// the attitude, not a statement that the sensor saw the target. They gate on the reading.
+pub fn direction_prediction_ungated(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, true, false)
+}
+
+/// [`direction_prediction_ungated`] with the coarse Sun sensor left unclipped, as in
+/// [`latent_prediction`]. The sequential UKF and SRUKF use this for sigma points.
+pub fn latent_prediction_ungated(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, false, false)
 }
 
 /// Clipped-reading terms for coarse Sun sensor `index`, whose unclipped
@@ -72,11 +95,12 @@ pub fn coarse_sun_censoring(
     )
 }
 
-fn prediction(
+fn predict_direction(
     config: &SensorConfig,
     index: usize,
     q: [f64; 4],
     clipped: bool,
+    fov_gate: bool,
 ) -> Result<(usize, [f64; 3]), &'static str> {
     let code = config.code[index];
     let reference = config
@@ -132,7 +156,7 @@ fn prediction(
             let angle_x = direction[0].atan2(direction[2]);
             let angle_y = direction[1].atan2(direction[2]);
             let fov = config.fov.get(index).copied().unwrap_or([0.0, 0.0]);
-            if angle_x.abs() > fov[0] || angle_y.abs() > fov[1] {
+            if fov_gate && (angle_x.abs() > fov[0] || angle_y.abs() > fov[1]) {
                 return Ok((2, [f64::NAN, f64::NAN, 0.0]));
             }
             Ok((2, [angle_x + bias[0], angle_y + bias[1], 0.0]))

@@ -129,6 +129,43 @@ def latent_measurement(q, i, config, references):
 
 
 @njit(cache=True)
+def ungated_measurement(q, i, config, references):
+    """Like ``measurement``, but fine Sun/Earth angles carry no field-of-view test.
+
+    The sequential UKF and SRUKF use this for sigma points: a sigma point is a
+    hypothesis about the attitude, not a statement that the sensor saw the
+    target. They gate on the reading instead.
+    """
+    kind = config[0][i]
+    if kind == 4 or kind == 5:
+        direction = references[1] if kind == 4 else references[2]
+        return fine_direction_measurement(
+            direction,
+            q,
+            config[1][i],
+            config[2][i],
+            config[3][i, :2],
+            config[4][i, :2, :2],
+            True,
+            False,
+        )
+    return measurement(q, i, config, references)
+
+
+@njit(cache=True)
+def ungated_latent_measurement(q, i, config, references):
+    """``ungated_measurement`` with the coarse Sun sensor left unclipped.
+
+    The sequential UKF and SRUKF use this for sigma points: fine Sun/Earth
+    angles carry no field-of-view test, and the coarse Sun sensor is left
+    before its cosine cut-off and output clip (see ``coarse_sun_censoring``).
+    """
+    if config[0][i] == 3:
+        return np.array([coarse_sun_latent(q, i, config, references)])
+    return ungated_measurement(q, i, config, references)
+
+
+@njit(cache=True)
 def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
     for i in range(config[0].size):
         kind = config[0][i]

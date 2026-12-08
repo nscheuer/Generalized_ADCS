@@ -1,6 +1,6 @@
 # Wisniewski Controller
 
-`Wisniewski` implements the Wisniewski–Blanke constant-gain unit-field magnetorquer-only attitude tracking controller.
+`Wisniewski` implements GenADCS's constant-gain, unit-field, magnetorquer-only attitude tracking controller, $\mathbf{m} = \hat{\mathbf{b}} \times (-K_P \mathbf{e}_q - K_D \boldsymbol{\omega}_e)$. This is a GenADCS variant, not a reproduction of a published law; see Wiśniewski and Blanke (1999) on the {doc}`citations page <../../../contributing/citations>` for related work on fully magnetic attitude control.
 
 ## Mathematical Model
 

@@ -321,14 +321,11 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
         0.0, sensor.saturation);
     return std::isfinite(out[0]);
   } else {
-    const double angle_x = std::atan2(direction[0], direction[2]);
-    const double angle_y = std::atan2(direction[1], direction[2]);
-    if (std::abs(angle_x) > sensor.fov[0] ||
-        std::abs(angle_y) > sensor.fov[1]) {
-      return false;
-    }
-    out[0] = angle_x + sensor.bias[0];
-    out[1] = angle_y + sensor.bias[1];
+    // No field-of-view test here: a sigma point is a hypothesis about the
+    // attitude, not a statement that the sensor saw the target. The finite
+    // reading checked in step_impl() is the availability gate.
+    out[0] = std::atan2(direction[0], direction[2]) + sensor.bias[0];
+    out[1] = std::atan2(direction[1], direction[2]) + sensor.bias[1];
     return out.allFinite();
   }
 }

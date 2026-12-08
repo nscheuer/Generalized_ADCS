@@ -5,8 +5,15 @@ body rates, and a 6×6 covariance in `[body attitude error, body rate error]`
 coordinates. `AttitudeEKF` instead uses the seven-component state
 `[q0, q1, q2, q3, wx, wy, wz]` and a 7×7 covariance. Its quaternion covariance
 is projected onto the unit-quaternion tangent space after prediction and update.
-Neither estimator includes a bias state. `AttitudeEstimator` validates initial
-arrays; both estimators run prediction and sensor correction in Numba kernels
+Neither estimator includes a bias state: each subtracts the `bias` configured on
+a sensor as a known calibration. `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`
+and `AugmentedAttitudeSRUKF` add optional blocks to the state, and estimate the
+bias of every sensor built with `estimate_bias=True` (they can also estimate
+inertia, a residual magnetic dipole and an external torque). The unscented
+filters `AttitudeSequentialUKF`, `AttitudeBatchedUKF` and
+`AttitudeSequentialSRUKF` use the same 6-state error as the MEKF; see
+`docs/source/backends/hardware/estimator.md` for all of them.
+`AttitudeEstimator` validates initial arrays; the estimators run prediction and sensor correction in Numba kernels
 selected by `estimator/runtime.py` inside the simulation loop.
 
 Attach either estimator with `ADCSSubsystem(estimator=AttitudeMEKF(q0, w0, P0, acceleration_psd), sensors=[...])`
@@ -17,7 +24,8 @@ readings. Enable `estimated_attitude`, `estimated_rate`, and
 flattened row-major into 36 columns for the MEKF and 49 columns for the EKF;
 samples between subsystem ticks are NaN.
 
-The estimators can use mounted gyroscopes for rate propagation and correct
+The body rate is a filter state, and mounted gyroscopes are measurements of it,
+like any other sensor; the filters run without a gyroscope too. They correct
 attitude from available autonomous star tracker, magnetometer, coarse/fine Sun,
 and fine Earth sensor measurements. Magnetometer corrections compare the
 measured body-frame field with the inertial magnetic field from the configured
@@ -25,9 +33,10 @@ environment model. A magnetometer therefore requires both an enabled sensor
 and `environment.magnetic_field`; merely configuring a field model does not
 enable magnetic corrections. Optical direction measurements likewise use
 inertial references from the environment. Disabled or unavailable readings are
-skipped. Known gyro bias is subtracted; hardware bias is never estimated.
-Propagation assumes constant body rate with white angular acceleration. The
-initial attitude and rate must be supplied by the caller; there is no
+skipped. `AttitudeMEKF` and `AttitudeEKF` subtract each sensor's configured
+bias; the augmented filters estimate it for sensors built with
+`estimate_bias=True`. Without a dynamics block, propagation assumes constant
+body rate with white angular acceleration. The initial attitude and rate must be supplied by the caller; there is no
 measurement-based initializer.
 
 A coarse Sun sensor reading is clipped: zero in the dark, the saturation value

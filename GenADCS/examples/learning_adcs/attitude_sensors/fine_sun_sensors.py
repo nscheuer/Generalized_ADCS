@@ -2,7 +2,8 @@
 
 A 4 kg 3U CubeSat carries a fine Sun sensor along body +z. As the spacecraft
 turns, the sensor reports the Sun's two angular offsets while it remains in
-view, and no measurement once the Sun leaves its field of view or enters eclipse.
+view. It has no measurement in eclipse, and the Sun leaves the field of view
+during the eclipse, so the sensor stays without a measurement after sunrise.
 
 Run from the repository root:
     python GenADCS/examples/learning_adcs/attitude_sensors/fine_sun_sensors.py [--save DIR] [--video]
@@ -69,7 +70,7 @@ initial = State(
     attitude=AttitudeState(orientation=tuple(q0), rates=(np.deg2rad(0.01), np.deg2rad(0.004), 0.0)),
     orbit=OrbitalState.from_cartesian(position=radius * sun_direction, velocity=speed * tangent, julian_date=jd0),
 )
-solver = CoupledSolver(CoupledRK4Propagator(dt=2.0), tf=3600.0, progress=False)
+solver = CoupledSolver(CoupledRK4Propagator(dt=2.0), tf=4500.0, progress=False)
 result = simulate(
     satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
     backend=lesson.backend, seed=11,
@@ -85,6 +86,12 @@ valid = np.all(np.isfinite(reading), axis=1)
 sunlit = np.asarray(run.eclipse_state)[:, 0] > 0.0
 print(f"fine Sun measurements available at {np.count_nonzero(valid)} of {len(valid)} samples")
 print(f"measurements during eclipse: {np.count_nonzero(valid & ~sunlit)}")
+lost = np.flatnonzero(sunlit & ~valid)
+if lost.size:
+    print(f"sunlit samples outside the field of view: {lost.size}, "
+          f"from {t_min[lost[0]]:.1f} to {t_min[lost[-1]]:.1f} min")
+dark = np.flatnonzero(~sunlit)
+print(f"eclipse from {t_min[dark[0]]:.1f} to {t_min[dark[-1]]:.1f} min")
 print(f"in-field RMS error: {np.rad2deg(np.sqrt(np.mean((reading[valid] - clean[valid])**2))):.4f} deg")
 
 fig, axes = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
@@ -98,6 +105,14 @@ for ax in axes:
     ax.fill_between(t_min, 0, 1, where=~sunlit, transform=ax.get_xaxis_transform(), color="lightgray", alpha=0.5)
 axes[0].set_title("Fine Sun sensor angles during a spacecraft turn")
 axes[1].set_xlabel("Time [min]")
+axes[1].set_xlim(0.0, t_min[-1])
+out_of_view = sunlit & ~valid
+for ax in axes:
+    ax.text(t_min[~sunlit].mean(), 0.5, "eclipse", transform=ax.get_xaxis_transform(),
+            ha="center", color="#555555")
+    if out_of_view.any():
+        ax.text(t_min[out_of_view].mean(), 0.5, "Sun outside\nfield of view",
+                transform=ax.get_xaxis_transform(), ha="center", color="#555555")
 fig.tight_layout()
 lesson.figure(fig, "fine_sun_sensor")
 yaw = np.degrees(np.arctan2(-sun_direction[1], -sun_direction[0])) + 12.0
@@ -106,6 +121,6 @@ lesson.replay(result, "fine_sun_sensor", ephem=environment.ephemeris, duration_s
               keys=[CameraKey(at=0.0, mode="orbit", frame="inertial", dist_m=1.5,
                               yaw_deg=yaw, pitch_deg=pitch)],
               overlays={"hardware_sensor_finesunsensor0": True,
-                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+                        "vector_@boresight:boresight": False}, model="icecube", night_vision=False, supersample=1,
               fps=10.0, width=960, height=540, quality="balanced")
 lesson.done()
