@@ -1,0 +1,194 @@
+# Orbit Estimator
+
+Orbit estimators turn the readings of the satellite's GNSS receivers into an
+estimate of the inertial (GCRF) position and velocity,
+$\hat{\mathbf{x}} = [\hat{\mathbf{r}}, \hat{\mathbf{v}}]$, with a 6×6
+covariance $\mathbf{P}$. They run at every ADCS sensor tick (every
+`ADCSSubsystem.N` steps), before the attitude estimator. The same two
+estimators exist in the Python, C++ and Rust backends.
+
+- `OrbitGNSS` is a pass-through: the estimate is the first enabled receiver's
+  reading and $\mathbf{P}$ is that receiver's measurement covariance. A tick
+  without a reading keeps the last estimate. Before the first reading there is
+  no estimate.
+- `OrbitEKF(position, velocity, covariance, process_noise, gravity_degree=2)`
+  is an extended Kalman filter on $\mathbf{x}$.
+
+## Orbit EKF
+
+Between ticks the filter predicts with one RK4 step of
+
+$$\dot{\mathbf{r}} = \mathbf{v}, \qquad
+\dot{\mathbf{v}} = -\frac{\mu}{r^3}\mathbf{r} + \mathbf{a}_{J_2}(\mathbf{r}),$$
+
+$$\mathbf{a}_{J_2} = \frac{3 J_2 \mu R_e^2}{2 r^5}
+\begin{bmatrix} x\,(5z^2/r^2 - 1) \\ y\,(5z^2/r^2 - 1) \\ z\,(5z^2/r^2 - 3) \end{bmatrix},$$
+
+over the time since the last tick. `gravity_degree=0` drops the J2 term. The
+constants are those of the GenADCS J-gravity model ($\mu = 3.986004418\times10^{14}$
+m³/s², $R_e = 6378137$ m, $J_2 = 1.08262668\times10^{-3}$). Drag and higher
+zonal terms are not modelled; `process_noise` must cover them.
+
+The covariance propagates with the state transition matrix of the RK4 step
+itself, built from the stage Jacobians $\mathbf{A}_i = \partial \mathbf{f} / \partial \mathbf{x}$
+at the four stage states:
+
+$$\mathbf{D}_1 = \mathbf{A}_1,\;
+\mathbf{D}_2 = \mathbf{A}_2(\mathbf{I} + \tfrac{h}{2}\mathbf{D}_1),\;
+\mathbf{D}_3 = \mathbf{A}_3(\mathbf{I} + \tfrac{h}{2}\mathbf{D}_2),\;
+\mathbf{D}_4 = \mathbf{A}_4(\mathbf{I} + h\mathbf{D}_3),$$
+
+$$\boldsymbol{\Phi} = \mathbf{I} + \tfrac{h}{6}(\mathbf{D}_1 + 2\mathbf{D}_2 + 2\mathbf{D}_3 + \mathbf{D}_4),
+\qquad \mathbf{P}^- = \boldsymbol{\Phi}\mathbf{P}\boldsymbol{\Phi}^T + \mathbf{Q}.$$
+
+$\mathbf{Q}$ (`process_noise`) is a discrete 6×6 matrix added once per tick.
+The first tick only updates. Each finite GNSS reading $\mathbf{z}$ is a direct
+measurement of $\mathbf{x}$ ($\mathbf{H} = \mathbf{I}$):
+
+$$\mathbf{K} = \mathbf{P}^-(\mathbf{P}^- + \mathbf{R})^{-1},\quad
+\hat{\mathbf{x}}^+ = \hat{\mathbf{x}}^- + \mathbf{K}(\mathbf{z} - \hat{\mathbf{x}}^-),\quad
+\mathbf{P}^+ = (\mathbf{I} - \mathbf{K})\mathbf{P}^-(\mathbf{I} - \mathbf{K})^T + \mathbf{K}\mathbf{R}\mathbf{K}^T.$$
+
+Several receivers are applied one after another, which equals the stacked
+update. Disabled, masked or NaN readings are skipped; a tick with none only
+predicts. GNSS bias is not estimated.
+
+## Measurement noise
+
+The 3.0 `GNSS` sensor measures inertial position and velocity with a full 6×6
+inertial noise covariance. By default (`measurement_noise_frame="sensor"`)
+that matrix is $\mathbf{R}$, cross terms included. With
+`measurement_noise_frame="ecef"` the diagonal of each 3×3 block is read as
+per-axis variances in Earth-fixed axes, and each block becomes
+$\mathbf{C}\,\mathbf{D}\,\mathbf{C}^T$ with $\mathbf{C}$ the ECEF-to-GCRF
+rotation at the measurement epoch, as GenADCS 0.2.2 did for its Earth-fixed
+receiver.
+
+## Using the estimate
+
+```python
+adcs = ADCSSubsystem(sensors=[GNSS(noise, np.zeros(6)), ...], estimator=AttitudeMEKF(...),
+                     orbit_estimator=OrbitEKF(r0, v0, P0, Q), use_estimated_orbit=True)
+fmt = ResultsFormat(estimated_position=True, estimated_velocity=True, estimated_orbit_covariance=True)
+```
+
+With `use_estimated_orbit=True` (the default, as in 0.2.2) the attitude
+estimator's reference models (magnetic field, Sun vector, Earth vector) and
+the controller's goal use the estimated position and velocity once an
+estimate exists, and the true orbit before that. With `False` the estimator
+runs and is recorded, but everything else keeps the true orbit; the attitude
+results are then identical to a run without an orbit estimator. Sensor
+readings, OBC conditions (eclipse, ground station) and the recorded
+`goal_attitude`/`goal_rate` always use the true orbit.
+
+`estimated_position` (3), `estimated_velocity` (3) and
+`estimated_orbit_covariance` (36, row-major) are recorded at sensor ticks and
+NaN before the first estimate. The `record` argument of an estimator turns
+them on, like the attitude estimators. Each estimator also has
+`prepare()` and `update(estimate, measurements, measurement_noises, dt,
+julian_date)` for use outside `simulate()`, and an `OrbitEstimate` has
+`to_dict()` with `position`, `velocity`, `covariance` and `julian_date`.
+
+## Differences from GenADCS 0.2.2
+
+- The estimate is plain arrays (`OrbitEstimate`), not an `EstimatedOrbital_State`.
+- The default measurement noise is the sensor's inertial 6×6 matrix; the 0.2.2
+  ECEF-axis rotation is the `"ecef"` option. Position-only readings no longer
+  exist, so their paths are dropped.
+- The state transition matrix is the exact RK4 Jacobian. 0.2.2 returned each
+  block of it transposed; the difference is below $10^{-9}$ for steps up to
+  10 s and about $10^{-7}$ at 60 s.
+- Joseph-form update instead of $(\mathbf{I} - \mathbf{K}\mathbf{H})\mathbf{P}$ with symmetrisation.
+- `gravity_degree` (0 or 2) is new; the constants are the 3.0 gravity model's.
+- The estimator runs at the sensor tick, not every step, and skips masked
+  receivers; the pass-through uses the first enabled receiver.
+- `use_estimated_orbit` is new (0.2.2 always used the estimate).
+
+References: O. Montenbruck and E. Gill, *Satellite Orbits*, Springer, 2000;
+B. D. Tapley, B. E. Schutz and G. H. Born, *Statistical Orbit Determination*,
+Elsevier, 2004; Y. Bar-Shalom, X. R. Li and T. Kirubarajan, *Estimation with
+Applications to Tracking and Navigation*, Wiley, 2001 (NEES test used in the
+tests).
+
+## API Reference
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.orbit_gnss
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.orbit_ekf
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+```
+
+:::
+
+:::{tab-item} C++
+:sync: cpp
+
+```{eval-rst}
+.. cpp:namespace:: omni::hardware::estimator::orbit
+
+.. cpp:class:: OrbitEstimator
+
+   Validated configuration shared by the orbit estimators.
+
+.. cpp:class:: OrbitGNSS
+
+   GNSS pass-through orbit estimator.
+
+.. cpp:class:: OrbitEKF
+
+   Six-state GCRF orbit extended Kalman filter.
+
+.. cpp:struct:: OrbitEstimate
+
+   Run-time position, velocity and covariance estimate.
+```
+
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```{eval-rst}
+.. describe:: struct OrbitEstimator
+
+   Validated configuration shared by the orbit estimators (``orbit_gnss`` and ``orbit_ekf`` build it).
+
+.. describe:: struct OrbitEstimate
+
+   Run-time position, velocity and covariance estimate.
+```
+
+:::
+
+::::
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Base <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/base>
+Orbit EKF <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/orbit_ekf>
+Orbit GNSS <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/orbit_gnss>
+Runtime <../python_reference/hardware/ADCS_subsystem/estimator/orbit_estimator/runtime>
+```
+
+<!-- Python module pages: generated end -->

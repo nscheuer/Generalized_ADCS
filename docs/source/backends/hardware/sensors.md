@@ -4,6 +4,9 @@ ADCS sensors model noisy, biased, and misaligned measurements. For a vector sens
 
 $$\tilde{\mathbf{y}} = \mathbf{C}_{s \leftarrow b} \, \mathbf{y}_{\text{true}} + \mathbf{b} + \boldsymbol{\eta}, \quad \boldsymbol{\eta} \sim \mathcal{N}(\mathbf{0}, \mathbf{R}).$$
 
+`GNSS` readings feed the {doc}`orbit estimators <orbit_estimator>`; the
+attitude estimators do not use them.
+
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.
 
