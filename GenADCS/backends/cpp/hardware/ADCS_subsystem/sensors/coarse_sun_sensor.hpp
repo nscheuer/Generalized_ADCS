@@ -8,6 +8,18 @@
 #include <vector>
 
 namespace omni::hardware::sensors {
+/// WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
+inline constexpr double EARTH_RADIUS_M = 6378137.0;
+
+/// One photodiode. With `albedo` > 0 the reading also sees earthshine,
+/// a (R/|r|)^2 max(r_hat . s_hat_earth, 0) times the cosine law towards
+/// nadir: a Lambertian Earth seen as a point at the sub-satellite point,
+/// as in GenADCS 0.2.2 (full model: Bhanderi and Bak, AIAA GNC 2005,
+/// doi:10.2514/6.2005-6465; global albedo about 0.3: Stephens et al.,
+/// Rev. Geophys. 2015, doi:10.1002/2014RG000449). The overloads taking
+/// `position` (satellite, inertial, m) add it; `sun` must then be the full
+/// satellite-to-Sun vector in metres. `albedo` = 0 (the default) is the
+/// plain cosine law.
 struct CoarseSunSensor {
   using V = std::array<double, 3>;
   using Q = std::array<double, 4>;
@@ -16,7 +28,27 @@ struct CoarseSunSensor {
   CoarseSunSensor(V position, Q orientation, Q misalignment, V normal,
                   double sensitivity, double saturation, double noise_variance,
                   double bias, double fov_half_angle,
-                  bool estimate_bias = false);
+                  bool estimate_bias = false, double albedo = 0.0,
+                  double earth_radius = EARTH_RADIUS_M);
+  /// Validated setter: albedo finite and >= 0, earth_radius finite and > 0.
+  void set_earthshine(double albedo, double earth_radius);
+  /// Bias- and noise-free earthshine term alone, ignoring eclipse.
+  double earthshine_measurement(const V &sun, const Q &attitude,
+                                const V &position) const;
+  double noiseless_biasfree_measurement(const V &sun, const Q &attitude,
+                                        const V &position) const;
+  double noiseless_biased_measurement(const V &sun, const Q &attitude,
+                                      const V &position) const;
+  double noisy_biasfree_measurement(const V &sun, const Q &attitude,
+                                    const V &position);
+  double noisy_biased_measurement(const V &sun, const Q &attitude,
+                                  const V &position);
+  V jacobian_relative_quaternion(const V &sun, const Q &attitude,
+                                 const Q &delta, const V &position) const;
+  V jacobian_relative_mrp(const V &sun, const Q &attitude, const V &delta,
+                          const V &position) const;
+  V jacobian_relative_angle_vector(const V &sun, const Q &attitude,
+                                   const V &delta, const V &position) const;
   double noiseless_biasfree_measurement(const V &sun, const Q &attitude) const;
   double noiseless_biased_measurement(const V &sun, const Q &attitude) const;
   double noisy_biasfree_measurement(const V &sun, const Q &attitude);
@@ -43,6 +75,7 @@ struct CoarseSunSensor {
   Q orientation{}, misalignment{};
   double sensitivity, saturation_value, noise_variance, noise_std, bias,
       fov_half_angle;
+  double albedo = 0.0, earth_radius = EARTH_RADIUS_M;
   bool enabled = true;
   bool estimate_bias = false;
   std::uint64_t seed = 0, random_tick = 0;
@@ -50,7 +83,11 @@ struct CoarseSunSensor {
 
 private:
   double measure(const V &sun, const Q &attitude, bool with_bias,
-                 bool with_noise);
+                 bool with_noise, double earthshine = 0.0);
+  V sun_from_earth(const V &sun, const V &position) const;
+  template <typename Delta>
+  V earthshine_jacobian(const V &sun, const Q &attitude, const Delta &delta,
+                        int kind, const V &position) const;
 };
 } // namespace omni::hardware::sensors
 #endif

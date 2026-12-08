@@ -2,6 +2,8 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 namespace omni::hardware::sensors::kernels {
 namespace {
 V finish(V value, const V &bias, const M &noise_cholesky, double saturation,
@@ -71,6 +73,16 @@ double scalar_sun_measurement(const V &sun, const Q &attitude,
                               const V &normal, double sensitivity, double bias,
                               double noise_std, double saturation,
                               bool with_bias, bool with_noise, double draw) {
+  return scalar_sun_measurement(sun, attitude, orientation, misalignment,
+                                normal, sensitivity, bias, noise_std,
+                                saturation, with_bias, with_noise, draw, 0.0);
+}
+double scalar_sun_measurement(const V &sun, const Q &attitude,
+                              const Q &orientation, const Q &misalignment,
+                              const V &normal, double sensitivity, double bias,
+                              double noise_std, double saturation,
+                              bool with_bias, bool with_noise, double draw,
+                              double earthshine) {
   const double sun_norm =
       std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
   double projection = 0.0;
@@ -83,6 +95,9 @@ double scalar_sun_measurement(const V &sun, const Q &attitude,
                  sun_norm);
   }
   double value = sensitivity * projection;
+  if (earthshine != 0.0) {
+    value += earthshine;
+  }
   if (with_bias) {
     value += bias;
   }
@@ -173,6 +188,79 @@ V coarse_sun_attitude_jacobian(const V &sun, const Q &attitude,
                                const V &delta, int kind) {
   return coarse_jacobian(sun, attitude, orientation, misalignment, normal,
                          sensitivity, delta, kind);
+}
+double earthshine_scale(const V &sun_from_earth, const V &position,
+                        double albedo, double earth_radius) {
+  const Eigen::Map<const Eigen::Vector3d> r(position.data()),
+      s(sun_from_earth.data());
+  const double radius = r.norm(), sun_norm = s.norm();
+  if (albedo == 0.0 || radius <= 0.0 || sun_norm <= 0.0) {
+    return 0.0;
+  }
+  const double elevation = std::max(r.dot(s) / (radius * sun_norm), 0.0);
+  const double ratio = earth_radius / radius;
+  return albedo * ratio * ratio * elevation;
+}
+namespace {
+V nadir_of(const V &position) {
+  return {{-position[0], -position[1], -position[2]}};
+}
+double nadir_cosine(const V &position, const Q &attitude, const Q &orientation,
+                    const Q &misalignment, const V &normal,
+                    double sensitivity) {
+  return scalar_sun_measurement(nadir_of(position), attitude, orientation,
+                                misalignment, normal, sensitivity, 0.0, 0.0,
+                                std::numeric_limits<double>::infinity(), false,
+                                false, 0.0);
+}
+template <typename Delta>
+V earthshine_jacobian(const V &sun_from_earth, const V &position,
+                      const Q &attitude, const Q &orientation,
+                      const Q &misalignment, const V &normal,
+                      double sensitivity, double albedo, double earth_radius,
+                      const Delta &delta, int kind) {
+  const double factor =
+      earthshine_scale(sun_from_earth, position, albedo, earth_radius);
+  if (factor == 0.0 || nadir_cosine(position, attitude, orientation,
+                                    misalignment, normal, sensitivity) <= 0.0) {
+    return {};
+  }
+  const V row = coarse_sun_attitude_jacobian(nadir_of(position), attitude,
+                                             orientation, misalignment, normal,
+                                             sensitivity, delta, kind);
+  return {{factor * row[0], factor * row[1], factor * row[2]}};
+}
+} // namespace
+double earthshine_measurement(const V &sun_from_earth, const V &position,
+                              const Q &attitude, const Q &orientation,
+                              const Q &misalignment, const V &normal,
+                              double sensitivity, double albedo,
+                              double earth_radius) {
+  const double factor =
+      earthshine_scale(sun_from_earth, position, albedo, earth_radius);
+  if (factor == 0.0) {
+    return 0.0;
+  }
+  return factor * nadir_cosine(position, attitude, orientation, misalignment,
+                               normal, sensitivity);
+}
+V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
+                               const Q &attitude, const Q &orientation,
+                               const Q &misalignment, const V &normal,
+                               double sensitivity, double albedo,
+                               double earth_radius, const Q &delta, int kind) {
+  return earthshine_jacobian(sun_from_earth, position, attitude, orientation,
+                             misalignment, normal, sensitivity, albedo,
+                             earth_radius, delta, kind);
+}
+V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
+                               const Q &attitude, const Q &orientation,
+                               const Q &misalignment, const V &normal,
+                               double sensitivity, double albedo,
+                               double earth_radius, const V &delta, int kind) {
+  return earthshine_jacobian(sun_from_earth, position, attitude, orientation,
+                             misalignment, normal, sensitivity, albedo,
+                             earth_radius, delta, kind);
 }
 M coarse_sun_information(const V &sun, const Q &attitude, const Q &orientation,
                          const Q &misalignment, const V &normal,

@@ -45,6 +45,8 @@ def _to_cpp_sensor(sensor, sensors_mod):
             sensor.normal, sensor.sensitivity, sensor.saturation_value,
             sensor.noise_variance, _sensor_bias(sensor), sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+            albedo=float(getattr(sensor, "albedo", 0.0)),
+            earth_radius=float(getattr(sensor, "earth_radius", 6378137.0)),
         )
     elif name in ("FineSunSensor", "FineEarthSensor"):
         converted = cls(
