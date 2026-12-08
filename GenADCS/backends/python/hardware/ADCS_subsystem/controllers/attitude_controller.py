@@ -59,7 +59,7 @@ def step(
     kp: np.ndarray,
     kd: np.ndarray,
     desat_gain: float,
-    desat_target: float,
+    desat_target: np.ndarray,
     desat_mtq_gain: float,
     readings: np.ndarray,
     sensor_config: SensorConfig,
@@ -71,6 +71,7 @@ def step(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Execute the 4-stage AttitudeController in nopython mode.
 
+    ``desat_target`` holds one desaturation momentum target per wheel.
     Returns ``(ff_torque, q_d, w_d, tau_c)`` for optional logging.
     """
     # 1. Feedforward
