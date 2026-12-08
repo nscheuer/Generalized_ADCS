@@ -18,6 +18,27 @@ _SUPPORTED_TORQUE_NAMES = frozenset({
     "StaticResidualDipoleModel",
 })
 
+_ATMOSPHERE_KINDS = {"NRLMSISE00": 1, "SMADAtmosphere": 2}
+
+
+def _atmosphere_fields(atmosphere, has_drag):
+    """Select the native drag atmosphere; drag with any other model raises."""
+    if atmosphere is None:
+        if has_drag:
+            raise ValueError("drag requires environment.atmosphere")
+        return {"atmosphere_kind": 0, "atmosphere_altitude_km": np.empty(0), "atmosphere_density": np.empty(0)}
+    kind = _ATMOSPHERE_KINDS.get(type(atmosphere).__name__, 0)
+    if has_drag and kind == 0:
+        raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
+    if kind == 2:
+        return {
+            "atmosphere_kind": 2,
+            "atmosphere_altitude_km": np.ascontiguousarray(atmosphere.altitude_range, dtype=np.float64),
+            "atmosphere_density": np.ascontiguousarray(atmosphere.rho_range, dtype=np.float64),
+        }
+    return {"atmosphere_kind": kind, "atmosphere_altitude_km": np.empty(0), "atmosphere_density": np.empty(0)}
+
+
 def _prepare(satellite, environment, dynamics):
     forces = dynamics.forces
     torques = dynamics.torques
@@ -102,8 +123,7 @@ def _prepare(satellite, environment, dynamics):
     rd = pick(torques, "StaticResidualDipoleModel")
     tb = pick(forces, "LunisolarForceModel")
     zm = pick(forces, "ZonalForceModel")
-    if (df or dt) and environment.atmosphere is None:
-        raise ValueError("drag requires environment.atmosphere")
+    atmosphere_fields = _atmosphere_fields(environment.atmosphere, bool(df or dt))
     if (sf or st or tb) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
     if rd and environment.magnetic_field is None:
@@ -121,6 +141,7 @@ def _prepare(satellite, environment, dynamics):
         drag_coefficients=np.ascontiguousarray(coefficients[:, 0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:, 1:4]),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
+        **atmosphere_fields,
         magnetic_kind=(2 if type(environment.magnetic_field).__name__ == "CHAOS8" else 1) if environment.magnetic_field is not None else 0,
         magnetic_include_static=bool(getattr(environment.magnetic_field, "include_static", True)),
         wheel_axes=wheel_axes, wheel_inertias=wheel_inertias,

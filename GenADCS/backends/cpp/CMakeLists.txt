@@ -140,6 +140,7 @@ if(BUILD_TESTING)
         environment/environment.cpp
         environment/native_models.cpp
         environment/atmosphere/atmospheric_model.cpp
+        environment/atmosphere/SMAD/smad.cpp
         environment/atmosphere/NRMLSISE00/nrlmsise00.cpp
         environment/atmosphere/NRMLSISE00/_nrlmsise00_core.cpp
         environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
@@ -177,6 +178,7 @@ if(BUILD_TESTING)
     add_test(NAME cpp_environment_environment COMMAND cpp_test_environment_environment)
     set(environment_test_cases
         atmosphere
+        smad
         de421
         j2 j3 j4 j5 j6 gravity_invalid_inputs
         igrf14 chaos8 wmm shc
@@ -184,6 +186,8 @@ if(BUILD_TESTING)
     foreach(component IN LISTS environment_test_cases)
         if(component STREQUAL "atmosphere")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/atmosphere/test_atmosphere.cpp")
+        elseif(component STREQUAL "smad")
+            set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/atmosphere/test_smad.cpp")
         elseif(component STREQUAL "de421")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/ephemeris/test_de421.cpp")
         elseif(component MATCHES "^j[2-6]$")
@@ -726,6 +730,7 @@ pybind11_add_module(_environment ${GENADCS_PYBIND_OPTIONS}
     environment/gravity/j5.cpp
     environment/gravity/j6.cpp
     environment/atmosphere/atmospheric_model.cpp
+    environment/atmosphere/SMAD/smad.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00_core.c
     helpers/math/frames/frames.cpp
     helpers/math/frames/conversions.cpp
@@ -819,6 +824,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     environment/magnetic_field_model/chaos8/chaos8.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
+    environment/atmosphere/SMAD/smad.cpp
     helpers/math/frames/frames.cpp
     helpers/math/frames/conversions.cpp
     helpers/math/time/conversions.cpp)
@@ -873,6 +879,7 @@ add_library(separate_propagation_native STATIC
     environment/magnetic_field_model/chaos8/chaos8.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
+    environment/atmosphere/SMAD/smad.cpp
     helpers/math/frames/frames.cpp
     helpers/math/frames/conversions.cpp
     helpers/math/time/conversions.cpp
@@ -908,6 +915,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_recorded_rows.cpp")
     target_link_libraries(cpp_test_recorded_rows PRIVATE separate_propagation_native)
     add_test(NAME cpp_recorded_rows COMMAND cpp_test_recorded_rows)
+    add_executable(cpp_test_coupled_smad_drag
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_smad_drag.cpp")
+    target_link_libraries(cpp_test_coupled_smad_drag PRIVATE separate_propagation_native)
+    add_test(NAME cpp_coupled_smad_drag COMMAND cpp_test_coupled_smad_drag)
     add_executable(cpp_test_coupled_rk4_propagator
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_rk4_propagator.cpp")
     target_link_libraries(cpp_test_coupled_rk4_propagator PRIVATE separate_propagation_native)

@@ -6,6 +6,7 @@ void bind_gravity_j_gravity_model(py::module_ &module);
 void bind_environment(py::module_ &module);
 void bind_atmosphere_atmospheric_model(py::module_ &module);
 void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module);
+void bind_atmosphere_SMAD_smad(py::module_ &module);
 void bind_ephemeris_de421_de421(py::module_ &module);
 void bind_ephemeris_ephemeris_model(py::module_ &module);
 void bind_native_models(py::module_ &module);
@@ -27,6 +28,7 @@ PYBIND11_MODULE(_environment, module) {
   bind_environment(module);
   bind_atmosphere_atmospheric_model(module);
   bind_atmosphere_NRMLSISE00_nrlmsise00(module);
+  bind_atmosphere_SMAD_smad(module);
   bind_ephemeris_de421_de421(module);
   bind_ephemeris_ephemeris_model(module);
   bind_native_models(module);

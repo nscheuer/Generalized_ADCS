@@ -1,4 +1,5 @@
 #pragma once
+#include "../../environment/atmosphere/SMAD/smad.hpp"
 #include "../../environment/native_models.hpp"
 #include <Eigen/Dense>
 #include <memory>
@@ -18,6 +19,9 @@ struct Runtime {
       thruster_axes, thruster_arms;
   std::vector<bool> thruster_enabled;
   Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
+  // Drag atmosphere: 1 NRLMSISE-00 (default), 2 tabulated SMAD (`smad`).
+  int atmosphere_kind = 1;
+  std::shared_ptr<const omni::environment::SMADAtmosphere> smad;
   bool drag_force = false, drag_torque = false, srp_force = false,
        srp_torque = false, gravity_gradient = false, residual_dipole = false,
        third_body = false, magnetic_include_static = false;

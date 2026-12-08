@@ -51,10 +51,16 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   double density = 0, illumination = 0;
   V relative = vel, sun = V::Zero(), moon = V::Zero(), field = V::Zero();
   if (r.drag_force || r.drag_torque) {
-    std::array<double, 7> history;
-    history.fill(-1.);
-    density = omni::environment::nrlmsise_density(pos, jd, 150., 150., 4., true,
-                                                  history);
+    if (r.atmosphere_kind == 2 && r.smad) {
+      density = r.smad->density(pos, jd);
+    } else if (r.atmosphere_kind == 1) {
+      std::array<double, 7> history;
+      history.fill(-1.);
+      density = omni::environment::nrlmsise_density(pos, jd, 150., 150., 4.,
+                                                    true, history);
+    } else {
+      throw std::invalid_argument("drag requires NRLMSISE00 or SMADAtmosphere");
+    }
     relative -= omni::environment::co_rotating_atmosphere_velocity(pos, jd);
   }
   if (r.srp_force || r.srp_torque || r.third_body) {
