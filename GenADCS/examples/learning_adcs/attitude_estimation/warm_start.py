@@ -48,11 +48,6 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd  # noqa: E402
 
 lesson = Lesson(__doc__)
-if lesson.backend == "C":
-    # 0.3.0 converts a Python AugmentedAttitudeMEKF for the C backend using
-    # attribute names the Python class does not have, so use the C++ filter
-    # directly (same constructor arguments).
-    from GenADCS.backends.cpp.hardware.ADCS_subsystem.estimator import AugmentedAttitudeMEKF  # noqa: F811
 
 environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421())
 jd0 = 2_461_000.5
@@ -71,17 +66,10 @@ magnetometer = Magnetometer(position=np.zeros(3), orientation=identity, misalign
 
 def sun_sensor(normal):
     """A coarse Sun sensor whose full reading is 1 at normal incidence."""
-    settings = dict(position=np.zeros(3), orientation=identity, misalignment=identity,
-                    normal=np.asarray(normal, dtype=float), sensitivity=1.0,
-                    saturation_value=1.0, noise_variance=0.03**2, bias=0.0,
-                    fov_half_angle=np.deg2rad(90.0))
-    if lesson.backend == "C":
-        # 0.3.0 converts a Python CoarseSunSensor for the C backend with its
-        # arguments in the wrong order, so build the C++ sensor directly.
-        from GenADCS.backends.cpp.hardware.ADCS_subsystem.sensors import CoarseSunSensor as CppCoarseSunSensor
-
-        return CppCoarseSunSensor(*settings.values())
-    return CoarseSunSensor(**settings)
+    return CoarseSunSensor(position=np.zeros(3), orientation=identity, misalignment=identity,
+                           normal=np.asarray(normal, dtype=float), sensitivity=1.0,
+                           saturation_value=1.0, noise_variance=0.03**2, bias=0.0,
+                           fov_half_angle=np.deg2rad(90.0))
 
 
 sun_sensors = [sun_sensor(n) for n in np.vstack((np.eye(3), -np.eye(3)))]  # +x +y +z -x -y -z
@@ -174,9 +162,12 @@ for name, result in (("cold", cold), ("warm", warm)):
     run = result.satellites["sat_000"]
     error = angle_error_deg(run)
     settled = np.flatnonzero(error > 5.0)
-    settle_time = run.times_s[settled[-1] + 1] if settled.size and settled[-1] + 1 < error.size else 0.0
-    print(f"{name} start: error {error[0]:.1f} deg after the first update, below 5 deg from "
-          f"{settle_time:.0f} s on; mean after 300 s {error[run.times_s >= 300].mean():.1f} deg")
+    if settled.size and settled[-1] + 1 == error.size:
+        settling = "still above 5 deg at the end"
+    else:
+        settling = f"below 5 deg from {run.times_s[settled[-1] + 1] if settled.size else 0.0:.0f} s on"
+    print(f"{name} start: error {error[0]:.1f} deg after the first update, {settling}; "
+          f"mean after 300 s {error[run.times_s >= 300].mean():.1f} deg")
 
 fig, ax = plt.subplots(figsize=(9, 4.5))
 for name, result, color in (("Cold start", cold, "#c0392b"), ("Warm start (QUEST)", warm, "#2563a6")):

@@ -7,18 +7,30 @@ Coarse Sun Sensor
 
 A coarse Sun sensor is a photodiode. Its current is proportional to the
 cosine of the angle :math:`\theta` between its normal and the Sun, and it
-reads zero when the Sun is behind it:
+reads zero when the Sun is behind it. The output cannot go below zero or
+above the saturation value :math:`y_\text{sat}`:
 
 .. math::
 
-   y = k \max(0, \cos\theta) + b + \eta .
+   y = \min\bigl(\max(k \max(0, \cos\theta) + b + \eta,\ 0),\ y_\text{sat}\bigr) .
 
 One sensor gives one number, so it only says how far the Sun is from its
 normal, not in which direction. Spacecraft carry several, on different faces,
 and combine them into a Sun direction. The GenADCS ``CoarseSunSensor``
 (:doc:`../backends/hardware/sensors`) models one photodiode: ``normal`` is its
-look direction, ``sensitivity`` is :math:`k`, ``noise_variance`` the variance
-of :math:`\eta` and ``bias`` is :math:`b`. In eclipse it has no reading.
+look direction, ``sensitivity`` is :math:`k`, ``saturation_value`` is
+:math:`y_\text{sat}`, ``noise_variance`` the variance of :math:`\eta` and
+``bias`` is :math:`b` (a scalar, like the reading). ``fov_half_angle`` is the
+angle from the normal beyond which the sensor gives no reading; in 0.3.0 only
+the C backend applies it (see the tips below). In eclipse it has no reading
+(``NaN``). That is a modeling convenience: a physical photodiode reads about
+zero in shadow, and flight software must detect eclipse itself. Penumbra is
+not modeled as dimming: the sensor gives its full reading until the Sun is
+completely hidden.
+
+Real coarse Sun sensors also see sunlight reflected by Earth (albedo), which
+can bias the readings of Earth-facing sensors by tens of percent (Bhanderi
+and Bak [1]_). GenADCS does not model albedo.
 
 The example starts a 3U CubeSat on the day side of a 500 km orbit, with one
 sensor on body +z pointed straight at the Sun, and turns the spacecraft about
@@ -43,7 +55,7 @@ shadow.
 .. literalinclude:: ../../../GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py
    :language: python
    :caption: GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py
-   :start-at: # In GenADCS 0.3.0 the coarse Sun sensor
+   :start-at: # Sensitivity is the nominal output
    :end-before: satellite = Satellite(
 
 Reading and Sun angle
@@ -57,11 +69,14 @@ true attitude. Shaded periods are eclipse.
    :alt: Top, the sensor reading falls from 1 to 0 as a cosine over the first 10 minutes, stays at 0 while the Sun is behind the sensor, is missing during eclipse from 30 to 65 minutes, then rises to 1 at 80 minutes and falls to 0 again. Bottom, the angle to the Sun sweeps between 0 and 180 degrees every 20 minutes.
    :width: 100%
 
-- In sunlight the clean reading matches :math:`\max(0, \cos\theta)` to within
-  5 × 10⁻⁵; the reading scatters around it with a standard deviation of
-  0.0098 (the sensor's :math:`\sigma` is 0.01).
-- When :math:`\theta > 90°` the Sun is behind the sensor and the reading is
-  0. The sensor cannot tell 100° from 170°.
+- In sunlight the clean reading matches :math:`\max(0, \cos\theta)` to
+  machine precision; the reading scatters around it with a standard
+  deviation of 0.0098 (the sensor's :math:`\sigma` is 0.01).
+- When :math:`\theta > 90°` the Sun is behind the sensor and the clean
+  reading is 0. The sensor cannot tell 100° from 170°. The noisy reading is
+  noise clipped at 0, so its mean is about :math:`\sigma/\sqrt{2\pi}
+  \approx 0.4\sigma`, not 0 (0.0043 in this run): an estimator should not
+  treat it as zero-mean Gaussian noise.
 - Eclipse lasts from 30 to 65 minutes (36 minutes). At 40 minutes the sensor
   points straight at the Sun, but Earth is in the way, and the sensor has no
   reading at all. A spacecraft that relies on Sun sensors must ride through
@@ -76,7 +91,13 @@ true attitude. Shaded periods are eclipse.
      shadow). In eclipse the
      readings are ``NaN``. ``CoarseSunSensorPlot()`` plots the reading.
    - Sun sensors need an ephemeris: ``Environment(ephemeris=DE421())``.
-   - With the C backend in 0.3.0, the reading is ``NaN`` (no reading) rather
-     than 0 while the Sun is behind the sensor.
+   - Only the C backend applies ``fov_half_angle`` in 0.3.0. With the 90°
+     used here, its reading is ``NaN`` (no reading) rather than 0 while the
+     Sun is behind the sensor; Python and Rust read 0.
    - ``FineSunSensor`` measures two angles to the Sun inside its field of view,
      for a full Sun direction from one sensor.
+
+.. [1] D. D. V. Bhanderi and T. Bak, "Modeling Earth Albedo for Satellites in
+   Earth Orbit," *AIAA Guidance, Navigation, and Control Conference and
+   Exhibit*, AIAA 2005-6465, 2005.
+   `doi:10.2514/6.2005-6465 <https://doi.org/10.2514/6.2005-6465>`__.

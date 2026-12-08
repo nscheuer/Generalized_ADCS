@@ -201,8 +201,8 @@ func update(ctx: Dictionary) -> void:
 	var speeds: PackedFloat64Array = frame.get("wheel_speed", PackedFloat64Array())
 	for w_entry: Dictionary in _wheels:
 		var idx: int = w_entry["rw_index"]
-		var omega := clampf(speeds[idx], -20.0, 20.0) if (idx < speeds.size() and not is_nan(speeds[idx])) else 0.0
-		var angle := fmod(float(w_entry["angle"]) + omega * dt, TAU)
+		var omega: float = speeds[idx] if (idx < speeds.size() and not is_nan(speeds[idx])) else 0.0
+		var angle := fmod(float(w_entry["angle"]) + D.wheel_step(omega, dt), TAU)
 		w_entry["angle"] = angle
 		var disc := w_entry["disc"] as MeshInstance3D
 		disc.basis = Basis(Vector3.UP, angle).scaled(Vector3.ONE * rw_scale)

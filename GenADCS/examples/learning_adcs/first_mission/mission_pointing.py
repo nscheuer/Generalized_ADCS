@@ -4,8 +4,8 @@ After detumbling, the 4 kg 3U CubeSat uses three orthogonal reaction wheels to
 point its body +z boresight at a ground station on the equator while it flies
 over it. The orbit is circular and equatorial with a 7000 km radius (about
 620 km altitude), and the spacecraft passes over the station 240 s into the
-480 s window. Each of eight runs draws, from its own seed, small orbit
-injection errors, an attitude error of 2 to 8 deg about a random axis, and
+480 s window. Each of eight runs draws, from its own seed, small orbit-state
+perturbations, an attitude error of 2 to 8 deg about a random axis, and
 residual rates of up to 0.1 deg/s per axis left over from detumbling.
 
 Run from the repository root:
@@ -69,7 +69,7 @@ for name, orientation in normals.items():
     panels.append(SatellitePanel(position=tuple(position), orientation=orientation,
                                  dimensions=tuple(np.delete(size, axis))))
 geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=panels)
-wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=5e-6,
+wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=3e-5,
                         max_torque=1e-3, max_momentum=0.02) for axis in np.eye(3)]
 environment = Environment(planetary_body=Earth(), ephemeris=DE421())
 mu = environment.planetary_body.gravitational_parameter
@@ -109,7 +109,7 @@ def rotation(axis, angle):
 
 
 def random_initial_state(rng):
-    """Small injection, attitude and rate errors around the nominal pass."""
+    """Small orbit-state, attitude and rate errors around the nominal pass."""
     error = rotation(unit(rng.standard_normal(3)), np.deg2rad(rng.uniform(2.0, 8.0)))
     attitude = Quaternion.from_dcm(error @ nominal_dcm).components
     rates = np.deg2rad(rng.uniform(-0.1, 0.1, 3))
@@ -164,6 +164,8 @@ peak = np.argmax(errors[0] * (t >= 120.0))
 dip = np.argmin(np.where(t >= 120.0, errors[0], np.inf))
 print(f"after 120 s: max {late.max():.3f} deg (at {t[peak]:.0f} s), min {late.min():.3f} deg "
       f"(at {t[dip]:.0f} s), final {errors[:, -1].max():.3f} deg")
+second = np.argmax(errors[0] * (t > t[dip]))
+print(f"after the dip: max {errors[0, second]:.3f} deg (at {t[second]:.0f} s)")
 print(f"largest wheel momentum: {peak_h.max() * 1e3:.2f} mN m s (limit 20)")
 
 
@@ -209,6 +211,6 @@ fig, _ = plot(
 )
 lesson.figure(fig, "ground_pass_mc")
 lesson.replay(results[0], "ground_pass", ephem=environment.ephemeris, duration_s=12.0, night_vision=True,
-              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=40.0, pitch_deg=-20.0)])
+              keys=[CameraKey(at=0.0, mode="orbit", frame="lvlh", dist_m=2.0, yaw_deg=-140.0, pitch_deg=30.0)])
 
 lesson.done()

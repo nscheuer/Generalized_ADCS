@@ -46,11 +46,6 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_
 from GenADCS.backends.shared.viewer.render import CameraKey  # noqa: E402
 
 lesson = Lesson(__doc__)
-if lesson.backend == "C":
-    # 0.3.0 converts a Python AugmentedAttitudeMEKF for the C backend using
-    # attribute names the Python class does not have, so use the C++ filter
-    # directly (same constructor arguments).
-    from GenADCS.backends.cpp.hardware.ADCS_subsystem.estimator import AugmentedAttitudeMEKF  # noqa: F811
 
 environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421())
 jd0 = 2_461_000.5
@@ -69,17 +64,10 @@ magnetometer = Magnetometer(position=np.zeros(3), orientation=identity, misalign
 
 def sun_sensor(normal):
     """A coarse Sun sensor whose full reading is 1 at normal incidence."""
-    settings = dict(position=np.zeros(3), orientation=identity, misalignment=identity,
-                    normal=np.asarray(normal, dtype=float), sensitivity=1.0,
-                    saturation_value=1.0, noise_variance=0.03**2, bias=0.0,
-                    fov_half_angle=np.deg2rad(90.0))
-    if lesson.backend == "C":
-        # 0.3.0 converts a Python CoarseSunSensor for the C backend with its
-        # arguments in the wrong order, so build the C++ sensor directly.
-        from GenADCS.backends.cpp.hardware.ADCS_subsystem.sensors import CoarseSunSensor as CppCoarseSunSensor
-
-        return CppCoarseSunSensor(*settings.values())
-    return CoarseSunSensor(**settings)
+    return CoarseSunSensor(position=np.zeros(3), orientation=identity, misalignment=identity,
+                           normal=np.asarray(normal, dtype=float), sensitivity=1.0,
+                           saturation_value=1.0, noise_variance=0.03**2, bias=0.0,
+                           fov_half_angle=np.deg2rad(90.0))
 
 
 sun_sensors = [sun_sensor(n) for n in np.vstack((np.eye(3), -np.eye(3)))]  # +x +y +z -x -y -z
@@ -156,6 +144,6 @@ lesson.replay(result, "sensor_occlusion", ephem=environment.ephemeris, duration_
                               yaw_deg=yaw, pitch_deg=pitch)],
               overlays={**{f"hardware_sensor_coarsesunsensor{i}": True for i in range(6)},
                         "vector_@boresight:boresight": False}, model="icecube", supersample=1,
-              fps=10.0, width=960, height=540, quality="balanced")
+              fps=10.0, width=960, height=540, quality="balanced", night_vision=False)
 
 lesson.done()

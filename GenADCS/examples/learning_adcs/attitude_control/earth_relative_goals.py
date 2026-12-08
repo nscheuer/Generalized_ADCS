@@ -71,7 +71,7 @@ for name, orientation in normals.items():
 geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=panels)
 pyramid = np.array([[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1]], dtype=float)
 pyramid /= np.linalg.norm(pyramid, axis=1)[:, None]
-wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=5e-6,
+wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=3e-5,
                         max_torque=1e-3, max_momentum=0.02) for axis in pyramid]
 environment = Environment(planetary_body=Earth(), ephemeris=DE421())
 
@@ -150,7 +150,8 @@ for label, result in runs.items():
     settled = t > 150.0
     print(f"{label}: boresight error {error[0]:.1f} deg -> below 5 deg after {t[np.argmax(error < 5.0)]:.0f} s; "
           f"after 150 s between {error[settled].min():.3f} and {error[settled].max():.3f} deg; "
-          f"goal rate {rate.min():.3f} to {rate.max():.3f} deg/s (largest at {t[rate.argmax()]:.0f} s)")
+          f"goal rate {rate.min():.3f} to {rate.max():.3f} deg/s (largest at {t[rate.argmax()]:.0f} s); "
+          f"largest error {error.max():.1f} deg at {t[error.argmax()]:.1f} s")
 
 labels = list(runs)
 fig, _ = plot(
