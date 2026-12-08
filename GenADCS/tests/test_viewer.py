@@ -1,6 +1,10 @@
 """Tests for GenADCS.backends.shared.viewer paths, scene export, and vizlog conversion."""
 
+from importlib import import_module
+from types import SimpleNamespace
+
 import numpy as np
+import pytest
 
 from GenADCS.backends.python.hardware import (
     ADCSSubsystem,
@@ -28,6 +32,8 @@ from GenADCS.backends.shared.viewer import (
     results_to_vizlog,
 )
 from GenADCS.backends.shared.viewer.assets.fetch import cache_dir
+from GenADCS.backends.shared.viewer.fov import sensor_fov
+from GenADCS.backends.shared.viewer.from_results import _compute_sensor_active
 from GenADCS.backends.shared.viewer.scene import build_scene
 
 
@@ -148,6 +154,46 @@ def test_scene_geometry_sensors_and_actuators():
     assert np.allclose(scene["sensors"][1]["boresight_body"], [1.0, 0.0, 0.0])
     assert np.isclose(scene["sensors"][2]["fov_half_y_rad"], 0.3)
     assert "fov_half_rad" not in scene["sensors"][3]
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+def test_coarse_sun_sensor_pair_fov_and_activity(backend):
+    sensors = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.sensors")
+    # Sensor frame rotated 90 deg about body z: sensor +x is body +y.
+    quarter_z = np.array([np.cos(np.pi / 4), 0.0, 0.0, np.sin(np.pi / 4)])
+    pair = sensors.CoarseSunSensorPair(
+        np.zeros(3),
+        quarter_z,
+        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([2.0, 0.0, 0.0]),
+        (0.3, 0.2),
+        1e-6,
+        0.0,
+    )
+    fov = sensor_fov(pair)
+    assert fov is not None
+    assert fov.bidirectional is True
+    assert fov.fov_half_rad == pytest.approx(np.pi / 2)
+    # Hand reference: the 3.0 sensor-to-body rotation takes sensor +x to body
+    # +/-y for a 90 deg turn about z; compare with the CSS normal mapping.
+    css = sensors.CoarseSunSensor(
+        np.zeros(3), quarter_z, np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 0.0]), 1.0, 1.0, 1e-6, 0.0, np.pi / 3,
+    )
+    assert np.allclose(np.abs(fov.boresight_body), [0.0, 1.0, 0.0], atol=1e-12)
+    assert np.allclose(fov.boresight_body, sensor_fov(css).boresight_body, atol=1e-12)
+
+    sat = SimpleNamespace(adcs=SimpleNamespace(sensors=[pair]))
+    # Sun along -body y (the back hemisphere), then the same Sun in eclipse.
+    active = _compute_sensor_active(
+        sat,
+        r_sc_km=np.zeros((2, 3)),
+        r_sun_km=np.array([[0.0, -1.5e8, 0.0], [0.0, -1.5e8, 0.0]]),
+        q_gcrs_body=np.tile([1.0, 0.0, 0.0, 0.0], (2, 1)),
+        shadow=np.array([1.0, 0.0]),
+    )
+    assert active is not None
+    assert active[:, 0].tolist() == [1.0, 0.0]
 
 
 def test_results_to_vizlog_and_sensor_active_state(tmp_path):

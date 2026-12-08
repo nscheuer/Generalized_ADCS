@@ -55,6 +55,18 @@ def sensor_fov(sensor: Any) -> Optional[SensorFOV]:
             boresight_body=boresight,
             fov_half_rad=float(sensor.fov_half_angle),
         )
+    if name == "CoarseSunSensorPair":
+        # Two opposed photodiodes along ``axis``: each sees a hemisphere, so
+        # the pair covers the whole sky (+axis lit side, -axis back side).
+        axis = np.asarray(sensor.axis, dtype=float)
+        a_norm = float(np.linalg.norm(axis))
+        if a_norm > 0.0:
+            axis = axis / a_norm
+        return SensorFOV(
+            boresight_body=R_bs @ axis,
+            fov_half_rad=float(np.pi / 2.0),
+            bidirectional=True,
+        )
     if name in ("FineSunSensor", "FineEarthSensor"):
         boresight = R_bs @ np.array([0.0, 0.0, 1.0])
         fov = np.asarray(sensor.fov_half_angles, dtype=float)

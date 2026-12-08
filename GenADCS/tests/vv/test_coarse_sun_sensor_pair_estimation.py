@@ -4,7 +4,7 @@ Setup after GenADCS 0.2.2's Clydespace 3U array: three pairs on the body axes
 with gain 0.3 and noise std 0.3e-3 (0.2.2's ``sun_eff`` and ``1e-3 * sun_eff``),
 plus a gyroscope and a magnetometer. The satellite spins at 3 mrad/s about its
 principal z axis in a sunlit LEO, and each filter starts 20 deg off. One pair
-carries a 0.03 bias, which the augmented MEKF estimates.
+carries a 0.03 bias, which the augmented MEKF, UKF and SRUKF estimate.
 
 The reference is the simulated truth: the attitude error and its normalised
 estimation error squared (NEES) are worked here with NumPy from the recorded
@@ -22,6 +22,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeMEKF,
     AttitudeSequentialUKF,
     AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     CoarseSunSensorPair,
@@ -47,17 +49,26 @@ _TILT = np.deg2rad(20.0)
 _TILT_AXIS = np.array([1.0, 1.0, 0.0]) / np.sqrt(2.0)
 _START = np.r_[np.cos(_TILT / 2.0), np.sin(_TILT / 2.0) * _TILT_AXIS]
 _P6 = np.diag([_TILT**2] * 3 + [1e-6] * 3)
-FILTERS = {
-    "MEKF": lambda: AttitudeMEKF(_START, RATE.copy(), _P6, 1e-12),
-    "SequentialUKF": lambda: AttitudeSequentialUKF(_START, RATE.copy(), _P6, 1e-12),
-    "AugmentedMEKF": lambda: AugmentedAttitudeMEKF(
+
+
+def _augmented(cls: Any) -> Any:
+    """Attitude, rate and one estimated pair bias (0.05 prior std)."""
+    return cls(
         _START,
         RATE.copy(),
         np.diag([_TILT**2] * 3 + [1e-6] * 3 + [0.05**2]),
         1e-12,
         sensor_bias_psd=1e-14,
         initial_sensor_bias=np.zeros(1),
-    ),
+    )
+
+
+FILTERS = {
+    "MEKF": lambda: AttitudeMEKF(_START, RATE.copy(), _P6, 1e-12),
+    "SequentialUKF": lambda: AttitudeSequentialUKF(_START, RATE.copy(), _P6, 1e-12),
+    "AugmentedMEKF": lambda: _augmented(AugmentedAttitudeMEKF),
+    "AugmentedUKF": lambda: _augmented(AugmentedAttitudeUKF),
+    "AugmentedSRUKF": lambda: _augmented(AugmentedAttitudeSRUKF),
 }
 
 
@@ -96,7 +107,7 @@ def _run(backend: str, name: str) -> dict[str, Any]:
         CoarseSunSensorPair(
             np.zeros(3), IDENTITY, IDENTITY, axis, 0.3, (3e-4) ** 2,
             TRUE_BIAS if k == 0 else 0.0,
-            estimate_bias=(k == 0 and name == "AugmentedMEKF"),
+            estimate_bias=(k == 0 and name.startswith("Augmented")),
         )
         for k, axis in enumerate(np.eye(3))
     ]
@@ -113,7 +124,7 @@ def _run(backend: str, name: str) -> dict[str, Any]:
         estimated_attitude=True,
         estimated_attitude_covariance=True,
         eclipse_state=True,
-        estimated_sensor_biases=name == "AugmentedMEKF",
+        estimated_sensor_biases=name.startswith("Augmented"),
     )
     result = GenADCS.simulate(
         sat,
@@ -147,6 +158,6 @@ def test_filters_converge_and_stay_consistent(backend: str, name: str) -> None:
     inside = np.mean((nees > CHI2_3_LOW) & (nees < CHI2_3_HIGH))
     assert inside > 0.85, f"{inside:.2f} of NEES samples inside the 95 % band"
     assert 1.0 < nees.mean() < 5.0, f"mean NEES {nees.mean():.2f} (3 dof)"
-    if name == "AugmentedMEKF":
+    if name.startswith("Augmented"):
         bias = np.asarray(fields["estimated_sensor_biases"])[-1, 0]
         assert bias == pytest.approx(TRUE_BIAS, abs=1e-3)

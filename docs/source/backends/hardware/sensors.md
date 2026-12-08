@@ -153,6 +153,7 @@ for both sides or a pair $(k_+, k_-)$.
   can estimate its bias (`estimate_bias=True`).
 
 ```python
+import numpy as np
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import CoarseSunSensorPair
 q = np.array([1.0, 0.0, 0.0, 0.0])
 pair = CoarseSunSensorPair(np.zeros(3), q, q, np.array([1.0, 0.0, 0.0]), (0.3, 0.2), 9e-8, 0.0)

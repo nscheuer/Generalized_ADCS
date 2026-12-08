@@ -217,6 +217,11 @@ def _compute_sensor_active(
                 ang_sun = float(np.arccos(np.clip(np.dot(b, sun_dir_body), -1.0, 1.0)))
                 if shadow[k] <= 0.0 or ang_sun > fov.fov_half_rad:
                     active[k, s_idx] = 0.0
+            elif name == "CoarseSunSensorPair":
+                # One of the two hemispheres always faces the Sun: only
+                # eclipse makes the pair inactive.
+                if shadow[k] <= 0.0:
+                    active[k, s_idx] = 0.0
             elif name in ("FineSunSensor", "FineEarthSensor"):
                 target_body = sun_dir_body if name == "FineSunSensor" else earth_dir_body
                 if name == "FineSunSensor" and shadow[k] <= 0.0:
