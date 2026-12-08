@@ -93,3 +93,178 @@ fn setters_preserve_valid_state_after_error() {
         assert_eq!(orbit.position.unwrap(), [1.0, 2.0, 3.0]);
     });
 }
+
+const MU: f64 = crate::orbital_state::EARTH_MU;
+const PI: f64 = std::f64::consts::PI;
+
+fn angle_error(actual: f64, expected: f64) -> f64 {
+    let d = (actual - expected).rem_euclid(2.0 * PI);
+    d.min(2.0 * PI - d)
+}
+
+fn close(actual: f64, expected: f64, rel: f64) -> bool {
+    (actual - expected).abs() <= rel * expected.abs()
+}
+
+fn norm(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[test]
+fn keplerian_to_cartesian_rejects_invalid_elements() {
+    use crate::orbital_state::keplerian_to_cartesian;
+    let a = 7.0e6;
+    assert!(keplerian_to_cartesian([a, -0.1, 0.0, 0.0, 0.0, 0.0], MU).is_err());
+    assert!(keplerian_to_cartesian([a, 1.0, 0.0, 0.0, 0.0, 0.0], MU).is_err());
+    assert!(keplerian_to_cartesian([-a, 2.0, 0.0, 0.0, 0.0, PI], MU).is_err());
+    assert!(keplerian_to_cartesian([a, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0).is_err());
+    let (r, v) = keplerian_to_cartesian([a, 0.01, 0.2, 0.3, 0.4, 0.5], MU).unwrap();
+    let rn = norm(r);
+    assert!(close(
+        v[0] * v[0] + v[1] * v[1] + v[2] * v[2],
+        MU * (2.0 / rn - 1.0 / a),
+        1e-13
+    ));
+    assert!(close(
+        rn,
+        a * (1.0 - 0.01 * 0.01) / (1.0 + 0.01 * 0.5f64.cos()),
+        1e-14
+    ));
+}
+
+#[test]
+fn cartesian_to_keplerian_closed_form_singular_orbits() {
+    use crate::orbital_state::cartesian_to_keplerian;
+    let a = 7.0e6;
+    let vc = (MU / a).sqrt();
+    for theta in [0.0, 0.7, 2.5, 4.0, 6.0f64] {
+        // Circular equatorial, prograde: true longitude from +x.
+        let k = cartesian_to_keplerian(
+            [a * theta.cos(), a * theta.sin(), 0.0],
+            [-vc * theta.sin(), vc * theta.cos(), 0.0],
+            MU,
+        )
+        .unwrap();
+        assert!(close(k[0], a, 1e-13) && k[1] < 1e-12);
+        assert!(k[2] == 0.0 && k[3] == 0.0 && k[4] == 0.0);
+        assert!(angle_error(k[5], theta) < 1e-12);
+        // Retrograde: true longitude measured clockwise.
+        let k = cartesian_to_keplerian(
+            [a * theta.cos(), -a * theta.sin(), 0.0],
+            [-vc * theta.sin(), -vc * theta.cos(), 0.0],
+            MU,
+        )
+        .unwrap();
+        assert!((k[2] - PI).abs() < 1e-15 && k[3] == 0.0 && k[4] == 0.0);
+        assert!(angle_error(k[5], theta) < 1e-12);
+    }
+    for u in [0.0, 0.4, 2.0, 5.5f64] {
+        // Polar circular, node on +x: true anomaly is the argument of latitude.
+        let k = cartesian_to_keplerian(
+            [a * u.cos(), 0.0, a * u.sin()],
+            [-vc * u.sin(), 0.0, vc * u.cos()],
+            MU,
+        )
+        .unwrap();
+        assert!(close(k[0], a, 1e-13) && k[1] < 1e-12);
+        assert!((k[2] - PI / 2.0).abs() < 1e-15 && k[3] == 0.0 && k[4] == 0.0);
+        assert!(angle_error(k[5], u) < 1e-12);
+    }
+    let (sma, ecc) = (8.0e6, 0.2);
+    let rp = sma * (1.0 - ecc);
+    let vp = (MU / (sma * (1.0 - ecc * ecc))).sqrt() * (1.0 + ecc);
+    for varpi in [0.0, 1.0, 3.5f64] {
+        // Elliptic equatorial at periapsis: argp is the longitude of periapsis.
+        let k = cartesian_to_keplerian(
+            [rp * varpi.cos(), rp * varpi.sin(), 0.0],
+            [-vp * varpi.sin(), vp * varpi.cos(), 0.0],
+            MU,
+        )
+        .unwrap();
+        assert!(close(k[0], sma, 1e-13) && close(k[1], ecc, 1e-13));
+        assert!(k[2] == 0.0 && k[3] == 0.0);
+        assert!(angle_error(k[4], varpi) < 1e-12 && angle_error(k[5], 0.0) < 1e-12);
+        let k = cartesian_to_keplerian(
+            [rp * varpi.cos(), -rp * varpi.sin(), 0.0],
+            [-vp * varpi.sin(), -vp * varpi.cos(), 0.0],
+            MU,
+        )
+        .unwrap();
+        assert!((k[2] - PI).abs() < 1e-15 && k[3] == 0.0);
+        assert!(angle_error(k[4], varpi) < 1e-12 && angle_error(k[5], 0.0) < 1e-12);
+    }
+}
+
+#[test]
+fn cartesian_to_keplerian_general_orbit_and_rejections() {
+    use crate::orbital_state::cartesian_to_keplerian;
+    let r = [6.8e6, 1.2e6, -0.9e6];
+    let v = [-1.1e3, 6.9e3, 2.3e3];
+    let k = cartesian_to_keplerian(r, v, MU).unwrap();
+    let h = cross3(r, v);
+    let (rn, hn) = (norm(r), norm(h));
+    let v2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    assert!(close(k[0], 1.0 / (2.0 / rn - v2 / MU), 1e-13));
+    assert!(close(k[1], (1.0 - hn * hn / (MU * k[0])).sqrt(), 1e-12));
+    assert!((k[2] - (h[2] / hn).acos()).abs() < 1e-14);
+    assert!(close(rn, hn * hn / MU / (1.0 + k[1] * k[5].cos()), 1e-12));
+    let rdotv = r[0] * v[0] + r[1] * v[1] + r[2] * v[2];
+    assert_eq!(rdotv > 0.0, k[5] > 0.0 && k[5] < PI);
+
+    let rx = [7e6, 0.0, 0.0];
+    let err = |r: [f64; 3], v: [f64; 3], mu: f64| cartesian_to_keplerian(r, v, mu).unwrap_err();
+    assert!(err(rx, [3e3, 0.0, 0.0], MU).contains("radial state"));
+    assert!(err(rx, [0.0, (2.0 * MU / 7e6).sqrt(), 0.0], MU).contains("bound orbit"));
+    assert!(err(rx, [0.0, 1.2e4, 0.0], MU).contains("bound orbit"));
+    assert!(err([0.0; 3], [0.0, 7.5e3, 0.0], MU).contains("position must be nonzero"));
+    for mu in [0.0, -MU, f64::NAN] {
+        assert!(err(rx, [0.0, 7.5e3, 0.0], mu).contains("gravitational parameter"));
+    }
+}
+
+#[test]
+fn keplerian_round_trip_and_custom_mu() {
+    let elements = [7.2e6, 0.3, 1.1, 4.0, 2.2, 5.9];
+    let orbit = crate::orbital_state::OrbitalState::new_keplerian(elements, 2451545.0).unwrap();
+    let out = orbit.keplerian(MU).unwrap();
+    assert!(close(out[0], elements[0], 1e-12) && close(out[1], elements[1], 1e-12));
+    for k in 2..6 {
+        assert!(angle_error(out[k], elements[k]) < 1e-10);
+    }
+    let a = 7.0e6;
+    let circular = crate::orbital_state::OrbitalState::new_cartesian(
+        Some([a, 0.0, 0.0]),
+        Some([0.0, (MU / a).sqrt(), 0.0]),
+        2451545.0,
+    )
+    .unwrap();
+    assert!(close(
+        circular.keplerian(4.0 * MU).unwrap()[0],
+        a / 1.75,
+        1e-13
+    ));
+}
+
+#[test]
+fn to_keplerian_python_method() {
+    Python::with_gil(|py| {
+        let orbit =
+            OrbitalState::from_keplerian(py, 7.2e6, 0.3, 1.1, 4.0, 2.2, 5.9, 1.0, None).unwrap();
+        let (a, e, _, _, _, nu) = orbit.to_keplerian(MU).unwrap();
+        assert!(close(a, 7.2e6, 1e-12) && close(e, 0.3, 1e-12));
+        assert!(angle_error(nu, 5.9) < 1e-10);
+        let p = vec![7e6, 0.0, 0.0].into_py(py);
+        let v = vec![3e3, 0.0, 0.0].into_py(py);
+        let radial =
+            OrbitalState::from_cartesian(py, p.as_ref(py), v.as_ref(py), 1.0, None).unwrap();
+        assert!(radial.to_keplerian(MU).is_err());
+    });
+}
