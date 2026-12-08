@@ -208,7 +208,7 @@ cholupdate(const Eigen::Matrix<double, N, N> &s_mat,
 template <int Rows, int Cols>
 inline Eigen::Matrix<double, Cols, Cols>
 qr_lower_triangular(const Eigen::Matrix<double, Rows, Cols> &compound) {
-  Eigen::HouseholderQR<Eigen::Matrix<double, Rows, Cols>> qr(compound);
+  Eigen::HouseholderQR<Eigen::MatrixXd> qr(compound);
   const Eigen::Matrix<double, Cols, Cols> r =
       qr.matrixQR()
           .template topLeftCorner<Cols, Cols>()
