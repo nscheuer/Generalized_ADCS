@@ -10,6 +10,8 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    env:
+      SCCACHE_GHA_ENABLED: 'on'
     steps:
     - uses: actions/checkout@v4
       with:
@@ -27,11 +29,39 @@ jobs:
         pip install -r requirements.txt
         pip install --no-deps -e .
         pip install -r docs/requirements.txt
+    # The Python module pages have C++ and Rust tabs that autodoc the compiled
+    # extensions, so build both backends first; without them every C++/Rust
+    # tab is an import failure, and -W below fails the build.
+    - uses: mozilla-actions/sccache-action@v0.0.11
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-${{ runner.os }}-${{ hashFiles('GenADCS/backends/rust/Cargo.lock') }}
+    - name: Build C++ extensions
+      run: |
+        python -m pip install --upgrade cmake ninja pybind11
+        cmake -S GenADCS/backends/cpp -B build/docs-cpp -G Ninja \
+          -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+          -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+        cmake --build build/docs-cpp --parallel "$(nproc)"
+    - name: Build Rust extensions
+      env:
+        PYO3_PYTHON: python
+        RUSTC_WRAPPER: sccache
+      run: |
+        export CARGO_BUILD_JOBS="$(nproc)"
+        bash GenADCS/backends/rust/build_extensions.sh
     - name: Build HTML documentation
       # The latest documentation goes to the site root, so existing URLs (and
-      # the /ssc26/ poster QR codes) keep working.
+      # the /ssc26/ poster QR codes) keep working. -W turns every warning into
+      # an error; --keep-going still reports all of them in one run.
       run: |
-        sphinx-build -b html --keep-going -d _build/doctrees docs/source _build/html
+        sphinx-build -b html -W --keep-going -d _build/doctrees docs/source _build/html
     - name: Build the documentation of each release
       # Every tag vX.Y.Z is built from its own docs source into _build/html/vX.Y.Z/,
       # and _build/html/versions.json feeds the version switcher. Only on main,

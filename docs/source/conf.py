@@ -55,7 +55,7 @@ napoleon_google_docstring = True
 napoleon_numpy_docstring = True
 
 templates_path = ['_templates']
-exclude_patterns = ['tutorials/**', 'release_notes/**', 'ADCS.rst', 'ADCS.*.rst']
+exclude_patterns = ['tutorials/**', 'release_notes/**', 'ADCS.rst', 'ADCS.*.rst', 'api/**']
 
 html_theme = 'furo'
 html_title = 'Generalized ADCS'

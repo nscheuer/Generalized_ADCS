@@ -116,6 +116,8 @@ exclude = ["GenADCS.tests*", "GenADCS.examples*"]
 testpaths = ["GenADCS/tests"]
 markers = [
     "local: requires locally installed or downloaded tools and is excluded from CI",
+    "lessons: runs every lesson script on every backend (slow); opt in with -m lessons",
+    "xdist_group: keep tests on one pytest-xdist worker with --dist loadgroup (registered here for runs without xdist)",
 ]
 norecursedirs = [
     ".git",
@@ -123,7 +125,7 @@ norecursedirs = [
     "venv",
 ]
 addopts = [
-    "-m", "not local",
+    "-m", "not local and not lessons",
     "-ra",
     "--tb=short",
     "--durations=15",
