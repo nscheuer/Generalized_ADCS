@@ -34,6 +34,18 @@ jobs:
     with:
       runner: ${{ matrix.os }}
 
+  docs:
+    name: Docs
+    # Reuses the ubuntu-latest C++ and Rust extensions uploaded by the jobs
+    # above instead of compiling them again. Runs even if another OS failed;
+    # if the ubuntu build failed, the artifact download fails the job.
+    needs: [cpp, rust]
+    if: ${{ !cancelled() }}
+    # The deploy to GitHub Pages (main only) pushes to gh-pages.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/sphinx.yml
+
   python:
     name: Python / ${{ matrix.os }}
     needs: [cpp, rust]
