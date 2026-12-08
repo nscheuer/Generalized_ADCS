@@ -70,3 +70,15 @@ def test_ephemeris_reference_survives_original_owner_destruction(backend: Any) -
     cached = orbit.sun_position
     gc.collect()
     assert orbit.sun_position is cached
+
+
+def test_to_keplerian_returns_python_floats_and_maps_errors(backend: Any) -> None:
+    orbit = backend.OrbitalState.from_keplerian(7.2e6, 0.3, 1.1, 4.0, 2.2, 5.9, 2451545.0)
+    elements = orbit.to_keplerian(mu=3.986004418e14)
+    assert isinstance(elements, tuple) and len(elements) == 6
+    assert all(type(value) is float for value in elements)
+    radial = backend.OrbitalState.from_cartesian([7e6, 0, 0], [3e3, 0, 0], 2451545.0)
+    with pytest.raises(ValueError, match="radial state"):
+        radial.to_keplerian()
+    with pytest.raises(TypeError):
+        orbit.to_keplerian(3.986004418e14)
