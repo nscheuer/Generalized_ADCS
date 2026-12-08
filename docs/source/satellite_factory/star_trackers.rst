@@ -3,9 +3,11 @@ Star Trackers
 
 Both 0.2.2 tracker kinds (vector and quaternion output) build a 3.0
 ``AutonomousStarTracker``: 3x3 small-angle noise in the tracker frame, with
-the boresight on sensor +Z, and an exclusion cone for the Sun and Earth set
-to the 0.2.2 Sun exclusion angle. 3.0 has no star catalogue yet, so the
-star-field FOV and minimum star count are not modelled.
+the boresight on sensor +Z, and an exclusion cone set to the 0.2.2 Sun
+exclusion angle. The cone blocks both the Sun and the Earth; 0.2.2 excluded
+only the Sun, plus an optional Moon. 3.0 has no star catalogue yet, so the
+star-field FOV and minimum star count are accepted, in their 0.2.2 argument
+positions, and not modelled.
 
 Tier Legend
 -----------

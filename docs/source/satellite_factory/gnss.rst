@@ -4,6 +4,11 @@ GNSS
 The 0.2.2 GPS receiver preset builds a 3.0 ``GNSS`` sensor (position and
 velocity with a 6x6 noise covariance).
 
+Differs from 0.2.2: 0.2.2's GPS worked in km and km/s and reported in ECEF,
+so its default bias, random-walk and noise numbers meant kilometre-level
+errors. The 3.0 ``GNSS`` sensor works in m and m/s in the inertial frame, and
+the preset reads the same numbers in those units.
+
 Tier Legend
 -----------
 

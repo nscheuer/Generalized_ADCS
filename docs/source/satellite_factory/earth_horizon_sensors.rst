@@ -1,6 +1,10 @@
 Earth Horizon Sensors
 =====================
 
+0.2.2's ``EarthHorizonSensor`` becomes 3.0's two-axis ``FineEarthSensor``.
+The 0.2.2 half-cone field of view becomes per-axis half angles
+``(fov, fov)``, so the field of view is square rather than round.
+
 Tier Legend
 -----------
 
