@@ -74,6 +74,8 @@ fn spec(kind: usize, offset: usize) -> SensorSpec {
         saturation: 100.0,
         sensitivity: 0.,
         std: 0.,
+        albedo: 0.,
+        earth_radius: 6_378_137.0,
     }
 }
 

@@ -2,7 +2,7 @@
 use super::{
     sensor_kernels as k,
     simulation_sampling::{
-        advance_biases, scaled_bias, EstimateState, SensorSpec, SimulationSampler, SENSOR_CLASSES,
+        advance_biases, earthshine, scaled_bias, EstimateState, SensorSpec, SimulationSampler, SENSOR_CLASSES,
         SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
@@ -87,6 +87,8 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         saturation: f64::INFINITY,
         sensitivity: 0.,
         std: 0.,
+        albedo: 0.,
+        earth_radius: 6378137.0, // WGS84, as CoarseSunSensor
     };
     // The truth bias model, when the sensor has one; `bias` stays the
     // current value read below, which is also what the estimator is told.
@@ -122,6 +124,11 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         c.bias[0] = s.getattr("bias")?.extract()?;
         c.sensitivity = s.getattr("sensitivity")?.extract()?;
         c.std = s.getattr("noise_std")?.extract()?;
+        // Earthshine is optional; sensors saved before it existed have none.
+        if s.hasattr("albedo")? {
+            c.albedo = s.getattr("albedo")?.extract()?;
+            c.earth_radius = s.getattr("earth_radius")?.extract()?;
+        }
     } else {
         let l: Vec<Vec<f64>> = s
             .getattr("noise_cholesky")?
@@ -888,7 +895,7 @@ pub fn sample_sensors(
                             )
                             .to_vec(),
                             2 => k::star_tracker_measurement(q, ori, mis, l, noisy, z).to_vec(),
-                            3 => vec![k::scalar_sun_measurement(
+                            3 => vec![k::scalar_sun_measurement_with_earthshine(
                                 sun_dir,
                                 q,
                                 ori,
@@ -901,6 +908,7 @@ pub fn sample_sensors(
                                 noisy,
                                 noisy,
                                 Some(draw[0]),
+                                earthshine(s, q, sun, pos),
                             )],
                             4 | 5 => k::fine_direction_measurement(
                                 if kind == 4 { sun } else { earth },

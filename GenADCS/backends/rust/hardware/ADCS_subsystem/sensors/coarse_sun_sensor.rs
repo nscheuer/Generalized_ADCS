@@ -1,4 +1,14 @@
 //! Rust-native photodiode coarse Sun sensor.
+//!
+//! With `albedo` > 0 the reading also sees earthshine, a (R/|r|)^2
+//! max(r_hat . s_hat_earth, 0) times the cosine law towards nadir: a
+//! Lambertian Earth seen as a point at the sub-satellite point, as in
+//! GenADCS 0.2.2 (full model: Bhanderi and Bak, AIAA GNC 2005,
+//! doi:10.2514/6.2005-6465; global albedo about 0.3: Stephens et al., Rev.
+//! Geophys. 2015, doi:10.1002/2014RG000449). The `*_at` methods take the
+//! satellite position (inertial, m) and add it; `sun` must then be the full
+//! satellite-to-Sun vector in metres. `albedo` = 0 (the default) is the
+//! plain cosine law.
 
 use super::bias_model;
 use super::kernels::{self, Mat3, Vec3};
@@ -19,7 +29,14 @@ pub struct CoarseSunSensor {
     pub fov_half_angle: f64,
     pub enabled: bool,
     pub estimate_bias: bool,
+    /// Bond albedo of the Earth for the earthshine term; 0 turns it off.
+    pub albedo: f64,
+    /// Earth radius in metres for the earthshine term.
+    pub earth_radius: f64,
 }
+
+/// WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
+pub const EARTH_RADIUS_M: f64 = 6378137.0;
 
 impl CoarseSunSensor {
     pub fn new(
@@ -57,7 +74,182 @@ impl CoarseSunSensor {
             fov_half_angle,
             enabled: true,
             estimate_bias: false,
+            albedo: 0.,
+            earth_radius: EARTH_RADIUS_M,
         })
+    }
+    /// The sensor with earthshine: albedo finite and >= 0, earth_radius
+    /// finite and > 0.
+    pub fn with_earthshine(mut self, albedo: f64, earth_radius: f64) -> Result<Self, &'static str> {
+        self.set_earthshine(albedo, earth_radius)?;
+        Ok(self)
+    }
+    /// Validated setter for the earthshine parameters.
+    pub fn set_earthshine(&mut self, albedo: f64, earth_radius: f64) -> Result<(), &'static str> {
+        if !albedo.is_finite() || albedo < 0. {
+            return Err("albedo must be finite and non-negative");
+        }
+        if !earth_radius.is_finite() || earth_radius <= 0. {
+            return Err("earth_radius must be finite and positive");
+        }
+        self.albedo = albedo;
+        self.earth_radius = earth_radius;
+        Ok(())
+    }
+    fn sun_from_earth(&self, sun: Vec3, position: Vec3) -> Result<Vec3, &'static str> {
+        if dot(sun, sun) <= dot(position, position) {
+            return Err("with position, sun must be the satellite-to-Sun vector in metres");
+        }
+        Ok([
+            sun[0] + position[0],
+            sun[1] + position[1],
+            sun[2] + position[2],
+        ])
+    }
+    /// Bias- and noise-free earthshine term alone, ignoring eclipse.
+    pub fn earthshine_measurement(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        position: Vec3,
+    ) -> Result<f64, &'static str> {
+        if self.albedo == 0. {
+            return Ok(0.);
+        }
+        Ok(kernels::earthshine_measurement(
+            self.sun_from_earth(sun, position)?,
+            position,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.normal,
+            self.sensitivity,
+            self.albedo,
+            self.earth_radius,
+        ))
+    }
+    pub fn noiseless_biasfree_measurement_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        position: Vec3,
+    ) -> Result<f64, &'static str> {
+        let e = self.earthshine_measurement(sun, attitude, position)?;
+        Ok(self.measure_with(sun, attitude, false, false, None, e))
+    }
+    pub fn noiseless_biased_measurement_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        position: Vec3,
+    ) -> Result<f64, &'static str> {
+        let e = self.earthshine_measurement(sun, attitude, position)?;
+        Ok(self.measure_with(sun, attitude, true, false, None, e))
+    }
+    pub fn noisy_biasfree_measurement_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        position: Vec3,
+    ) -> Result<f64, &'static str> {
+        let e = self.earthshine_measurement(sun, attitude, position)?;
+        Ok(self.measure_with(sun, attitude, false, true, Some(next_noise()), e))
+    }
+    pub fn noisy_biased_measurement_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        position: Vec3,
+    ) -> Result<f64, &'static str> {
+        let e = self.earthshine_measurement(sun, attitude, position)?;
+        Ok(self.measure_with(sun, attitude, true, true, Some(next_noise()), e))
+    }
+    pub fn jacobian_relative_quaternion_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        delta: [f64; 4],
+        position: Vec3,
+    ) -> Result<Vec3, &'static str> {
+        self.jacobian_at(sun, attitude, Parameter::Quaternion(delta), position)
+    }
+    pub fn jacobian_relative_mrp_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        delta: Vec3,
+        position: Vec3,
+    ) -> Result<Vec3, &'static str> {
+        self.jacobian_at(sun, attitude, Parameter::Mrp(delta), position)
+    }
+    pub fn jacobian_relative_angle_vector_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        delta: Vec3,
+        position: Vec3,
+    ) -> Result<Vec3, &'static str> {
+        self.jacobian_at(sun, attitude, Parameter::Angle(delta), position)
+    }
+    /// Cosine-law Jacobian plus the earthshine term through the nadir
+    /// direction, which is the only attitude-dependent part; zero unless the
+    /// sensor faces the Earth.
+    fn jacobian_at(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        param: Parameter,
+        position: Vec3,
+    ) -> Result<Vec3, &'static str> {
+        let mut row = coarse_attitude_jacobian(
+            sun,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.normal,
+            self.sensitivity,
+            param,
+        );
+        if self.albedo == 0. {
+            return Ok(row);
+        }
+        let factor = kernels::earthshine_scale(
+            self.sun_from_earth(sun, position)?,
+            position,
+            self.albedo,
+            self.earth_radius,
+        );
+        let nadir = position.map(|x| -x);
+        let facing = kernels::scalar_sun_measurement(
+            nadir,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.normal,
+            self.sensitivity,
+            0.,
+            0.,
+            f64::INFINITY,
+            false,
+            false,
+            None,
+        ) > 0.;
+        if factor == 0. || !facing {
+            return Ok(row);
+        }
+        let extra = coarse_attitude_jacobian(
+            nadir,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.normal,
+            self.sensitivity,
+            param,
+        );
+        for i in 0..3 {
+            row[i] += factor * extra[i];
+        }
+        Ok(row)
     }
     /// Replace the constant bias by a model (drift, random walk, bounds, scale
     /// factor). A scalar model is repeated per axis; `bias` becomes its value.
@@ -104,9 +296,20 @@ impl CoarseSunSensor {
         noise: bool,
         draw: Option<f64>,
     ) -> f64 {
+        self.measure_with(sun, attitude, bias, noise, draw, 0.)
+    }
+    fn measure_with(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        bias: bool,
+        noise: bool,
+        draw: Option<f64>,
+        earthshine: f64,
+    ) -> f64 {
         let applied = if bias {
             bias_model::effective(&self.bias_model, [self.bias], || {
-                [kernels::scalar_sun_measurement(
+                [kernels::scalar_sun_measurement_with_earthshine(
                     sun,
                     attitude,
                     self.orientation,
@@ -119,12 +322,13 @@ impl CoarseSunSensor {
                     false,
                     false,
                     None,
+                    earthshine,
                 )]
             })[0]
         } else {
             self.bias
         };
-        kernels::scalar_sun_measurement(
+        kernels::scalar_sun_measurement_with_earthshine(
             sun,
             attitude,
             self.orientation,
@@ -137,6 +341,7 @@ impl CoarseSunSensor {
             bias,
             noise,
             draw,
+            earthshine,
         )
     }
     pub fn jacobian_bias(&self) -> f64 {
@@ -213,6 +418,7 @@ impl CoarseSunSensor {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Parameter {
     Quaternion([f64; 4]),
     Mrp(Vec3),
