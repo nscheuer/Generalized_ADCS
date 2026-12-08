@@ -82,7 +82,7 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
         Some(runtime.inertia),
     )
     .unwrap();
-    let mut sampler = SimulationSampler::new(Vec::new(), [0; 8], None, EPOCH_JD, 0, false);
+    let mut sampler = SimulationSampler::new(Vec::new(), [0; 9], None, EPOCH_JD, 0, false);
     let dt_obc = DT * obc.N as f64;
     let mut ctx = ControlLoopContext::new(
         true,

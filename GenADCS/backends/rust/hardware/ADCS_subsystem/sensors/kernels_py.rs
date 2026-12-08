@@ -350,6 +350,75 @@ fn coarse_sun_information(
     )
 }
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature=(sun_inertial, attitude, orientation, misalignment, axis, sensitivity_positive, sensitivity_negative, bias, noise_std, with_bias, with_noise, noise_draw=None))]
+fn sun_pair_measurement(
+    py: Python<'_>,
+    sun_inertial: &PyAny,
+    attitude: &PyAny,
+    orientation: &PyAny,
+    misalignment: &PyAny,
+    axis: &PyAny,
+    sensitivity_positive: f64,
+    sensitivity_negative: f64,
+    bias: f64,
+    noise_std: f64,
+    with_bias: bool,
+    with_noise: bool,
+    noise_draw: Option<f64>,
+) -> PyResult<f64> {
+    Ok(k::sun_pair_measurement(
+        arr(py, sun_inertial)?,
+        arr(py, attitude)?,
+        arr(py, orientation)?,
+        arr(py, misalignment)?,
+        arr(py, axis)?,
+        sensitivity_positive,
+        sensitivity_negative,
+        bias,
+        noise_std,
+        with_bias,
+        with_noise,
+        noise_draw,
+    ))
+}
+#[pyfunction]
+fn sun_pair_available(
+    py: Python<'_>,
+    sun_inertial: &PyAny,
+    enabled: bool,
+    sun_visible: bool,
+) -> PyResult<bool> {
+    Ok(k::sun_pair_available(arr(py, sun_inertial)?, enabled, sun_visible))
+}
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn sun_pair_information(
+    py: Python<'_>,
+    sun_inertial: &PyAny,
+    attitude: &PyAny,
+    orientation: &PyAny,
+    misalignment: &PyAny,
+    axis: &PyAny,
+    sensitivity_positive: f64,
+    sensitivity_negative: f64,
+    noise_variance: f64,
+) -> PyResult<PyObject> {
+    out(
+        py,
+        k::sun_pair_information(
+            arr(py, sun_inertial)?,
+            arr(py, attitude)?,
+            arr(py, orientation)?,
+            arr(py, misalignment)?,
+            arr(py, axis)?,
+            sensitivity_positive,
+            sensitivity_negative,
+            noise_variance,
+        ),
+    )
+}
+#[pyfunction]
 fn fine_direction_available(
     py: Python<'_>,
     direction_inertial: &PyAny,
@@ -388,6 +457,9 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(magnetometer_information, module)?)?;
     module.add_function(wrap_pyfunction!(coarse_sun_available, module)?)?;
     module.add_function(wrap_pyfunction!(coarse_sun_information, module)?)?;
+    module.add_function(wrap_pyfunction!(sun_pair_measurement, module)?)?;
+    module.add_function(wrap_pyfunction!(sun_pair_available, module)?)?;
+    module.add_function(wrap_pyfunction!(sun_pair_information, module)?)?;
     module.add_function(wrap_pyfunction!(fine_direction_available, module)?)?;
     Ok(())
 }

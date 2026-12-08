@@ -18,10 +18,10 @@ pub struct DirectionCorrection<const N: usize> {
     pub width: usize,
 }
 
-/// Predict the measurement of direction sensor `index` (codes 1, 3, 4, 5) at attitude `q`.
+/// Predict the measurement of direction sensor `index` (codes 1, 3, 4, 5, 8) at attitude `q`.
 ///
 /// Returns a 3-element array with valid entries in `0..width` (`width` = 3 for code 1,
-/// 1 for code 3, 2 for codes 4 and 5). Unavailable fine sensors return `f64::NAN`.
+/// 1 for codes 3 and 8, 2 for codes 4 and 5). Unavailable fine sensors return `f64::NAN`.
 pub fn direction_prediction(
     config: &SensorConfig,
     index: usize,
@@ -72,6 +72,19 @@ pub fn direction_prediction(
                 .max(0.0)
                 .min(sat);
             Ok((1, [val, 0.0, 0.0]))
+        }
+        8 => {
+            // Coarse Sun sensor pair: the signed cosine with the lit
+            // hemisphere's gain, never clipped. The first scalar holds the
+            // negative-hemisphere gain (a pair has no saturation).
+            let normal = config
+                .normal
+                .get(index)
+                .copied()
+                .unwrap_or([0.0, 0.0, 1.0]);
+            let projection = dot3(normal, unit3(direction));
+            let gain = if projection > 0.0 { scalars[1] } else { scalars[0] };
+            Ok((1, [gain * projection + bias[0], 0.0, 0.0]))
         }
         4 | 5 => {
             let angle_x = direction[0].atan2(direction[2]);
@@ -147,7 +160,7 @@ pub fn correct_direction<const N: usize>(
     }
 
     let mut r_mat = [[0.0; 3]; 3];
-    if code == 3 {
+    if matches!(code, 3 | 8) {
         let noise_std = config.scalars.get(index).map(|s| s[2]).unwrap_or(0.0);
         r_mat[0][0] = noise_std * noise_std;
     } else {

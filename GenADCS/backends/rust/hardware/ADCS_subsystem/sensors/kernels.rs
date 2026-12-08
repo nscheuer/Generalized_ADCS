@@ -264,6 +264,126 @@ pub fn coarse_sun_information(
         std::array::from_fn(|j| sensitivity * sensitivity / variance * d[i] * d[j])
     })
 }
+/// Signed cosine law of two opposed coarse Sun sensors along `axis`:
+/// k (a . s) + bias + noise with the lit hemisphere's gain k
+/// (`sensitivity_positive` when a . s > 0). Nothing is clipped. Markley and
+/// Crassidis, Fundamentals of Spacecraft Attitude Determination and Control,
+/// Springer, 2014, Ch. 4, doi:10.1007/978-1-4939-0802-8.
+#[allow(clippy::too_many_arguments)]
+pub fn sun_pair_measurement(
+    sun: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    axis: Vec3,
+    sensitivity_positive: f64,
+    sensitivity_negative: f64,
+    bias: f64,
+    noise_std: f64,
+    with_bias: bool,
+    with_noise: bool,
+    draw: Option<f64>,
+) -> f64 {
+    let sun_norm = dot(sun, sun).sqrt();
+    let mut out = if sun_norm > 0. {
+        let axis_body = mul3v(transpose(mounting(orientation, misalignment)), axis);
+        let projection = dot(axis_body, rotate(attitude, sun)) / sun_norm;
+        (if projection > 0. {
+            sensitivity_positive
+        } else {
+            sensitivity_negative
+        }) * projection
+    } else {
+        0.
+    };
+    if with_bias {
+        out += bias
+    }
+    if with_noise {
+        out += noise_std * draw.unwrap_or_else(|| normals3(0, 0)[0])
+    }
+    out
+}
+/// Attitude Jacobian of the pair reading. `delta` is a quaternion (kind 0),
+/// an MRP (1) or an angle vector (2); the gain of the hemisphere lit at the
+/// perturbed attitude is held constant.
+#[allow(clippy::too_many_arguments)]
+pub fn sun_pair_attitude_jacobian(
+    sun: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    axis: Vec3,
+    sensitivity_positive: f64,
+    sensitivity_negative: f64,
+    delta: &[f64],
+    kind: usize,
+) -> Vec3 {
+    let sun_norm = dot(sun, sun).sqrt();
+    if sun_norm <= 0. {
+        return [0.; 3];
+    }
+    let body = rotate(attitude, sun.map(|x| x / sun_norm));
+    let d = [delta[0], delta[1], delta[2]];
+    let (perturbation, jacobian) = match kind {
+        0 => {
+            let q = [delta[0], delta[1], delta[2], delta[3]];
+            (q, attitude_vector_jacobian_quaternion(body, q))
+        }
+        1 => {
+            let square = dot(d, d);
+            let den = 1. + square;
+            (
+                [(1. - square) / den, 2. * d[0] / den, 2. * d[1] / den, 2. * d[2] / den],
+                attitude_vector_jacobian_mrp(body, d),
+            )
+        }
+        _ => {
+            let t = dot(d, d).sqrt();
+            let h = if t < 1e-14 { 0.5 } else { (t / 2.).sin() / t };
+            (
+                [(t / 2.).cos(), h * d[0], h * d[1], h * d[2]],
+                attitude_vector_jacobian_angle(body, d),
+            )
+        }
+    };
+    let axis_body = mul3v(transpose(mounting(orientation, misalignment)), axis);
+    let gain = if dot(axis_body, rotate(perturbation, body)) > 0. {
+        sensitivity_positive
+    } else {
+        sensitivity_negative
+    };
+    std::array::from_fn(|j| gain * (0..3).map(|i| axis_body[i] * jacobian[i][j]).sum::<f64>())
+}
+/// A pair sees the whole sphere: it reads whenever the Sun is visible.
+pub fn sun_pair_available(sun: Vec3, enabled: bool, visible: bool) -> bool {
+    enabled && visible && dot(sun, sun) > 0.
+}
+/// Attitude Fisher information k^2 / var (a x s)(a x s)^T of the lit hemisphere.
+#[allow(clippy::too_many_arguments)]
+pub fn sun_pair_information(
+    sun: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    axis: Vec3,
+    sensitivity_positive: f64,
+    sensitivity_negative: f64,
+    variance: f64,
+) -> Mat3 {
+    let lit = sun_pair_measurement(
+        sun, attitude, orientation, misalignment, axis, 1., 1., 0., 0., false, false, None,
+    ) > 0.;
+    coarse_sun_information(
+        sun,
+        attitude,
+        orientation,
+        misalignment,
+        axis,
+        if lit { sensitivity_positive } else { sensitivity_negative },
+        variance,
+    )
+}
 pub fn fine_direction_available(
     direction: Vec3,
     attitude: [f64; 4],

@@ -99,7 +99,7 @@ fn magnetometer_sampler() -> SimulationSampler {
         sensitivity: 0.0,
         std: 0.0,
     };
-    let mut counts = [0; 8];
+    let mut counts = [0; 9];
     counts[1] = 3;
     SimulationSampler::new(vec![spec], counts, None, EPOCH_JD, 0, false)
 }

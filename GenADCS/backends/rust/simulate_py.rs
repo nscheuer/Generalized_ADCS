@@ -383,6 +383,7 @@ pub fn simulate(
             "fine_earth_sensor",
             "gnss",
             "accelerometer",
+            "coarse_sun_sensor_pair",
         ] {
             for suffix in ["clean", "reading"] {
                 selected.set_item(format!("{name}_{suffix}"), empty)?;

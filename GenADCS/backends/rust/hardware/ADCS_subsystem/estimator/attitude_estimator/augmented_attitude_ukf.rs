@@ -885,13 +885,13 @@ pub fn step_augmented_ukf(
 
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || !(0..=5).contains(&kind) {
+        if !sensor_config.enabled[i] || !matches!(kind, 0..=5 | 8) {
             continue;
         }
         let obs_width = match kind {
             2 => 4,
             0 | 1 => 3,
-            3 => 1,
+            3 | 8 => 1,
             _ => 2,
         };
         let off = sensor_config.offsets[i];
@@ -902,7 +902,7 @@ pub fn step_augmented_ukf(
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) && sensor_config.reference.get(i).is_none() {
+        if matches!(kind, 1 | 3 | 4 | 5 | 8) && sensor_config.reference.get(i).is_none() {
             continue;
         }
 

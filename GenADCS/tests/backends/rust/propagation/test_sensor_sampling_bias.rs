@@ -92,7 +92,7 @@ fn run(seed: u64, with_gnss: bool, disable_drifting: bool) -> Vec<Vec<f64>> {
         walking.bias_std[..3].fill(SIGMA);
         specs.push(walking);
     }
-    let mut counts = [0; 8];
+    let mut counts = [0; 9];
     counts[0] = 3 * (WALKS + 2);
     if with_gnss {
         let mut gnss = spec(6, 0);

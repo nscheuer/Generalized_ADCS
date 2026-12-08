@@ -2,7 +2,7 @@
 
 use super::{sensor_kernels as k, Runtime};
 
-pub const SENSOR_NAMES: [&str; 8] = [
+pub const SENSOR_NAMES: [&str; 9] = [
     "gyroscope",
     "magnetometer",
     "autonomous_star_tracker",
@@ -11,9 +11,10 @@ pub const SENSOR_NAMES: [&str; 8] = [
     "fine_earth_sensor",
     "gnss",
     "accelerometer",
+    "coarse_sun_sensor_pair",
 ];
 
-pub const SENSOR_CLASSES: [&str; 8] = [
+pub const SENSOR_CLASSES: [&str; 9] = [
     "Gyroscope",
     "Magnetometer",
     "AutonomousStarTracker",
@@ -22,9 +23,10 @@ pub const SENSOR_CLASSES: [&str; 8] = [
     "FineEarthSensor",
     "GNSS",
     "Accelerometer",
+    "CoarseSunSensorPair",
 ];
 
-pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
+pub const SENSOR_WIDTH: [usize; 9] = [3, 3, 4, 1, 2, 2, 6, 3, 1];
 
 #[derive(Clone, Debug)]
 pub struct SensorSpec {
@@ -44,6 +46,8 @@ pub struct SensorSpec {
     pub chol: [[f64; 6]; 6],
     pub normal: [f64; 3],
     pub fov: [f64; 2],
+    /// A coarse Sun sensor pair (kind 8) has no saturation: this slot holds
+    /// its negative-hemisphere sensitivity and `sensitivity` the positive one.
     pub saturation: f64,
     pub sensitivity: f64,
     pub std: f64,
@@ -139,6 +143,22 @@ pub(super) fn scaled_bias(
                 0.0,
                 s.std,
                 f64::INFINITY,
+                false,
+                false,
+                None,
+            )
+        }
+        8 => {
+            ideal[0] = k::sun_pair_measurement(
+                sun_dir,
+                q,
+                ori,
+                mis,
+                s.normal,
+                s.sensitivity,
+                s.saturation,
+                0.0,
+                s.std,
                 false,
                 false,
                 None,
@@ -254,7 +274,7 @@ fn compute_augmented_torques(
 
 pub struct SimulationSampler {
     pub specs: Vec<SensorSpec>,
-    pub counts: [usize; 8],
+    pub counts: [usize; 9],
     pub estimator_config: super::attitude_mekf::SensorConfig,
     pub estimate: Option<EstimateState>,
     pub is_ekf: bool,
@@ -265,12 +285,12 @@ pub struct SimulationSampler {
     pub previous_time: f64,
     bias_time: Option<f64>,
     pub sun_needed: bool,
-    pub recorded_clean: [Vec<f64>; 8],
-    pub recorded_reading: [Vec<f64>; 8],
+    pub recorded_clean: [Vec<f64>; 9],
+    pub recorded_reading: [Vec<f64>; 9],
     pub recorded_estimates: Vec<f64>,
     pub recorded_rows: usize,
-    scratch_clean: [Vec<f64>; 8],
-    scratch_reading: [Vec<f64>; 8],
+    scratch_clean: [Vec<f64>; 9],
+    scratch_reading: [Vec<f64>; 9],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
 }
@@ -278,7 +298,7 @@ pub struct SimulationSampler {
 impl SimulationSampler {
     pub fn new(
         specs: Vec<SensorSpec>,
-        counts: [usize; 8],
+        counts: [usize; 9],
         estimate: Option<EstimateState>,
         epoch_jd: f64,
         seed: u64,
@@ -303,7 +323,7 @@ impl SimulationSampler {
             estimator_config.offsets.push(total_width);
             total_width += SENSOR_WIDTH[s.kind];
         }
-        let sun_needed = counts[2] + counts[3] + counts[4] > 0;
+        let sun_needed = counts[2] + counts[3] + counts[4] + counts[8] > 0;
         let scratch_clean = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let est_width = match &estimate {
@@ -356,7 +376,7 @@ impl SimulationSampler {
         tick: u64,
         r: &Runtime,
     ) -> Result<(), String> {
-        for k in 0..8 {
+        for k in 0..SENSOR_NAMES.len() {
             self.scratch_clean[k].fill(f64::NAN);
             self.scratch_reading[k].fill(f64::NAN);
         }
@@ -435,7 +455,7 @@ impl SimulationSampler {
             let kind = s.kind;
             let ori = s.ori;
             let mis = s.mis;
-            if kind == 3 && !visible {
+            if (kind == 3 || kind == 8) && !visible {
                 continue;
             }
             if (kind == 4 || kind == 5)
@@ -515,6 +535,22 @@ impl SimulationSampler {
                         );
                         dest[s.offset] = v;
                     }
+                    8 => {
+                        dest[s.offset] = k::sun_pair_measurement(
+                            sun_dir,
+                            q,
+                            ori,
+                            mis,
+                            s.normal,
+                            s.sensitivity,
+                            s.saturation,
+                            bias[0],
+                            s.std,
+                            noisy,
+                            noisy,
+                            Some(draw[0]),
+                        );
+                    }
                     4 | 5 => {
                         let v = k::fine_direction_measurement(
                             if kind == 4 { sun } else { earth },
@@ -547,7 +583,7 @@ impl SimulationSampler {
         for (i, s) in self.specs.iter().enumerate() {
             self.estimator_config.reference[i] = match s.kind {
                 1 => field,
-                3 | 4 => sun,
+                3 | 4 | 8 => sun,
                 5 => earth,
                 _ => [0.0; 3],
             };
@@ -714,7 +750,7 @@ impl SimulationSampler {
     pub fn record(&mut self, sampled_this_step: bool) {
         self.recorded_rows += 1;
         if sampled_this_step {
-            for k in 0..8 {
+            for k in 0..SENSOR_NAMES.len() {
                 self.recorded_clean[k].extend_from_slice(&self.scratch_clean[k]);
                 self.recorded_reading[k].extend_from_slice(&self.scratch_reading[k]);
             }
@@ -723,7 +759,7 @@ impl SimulationSampler {
                     .extend_from_slice(&self.scratch_estimate);
             }
         } else {
-            for k in 0..8 {
+            for k in 0..SENSOR_NAMES.len() {
                 self.recorded_clean[k]
                     .resize(self.recorded_clean[k].len() + self.counts[k], f64::NAN);
                 self.recorded_reading[k]

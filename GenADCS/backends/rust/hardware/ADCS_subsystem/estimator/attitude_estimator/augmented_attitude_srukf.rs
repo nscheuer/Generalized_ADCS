@@ -483,13 +483,13 @@ pub fn step_augmented_srukf(
 
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || !(0..=5).contains(&kind) {
+        if !sensor_config.enabled[i] || !matches!(kind, 0..=5 | 8) {
             continue;
         }
         let obs_width = match kind {
             2 => 4,
             0 | 1 => 3,
-            3 => 1,
+            3 | 8 => 1,
             _ => 2,
         };
         let off = sensor_config.offsets[i];
@@ -500,7 +500,7 @@ pub fn step_augmented_srukf(
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) && sensor_config.reference.get(i).is_none() {
+        if matches!(kind, 1 | 3 | 4 | 5 | 8) && sensor_config.reference.get(i).is_none() {
             continue;
         }
 
@@ -519,7 +519,7 @@ pub fn step_augmented_srukf(
         let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let chol_i = &sensor_config.noise_cholesky[i];
         let mut s_r = vec![0.0; meas_width * meas_width];
-        if kind == 3 {
+        if matches!(kind, 3 | 8) {
             s_r[0] = scalars_i[2].abs();
         } else {
             for a in 0..meas_width {

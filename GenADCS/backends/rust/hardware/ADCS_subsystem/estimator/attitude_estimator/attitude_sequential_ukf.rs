@@ -507,7 +507,7 @@ fn correct_unscented(
 
 pub(crate) fn sensor_noise_matrix(kind: i64, width: usize, chol_i: &[[f64; 6]; 6], scalars_i: [f64; 3]) -> Mat3 {
     let mut r = [[0.0; 3]; 3];
-    if kind == 3 {
+    if matches!(kind, 3 | 8) {
         r[0][0] = scalars_i[2] * scalars_i[2];
         return r;
     }
@@ -574,13 +574,13 @@ fn step_impl(
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !matches!(kind, 0..=5 | 8) {
             continue;
         }
         let obs_width = match kind {
             0 | 1 => 3,
             2 => 4,
-            3 => 1,
+            3 | 8 => 1,
             _ => 2,
         };
         let offset = config.offsets[i];

@@ -680,7 +680,7 @@ fn correct_srukf(
 ) -> Result<SquareRootCorrection, &'static str> {
     match width {
         1 => {
-            let s_r = if kind == 3 {
+            let s_r = if matches!(kind, 3 | 8) {
                 [[scalars_i[2].abs()]]
             } else {
                 [[chol_i[0][0]]]
@@ -756,13 +756,13 @@ fn step_impl(
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !matches!(kind, 0..=5 | 8) {
             continue;
         }
         let obs_width = match kind {
             0 | 1 => 3,
             2 => 4,
-            3 => 1,
+            3 | 8 => 1,
             _ => 2,
         };
         let offset = config.offsets[i];

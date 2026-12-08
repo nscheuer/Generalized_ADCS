@@ -282,7 +282,7 @@ impl AugmentedAttitudeMEKF {
                 let w = match *name {
                     "Gyroscope" => 3,
                     "Magnetometer" => 3,
-                    "CoarseSunSensor" => 1,
+                    "CoarseSunSensor" | "CoarseSunSensorPair" => 1,
                     "FineSunSensor" => 2,
                     "FineEarthSensor" => 2,
                     _ => 0,
@@ -884,12 +884,12 @@ pub fn step_augmented(
     // 1. Direction sensors (magnetometer=1, coarse_sun=3, fine_sun=4, fine_earth=5)
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || ![1, 3, 4, 5].contains(&kind) {
+        if !sensor_config.enabled[i] || ![1, 3, 4, 5, 8].contains(&kind) {
             continue;
         }
         let width = match kind {
             1 => 3,
-            3 => 1,
+            3 | 8 => 1,
             _ => 2,
         };
         let off = sensor_config.offsets[i];
@@ -966,7 +966,7 @@ pub fn step_augmented(
         }
 
         let mut r_cov = vec![0.0; width * width];
-        if kind == 3 {
+        if matches!(kind, 3 | 8) {
             let std = sensor_config.scalars.get(i).map(|s| s[2]).unwrap_or(0.0);
             r_cov[0] = std * std;
         } else {

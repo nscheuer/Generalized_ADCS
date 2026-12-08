@@ -189,3 +189,52 @@ fn coarse_sun_sensor_prediction_uses_sun_direction_not_metres() {
         );
     }
 }
+
+/// A coarse Sun sensor pair (code 8) against the scalar Kalman update worked
+/// by hand: h = k (s x a)^T with the lit hemisphere's gain k,
+/// S = h P h^T + sigma^2 and K = P h^T / S. Its scalars row holds the
+/// negative-hemisphere gain, the positive one and the noise std.
+#[test]
+fn coarse_sun_sensor_pair_update_matches_the_scalar_kalman_update() {
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    let (p, sigma) = (1e-3, 1e-3);
+    for (sign, gain) in [(1.0, 0.3), (-1.0, 0.2)] {
+        let config = SensorConfig {
+            code: vec![8],
+            orientation: vec![identity],
+            misalignment: vec![identity],
+            bias: vec![[0.0; 6]],
+            noise_cholesky: vec![[[0.0; 6]; 6]],
+            normal: vec![[1.0, 0.0, 0.0]],
+            fov: vec![[0.0, 0.0]],
+            scalars: vec![[0.2, 0.3, sigma]],
+            enabled: vec![true],
+            offsets: vec![0],
+            reference: vec![[sign * 0.6 * 1.5e11, 0.0, 0.8 * 1.5e11]],
+        };
+        let predicted = gain * sign * 0.6;
+        let (width, value) = direction_prediction(&config, 0, identity).unwrap();
+        assert_eq!(width, 1);
+        assert!((value[0] - predicted).abs() < 1e-12, "{} != {predicted}", value[0]);
+        // 0.01 above the prediction; negative for the -axis Sun, which a
+        // clipped coarse Sun sensor could not report.
+        let mut cov = eye6(1e-6);
+        for i in 0..3 {
+            cov[i][i] = p;
+        }
+        let corr = correct_direction::<6>(identity, [0.0; 3], cov, &config, 0, &[predicted + 0.01])
+            .unwrap()
+            .unwrap();
+        let h = gain * 0.8;
+        let s = h * h * p + sigma * sigma;
+        let k = p * h / s;
+        // The filter differentiates numerically (step 1e-7), hence the tolerances.
+        assert!((corr.innovation[0] - 0.01).abs() < 1e-12);
+        assert!((corr.innovation_covariance[0][0] - s).abs() < 1e-6 * s);
+        assert!((corr.gain[1][0] - k).abs() < 1e-6 * k);
+        assert!(corr.gain[0][0].abs() < 1e-6 * k && corr.gain[2][0].abs() < 1e-6 * k);
+        let angle = k * 0.01;
+        assert!((corr.quaternion[2] - (angle / 2.0).sin()).abs() < 1e-6 * angle);
+        assert!((corr.covariance[1][1] - p * sigma * sigma / s).abs() < 1e-6 * p * sigma * sigma / s);
+    }
+}

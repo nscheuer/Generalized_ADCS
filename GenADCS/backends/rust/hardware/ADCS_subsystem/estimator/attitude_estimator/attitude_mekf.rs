@@ -163,14 +163,14 @@ pub fn step(
     let (mut q, mut w, mut p) = predict(q, w, p, acceleration_psd, dt)?;
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !matches!(kind, 0..=5 | 8) {
             continue;
         }
         let offset = config.offsets[i];
         let width = match kind {
             0 | 1 => 3,
             2 => 4,
-            3 => 1,
+            3 | 8 => 1,
             _ => 2,
         };
         let Some(value) = readings.get(offset..offset + width) else {
@@ -179,7 +179,7 @@ pub fn step(
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(kind, 1 | 3 | 4 | 5 | 8) {
             match correct_direction::<6>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => {
                     q = corr.quaternion;
@@ -407,14 +407,14 @@ pub fn step_diagnostics(
     let mut out = [f64::NAN; 96];
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !matches!(kind, 0..=5 | 8) {
             continue;
         }
         let offset = config.offsets[i];
         let width = match kind {
             0 | 1 => 3,
             2 => 4,
-            3 => 1,
+            3 | 8 => 1,
             _ => 2,
         };
         let value = readings
@@ -423,7 +423,7 @@ pub fn step_diagnostics(
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(kind, 1 | 3 | 4 | 5 | 8) {
             let corr = match correct_direction::<6>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,

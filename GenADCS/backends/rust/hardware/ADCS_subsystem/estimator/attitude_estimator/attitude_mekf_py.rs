@@ -157,7 +157,7 @@ pub(crate) fn parse_sensor_config(
             code.iter()
                 .map(|&k| match k {
                     1 => ref_mat[0],
-                    3 | 4 => ref_mat[1],
+                    3 | 4 | 8 => ref_mat[1],
                     5 => ref_mat[2],
                     _ => [0.0, 0.0, 0.0],
                 })

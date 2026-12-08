@@ -117,7 +117,15 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         c.ori = array(py, s, "orientation")?;
         c.mis = array(py, s, "misalignment")?;
     }
-    if kind == 3 {
+    if kind == 8 {
+        // A pair has no saturation: that slot holds the negative-hemisphere gain.
+        let [positive, negative] = array::<2>(py, s, "sensitivity")?;
+        c.normal = array(py, s, "axis")?;
+        c.bias[0] = s.getattr("bias")?.extract()?;
+        c.sensitivity = positive;
+        c.saturation = negative;
+        c.std = s.getattr("noise_std")?.extract()?;
+    } else if kind == 3 {
         c.normal = array(py, s, "normal")?;
         c.bias[0] = s.getattr("bias")?.extract()?;
         c.sensitivity = s.getattr("sensitivity")?.extract()?;
@@ -167,7 +175,7 @@ pub(super) fn build_sampler_and_runtime(
     nees: bool,
     force_ephemeris: bool,
 ) -> PyResult<(SimulationSampler, Runtime)> {
-    let mut counts = [0; 8];
+    let mut counts = [0; 9];
     let mut specs = Vec::new();
     for item in sensors.iter()? {
         let s = item?;
@@ -312,7 +320,7 @@ pub(super) fn build_sampler_and_runtime(
         },
     };
     let mut r = Runtime::from_py(py, runtime_py)?;
-    let sun_needed = counts[2] + counts[3] + counts[4] > 0;
+    let sun_needed = counts[2] + counts[3] + counts[4] + counts[8] > 0;
     if sun_needed && environment.getattr("ephemeris")?.is_none() {
         return Err(PyValueError::new_err(
             "Sun and star tracker sensors require an ephemeris",
@@ -357,7 +365,7 @@ pub(super) fn build_sampler_and_runtime(
 pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> PyResult<PyObject> {
     let result = PyDict::new(py);
     let rows = sampler.recorded_rows;
-    for k in 0..8 {
+    for k in 0..SENSOR_NAMES.len() {
         let cols = sampler.counts[k];
         let clean = Array2::from_shape_vec((rows, cols), sampler.recorded_clean[k].clone())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -448,7 +456,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
     }
     Ok(result.into())
 }
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 9] = [
     "gyroscope",
     "magnetometer",
     "autonomous_star_tracker",
@@ -457,8 +465,9 @@ const NAMES: [&str; 8] = [
     "fine_earth_sensor",
     "gnss",
     "accelerometer",
+    "coarse_sun_sensor_pair",
 ];
-const CLASSES: [&str; 8] = [
+const CLASSES: [&str; 9] = [
     "Gyroscope",
     "Magnetometer",
     "AutonomousStarTracker",
@@ -467,8 +476,9 @@ const CLASSES: [&str; 8] = [
     "FineEarthSensor",
     "GNSS",
     "Accelerometer",
+    "CoarseSunSensorPair",
 ];
-const WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
+const WIDTH: [usize; 9] = [3, 3, 4, 1, 2, 2, 6, 3, 1];
 fn array<const N: usize>(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<[f64; N]> {
     let a: Vec<f64> = py
         .import("numpy")?
@@ -519,7 +529,7 @@ pub fn sample_sensors(
             "invalid sensor trajectory or interval",
         ));
     }
-    let mut counts = [0; 8];
+    let mut counts = [0; 9];
     let mut config = Vec::new();
     for item in sensors.iter()? {
         let s = item?;
@@ -720,7 +730,7 @@ pub fn sample_sensors(
         .map(|_| Array2::from_elem((times.len(), est_width), f64::NAN));
     let mut previous = 0.;
     let mut r = Runtime::from_py(py, runtime)?;
-    let sun_needed = counts[2] + counts[3] + counts[4] > 0;
+    let sun_needed = counts[2] + counts[3] + counts[4] + counts[8] > 0;
     if sun_needed {
         if environment.getattr("ephemeris")?.is_none() {
             return Err(PyValueError::new_err(
@@ -830,7 +840,7 @@ pub fn sample_sensors(
                     let kind = s.kind;
                     let ori = s.ori;
                     let mis = s.mis;
-                    if kind == 3 && !visible {
+                    if (kind == 3 || kind == 8) && !visible {
                         continue;
                     }
                     if kind == 4 || kind == 5 {
@@ -902,6 +912,20 @@ pub fn sample_sensors(
                                 noisy,
                                 Some(draw[0]),
                             )],
+                            8 => vec![k::sun_pair_measurement(
+                                sun_dir,
+                                q,
+                                ori,
+                                mis,
+                                s.normal,
+                                s.sensitivity,
+                                s.saturation,
+                                bias[0],
+                                s.std,
+                                noisy,
+                                noisy,
+                                Some(draw[0]),
+                            )],
                             4 | 5 => k::fine_direction_measurement(
                                 if kind == 4 { sun } else { earth },
                                 q,
@@ -941,7 +965,7 @@ pub fn sample_sensors(
                     for (i, s) in config.iter().enumerate() {
                         estimator_config.reference[i] = match s.kind {
                             1 => field,
-                            3 | 4 => sun,
+                            3 | 4 | 8 => sun,
                             5 => earth,
                             _ => [0.0; 3],
                         };
