@@ -1,6 +1,14 @@
 """ADCS control laws."""
 
-from .allocator import Allocator, L2Allocator, LInfinityAllocator, LPAllocator, QPAllocator
+from .allocator import (
+    Allocator,
+    L2Allocator,
+    LInfinityAllocator,
+    LPAllocator,
+    QPAllocator,
+    QPGAllocator,
+    QPWAllocator,
+)
 from .attitude_controller import AttitudeController
 from .bcross import BCross
 from .bdot import BDot
@@ -30,6 +38,8 @@ __all__ = [
     "LInfinityAllocator",
     "LPAllocator",
     "QPAllocator",
+    "QPWAllocator",
+    "QPGAllocator",
     "Desaturation",
     "NoDesaturation",
     "HoganSchaubManagement",

@@ -29,6 +29,8 @@ from .controllers import (
     LInfinityAllocator as LInfinityAllocator,
     LPAllocator as LPAllocator,
     QPAllocator as QPAllocator,
+    QPGAllocator as QPGAllocator,
+    QPWAllocator as QPWAllocator,
     Lovera as Lovera,
     MagSpin as MagSpin,
     MRPFeedbackLinearized as MRPFeedbackLinearized,

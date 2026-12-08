@@ -12,6 +12,8 @@ ALLOC_L2 = 0
 ALLOC_LINFINITY = 1
 ALLOC_LP = 2
 ALLOC_QP = 3
+ALLOC_QPW = 4
+ALLOC_QPG = 5
 
 
 @njit(cache=True, inline="always")
@@ -152,3 +154,7 @@ class Allocator(ABC):
     """Base class for reaction-wheel torque allocators."""
 
     kind: ClassVar[int]
+
+    def to_params(self) -> np.ndarray:
+        """Return the allocator's one compiled parameter (``0.0`` when it has none)."""
+        return np.zeros(1, dtype=np.float64)

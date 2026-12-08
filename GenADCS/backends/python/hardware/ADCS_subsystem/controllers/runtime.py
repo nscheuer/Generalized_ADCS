@@ -452,6 +452,7 @@ def step_controller(
             ctrl_rt.mtq_max_dipole,
             wheel_commands,
             dipole_commands,
+            ctrl_rt.params[ctrl_idx, 7],
         )
 
     return nan_3, nan_q, nan_3, nan_3

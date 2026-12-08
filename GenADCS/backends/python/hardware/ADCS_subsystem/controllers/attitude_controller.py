@@ -13,12 +13,16 @@ from .allocator import (
     ALLOC_L2,
     ALLOC_LP,
     ALLOC_QP,
+    ALLOC_QPG,
+    ALLOC_QPW,
     Allocator,
     L2Allocator,
     allocate_l2,
     allocate_linfinity,
     allocate_lp,
     allocate_qp,
+    allocate_qpg,
+    allocate_qpw,
     desaturate_nullspace,
 )
 from .controller import CTRL_ATTITUDE, Controller, read_first_sensor_body
@@ -35,6 +39,17 @@ from .feedforward import FF_PASSTHROUGH, Feedforward, Passthrough, passthrough_s
 if False:
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
         SensorConfig,
+    )
+
+
+@njit(cache=True, inline="always")
+def is_combined_allocator(alloc_kind: int) -> bool:
+    """Return whether ``alloc_kind`` allocates reaction wheels and magnetorquers jointly."""
+    return (
+        alloc_kind == ALLOC_LP
+        or alloc_kind == ALLOC_QP
+        or alloc_kind == ALLOC_QPW
+        or alloc_kind == ALLOC_QPG
     )
 
 
@@ -68,10 +83,14 @@ def step(
     mtq_max_dipole: np.ndarray,
     wheel_commands: np.ndarray,
     dipole_commands: np.ndarray,
+    alloc_param: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Execute the 4-stage AttitudeController in nopython mode.
 
     Returns ``(ff_torque, q_d, w_d, tau_c)`` for optional logging.
+
+    ``alloc_param`` is the allocator's parameter (``Allocator.to_params()[0]``): the
+    QPW perpendicular-to-parallel weight ratio or the QPG ``gamma``.
     """
     # 1. Feedforward
     if ff_kind == FF_PASSTHROUGH:
@@ -101,10 +120,8 @@ def step(
     else:
         tau_c = ff_torque.copy()
 
-    if (
-        alloc_kind != ALLOC_LP
-        and alloc_kind != ALLOC_QP
-        and (wheel_commands.size == 0 or not np.any(wheel_max_torque > 0.0))
+    if not is_combined_allocator(alloc_kind) and (
+        wheel_commands.size == 0 or not np.any(wheel_max_torque > 0.0)
     ):
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
@@ -137,7 +154,7 @@ def step(
         and desat_mtq_gain > 0.0
         and dipole_commands.size > 0
     )
-    if alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP or mtq_dump_active:
+    if is_combined_allocator(alloc_kind) or mtq_dump_active:
         ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
         if not ok_mag:
             b_body = np.zeros(3, dtype=np.float64)
@@ -155,7 +172,7 @@ def step(
     else:
         tau_rw_req = tau_c
 
-    if alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP:
+    if is_combined_allocator(alloc_kind):
         if mtq_dump_active:
             a_mtq_alloc = np.zeros((3, 0), dtype=np.float64)
             mtq_max_alloc = np.zeros(0, dtype=np.float64)
@@ -170,6 +187,28 @@ def step(
                 b_body,
                 wheel_max_torque,
                 mtq_max_alloc,
+            )
+        elif alloc_kind == ALLOC_QPW:
+            u_rw, u_mtq = allocate_qpw(
+                tau_rw_req,
+                wheel_axes.T,
+                a_mtq_alloc,
+                b_body,
+                wheel_max_torque,
+                mtq_max_alloc,
+                1.0,
+                alloc_param,
+            )
+        elif alloc_kind == ALLOC_QPG:
+            u_rw, u_mtq = allocate_qpg(
+                tau_rw_req,
+                wheel_axes.T,
+                a_mtq_alloc,
+                b_body,
+                wheel_max_torque,
+                mtq_max_alloc,
+                omega,
+                alloc_param,
             )
         else:
             u_rw, u_mtq = allocate_qp(
@@ -241,6 +280,7 @@ class AttitudeController(Controller):
                 desat_p[0],
                 desat_p[1],
                 desat_p[2],
+                self.allocator.to_params()[0],
             ],
             dtype=np.float64,
         )
