@@ -774,8 +774,8 @@ def _simulate_uncoupled_loop(
 def require_sgp4_orbit(runtime: RuntimeParameters) -> None:
     """Reject orbit forces that SGP4 cannot apply.
 
-    SGP4 has its own WGS-72 J2-J4 gravity and B* drag.  A drag force model is
-    accepted as the source of B*; torque models are unaffected.
+    SGP4 has its own WGS-72 J2-J4 gravity and B* drag.  A drag force or torque
+    model is the source of B*; torque models are unaffected.
 
     :raises ValueError: For zonal gravity terms, an SRP or third-body force,
         or a thruster with non-zero thrust.

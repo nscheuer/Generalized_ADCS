@@ -270,10 +270,12 @@ pub fn simulate(
                 "Rust split simulation requires KeplerianOrbitalPropagator or SGP4OrbitalPropagator",
             ));
         }
-        // SGP4: fit or reuse the propagator's TLE (B* from a drag force if
-        // any) before the native loop; only the TLE lines cross over.
+        // SGP4: fit or reuse the propagator's TLE (B* from a drag force or
+        // torque if any) before the native loop; only the TLE lines cross over.
         let sgp4_tle: PyObject = if orbital_type == "SGP4OrbitalPropagator" {
-            let bstar: PyObject = if prepared.getattr("drag_force")?.is_true()? {
+            let has_drag = prepared.getattr("drag_force")?.is_true()?
+                || prepared.getattr("drag_torque")?.is_true()?;
+            let bstar: PyObject = if has_drag {
                 coupled_mod
                     .getattr("average_bstar")?
                     .call1((

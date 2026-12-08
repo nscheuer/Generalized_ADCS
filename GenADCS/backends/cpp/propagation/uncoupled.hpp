@@ -23,7 +23,7 @@ SeparateTrajectory integrate_separate_reference(
     const SeparateProgress &progress = {});
 
 /// Reject orbit forces that SGP4 cannot apply (it has its own WGS-72 J2-J4
-/// gravity and B* drag; a drag force is accepted as the B* source).
+/// gravity and B* drag; a drag force or torque is the B* source).
 void require_sgp4_orbit(const Runtime &runtime);
 
 /// Integrate uncoupled orbit and attitude (reference or RK4) with optional sampling and control loop.

@@ -7,6 +7,7 @@ see ``tests/vv/propagation/sgp4``).  The package's frame model is within
 """
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -31,6 +32,7 @@ from GenADCS import (
 )
 from GenADCS.backends.python.dynamics import (
     ProjectedAreaDragForceModel,
+    ProjectedAreaDragTorqueModel,
     ZonalForceModel,
 )
 from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
@@ -90,7 +92,8 @@ def test_split_solver_records_sgp4_rows(backend: str, attitude: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_orbit_forces_are_rejected_and_drag_sets_bstar(backend: str) -> None:
+@pytest.mark.parametrize("drag", ["force", "torque"])
+def test_orbit_forces_are_rejected_and_drag_sets_bstar(backend: str, drag: str) -> None:
     state, satellite = _setup()
     environment = Environment()
     zonal = DynamicsConfig(forces=[ZonalForceModel(satellite.geometry, environment)])
@@ -100,7 +103,8 @@ def test_orbit_forces_are_rejected_and_drag_sets_bstar(backend: str) -> None:
             _solver(RK4AttitudePropagator(60.0), tf=120.0), backend=backend,
         )
     # Without a TLE, the drag model's panels and mass set B* for the fit:
-    # 0.5 * 0.15696615 * (2.2 * 0.04 / 4) / 10 kg = 1.7266e-4 by hand.
+    # 0.5 * 0.15696615 * (2.2 * 0.04 / 4) / 10 kg = 1.7266e-4 by hand.  A drag
+    # torque alone is enough, as 0.2.2's drag torque disturbance was.
     panel = SatellitePanel(
         position=(0.1, 0.0, 0.0), orientation=(0.0, math.pi / 2, 0.0),
         dimensions=(0.2, 0.2), eta_s=0.0, eta_d=0.0, eta_a=1.0, cd=2.2,
@@ -108,14 +112,20 @@ def test_orbit_forces_are_rejected_and_drag_sets_bstar(backend: str) -> None:
     state, satellite = _setup(panels=[panel])
     state = State(state.attitude, OrbitalState.from_cartesian(R0, V0, EPOCH))
     environment = Environment(atmosphere=NRLMSISE00())
-    drag = DynamicsConfig(forces=[ProjectedAreaDragForceModel(satellite.geometry)])
+    drag = (
+        DynamicsConfig(forces=[ProjectedAreaDragForceModel(satellite.geometry)])
+        if drag == "force"
+        else DynamicsConfig(torques=[ProjectedAreaDragTorqueModel(satellite.geometry)])
+    )
     propagator = SGP4OrbitalPropagator(60.0)
     solver = Solver(
         orbital=OrbitalSolver(propagator),
         attitude=AttitudeSolver(RK4AttitudePropagator(60.0)),
         tf=120.0,
     )
-    simulate(satellite, environment, drag, state, solver, backend=backend)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=r".*B\* is set to 0")
+        simulate(satellite, environment, drag, state, solver, backend=backend)
     assert propagator.bstar == pytest.approx(0.5 * 0.15696615 * 2.2 * 0.04 / 4 / 10.0, rel=1e-12)
     assert propagator.tle[0][53:61] == " 17266-3"
     assert propagator.fit_residual_m <= 20.0
@@ -134,3 +144,26 @@ def test_sgp4_error_mid_run_raises(backend: str) -> None:
             _solver(RK4AttitudePropagator(60.0), (line1, line2), tf=rows[-1][0] * 60.0),
             backend=backend,
         )
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+def test_standalone_integrate_and_step_apply_the_force_rule(backend: str) -> None:
+    from importlib import import_module
+
+    cls = import_module(f"GenADCS.backends.{backend}.propagation").SGP4OrbitalPropagator
+    state, satellite = _setup()
+    environment = Environment()
+    zonal = DynamicsConfig(forces=[ZonalForceModel(satellite.geometry, environment)])
+    given = cls(60.0, (LINE1, LINE2))
+    with pytest.raises(ValueError, match="cannot apply zonal gravity terms"):
+        given.integrate(state, environment, zonal, 120.0)
+    with pytest.raises(ValueError, match="cannot apply zonal gravity terms"):
+        given.step(state, environment, zonal)
+    # A drag model is accepted, but without the satellite mass B* cannot be
+    # derived, so a fitted propagator says so and uses 0.
+    state = State(state.attitude, OrbitalState.from_cartesian(R0, V0, EPOCH))
+    drag = DynamicsConfig(torques=[ProjectedAreaDragTorqueModel(satellite.geometry)])
+    fitted = cls(60.0)
+    with pytest.warns(UserWarning, match="cannot derive B\\* from the drag model"):
+        fitted.integrate(state, environment, drag, 120.0)
+    assert fitted.bstar == 0.0

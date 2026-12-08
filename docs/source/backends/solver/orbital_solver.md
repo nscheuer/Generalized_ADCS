@@ -1,6 +1,6 @@
 # Orbital Solver
 
-The orbital solver wraps an orbital propagator (Keplerian or SGP4) for split-mode simulation with a positive finite time step $\Delta t > 0$. SGP4 carries its own WGS-72 gravity and B\* drag, so with it the split solver rejects zonal, SRP, third-body and thrust forces and uses a drag force model only as the B\* source (see [Orbital Propagators](../propagation/orbital_propagators.md)).
+The orbital solver wraps an orbital propagator (Keplerian or SGP4) for split-mode simulation with a positive finite time step $\Delta t > 0$. SGP4 carries its own WGS-72 gravity and B\* drag, so with it the split solver rejects zonal, SRP, third-body and thrust forces and uses a drag force or torque model only as the B\* source (see [Orbital Propagators](../propagation/orbital_propagators.md)).
 
 ## Mathematical Model
 

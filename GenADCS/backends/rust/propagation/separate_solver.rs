@@ -58,8 +58,8 @@ pub(super) fn integrate_uncoupled_observed(
 
 /// Reject orbit forces that SGP4 cannot apply.
 ///
-/// SGP4 has its own WGS-72 J2-J4 gravity and B* drag; a drag force is
-/// accepted as the B* source and torque models are unaffected.
+/// SGP4 has its own WGS-72 J2-J4 gravity and B* drag; a drag force or
+/// torque is the B* source and torque models are unaffected.
 pub(super) fn require_sgp4_orbit(runtime: &Runtime) -> Result<(), String> {
     let dropped = if runtime.zonals.iter().any(|v| *v != 0.0) {
         "zonal gravity terms"

@@ -39,17 +39,22 @@ the 12 h and 24 h resonances).
   `fit_passes` describe it. `fit_tle(orbit, bstar)` runs the same fit
   without a simulation.
 - **B\*.** A fitted TLE uses `bstar`, or, when the dynamics hold a
-  `ProjectedAreaDragForceModel`, the isotropic attitude average of the panel
-  drag areas,
+  `ProjectedAreaDragForceModel` or a `ProjectedAreaDragTorqueModel` (as in
+  0.2.2, a drag torque alone is enough), the isotropic attitude average of
+  the panel drag areas,
   $B^* = \tfrac12\rho_0\,\tfrac14\sum_i C_{D,i}A_i / m$ with
   $\rho_0 = 0.15696615\ \mathrm{kg\,m^{-2}\,ER^{-1}}$ (`average_bstar`).
   With neither, B\* is 0 and a warning says SGP4 then models no decay.
+  Standalone `integrate` and `step` have no satellite mass, so they use
+  `bstar` or 0 with a warning.
 - **Solver and forces.** SGP4 runs on the split `Solver` with
   `RK4AttitudePropagator` or `ReferenceAttitudePropagator`; `CoupledSolver`
   has no orbital-propagator slot. SGP4 has its own WGS-72 $J_2$-$J_4$ gravity
   and B\* drag, so zonal, SRP, third-body and thrust forces raise
   `ValueError`; a drag force model is accepted as the B\* source and is not
-  integrated. Torque models are unaffected.
+  integrated. Torque models are unaffected. Standalone `integrate` and `step`
+  apply the same rule to `dynamics.forces` (thrusters are on the satellite,
+  which they do not receive).
 - **Errors.** The reference error codes raise `ValueError`
   ("SGP4 error 6: satellite has decayed", and codes 1-4 for eccentricity,
   mean motion and semi-latus rectum out of range).

@@ -316,11 +316,11 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
 
 
 def _bind_sgp4(propagator, orbit, runtime):
-    """Fit or reuse the propagator's TLE; B* comes from a drag force if any."""
+    """Fit or reuse the propagator's TLE; B* comes from a drag force or torque if any."""
     from .propagation.orbital_propagators import average_bstar
 
     bstar = None
-    if bool(runtime.drag_force):
+    if bool(runtime.drag_force) or bool(runtime.drag_torque):
         bstar = average_bstar(runtime.areas, runtime.drag_coefficients, runtime.mass)
     propagator.bind(orbit, bstar)
     return tuple(propagator.tle)

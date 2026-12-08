@@ -57,6 +57,34 @@ def _packed(state):
     return np.asarray(pack_state(state, wheels), dtype=float).tolist()
 
 
+_SGP4_ORBIT_FORCES = {
+    "ZonalForceModel": "zonal gravity terms",
+    "ProjectedAreaSRPForceModel": "an SRP force",
+    "LunisolarForceModel": "a third-body force",
+}
+_DRAG_MODELS = ("ProjectedAreaDragForceModel", "ProjectedAreaDragTorqueModel")
+
+
+def _check_standalone_dynamics(dynamics):
+    """Apply simulate()'s SGP4 force rule to ``dynamics``; return whether it holds a drag model.
+
+    Zonal, SRP and third-body forces raise, as in :func:`simulate`; a drag
+    force or torque model is accepted.  Thrusters live on the satellite,
+    which ``integrate``/``step`` do not receive.
+    """
+    for model in dynamics.forces:
+        name = type(model).__name__
+        if name in _DRAG_MODELS or (
+            name == "ZonalForceModel" and not np.any(np.asarray(model.zonal_coefficients) != 0.0)
+        ):
+            continue
+        raise ValueError(
+            "SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; it cannot apply "
+            + _SGP4_ORBIT_FORCES.get(name, f"the force model {name}")
+        )
+    return any(type(m).__name__ in _DRAG_MODELS for m in (*dynamics.forces, *dynamics.torques))
+
+
 class SGP4OrbitalPropagator:
     """SGP4/SDP4 orbital propagator from a TLE; same contract as the Python backend.
 
@@ -103,8 +131,8 @@ class SGP4OrbitalPropagator:
         value = self._bstar_argument if self._bstar_argument is not None else bstar
         if value is None:
             warnings.warn(
-                "SGP4OrbitalPropagator: no bstar and no drag force model, so B* is "
-                "set to 0 (no drag decay). Pass bstar= to set it explicitly.",
+                "SGP4OrbitalPropagator: no bstar and no drag force or torque model, so "
+                "B* is set to 0 (no drag decay). Pass bstar= to set it explicitly.",
                 stacklevel=3,
             )
             value = 0.0
@@ -118,18 +146,31 @@ class SGP4OrbitalPropagator:
         self._native = _NativePropagator(self.dt, *lines)
         return self.tle
 
+    def _bind_standalone(self, orbit, dynamics):
+        """Bind for ``integrate``/``step``, which have no satellite mass for B*."""
+        if _check_standalone_dynamics(dynamics) and self._fitted and self._bstar_argument is None:
+            warnings.warn(
+                "SGP4OrbitalPropagator: integrate/step cannot derive B* from the drag "
+                "model without the satellite mass, so B* is set to 0. Pass bstar= or "
+                "use simulate().",
+                stacklevel=3,
+            )
+            return self.bind(orbit, 0.0)
+        return self.bind(orbit)
+
     def integrate(self, state, environment, dynamics, tf, record_every=1):
         if isinstance(record_every, bool) or not isinstance(record_every, int) or record_every < 1:
             raise ValueError("record_every must be a positive integer")
-        self.bind(state.orbit)
+        self._bind_standalone(state.orbit, dynamics)
         times, values = self._native.integrate(
             _packed(state),
             float(state.orbit.julian_date), float(tf), record_every)
         return np.asarray(times, dtype=float), np.asarray(values, dtype=float)
 
     def step(self, state, environment, dynamics):
+        _check_standalone_dynamics(dynamics)
         if self._native is None:
-            self.bind(state.orbit)
+            self._bind_standalone(state.orbit, dynamics)
         y = self._native.step(_packed(state),
                               float(state.orbit.julian_date))
         orbit = OrbitalState.from_cartesian(np.asarray(y[7:10]), np.asarray(y[10:13]),

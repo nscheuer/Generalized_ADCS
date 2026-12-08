@@ -66,6 +66,34 @@ def _integrate_sgp4(
     return 0
 
 
+_SGP4_ORBIT_FORCES = {
+    "ZonalForceModel": "zonal gravity terms",
+    "ProjectedAreaSRPForceModel": "an SRP force",
+    "LunisolarForceModel": "a third-body force",
+}
+_DRAG_MODELS = ("ProjectedAreaDragForceModel", "ProjectedAreaDragTorqueModel")
+
+
+def _check_standalone_dynamics(dynamics: DynamicsConfig) -> bool:
+    """Apply simulate()'s SGP4 force rule to ``dynamics``; return whether it holds a drag model.
+
+    Zonal, SRP and third-body forces raise, as in :func:`simulate`; a drag
+    force or torque model is accepted.  Thrusters live on the satellite,
+    which ``integrate``/``step`` do not receive.
+    """
+    for model in dynamics.forces:
+        name = type(model).__name__
+        if name in _DRAG_MODELS or (
+            name == "ZonalForceModel" and not np.any(np.asarray(model.zonal_coefficients) != 0.0)
+        ):
+            continue
+        raise ValueError(
+            "SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; it cannot apply "
+            + _SGP4_ORBIT_FORCES.get(name, f"the force model {name}")
+        )
+    return any(type(m).__name__ in _DRAG_MODELS for m in (*dynamics.forces, *dynamics.torques))
+
+
 class SGP4OrbitalPropagator:
     r"""SGP4/SDP4 orbital propagator from a two-line element set (TLE).
 
@@ -74,16 +102,18 @@ class SGP4OrbitalPropagator:
     metres per second; SGP4's TEME output is rotated with the package's
     IAU-76/80 frame model.  SGP4 includes its own WGS-72 :math:`J_2`-:math:`J_4`
     gravity and B* drag, so it runs only in the split :class:`Solver`, and
-    orbit force models other than a drag model (used as the B* source) are
-    rejected there.
+    zonal, SRP, third-body and thrust forces are rejected; a drag model is
+    used only as the B* source.
 
     Without ``tle``, a TLE is fitted to the initial orbital state when the
     propagator is first used, as GenADCS 0.2.2's ``SGP4Orbit`` did: a
     fixed-point iteration on the mean elements until SGP4 at the epoch
     reproduces the initial position within ``fit_tol_m``.  B* is then
     ``bstar``, or, in :func:`simulate`, derived from the satellite geometry
-    when the dynamics hold a drag force model (see :func:`average_bstar`),
-    otherwise 0 with a warning.
+    when the dynamics hold a drag force or drag torque model (see
+    :func:`average_bstar`), otherwise 0 with a warning.  Standalone
+    ``integrate``/``step`` apply the same force rule but have no satellite
+    mass, so they use ``bstar`` or 0 with a warning.
 
     :param dt: Integration time step in seconds.
     :type dt: float
@@ -167,8 +197,8 @@ class SGP4OrbitalPropagator:
         value = self._bstar_argument if self._bstar_argument is not None else bstar
         if value is None:
             warnings.warn(
-                "SGP4OrbitalPropagator: no bstar and no drag force model, so B* is "
-                "set to 0 (no drag decay). Pass bstar= to set it explicitly.",
+                "SGP4OrbitalPropagator: no bstar and no drag force or torque model, so "
+                "B* is set to 0 (no drag decay). Pass bstar= to set it explicitly.",
                 stacklevel=3,
             )
             value = 0.0
@@ -186,6 +216,18 @@ class SGP4OrbitalPropagator:
         self.fit_passes = passes
         self._record = self._checked_record(*lines)
         return self._record
+
+    def _bind_standalone(self, orbit: OrbitalState, dynamics: DynamicsConfig) -> np.ndarray:
+        """Bind for ``integrate``/``step``, which have no satellite mass for B*."""
+        if _check_standalone_dynamics(dynamics) and self._fitted and self._bstar_argument is None:
+            warnings.warn(
+                "SGP4OrbitalPropagator: integrate/step cannot derive B* from the drag "
+                "model without the satellite mass, so B* is set to 0. Pass bstar= or "
+                "use simulate().",
+                stacklevel=3,
+            )
+            return self.bind(orbit, 0.0)
+        return self.bind(orbit)
 
     def integrate(
         self,
@@ -209,7 +251,7 @@ class SGP4OrbitalPropagator:
             or record_every < 1
         ):
             raise ValueError("record_every must be a positive integer")
-        record = self.bind(state.orbit)
+        record = self._bind_standalone(state.orbit, dynamics)
         y = pack_state(state, state.internal.wheel_momentum.size)
         jd = state.orbit.julian_date
         self._overwrite_orbit(y, record, jd)
@@ -252,8 +294,9 @@ class SGP4OrbitalPropagator:
         Without ``tle`` the first call fits a TLE to ``state.orbit`` and later
         calls reuse it.
         """
+        _check_standalone_dynamics(dynamics)
         if self._record is None:
-            self.bind(state.orbit)
+            self._bind_standalone(state.orbit, dynamics)
         record = self._record
         assert record is not None
         jd = state.orbit.julian_date + self.dt / 86400.0
@@ -267,17 +310,22 @@ class SGP4OrbitalPropagator:
 
 
 def bstar_from_dynamics(satellite: object, dynamics: DynamicsConfig) -> float | None:
-    r"""B* from the dynamics' drag force model and the satellite mass, else ``None``.
+    r"""B* from the dynamics' drag model and the satellite mass, else ``None``.
 
-    The drag model's panel areas and drag coefficients give the isotropic
-    attitude average :math:`\tfrac14\sum_i C_{D,i}A_i` (see :func:`average_bstar`).
+    A drag force or a drag torque model qualifies (0.2.2 took B* from its drag
+    torque disturbance); both carry the same panels.  Their areas and drag
+    coefficients give the isotropic attitude average
+    :math:`\tfrac14\sum_i C_{D,i}A_i` (see :func:`average_bstar`).
     """
     from GenADCS.backends.python.dynamics.drag_model.projected_area import (
         ProjectedAreaDragForceModel,
+        ProjectedAreaDragTorqueModel,
     )
 
+    drag_models = (ProjectedAreaDragForceModel, ProjectedAreaDragTorqueModel)
     model = next(
-        (m for m in dynamics.forces if isinstance(m, ProjectedAreaDragForceModel)), None
+        (m for m in (*dynamics.forces, *dynamics.torques) if isinstance(m, drag_models)),
+        None,
     )
     if model is None:
         return None
