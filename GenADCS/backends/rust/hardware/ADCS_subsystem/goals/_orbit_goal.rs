@@ -17,7 +17,7 @@ pub(super) enum OrbitMode {
 }
 
 #[inline]
-fn unit_rate(vector: [f64; 3], derivative: [f64; 3]) -> Result<([f64; 3], [f64; 3]), String> {
+pub(super) fn unit_rate(vector: [f64; 3], derivative: [f64; 3]) -> Result<([f64; 3], [f64; 3]), String> {
     let length = vec_norm(vector);
     if length <= 0.0 {
         return Err("reference direction is undefined".into());
@@ -89,21 +89,20 @@ fn mat3_vec(a: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-pub(super) fn orbit_reference(
-    state: &[f64],
-    epoch_jd: f64,
-    mu: f64,
-    mode: OrbitMode,
-    ephemeris: Option<&NativeEphemeris>,
-    boresight: [f64; 3],
-) -> Result<GoalReference, String> {
-    if !epoch_jd.is_finite() {
-        return Err("epoch_jd must be finite".into());
-    }
-    validate_reference_state(state)?;
+/// Radial and along-track unit vectors with their two-body time derivatives.
+pub(super) struct OrbitAxes {
+    pub radial: [f64; 3],
+    pub radial_dot: [f64; 3],
+    pub tangent: [f64; 3],
+    pub tangent_dot: [f64; 3],
+    pub acceleration: [f64; 3],
+}
 
-    let position = [state[7], state[8], state[9]];
-    let velocity = [state[10], state[11], state[12]];
+pub(super) fn orbit_axes(
+    position: [f64; 3],
+    velocity: [f64; 3],
+    mu: f64,
+) -> Result<OrbitAxes, String> {
     let radius = vec_norm(position);
     if radius <= 0.0 {
         return Err("orbital frame is undefined at zero position".into());
@@ -124,6 +123,80 @@ pub(super) fn orbit_reference(
         vec_scale(radial_dot, v_dot_r),
     );
     let (tangent, tangent_dot) = unit_rate(tangent_raw, tangent_dot_raw)?;
+    Ok(OrbitAxes {
+        radial,
+        radial_dot,
+        tangent,
+        tangent_dot,
+        acceleration,
+    })
+}
+
+/// Reference quaternion and exact body rate of the frame whose +Z is `z` and
+/// whose +X is `x_raw` projected normal to `z`, rotated so +Z lands on
+/// `boresight`.
+pub(super) fn frame_reference(
+    z: [f64; 3],
+    z_dot: [f64; 3],
+    x_raw: [f64; 3],
+    x_dot_raw: [f64; 3],
+    boresight: [f64; 3],
+) -> Result<GoalReference, String> {
+    // Project the secondary axis into the plane normal to body +Z and include
+    // the derivative of the projection so the reference rate tracks the frame.
+    let scalar = vec_dot(x_raw, z);
+    let scalar_dot = vec_dot(x_dot_raw, z) + vec_dot(x_raw, z_dot);
+    let x_projected = vec_sub(x_raw, vec_scale(z, scalar));
+    let x_projected_dot = vec_sub(
+        vec_sub(x_dot_raw, vec_scale(z, scalar_dot)),
+        vec_scale(z_dot, scalar),
+    );
+
+    let (x, x_dot) = unit_rate(x_projected, x_projected_dot)?;
+    let y_raw = vec_cross(z, x);
+    let y_dot_raw = vec_add(vec_cross(z_dot, x), vec_cross(z, x_dot));
+    let (body_y, body_y_dot) = unit_rate(y_raw, y_dot_raw)?;
+    let body_x = vec_cross(body_y, z);
+    let body_x_dot = vec_add(vec_cross(body_y_dot, z), vec_cross(body_y, z_dot));
+
+    let mut rows = [body_x, body_y, z];
+    let mut rate = [
+        vec_dot(body_y_dot, z),
+        vec_dot(z_dot, body_x),
+        vec_dot(body_x_dot, body_y),
+    ];
+    if boresight[2] < 1.0 - 1e-12 {
+        let rot = boresight_rotation(boresight);
+        rows = mat3_mul(rot, rows);
+        rate = mat3_vec(rot, rate);
+    }
+    let dcm = dcm_from_rows(rows[0], rows[1], rows[2]);
+    let quaternion = dcm_to_quaternion_native(dcm).map_err(|e| e.to_string())?;
+    Ok((Some(quaternion), Some(rate)))
+}
+
+pub(super) fn orbit_reference(
+    state: &[f64],
+    epoch_jd: f64,
+    mu: f64,
+    mode: OrbitMode,
+    ephemeris: Option<&NativeEphemeris>,
+    boresight: [f64; 3],
+) -> Result<GoalReference, String> {
+    if !epoch_jd.is_finite() {
+        return Err("epoch_jd must be finite".into());
+    }
+    validate_reference_state(state)?;
+
+    let position = [state[7], state[8], state[9]];
+    let velocity = [state[10], state[11], state[12]];
+    let OrbitAxes {
+        radial,
+        radial_dot,
+        tangent,
+        tangent_dot,
+        acceleration,
+    } = orbit_axes(position, velocity, mu)?;
 
     let orbit_normal_raw = vec_cross(position, velocity);
     let orbit_normal_dot_raw = vec_cross(position, acceleration);
@@ -159,37 +232,7 @@ pub(super) fn orbit_reference(
         }
     };
 
-    // Project the secondary axis into the plane normal to body +Z and include
-    // the derivative of the projection so the reference rate tracks the frame.
-    let scalar = vec_dot(x_raw, z);
-    let scalar_dot = vec_dot(x_dot_raw, z) + vec_dot(x_raw, z_dot);
-    let x_projected = vec_sub(x_raw, vec_scale(z, scalar));
-    let x_projected_dot = vec_sub(
-        vec_sub(x_dot_raw, vec_scale(z, scalar_dot)),
-        vec_scale(z_dot, scalar),
-    );
-
-    let (x, x_dot) = unit_rate(x_projected, x_projected_dot)?;
-    let y_raw = vec_cross(z, x);
-    let y_dot_raw = vec_add(vec_cross(z_dot, x), vec_cross(z, x_dot));
-    let (body_y, body_y_dot) = unit_rate(y_raw, y_dot_raw)?;
-    let body_x = vec_cross(body_y, z);
-    let body_x_dot = vec_add(vec_cross(body_y_dot, z), vec_cross(body_y, z_dot));
-
-    let mut rows = [body_x, body_y, z];
-    let mut rate = [
-        vec_dot(body_y_dot, z),
-        vec_dot(z_dot, body_x),
-        vec_dot(body_x_dot, body_y),
-    ];
-    if boresight[2] < 1.0 - 1e-12 {
-        let rot = boresight_rotation(boresight);
-        rows = mat3_mul(rot, rows);
-        rate = mat3_vec(rot, rate);
-    }
-    let dcm = dcm_from_rows(rows[0], rows[1], rows[2]);
-    let quaternion = dcm_to_quaternion_native(dcm).map_err(|e| e.to_string())?;
-    Ok((Some(quaternion), Some(rate)))
+    frame_reference(z, z_dot, x_raw, x_dot_raw, boresight)
 }
 
 macro_rules! define_orbit_goal {

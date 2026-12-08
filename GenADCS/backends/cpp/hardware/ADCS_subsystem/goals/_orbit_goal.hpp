@@ -3,9 +3,43 @@
 
 #include "goal.hpp"
 
+#include <Eigen/Core>
 #include <optional>
+#include <utility>
 
 namespace omni::hardware::goals {
+
+namespace detail {
+
+/// Unit vector of ``vector`` and its time derivative given ``derivative``.
+std::pair<Vector3, Vector3> unit_rate(const Vector3 &vector,
+                                      const Vector3 &derivative);
+
+/// Normalized boresight (default body +Z); throws on zero or non-finite input.
+Vector3 validate_boresight(const std::optional<Vector3> &boresight);
+
+/// Rotation mapping body +Z onto the unit ``boresight``.
+Eigen::Matrix3d boresight_rotation(const Vector3 &boresight);
+
+/// Radial and along-track unit vectors with their two-body time derivatives.
+struct OrbitAxes {
+  Vector3 radial;
+  Vector3 radial_dot;
+  Vector3 tangent;
+  Vector3 tangent_dot;
+  Vector3 acceleration;
+};
+OrbitAxes orbit_axes(const Vector3 &position, const Vector3 &velocity,
+                     double mu);
+
+/// Reference quaternion and exact body rate of the frame whose +Z is ``z``
+/// and whose +X is ``x_raw`` projected normal to ``z``, rotated so that +Z
+/// lands on ``boresight``.
+GoalReference frame_reference(const Vector3 &z, const Vector3 &z_dot,
+                              const Vector3 &x_raw, const Vector3 &x_dot_raw,
+                              const Vector3 &boresight);
+
+} // namespace detail
 
 enum class OrbitGoalMode {
   Nadir = 0,

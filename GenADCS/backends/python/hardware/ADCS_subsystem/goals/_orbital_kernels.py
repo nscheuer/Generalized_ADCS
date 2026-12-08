@@ -50,19 +50,15 @@ def _boresight_rotation(boresight):
 
 
 @njit(cache=True)
-def _reference(state, epoch_jd, runtime, mode, boresight):
-    """Construct attitude/rate using the propagator's moving-frame convention.
+def _orbit_axes(position, velocity, mu):
+    """Return the radial and along-track unit vectors and their time derivatives.
 
-    Body +Z is the primary pointing axis. The selected secondary direction
-    fixes roll. Mode IDs: nadir, zenith, along-track, cross-track, velocity,
-    Sun. The returned body rate is resolved in body coordinates.
+    The derivatives follow two-body motion, ``a = -mu r / |r|^3``.
     """
-    position = state[7:10]
-    velocity = state[10:13]
     radius = np.linalg.norm(position)
     if radius <= 0.0:
         raise ValueError("orbital frame is undefined at zero position")
-    acceleration = -runtime.mu * position / radius**3
+    acceleration = -mu * position / radius**3
     radial, radial_dot = _unit_rate(position, velocity)
 
     tangent_raw = velocity - np.dot(velocity, radial) * radial
@@ -72,6 +68,59 @@ def _reference(state, epoch_jd, runtime, mode, boresight):
         - np.dot(velocity, radial) * radial_dot
     )
     tangent, tangent_dot = _unit_rate(tangent_raw, tangent_dot_raw)
+    return radial, radial_dot, tangent, tangent_dot, acceleration
+
+
+@njit(cache=True)
+def _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight):
+    """Build the reference quaternion and body rate from a pointing axis.
+
+    ``z`` is the inertial direction of body +Z and ``x_raw`` the inertial
+    direction that fixes roll. The roll axis is projected into the plane
+    normal to ``z`` with the derivative of the projection, so the returned
+    body rate is the exact rate of the reference frame. A custom boresight
+    rotates body +Z onto it.
+    """
+    scalar = np.dot(x_raw, z)
+    scalar_dot = np.dot(x_dot_raw, z) + np.dot(x_raw, z_dot)
+    x_projected = x_raw - scalar * z
+    x_projected_dot = x_dot_raw - scalar_dot * z - scalar * z_dot
+    x, x_dot = _unit_rate(x_projected, x_projected_dot)
+    y_raw = np.cross(z, x)
+    y_dot_raw = np.cross(z_dot, x) + np.cross(z, x_dot)
+    body_y, body_y_dot = _unit_rate(y_raw, y_dot_raw)
+    body_x = np.cross(body_y, z)
+    body_x_dot = np.cross(body_y_dot, z) + np.cross(body_y, z_dot)
+
+    dcm = np.empty((3, 3))
+    dcm[0, :] = body_x
+    dcm[1, :] = body_y
+    dcm[2, :] = z
+    rate = np.empty(3)
+    rate[0] = np.dot(body_y_dot, z)
+    rate[1] = np.dot(z_dot, body_x)
+    rate[2] = np.dot(body_x_dot, body_y)
+    if boresight[2] < 1.0 - 1e-12:
+        rot = _boresight_rotation(boresight)
+        dcm = rot @ dcm
+        rate = rot @ rate
+    quaternion = dcm_to_quaternion(dcm)
+    return quaternion, rate
+
+
+@njit(cache=True)
+def _reference(state, epoch_jd, runtime, mode, boresight):
+    """Construct attitude/rate using the propagator's moving-frame convention.
+
+    Body +Z is the primary pointing axis. The selected secondary direction
+    fixes roll. Mode IDs: nadir, zenith, along-track, cross-track, velocity,
+    Sun. The returned body rate is resolved in body coordinates.
+    """
+    position = state[7:10]
+    velocity = state[10:13]
+    radial, radial_dot, tangent, tangent_dot, acceleration = _orbit_axes(
+        position, velocity, runtime.mu
+    )
     orbit_normal_raw = np.cross(position, velocity)
     orbit_normal_dot_raw = np.cross(position, acceleration)
     orbit_normal, orbit_normal_dot = _unit_rate(
@@ -110,33 +159,7 @@ def _reference(state, epoch_jd, runtime, mode, boresight):
         if np.linalg.norm(projected) < 1e-10:
             x_raw, x_dot_raw = radial, radial_dot
 
-    # Project the secondary axis into the plane normal to body +Z and include
-    # the derivative of the projection so the reference rate tracks the frame.
-    scalar = np.dot(x_raw, z)
-    scalar_dot = np.dot(x_dot_raw, z) + np.dot(x_raw, z_dot)
-    x_projected = x_raw - scalar * z
-    x_projected_dot = x_dot_raw - scalar_dot * z - scalar * z_dot
-    x, x_dot = _unit_rate(x_projected, x_projected_dot)
-    y_raw = np.cross(z, x)
-    y_dot_raw = np.cross(z_dot, x) + np.cross(z, x_dot)
-    body_y, body_y_dot = _unit_rate(y_raw, y_dot_raw)
-    body_x = np.cross(body_y, z)
-    body_x_dot = np.cross(body_y_dot, z) + np.cross(body_y, z_dot)
-
-    dcm = np.empty((3, 3))
-    dcm[0, :] = body_x
-    dcm[1, :] = body_y
-    dcm[2, :] = z
-    rate = np.empty(3)
-    rate[0] = np.dot(body_y_dot, z)
-    rate[1] = np.dot(z_dot, body_x)
-    rate[2] = np.dot(body_x_dot, body_y)
-    if boresight[2] < 1.0 - 1e-12:
-        rot = _boresight_rotation(boresight)
-        dcm = rot @ dcm
-        rate = rot @ rate
-    quaternion = dcm_to_quaternion(dcm)
-    return quaternion, rate
+    return _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight)
 
 
 @njit(cache=True)
