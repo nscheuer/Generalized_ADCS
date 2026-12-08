@@ -12,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 namespace omni::hardware::controllers {
 
@@ -182,7 +183,39 @@ ControllerRuntime prepare_controllers(
                                                 : Eigen::Matrix3d::Identity();
   rt.bus_inertia =
       (bus_inertia != nullptr) ? *bus_inertia : rt.total_inertia;
+
+  rt.desat_targets.setZero(static_cast<Eigen::Index>(tbl.objects.size()), n_w);
+  for (std::size_t i = 0; i < tbl.objects.size(); ++i) {
+    if (const auto *att =
+            dynamic_cast<const AttitudeController *>(tbl.objects[i].get())) {
+      rt.desat_targets.row(static_cast<Eigen::Index>(i)) =
+          att->desaturation()->target_vector(n_w).transpose();
+    }
+  }
   return rt;
+}
+
+void validate_desaturation_targets(
+    const ControllerRuntime &ctrl_rt,
+    const Eigen::Ref<const Eigen::VectorXd> &wheel_max_momentum) {
+  if (ctrl_rt.desat_targets.cols() != wheel_max_momentum.size()) {
+    throw std::invalid_argument(
+        "desaturation targets have " +
+        std::to_string(ctrl_rt.desat_targets.cols()) + " entries but " +
+        std::to_string(wheel_max_momentum.size()) +
+        " wheel momentum limits were given");
+  }
+  for (Eigen::Index i = 0; i < ctrl_rt.desat_targets.rows(); ++i) {
+    for (Eigen::Index w = 0; w < wheel_max_momentum.size(); ++w) {
+      if (std::abs(ctrl_rt.desat_targets(i, w)) > wheel_max_momentum[w]) {
+        throw std::invalid_argument(
+            "desaturation target " +
+            std::to_string(ctrl_rt.desat_targets(i, w)) + " for wheel " +
+            std::to_string(w) + " exceeds its max_momentum " +
+            std::to_string(wheel_max_momentum[w]));
+      }
+    }
+  }
 }
 
 Eigen::VectorXd init_controller_work() { return Eigen::VectorXd::Zero(4); }
@@ -380,8 +413,9 @@ step_controller(std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q,
         static_cast<int>(ctrl_rt.params(idx, 1)),
         static_cast<int>(ctrl_rt.params(idx, 2)),
         static_cast<int>(ctrl_rt.params(idx, 3)), ctrl_rt.kp[ctrl_idx],
-        ctrl_rt.kd[ctrl_idx], ctrl_rt.params(idx, 4), ctrl_rt.params(idx, 5),
-        ctrl_rt.params(idx, 6), readings, sensor_config, ctrl_rt.mtq_axes,
+        ctrl_rt.kd[ctrl_idx], ctrl_rt.params(idx, 4),
+        ctrl_rt.desat_targets.row(idx).transpose(), ctrl_rt.params(idx, 6),
+        readings, sensor_config, ctrl_rt.mtq_axes,
         ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole, wheel_commands,
         dipole_commands);
   }

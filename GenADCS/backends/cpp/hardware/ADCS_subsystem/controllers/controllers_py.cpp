@@ -16,6 +16,32 @@ namespace ctrl = omni::hardware::controllers;
 
 namespace {
 
+// Build HoganSchaubManagement from a scalar or per-wheel ``target_momentum``.
+std::shared_ptr<ctrl::HoganSchaubManagement>
+make_hogan_schaub(double gain, const py::handle &target, double mtq_gain) {
+  auto arr =
+      py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(
+          target);
+  if (!arr) {
+    throw std::invalid_argument(
+        "target_momentum must be a scalar or a 1-D per-wheel sequence");
+  }
+  if (arr.ndim() == 0) {
+    return std::make_shared<ctrl::HoganSchaubManagement>(gain, *arr.data(),
+                                                         mtq_gain);
+  }
+  if (arr.ndim() != 1 || arr.size() == 0) {
+    throw std::invalid_argument(
+        "target_momentum must be a scalar or a non-empty 1-D per-wheel "
+        "sequence");
+  }
+  Eigen::VectorXd t(arr.size());
+  for (py::ssize_t i = 0; i < arr.size(); ++i) {
+    t[i] = arr.data()[i];
+  }
+  return std::make_shared<ctrl::HoganSchaubManagement>(gain, t, mtq_gain);
+}
+
 Eigen::Matrix3d parse_gain_matrix(const py::handle &obj,
                                   const std::string &name, bool require_spd) {
   auto arr =
@@ -87,7 +113,9 @@ void bind_controllers(py::module_ &module) {
   py::class_<ctrl::Desaturation, std::shared_ptr<ctrl::Desaturation>>(
       module, "Desaturation")
       .def_property_readonly("kind", &ctrl::Desaturation::kind)
-      .def("to_params", &ctrl::Desaturation::to_params);
+      .def("to_params", &ctrl::Desaturation::to_params)
+      .def("target_vector", &ctrl::Desaturation::target_vector,
+           py::arg("n_wheels"));
 
   py::class_<ctrl::NoDesaturation, ctrl::Desaturation,
              std::shared_ptr<ctrl::NoDesaturation>>(module, "NoDesaturation")
@@ -96,11 +124,23 @@ void bind_controllers(py::module_ &module) {
   py::class_<ctrl::HoganSchaubManagement, ctrl::Desaturation,
              std::shared_ptr<ctrl::HoganSchaubManagement>>(
       module, "HoganSchaubManagement")
-      .def(py::init<double, double, double>(), py::arg("gain"),
-           py::arg("target_momentum") = 0.0, py::arg("mtq_gain") = 0.0)
+      .def(py::init([](double gain, const py::object &target_momentum,
+                       double mtq_gain) {
+             return make_hogan_schaub(gain, target_momentum, mtq_gain);
+           }),
+           py::arg("gain"), py::arg("target_momentum") = 0.0,
+           py::arg("mtq_gain") = 0.0)
       .def_property_readonly("gain", &ctrl::HoganSchaubManagement::gain)
-      .def_property_readonly("target_momentum",
-                             &ctrl::HoganSchaubManagement::target_momentum)
+      .def_property_readonly(
+          "target_momentum",
+          [](const ctrl::HoganSchaubManagement &self) -> py::object {
+            if (self.per_wheel()) {
+              return py::cast(Eigen::VectorXd(self.target_momenta()));
+            }
+            return py::float_(self.target_momentum());
+          })
+      .def_property_readonly("per_wheel",
+                             &ctrl::HoganSchaubManagement::per_wheel)
       .def_property_readonly("mtq_gain",
                              &ctrl::HoganSchaubManagement::mtq_gain);
 
@@ -221,9 +261,32 @@ void bind_controllers(py::module_ &module) {
              py::arg("wheel_momenta"), py::arg("total_inertia"),
              py::arg("bus_inertia"), py::arg("wheel_axes"), py::arg("kp"),
              py::arg("kd"));
-  module.def("hogan_schaub_u0", &ctrl::hogan_schaub_u0,
-             py::arg("wheel_momenta"), py::arg("gain"),
-             py::arg("target_momentum"));
+  module.def(
+      "hogan_schaub_u0",
+      [](const Eigen::VectorXd &wheel_momenta, double gain,
+         const py::object &target_momentum) {
+        auto arr = py::array_t<double, py::array::c_style |
+                                           py::array::forcecast>::ensure(
+            target_momentum);
+        if (!arr || arr.ndim() > 1) {
+          throw std::invalid_argument(
+              "target_momentum must be a scalar or a 1-D per-wheel sequence");
+        }
+        Eigen::VectorXd t(wheel_momenta.size());
+        if (arr.ndim() == 0) {
+          t.setConstant(*arr.data());
+        } else {
+          if (arr.size() != wheel_momenta.size()) {
+            throw std::invalid_argument(
+                "target_momentum must have one entry per wheel");
+          }
+          for (py::ssize_t i = 0; i < arr.size(); ++i) {
+            t[i] = arr.data()[i];
+          }
+        }
+        return ctrl::hogan_schaub_u0(wheel_momenta, gain, t);
+      },
+      py::arg("wheel_momenta"), py::arg("gain"), py::arg("target_momentum"));
   module.def("allocate_l2", &ctrl::allocate_l2, py::arg("tau_c"),
              py::arg("a_pinv"), py::arg("null_proj"), py::arg("u_0"),
              py::arg("max_torque"));
