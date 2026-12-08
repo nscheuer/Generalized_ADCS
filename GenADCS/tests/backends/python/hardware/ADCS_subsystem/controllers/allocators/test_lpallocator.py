@@ -94,3 +94,48 @@ def test_lp_allocator_returns_zero_when_infeasible_or_zero_ref() -> None:
     )
     assert np.allclose(u_rw2, 0.0, atol=1e-14)
     assert np.allclose(u_mtq2, 0.0, atol=1e-14)
+
+
+def test_lp_allocator_pyramid_min_effort_analytic() -> None:
+    """Redundant wheels are not driven to their limits (analytic minimum effort).
+
+    Magic-angle pyramid, tan(b) = sqrt(2). For tau = [t, 0, 0] the unique minimum
+    of sum |u_k| is u = [t / (2 sin b), 0, -t / (2 sin b), 0]; for tau = [0, 0, t]
+    every minimum has sum |u_k| = t / cos b with all u_k >= 0.
+    """
+    sb = np.sqrt(2.0 / 3.0)
+    cb = np.sqrt(1.0 / 3.0)
+    a_rw = np.array(
+        [[sb, 0.0, -sb, 0.0], [0.0, sb, 0.0, -sb], [cb, cb, cb, cb]], dtype=np.float64
+    )
+    a_mtq = np.zeros((3, 0), dtype=np.float64)
+    b_body = np.array([2e-5, -1e-5, 3e-5], dtype=np.float64)
+    rw_max = np.full(4, 5e-3, dtype=np.float64)
+    mtq_max = np.zeros(0, dtype=np.float64)
+    t = 1e-6
+
+    u_x, m_x = allocate_lp(
+        np.array([t, 0.0, 0.0]), a_rw, a_mtq, b_body, rw_max, mtq_max
+    )
+    expected = np.array([t / (2.0 * sb), 0.0, -t / (2.0 * sb), 0.0])
+    np.testing.assert_allclose(u_x, expected, rtol=0.0, atol=1e-15)
+    assert m_x.size == 0
+
+    u_z, _ = allocate_lp(np.array([0.0, 0.0, t]), a_rw, a_mtq, b_body, rw_max, mtq_max)
+    assert abs(np.abs(u_z).sum() - t / cb) <= 1e-15
+    assert np.all(u_z >= -1e-18)
+    np.testing.assert_allclose(a_rw @ u_z, [0.0, 0.0, t], rtol=0.0, atol=1e-18)
+
+
+def test_lp_allocator_prefers_wheels_over_mtqs_for_small_request() -> None:
+    """Wheels are far cheaper per unit of normalized effort, so u_mtq = 0."""
+    a_rw = np.eye(3, dtype=np.float64)
+    a_mtq = np.eye(3, dtype=np.float64)
+    b_body = np.array([2e-5, -1e-5, 3e-5], dtype=np.float64)
+    rw_max = np.full(3, 5e-3, dtype=np.float64)
+    mtq_max = np.full(3, 0.2, dtype=np.float64)
+    tau_ref = np.array([1e-6, -2e-7, 3e-7], dtype=np.float64)
+
+    u_rw, u_mtq = allocate_lp(tau_ref, a_rw, a_mtq, b_body, rw_max, mtq_max)
+    np.testing.assert_allclose(u_rw, tau_ref, rtol=0.0, atol=1e-15)
+    np.testing.assert_allclose(u_mtq, 0.0, rtol=0.0, atol=1e-15)

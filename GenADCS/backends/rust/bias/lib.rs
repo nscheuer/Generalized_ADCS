@@ -17,6 +17,10 @@ pub use linear_drift::LinearDrift as NativeLinearDrift;
 pub use random_walk_bias::RandomWalkBias as NativeRandomWalkBias;
 pub use scale_factor_error::ScaleFactorError as NativeScaleFactorError;
 
+#[cfg(test)]
+#[path = "../../../tests/backends/rust/bias/test_bias.rs"]
+mod test_bias;
+
 #[pymodule]
 fn _bias(_py: Python<'_>, module: &PyModule) -> PyResult<()> {
     module.add_class::<bias_py::PyBias>()?;

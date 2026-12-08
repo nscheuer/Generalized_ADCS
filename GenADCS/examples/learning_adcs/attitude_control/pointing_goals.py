@@ -72,7 +72,7 @@ for name, orientation in normals.items():
 geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=panels)
 pyramid = np.array([[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1]], dtype=float)
 pyramid /= np.linalg.norm(pyramid, axis=1)[:, None]
-wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=5e-6,
+wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=3e-5,
                         max_torque=1e-3, max_momentum=0.02) for axis in pyramid]
 environment = Environment(planetary_body=Earth(), ephemeris=DE421())
 mu = environment.planetary_body.gravitational_parameter
@@ -103,14 +103,10 @@ shortest_turn = np.eye(3) + np.sin(turn_angle) * k + (1.0 - np.cos(turn_angle)) 
 vector_goal = VectorGoal(inertial_vector=target, body_axis=(0.0, 0.0, 1.0),
                          inertial_roll=shortest_turn @ start_dcm.T @ np.array([1.0, 0.0, 0.0]),
                          body_roll=(1.0, 0.0, 0.0))
-# The ADCS state machine does not accept VectorGoal yet. A fixed inertial vector
-# gives a fixed attitude, so evaluate it once and fly the equivalent quaternion.
-vector_quaternion, _ = vector_goal.reference(np.r_[start, np.zeros(9)], 2_461_000.5, None)
-boresight_only = QuaternionGoal(vector_quaternion)
 
 solver = CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=300.0, progress=False)
 runs = {}
-for label, goal in (("three-axis goal", three_axis), ("boresight goal", boresight_only)):
+for label, goal in (("three-axis goal", three_axis), ("boresight goal", vector_goal)):
     controller = AttitudeController(feedback=MRPFeedbackLinearized(kp=0.004, kd=0.12),
                                      feedforward=Passthrough(), allocator=L2Allocator())
     adcs = ADCSSubsystem(reaction_wheels=wheels, N=1, state_machine=ADCSStateMachine(

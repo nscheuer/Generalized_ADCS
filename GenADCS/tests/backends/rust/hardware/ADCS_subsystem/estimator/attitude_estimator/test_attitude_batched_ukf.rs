@@ -3,6 +3,9 @@ use super::attitude_batched_ukf::{
 };
 use super::attitude_mekf::SensorConfig;
 use super::base::AttitudeEstimator;
+use super::test_attitude_sequential_ukf::{
+    posterior_errors, rotated_posterior, rotated_prior, star_trackers, ILL_CONDITIONED_D,
+};
 
 fn eye6(scale: f64) -> [[f64; 6]; 6] {
     std::array::from_fn(|i| std::array::from_fn(|j| if i == j { scale } else { 0.0 }))
@@ -49,6 +52,78 @@ fn batched_ukf_predict_propagates_state_and_process_noise() {
     assert!((p1[3][3] - 2e-5 * 2.0).abs() < 1e-12);
     assert!((p1[0][3] + 2e-5 * 2.0).abs() < 1e-12);
     assert!(predict(q, w, p, psd, -0.1, 1.0, 2.0, 0.0).is_err());
+}
+
+/// Attitude sigma above the 58.6 deg sigma-spread limit at alpha = 1,
+/// correlated 0.5 with the x rate.
+fn wide_prior(variance: f64) -> [[f64; 6]; 6] {
+    let mut p = eye6(1e-2);
+    for i in 0..3 {
+        p[i][i] = variance;
+    }
+    p[0][3] = 0.05 * variance.sqrt();
+    p[3][0] = p[0][3];
+    p
+}
+
+fn star_tracker_config(sigma: f64) -> SensorConfig {
+    SensorConfig {
+        code: vec![2],
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]],
+        bias: vec![[0.0; 6]],
+        noise_cholesky: vec![eye6(sigma)],
+        normal: vec![[0.0, 0.0, 1.0]],
+        fov: vec![[0.0; 2]],
+        scalars: vec![[0.0; 3]],
+        enabled: vec![true],
+        offsets: vec![0],
+        reference: vec![[0.0; 3]],
+    }
+}
+
+#[test]
+fn batched_ukf_wide_attitude_prior_keeps_covariance_and_gets_the_linear_star_tracker_update() {
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    let no_noise = [[0.0; 3]; 3];
+    // With dt = 0 and no process noise the exact prediction is the prior itself.
+    for variance in [2.0, 4.0, 9.0] {
+        let p0 = wide_prior(variance);
+        for alpha in [1.0, 0.5] {
+            let (q1, w1, p1) = predict(identity, [0.0; 3], p0, no_noise, 0.0, alpha, 2.0, 0.0).unwrap();
+            assert!((0..4).all(|i| (q1[i] - identity[i]).abs() < 1e-12));
+            assert!(w1.iter().all(|x| x.abs() < 1e-12));
+            for i in 0..6 {
+                for j in 0..6 {
+                    assert!(
+                        (p1[i][j] - p0[i][j]).abs() < 1e-10 * variance,
+                        "variance {variance} alpha {alpha} P[{i}][{j}] = {} expected {}",
+                        p1[i][j],
+                        p0[i][j]
+                    );
+                }
+            }
+        }
+    }
+    // A star tracker reads the rotation-vector error directly, so a reading equal
+    // to the estimate gives the linear Kalman update with H = [I 0] and no reset.
+    // Here H P H^T = 4 I, so (H P H^T + R)^-1 = I / (4 + sigma^2).
+    let sigma = 1e-2;
+    let p0 = wide_prior(4.0);
+    let config = star_tracker_config(sigma);
+    let (q1, _, p1) = step(identity, [0.0; 3], p0, no_noise, 0.0, &identity, &config, 1.0, 2.0, 0.0).unwrap();
+    assert!((0..4).all(|i| (q1[i] - identity[i]).abs() < 1e-12));
+    let gain_scale = 1.0 / (4.0 + sigma * sigma);
+    for i in 0..6 {
+        for j in 0..6 {
+            let expected = p0[i][j] - gain_scale * (0..3).map(|k| p0[i][k] * p0[k][j]).sum::<f64>();
+            assert!(
+                (p1[i][j] - expected).abs() < 1e-12,
+                "P[{i}][{j}] = {} expected {expected}",
+                p1[i][j]
+            );
+        }
+    }
 }
 
 #[test]
@@ -317,4 +392,64 @@ fn batched_ukf_step_diagnostics_populates_96_element_layout_and_nees() {
     assert!(diag[57..60].iter().all(|x| x.is_finite())); // post_res
     assert!(diag[60..78].iter().all(|x| x.is_finite())); // gain 6x3
     assert!(diag[78..96].iter().all(|x| x.is_finite()));
+}
+
+#[test]
+fn batched_ukf_two_star_trackers_match_information_form() {
+    // Stacked P_zz = [[P+R, P], [P, P+R]] has cond 2p/r (5e7 and 1.25e9 here).
+    let p = 0.05_f64 * 0.05;
+    let mut errors = Vec::new();
+    for sigma in [1e-5, 2e-6] {
+        let r = sigma * sigma;
+        let prior = rotated_prior([p; 3]);
+        let (_, _, post) = step(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            prior,
+            [[0.0; 3]; 3],
+            0.0,
+            &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            &star_trackers(&[sigma, sigma]),
+            1.0,
+            2.0,
+            0.0,
+        )
+        .unwrap();
+        // (P^-1 + 2 I/r)^-1 per axis.
+        let v = p * r / (r + 2.0 * p);
+        let exact = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { v } else { 0.0 }));
+        let (att, rest) = posterior_errors(&post, &exact);
+        errors.push((sigma, att, rest));
+    }
+    for &(sigma, att, rest) in &errors {
+        assert!(
+            att < 1e-4,
+            "attitude posterior relative errors (sigma, error, _) {errors:?}"
+        );
+        assert!(
+            rest < 1e-12,
+            "sigma {sigma:e}: rate/cross block error {rest:e}"
+        );
+    }
+}
+
+#[test]
+fn batched_ukf_star_tracker_update_on_ill_conditioned_prior_matches_information_form() {
+    let r = 1e-12_f64;
+    let (_, _, post) = step(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        rotated_prior(ILL_CONDITIONED_D),
+        [[0.0; 3]; 3],
+        0.0,
+        &[1.0, 0.0, 0.0, 0.0],
+        &star_trackers(&[r.sqrt()]),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let (att, rest) = posterior_errors(&post, &rotated_posterior(ILL_CONDITIONED_D, r));
+    assert!(att < 1e-4, "attitude posterior relative error {att:e}");
+    assert!(rest < 1e-12, "rate/cross block error {rest:e}");
 }

@@ -112,7 +112,8 @@ double gmst82(double jd_ut1) {
 }
 
 Matrix3 teme_to_ecef_internal(double jd_ut1, double xp, double yp) {
-  return r2(-xp) * r1(-yp) * r3(-gmst82(jd_ut1));
+  // Polar motion is the passive ROT2(-xp) ROT1(-yp) in active-matrix form.
+  return r2(xp) * r1(yp) * r3(-gmst82(jd_ut1));
 }
 
 Matrix3 gcrf_to_frame_matrix(Frame frame, const FrameContext &context) {

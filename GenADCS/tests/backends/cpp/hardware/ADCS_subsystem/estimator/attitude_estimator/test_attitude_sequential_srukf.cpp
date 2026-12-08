@@ -119,6 +119,47 @@ int main() {
                                             -0.1);
   });
 
+  // 2b. Wide attitude priors (sigma above the 58.6 deg sigma-spread limit at
+  // alpha = 1), correlated 0.5 with the x rate. With dt = 0 and no process
+  // noise the exact prediction is the prior itself. A star tracker reads the
+  // rotation-vector error directly, so a reading equal to the estimate gives
+  // the linear Kalman update with H = [I 0] and no reset.
+  auto wide_prior = [](double variance) {
+    Matrix6 wide = Matrix6::Zero();
+    wide.diagonal() << variance, variance, variance, 1e-2, 1e-2, 1e-2;
+    wide(0, 3) = wide(3, 0) = 0.05 * std::sqrt(variance);
+    return wide;
+  };
+  for (const double variance : {2.0, 4.0, 9.0}) {
+    const Matrix6 wide = wide_prior(variance);
+    for (const double alpha_val : {1.0, 0.5}) {
+      const State kept = AttitudeSequentialSRUKF::predict(
+          {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, alpha_val);
+      CHECK((kept.quaternion - identity).norm() < 1e-12);
+      CHECK(kept.rate.norm() < 1e-12);
+      CHECK((kept.covariance - wide).cwiseAbs().maxCoeff() < 1e-10 * variance);
+    }
+  }
+  {
+    const double sigma = 1e-2;
+    const Matrix6 wide = wide_prior(4.0);
+    Sensor wide_tracker;
+    wide_tracker.code = 2;
+    wide_tracker.noise_cholesky = Eigen::Matrix3d::Identity() * sigma;
+    Eigen::VectorXd wide_reading(4);
+    wide_reading << 1.0, 0.0, 0.0, 0.0;
+    const State updated = AttitudeSequentialSRUKF::step(
+        {identity, zero, wide}, Eigen::Matrix3d::Zero(), 0.0, wide_reading,
+        {wide_tracker});
+    const Eigen::Matrix<double, 6, 3> cross = wide.leftCols<3>();
+    Eigen::Matrix3d innovation = wide.topLeftCorner<3, 3>();
+    innovation.diagonal().array() += sigma * sigma;
+    const Matrix6 expected =
+        wide - cross * innovation.inverse() * cross.transpose();
+    CHECK((updated.quaternion - identity).norm() < 1e-12);
+    CHECK((updated.covariance - expected).cwiseAbs().maxCoeff() < 1e-12);
+  }
+
   // 3. Gyroscope (code 0) and NaN skipping.
   Sensor gyro;
   gyro.code = 0;
@@ -199,7 +240,29 @@ int main() {
     CHECK(srukf_css.covariance(1, 1) < 0.1);
   }
 
-  // 7. Fine sun sensor (code 4) and fine earth sensor (code 5) + FOV dropout.
+  // CSS prediction from the satellite-to-Sun vector in metres. With a 1e-12
+  // prior the predicted mean is k cos(theta) = 2 * .8 to O(1e-12), so a 1.0
+  // reading has innovation 1.0 - 1.6 (worked by hand).
+  const double au = 1.495978707e11; // IAU 2012 Resolution B2, metres
+  Sensor css_m = css;
+  css_m.reference = Eigen::Vector3d(.6 * au, 0.0, .8 * au);
+  css_m.normal = Eigen::Vector3d(0.0, 0.0, 1.0);
+  css_m.sensitivity = 2.0;
+  css_m.saturation = 10.0;
+  auto css_out =
+      AttitudeSequentialSRUKF::allocate_samples(1, {"measurement_innovation"});
+  State css_state{identity, zero, Matrix6::Identity() * 1e-12};
+  Eigen::VectorXd css_truth(7);
+  css_truth << 1, 0, 0, 0, 0, 0, 0;
+  Eigen::VectorXd css_one(1);
+  css_one << 1.0;
+  AttitudeSequentialSRUKF::update_sample(css_state, Eigen::Matrix3d::Zero(),
+                                         0.0, css_truth, css_one, {css_m},
+                                         css_out, 0);
+  CHECK(std::abs(css_out.at("measurement_innovation")(0, 0) - (1.0 - 1.6)) <
+        1e-9);
+
+  // 7. Fine sun sensor (code 4) and fine earth sensor (code 5).
   Sensor fss;
   fss.code = 4;
   fss.reference = Eigen::Vector3d(0.0, 0.0, 1.0);
@@ -219,20 +282,69 @@ int main() {
     CHECK(srukf_fss.covariance(1, 1) < 0.01);
   }
 
-  // FOV-boundary sigma-point dropout: large attitude covariance causes sigma
-  // points to exceed FOV, so sensor update must be cleanly skipped.
-  Sensor fes;
-  fes.code = 5;
-  fes.reference = Eigen::Vector3d(0.0, 0.0, 1.0);
-  fes.fov = Eigen::Vector2d(0.1, 0.1);
-  fes.noise_cholesky = Eigen::Matrix3d::Identity() * 1e-2;
-  Eigen::VectorXd fes_readings(2);
-  fes_readings << 0.02, 0.02;
-  const State large_cov{identity, zero, Matrix6::Identity() * 0.5};
-  const State fes_dropped = AttitudeSequentialSRUKF::step(
-      large_cov, Eigen::Matrix3d::Zero(), 0.0, fes_readings, {fes});
-  CHECK((fes_dropped.quaternion - identity).norm() < 1e-13);
-  CHECK((fes_dropped.covariance - large_cov.covariance).norm() < 1e-12);
+  // Wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth) off
+  // boresight, outside the +-60 deg fields of view. Both readings exist, so
+  // both must be fused. Expected values come from an independent numpy UKF
+  // (textbook scaled unscented transform on the plain atan2 angle model), not
+  // from any GenADCS backend.
+  const double fov60 = 1.0471975511965976;
+  Sensor wide_fss;
+  wide_fss.code = 4;
+  wide_fss.reference =
+      Eigen::Vector3d(0.282216260515, 0.188144173677, 0.940720868384);
+  wide_fss.fov = Eigen::Vector2d(fov60, fov60);
+  wide_fss.bias = Eigen::Vector3d(0.002, -0.001, 0.0);
+  wide_fss.noise_cholesky = Eigen::Matrix3d::Identity() * 1e-3;
+  Sensor wide_fes;
+  wide_fes.code = 5;
+  wide_fes.orientation =
+      Eigen::Vector4d(0.7071067811865476, 0.0, -0.7071067811865475, 0.0);
+  wide_fes.reference =
+      Eigen::Vector3d(0.960030721475, -0.240007680369, 0.144004608221);
+  wide_fes.fov = Eigen::Vector2d(fov60, fov60);
+  wide_fes.noise_cholesky = Eigen::Matrix3d::Identity() * 2e-3;
+  wide_fes.offset = 2;
+  Eigen::VectorXd wide_readings(4);
+  wide_readings << 0.201171, 0.157416, -0.215663, -0.196876;
+  Matrix6 wide_p = Matrix6::Zero();
+  wide_p.diagonal() << 0.25, 0.25, 0.25, 1e-4, 1e-4, 1e-4;
+  const State wide_fov_prior{
+      Eigen::Vector4d(0.986159102054, -0.124427058713, 0.0867680470827,
+                      -0.0669286074935),
+      Eigen::Vector3d(0.01, -0.02, 0.005), wide_p};
+  const Eigen::Matrix3d wide_psd = Eigen::Matrix3d::Identity() * 1e-8;
+  const State wide_fused = AttitudeSequentialSRUKF::step(
+      wide_fov_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes});
+  Matrix6 wide_p_ref;
+  wide_p_ref <<
+      0.0705317568889, -0.000503417551062, 0.0141539127804,
+      -2.82666152664e-05, 2.00522710584e-06, -3.24388950617e-06,
+      -0.000503417551062, 0.017573306382, -0.00724530865686,
+      1.21587177107e-08, -6.7152025309e-06, 3.46846613331e-06,
+      0.0141539127804, -0.00724530865686, 0.0153472874866,
+      -5.9456995586e-06, 2.80296872875e-06, -5.82078080055e-06,
+      -2.82666152664e-05, 1.21587177107e-08, -5.9456995586e-06,
+      9.99813564974e-05, -7.18818205711e-10, 1.40023035994e-09,
+      2.00522710584e-06, -6.7152025309e-06, 2.80296872875e-06,
+      -7.18818205711e-10, 9.99726360097e-05, -1.27865057735e-09,
+      -3.24388950617e-06, 3.46846613331e-06, -5.82078080055e-06,
+      1.40023035994e-09, -1.27865057735e-09, 9.99723177827e-05;
+  const Eigen::Vector4d wide_q_ref(0.999484281507, -0.0319880367583,
+                                   -0.00224797723274, 0.00169797592265);
+  const Eigen::Vector3d wide_w_ref(0.00992169259504, -0.0199221276038,
+                                   0.00494109476751);
+  CHECK((wide_fused.quaternion - wide_q_ref).norm() < 1e-9);
+  CHECK((wide_fused.rate - wide_w_ref).norm() < 1e-9);
+  CHECK((wide_fused.covariance - wide_p_ref).norm() < 1e-9);
+
+  // The reading is the gate: without fine readings the step is a prediction.
+  const State wide_missing = AttitudeSequentialSRUKF::step(
+      wide_fov_prior, wide_psd, 1.0, Eigen::VectorXd::Constant(4, nan),
+      {wide_fss, wide_fes});
+  const State wide_predicted =
+      AttitudeSequentialSRUKF::predict(wide_fov_prior, wide_psd, 1.0);
+  CHECK((wide_missing.quaternion - wide_predicted.quaternion).norm() < 1e-13);
+  CHECK((wide_missing.covariance - wide_predicted.covariance).norm() < 1e-13);
 
   // Out-of-range reading offset throws.
   expect_invalid([&]() {

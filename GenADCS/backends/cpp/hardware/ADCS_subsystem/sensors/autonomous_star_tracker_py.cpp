@@ -25,13 +25,21 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
       .def(py::init([](py::handle p, py::handle o, py::handle m,
                        double saturation, py::handle noise, py::handle bias,
                        double fov, bool estimate_bias) {
+             // The tracker applies no bias: a model it would ignore is an
+             // error, a constant vector is stored and ignored as before.
+             const bool model = py::hasattr(bias, "std_bias");
+             if (model && PyObject_IsTrue(bias.ptr()) == 1) {
+               throw py::value_error("AutonomousStarTracker applies no bias "
+                                     "and cannot take a bias model");
+             }
              return sensors::AutonomousStarTracker(
                  sensors::kernels::read_vector3(p, "position"),
                  sensors::kernels::read_quaternion(o, "orientation"),
                  sensors::kernels::read_quaternion(m, "misalignment"),
                  saturation, sensors::kernels::read_matrix(noise, "noise"),
-                 sensors::kernels::read_vector3(bias, "bias"), fov,
-                 estimate_bias);
+                 model ? sensors::AutonomousStarTracker::V{}
+                       : sensors::kernels::read_vector3(bias, "bias"),
+                 fov, estimate_bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),

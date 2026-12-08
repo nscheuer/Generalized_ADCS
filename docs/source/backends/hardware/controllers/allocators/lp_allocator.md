@@ -26,6 +26,16 @@ $$
 
 where column $j$ of $-[\mathbf{B}_b]_\times A_{\text{mtq}}$ is $\mathbf{a}_{\text{mtq}, j} \times \mathbf{B}_b$. The solver normalizes active channels to $x_k = u_k / u_{\max, k} + 1 \in [0, 2]$ and $\tilde{T} = T / \|\boldsymbol{\tau}_{\text{ref}}\|_2 \in [0, 1]$, and returns zeros if $\boldsymbol{\tau}_{\text{ref}} = \mathbf{0}$ or the problem is infeasible.
 
+With redundant actuators the maximizing $T$ has many solutions, and a bare simplex vertex pins the extra channels at their limits. A second LP therefore fixes $T$ at its optimum $T^\star$ and minimizes the normalized effort:
+
+$$
+\min_{\mathbf{u}} \; \sum_k \frac{|u_k|}{u_{\max, k}}
+\quad \text{subject to the same torque equality at } T = T^\star
+\text{ and the same bounds.}
+$$
+
+It is solved with $u_k / u_{\max,k} = p_k - q_k$, $p_k, q_k \ge 0$, $p_k + q_k \le 1$. If that LP reports infeasible (round-off only), the first-stage vertex is returned.
+
 ## API Reference
 
 ::::{tab-set}

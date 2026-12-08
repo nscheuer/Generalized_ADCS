@@ -2,6 +2,7 @@ mod accelerometer;
 mod accelerometer_py;
 mod autonomous_star_tracker;
 mod autonomous_star_tracker_py;
+pub mod bias_model;
 mod coarse_sun_sensor;
 mod coarse_sun_sensor_py;
 mod fine_earth_sensor;
@@ -63,6 +64,9 @@ mod test_fine_sun_sensor;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/sensors/test_gnss.rs"]
 mod test_gnss;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/sensors/test_sensor_bias_models.rs"]
+mod test_sensor_bias_models;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/sensors/test_gyroscope.rs"]
 mod test_gyroscope;

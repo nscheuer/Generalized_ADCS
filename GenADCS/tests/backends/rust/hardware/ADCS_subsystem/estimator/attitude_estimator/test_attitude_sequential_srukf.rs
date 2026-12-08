@@ -7,6 +7,10 @@ use super::attitude_sequential_ukf::{
     AttitudeSequentialUKF,
 };
 use super::base::AttitudeEstimator;
+use super::test_attitude_sequential_ukf::{
+    nis_reference, rotated_prior, star_tracker_reading, star_trackers, ILL_CONDITIONED_D,
+    NIS_RESIDUALS,
+};
 
 fn eye6(scale: f64) -> [[f64; 6]; 6] {
     std::array::from_fn(|i| std::array::from_fn(|j| if i == j { scale } else { 0.0 }))
@@ -92,6 +96,78 @@ fn srukf_predict_propagates_state_and_process_noise() {
     assert!(predict(q, w, p, psd, -0.1, 1.0, 2.0, 0.0).is_err());
 }
 
+/// Attitude sigma above the 58.6 deg sigma-spread limit at alpha = 1,
+/// correlated 0.5 with the x rate.
+fn wide_prior(variance: f64) -> [[f64; 6]; 6] {
+    let mut p = eye6(1e-2);
+    for i in 0..3 {
+        p[i][i] = variance;
+    }
+    p[0][3] = 0.05 * variance.sqrt();
+    p[3][0] = p[0][3];
+    p
+}
+
+fn star_tracker_config(sigma: f64) -> SensorConfig {
+    SensorConfig {
+        code: vec![2],
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]],
+        bias: vec![[0.0; 6]],
+        noise_cholesky: vec![eye6(sigma)],
+        normal: vec![[0.0, 0.0, 1.0]],
+        fov: vec![[0.0; 2]],
+        scalars: vec![[0.0; 3]],
+        enabled: vec![true],
+        offsets: vec![0],
+        reference: vec![[0.0; 3]],
+    }
+}
+
+#[test]
+fn srukf_wide_attitude_prior_keeps_covariance_and_gets_the_linear_star_tracker_update() {
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    let no_noise = [[0.0; 3]; 3];
+    // With dt = 0 and no process noise the exact prediction is the prior itself.
+    for variance in [2.0, 4.0, 9.0] {
+        let p0 = wide_prior(variance);
+        for alpha in [1.0, 0.5] {
+            let (q1, w1, p1) = predict(identity, [0.0; 3], p0, no_noise, 0.0, alpha, 2.0, 0.0).unwrap();
+            assert!((0..4).all(|i| (q1[i] - identity[i]).abs() < 1e-12));
+            assert!(w1.iter().all(|x| x.abs() < 1e-12));
+            for i in 0..6 {
+                for j in 0..6 {
+                    assert!(
+                        (p1[i][j] - p0[i][j]).abs() < 1e-10 * variance,
+                        "variance {variance} alpha {alpha} P[{i}][{j}] = {} expected {}",
+                        p1[i][j],
+                        p0[i][j]
+                    );
+                }
+            }
+        }
+    }
+    // A star tracker reads the rotation-vector error directly, so a reading equal
+    // to the estimate gives the linear Kalman update with H = [I 0] and no reset.
+    // Here H P H^T = 4 I, so (H P H^T + R)^-1 = I / (4 + sigma^2).
+    let sigma = 1e-2;
+    let p0 = wide_prior(4.0);
+    let config = star_tracker_config(sigma);
+    let (q1, _, p1) = step(identity, [0.0; 3], p0, no_noise, 0.0, &identity, &config, 1.0, 2.0, 0.0).unwrap();
+    assert!((0..4).all(|i| (q1[i] - identity[i]).abs() < 1e-12));
+    let gain_scale = 1.0 / (4.0 + sigma * sigma);
+    for i in 0..6 {
+        for j in 0..6 {
+            let expected = p0[i][j] - gain_scale * (0..3).map(|k| p0[i][k] * p0[k][j]).sum::<f64>();
+            assert!(
+                (p1[i][j] - expected).abs() < 1e-12,
+                "P[{i}][{j}] = {} expected {expected}",
+                p1[i][j]
+            );
+        }
+    }
+}
+
 #[test]
 fn srukf_quaternion_mean_averages_symmetric_perturbations() {
     let angle: f64 = 0.2;
@@ -113,7 +189,7 @@ fn srukf_quaternion_mean_averages_symmetric_perturbations() {
 }
 
 #[test]
-fn srukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout() {
+fn srukf_step_consumes_all_six_sensor_types_and_skips_nan() {
     let config = make_all_sensors_config();
     let q_init = [0.05_f64.cos(), 0.05_f64.sin(), 0.0, 0.0];
     let w_init = [0.1, -0.1, 0.05];
@@ -167,36 +243,96 @@ fn srukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout() {
     for j in 0..3 {
         assert!((w_nan[j] - w1[j]).abs() < 1e-14);
     }
+}
 
-    // FOV-boundary sigma-point dropout: fine sun with tight FOV and large covariance skips update.
-    let tight_fov_config = SensorConfig {
-        code: vec![4],
-        orientation: vec![[1.0, 0.0, 0.0, 0.0]],
-        misalignment: vec![[1.0, 0.0, 0.0, 0.0]],
-        bias: vec![[0.0; 6]],
-        noise_cholesky: vec![eye6(1e-3)],
-        normal: vec![[0.0, 0.0, 1.0]],
-        fov: vec![[0.05, 0.05]],
-        scalars: vec![[0.0; 3]],
-        enabled: vec![true],
-        offsets: vec![0],
-        reference: vec![[0.0, 0.0, 1.0]],
+#[test]
+fn srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
+    // Wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth) off boresight, outside
+    // the +-60 deg fields of view. Both readings exist, so both must be fused. Expected values
+    // come from an independent numpy UKF (textbook scaled unscented transform on the plain
+    // atan2 angle model), not from any GenADCS backend.
+    let fov60 = 1.0471975511965976;
+    let mut bias = vec![[0.0; 6]; 2];
+    bias[0][0] = 0.002;
+    bias[0][1] = -0.001;
+    let config = SensorConfig {
+        code: vec![4, 5],
+        orientation: vec![
+            [1.0, 0.0, 0.0, 0.0],
+            [0.7071067811865476, 0.0, -0.7071067811865475, 0.0],
+        ],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; 2],
+        bias,
+        noise_cholesky: vec![eye6(1e-3), eye6(2e-3)],
+        normal: vec![[0.0, 0.0, 1.0]; 2],
+        fov: vec![[fov60, fov60]; 2],
+        scalars: vec![[0.0; 3]; 2],
+        enabled: vec![true; 2],
+        offsets: vec![0, 2],
+        reference: vec![
+            [0.282216260515, 0.188144173677, 0.940720868384],
+            [0.960030721475, -0.240007680369, 0.144004608221],
+        ],
     };
-    let (q_fov, w_fov, _) = step(
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0; 3],
-        eye6(0.5),
-        [[0.0; 3]; 3],
-        0.0,
-        &[0.02, 0.02],
-        &tight_fov_config,
-        1.0,
-        2.0,
-        0.0,
-    )
-    .unwrap();
-    assert_eq!(q_fov, [1.0, 0.0, 0.0, 0.0]);
-    assert_eq!(w_fov, [0.0; 3]);
+    let q0 = [
+        0.986159102054,
+        -0.124427058713,
+        0.0867680470827,
+        -0.0669286074935,
+    ];
+    let w0 = [0.01, -0.02, 0.005];
+    let mut p0 = eye6(1e-4);
+    for i in 0..3 {
+        p0[i][i] = 0.25;
+    }
+    let psd = [[1e-8, 0.0, 0.0], [0.0, 1e-8, 0.0], [0.0, 0.0, 1e-8]];
+    let readings = [0.201171, 0.157416, -0.215663, -0.196876];
+    let (q1, w1, p1) = step(q0, w0, p0, psd, 1.0, &readings, &config, 1.0, 2.0, 0.0).unwrap();
+
+    let q_ref = [
+        0.999484281507,
+        -0.0319880367583,
+        -0.00224797723274,
+        0.00169797592265,
+    ];
+    let w_ref = [0.00992169259504, -0.0199221276038, 0.00494109476751];
+    #[rustfmt::skip]
+    let p_ref = [
+        [0.0705317568889, -0.000503417551062, 0.0141539127804, -2.82666152664e-05, 2.00522710584e-06, -3.24388950617e-06],
+        [-0.000503417551062, 0.017573306382, -0.00724530865686, 1.21587177107e-08, -6.7152025309e-06, 3.46846613331e-06],
+        [0.0141539127804, -0.00724530865686, 0.0153472874866, -5.9456995586e-06, 2.80296872875e-06, -5.82078080055e-06],
+        [-2.82666152664e-05, 1.21587177107e-08, -5.9456995586e-06, 9.99813564974e-05, -7.18818205711e-10, 1.40023035994e-09],
+        [2.00522710584e-06, -6.7152025309e-06, 2.80296872875e-06, -7.18818205711e-10, 9.99726360097e-05, -1.27865057735e-09],
+        [-3.24388950617e-06, 3.46846613331e-06, -5.82078080055e-06, 1.40023035994e-09, -1.27865057735e-09, 9.99723177827e-05],
+    ];
+    for i in 0..4 {
+        assert!((q1[i] - q_ref[i]).abs() < 1e-9, "q[{i}] = {}", q1[i]);
+    }
+    for i in 0..3 {
+        assert!((w1[i] - w_ref[i]).abs() < 1e-9, "w[{i}] = {}", w1[i]);
+    }
+    for i in 0..6 {
+        for j in 0..6 {
+            assert!(
+                (p1[i][j] - p_ref[i][j]).abs() < 1e-9,
+                "p[{i}][{j}] = {}",
+                p1[i][j]
+            );
+        }
+    }
+
+    // The reading is the gate: without fine readings the step is a prediction.
+    let (q_nan, _, p_nan) =
+        step(q0, w0, p0, psd, 1.0, &[f64::NAN; 4], &config, 1.0, 2.0, 0.0).unwrap();
+    let (q_pred, _, p_pred) = predict(q0, w0, p0, psd, 1.0, 1.0, 2.0, 0.0).unwrap();
+    for i in 0..4 {
+        assert!((q_nan[i] - q_pred[i]).abs() < 1e-13);
+    }
+    for i in 0..6 {
+        for j in 0..6 {
+            assert!((p_nan[i][j] - p_pred[i][j]).abs() < 1e-13);
+        }
+    }
 }
 
 #[test]
@@ -303,4 +439,38 @@ fn srukf_step_diagnostics_populates_96_element_layout_and_nees() {
             assert!((diag[i] - diag_ukf[i]).abs() < 1e-8, "mismatch at index {i}");
         }
     }
+}
+
+#[test]
+fn srukf_nis_on_ill_conditioned_prior_matches_high_precision_solve() {
+    let srukf = AttitudeSequentialSRUKF::new(
+        AttitudeEstimator::new(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            rotated_prior(ILL_CONDITIONED_D),
+            [[0.0; 3]; 3],
+            vec![],
+        )
+        .unwrap(),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let mut worst = 0.0_f64;
+    for eps in NIS_RESIDUALS {
+        let mut trial = srukf.clone();
+        let diag = step_diagnostics(
+            &mut trial,
+            0.0,
+            &star_tracker_reading(eps),
+            &star_trackers(&[1e-6]),
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        let exact = nis_reference(&diag[46..55], &diag[43..46], 3);
+        worst = worst.max((diag[55] - exact).abs() / exact);
+    }
+    assert!(worst < 5e-8, "NIS relative error {worst:e}");
 }

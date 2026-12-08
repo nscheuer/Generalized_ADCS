@@ -19,7 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .attitude_sequential_ukf import (
-    _CHART_LIMIT_ANGLE,
+    _chart_limited_alpha,
     _cholesky_psd,
     _record_measurement_diagnostics,
     _state_deviations,
@@ -27,16 +27,44 @@ from .attitude_sequential_ukf import (
     _wrap_angles,
 )
 from .base import AttitudeEstimator
-from .direction_updates import measurement as direction_measurement
+from .direction_updates import ungated_measurement as direction_measurement
 
 
 class AttitudeSequentialSRUKF(AttitudeEstimator):
-    """Right-state / left-error square-root unscented Kalman attitude estimator.
+    """Multiplicative square-root unscented Kalman attitude estimator.
+
+    The state is the Hamilton quaternion (scalar first) q_B←I, which maps
+    inertial vectors into the body frame, and the body rate. The attitude
+    error is a body-frame rotation vector ``delta_theta`` applied by left
+    multiplication, ``q = Exp(delta_theta) ⊗ q_hat``; sigma points, residuals
+    and the post-update reset all use this convention, as in ``AttitudeMEKF``.
 
     Uses a 6-dimensional tangent error state ``[delta_theta, delta_omega]``
     with 13 sigma points, propagating and updating the lower-triangular
     Cholesky factor ``S`` (``P = S @ S.T``) via QR decompositions and rank-1
     Cholesky updates/downdates across all attitude sensors.
+
+    A fine Sun or Earth sensor reading is fused whenever it is finite (the
+    sensor saw the target). Sigma points are not tested against the sensor's
+    field of view.
+    Args:
+        quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
+            normalized on input.
+        rate: Initial body angular rate estimate [rad/s], body frame.
+        covariance: Initial 6x6 error covariance over ``[delta_theta,
+            delta_omega]`` [rad^2, (rad/s)^2].
+        acceleration_psd: Spectral density of the white angular acceleration
+            [rad^2/s^3]: a scalar or a symmetric 3x3 matrix.
+        alpha: Spread of the sigma points in the scaled unscented
+            transform; must be positive. Default 1.0. If the widest sigma
+            point would rotate more than 2*arcsin(0.95) (about 144 deg), alpha
+            is reduced for that step.
+        beta: Prior-distribution parameter of the scaled unscented transform
+            (2 is optimal for a Gaussian prior). Default 2.0.
+        kappa: Secondary scaling parameter of the scaled unscented transform.
+            Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
+        record: Names of extra diagnostic fields to record (see
+            ``DIAGNOSTIC_FIELDS``). Default: none.
     """
 
     def __init__(
@@ -111,18 +139,16 @@ def _sigma_points_from_sqrt(
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = 6
-    gamma, w_m, w_c = _ukf_weights(alpha, beta, kappa, n)
+    gamma, w_m, w_c = _ukf_weights(
+        _chart_limited_alpha(alpha, kappa, s_mat), beta, kappa, n
+    )
     q_pts = np.empty((2 * n + 1, 4))
     w_pts = np.empty((2 * n + 1, 3))
     q_pts[0] = normalize_quaternion(q)
     w_pts[0] = w
     for i in range(n):
         offset = gamma * s_mat[:, i]
-        d_theta = offset[:3]
-        theta_norm = np.sqrt(np.dot(d_theta, d_theta))
-        if theta_norm > _CHART_LIMIT_ANGLE:
-            d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
-        dq = rotation_vector_to_quaternion(d_theta)
+        dq = rotation_vector_to_quaternion(offset[:3])
         q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
         w_pts[1 + i] = w + offset[3:]
         q_pts[1 + n + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
@@ -382,6 +408,7 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
+            # No field-of-view test on sigma points: the finite reading is the gate.
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):

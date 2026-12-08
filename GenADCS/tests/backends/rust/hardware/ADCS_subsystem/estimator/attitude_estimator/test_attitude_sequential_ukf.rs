@@ -51,6 +51,78 @@ fn ukf_predict_propagates_state_and_process_noise() {
     assert!(predict(q, w, p, psd, -0.1, 1.0, 2.0, 0.0).is_err());
 }
 
+/// Attitude sigma above the 58.6 deg sigma-spread limit at alpha = 1,
+/// correlated 0.5 with the x rate.
+fn wide_prior(variance: f64) -> [[f64; 6]; 6] {
+    let mut p = eye6(1e-2);
+    for i in 0..3 {
+        p[i][i] = variance;
+    }
+    p[0][3] = 0.05 * variance.sqrt();
+    p[3][0] = p[0][3];
+    p
+}
+
+fn star_tracker_config(sigma: f64) -> SensorConfig {
+    SensorConfig {
+        code: vec![2],
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]],
+        bias: vec![[0.0; 6]],
+        noise_cholesky: vec![eye6(sigma)],
+        normal: vec![[0.0, 0.0, 1.0]],
+        fov: vec![[0.0; 2]],
+        scalars: vec![[0.0; 3]],
+        enabled: vec![true],
+        offsets: vec![0],
+        reference: vec![[0.0; 3]],
+    }
+}
+
+#[test]
+fn ukf_wide_attitude_prior_keeps_covariance_and_gets_the_linear_star_tracker_update() {
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    let no_noise = [[0.0; 3]; 3];
+    // With dt = 0 and no process noise the exact prediction is the prior itself.
+    for variance in [2.0, 4.0, 9.0] {
+        let p0 = wide_prior(variance);
+        for alpha in [1.0, 0.5] {
+            let (q1, w1, p1) = predict(identity, [0.0; 3], p0, no_noise, 0.0, alpha, 2.0, 0.0).unwrap();
+            assert!((0..4).all(|i| (q1[i] - identity[i]).abs() < 1e-12));
+            assert!(w1.iter().all(|x| x.abs() < 1e-12));
+            for i in 0..6 {
+                for j in 0..6 {
+                    assert!(
+                        (p1[i][j] - p0[i][j]).abs() < 1e-10 * variance,
+                        "variance {variance} alpha {alpha} P[{i}][{j}] = {} expected {}",
+                        p1[i][j],
+                        p0[i][j]
+                    );
+                }
+            }
+        }
+    }
+    // A star tracker reads the rotation-vector error directly, so a reading equal
+    // to the estimate gives the linear Kalman update with H = [I 0] and no reset.
+    // Here H P H^T = 4 I, so (H P H^T + R)^-1 = I / (4 + sigma^2).
+    let sigma = 1e-2;
+    let p0 = wide_prior(4.0);
+    let config = star_tracker_config(sigma);
+    let (q1, _, p1) = step(identity, [0.0; 3], p0, no_noise, 0.0, &identity, &config, 1.0, 2.0, 0.0).unwrap();
+    assert!((0..4).all(|i| (q1[i] - identity[i]).abs() < 1e-12));
+    let gain_scale = 1.0 / (4.0 + sigma * sigma);
+    for i in 0..6 {
+        for j in 0..6 {
+            let expected = p0[i][j] - gain_scale * (0..3).map(|k| p0[i][k] * p0[k][j]).sum::<f64>();
+            assert!(
+                (p1[i][j] - expected).abs() < 1e-12,
+                "P[{i}][{j}] = {} expected {expected}",
+                p1[i][j]
+            );
+        }
+    }
+}
+
 #[test]
 fn ukf_quaternion_mean_averages_symmetric_perturbations() {
     let angle: f64 = 0.2;
@@ -72,7 +144,7 @@ fn ukf_quaternion_mean_averages_symmetric_perturbations() {
 }
 
 #[test]
-fn ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout() {
+fn ukf_step_consumes_all_six_sensor_types_and_skips_nan() {
     let config = SensorConfig {
         code: vec![0, 1, 2, 3, 4, 5],
         orientation: vec![[1.0, 0.0, 0.0, 0.0]; 6],
@@ -159,36 +231,96 @@ fn ukf_step_consumes_all_six_sensor_types_and_skips_nan_and_fov_dropout() {
     for j in 0..3 {
         assert!((w_nan[j] - w1[j]).abs() < 1e-14);
     }
+}
 
-    // FOV-boundary sigma-point dropout: fine sun with tight FOV and large covariance skips update.
-    let tight_fov_config = SensorConfig {
-        code: vec![4],
-        orientation: vec![[1.0, 0.0, 0.0, 0.0]],
-        misalignment: vec![[1.0, 0.0, 0.0, 0.0]],
-        bias: vec![[0.0; 6]],
-        noise_cholesky: vec![eye6(1e-3)],
-        normal: vec![[0.0, 0.0, 1.0]],
-        fov: vec![[0.05, 0.05]],
-        scalars: vec![[0.0; 3]],
-        enabled: vec![true],
-        offsets: vec![0],
-        reference: vec![[0.0, 0.0, 1.0]],
+#[test]
+fn ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() {
+    // Wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth) off boresight, outside
+    // the +-60 deg fields of view. Both readings exist, so both must be fused. Expected values
+    // come from an independent numpy UKF (textbook scaled unscented transform on the plain
+    // atan2 angle model), not from any GenADCS backend.
+    let fov60 = 1.0471975511965976;
+    let mut bias = vec![[0.0; 6]; 2];
+    bias[0][0] = 0.002;
+    bias[0][1] = -0.001;
+    let config = SensorConfig {
+        code: vec![4, 5],
+        orientation: vec![
+            [1.0, 0.0, 0.0, 0.0],
+            [0.7071067811865476, 0.0, -0.7071067811865475, 0.0],
+        ],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; 2],
+        bias,
+        noise_cholesky: vec![eye6(1e-3), eye6(2e-3)],
+        normal: vec![[0.0, 0.0, 1.0]; 2],
+        fov: vec![[fov60, fov60]; 2],
+        scalars: vec![[0.0; 3]; 2],
+        enabled: vec![true; 2],
+        offsets: vec![0, 2],
+        reference: vec![
+            [0.282216260515, 0.188144173677, 0.940720868384],
+            [0.960030721475, -0.240007680369, 0.144004608221],
+        ],
     };
-    let (q_fov, w_fov, _) = step(
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0; 3],
-        eye6(0.5),
-        [[0.0; 3]; 3],
-        0.0,
-        &[0.02, 0.02],
-        &tight_fov_config,
-        1.0,
-        2.0,
-        0.0,
-    )
-    .unwrap();
-    assert_eq!(q_fov, [1.0, 0.0, 0.0, 0.0]);
-    assert_eq!(w_fov, [0.0; 3]);
+    let q0 = [
+        0.986159102054,
+        -0.124427058713,
+        0.0867680470827,
+        -0.0669286074935,
+    ];
+    let w0 = [0.01, -0.02, 0.005];
+    let mut p0 = eye6(1e-4);
+    for i in 0..3 {
+        p0[i][i] = 0.25;
+    }
+    let psd = [[1e-8, 0.0, 0.0], [0.0, 1e-8, 0.0], [0.0, 0.0, 1e-8]];
+    let readings = [0.201171, 0.157416, -0.215663, -0.196876];
+    let (q1, w1, p1) = step(q0, w0, p0, psd, 1.0, &readings, &config, 1.0, 2.0, 0.0).unwrap();
+
+    let q_ref = [
+        0.999484281507,
+        -0.0319880367583,
+        -0.00224797723274,
+        0.00169797592265,
+    ];
+    let w_ref = [0.00992169259504, -0.0199221276038, 0.00494109476751];
+    #[rustfmt::skip]
+    let p_ref = [
+        [0.0705317568889, -0.000503417551062, 0.0141539127804, -2.82666152664e-05, 2.00522710584e-06, -3.24388950617e-06],
+        [-0.000503417551062, 0.017573306382, -0.00724530865686, 1.21587177107e-08, -6.7152025309e-06, 3.46846613331e-06],
+        [0.0141539127804, -0.00724530865686, 0.0153472874866, -5.9456995586e-06, 2.80296872875e-06, -5.82078080055e-06],
+        [-2.82666152664e-05, 1.21587177107e-08, -5.9456995586e-06, 9.99813564974e-05, -7.18818205711e-10, 1.40023035994e-09],
+        [2.00522710584e-06, -6.7152025309e-06, 2.80296872875e-06, -7.18818205711e-10, 9.99726360097e-05, -1.27865057735e-09],
+        [-3.24388950617e-06, 3.46846613331e-06, -5.82078080055e-06, 1.40023035994e-09, -1.27865057735e-09, 9.99723177827e-05],
+    ];
+    for i in 0..4 {
+        assert!((q1[i] - q_ref[i]).abs() < 1e-9, "q[{i}] = {}", q1[i]);
+    }
+    for i in 0..3 {
+        assert!((w1[i] - w_ref[i]).abs() < 1e-9, "w[{i}] = {}", w1[i]);
+    }
+    for i in 0..6 {
+        for j in 0..6 {
+            assert!(
+                (p1[i][j] - p_ref[i][j]).abs() < 1e-9,
+                "p[{i}][{j}] = {}",
+                p1[i][j]
+            );
+        }
+    }
+
+    // The reading is the gate: without fine readings the step is a prediction.
+    let (q_nan, _, p_nan) =
+        step(q0, w0, p0, psd, 1.0, &[f64::NAN; 4], &config, 1.0, 2.0, 0.0).unwrap();
+    let (q_pred, _, p_pred) = predict(q0, w0, p0, psd, 1.0, 1.0, 2.0, 0.0).unwrap();
+    for i in 0..4 {
+        assert!((q_nan[i] - q_pred[i]).abs() < 1e-13);
+    }
+    for i in 0..6 {
+        for j in 0..6 {
+            assert!((p_nan[i][j] - p_pred[i][j]).abs() < 1e-13);
+        }
+    }
 }
 
 #[test]
@@ -227,4 +359,233 @@ fn ukf_step_diagnostics_populates_96_element_layout_and_nees() {
     assert!(diag[57..59].iter().all(|x| x.is_finite()));
     assert!(diag[59].is_nan());
     assert!(diag[78..96].iter().all(|x| x.is_finite()));
+}
+
+// Ill-conditioned innovation covariances. A star tracker sees the attitude
+// error directly, and from a reading equal to the estimate the unscented
+// transform is exact for it, so the update must reproduce the linear Kalman
+// posterior. These references do not use any filter code.
+
+/// Rotation matrix exp([axis]x angle) (Rodrigues).
+fn rotation_matrix(axis: [f64; 3], angle: f64) -> [[f64; 3]; 3] {
+    let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let [x, y, z] = [axis[0] / n, axis[1] / n, axis[2] / n];
+    let (s, c) = angle.sin_cos();
+    let v = 1.0 - c;
+    [
+        [c + x * x * v, x * y * v - z * s, x * z * v + y * s],
+        [y * x * v + z * s, c + y * y * v, y * z * v - x * s],
+        [z * x * v - y * s, z * y * v + x * s, c + z * z * v],
+    ]
+}
+
+/// Prior with attitude block U diag(d) U^T (U a fixed generic rotation) and an
+/// uncorrelated rate block 1e-4 I.
+pub(super) fn rotated_prior(d: [f64; 3]) -> [[f64; 6]; 6] {
+    let u = rotation_matrix([1.0, 2.0, 3.0], 0.7);
+    let mut p = [[0.0; 6]; 6];
+    for i in 0..3 {
+        for j in 0..3 {
+            p[i][j] = (0..3).map(|k| u[i][k] * d[k] * u[j][k]).sum();
+        }
+    }
+    for i in 0..3 {
+        for j in 0..i {
+            let avg = 0.5 * (p[i][j] + p[j][i]);
+            p[i][j] = avg;
+            p[j][i] = avg;
+        }
+        p[i + 3][i + 3] = 1e-4;
+    }
+    p
+}
+
+/// Exact attitude posterior for that prior after a direct attitude
+/// measurement with noise r I: (P_a^-1 + I/r)^-1 = U diag(d r / (d + r)) U^T.
+pub(super) fn rotated_posterior(d: [f64; 3], r: f64) -> [[f64; 3]; 3] {
+    let u = rotation_matrix([1.0, 2.0, 3.0], 0.7);
+    let post = d.map(|di| di * r / (di + r));
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (0..3).map(|k| u[i][k] * post[k] * u[j][k]).sum())
+    })
+}
+
+/// One star tracker per noise sigma, all with identity mounts.
+pub(super) fn star_trackers(sigmas: &[f64]) -> SensorConfig {
+    let n = sigmas.len();
+    SensorConfig {
+        code: vec![2; n],
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        bias: vec![[0.0; 6]; n],
+        noise_cholesky: sigmas.iter().map(|&s| eye6(s)).collect(),
+        normal: vec![[0.0, 0.0, 1.0]; n],
+        fov: vec![[0.0; 2]; n],
+        scalars: vec![[0.0; 3]; n],
+        enabled: vec![true; n],
+        offsets: (0..n).map(|i| 4 * i).collect(),
+        reference: vec![[0.0; 3]; n],
+    }
+}
+
+/// Largest attitude-block error relative to the largest exact entry, plus the
+/// largest rate-block and cross-block change.
+pub(super) fn posterior_errors(p: &[[f64; 6]; 6], exact: &[[f64; 3]; 3]) -> (f64, f64) {
+    let scale = exact.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let mut att = 0.0_f64;
+    let mut rest = 0.0_f64;
+    for i in 0..3 {
+        for j in 0..3 {
+            att = att.max((p[i][j] - exact[i][j]).abs() / scale);
+            rest = rest.max(p[i][j + 3].abs()).max(p[i + 3][j].abs());
+            let rate = if i == j { 1e-4 } else { 0.0 };
+            rest = rest.max((p[i + 3][j + 3] - rate).abs());
+        }
+    }
+    (att, rest)
+}
+
+/// Double-double (about 106-bit) number for the NIS reference.
+#[derive(Clone, Copy)]
+struct Dd(f64, f64);
+
+impl Dd {
+    fn quick(a: f64, b: f64) -> Dd {
+        let s = a + b;
+        Dd(s, b - (s - a))
+    }
+    fn add(self, o: Dd) -> Dd {
+        let s = self.0 + o.0;
+        let bb = s - self.0;
+        let e = (self.0 - (s - bb)) + (o.0 - bb);
+        Dd::quick(s, e + self.1 + o.1)
+    }
+    fn sub(self, o: Dd) -> Dd {
+        self.add(Dd(-o.0, -o.1))
+    }
+    fn mul(self, o: Dd) -> Dd {
+        let p = self.0 * o.0;
+        let e = self.0.mul_add(o.0, -p) + (self.0 * o.1 + self.1 * o.0);
+        Dd::quick(p, e)
+    }
+    fn div(self, o: Dd) -> Dd {
+        let q1 = self.0 / o.0;
+        let r = self.sub(o.mul(Dd(q1, 0.0)));
+        let q2 = r.0 / o.0;
+        let r = r.sub(o.mul(Dd(q2, 0.0)));
+        let q3 = r.0 / o.0;
+        Dd::quick(q1, q2).add(Dd(q3, 0.0))
+    }
+}
+
+/// x^T A^-1 x for the leading width x width block, by Gaussian elimination
+/// with partial pivoting in double-double arithmetic.
+pub(super) fn nis_reference(a: &[f64], x: &[f64], width: usize) -> f64 {
+    let n = width;
+    let mut m: Vec<Vec<Dd>> = (0..n)
+        .map(|i| {
+            (0..=n)
+                .map(|j| Dd(if j < n { a[i * 3 + j] } else { x[i] }, 0.0))
+                .collect()
+        })
+        .collect();
+    for c in 0..n {
+        let piv = (c..n)
+            .max_by(|&i, &j| m[i][c].0.abs().total_cmp(&m[j][c].0.abs()))
+            .unwrap();
+        m.swap(c, piv);
+        for r in (c + 1)..n {
+            let f = m[r][c].div(m[c][c]);
+            for k in c..=n {
+                m[r][k] = m[r][k].sub(f.mul(m[c][k]));
+            }
+        }
+    }
+    let mut y = vec![Dd(0.0, 0.0); n];
+    for i in (0..n).rev() {
+        let mut s = m[i][n];
+        for k in (i + 1)..n {
+            s = s.sub(m[i][k].mul(y[k]));
+        }
+        y[i] = s.div(m[i][i]);
+    }
+    let mut nis = Dd(0.0, 0.0);
+    for i in 0..n {
+        nis = nis.add(Dd(x[i], 0.0).mul(y[i]));
+    }
+    nis.0 + nis.1
+}
+
+/// Prior variances whose star-tracker P_zz = P_a + 1e-12 I has cond(P_zz) = 7e8.
+pub(super) const ILL_CONDITIONED_D: [f64; 3] = [7e-3, 1e-6, 9e-12];
+/// Star-tracker residuals (rad) for the NIS checks.
+pub(super) const NIS_RESIDUALS: [[f64; 3]; 6] = [
+    [3e-6, -1e-6, 2e-6],
+    [1e-6, 4e-6, -3e-6],
+    [-2e-6, 1e-6, 5e-6],
+    [5e-6, 2e-6, 1e-6],
+    [-1e-6, -3e-6, 4e-6],
+    [2e-6, -5e-6, -1e-6],
+];
+/// Star-tracker reading exp(eps) for the NIS checks (estimate at identity).
+pub(super) fn star_tracker_reading(eps: [f64; 3]) -> [f64; 4] {
+    let angle = (eps[0] * eps[0] + eps[1] * eps[1] + eps[2] * eps[2]).sqrt();
+    let s = (0.5 * angle).sin() / angle;
+    [(0.5 * angle).cos(), eps[0] * s, eps[1] * s, eps[2] * s]
+}
+
+#[test]
+fn ukf_star_tracker_update_on_ill_conditioned_prior_matches_information_form() {
+    let r = 1e-12_f64;
+    let (q, w, p) = step(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        rotated_prior(ILL_CONDITIONED_D),
+        [[0.0; 3]; 3],
+        0.0,
+        &[1.0, 0.0, 0.0, 0.0],
+        &star_trackers(&[r.sqrt()]),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let (att, rest) = posterior_errors(&p, &rotated_posterior(ILL_CONDITIONED_D, r));
+    assert!(att < 1e-4, "attitude posterior relative error {att:e}");
+    assert!(rest < 1e-12, "rate/cross block error {rest:e}");
+    assert!((q[0] - 1.0).abs() < 1e-12 && w.iter().all(|x| x.abs() < 1e-12));
+}
+
+#[test]
+fn ukf_nis_on_ill_conditioned_prior_matches_high_precision_solve() {
+    let ukf = AttitudeSequentialUKF::new(
+        AttitudeEstimator::new(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            rotated_prior(ILL_CONDITIONED_D),
+            [[0.0; 3]; 3],
+            vec![],
+        )
+        .unwrap(),
+        1.0,
+        2.0,
+        0.0,
+    )
+    .unwrap();
+    let mut worst = 0.0_f64;
+    for eps in NIS_RESIDUALS {
+        let mut trial = ukf.clone();
+        let diag = step_diagnostics(
+            &mut trial,
+            0.0,
+            &star_tracker_reading(eps),
+            &star_trackers(&[1e-6]),
+            &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            false,
+        )
+        .unwrap();
+        let exact = nis_reference(&diag[46..55], &diag[43..46], 3);
+        worst = worst.max((diag[55] - exact).abs() / exact);
+    }
+    assert!(worst < 5e-8, "NIS relative error {worst:e}");
 }

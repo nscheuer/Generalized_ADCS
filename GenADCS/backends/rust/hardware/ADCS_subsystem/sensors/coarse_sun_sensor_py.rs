@@ -1,4 +1,5 @@
 use super::coarse_sun_sensor::CoarseSunSensor as Native;
+use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64; N]> {
@@ -36,10 +37,15 @@ impl PyCoarseSunSensor {
         sensitivity: f64,
         saturation_value: f64,
         noise_variance: f64,
-        bias: f64,
+        bias: &PyAny,
         fov_half_angle: f64,
         estimate_bias: bool,
     ) -> PyResult<Self> {
+        let model = bias_model(py, bias)?;
+        let bias: f64 = match model {
+            Some(_) => 0.0,
+            None => bias.extract()?,
+        };
         let mut inner = Native::new(
             arr(py, position, "position")?,
             arr(py, orientation, "orientation")?,
@@ -52,6 +58,11 @@ impl PyCoarseSunSensor {
             fov_half_angle,
         )
         .map_err(PyValueError::new_err)?;
+        if let Some(model) = model {
+            inner
+                .set_bias_model(&model)
+                .map_err(PyValueError::new_err)?;
+        }
         inner.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
@@ -90,6 +101,22 @@ impl PyCoarseSunSensor {
     #[getter]
     fn bias(&self) -> f64 {
         self.inner.bias
+    }
+    #[getter]
+    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+        bias_model_object(py, &self.inner.bias_model)
+    }
+    #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
+    fn advance_bias(
+        &mut self,
+        py: Python<'_>,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&PyAny>,
+    ) -> PyResult<()> {
+        let draw = bias_draw(py, standard_normal_draw)?;
+        self.inner
+            .advance_bias(elapsed_seconds, draw.as_deref())
+            .map_err(PyValueError::new_err)
     }
     #[getter]
     fn fov_half_angle(&self) -> f64 {

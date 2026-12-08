@@ -1,3 +1,4 @@
+use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use super::GNSS;
 use pyo3::{exceptions::PyValueError, prelude::*};
 
@@ -30,8 +31,17 @@ impl PyGNSS {
             .call_method0("tolist")?
             .extract()
             .map_err(|_| PyValueError::new_err("noise must be a 6x6 covariance"))?;
-        let bias = floats(py, bias)?;
+        let model = bias_model(py, bias)?;
+        let bias = match model {
+            Some(_) => vec![0.0; 6],
+            None => floats(py, bias)?,
+        };
         let mut inner = GNSS::new(&noise, &bias).map_err(PyValueError::new_err)?;
+        if let Some(model) = model {
+            inner
+                .set_bias_model(&model)
+                .map_err(PyValueError::new_err)?;
+        }
         inner.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
@@ -46,6 +56,22 @@ impl PyGNSS {
     #[getter]
     fn bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix(py, self.inner.bias.to_vec())
+    }
+    #[getter]
+    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+        bias_model_object(py, &self.inner.bias_model)
+    }
+    #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
+    fn advance_bias(
+        &mut self,
+        py: Python<'_>,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&PyAny>,
+    ) -> PyResult<()> {
+        let draw = bias_draw(py, standard_normal_draw)?;
+        self.inner
+            .advance_bias(elapsed_seconds, draw.as_deref())
+            .map_err(PyValueError::new_err)
     }
     #[getter]
     fn enabled(&self) -> bool {

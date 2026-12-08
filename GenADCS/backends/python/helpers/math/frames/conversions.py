@@ -111,8 +111,8 @@ def _gmst82(jd_ut1: float) -> float:
 @njit(cache=True)
 def _teme_to_ecef(jd_ut1: float, xp: float, yp: float) -> np.ndarray:
     # GMST82 is the conventional TEME-to-PEF rotation; polar motion then maps
-    # PEF to the terrestrial frame.
-    return _r2(-xp) @ _r1(-yp) @ _r3(-_gmst82(jd_ut1))
+    # PEF to the terrestrial frame (passive ROT2(-xp) ROT1(-yp), active form).
+    return _r2(xp) @ _r1(yp) @ _r3(-_gmst82(jd_ut1))
 
 
 @njit(cache=True)
