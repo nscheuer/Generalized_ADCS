@@ -15,6 +15,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     env:
       NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba_cache
+      NUMBA_DISABLE_JIT: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
