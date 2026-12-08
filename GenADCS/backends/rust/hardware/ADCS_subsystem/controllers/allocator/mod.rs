@@ -3,6 +3,8 @@ pub mod l2allocator;
 pub mod linftyallocator;
 pub mod lpallocator;
 pub mod qpallocator;
+pub mod qpgallocator;
+pub mod qpwallocator;
 
 pub use allocator::{
     desaturate_nullspace, saturate_wheels, Allocator, ALLOC_L2, ALLOC_LINFINITY, ALLOC_LP,
@@ -12,3 +14,6 @@ pub use l2allocator::{allocate_l2, L2Allocator};
 pub use linftyallocator::{allocate_linfinity, LInfinityAllocator};
 pub use lpallocator::{allocate_lp, LPAllocator};
 pub use qpallocator::{allocate_qp, QPAllocator};
+pub use allocator::{ALLOC_QPG, ALLOC_QPW};
+pub use qpgallocator::{allocate_qpg, QPGAllocator};
+pub use qpwallocator::{allocate_qpw, allocate_weighted_qp, QPWAllocator};

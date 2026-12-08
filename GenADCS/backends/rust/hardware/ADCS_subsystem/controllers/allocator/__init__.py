@@ -6,10 +6,14 @@ from ..._subsystem import (
     LInfinityAllocator,
     LPAllocator,
     QPAllocator,
+    QPGAllocator,
+    QPWAllocator,
     allocate_l2,
     allocate_linfinity,
     allocate_lp,
     allocate_qp,
+    allocate_qpg,
+    allocate_qpw,
 )
 
 __all__ = [
@@ -18,8 +22,12 @@ __all__ = [
     "LInfinityAllocator",
     "LPAllocator",
     "QPAllocator",
+    "QPWAllocator",
+    "QPGAllocator",
     "allocate_l2",
     "allocate_linfinity",
     "allocate_lp",
     "allocate_qp",
+    "allocate_qpw",
+    "allocate_qpg",
 ]

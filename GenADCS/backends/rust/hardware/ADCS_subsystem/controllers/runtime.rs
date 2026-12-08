@@ -493,6 +493,7 @@ pub fn step_controller(
             &ctrl_rt.mtq_max_dipole,
             wheel_commands,
             dipole_commands,
+            p[7],
         );
     }
 

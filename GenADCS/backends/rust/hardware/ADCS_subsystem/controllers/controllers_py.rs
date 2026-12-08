@@ -275,6 +275,14 @@ impl PyHoganSchaubManagement {
 #[pyclass(name = "Allocator", subclass)]
 pub struct PyAllocator;
 
+#[pymethods]
+impl PyAllocator {
+    /// The allocator's one compiled parameter (0 when it has none).
+    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        vec![0.0].to_pyarray(py)
+    }
+}
+
 #[pyclass(name = "L2Allocator", extends = PyAllocator)]
 #[derive(Clone)]
 pub struct PyL2Allocator;
@@ -340,6 +348,71 @@ impl PyQPAllocator {
     #[getter]
     fn kind(&self) -> i32 {
         ALLOC_QP
+    }
+}
+
+#[pyclass(name = "QPWAllocator", extends = PyAllocator)]
+#[derive(Clone)]
+pub struct PyQPWAllocator {
+    inner: super::allocator::QPWAllocator,
+}
+
+#[pymethods]
+impl PyQPWAllocator {
+    #[new]
+    #[pyo3(signature = (parallel_weight=1.0, perpendicular_weight=100.0))]
+    fn new(parallel_weight: f64, perpendicular_weight: f64) -> PyResult<(Self, PyAllocator)> {
+        let inner = super::allocator::QPWAllocator::new(parallel_weight, perpendicular_weight)
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyAllocator))
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        super::allocator::ALLOC_QPW
+    }
+
+    #[getter]
+    fn parallel_weight(&self) -> f64 {
+        self.inner.parallel_weight
+    }
+
+    #[getter]
+    fn perpendicular_weight(&self) -> f64 {
+        self.inner.perpendicular_weight
+    }
+
+    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        NativeAllocatorTrait::to_params(&self.inner).to_pyarray(py)
+    }
+}
+
+#[pyclass(name = "QPGAllocator", extends = PyAllocator)]
+#[derive(Clone)]
+pub struct PyQPGAllocator {
+    inner: super::allocator::QPGAllocator,
+}
+
+#[pymethods]
+impl PyQPGAllocator {
+    #[new]
+    fn new(gamma: f64) -> PyResult<(Self, PyAllocator)> {
+        let inner = super::allocator::QPGAllocator::new(gamma).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyAllocator))
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        super::allocator::ALLOC_QPG
+    }
+
+    #[getter]
+    fn gamma(&self) -> f64 {
+        self.inner.gamma
+    }
+
+    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+        NativeAllocatorTrait::to_params(&self.inner).to_pyarray(py)
     }
 }
 
@@ -684,6 +757,10 @@ impl PyAttitudeController {
                 Arc::new(NativeLPAllocator)
             } else if alloc_py.extract::<PyRef<PyQPAllocator>>(py).is_ok() {
                 Arc::new(NativeQPAllocator)
+            } else if let Ok(qpw) = alloc_py.extract::<PyRef<PyQPWAllocator>>(py) {
+                Arc::new(qpw.inner)
+            } else if let Ok(qpg) = alloc_py.extract::<PyRef<PyQPGAllocator>>(py) {
+                Arc::new(qpg.inner)
             } else {
                 return Err(PyTypeError::new_err(
                     "allocator must be an Allocator instance",
@@ -969,6 +1046,85 @@ fn allocate_qp<'py>(
     Ok((u_rw.to_pyarray(py), u_mtq.to_pyarray(py)))
 }
 
+/// Read the arguments shared by the combined allocator pyfunctions.
+#[allow(clippy::type_complexity)]
+fn extract_combined_args(
+    py: Python<'_>,
+    tau_ref: &PyAny,
+    a_rw: &PyAny,
+    a_mtq: &PyAny,
+    b_body: &PyAny,
+    rw_max_torque: &PyAny,
+    mtq_max_dipole: &PyAny,
+) -> PyResult<([f64; 3], DMatrix<f64>, DMatrix<f64>, [f64; 3], Vec<f64>, Vec<f64>)> {
+    let tr = extract_vec3(py, tau_ref)?;
+    let arw = extract_dmatrix(py, a_rw)?;
+    let amtq = extract_dmatrix(py, a_mtq)?;
+    let bb = extract_vec3(py, b_body)?;
+    let rw_max: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (rw_max_torque, "float64"))?
+        .extract::<PyReadonlyArray1<f64>>()?
+        .as_slice()?
+        .to_vec();
+    let mtq_max: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (mtq_max_dipole, "float64"))?
+        .extract::<PyReadonlyArray1<f64>>()?
+        .as_slice()?
+        .to_vec();
+    Ok((tr, arw, amtq, bb, rw_max, mtq_max))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn allocate_qpw<'py>(
+    py: Python<'py>,
+    tau_ref: &PyAny,
+    a_rw: &PyAny,
+    a_mtq: &PyAny,
+    b_body: &PyAny,
+    rw_max_torque: &PyAny,
+    mtq_max_dipole: &PyAny,
+    parallel_weight: f64,
+    perpendicular_weight: f64,
+) -> PyResult<(&'py PyArray1<f64>, &'py PyArray1<f64>)> {
+    let (tr, arw, amtq, bb, rw_max, mtq_max) =
+        extract_combined_args(py, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole)?;
+    let (u_rw, u_mtq) = super::allocator::allocate_qpw(
+        tr,
+        &arw,
+        &amtq,
+        bb,
+        &rw_max,
+        &mtq_max,
+        parallel_weight,
+        perpendicular_weight,
+    );
+    Ok((u_rw.to_pyarray(py), u_mtq.to_pyarray(py)))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn allocate_qpg<'py>(
+    py: Python<'py>,
+    tau_ref: &PyAny,
+    a_rw: &PyAny,
+    a_mtq: &PyAny,
+    b_body: &PyAny,
+    rw_max_torque: &PyAny,
+    mtq_max_dipole: &PyAny,
+    omega: &PyAny,
+    gamma: f64,
+) -> PyResult<(&'py PyArray1<f64>, &'py PyArray1<f64>)> {
+    let (tr, arw, amtq, bb, rw_max, mtq_max) =
+        extract_combined_args(py, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole)?;
+    let om = extract_vec3(py, omega)?;
+    let (u_rw, u_mtq) =
+        super::allocator::allocate_qpg(tr, &arw, &amtq, bb, &rw_max, &mtq_max, om, gamma);
+    Ok((u_rw.to_pyarray(py), u_mtq.to_pyarray(py)))
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyFeedforward>()?;
     module.add_class::<PyPassthrough>()?;
@@ -982,6 +1138,8 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyLInfinityAllocator>()?;
     module.add_class::<PyLPAllocator>()?;
     module.add_class::<PyQPAllocator>()?;
+    module.add_class::<PyQPWAllocator>()?;
+    module.add_class::<PyQPGAllocator>()?;
     module.add_class::<PyController>()?;
     module.add_class::<PyNoController>()?;
     module.add_class::<PyBDot>()?;
@@ -997,5 +1155,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(allocate_linfinity, module)?)?;
     module.add_function(wrap_pyfunction!(allocate_lp, module)?)?;
     module.add_function(wrap_pyfunction!(allocate_qp, module)?)?;
+    module.add_function(wrap_pyfunction!(allocate_qpw, module)?)?;
+    module.add_function(wrap_pyfunction!(allocate_qpg, module)?)?;
     Ok(())
 }

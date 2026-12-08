@@ -13,9 +13,10 @@ pub mod runtime;
 pub mod wisniewski;
 
 pub use allocator::{
-    allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, saturate_wheels, Allocator,
-    L2Allocator, LInfinityAllocator, LPAllocator, QPAllocator, ALLOC_L2, ALLOC_LINFINITY,
-    ALLOC_LP, ALLOC_QP,
+    allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, allocate_qpg, allocate_qpw,
+    saturate_wheels, Allocator, L2Allocator, LInfinityAllocator, LPAllocator, QPAllocator,
+    QPGAllocator, QPWAllocator, ALLOC_L2, ALLOC_LINFINITY, ALLOC_LP, ALLOC_QP, ALLOC_QPG,
+    ALLOC_QPW,
 };
 pub use attitude_controller::AttitudeController;
 pub use bcross::BCross;
@@ -78,6 +79,15 @@ mod test_linftyallocator;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_lpallocator.rs"]
 mod test_lpallocator;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/weighted_qp_kkt.rs"]
+mod weighted_qp_kkt;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_qpwallocator.rs"]
+mod test_qpwallocator;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_qpgallocator.rs"]
+mod test_qpgallocator;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/allocators/test_qpallocator.rs"]
 mod test_qpallocator;

@@ -314,6 +314,19 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
                     "LInfinityAllocator" => Some(Arc::new(LInfinityAllocator)),
                     "LPAllocator" => Some(Arc::new(LPAllocator)),
                     "QPAllocator" => Some(Arc::new(QPAllocator)),
+                    "QPWAllocator" => Some(Arc::new(
+                        adcs_subsystem::controllers::allocator::QPWAllocator::new(
+                            alloc_obj.getattr("parallel_weight")?.extract()?,
+                            alloc_obj.getattr("perpendicular_weight")?.extract()?,
+                        )
+                        .map_err(PyValueError::new_err)?,
+                    )),
+                    "QPGAllocator" => Some(Arc::new(
+                        adcs_subsystem::controllers::allocator::QPGAllocator::new(
+                            alloc_obj.getattr("gamma")?.extract()?,
+                        )
+                        .map_err(PyValueError::new_err)?,
+                    )),
                     other => {
                         return Err(PyValueError::new_err(format!(
                             "unsupported allocator type: {other}"

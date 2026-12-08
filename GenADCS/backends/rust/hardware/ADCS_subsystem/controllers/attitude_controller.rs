@@ -3,8 +3,9 @@ use std::sync::Arc;
 use nalgebra::DMatrix;
 
 use super::allocator::{
-    allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, desaturate_nullspace, Allocator,
-    L2Allocator, ALLOC_L2, ALLOC_LP, ALLOC_QP,
+    allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, allocate_qpg, allocate_qpw,
+    desaturate_nullspace, Allocator, L2Allocator, ALLOC_L2, ALLOC_LP, ALLOC_QP, ALLOC_QPG,
+    ALLOC_QPW,
 };
 use super::controller::{cross3, read_first_sensor_body, Controller, SensorConfig, CTRL_ATTITUDE};
 use super::desaturation::{
@@ -13,6 +14,16 @@ use super::desaturation::{
 use super::feedback::{mrp_feedback_linearized_step, Feedback, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
 use super::feedforward::{passthrough_step, Feedforward, Passthrough, FF_PASSTHROUGH};
 
+/// Whether `alloc_kind` allocates reaction wheels and magnetorquers jointly.
+pub fn is_combined_allocator(alloc_kind: i32) -> bool {
+    alloc_kind == ALLOC_LP
+        || alloc_kind == ALLOC_QP
+        || alloc_kind == ALLOC_QPW
+        || alloc_kind == ALLOC_QPG
+}
+
+/// `alloc_param` is the allocator's parameter (`Allocator::to_params()[0]`): the QPW
+/// perpendicular-to-parallel weight ratio or the QPG `gamma`.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
@@ -43,6 +54,7 @@ pub fn step(
     mtq_max_dipole: &[f64],
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
+    alloc_param: f64,
 ) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
     let (q_d, w_d, w_d_dot, ff_torque) = if ff_kind == FF_PASSTHROUGH {
         passthrough_step(q_goal, w_goal, q)
@@ -69,8 +81,7 @@ pub fn step(
         ff_torque
     };
 
-    if alloc_kind != ALLOC_LP
-        && alloc_kind != ALLOC_QP
+    if !is_combined_allocator(alloc_kind)
         && (wheel_commands.is_empty() || !wheel_max_torque.iter().any(|&v| v > 0.0))
     {
         wheel_commands.fill(0.0);
@@ -98,7 +109,7 @@ pub fn step(
 
     let mtq_dump_active =
         desat_kind == DESAT_HOGAN_SCHAUB && desat_mtq_gain > 0.0 && !dipole_commands.is_empty();
-    let (ok_mag, b_body) = if alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP || mtq_dump_active {
+    let (ok_mag, b_body) = if is_combined_allocator(alloc_kind) || mtq_dump_active {
         let (ok, b_raw) = read_first_sensor_body(1, readings, sensor_config);
         (ok, if ok { b_raw } else { [0.0; 3] })
     } else {
@@ -122,7 +133,7 @@ pub fn step(
         tau_c
     };
 
-    if alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP {
+    if is_combined_allocator(alloc_kind) {
         let a_rw = DMatrix::from_fn(3, wheel_axes.len(), |r, c| wheel_axes[c][r]);
         let a_mtq = if mtq_dump_active {
             DMatrix::zeros(3, 0)
@@ -138,6 +149,28 @@ pub fn step(
                 b_body,
                 wheel_max_torque,
                 mtq_max_alloc,
+            )
+        } else if alloc_kind == ALLOC_QPW {
+            allocate_qpw(
+                tau_rw_req,
+                &a_rw,
+                &a_mtq,
+                b_body,
+                wheel_max_torque,
+                mtq_max_alloc,
+                1.0,
+                alloc_param,
+            )
+        } else if alloc_kind == ALLOC_QPG {
+            allocate_qpg(
+                tau_rw_req,
+                &a_rw,
+                &a_mtq,
+                b_body,
+                wheel_max_torque,
+                mtq_max_alloc,
+                omega,
+                alloc_param,
             )
         } else {
             allocate_qp(
@@ -227,6 +260,7 @@ impl Controller for AttitudeController {
             desat_p[0],
             desat_p[1],
             desat_p[2],
+            self.allocator.to_params()[0],
         ]
     }
 }
