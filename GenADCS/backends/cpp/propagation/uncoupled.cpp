@@ -103,13 +103,20 @@ SeparateTrajectory integrate_uncoupled(
 
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
-    if (rk4)
-      state = rk4_attitude_step(state,
-          initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-          step_dt, *runtime);
     Eigen::Vector3d next_velocity;
     const Eigen::Vector3d next_position = keplerian_position_velocity_step(
         state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
+    if (rk4) {
+      // Each attitude RK4 stage sees the Keplerian orbit at its own stage time.
+      Eigen::Vector3d mid_velocity;
+      const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
+          state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
+          mid_velocity);
+      state = rk4_attitude_step_on_orbit(state,
+          initial_julian_date + static_cast<double>(step) * dt / 86400.0,
+          step_dt, *runtime, mid_position, mid_velocity, next_position,
+          next_velocity);
+    }
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
     const double elapsed = std::min(static_cast<double>(step + 1) * dt, tf);
@@ -210,14 +217,19 @@ SeparateTrajectory integrate_separate_rk4(
   }
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
-    // Match the Python split step: attitude uses this step's starting orbit,
-    // then Keplerian propagation advances the orbit for the next step.
-    state = rk4_attitude_step(
-        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0,
-        step_dt, runtime);
+    // Match the Python split step: Keplerian propagation advances the orbit,
+    // and each attitude RK4 stage sees that orbit at its own stage time.
     Eigen::Vector3d next_velocity;
     const Eigen::Vector3d next_position = keplerian_position_velocity_step(
         state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
+    Eigen::Vector3d mid_velocity;
+    const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
+        state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
+        mid_velocity);
+    state = rk4_attitude_step_on_orbit(
+        state, initial_julian_date + static_cast<double>(step) * dt / 86400.0,
+        step_dt, runtime, mid_position, mid_velocity, next_position,
+        next_velocity);
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
 
@@ -334,7 +346,8 @@ SeparateSimulation simulate_coupled(
   const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
   Eigen::Index row = 0;
   long long last_tick = -1;
-  Observer observe = [&](double time, const Vector &state, bool recorded) -> bool {
+  Observer observe = [&](double time, const Vector &state, bool recorded,
+                         long long step) -> bool {
     if (row == 0 && last_tick == -1) {
       if (ctrl_ctx && ctrl_ctx->active) {
         ctrl_ctx->on_init(state, epoch, dt, sensor_every, runtime, sampler);
@@ -349,23 +362,25 @@ SeparateSimulation simulate_coupled(
       }
       return false;
     }
+    // Ticks follow the integrator's whole step count, never time / dt, which
+    // matches it only to within an ulp (more than 1e-9 past 2^23 steps).
+    const bool on_step = step >= 0;
+    const auto completed = static_cast<std::size_t>(on_step ? step : 0);
     long long tick = 0;
     bool is_sensor_grid = false;
     if (sensor_every > 0) {
-      const double position = time / (dt * sensor_every);
-      tick = static_cast<long long>(std::llround(position));
-      is_sensor_grid = std::abs(position - tick) <= 1e-9;
+      const auto every = static_cast<std::size_t>(sensor_every);
+      tick = static_cast<long long>(completed / every);
+      is_sensor_grid = on_step && completed % every == 0;
     }
     const bool sensor_tick = is_sensor_grid && (tick != last_tick) &&
-                             (time <= static_cast<double>(full_steps) * dt + 1e-9);
+                             (completed <= full_steps);
     if (sensor_tick) {
       last_tick = tick;
     }
     bool mutated = false;
     if (ctrl_ctx && ctrl_ctx->active) {
-      const double step_pos = time / dt;
-      const auto completed = static_cast<std::size_t>(std::llround(step_pos));
-      if (std::abs(step_pos - static_cast<double>(completed)) <= 1e-9) {
+      if (on_step) {
         mutated = ctrl_ctx->on_step_pre_record(
             state, completed, full_steps, dt, epoch, sensor_every,
             sensor_tick, runtime, sampler);
@@ -494,6 +509,11 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     const double jd_step = epoch + elapsed / 86400.0;
     const double next_time = std::min(static_cast<double>(step + 1) * dt, tf);
     const bool recorded = ((step + 1) % static_cast<std::size_t>(stride) == 0) || (step + 1 == total_steps);
+    // Ticks follow the whole step count, never next_time / dt, which matches it
+    // only to within an ulp (more than 1e-9 past 2^23 steps). The tf remainder
+    // step ends off the dt grid.
+    const bool on_step = step < full_steps;
+    const std::size_t completed = on_step ? step + 1 : 0;
 
     for (std::size_t s = 0; s < n_sats; ++s) {
       auto &m = members[s];
@@ -502,18 +522,15 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       long long tick = 0;
       bool is_sensor_grid = false;
       if (m.sensor_every > 0) {
-        const double position = next_time / (dt * m.sensor_every);
-        tick = static_cast<long long>(std::llround(position));
-        is_sensor_grid = std::abs(position - static_cast<double>(tick)) <= 1e-9;
+        const auto every = static_cast<std::size_t>(m.sensor_every);
+        tick = static_cast<long long>(completed / every);
+        is_sensor_grid = on_step && completed % every == 0;
       }
-      const bool sensor_tick = is_sensor_grid && (tick != last_ticks[s]) &&
-                               (next_time <= static_cast<double>(full_steps) * dt + 1e-9);
+      const bool sensor_tick = is_sensor_grid && (tick != last_ticks[s]);
       if (sensor_tick) last_ticks[s] = tick;
 
       if (m.ctrl_ctx && m.ctrl_ctx->active) {
-        const double step_pos = next_time / dt;
-        const auto completed = static_cast<std::size_t>(std::llround(step_pos));
-        if (std::abs(step_pos - static_cast<double>(completed)) <= 1e-9) {
+        if (on_step) {
           m.ctrl_ctx->on_step_pre_record(
               states[s], completed, full_steps, dt, epoch, m.sensor_every,
               sensor_tick, m.runtime, samplers[s]);
@@ -562,5 +579,26 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     out.emplace_back(times, std::move(mat), std::move(samplers[s].output));
   }
   return out;
+}
+
+// The step index is an integer, so the selection keeps its resolution on long
+// runs. A row ends step k when its time is k * dt within the relative 1e-12
+// that decides a tf remainder step, so only a final row off the step grid is
+// left out.
+std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
+                                        int every) {
+  if (!std::isfinite(dt) || dt <= 0 || every < 1)
+    throw std::invalid_argument("dt must be positive and every a positive integer");
+  std::vector<Eigen::Index> rows;
+  rows.reserve(static_cast<std::size_t>(times.size()));
+  for (Eigen::Index row = 0; row < times.size(); ++row) {
+    const double time = times[row];
+    const long long step = std::llround(time / dt);
+    if (step % every == 0 &&
+        std::abs(time - static_cast<double>(step) * dt) <=
+            1e-12 * std::max(1.0, std::abs(time)))
+      rows.push_back(row);
+  }
+  return rows;
 }
 } // namespace omni::propagation

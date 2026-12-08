@@ -16,7 +16,10 @@ The GenADCS ``AutonomousStarTracker`` (:doc:`../backends/hardware/sensors`)
 returns the attitude quaternion directly. Its ``noise`` is a 3 × 3
 covariance of small rotation angles (rad²) in tracker axes, where +z is the
 boresight. It has no solution while the Sun or Earth's center is within
-``fov_half_angle`` of the boresight: bright bodies blind the camera.
+``fov_half_angle`` of the boresight: bright bodies blind the camera. Despite
+its name, ``fov_half_angle`` is not the optical field of view but a single
+exclusion angle used for both the Sun and Earth's center; values above 90°
+act as 90°.
 
 The example gives a 3U CubeSat a tracker on body +z with 5 arcsec (1σ) of
 noise across the boresight and 40 arcsec about it, and a 40° exclusion angle.
@@ -60,7 +63,7 @@ center. Gray periods have no solution.
   the boresight :math:`z`, as set by the noise covariance.
 - The tracker has a solution in 689 of 1141 samples (60 %). The gaps line up
   exactly with the times the Sun (239 samples) or Earth's center
-  (270 samples) is within 40° of the boresight.
+  (270 samples) is within 40° of the boresight (57 samples have both).
 - The Sun still blinds the tracker while the spacecraft is in eclipse: the
   model checks only the direction to the Sun.
 
@@ -75,8 +78,12 @@ the star tracker to remove the gyro drift when a solution returns.
      autonomous_star_tracker_reading=True)``. Rows without a solution are
      ``NaN``. ``StarTrackerPlot()`` plots the four quaternion components.
    - The exclusion test uses the direction to Earth's *center*. Seen from
-     500 km, Earth's limb is about 68° from its center, so choose
-     ``fov_half_angle`` to cover the limb if Earth's edge must stay out of
-     view.
+     500 km, Earth's limb is about 68° from its center, so a
+     ``fov_half_angle`` that keeps the limb out of view also imposes an
+     exclusion of at least 68° around the Sun. Real trackers have separate
+     exclusion angles: about 25–45° for the Sun, about 15–30° beyond the
+     Earth limb (the angle from the boresight to Earth's center must exceed
+     :math:`\arcsin(R/r)` plus the limb exclusion), and about 10–20° for
+     the Moon. GenADCS has no Moon exclusion.
    - Mount the tracker with ``orientation``: a quaternion from body to
      tracker axes. Point it away from the Sun and from nadir.

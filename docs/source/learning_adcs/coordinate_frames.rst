@@ -7,7 +7,10 @@ We use three coordinate frames to describe spacecraft motion:
 * :math:`\mathcal{B}` — spacecraft body frame.
 * :math:`\mathcal{O}` — orbital frame.
 
-Other frames, such as an Earth frame for Earth pointing, are introduced later.
+Ground targets and the geomagnetic field are given in a fourth, Earth-fixed
+frame (ECEF/ITRF): origin at Earth's center, :math:`z` along Earth's rotation
+axis, :math:`x` through the Greenwich meridian. It rotates with Earth relative
+to :math:`\mathcal{I}` at about :math:`7.29 \times 10^{-5}` rad/s.
 
 The pictures below come from one GenADCS run: a 4 kg 3U CubeSat tumbling
 slowly through one orbit at 500 km altitude and 45° inclination. The red,
@@ -34,26 +37,39 @@ each frame.
    :width: 70%
    :align: center
 
-:math:`\mathcal{I}` is fixed relative to the distant stars. Its origin is at
-Earth's center; GenADCS reports orbit positions and velocities in this frame.
+:math:`\mathcal{I}` is GCRF, an Earth-centered inertial (ECI) frame: origin
+at Earth's center of mass, axes aligned with the International Celestial
+Reference Frame (ICRF), :math:`x` toward the mean equinox of J2000 and
+:math:`z` toward the celestial pole. Its origin accelerates with Earth around
+the Sun, so it is only quasi-inertial, but that does not matter for attitude
+work. GenADCS reports orbit positions and velocities in this frame.
 
 .. image:: ../_static/learning_adcs/attitude_dynamics/body_frame.png
    :alt: Body axes drawn at eight points around the orbit. They point in different directions at each point because the spacecraft tumbles.
    :width: 70%
    :align: center
 
-:math:`\mathcal{B}` is fixed relative to the satellite body. It turns with the
-spacecraft, so at each point of the orbit it points somewhere else.
+:math:`\mathcal{B}` has its origin at the spacecraft's center of mass and its
+axes fixed to the structure; they need not be the principal axes of inertia.
+It turns with the spacecraft, so at each point of the orbit it points
+somewhere else.
 
 .. image:: ../_static/learning_adcs/attitude_dynamics/orbit_frame.png
    :alt: Orbit frame axes at eight points around the orbit. The blue z axis always points to Earth's center, and the red x axis always points along the orbit.
    :width: 70%
    :align: center
 
-:math:`\mathcal{O}` has :math:`x` along-track, :math:`z` nadir, and :math:`y`
-completing the right-handed frame. It turns once per orbit, keeping the same
-directions relative to Earth and the flight path. This frame is also called
-the local-vertical, local-horizontal (LVLH) frame.
+:math:`\mathcal{O}`, the along-track/nadir orbit frame of this lesson, has
+:math:`x` along-track, :math:`z` nadir, and :math:`y` completing the
+right-handed frame (minus the orbit normal). It turns once per orbit, keeping
+the same directions relative to Earth and the flight path.
+
+Orbit-frame conventions vary, and several of them are called
+local-vertical, local-horizontal (LVLH). GenADCS's ``LVLH`` helpers
+(``gcrf_to_lvlh_matrix`` and ``frame_rotation`` with ``"LVLH"``) return a
+different one, the RSW-type frame: :math:`x` radial outward, :math:`y`
+along-track, :math:`z` along the orbit normal. Check which convention a tool
+uses before mixing them.
 
 Notation
 --------
@@ -72,9 +88,58 @@ Thus, the same vector expressed in the two frames is related by
    = \mathbf{R}_{\mathcal{B}\leftarrow\mathcal{I}}\,
      \mathbf{v}^{\mathcal{I}}.
 
-Matrices chain from right to left:
+Rotation matrices are orthonormal, so the reverse rotation is the transpose,
+:math:`\mathbf{R}_{\mathcal{I}\mathcal{O}}
+= \mathbf{R}_{\mathcal{O}\mathcal{I}}^{-1}
+= \mathbf{R}_{\mathcal{O}\mathcal{I}}^{\mathsf T}`, and matrices chain from
+right to left:
 :math:`\mathbf{R}_{\mathcal{B}\mathcal{O}}
+= \mathbf{R}_{\mathcal{B}\mathcal{I}}\mathbf{R}_{\mathcal{I}\mathcal{O}}
 = \mathbf{R}_{\mathcal{B}\mathcal{I}}\mathbf{R}_{\mathcal{O}\mathcal{I}}^{\mathsf T}`.
+
+.. _learning-adcs-quaternions:
+
+Quaternions
+-----------
+
+GenADCS stores attitude as a unit quaternion
+:math:`\mathbf{q} = (q_W, q_X, q_Y, q_Z) = (s, \mathbf{v})`, scalar first,
+with Hamilton's multiplication rule. It is
+:math:`\mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}`: it maps inertial
+components to body components, through
+
+.. math::
+
+   \mathbf{R}_{\mathcal{B}\mathcal{I}} = \mathbf{R}(\mathbf{q})
+   = (s^2 - \mathbf{v}\cdot\mathbf{v})\,\mathbf{I}_3
+     + 2\,\mathbf{v}\mathbf{v}^{\mathsf T} + 2s\,[\mathbf{v}]_\times,
+
+where :math:`[\mathbf{v}]_\times` is the cross-product matrix,
+:math:`[\mathbf{v}]_\times\mathbf{a} = \mathbf{v}\times\mathbf{a}`.
+A body rotated by :math:`+\theta` about the unit axis :math:`\hat{\mathbf{n}}`
+(right-hand rule) from the inertial axes has
+
+.. math::
+
+   \mathbf{q} = \left(\cos\frac{\theta}{2},\;
+   -\hat{\mathbf{n}}\sin\frac{\theta}{2}\right).
+
+:math:`\mathbf{q}` and :math:`-\mathbf{q}` give the same
+:math:`\mathbf{R}`, so they are the same attitude: the quaternion only
+returns to its starting value after :math:`720°`. With the body rate
+:math:`\boldsymbol{\omega} = \boldsymbol{\omega}^{\mathcal{B}}` in rad/s,
+the quaternion changes as
+
+.. math::
+
+   \dot{\mathbf{q}} = -\tfrac{1}{2}
+   \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{bmatrix} \otimes \mathbf{q}.
+
+This is why a positive spin drives the vector part negative in the plots of
+the next lessons: a spin at :math:`+5` °/s about body :math:`x` gives
+:math:`\mathbf{q} = (\cos(\theta/2), -\sin(\theta/2), 0, 0)` with
+:math:`\theta` growing, so over one :math:`360°` turn :math:`q_W` falls from
+1 to :math:`-1` while :math:`q_X` goes from 0 to :math:`-1` and back to 0.
 
 In GenADCS
 ----------
@@ -107,8 +172,12 @@ in each frame is
    * - :math:`\mathcal{B}`
      - :math:`(-0.4503, -0.5857, 0.6739)`
 
-and :math:`\mathbf{R}_{\mathcal{B}\mathcal{O}}\,\mathbf{n}^{\mathcal{O}}`
-matches :math:`\mathbf{n}^{\mathcal{B}}` to about :math:`10^{-16}`. The
+and, as an illustration of chaining,
+:math:`\mathbf{R}_{\mathcal{B}\mathcal{O}}\,\mathbf{n}^{\mathcal{O}}`
+matches :math:`\mathbf{n}^{\mathcal{B}}` to about :math:`10^{-16}`. That
+agreement holds by construction (both sides are the same product of
+matrices), so it only shows floating-point rounding, not an independent
+check of the simulation. The
 Python, C++ and Rust backends print the same values.
 
 .. admonition:: Tips and tricks

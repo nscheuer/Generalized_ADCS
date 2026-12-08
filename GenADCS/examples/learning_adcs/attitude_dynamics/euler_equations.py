@@ -28,6 +28,7 @@ from GenADCS import (  # noqa: E402
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
+    SatellitePanel,
     State,
     simulate,
 )
@@ -35,8 +36,25 @@ from GenADCS.backends.shared.plotting import BodyAngularRatePlot, SatelliteAttit
 
 lesson = Lesson(__doc__)
 
+# Six panels give the 3-D replay its 3U shape (outward normal, local x/y along the body axes).
+size = np.array([0.1, 0.1, 0.3])
+normals = {
+    "+x": (0.0, np.pi / 2, 0.0), "-x": (0.0, -np.pi / 2, 0.0),
+    "+y": (-np.pi / 2, 0.0, 0.0), "-y": (np.pi / 2, 0.0, 0.0),
+    "+z": (0.0, 0.0, 0.0), "-z": (np.pi, 0.0, 0.0),
+}
+in_plane = {"x": (2, 1), "y": (0, 2), "z": (0, 1)}  # body axes of the panel's local x and y
+panels = []
+for name, orientation in normals.items():
+    axis = "xyz".index(name[1])
+    position = np.zeros(3)
+    position[axis] = (1.0 if name[0] == "+" else -1.0) * size[axis] / 2
+    panels.append(SatellitePanel(position=tuple(position), orientation=orientation,
+                                 dimensions=tuple(size[list(in_plane[name[1]])])))
+
 # A uniform 4 kg, 10 x 10 x 30 cm 3U CubeSat: x and y share the largest moment.
-geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=[])
+inertia = np.diag((0.0333, 0.0333, 0.00667))  # kg m^2
+geometry = SatelliteGeometry(mass=4.0, inertia=inertia, panels=panels)
 satellite = Satellite(geometry=geometry)
 environment = Environment(planetary_body=Earth(), ephemeris=DE421())
 dynamics = DynamicsConfig(forces=[], torques=[])  # torque-free
@@ -71,6 +89,6 @@ for name, rate in (("largest_principal_axis", (5.0, 0.0, 0.0)),
         figure_kwargs={"figsize": (9, 6)},
     )
     lesson.figure(fig, name)
-    lesson.replay(result, name, ephem=environment.ephemeris, duration_s=8.0)
+    lesson.replay(result, name, ephem=environment.ephemeris, duration_s=8.0, overlays={"axes_body": True})
 
 lesson.done()

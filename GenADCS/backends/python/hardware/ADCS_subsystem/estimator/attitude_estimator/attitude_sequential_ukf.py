@@ -19,18 +19,46 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeEstimator
-from .direction_updates import measurement as direction_measurement
+from .direction_updates import ungated_measurement as direction_measurement
 
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
 
 class AttitudeSequentialUKF(AttitudeEstimator):
-    """Right-state / left-error unscented Kalman attitude estimator.
+    """Multiplicative unscented Kalman attitude estimator, one sensor at a time.
+
+    The state is the Hamilton quaternion (scalar first) q_B←I, which maps
+    inertial vectors into the body frame, and the body rate. The attitude
+    error is a body-frame rotation vector ``delta_theta`` applied by left
+    multiplication, ``q = Exp(delta_theta) ⊗ q_hat``; sigma points, residuals
+    and the post-update reset all use this convention, as in ``AttitudeMEKF``.
 
     Uses a 6-dimensional tangent error state ``[delta_theta, delta_omega]``
     with 13 sigma points, continuous white angular-acceleration process noise
     ``acceleration_psd`` (rad^2/s^3), and unscented updates across all attitude
     sensors (gyro, magnetometer, star tracker, coarse/fine sun, fine earth).
+
+    A fine Sun or Earth sensor reading is fused whenever it is finite (the
+    sensor saw the target). Sigma points are not tested against the sensor's
+    field of view.
+    Args:
+        quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
+            normalized on input.
+        rate: Initial body angular rate estimate [rad/s], body frame.
+        covariance: Initial 6x6 error covariance over ``[delta_theta,
+            delta_omega]`` [rad^2, (rad/s)^2].
+        acceleration_psd: Spectral density of the white angular acceleration
+            [rad^2/s^3]: a scalar or a symmetric 3x3 matrix.
+        alpha: Spread of the sigma points in the scaled unscented
+            transform; must be positive. Default 1.0. If the widest sigma
+            point would rotate more than 2*arcsin(0.95) (about 144 deg), alpha
+            is reduced for that step.
+        beta: Prior-distribution parameter of the scaled unscented transform
+            (2 is optimal for a Gaussian prior). Default 2.0.
+        kappa: Secondary scaling parameter of the scaled unscented transform.
+            Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
+        record: Names of extra diagnostic fields to record (see
+            ``DIAGNOSTIC_FIELDS``). Default: none.
     """
 
     def __init__(
@@ -85,6 +113,26 @@ def _ukf_weights(
 
 
 @njit(cache=True)
+def _chart_limited_alpha(alpha: float, kappa: float, factor: np.ndarray) -> float:
+    """Return the alpha that keeps every sigma point below the chart limit.
+
+    Shrinks the spread of the whole sigma set instead of clipping single
+    points, so the weights from ``_ukf_weights`` still reproduce
+    ``factor @ factor.T`` exactly (as v0.2.2 ``UKF._weights`` did).
+    """
+    dimension = factor.shape[1]
+    largest = 0.0
+    for i in range(dimension):
+        norm = np.sqrt(factor[0, i] ** 2 + factor[1, i] ** 2 + factor[2, i] ** 2)
+        largest = max(largest, norm)
+    root = np.sqrt(dimension + kappa)
+    spread = alpha * root * largest
+    if np.isfinite(spread) and spread > _CHART_LIMIT_ANGLE:
+        return _CHART_LIMIT_ANGLE / (root * largest)
+    return alpha
+
+
+@njit(cache=True)
 def _cholesky_psd(p: np.ndarray) -> np.ndarray:
     p_sym = 0.5 * (p + p.T)
     n = p_sym.shape[0]
@@ -135,19 +183,17 @@ def _sigma_points(
     kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = 6
-    gamma, w_m, w_c = _ukf_weights(alpha, beta, kappa, n)
     chol = _cholesky_psd(p)
+    gamma, w_m, w_c = _ukf_weights(
+        _chart_limited_alpha(alpha, kappa, chol), beta, kappa, n
+    )
     q_pts = np.empty((2 * n + 1, 4))
     w_pts = np.empty((2 * n + 1, 3))
     q_pts[0] = normalize_quaternion(q)
     w_pts[0] = w
     for i in range(n):
         offset = gamma * chol[:, i]
-        d_theta = offset[:3]
-        theta_norm = np.sqrt(np.dot(d_theta, d_theta))
-        if theta_norm > _CHART_LIMIT_ANGLE:
-            d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
-        dq = rotation_vector_to_quaternion(d_theta)
+        dq = rotation_vector_to_quaternion(offset[:3])
         q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
         w_pts[1 + i] = w + offset[3:]
         q_pts[1 + n + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
@@ -390,6 +436,7 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
+            # No field-of-view test on sigma points: the finite reading is the gate.
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):

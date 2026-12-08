@@ -8,7 +8,11 @@ Attitude-only propagators advance the body-from-inertial quaternion $\mathbf{q} 
 
 Quaternion kinematics and Euler's rotational equations:
 
-$$\dot{\mathbf{q}} = \frac{1}{2}\,\mathbf{q} \otimes \begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix}, \qquad \mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} - \boldsymbol{\tau}_w - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w), \qquad \dot{\mathbf{h}}_w = \boldsymbol{\tau}_w.$$
+$$\dot{\mathbf{q}} = -\frac{1}{2}\begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix} \otimes \mathbf{q}, \qquad \mathbf{J}_{\text{bus}}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + \sum_w u_w \hat{\mathbf{a}}_w - \boldsymbol{\omega} \times \Big(\mathbf{J}\boldsymbol{\omega} + \sum_w h_w \hat{\mathbf{a}}_w\Big), \qquad \dot{h}_w = -u_w - I_w\,\hat{\mathbf{a}}_w \cdot \dot{\boldsymbol{\omega}},$$
+
+with $\mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T$. Each wheel $w$ has spin axis $\hat{\mathbf{a}}_w$ and rotor inertia $I_w$; $u_w$ is the commanded wheel torque, i.e. the torque the wheel applies to the body, and $h_w$ is the rotor momentum relative to the body (see [Actuators](../hardware/actuators.md)).
+
+Here $\mathbf{q} = \mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ is the scalar-first Hamilton quaternion that maps inertial components to body components, and $\boldsymbol{\omega}$ is the body rate expressed in the body frame; equivalently $\dot{\mathbf{q}} = \tfrac{1}{2}\,\mathbf{q} \otimes [0;\, -\boldsymbol{\omega}^{\mathcal{I}}]$.
 
 ### Prescribed Reference Attitude
 
@@ -56,7 +60,11 @@ For nadir, along-track, or Sun-pointing modes, the body triad $\{\hat{\mathbf{b}
 
 .. cpp:function:: Vector rk4_attitude_step(const Vector &state, double julian_date, double step_seconds, const Runtime &runtime)
 
-   Advance attitude and wheel states by one fixed RK4 step.
+   Advance attitude and wheel states by one fixed RK4 step with the orbit frozen at the input state.
+
+.. cpp:function:: Vector rk4_attitude_step_on_orbit(const Vector &state, double julian_date, double step_seconds, const Runtime &runtime, const Eigen::Vector3d &mid_position, const Eigen::Vector3d &mid_velocity, const Eigen::Vector3d &end_position, const Eigen::Vector3d &end_velocity)
+
+   Advance attitude and wheel states by one fixed RK4 step with the orbit given at the stage times: the input state at stage 1, the midpoint orbit at stages 2 and 3, and the end orbit at stage 4. The split solver uses this step.
 
 .. cpp:function:: Trajectory integrate_attitude_rk4(Vector state, double julian_date, double step_seconds, double final_seconds, const Runtime &runtime, std::size_t record_every = 1)
 

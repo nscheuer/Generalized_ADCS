@@ -29,7 +29,7 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
   project(y, p);
   std::vector<double> times{0.};
   std::vector<Vector> states{y};
-  if (observe) observe(0.0, y, true);
+  if (observe) observe(0.0, y, true, 0);
   const auto full = static_cast<std::size_t>(std::floor(tf / dt));
   double remainder = tf - full * dt;
   if (remainder <= 1e-12 * std::max(1., tf)) {
@@ -39,7 +39,9 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
     double elapsed = i * dt, h = i == full ? remainder : dt;
     y = rk4_step(y, jd + elapsed / 86400., h, p);
     const bool recorded = (i + 1) % record_every == 0 || i + 1 == full + (remainder > 0);
-    if (observe) observe(std::min((i + 1) * dt, tf), y, recorded);
+    if (observe)
+      observe(std::min((i + 1) * dt, tf), y, recorded,
+              i < full ? static_cast<long long>(i + 1) : -1);
     if ((i + 1) % record_every == 0 || i + 1 == full + (remainder > 0)) {
       times.push_back(std::min((i + 1) * dt, tf));
       states.push_back(y);
@@ -74,7 +76,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   }
   std::vector<double> times{0.};
   std::vector<Vector> states{y};
-  if (observe) observe(0.0, y, true);
+  if (observe) observe(0.0, y, true, 0);
   if (tf == 0) {
     return output(times, states);
   }
@@ -93,13 +95,19 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     if (interval > 0 && next_sample < tf) {
       step = std::min(step, next_sample - t);
     }
+    const double event_step =
+        wheel_saturation_step(y, f, jd + t / 86400., p, rtol, atol);
+    const bool event_limited = event_step < step;
+    step = std::min(step, event_step);
+    const bool cut_short = step < h;
     if (step <= 0 || t + step == t) {
       throw std::invalid_argument(
           "DOP853 step is too small to advance simulation time");
     }
     const bool boundary_limited =
         interval > 0 && next_sample < tf && next_sample - t <= min_step;
-    if (step < min_step && remaining > min_step && !boundary_limited) {
+    if (step < min_step && remaining > min_step && !boundary_limited &&
+        !event_limited) {
       throw std::invalid_argument(
           "DOP853 reached min_step before satisfying tolerances");
     }
@@ -116,7 +124,11 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       y = candidate;
       f = next_f;
       const bool recorded = interval == 0 || hit_sample;
-      if (observe && observe(t, y, recorded) && t < tf) {
+      // Stop sample_idx ends whole step sample_idx * record_every; t / dt is
+      // that count only to within an ulp, which exceeds 1e-9 past 2^23 steps.
+      const long long stop_step =
+          hit_sample ? static_cast<long long>(sample_idx * record_every) : -1;
+      if (observe && observe(t, y, recorded, stop_step) && t < tf) {
         f = derivative(y, jd + t / 86400., p);
       }
       if (recorded) {
@@ -124,7 +136,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
         states.push_back(y);
         if (interval > 0) {
           ++sample_idx;
-          next_sample = static_cast<double>(sample_idx) * interval;
+          next_sample = static_cast<double>(sample_idx * record_every) * dt;
         }
       }
       if (progress) {
@@ -139,7 +151,10 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       double factor =
           error == 0 ? 10.
                      : std::min(10., std::max(.2, .9 * std::pow(error, -.125)));
-      h = std::min(max_step, step * factor);
+      // A step cut short by a sample time or a saturation event does not
+      // shrink the proposed step size.
+      const double proposed = std::min(max_step, step * factor);
+      h = cut_short ? std::max(h, proposed) : proposed;
     } else {
       h = step * std::max(.2, .9 * std::pow(error, -.125));
       if (h < min_step && !boundary_limited) {
@@ -154,7 +169,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     }
   }
   if (interval > 0 && std::abs(times.back() - tf) > 1e-10 * std::max(1., tf)) {
-    if (observe) observe(tf, y, true);
+    if (observe) observe(tf, y, true, -1);
     times.push_back(tf);
     states.push_back(y);
   }

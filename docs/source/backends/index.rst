@@ -114,7 +114,7 @@ Model the environment and errors
       :link: bias/index
       :link-type: doc
 
-      Fixed and random-walk biases.
+      Fixed, linear-drift, random-walk and scale-factor biases.
 
    .. grid-item-card:: Helpers
       :link: helpers/index
@@ -168,5 +168,6 @@ The whole configuration API
 .. toctree::
    :hidden:
 
+   environment/index
    python_reference/simulate
    python_reference/simulate_constellation

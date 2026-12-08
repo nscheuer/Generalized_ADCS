@@ -1,0 +1,132 @@
+"""Recorded rows of ``simulate`` against integer arithmetic on the step index.
+
+A run recorded every ``N`` steps has rows at steps 0, N, 2 N, ... up to the
+last whole step, at times ``step * dt``. A ``tf`` off that grid adds no row.
+"""
+
+from importlib import import_module
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+_ROW_SELECTION = {
+    "python": "GenADCS.backends.python.simulate",
+    "cpp": "GenADCS.backends.cpp.propagation._separate",
+    "rust": "GenADCS.backends.rust._simulate",
+}
+CASES = pytest.mark.parametrize(
+    ("tf", "whole_steps"),
+    [(3.0, 12), (3.1, 12), (2.5, 10)],
+    ids=("tf-on-a-row", "tf-off-the-steps", "tf-between-rows"),
+)
+
+
+def _solver(backend: SimpleNamespace, kind: str, dt: float, tf: float):
+    propagation = backend.propagation
+    if kind == "split":
+        return backend.solver.Solver(
+            orbital=backend.solver.OrbitalSolver(
+                propagation.KeplerianOrbitalPropagator(dt)
+            ),
+            attitude=backend.solver.AttitudeSolver(
+                propagation.RK4AttitudePropagator(dt)
+            ),
+            tf=tf,
+        )
+    propagator = (
+        propagation.CoupledRK4Propagator(dt)
+        if kind == "rk4"
+        else propagation.CoupledDOP853Propagator(dt)
+    )
+    return backend.solver.CoupledSolver(propagator, tf=tf)
+
+
+def _satellite_and_state(backend: SimpleNamespace, spin: float):
+    adcs = import_module(f"GenADCS.backends.{backend.name}.hardware.ADCS_subsystem")
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    # A gyroscope sampled every second step: the adaptive solver then also
+    # stops between recorded rows.
+    gyroscope = adcs.sensors.Gyroscope(
+        np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-12, np.zeros(3)
+    )
+    satellite = backend.hardware.Satellite(
+        backend.hardware.SatelliteGeometry(10.0, np.eye(3)),
+        adcs.ADCSSubsystem(sensors=[gyroscope], N=2),
+    )
+    environment = backend.environment.Environment()
+    mu = environment.planetary_body.gravitational_parameter
+    radius = 7_000_000.0
+    state = backend.state.State(
+        backend.state.AttitudeState(identity, [0.0, 0.0, spin]),
+        backend.state.OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, float(np.sqrt(mu / radius)), 0.0], 2451545.0
+        ),
+    )
+    return satellite, environment, state
+
+
+def _check_rows(samples, dt: float, every: int, whole_steps: int, spin: float) -> None:
+    steps = np.arange(0, whole_steps + 1, every)
+    np.testing.assert_allclose(samples.times_s, steps * dt, rtol=1e-12, atol=0.0)
+    # Torque-free spin about a principal axis: the body rate stays constant.
+    rate = np.tile([0.0, 0.0, spin], (steps.size, 1))
+    np.testing.assert_allclose(samples.fields["satellite_rate"], rate, atol=1e-12)
+    # The gyroscope is sampled on even steps only, so rows on odd steps are empty.
+    gyroscope = samples.fields["gyroscope_clean"]
+    assert gyroscope.shape == (steps.size, 3)
+    sampled = steps % 2 == 0
+    np.testing.assert_allclose(gyroscope[sampled], rate[sampled], atol=1e-12)
+    assert np.isnan(gyroscope[~sampled]).all()
+
+
+def test_row_selection_keeps_every_row_of_a_twelve_day_run(
+    solver_backend: SimpleNamespace,
+) -> None:
+    recorded_rows = import_module(_ROW_SELECTION[solver_backend.name]).recorded_rows
+    # 1,060,000 s at dt = 0.1 s. RK4 rows end at step * dt.
+    dt, steps = 0.1, 10_600_000
+    times = np.arange(steps + 1) * dt
+    for every in (1, 4):
+        np.testing.assert_array_equal(
+            recorded_rows(times, dt, every), np.arange(0, steps + 1, every)
+        )
+
+
+@pytest.mark.parametrize("kind", ("split", "rk4", "dop853"))
+@CASES
+def test_simulate_records_every_third_step(
+    solver_backend: SimpleNamespace, kind: str, tf: float, whole_steps: int
+) -> None:
+    dt, every, spin = 0.25, 3, 0.1
+    satellite, environment, state = _satellite_and_state(solver_backend, spin)
+    result = solver_backend.simulate(
+        satellite,
+        environment,
+        solver_backend.config.DynamicsConfig(),
+        state,
+        _solver(solver_backend, kind, dt, tf),
+        resultsformat=solver_backend.ResultsFormat(gyroscope_clean=True, N=every),
+    )
+    _check_rows(result.satellites["sat_000"], dt, every, whole_steps, spin)
+
+
+@CASES
+def test_simulate_constellation_records_every_third_step(
+    solver_backend: SimpleNamespace, tf: float, whole_steps: int
+) -> None:
+    dt, every, spins = 0.25, 3, (0.1, 0.2)
+    simulate_constellation = import_module(
+        f"GenADCS.backends.{solver_backend.name}.simulate_constellation"
+    ).simulate_constellation
+    members = [_satellite_and_state(solver_backend, spin) for spin in spins]
+    result = simulate_constellation(
+        [satellite for satellite, _, _ in members],
+        members[0][1],
+        solver_backend.config.DynamicsConfig(),
+        [state for _, _, state in members],
+        _solver(solver_backend, "rk4", dt, tf),
+        resultsformat=solver_backend.ResultsFormat(gyroscope_clean=True, N=every),
+    )
+    for name, spin in zip(("sat_000", "sat_001"), spins):
+        _check_rows(result.satellites[name], dt, every, whole_steps, spin)

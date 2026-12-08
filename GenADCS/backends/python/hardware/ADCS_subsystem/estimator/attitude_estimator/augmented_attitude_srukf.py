@@ -36,6 +36,19 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
 
     Propagates and updates the lower-triangular Cholesky factor ``S``
     (``P = S @ S.T``) via QR decompositions and rank-1 Cholesky updates/downdates.
+    The augmented state layout is that of ``AugmentedAttitudeUKF``.
+
+    The constructor takes the same arguments as ``AugmentedAttitudeMEKF``
+    (see its Args), plus the sigma-point parameters below.
+
+    Args:
+        alpha: Spread of the sigma points in the scaled unscented
+            transform; must be positive. Default 1.0.
+        beta: Prior-distribution parameter of the scaled unscented transform
+            (2 is optimal for a Gaussian prior). Default 2.0.
+        kappa: Secondary scaling parameter of the scaled unscented transform.
+            Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
+            ``n`` is the size of the error state.
     """
 
 

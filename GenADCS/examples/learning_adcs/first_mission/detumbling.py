@@ -2,8 +2,9 @@
 
 After deployment the 4 kg 3U CubeSat spins at an uncertain rate. Each of eight
 runs draws, from its own seed, a random attitude, a random spin of 1 to 5 deg/s
-about a random axis, and a random circular orbit of 7000 km radius (about
-620 km altitude). Three magnetorquers and a magnetometer run B-dot for 6000 s, about one orbit.
+about a random axis, and a random place on a circular 51.6 deg orbit of 7000 km
+radius (about 620 km altitude): a random right ascension of the ascending node
+and argument of latitude. Three magnetorquers and a magnetometer run B-dot for 6000 s, about one orbit.
 The figure shows the spread of the body rates across the runs.
 
 Run from the repository root:
@@ -32,6 +33,7 @@ from GenADCS import (  # noqa: E402
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
+    SatellitePanel,
     State,
     simulate,
 )
@@ -62,7 +64,21 @@ adcs = ADCSSubsystem(
         modes=[ADCSMode("detumble", goal=NoGoal(), controller=BDot(gain=5e4))],
     ),
 )
-geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=[])
+# The six 10 x 10 x 30 cm panels of the 3U CubeSat (as in mission_pointing.py).
+size = np.array([0.1, 0.1, 0.3])
+normals = {
+    "+x": (0.0, np.pi / 2, 0.0), "-x": (0.0, -np.pi / 2, 0.0),
+    "+y": (-np.pi / 2, 0.0, 0.0), "-y": (np.pi / 2, 0.0, 0.0),
+    "+z": (0.0, 0.0, 0.0), "-z": (np.pi, 0.0, 0.0),
+}
+panels = []
+for name, orientation in normals.items():
+    axis = "xyz".index(name[1])
+    position = np.zeros(3)
+    position[axis] = (1.0 if name[0] == "+" else -1.0) * size[axis] / 2
+    panels.append(SatellitePanel(position=tuple(position), orientation=orientation,
+                                 dimensions=tuple(np.delete(size, axis))))
+geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=panels)
 satellite = Satellite(geometry=geometry, adcs=adcs)
 environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421())
 dynamics = DynamicsConfig(forces=[], torques=[])
@@ -73,14 +89,16 @@ def unit(vector):
     return vector / np.linalg.norm(vector)
 
 
-def random_initial_state(rng, radius=7_000_000.0, julian_date=2_461_000.5):
-    """A random attitude, a 1-5 deg/s spin about a random axis, a random circular orbit."""
+def random_initial_state(rng, radius=7_000_000.0, inclination_deg=51.6, julian_date=2_461_000.5):
+    """A random attitude, a 1-5 deg/s spin about a random axis, a random place on a fixed circular orbit."""
     attitude = unit(rng.standard_normal(4))
     rates = np.deg2rad(rng.uniform(1.0, 5.0)) * unit(rng.standard_normal(3))
-    position = radius * unit(rng.standard_normal(3))
-    # Any direction perpendicular to the position gives a circular orbit.
-    along = unit(np.cross(position, rng.standard_normal(3)))
-    velocity = np.sqrt(mu / radius) * along
+    raan, latitude = rng.uniform(0.0, 2.0 * np.pi, 2)  # ascending node, argument of latitude
+    inc = np.deg2rad(inclination_deg)
+    node = np.array([np.cos(raan), np.sin(raan), 0.0])
+    normal = np.array([np.sin(raan) * np.sin(inc), -np.cos(raan) * np.sin(inc), np.cos(inc)])
+    position = radius * (np.cos(latitude) * node + np.sin(latitude) * np.cross(normal, node))
+    velocity = np.sqrt(mu / radius) * (-np.sin(latitude) * node + np.cos(latitude) * np.cross(normal, node))
     return State(
         attitude=AttitudeState(orientation=attitude, rates=rates),
         orbit=OrbitalState.from_cartesian(position=position, velocity=velocity, julian_date=julian_date),

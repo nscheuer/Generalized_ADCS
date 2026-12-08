@@ -843,4 +843,10 @@ void bind_uncoupled(py::module_ &module) {
              py::arg("progress") = false,
              py::arg("progress_callback") = py::none(),
              py::arg("progress_chunk_steps") = 500);
+  module.def("recorded_rows",
+             [](const Eigen::VectorXd &times, double dt, int every) {
+               const auto rows = omni::propagation::recorded_rows(times, dt, every);
+               return py::array_t<Eigen::Index>(rows.size(), rows.data());
+             },
+             py::arg("times"), py::arg("dt"), py::arg("every"));
 }

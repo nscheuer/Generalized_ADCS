@@ -1,5 +1,6 @@
 #include "../../check.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -215,4 +216,34 @@ int main() {
       {mag_sensor, css_sensor, fss_sensor});
   CHECK(dir_stepped.quaternion.tail<3>().norm() <
         tilted.quaternion.tail<3>().norm());
+
+  // The filters predict the CSS reading from the satellite-to-Sun vector in
+  // metres. Expected k * cos(theta) by hand: k = 2, Sun direction (.6, 0, .8).
+  // A 180 deg turn about (1, 1, 0) has matrix 2 a a^T - I in either quaternion
+  // convention and takes the Sun to (0, .6, -.8) in body axes.
+  const double au = 1.495978707e11; // IAU 2012 Resolution B2, metres
+  const Eigen::Vector4d turned(0, std::sqrt(.5), std::sqrt(.5), 0);
+  Sensor css_m;
+  css_m.code = 3;
+  css_m.reference = Eigen::Vector3d(.6 * au, 0, .8 * au);
+  css_m.sensitivity = 2.0;
+  css_m.saturation = 10.0;
+  css_m.noise_std = 1e-3;
+  const struct {
+    Eigen::Vector4d q;
+    Eigen::Vector3d normal;
+    double expected;
+  } css_cases[] = {
+      {Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d(1, 0, 0), 1.2},
+      {Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d(0, 0, 1), 1.6},
+      {Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d(-1, 0, 0), 0.0},
+      {turned, Eigen::Vector3d(0, 1, 0), 1.2},
+      {turned, Eigen::Vector3d(0, 0, -1), 1.6},
+  };
+  for (const auto &c : css_cases) {
+    css_m.normal = c.normal;
+    const Eigen::VectorXd css_predicted = direction_prediction(css_m, c.q);
+    CHECK(css_predicted.size() == 1);
+    CHECK(std::abs(css_predicted[0] - c.expected) < 1e-12);
+  }
 }

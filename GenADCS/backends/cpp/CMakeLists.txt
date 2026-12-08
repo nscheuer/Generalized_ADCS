@@ -111,6 +111,7 @@ if(BUILD_TESTING)
     add_executable(cpp_test_bias
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/bias/test_bias.cpp"
         bias/bias.cpp
+        helpers/random/philox.cpp
     )
     target_include_directories(cpp_test_bias PRIVATE bias)
     add_test(NAME cpp_bias COMMAND cpp_test_bias)
@@ -250,6 +251,7 @@ if(BUILD_TESTING)
             target_sources(cpp_test_${component} PRIVATE
                 hardware/ADCS_subsystem/sensors/kernels.cpp
                 helpers/math/rotations/sensor_kernels.cpp
+                bias/bias.cpp
             )
             target_include_directories(cpp_test_${component} PRIVATE
                 hardware/ADCS_subsystem/sensors helpers/math/rotations
@@ -425,6 +427,7 @@ endif()
 pybind11_add_module(_bias ${GENADCS_PYBIND_OPTIONS}
     bias/bias_py.cpp
     bias/bias.cpp
+    helpers/random/philox.cpp
 )
 target_compile_features(_bias PRIVATE cxx_std_17)
 set_target_properties(_bias PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/bias")
@@ -553,6 +556,14 @@ add_library(controllers_native_core STATIC
     helpers/math/vector.cpp
 )
 target_compile_features(controllers_native_core PUBLIC cxx_std_17)
+# Python (Numba) and Rust never fuse a*b + c into an fma; GCC and Clang may. The QP
+# allocator's effort term amplifies such last-bit differences in A into different
+# commands, so build it without contraction to match the other backends.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    set_source_files_properties(
+        hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 target_include_directories(controllers_native_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     helpers/math
@@ -610,6 +621,7 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
+    bias/bias.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/math/rotations/sensor_kernels_py.cpp
     helpers/random/philox.cpp
@@ -788,6 +800,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
+    bias/bias.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/random/philox.cpp
     ${COUPLED_PYBIND_SOURCES}
@@ -812,6 +825,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     environment/magnetic_field_model/_spherical_harmonics.cpp
     environment/magnetic_field_model/igrf14/igrf14.cpp
     environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
     helpers/math/frames/frames.cpp
@@ -841,6 +855,7 @@ add_library(separate_propagation_native STATIC
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
+    bias/bias.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/random/philox.cpp
     propagation/orbital_propagators/keplerian_orbit_propagator.cpp
@@ -865,6 +880,7 @@ add_library(separate_propagation_native STATIC
     environment/magnetic_field_model/_spherical_harmonics.cpp
     environment/magnetic_field_model/igrf14/igrf14.cpp
     environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
     helpers/math/frames/frames.cpp
@@ -890,14 +906,34 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_uncoupled.cpp")
     target_link_libraries(cpp_test_uncoupled PRIVATE separate_propagation_native)
     add_test(NAME cpp_uncoupled COMMAND cpp_test_uncoupled)
+    add_executable(cpp_test_sensor_bias_models
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/sensors/test_sensor_bias_models.cpp")
+    target_link_libraries(cpp_test_sensor_bias_models PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_bias_models COMMAND cpp_test_sensor_bias_models)
+    add_executable(cpp_test_sensor_sampling_bias
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_bias.cpp")
+    target_link_libraries(cpp_test_sensor_sampling_bias PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_sampling_bias COMMAND cpp_test_sensor_sampling_bias)
+    add_executable(cpp_test_recorded_rows
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_recorded_rows.cpp")
+    target_link_libraries(cpp_test_recorded_rows PRIVATE separate_propagation_native)
+    add_test(NAME cpp_recorded_rows COMMAND cpp_test_recorded_rows)
     add_executable(cpp_test_coupled_rk4_propagator
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_rk4_propagator.cpp")
     target_link_libraries(cpp_test_coupled_rk4_propagator PRIVATE separate_propagation_native)
     add_test(NAME cpp_coupled_rk4_propagator COMMAND cpp_test_coupled_rk4_propagator)
+    add_executable(cpp_test_coupled_dop853_wheel_saturation
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_dop853_wheel_saturation.cpp")
+    target_link_libraries(cpp_test_coupled_dop853_wheel_saturation PRIVATE separate_propagation_native)
+    add_test(NAME cpp_coupled_dop853_wheel_saturation COMMAND cpp_test_coupled_dop853_wheel_saturation)
     add_executable(cpp_test_coupled_dop853_propagator
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_dop853_propagator.cpp")
     target_link_libraries(cpp_test_coupled_dop853_propagator PRIVATE separate_propagation_native)
     add_test(NAME cpp_coupled_dop853_propagator COMMAND cpp_test_coupled_dop853_propagator)
+    add_executable(cpp_test_coupled_wheel_saturation
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_wheel_saturation.cpp")
+    target_link_libraries(cpp_test_coupled_wheel_saturation PRIVATE separate_propagation_native)
+    add_test(NAME cpp_coupled_wheel_saturation COMMAND cpp_test_coupled_wheel_saturation)
 endif()
 
 pybind11_add_module(_separate ${GENADCS_PYBIND_OPTIONS}

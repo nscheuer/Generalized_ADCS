@@ -25,19 +25,31 @@ Control laws
      - Paper
    * - Lovera-Astolfi magnetic PD control
      - :doc:`Lovera <../backends/hardware/controllers/lovera>`
-     - M\. Lovera and A. Astolfi, "Global Magnetic Attitude Control of Inertially Pointing Spacecraft," *Journal of Guidance, Control, and Dynamics*, Vol. 28, No. 5, 2005, pp. 1065-1072.
-     - `doi:10.2514/1.11844 <https://doi.org/10.2514/1.11844>`__
-   * - Wisniewski sliding mode magnetic control
+     - M\. Lovera and A. Astolfi, "Global Magnetic Attitude Control of Inertially Pointing Spacecraft," *Journal of Guidance, Control, and Dynamics*, Vol. 28, No. 5, 2005, pp. 1065-1072. See also M. Lovera and A. Astolfi, "Spacecraft Attitude Control Using Magnetic Actuators," *Automatica*, Vol. 40, No. 8, 2004, pp. 1405-1414.
+     - `doi:10.2514/1.11844 <https://doi.org/10.2514/1.11844>`__; `doi:10.1016/j.automatica.2004.02.022 <https://doi.org/10.1016/j.automatica.2004.02.022>`__
+   * - Wisniewski constant-gain magnetic control
      - :doc:`Wisniewski <../backends/hardware/controllers/wisniewski>`
-     - R\. Wisniewski, "Sliding Mode Attitude Control for Magnetic Actuated Satellite," *IFAC Proceedings Volumes*, Vol. 31, No. 21, 1998, pp. 179-184.
-     - `doi:10.1016/S1474-6670(17)41076-7 <https://doi.org/10.1016/S1474-6670(17)41076-7>`__
+     - GenADCS's constant-gain variant, the unit-field law :math:`\mathbf{m} = \hat{\mathbf{B}} \times (-K_p \mathbf{e} - K_d \boldsymbol{\omega}_e)`. Related work on fully magnetic attitude control: R. Wisniewski and M. Blanke, "Fully Magnetic Attitude Control for Spacecraft Subject to Gravity Gradient," *Automatica*, Vol. 35, No. 7, 1999, pp. 1201-1214. The 0.2.x sliding-mode version followed R. Wisniewski, "Sliding Mode Attitude Control for Magnetic Actuated Satellite," *IFAC Proceedings Volumes*, Vol. 31, No. 21, 1998, pp. 179-184.
+     - `doi:10.1016/S0005-1098(99)00021-7 <https://doi.org/10.1016/S0005-1098(99)00021-7>`__; `doi:10.1016/S1474-6670(17)41076-7 <https://doi.org/10.1016/S1474-6670(17)41076-7>`__
    * - Hogan-Schaub continuous momentum dumping
      - :doc:`HoganSchaubManagement <../backends/hardware/controllers/desaturation/hogan_schaub_desaturation>`
      - E\. A. Hogan and H. Schaub, "Three-Axis Attitude Control Using Redundant Reaction Wheels with Continuous Momentum Dumping," *Journal of Guidance, Control, and Dynamics*, Vol. 38, No. 10, 2015, pp. 1865-1871.
      - `doi:10.2514/1.G000812 <https://doi.org/10.2514/1.G000812>`__
+   * - Magnetorquer momentum unloading (cross-product law)
+     - :doc:`HoganSchaubManagement <../backends/hardware/controllers/desaturation/hogan_schaub_desaturation>`
+     - P\. J. Camillo and F. L. Markley, "Orbit-Averaged Behavior of Magnetic Control Laws for Momentum Unloading," *Journal of Guidance and Control*, Vol. 3, No. 6, 1980, pp. 563-568.
+     - `doi:10.2514/3.19725 <https://doi.org/10.2514/3.19725>`__
+   * - B-dot magnetic detumbling
+     - :doc:`BDot <../backends/hardware/controllers/bdot>`
+     - A\. C. Stickler and K. T. Alfriend, "Elementary Magnetic Attitude Control System," *Journal of Spacecraft and Rockets*, Vol. 13, No. 5, 1976, pp. 282-287.
+     - `doi:10.2514/3.57089 <https://doi.org/10.2514/3.57089>`__
+   * - B-cross magnetic detumbling
+     - :doc:`BCross <../backends/hardware/controllers/bcross>`
+     - Analysis of the B-cross law: G. Avanzini and F. Giulietti, "Magnetic Detumbling of a Rigid Spacecraft," *Journal of Guidance, Control, and Dynamics*, Vol. 35, No. 4, 2012, pp. 1326-1334.
+     - `doi:10.2514/1.53074 <https://doi.org/10.2514/1.53074>`__
    * - Magnetorquer-only spin-stabilized vector pointing (MagSpin)
      - :doc:`MagSpin <../backends/hardware/controllers/magspin>`
-     - Algorithm 1 of Fisch, Cachim, Holliday, Ventura, Lourenço and Manchester, IEEE Aerospace Conference, 2026.
+     - Algorithm 1 of P. Fisch, P. Cachim, M. Holliday, R. Ventura, P. Lourenço and Z. Manchester, "A Lyapunov-Based Magnetorquer-Only Sun-Pointing Controller," IEEE Aerospace Conference, Big Sky, MT, 2026.
      - (conference paper)
 
 Environment models
@@ -53,8 +65,8 @@ Environment models
      - Reference
    * - Planetary and lunar ephemeris
      - ``DE421``
-     - W\. M. Folkner, J. G. Williams, and D. H. Boggs, *The Planetary and Lunar Ephemeris DE421*, JPL IOM 343.R-08-003 (2008). GenADCS reads the JPL kernel with its own Numba code.
-     - `JPL DE421 references <https://iaaras.ru/en/dept/ephemeris/online/references/>`__
+     - W\. M. Folkner, J. G. Williams, and D. H. Boggs, "The Planetary and Lunar Ephemeris DE 421," *IPN Progress Report* 42-178 (2009). GenADCS reads the JPL kernel with its own Numba code.
+     - `IPN Progress Report 42-178 <https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf>`__
    * - IGRF geomagnetic field
      - ``IGRF14``
      - International Association of Geomagnetism and Aeronomy, *IGRF-14* (2024), coefficient dataset. Also cite C. Beggan et al., "International geomagnetic reference field: the fourteenth generation," *Earth, Planets and Space*, 78, 127 (2026).
@@ -65,8 +77,8 @@ Environment models
      - `NOAA WMM 2025 <https://www.ncei.noaa.gov/products/world-magnetic-model>`__
    * - CHAOS-8.7 internal geomagnetic field
      - ``CHAOS8``
-     - DTU Space geomagnetic field model team, CHAOS-8.7 core and lithospheric coefficient data.
-     - `CHAOS-8.7 data, Zenodo record 22959079 <https://zenodo.org/records/22959079>`__
+     - C\. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet and A. Grayver, "The CHAOS-8 geomagnetic field model," *Earth, Planets and Space*, 78, 21 (2026). Coefficient data: CHAOS-8.7 (CC BY 4.0).
+     - `CHAOS-8 paper, doi:10.1186/s40623-025-02352-0 <https://doi.org/10.1186/s40623-025-02352-0>`__; `CHAOS-8.7 data, doi:10.5281/zenodo.22959079 <https://doi.org/10.5281/zenodo.22959079>`__
    * - NRLMSISE-00 neutral atmosphere
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
@@ -85,7 +97,7 @@ derived and implemented in the Learning ADCS lessons.
    * - Method
      - Original citation
      - Paper
-   * - Wahba's problem (the loss every single-frame method minimises)
+   * - Wahba's problem (the loss every single-frame method minimizes)
      - G\. Wahba, "A Least Squares Estimate of Satellite Attitude," *SIAM Review*, Vol. 7, No. 3, 1965, p. 409.
      - `doi:10.1137/1007077 <https://doi.org/10.1137/1007077>`__
    * - TRIAD two-vector attitude determination
@@ -104,6 +116,40 @@ derived and implemented in the Learning ADCS lessons.
 Recursive estimators
 --------------------
 
-Citations for the EKF, MEKF, UKF, square-root UKF and batched UKF
-implementations (:doc:`../backends/hardware/estimator`) should be added here
-once the formulations they follow are recorded in the code.
+The estimator classes are described in :doc:`../backends/hardware/estimator`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Method
+     - Class
+     - Original citation
+     - Paper
+   * - Multiplicative extended Kalman filter (MEKF)
+     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
+     - E\. J. Lefferts, F. L. Markley and M. D. Shuster, "Kalman Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 5, No. 5, 1982, pp. 417-429. GenADCS's MEKF differs from this formulation: it keeps the body rate as a state and treats the gyro as a measurement, instead of driving the propagation with the gyro and estimating its bias.
+     - `doi:10.2514/3.56190 <https://doi.org/10.2514/3.56190>`__
+   * - Attitude error representations (multiplicative error state)
+     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
+     - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
+     - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
+   * - Residual dipole estimation
+     - ``AugmentedAttitudeMEKF``
+     - Related work on estimating and compensating the residual magnetic dipole: T. Inamori, N. Sako and S. Nakasuka, "Magnetic Dipole Moment Estimation and Compensation for an Accurate Attitude Control in Nano-Satellite Missions," *Acta Astronautica*, Vol. 68, No. 11-12, 2011, pp. 2038-2046.
+     - `doi:10.1016/j.actaastro.2010.10.022 <https://doi.org/10.1016/j.actaastro.2010.10.022>`__
+   * - Unscented transform and unscented Kalman filter
+     - ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AugmentedAttitudeUKF``
+     - S\. J. Julier and J. K. Uhlmann, "Unscented Filtering and Nonlinear Estimation," *Proceedings of the IEEE*, Vol. 92, No. 3, 2004, pp. 401-422. E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *IEEE Adaptive Systems for Signal Processing, Communications, and Control Symposium*, 2000, pp. 153-158.
+     - `doi:10.1109/JPROC.2003.823141 <https://doi.org/10.1109/JPROC.2003.823141>`__; `doi:10.1109/ASSPCC.2000.882463 <https://doi.org/10.1109/ASSPCC.2000.882463>`__
+   * - Square-root unscented Kalman filter
+     - ``AttitudeSequentialSRUKF``, ``AugmentedAttitudeSRUKF``
+     - R\. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *IEEE International Conference on Acoustics, Speech, and Signal Processing (ICASSP)*, 2001, pp. 3461-3464.
+     - `doi:10.1109/ICASSP.2001.940586 <https://doi.org/10.1109/ICASSP.2001.940586>`__
+   * - Unscented filtering for spacecraft attitude
+     - All UKF and SRUKF classes
+     - J\. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 4, 2003, pp. 536-542.
+     - `doi:10.2514/2.5102 <https://doi.org/10.2514/2.5102>`__
+
+``AttitudeEKF`` is a standard extended Kalman filter on the full quaternion
+and body-rate state, with no single source.

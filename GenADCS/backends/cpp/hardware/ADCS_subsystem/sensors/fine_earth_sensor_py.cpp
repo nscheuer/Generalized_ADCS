@@ -1,6 +1,7 @@
 #include "../../../helpers/math/rotations/sensor_kernels_py.hpp"
 #include "../adcs_subsystem.hpp"
 #include "accelerometer.hpp"
+#include "bias_model_py.hpp"
 #include "coarse_sun_sensor.hpp"
 #include "fine_earth_sensor.hpp"
 #include "fine_sun_sensor.hpp"
@@ -64,15 +65,22 @@ void bind_sensors_fine_earth_sensor(py::module_ &module) {
                 covariance[i][j] = values(i, j);
               }
             }
-            return native_sensors::FineEarthSensor(
-                native_sensors::kernels::read_vector3(p, "position"),
-                native_sensors::kernels::normalize(
-                    native_sensors::kernels::read_quaternion(q, "orientation")),
-                native_sensors::kernels::normalize(
-                    native_sensors::kernels::read_quaternion(m,
-                                                             "misalignment")),
-                covariance, read_fixed<2>(b, "bias"),
-                read_fixed<2>(f, "fov_half_angles"), estimate_bias);
+            namespace sensor_bias = native_sensors::sensor_bias;
+            return sensor_bias::with_model(
+                native_sensors::FineEarthSensor(
+                    native_sensors::kernels::read_vector3(p, "position"),
+                    native_sensors::kernels::normalize(
+                        native_sensors::kernels::read_quaternion(
+                            q, "orientation")),
+                    native_sensors::kernels::normalize(
+                        native_sensors::kernels::read_quaternion(
+                            m, "misalignment")),
+                    covariance,
+                    sensor_bias::is_model(b)
+                        ? native_sensors::FineSunSensor::V2{}
+                        : read_fixed<2>(b, "bias"),
+                    read_fixed<2>(f, "fov_half_angles"), estimate_bias),
+                b);
           }),
           py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
           py::arg("noise"), py::arg("bias"), py::arg("fov_half_angles"),
