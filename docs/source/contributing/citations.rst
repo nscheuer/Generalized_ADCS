@@ -80,6 +80,26 @@ Environment models
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__
 
+Sensor models
+-------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Class
+     - Original citation
+     - Paper
+   * - Earth albedo (earthshine) on a coarse Sun sensor
+     - ``CoarseSunSensor`` (``albedo``)
+     - D\. D. V. Bhanderi and T. Bak, "Modeling Earth Albedo for Satellites in Earth Orbit," *AIAA Guidance, Navigation, and Control Conference and Exhibit*, 2005, AIAA 2005-6465. GenADCS uses the point-Earth approximation of GenADCS 0.2.2 (the Earth seen as one Lambertian point at the sub-satellite point), not this paper's integration over the visible disc.
+     - `doi:10.2514/6.2005-6465 <https://doi.org/10.2514/6.2005-6465>`__
+   * - Global mean Bond albedo of about 0.3
+     - ``CoarseSunSensor`` (``albedo``)
+     - G\. L. Stephens, D. O'Brien, P. J. Webster, P. Pilewski, S. Kato and J. Li, "The albedo of Earth," *Reviews of Geophysics*, Vol. 53, No. 1, 2015, pp. 141-163.
+     - `doi:10.1002/2014RG000449 <https://doi.org/10.1002/2014RG000449>`__
+
 Single-frame attitude determination
 -----------------------------------
 
