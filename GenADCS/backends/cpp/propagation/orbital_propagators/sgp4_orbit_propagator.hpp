@@ -5,11 +5,31 @@
 // R. Hujsak and T. S. Kelso, "Revisiting Spacetrack Report #3", AIAA/AAS
 // Astrodynamics Specialist Conference, 2006, AIAA 2006-6753,
 // doi:10.2514/6.2006-6753. The structure follows the paper's C++ code and its
-// MIT-licensed Python translation python-sgp4 (Copyright (c) 2012-2016 Brandon
-// Rhodes; the licence notice is reproduced in the Python backend's
-// _sgp4_kernel.py). The propagation call does not modify the record: the
+// Python translation python-sgp4 by Brandon Rhodes, distributed under the MIT
+// licence below. The propagation call does not modify the record: the
 // deep-space resonance integrator restarts from epoch on every call, which
 // gives the reference's numbers because both take the same 720-minute steps.
+//
+// The MIT License (MIT)
+// Copyright © 2012–2016 Brandon Rhodes
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation
+// the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the
+// Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+// THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
 #include <Eigen/Dense>
 #include <functional>
 #include <string>
