@@ -27,7 +27,7 @@ from .attitude_sequential_ukf import (
     _wrap_angles,
 )
 from .base import AttitudeEstimator
-from .direction_updates import measurement as direction_measurement
+from .direction_updates import ungated_measurement as direction_measurement
 
 
 class AttitudeSequentialSRUKF(AttitudeEstimator):
@@ -44,6 +44,9 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
     Cholesky factor ``S`` (``P = S @ S.T``) via QR decompositions and rank-1
     Cholesky updates/downdates across all attitude sensors.
 
+    A fine Sun or Earth sensor reading is fused whenever it is finite (the
+    sensor saw the target). Sigma points are not tested against the sensor's
+    field of view.
     Args:
         quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
             normalized on input.
@@ -405,6 +408,7 @@ def step(
                 raise ValueError(
                     "magnetic and optical corrections require inertial references"
                 )
+            # No field-of-view test on sigma points: the finite reading is the gate.
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
