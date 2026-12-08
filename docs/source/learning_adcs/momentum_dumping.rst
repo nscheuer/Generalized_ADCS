@@ -25,17 +25,19 @@ slow down, so the momentum leaves the wheels instead of turning the
 spacecraft. The controller also feeds the known dump torque
 :math:`\mathbf m\times\mathbf B` forward to the wheels, subtracting it from
 the torque it asks of them, so they cancel it before it becomes a pointing
-error; Basilisk's ``mtbFeedforward`` module applies the same idea. The part along the field cannot be removed at that moment, but
+error; Basilisk's ``mtbFeedforward`` module applies the same idea. In this
+run the pointing error stays as small as in :doc:`momentum_accumulation`,
+which has no dumping. The part along the field cannot be removed at that moment, but
 the field direction changes around the orbit. For a set of more than three
 wheels, its ``gain`` also redistributes momentum among the wheels through
 their null space, following Hogan and Schaub's continuous momentum dumping
 with redundant wheels [2]_.
 
 This run is the :doc:`momentum_accumulation` setup with three magnetorquers
-(0.2 A m² each) and a magnetometer added, and :math:`k_m=0.002` s⁻¹. Drag,
+(0.2 A·m² each) and a magnetometer added, and :math:`k_m=0.002` s⁻¹. Drag,
 solar radiation pressure, gravity-gradient torque and residual magnetic
-torque all remain active. The wheels start with (4, −3, 2) mN m s stored, a
-magnitude of 5.385 mN m s, and the target is zero.
+torque all remain active. The wheels start with (4, −3, 2) mN·m·s stored, a
+magnitude of 5.385 mN·m·s, and the target is zero.
 
 .. admonition:: Run it
    :class: run-it
@@ -61,28 +63,26 @@ magnitude of 5.385 mN m s, and the target is zero.
 Results
 -------
 
-The combined wheel momentum is 3.152 mN m s at 1000 s and falls below half
-its starting value after 1150 s. After one orbit it is 0.190 mN m s, and it ends
-the second orbit at 0.201 mN m s. What remains is the balance between the
+The combined wheel momentum is 3.140 mN·m·s at 1000 s and falls below half
+its starting value after 1140 s. After one orbit it is 0.196 mN·m·s, and it ends
+the second orbit at 0.207 mN·m·s. What remains is the balance between the
 dumping torque and the disturbances that keep adding momentum.
 
 .. image:: ../_static/learning_adcs/attitude_control/wheel_momentum_dumping.png
-   :alt: Top, the three wheel momenta start at 4, minus 3 and 2 mN m s and approach zero within about 3000 seconds; their combined magnitude falls from 5.4 to about 0.2 mN m s and stays there. Bottom, the boresight rises to about 5 degrees from nadir during dumping and settles near 3.7 to 3.9 degrees.
+   :alt: Top, the three wheel momenta start at 4, minus 3 and 2 mN m s and approach zero within about 3000 seconds; their combined magnitude falls from 5.4 to about 0.2 mN m s and stays there. Bottom, the boresight stays within 0.3 degrees of nadir throughout.
    :width: 80%
    :align: center
 
-After the first 500 s the boresight stays between 3.71° and 5.16° from nadir.
-The largest error comes in the first 2000 s, while most of the momentum is
-being unloaded. Most of the
-remaining offset comes from a known issue with ``NadirGoal`` in this release;
-see :doc:`earth_relative_goals`.
+After the first 500 s the boresight stays between 0.02° and 0.28° from nadir,
+the same as in :doc:`momentum_accumulation`: because the dump torque is fed
+forward to the wheels, unloading adds no visible pointing error.
 
 The magnetorquers and wheels work at the same time. The commanded dipole
-peaks at 0.131 A m², below the 0.2 A m² limit, and the largest wheel command
-is 8.84 µN m, far below the 1 mN m limit.
+peaks at 0.132 A·m², below the 0.2 A·m² limit, and the largest wheel command
+is 6.67 µN·m, far below the 1 mN·m limit.
 
 .. image:: ../_static/learning_adcs/attitude_control/wheel_momentum_dumping_commands.png
-   :alt: Top, the three magnetorquer dipole commands start between about minus 0.13 and plus 0.1 A m squared and shrink toward zero after about 3000 seconds. Bottom, the three reaction wheel torque commands stay within a few micro newton meters and shrink as the momentum is unloaded.
+   :alt: Top, the three magnetorquer dipole commands start between about minus 0.13 and plus 0.1 A m squared and shrink toward zero after about 3000 seconds. Bottom, the three reaction wheel torque commands stay within about 7 micro newton meters and shrink as the momentum is unloaded.
    :width: 80%
    :align: center
 
@@ -94,7 +94,7 @@ is 8.84 µN m, far below the 1 mN m limit.
    to the field decays with time constant :math:`1/k_m` (500 s here). The
    effective rate is about :math:`k_m\langle\sin^2\angle(\mathbf h,\mathbf B)\rangle`,
    lower in practice: the ideal half-life is :math:`\ln 2/k_m=347` s, but this
-   run takes HALFLIFE s to halve its momentum. A larger :math:`k_m` asks
+   run takes 1140 s to halve its momentum. A larger :math:`k_m` asks
    for more dipole, and a saturated magnetorquer cannot follow the law.
    Recording the commands needs
    ``ResultsFormat(commanded_magnetic_dipole=True, commanded_wheel_torque=True)``.

@@ -41,12 +41,12 @@ angular momentum :math:`\mathbf H` of the body and its wheels:
    =\boldsymbol\omega\times\mathbf H+J\,\boldsymbol\nu .
 
 The ``L2Allocator`` splits this torque across the wheels with the
-Moore–Penrose pseudoinverse of the wheel-axis matrix :math:`A`, whose columns
+Moore–Penrose pseudoinverse of the wheel-axis matrix :math:`A_{\mathrm{rw}}`, whose columns
 are the wheel spin axes:
 
 .. math::
 
-   \mathbf u_{\mathrm{RW}}=A^{\dagger}\boldsymbol{\tau}_{\mathrm{cmd}}.
+   \mathbf u_{\mathrm{RW}}=A_{\mathrm{rw}}^{\dagger}\boldsymbol{\tau}_{\mathrm{cmd}}.
 
 Here :math:`\mathbf u_{\mathrm{RW}}` is the reaction torque each wheel puts on
 the body, so each wheel's own momentum changes at about :math:`-u`. This is the smallest set of wheel torques (in the least-squares
@@ -94,13 +94,13 @@ below 1° after 97 s and below 0.1° after 125 s. The body turns no faster than
 
 The 120° turn is about body :math:`y`. Wheels 1 and 2 spin about axes in the
 :math:`x`–:math:`z` plane, so the pseudoinverse leaves them idle and drives
-only wheels 3 and 4. Their momentum peaks at 1.14 mN m s, far below the
-20 mN m s limit. The largest commanded wheel torque is 0.163 mN m, against a
-1 mN m limit. Because no outside torque acts, the wheels return to rest when
+only wheels 3 and 4. Their momentum peaks at 1.14 mN·m·s, far below the
+20 mN·m·s limit. The largest commanded wheel torque is 0.163 mN·m, against a
+1 mN·m limit. Because no outside torque acts, the wheels return to rest when
 the body stops.
 
 .. image:: ../_static/learning_adcs/attitude_control/reaction_wheel_pd.png
-   :alt: Top, the attitude error falls smoothly from 120 degrees to near zero within about 100 seconds. Middle, wheels 3 and 4 gain about 1.1 mN m s of opposite momentum and return to zero, while wheels 1 and 2 stay at zero. Bottom, the commanded torques on wheels 3 and 4 start near 0.16 mN m and decay.
+   :alt: Top, the attitude error falls smoothly from 120 degrees to near zero within about 100 seconds. Middle, wheels 3 and 4 gain about 1.1 mN m s of opposite momentum and return to zero, while wheels 1 and 2 stay at zero. Bottom, the commanded torques start at plus 0.16 mN m on wheel 3 and minus 0.16 mN m on wheel 4 and decay.
    :width: 80%
    :align: center
 

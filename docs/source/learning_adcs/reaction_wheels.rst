@@ -2,8 +2,8 @@ Reaction Wheel
 ==============
 
 .. image:: ../_static/learning_adcs/actuators/reaction_wheel_render.png
-   :alt: GenADCS render of the lesson's 3U CubeSat with its reaction wheel along the long axis.
-   :width: 60%
+   :alt: GenADCS render of the lesson's 3U CubeSat against the stars, with its reaction wheel drawn as a disk on the body.
+   :width: 240px
    :align: center
 
 A frame from this lesson's GenADCS animation: the 3U CubeSat with one
@@ -48,7 +48,11 @@ A torque command that would push it further has no effect, and the body
 coasts at its current rate. The excess momentum must be removed with an
 external torque, for example from magnetorquers; see
 :doc:`momentum_dumping`. The simulator conserves the total angular momentum
-when a wheel saturates.
+when a wheel saturates: with ``max_momentum`` lowered to
+:math:`2\times10^{-4}` N·m·s, so that this example's wheel reaches its limit
+at 7 s and stays there for over 20 s, the total stays within
+:math:`2\times10^{-19}` N·m·s of zero, under :math:`10^{-13}` % of
+``max_momentum``.
 
 The example gives a 4 kg 3U CubeSat a single small wheel along its long
 (:math:`z`) axis: rotor inertia :math:`5\times10^{-6}` kg·m², at most
@@ -57,18 +61,21 @@ torque-limited phase shows; common CubeSat wheels give about 1 to a few
 mN·m. An attitude controller commands a quarter turn about :math:`z`: the
 target :math:`q = (\cos 45°, 0, 0, \sin 45°)` (scalar first) is a −90° turn
 in GenADCS's convention, so body :math:`x` ends along inertial
-:math:`-y`. It is the conjugate of the same parameters in the Schaub and
-Markley texts. The wheel speeds up, which turns the body the other way;
+:math:`-y`. Schaub and Junkins, and Markley and Crassidis, would write this
+attitude with the conjugate quaternion
+:math:`(\cos 45°, 0, 0, -\sin 45°)` (Markley and Crassidis put the scalar
+last). The wheel speeds up, which turns the body the other way;
 then the controller brakes the wheel, and the body stops at the target. No
 disturbance torques are configured.
 
 .. raw:: html
 
-   <img class="adcs-video" src="../_static/learning_adcs/actuators/reaction_wheel.gif" alt="The 3U CubeSat turning a quarter turn about its long axis, driven by its reaction wheel, and coming to rest. The wheel glyph's apparent spin is not to scale." style="width:80%;">
+   <img class="adcs-video" src="../_static/learning_adcs/actuators/reaction_wheel.gif" alt="The 3U CubeSat turning a quarter turn about its long axis, driven by its reaction wheel, and coming to rest. The wheel glyph's apparent spin is not to scale; because the real wheel turns faster than the frame rate, the glyph can appear to stand still or spin backward." style="width:80%;">
 
 The animation is not in real time, and the wheel glyph's apparent spin is
 not to scale: at up to 12 revolutions per second, the real wheel turns too
-fast for the frame rate.
+fast for the frame rate, so the glyph can appear to stand still or spin
+backward (the wagon-wheel effect).
 
 .. admonition:: Run it
    :class: run-it
@@ -108,7 +115,8 @@ fast for the frame rate.
    :align: center
 
 For the first 10 s the controller asks for more than the wheel can give, so
-the command sits at the :math:`3\times10^{-5}` N·m limit. The wheel reaches
+the command sits at the :math:`-3\times10^{-5}` N·m limit; the negative
+torque on the body spins the wheel up in the positive direction. The wheel reaches
 its top speed, 718 rpm, at 15 s, when the body turns fastest, at 3.23 °/s.
 From then on, the wheel brakes and the body slows. The pointing error is
 23.3° at 30 s and 2.1° at 60 s; by 150 s the body is on target and both the

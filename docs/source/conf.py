@@ -76,7 +76,7 @@ html_theme_options = {
     "dark_logo": "logo-dark.png",
     "top_of_page_button": "edit",
     "navigation_with_keys": True,
-    # Brand colours and the palette used by custom.css. Furo applies these for
+    # Brand colors and the palette used by custom.css. Furo applies these for
     # its light, dark and auto modes, so components follow the theme toggle in
     # the page header as well as the operating-system preference.
     "light_css_variables": {

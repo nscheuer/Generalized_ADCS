@@ -22,6 +22,8 @@ The defaults $\alpha = 1$, $\beta = 2$, $\kappa = 0$ give $\lambda = 0$, $w^m_0 
 - The **batched** UKF stacks every valid reading of a sample into one measurement vector and one update, so it does not depend on order, at the cost of a larger innovation covariance.
 - The **square-root** UKF is sequential, but propagates and updates the Cholesky factor directly (QR decompositions and rank-1 updates), which keeps the covariance positive definite in poorly conditioned cases.
 
+All filters skip readings that are unavailable: a NaN reading (for example a Sun sensor in eclipse or a direction outside a fine sensor's field of view) or a reading from a disabled sensor.
+
 References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
 
 ## API Reference

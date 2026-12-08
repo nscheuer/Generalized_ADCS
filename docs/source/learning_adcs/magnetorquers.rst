@@ -64,15 +64,21 @@ shows the first 30 minutes, not in real time.
    :end-before: # ---------------------------------------------------------------- numbers
 
 .. image:: ../_static/learning_adcs/actuators/magnetorquer_rates.png
-   :alt: Top, the body x rate falls from 0.08 rad/s to near zero in about 50 minutes, while small y and z rates oscillate and die out. Bottom, the commanded y and z dipoles oscillate up to about 0.09 A m squared and shrink as the spin slows; the x dipole stays near zero.
+   :alt: Top, the body x rate falls from 0.08 rad/s to near zero in about 50 minutes, while small y and z rates grow, then settle to a residual of about 0.002 rad/s. Bottom, the commanded y and z dipoles oscillate up to about 0.09 A m squared and shrink as the spin slows; the x dipole stays near zero.
    :width: 80%
    :align: center
 
-The spin rate falls from 4.58 °/s to 2.92 °/s after 15 minutes, 1.18 °/s
+The spin rate falls from 4.58 °/s to 2.91 °/s after 15 minutes, 1.18 °/s
 after 30 minutes, and below 0.5 °/s after 40 minutes. After one hour it is
-0.12 °/s, and it stays near that level for the rest of the orbit: B-dot slows
+0.14 °/s, and it stays near that level for the rest of the orbit: B-dot slows
 the spacecraft until it turns roughly with the field, but cannot bring it
-fully to rest.
+fully to rest. B-dot leaves the spacecraft turning at about the rate the
+field direction rotates. That rate depends on inclination; for a polar orbit
+it averages about :math:`2n`, where :math:`n` is the orbit rate [2]_. For an
+aligned dipole on this 45° orbit, the field direction turns at
+:math:`1.3n` to :math:`2.1n` (0.085 to 0.135 °/s), about
+:math:`1.6n \approx 0.10` °/s on average. The simulated 0.14 °/s sits at the
+top of that range. IGRF is not an aligned dipole, so this is only a guide.
 
 The commanded dipole along :math:`x`, the spin axis, stays near zero. Spin
 about :math:`x` changes only the field's :math:`y` and :math:`z`
@@ -88,9 +94,10 @@ torquer axis gives about 18 μT. Flight B-dot therefore samples the
 magnetometer in a window with the torquers off (duty cycling, at the cost of
 a smaller average dipole), or relies on a boom or on calibration.
 
-The Python, C++ and Rust backends give the same rates. The peak torque and
-dipole differ in the third digit (:math:`2.24\times10^{-6}` N·m and
-0.089 A·m² on C++).
+The Python, C++ and Rust backends give the same rates. On C++ the peak
+torque and dipole differ in the third digit (:math:`2.23\times10^{-6}` N·m
+and 0.089 A·m², against :math:`2.26\times10^{-6}` N·m and 0.088 A·m² on
+Python and Rust).
 
 .. admonition:: Tips and tricks
    :class: tutorial-tip

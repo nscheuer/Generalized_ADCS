@@ -8,11 +8,12 @@ sample gets an independent random error
 .. math::
 
    \tilde{\mathbf y}_k = \mathbf y_k + \boldsymbol\eta_k,
-   \qquad \boldsymbol\eta_k \sim \mathcal N(\mathbf 0, \mathbf R).
+   \qquad \boldsymbol\eta_k \sim \mathcal N(\mathbf 0, \boldsymbol\Sigma).
 
-:math:`\mathbf R` is the noise covariance. For three axes with the same
+:math:`\boldsymbol\Sigma` is the noise covariance (written :math:`\boldsymbol\Sigma` so that
+:math:`\mathbf R` stays the rotation matrix of Unit 1). For three axes with the same
 standard deviation :math:`\sigma` and no correlation,
-:math:`\mathbf R = \sigma^2\mathbf I`. Every GenADCS sensor takes its noise as
+:math:`\boldsymbol\Sigma = \sigma^2\mathbf I`. Every GenADCS sensor takes its noise as
 this covariance matrix (``noise=``; a scalar ``noise_variance`` for the
 one-output coarse Sun sensor), in the units of the reading squared (for the
 star tracker, rad² of small rotation angles about the tracker axes). See
@@ -76,7 +77,7 @@ reproduces its :math:`\sigma`. About two readings in three fall within
 Correlated noise
 ----------------
 
-Off-diagonal terms of :math:`\mathbf R` make the errors on different axes
+Off-diagonal terms of :math:`\boldsymbol\Sigma` make the errors on different axes
 move together. The ``Noise`` class (:doc:`../backends/noise/noise`) draws
 samples from any covariance matrix:
 

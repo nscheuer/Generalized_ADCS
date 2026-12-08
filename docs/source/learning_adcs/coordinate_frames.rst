@@ -8,7 +8,7 @@ We use three coordinate frames to describe spacecraft motion:
 * :math:`\mathcal{O}` — orbital frame.
 
 Ground targets and the geomagnetic field are given in a fourth, Earth-fixed
-frame (ECEF/ITRF): origin at Earth's centre, :math:`z` along Earth's rotation
+frame (ECEF/ITRF): origin at Earth's center, :math:`z` along Earth's rotation
 axis, :math:`x` through the Greenwich meridian. It rotates with Earth relative
 to :math:`\mathcal{I}` at about :math:`7.29 \times 10^{-5}` rad/s.
 
@@ -37,8 +37,8 @@ each frame.
    :width: 70%
    :align: center
 
-:math:`\mathcal{I}` is GCRF, an Earth-centred inertial (ECI) frame: origin
-at Earth's centre of mass, axes aligned with the International Celestial
+:math:`\mathcal{I}` is GCRF, an Earth-centered inertial (ECI) frame: origin
+at Earth's center of mass, axes aligned with the International Celestial
 Reference Frame (ICRF), :math:`x` toward the mean equinox of J2000 and
 :math:`z` toward the celestial pole. Its origin accelerates with Earth around
 the Sun, so it is only quasi-inertial, but that does not matter for attitude
@@ -49,7 +49,7 @@ work. GenADCS reports orbit positions and velocities in this frame.
    :width: 70%
    :align: center
 
-:math:`\mathcal{B}` has its origin at the spacecraft's centre of mass and its
+:math:`\mathcal{B}` has its origin at the spacecraft's center of mass and its
 axes fixed to the structure; they need not be the principal axes of inertia.
 It turns with the spacecraft, so at each point of the orbit it points
 somewhere else.

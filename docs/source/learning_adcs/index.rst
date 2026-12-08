@@ -21,7 +21,7 @@ You will get the most out of the lessons with:
 - **Rigid-body dynamics**: angular momentum and the inertia tensor.
 - **Attitude kinematics**: quaternions and modified Rodrigues parameters
   (MRPs). Markley and Crassidis (2014) ch. 2-3 and Schaub and Junkins ch. 3
-  cover both; Unit 1 summarises the quaternion convention GenADCS uses.
+  cover both; Unit 1 summarizes the quaternion convention GenADCS uses.
 - **Basic Python**, enough to read a short script and change its parameters.
 
 An introductory controls course helps for Unit 5, and basic probability

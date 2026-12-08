@@ -21,8 +21,9 @@ with far less hardware than a full set of three or four wheels. This
 architecture is discussed in [1]_.
 
 The single wheel also complicates momentum management. Its momentum lies
-along one body axis, and the magnetorquers can only unload it while that
-axis is not along the field, so unloading is intermittent or costs some
+along one body axis, and the magnetorquers can make a pure torque along that
+axis only when it is perpendicular to the field, so unloading is
+intermittent (wheel axis near perpendicular to the field) or costs some
 pointing accuracy; a 3+1 must still unload against secular disturbances [1]_.
 In GenADCS, ``HoganSchaubManagement`` with ``mtq_gain`` above zero gives the
 magnetorquers to the dump law and leaves the ``LPAllocator`` only the
@@ -43,6 +44,9 @@ desired direction :math:`\hat{\boldsymbol{\tau}}_{\mathrm{des}}` (up to
 limit, the magnetorquers' dipole limits, and the instantaneous magnetic-field
 constraint :math:`\boldsymbol{\tau}_{\mathrm{mtq}}=\boldsymbol{m}\times\boldsymbol{B}`,
 so the applied torque remains colinear with :math:`\boldsymbol{\tau}_{\mathrm{des}}`.
+At that achieved torque magnitude, a second stage minimizes the total
+actuator effort, each command normalized by its limit, so redundant actuators
+are not driven to their limits.
 
 .. admonition:: Run it
    :class: run-it
@@ -68,14 +72,22 @@ so the applied torque remains colinear with :math:`\boldsymbol{\tau}_{\mathrm{de
 Results
 -------
 
-With three 0.2 A·m² magnetorquers and one CubeWheel Small+ reaction wheel along
-body +x, the 3U CubeSat slews from an initial attitude error of 115.20° down
-to 0.04° over 3600 s while keeping wheel torque (0.006 mN·m peak) well within
-its 2.3 mN·m limit and saturating the magnetorquers at 200 mA·m² during the
-initial slew.
+With three 0.2 A·m² magnetorquers and one 3.6 mN·m·s-class CubeSat wheel
+along body +x, the 3U CubeSat starts 115.82° from the goal. The run lasts
+800 s, while the target is above the horizon (it sets about 820 s in;
+``CoordinateGoal`` ignores Earth occlusion, so it would keep pointing at a
+target below the horizon). The error falls below 10° after 226 s and comes
+within 6.51° of the goal, but the 3+1 does not hold the target through the
+pass. As the spacecraft passes the target at 400 s, the goal turns quickly
+and the magnetorquers cannot follow: over 400–800 s the error ranges from
+6.8° to 108.3° (largest at 559 s). At least one magnetorquer is at its
+200 mA·m² limit 46% of the time. Because the LP allocation keeps the applied
+torque along the desired direction, the wheel's share is scaled down with
+it: the wheel is barely used (0.006 mN·m peak, against its 2.3 mN·m limit). The magnetorquer limit, not the wheel,
+keeps this 3+1 from tracking the target.
 
 .. image:: ../_static/learning_adcs/attitude_control/underactuated_control.png
-   :alt: Top, whole-attitude error over time. Middle, commanded reaction wheel torque. Bottom, commanded magnetic dipole on x, y, and z.
+   :alt: Top, the whole-attitude error falls from 116 degrees to about 7 degrees by 250 seconds, climbs to 108 degrees near 560 seconds as the spacecraft passes the target, and falls back to about 9 degrees at 800 seconds. Middle, the commanded wheel torque stays within plus or minus 6 micro newton meters. Bottom, the commanded dipoles often sit at the 0.2 A m squared limit.
    :width: 80%
    :align: center
 

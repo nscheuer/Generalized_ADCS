@@ -31,12 +31,37 @@ from .direction_updates import measurement as direction_measurement
 
 
 class AttitudeSequentialSRUKF(AttitudeEstimator):
-    """Right-state / left-error square-root unscented Kalman attitude estimator.
+    """Multiplicative square-root unscented Kalman attitude estimator.
+
+    The state is the Hamilton quaternion (scalar first) q_B←I, which maps
+    inertial vectors into the body frame, and the body rate. The attitude
+    error is a body-frame rotation vector ``delta_theta`` applied by left
+    multiplication, ``q = Exp(delta_theta) ⊗ q_hat``; sigma points, residuals
+    and the post-update reset all use this convention, as in ``AttitudeMEKF``.
 
     Uses a 6-dimensional tangent error state ``[delta_theta, delta_omega]``
     with 13 sigma points, propagating and updating the lower-triangular
     Cholesky factor ``S`` (``P = S @ S.T``) via QR decompositions and rank-1
     Cholesky updates/downdates across all attitude sensors.
+
+    Args:
+        quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
+            normalized on input.
+        rate: Initial body angular rate estimate [rad/s], body frame.
+        covariance: Initial 6x6 error covariance over ``[delta_theta,
+            delta_omega]`` [rad^2, (rad/s)^2].
+        acceleration_psd: Spectral density of the white angular acceleration
+            [rad^2/s^3]: a scalar or a symmetric 3x3 matrix.
+        alpha: Spread of the sigma points in the scaled unscented
+            transform; must be positive. Default 1.0. If the widest sigma
+            point would rotate more than 2*arcsin(0.95) (about 144 deg), alpha
+            is reduced for that step.
+        beta: Prior-distribution parameter of the scaled unscented transform
+            (2 is optimal for a Gaussian prior). Default 2.0.
+        kappa: Secondary scaling parameter of the scaled unscented transform.
+            Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
+        record: Names of extra diagnostic fields to record (see
+            ``DIAGNOSTIC_FIELDS``). Default: none.
     """
 
     def __init__(

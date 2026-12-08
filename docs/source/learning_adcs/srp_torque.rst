@@ -8,7 +8,7 @@ SRP Torque
 Solar radiation pressure (SRP) is the push from sunlight on a spacecraft's
 surfaces. This example follows a 3U spacecraft on a circular, equatorial
 (:math:`i = 0°`) 500 km orbit from sunlight into eclipse. The torque is
-small, a few nN m, and it switches off in Earth's
+small, a few nN·m, and it switches off in Earth's
 shadow.
 
 For each sunlit face, GenADCS applies the force [1]_
@@ -31,7 +31,7 @@ at the face center, where
 The torque sums each moment arm crossed with its face force. See
 :doc:`../backends/dynamics/srp_model`.
 
-The spacecraft is an idealised 3U, modelled as a 10 × 10 × 30 cm, 4 kg
+The spacecraft is an idealized 3U, modeled as a 10 × 10 × 30 cm, 4 kg
 uniform box. It holds a fixed inertial attitude at the start, with
 its center of mass 2 cm from the geometric center along the long axis. SRP is
 its only torque. The DE421 ephemeris gives the Sun's position, and the same
@@ -75,7 +75,7 @@ External torque
 
 The script records the SRP torque and the illuminated fraction
 (``ResultsFormat(solar_radiation_torque=True, eclipse_state=True)``). In
-sunlight, the torque magnitude stays between 4.24 and 4.37 nN m. The
+sunlight, the torque magnitude stays between 4.24 and 4.37 nN·m. The
 spacecraft leaves full sunlight after 1010 s, crosses the penumbra (the
 partial shadow) in about 10 s, between the samples at 1010 s and 1030 s, and
 is in full shadow by 1030 s

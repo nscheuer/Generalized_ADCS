@@ -74,7 +74,8 @@ with :math:`\Delta t = 10` s, close to the :math:`10^{-7}` used. For slews,
 use an ``AugmentedAttitudeMEKF`` or ``AugmentedAttitudeUKF`` with a dynamics
 block switched on (for example ``estimate_external_torque=True``): it then
 predicts the rate with Euler's equations, using the inertia (``inertia=``,
-by default the spacecraft's) and the commanded actuator torque.
+by default the spacecraft's) and the actuator torque computed from the wheel
+and magnetorquer commands.
 
 ``AttitudeMEKF`` has no bias state. It subtracts each gyro's configured
 ``bias`` as a known calibration, so on this page the gyro bias is treated as
@@ -128,7 +129,7 @@ attitude is used only to assess the estimator's error.
    :alt: Top, MEKF attitude error between about 0.3 and 5 degrees over 1200 s, with the filter's 1-sigma line near 2 degrees. Bottom, rate error magnitude between about 0.0003 and 0.0025 rad/s.
    :width: 100%
 
-Every constructor argument is documented in the class docstrings on the
+The constructor arguments are documented in the class docstrings on the
 :doc:`attitude estimator API page <../backends/hardware/estimator>`, which
 also summarizes the other filters: ``AttitudeEKF``, which estimates the
 quaternion directly with a 7×7 covariance, the unscented filters

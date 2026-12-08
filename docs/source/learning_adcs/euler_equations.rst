@@ -5,7 +5,7 @@ Euler Equations
 
    <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/largest_principal_axis.gif" alt="A 3U CubeSat spinning steadily about its largest principal axis in the GenADCS 3-D viewer." style="width:80%;">
 
-For a rigid spacecraft without reaction wheels, take moments about the centre
+For a rigid spacecraft without reaction wheels, take moments about the center
 of mass, with the inertia matrix :math:`\mathbf{J}` constant in the body frame
 and :math:`\boldsymbol{\omega} = \boldsymbol{\omega}_{\mathcal{B}/\mathcal{I}}`
 the body's angular velocity relative to the inertial frame, expressed in

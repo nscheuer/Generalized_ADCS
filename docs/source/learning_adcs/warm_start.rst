@@ -20,8 +20,8 @@ for body directions :math:`\mathbf b_i`, reference directions
 direction by how much it is trusted (here by the inverse square of each
 sensor's direction noise) instead of trusting the first one completely. The
 optimal quaternion is the eigenvector of Davenport's 4×4 matrix :math:`K`
-with the largest eigenvalue. QUEST finds that eigenvalue with a few Newton
-steps on :math:`K`'s characteristic equation, starting from
+[#davenport]_ with the largest eigenvalue. QUEST finds that eigenvalue with
+a few Newton steps on :math:`K`'s characteristic equation, starting from
 :math:`\sum_i a_i`, and then gets the quaternion without a full eigenvalue
 decomposition.
 
@@ -97,3 +97,6 @@ flight implementation would start the filter at the next sample.
 .. [#wahba] G. Wahba, "A Least Squares Estimate of Satellite Attitude,"
    *SIAM Review* 7(3):409, 1965.
    `doi:10.1137/1007077 <https://doi.org/10.1137/1007077>`__
+.. [#davenport] P. B. Davenport, "A Vector Approach to the Algebra of
+   Rotations with Applications," NASA TN D-4696, 1968.
+   `NTRS 19680021122 <https://ntrs.nasa.gov/citations/19680021122>`__

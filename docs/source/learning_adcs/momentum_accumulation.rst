@@ -21,7 +21,7 @@ the wheels.
 
 The 4 kg 3U CubeSat carries the four disturbance models from
 :doc:`disturbance_torques`, with a residual dipole of
-(10, 5, −7) mA m². Its center of mass sits 2 cm off the geometric center
+(10, 5, −7) mA·m². Its center of mass sits 2 cm off the geometric center
 along the long (body z) axis, which gives drag and SRP a lever arm. The orbit
 is circular at 500 km, inclined 51.6°, and the run lasts two 5677 s orbits.
 The wheels and controller are those of :doc:`reaction_wheel_pd_control`, with
@@ -54,36 +54,39 @@ Results
 
 The top panel shows the three wheel momenta; the black line is the magnitude
 of their sum. The wheels start at rest. After one orbit the magnitude is
-0.385 mN m s, and after two it is 0.828 mN m s, with a largest value of
-0.964 mN m s. Each wheel holds up to 20 mN m s. The wheel momenta swing with
+0.413 mN·m·s, and after two it is 0.889 mN·m·s, with a largest value of
+1.012 mN·m·s. Each wheel holds up to 20 mN·m·s. The wheel momenta swing with
 the orbit as the cyclic part of the torques goes in and comes back out, while
-the average part keeps adding up.
+the part with a nonzero inertial average keeps adding up.
 
 The script also records each disturbance torque in body coordinates.
-Residual magnetic torque is by far the largest here, peaking at 603 nN m,
-against 47 nN m for drag, 6.9 nN m for gravity gradient and 4.6 nN m for SRP.
-Averaged over the run, the magnetic torque is still (−116, 20, −151) nN m, and
-drag averages 30 nN m about body :math:`y`. These averages are what the wheels
-store. At the rate of the second orbit the wheels would fill in roughly
-50 orbits, which is why real missions unload them; see
-:doc:`momentum_dumping`.
+Residual magnetic torque is by far the largest here, peaking at 615 nN·m,
+against 46 nN·m for drag, 4.6 nN·m for SRP and 0.5 nN·m for gravity
+gradient. In body coordinates the total torque averages
+(−115, 50, −151) nN·m over the run, but in inertial coordinates its average is
+only (−50, 59, −7) nN·m: most of the body-frame mean turns with the
+spacecraft and cancels. Integrating the inertial torque gives 0.413 mN·m·s
+after one orbit and 0.889 mN·m·s after two, the same as the wheel momentum
+above. At the rate of the second orbit the wheels would fill in roughly
+40 orbits, which is why real missions unload them; see
+:doc:`momentum_dumping`. The estimate also depends on the drag: the run uses
+NRLMSISE-00 with F10.7 = 150 and Ap = 4, and the density at 500 km changes by
+about a factor of ten over the solar cycle.
 
 .. image:: ../_static/learning_adcs/attitude_control/wheel_momentum_accumulation.png
-   :alt: Top, the three wheel momenta swing between about minus 0.7 and plus 0.8 mN m s over two orbits while their combined magnitude rises unevenly to nearly 1 mN m s. Bottom, the boresight stays between 3.7 and 4.0 degrees from nadir.
+   :alt: Top, the three wheel momenta swing between about minus 0.7 and plus 0.8 mN m s over two orbits while their combined magnitude rises unevenly to about 1 mN m s. Bottom, after the first orbit the boresight stays within 0.3 degrees of nadir.
    :width: 80%
    :align: center
 
 The bottom panel shows the angle between the boresight and nadir. After the
-first orbit it stays between 3.66° and 4.04°. Most of that is a steady offset
-from a known issue with ``NadirGoal`` in this release; see
-:doc:`earth_relative_goals`.
+first orbit it stays between 0.02° and 0.28°.
 
 .. admonition:: Tips and tricks
    :class: tutorial-tip
 
    Wheel momentum is recorded by default
    (``ResultsFormat(satellite_wheel_momenta=True)``), one column per wheel in
-   N m s:
+   N·m·s:
 
    .. code-block:: python
 
@@ -92,3 +95,6 @@ from a known issue with ``NadirGoal`` in this release; see
 
    ``WheelMomentumPlot`` draws the columns directly, and ``WheelSpeedPlot``
    divides them by each wheel's rotor inertia.
+
+.. [1] M. J. Sidi, *Spacecraft Dynamics and Control: A Practical Engineering
+   Approach*, Cambridge University Press, 1997.

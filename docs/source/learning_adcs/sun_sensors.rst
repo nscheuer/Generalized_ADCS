@@ -23,9 +23,9 @@ look direction, ``sensitivity`` is :math:`k`, ``saturation_value`` is
 ``bias`` is :math:`b` (a scalar, like the reading). ``fov_half_angle`` is the
 angle from the normal beyond which the sensor gives no reading; in 0.3.0 only
 the C backend applies it (see the tips below). In eclipse it has no reading
-(``NaN``). That is a modelling convenience: a physical photodiode reads about
+(``NaN``). That is a modeling convenience: a physical photodiode reads about
 zero in shadow, and flight software must detect eclipse itself. Penumbra is
-not modelled as dimming: the sensor gives its full reading until the Sun is
+not modeled as dimming: the sensor gives its full reading until the Sun is
 completely hidden.
 
 Real coarse Sun sensors also see sunlight reflected by Earth (albedo), which

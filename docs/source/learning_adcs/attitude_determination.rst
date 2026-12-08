@@ -15,7 +15,7 @@ simulation the recorded ``relative_sun_vector`` and ``magnetic_field`` play
 that role. These references are exact here. A real spacecraft's are not: the
 field model, orbit and ephemeris all have errors, Earth's albedo adds to the
 Sun sensor readings, sensors are misaligned, and the spacecraft's own
-magnetic fields disturb the magnetometer. None of these are modelled on this
+magnetic fields disturb the magnetometer. None of these are modeled on this
 page.
 
 TRIAD builds a set of three perpendicular axes from each pair of directions,

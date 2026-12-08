@@ -51,7 +51,7 @@ Stable attitude
 
 .. raw:: html
 
-   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/magnetometer_stable.gif" alt="A CubeSat with a fixed inertial attitude travelling once around Earth, seen from far away." style="width:80%;">
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/magnetometer_stable.gif" alt="A CubeSat with a fixed inertial attitude traveling once around Earth, seen from far away." style="width:80%;">
 
 First the spacecraft holds a fixed inertial attitude for one orbit
 (95 minutes):
