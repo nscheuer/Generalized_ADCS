@@ -32,15 +32,17 @@ jobs:
         shell: bash
         run: |
           python -m venv /tmp/venv-editable
-          /tmp/venv-editable/bin/pip install -e .
-          /tmp/venv-editable/bin/python -c "import GenADCS"
+          if [ -x /tmp/venv-editable/bin/python ]; then VENV_PY=/tmp/venv-editable/bin/python; else VENV_PY=/tmp/venv-editable/Scripts/python.exe; fi
+          "$VENV_PY" -m pip install -e .
+          "$VENV_PY" -c "import GenADCS"
           rm -rf /tmp/venv-editable
       - name: Verify clean standard install
         shell: bash
         run: |
           python -m venv /tmp/venv-standard
-          /tmp/venv-standard/bin/pip install .
-          /tmp/venv-standard/bin/python -c "import GenADCS"
+          if [ -x /tmp/venv-standard/bin/python ]; then VENV_PY=/tmp/venv-standard/bin/python; else VENV_PY=/tmp/venv-standard/Scripts/python.exe; fi
+          "$VENV_PY" -m pip install .
+          "$VENV_PY" -c "import GenADCS"
           rm -rf /tmp/venv-standard
       - name: Build Python package
         shell: bash
