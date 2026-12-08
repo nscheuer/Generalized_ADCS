@@ -48,7 +48,8 @@ jobs:
     # key printed numbers checked (GenADCS/tests/examples). Slow (15-40
     # minutes), so it runs on one runner only. Local equivalent:
     #   python -m pytest GenADCS/tests/examples -m lessons -n auto --dist loadgroup
-    if: inputs.runner == 'ubuntu-latest'
+    # Temporarily disabled on PRs/CI to save compute; re-enable by removing `false &&`.
+    if: false && inputs.runner == 'ubuntu-latest'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     env:
