@@ -91,7 +91,14 @@ impl CoarseSunSensorPair {
     pub fn noisy_biased_measurement(&self, sun: Vec3, attitude: [f64; 4]) -> f64 {
         self.measure(sun, attitude, true, true, Some(next_noise()))
     }
-    fn reading(&self, sun: Vec3, attitude: [f64; 4], bias: f64, noise: bool, draw: Option<f64>) -> f64 {
+    fn reading(
+        &self,
+        sun: Vec3,
+        attitude: [f64; 4],
+        bias: f64,
+        noise: bool,
+        draw: Option<f64>,
+    ) -> f64 {
         kernels::sun_pair_measurement(
             sun,
             attitude,

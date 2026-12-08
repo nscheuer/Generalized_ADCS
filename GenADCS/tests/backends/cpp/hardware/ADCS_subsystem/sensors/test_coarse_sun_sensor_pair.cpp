@@ -27,8 +27,8 @@ const double half = std::sqrt(0.5);
 const Q turn_z{{half, 0, 0, half}};
 
 CoarseSunSensorPair pair_sensor(double bias = 0.0, double variance = 1e-4,
-                              Q misalignment = identity) {
-  return {{{0, 0, 0}}, identity, misalignment, {{2, 0, 0}},
+                                Q misalignment = identity) {
+  return {{{0, 0, 0}},  identity, misalignment, {{2, 0, 0}},
           {{0.3, 0.2}}, variance, bias};
 }
 bool close(double a, double b, double tol = 1e-12) {
@@ -42,8 +42,8 @@ void hand_table() {
   CHECK(close(s.noiseless_biasfree_measurement({{7, 0, 0}}, identity), 0.3));
   CHECK(close(s.noiseless_biasfree_measurement({{-7, 0, 0}}, identity), -0.2));
   CHECK(close(s.noiseless_biasfree_measurement({{0, 7, 0}}, identity), 0.0));
-  CHECK(close(s.noiseless_biasfree_measurement({{c60, s60, 0}}, identity),
-              0.15));
+  CHECK(
+      close(s.noiseless_biasfree_measurement({{c60, s60, 0}}, identity), 0.15));
   CHECK(close(s.noiseless_biasfree_measurement({{-c60, s60, 0}}, identity),
               -0.1));
   // No Sun vector gives no signal rather than NaN.
@@ -52,10 +52,8 @@ void hand_table() {
   CHECK(close(s.noiseless_biasfree_measurement({{0, -1, 0}}, turn_z), 0.3));
   // Misalignment: the sensor x axis is body -y.
   auto mis = pair_sensor(0.0, 1e-4, turn_z);
-  CHECK(close(mis.noiseless_biasfree_measurement({{0, -1, 0}}, identity),
-              0.3));
-  CHECK(close(mis.noiseless_biasfree_measurement({{0, 1, 0}}, identity),
-              -0.2));
+  CHECK(close(mis.noiseless_biasfree_measurement({{0, -1, 0}}, identity), 0.3));
+  CHECK(close(mis.noiseless_biasfree_measurement({{0, 1, 0}}, identity), -0.2));
 }
 
 void bias_and_scale_factor() {
@@ -68,9 +66,9 @@ void bias_and_scale_factor() {
   model.set_scale_factor_error({0.1});
   s.set_bias_model(model);
   // (1 + f) h + b with h = 0.15 at 60 degrees.
-  CHECK(close(s.noiseless_biased_measurement({{0.5, std::sqrt(0.75), 0}},
-                                             identity),
-              1.1 * 0.15 + 0.01));
+  CHECK(close(
+      s.noiseless_biased_measurement({{0.5, std::sqrt(0.75), 0}}, identity),
+      1.1 * 0.15 + 0.01));
   CHECK(close(s.noiseless_biased_measurement({{-1, 0, 0}}, identity),
               1.1 * -0.2 + 0.01));
   CHECK(s.jacobian_bias() == 1.0);
@@ -145,8 +143,8 @@ void constructor_validation() {
     return CoarseSunSensorPair({{0, 0, 0}}, identity, identity, {{1, 0, 0}},
                                0.3, 0.0, 0.0);
   }));
-  const CoarseSunSensorPair scalar({{0, 0, 0}}, identity, identity,
-                                   {{1, 0, 0}}, 0.3, 1e-4, 0.0);
+  const CoarseSunSensorPair scalar({{0, 0, 0}}, identity, identity, {{1, 0, 0}},
+                                   0.3, 1e-4, 0.0);
   CHECK(scalar.sensitivity[0] == 0.3 && scalar.sensitivity[1] == 0.3);
   CHECK(close(scalar.noise_std, 1e-2));
 }

@@ -53,8 +53,8 @@ double CoarseSunSensorPair::measure(const V &sun, const Q &attitude,
   }
   double applied = bias;
   if (with_bias) {
-    applied = sensor_bias::effective(
-        bias_model, std::array<double, 1>{bias}, [&] {
+    applied =
+        sensor_bias::effective(bias_model, std::array<double, 1>{bias}, [&] {
           return std::array<double, 1>{kernels::sun_pair_measurement(
               sun, attitude, orientation, misalignment, axis, sensitivity[0],
               sensitivity[1], bias, noise_std, false, false, 0.0)};
@@ -73,8 +73,7 @@ double CoarseSunSensorPair::noiseless_biased_measurement(const V &s,
                                                          const Q &q) const {
   return const_cast<CoarseSunSensorPair *>(this)->measure(s, q, true, false);
 }
-double CoarseSunSensorPair::noisy_biasfree_measurement(const V &s,
-                                                       const Q &q) {
+double CoarseSunSensorPair::noisy_biasfree_measurement(const V &s, const Q &q) {
   return measure(s, q, false, true);
 }
 double CoarseSunSensorPair::noisy_biased_measurement(const V &s, const Q &q) {

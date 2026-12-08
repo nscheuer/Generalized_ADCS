@@ -334,7 +334,12 @@ pub fn sun_pair_attitude_jacobian(
             let square = dot(d, d);
             let den = 1. + square;
             (
-                [(1. - square) / den, 2. * d[0] / den, 2. * d[1] / den, 2. * d[2] / den],
+                [
+                    (1. - square) / den,
+                    2. * d[0] / den,
+                    2. * d[1] / den,
+                    2. * d[2] / den,
+                ],
                 attitude_vector_jacobian_mrp(body, d),
             )
         }
@@ -372,7 +377,18 @@ pub fn sun_pair_information(
     variance: f64,
 ) -> Mat3 {
     let lit = sun_pair_measurement(
-        sun, attitude, orientation, misalignment, axis, 1., 1., 0., 0., false, false, None,
+        sun,
+        attitude,
+        orientation,
+        misalignment,
+        axis,
+        1.,
+        1.,
+        0.,
+        0.,
+        false,
+        false,
+        None,
     ) > 0.;
     coarse_sun_information(
         sun,
@@ -380,7 +396,11 @@ pub fn sun_pair_information(
         orientation,
         misalignment,
         axis,
-        if lit { sensitivity_positive } else { sensitivity_negative },
+        if lit {
+            sensitivity_positive
+        } else {
+            sensitivity_negative
+        },
         variance,
     )
 }

@@ -32,35 +32,89 @@ fn readings_follow_the_hand_table() {
     let s = pair(0., 1e-4, IDENTITY);
     close(s.axis[0], 1., 1e-15);
     let (c, d) = (0.5, 0.75_f64.sqrt());
-    close(s.noiseless_biasfree_measurement([7., 0., 0.], IDENTITY), 0.3, 1e-12);
-    close(s.noiseless_biasfree_measurement([-7., 0., 0.], IDENTITY), -0.2, 1e-12);
-    close(s.noiseless_biasfree_measurement([0., 7., 0.], IDENTITY), 0., 1e-12);
-    close(s.noiseless_biasfree_measurement([c, d, 0.], IDENTITY), 0.15, 1e-12);
-    close(s.noiseless_biasfree_measurement([-c, d, 0.], IDENTITY), -0.1, 1e-12);
+    close(
+        s.noiseless_biasfree_measurement([7., 0., 0.], IDENTITY),
+        0.3,
+        1e-12,
+    );
+    close(
+        s.noiseless_biasfree_measurement([-7., 0., 0.], IDENTITY),
+        -0.2,
+        1e-12,
+    );
+    close(
+        s.noiseless_biasfree_measurement([0., 7., 0.], IDENTITY),
+        0.,
+        1e-12,
+    );
+    close(
+        s.noiseless_biasfree_measurement([c, d, 0.], IDENTITY),
+        0.15,
+        1e-12,
+    );
+    close(
+        s.noiseless_biasfree_measurement([-c, d, 0.], IDENTITY),
+        -0.1,
+        1e-12,
+    );
     assert_eq!(s.noiseless_biasfree_measurement([0.; 3], IDENTITY), 0.);
-    close(s.noiseless_biasfree_measurement([0., -1., 0.], turn_z()), 0.3, 1e-12);
+    close(
+        s.noiseless_biasfree_measurement([0., -1., 0.], turn_z()),
+        0.3,
+        1e-12,
+    );
     let m = pair(0., 1e-4, turn_z());
-    close(m.noiseless_biasfree_measurement([0., -1., 0.], IDENTITY), 0.3, 1e-12);
-    close(m.noiseless_biasfree_measurement([0., 1., 0.], IDENTITY), -0.2, 1e-12);
+    close(
+        m.noiseless_biasfree_measurement([0., -1., 0.], IDENTITY),
+        0.3,
+        1e-12,
+    );
+    close(
+        m.noiseless_biasfree_measurement([0., 1., 0.], IDENTITY),
+        -0.2,
+        1e-12,
+    );
 }
 
 #[test]
 fn bias_and_scale_factor_are_not_clipped() {
     let mut s = pair(0.01, 1e-4, IDENTITY);
-    close(s.noiseless_biased_measurement([1., 0., 0.], IDENTITY), 0.31, 1e-12);
-    close(s.noiseless_biased_measurement([-1., 0., 0.], IDENTITY), -0.19, 1e-12);
-    close(s.noiseless_biasfree_measurement([1., 0., 0.], IDENTITY), 0.3, 1e-12);
-    let model = Bias::new(vec![0.01], vec![0.], vec![f64::NEG_INFINITY], vec![f64::INFINITY], vec![1])
-        .unwrap()
-        .with_scale_factor_error(vec![0.1])
-        .unwrap();
+    close(
+        s.noiseless_biased_measurement([1., 0., 0.], IDENTITY),
+        0.31,
+        1e-12,
+    );
+    close(
+        s.noiseless_biased_measurement([-1., 0., 0.], IDENTITY),
+        -0.19,
+        1e-12,
+    );
+    close(
+        s.noiseless_biasfree_measurement([1., 0., 0.], IDENTITY),
+        0.3,
+        1e-12,
+    );
+    let model = Bias::new(
+        vec![0.01],
+        vec![0.],
+        vec![f64::NEG_INFINITY],
+        vec![f64::INFINITY],
+        vec![1],
+    )
+    .unwrap()
+    .with_scale_factor_error(vec![0.1])
+    .unwrap();
     s.set_bias_model(&model).unwrap();
     close(
         s.noiseless_biased_measurement([0.5, 0.75_f64.sqrt(), 0.], IDENTITY),
         1.1 * 0.15 + 0.01,
         1e-12,
     );
-    close(s.noiseless_biased_measurement([-1., 0., 0.], IDENTITY), 1.1 * -0.2 + 0.01, 1e-12);
+    close(
+        s.noiseless_biased_measurement([-1., 0., 0.], IDENTITY),
+        1.1 * -0.2 + 0.01,
+        1e-12,
+    );
     assert_eq!(s.jacobian_bias(), 1.);
 }
 
@@ -76,7 +130,10 @@ fn noise_at_the_perpendicular_is_signed() {
     let negative = values.iter().filter(|v| **v < 0.).count();
     assert!(mean.abs() < 5. * 0.1 / (n as f64).sqrt(), "mean {mean}");
     assert!((std / 0.1 - 1.).abs() < 0.05, "std {std}");
-    assert!(negative > 9 * n / 20 && negative < 11 * n / 20, "{negative}");
+    assert!(
+        negative > 9 * n / 20 && negative < 11 * n / 20,
+        "{negative}"
+    );
 }
 
 #[test]

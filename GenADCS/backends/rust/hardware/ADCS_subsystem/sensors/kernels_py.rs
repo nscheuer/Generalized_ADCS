@@ -389,7 +389,11 @@ fn sun_pair_available(
     enabled: bool,
     sun_visible: bool,
 ) -> PyResult<bool> {
-    Ok(k::sun_pair_available(arr(py, sun_inertial)?, enabled, sun_visible))
+    Ok(k::sun_pair_available(
+        arr(py, sun_inertial)?,
+        enabled,
+        sun_visible,
+    ))
 }
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
