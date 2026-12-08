@@ -28,7 +28,11 @@ struct SMADAtmosphere {
 impl SMADAtmosphere {
     #[new]
     #[pyo3(signature = (altitude_range=None, rho_range=None))]
-    fn new(py: Python<'_>, altitude_range: Option<&PyAny>, rho_range: Option<&PyAny>) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        altitude_range: Option<&PyAny>,
+        rho_range: Option<&PyAny>,
+    ) -> PyResult<Self> {
         let ordered = "altitude and density samples must be finite, positive, and strictly ordered";
         let altitude = match altitude_range {
             None => SMAD_ALTITUDE_KM.to_vec(),
@@ -133,8 +137,14 @@ impl SMADAtmosphere {
 
 fn register_smad(py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_class::<SMADAtmosphere>()?;
-    m.add("SMAD_ALTITUDE_KM", smad_to_numpy(py, &SMAD_ALTITUDE_KM, &[25])?)?;
-    m.add("SMAD_DENSITY_KG_M3", smad_to_numpy(py, &SMAD_DENSITY_KG_M3, &[25])?)?;
+    m.add(
+        "SMAD_ALTITUDE_KM",
+        smad_to_numpy(py, &SMAD_ALTITUDE_KM, &[25])?,
+    )?;
+    m.add(
+        "SMAD_DENSITY_KG_M3",
+        smad_to_numpy(py, &SMAD_DENSITY_KG_M3, &[25])?,
+    )?;
     m.add("SMAD_EARTH_RADIUS_KM", SMAD_EARTH_RADIUS_KM)?;
     Ok(())
 }

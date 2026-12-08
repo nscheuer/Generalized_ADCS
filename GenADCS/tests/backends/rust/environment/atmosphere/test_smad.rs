@@ -41,22 +41,37 @@ fn close(actual: f64, expected: f64, rtol: f64) -> bool {
 fn smad_density_matches_table_nodes() {
     let table = SmadTable::new();
     for (altitude, density) in NODES {
-        assert!(close(table.density_altitude(altitude), density, 1e-13), "{altitude} km");
+        assert!(
+            close(table.density_altitude(altitude), density, 1e-13),
+            "{altitude} km"
+        );
     }
 }
 
 #[test]
 fn smad_interpolation_clamp_and_extrapolation_match_hand_values() {
     let table = SmadTable::new();
-    assert!(close(table.density_altitude(125.0), (5.69e-7_f64 * 2.02e-9).sqrt(), 1e-12));
-    assert!(close(table.density_altitude(425.0), (3.29e-12_f64 * 1.39e-12).sqrt(), 1e-12));
+    assert!(close(
+        table.density_altitude(125.0),
+        (5.69e-7_f64 * 2.02e-9).sqrt(),
+        1e-12
+    ));
+    assert!(close(
+        table.density_altitude(425.0),
+        (3.29e-12_f64 * 1.39e-12).sqrt(),
+        1e-12
+    ));
     assert!(close(
         table.density_altitude(410.0),
         3.29e-12 * (1.39e-12_f64 / 3.29e-12).powf(0.2),
         1e-12
     ));
     assert!(close(table.density_altitude(-10.0), 1.2, 1e-15));
-    assert!(close(table.density_altitude(1100.0), 2.86e-15 * (2.86_f64 / 3.78).powi(2), 1e-12));
+    assert!(close(
+        table.density_altitude(1100.0),
+        2.86e-15 * (2.86_f64 / 3.78).powi(2),
+        1e-12
+    ));
 }
 
 #[test]
@@ -85,8 +100,13 @@ fn smad_position_uses_spherical_altitude_and_native_selection() {
 
 #[test]
 fn smad_custom_tables_follow_0_2_2_validation() {
-    let custom = SmadTable::from_tables(vec![0.0, 500.0, 1000.0], vec![1e-9, 1e-12, 1e-13]).unwrap();
-    assert!(close(custom.density_altitude(250.0), (1e-9_f64 * 1e-12).sqrt(), 1e-12));
+    let custom =
+        SmadTable::from_tables(vec![0.0, 500.0, 1000.0], vec![1e-9, 1e-12, 1e-13]).unwrap();
+    assert!(close(
+        custom.density_altitude(250.0),
+        (1e-9_f64 * 1e-12).sqrt(),
+        1e-12
+    ));
     assert!(close(custom.density_altitude(1500.0), 1e-14, 1e-12));
     for rho in [vec![1e-9, 1e-12, 1e-12], vec![1e-9, 1e-12, 1e-11]] {
         let error = SmadTable::from_tables(vec![0.0, 500.0, 1000.0], rho).unwrap_err();

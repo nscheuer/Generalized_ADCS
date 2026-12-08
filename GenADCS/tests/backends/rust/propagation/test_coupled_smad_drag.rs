@@ -53,6 +53,9 @@ fn coupled_derivative_applies_smad_drag() {
     let expected = [-mu / (r * r), k * v_rel[1], k * v_rel[2]];
     let drag_norm = k.abs() * speed;
     for i in 0..3 {
-        assert!((dy[10 + i] - expected[i]).abs() <= 1e-9 * drag_norm, "axis {i}");
+        assert!(
+            (dy[10 + i] - expected[i]).abs() <= 1e-9 * drag_norm,
+            "axis {i}"
+        );
     }
 }

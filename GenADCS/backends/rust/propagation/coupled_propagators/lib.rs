@@ -107,6 +107,9 @@ mod test_coupled_dop853_propagator;
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_wheel_saturation.rs"]
 mod test_coupled_wheel_saturation;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_smad_drag.rs"]
+mod test_coupled_smad_drag;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_uncoupled.rs"]
 mod test_uncoupled;
 #[cfg(test)]
@@ -115,6 +118,3 @@ mod test_sensor_sampling_bias;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
 mod test_control_loop;
-#[cfg(test)]
-#[path = "../../../../tests/backends/rust/propagation/test_coupled_smad_drag.rs"]
-mod test_coupled_smad_drag;
