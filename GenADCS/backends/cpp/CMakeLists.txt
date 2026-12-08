@@ -621,7 +621,7 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
 )
 target_compile_features(_adcs_subsystem PRIVATE cxx_std_17)
 target_link_libraries(_adcs_subsystem PRIVATE Eigen3::Eigen)
-target_link_libraries(_adcs_subsystem PRIVATE attitude_estimator_native goals_native_core controllers_native_core)
+target_link_libraries(_adcs_subsystem PRIVATE attitude_estimator_native orbit_estimator_native goals_native_core controllers_native_core)
 target_include_directories(_adcs_subsystem PRIVATE hardware/ADCS_subsystem hardware/ADCS_subsystem/actuators hardware/ADCS_subsystem/sensors helpers/random helpers/math/rotations)
 set_target_properties(_adcs_subsystem PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/hardware/ADCS_subsystem")
@@ -879,7 +879,7 @@ add_library(separate_propagation_native STATIC
     helpers/math/rotations/quaternion/conversions.cpp
     helpers/math/rotations/quaternion/algebra.cpp)
 target_compile_features(separate_propagation_native PUBLIC cxx_std_17)
-target_link_libraries(separate_propagation_native PUBLIC Eigen3::Eigen attitude_estimator_native goals_native_core controllers_native_core obc_subsystem_native_core)
+target_link_libraries(separate_propagation_native PUBLIC Eigen3::Eigen attitude_estimator_native orbit_estimator_native goals_native_core controllers_native_core obc_subsystem_native_core)
 target_include_directories(separate_propagation_native PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}" helpers/random helpers/math/rotations
     environment helpers/math helpers/math/frames helpers/math/time
@@ -984,6 +984,34 @@ if(BUILD_TESTING)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)
+        add_test(NAME cpp_estimator_${component} COMMAND cpp_test_estimator_${component})
+    endforeach()
+endif()
+
+set(ORBIT_ESTIMATOR_DIR hardware/ADCS_subsystem/estimator/orbit_estimator)
+add_library(orbit_estimator_native STATIC
+    ${ORBIT_ESTIMATOR_DIR}/base.cpp
+    ${ORBIT_ESTIMATOR_DIR}/orbit_gnss.cpp
+    ${ORBIT_ESTIMATOR_DIR}/orbit_ekf.cpp
+    helpers/math/frames/frames.cpp
+    helpers/math/frames/conversions.cpp)
+target_compile_features(orbit_estimator_native PUBLIC cxx_std_17)
+target_link_libraries(orbit_estimator_native PUBLIC Eigen3::Eigen)
+target_include_directories(orbit_estimator_native PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} helpers/math/frames)
+set_target_properties(orbit_estimator_native PROPERTIES POSITION_INDEPENDENT_CODE ON)
+pybind11_add_module(_orbit_estimator ${GENADCS_PYBIND_OPTIONS}
+    ${ORBIT_ESTIMATOR_DIR}/module_py.cpp
+    ${ORBIT_ESTIMATOR_DIR}/base_py.cpp
+    ${ORBIT_ESTIMATOR_DIR}/orbit_gnss_py.cpp
+    ${ORBIT_ESTIMATOR_DIR}/orbit_ekf_py.cpp)
+target_link_libraries(_orbit_estimator PRIVATE orbit_estimator_native)
+set_target_properties(_orbit_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ORBIT_ESTIMATOR_DIR}")
+if(BUILD_TESTING)
+    foreach(component orbit_gnss orbit_ekf)
+        add_executable(cpp_test_estimator_${component}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/orbit_estimator/test_${component}.cpp"
+            environment/gravity/j_gravity_model.cpp)
+        target_link_libraries(cpp_test_estimator_${component} PRIVATE orbit_estimator_native)
         add_test(NAME cpp_estimator_${component} COMMAND cpp_test_estimator_${component})
     endforeach()
 endif()

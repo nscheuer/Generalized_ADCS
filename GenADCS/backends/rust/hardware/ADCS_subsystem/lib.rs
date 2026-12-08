@@ -21,6 +21,9 @@ pub use estimator::attitude_estimator::NativeAttitudeSequentialUKF;
 pub use estimator::attitude_estimator::NativeAugmentedAttitudeMEKF;
 pub use estimator::attitude_estimator::NativeAugmentedAttitudeSRUKF;
 pub use estimator::attitude_estimator::NativeAugmentedAttitudeUKF;
+pub use estimator::orbit_estimator::NativeOrbitEstimate;
+pub use estimator::orbit_estimator::NativeOrbitEstimator;
+pub use estimator::orbit_estimator::NativeOrbitMeasurement;
 pub use sensors::Sensor as NativeSensor;
 
 include!("actuators/magnetorquer.rs");
@@ -53,6 +56,7 @@ fn _subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     controllers::controllers_py::register(m)?;
     state_machine_py::register(m)?;
     estimator::attitude_estimator::register(m)?;
+    estimator::orbit_estimator::register(m)?;
     m.add_class::<Magnetorquer>()?;
     m.add_class::<ReactionWheel>()?;
     m.add_class::<Thruster>()?;
