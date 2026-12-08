@@ -1,4 +1,4 @@
-"""Underactuated control (3+1): three magnetorquers and one reaction wheel track a ground coordinate.
+"""Underactuated control (3+1): three magnetorquers and one reaction wheel try to track a ground coordinate.
 
 The 4 kg 3U CubeSat carries three orthogonal magnetorquers, one reaction wheel
 along body +x, and a magnetometer. It flies in a circular equatorial orbit at
@@ -8,6 +8,11 @@ run ends at 800 s, while the target is still above the horizon. The
 ``LPAllocator`` splits the desired control torque between the single wheel and
 the three magnetorquers via linear programming. Wheel unloading is off: the
 ``AttitudeController`` keeps its default ``NoDesaturation`` stage.
+
+With these low gains (natural frequency 0.01 rad/s) and 0.2 A m^2 magnetorquers,
+the 3+1 does not hold the target through the overhead pass: the error drops to
+about 6.5 deg near 250 s, then grows as the line of sight to the target turns
+fastest, peaks near 108 deg about 560 s in, and is about 9 deg at 800 s.
 
 Run from the repository root:
     python GenADCS/examples/learning_adcs/attitude_control/underactuated_control.py [--save DIR] [--video]
@@ -93,6 +98,7 @@ magnetometer = Magnetometer(position=np.zeros(3), orientation=np.array([1.0, 0.0
 
 # LPAllocator splits the desired torque between the single wheel and three magnetorquers.
 # No desaturation stage is given, so the default NoDesaturation leaves the wheel unloading off.
+# Low gains: natural frequency sqrt(kp) = 0.01 rad/s, damping ratio kd / (2 sqrt(kp)) = 0.5.
 controller = AttitudeController(
     feedback=MRPFeedbackLinearized(kp=0.0001, kd=0.01),
     feedforward=Passthrough(),
