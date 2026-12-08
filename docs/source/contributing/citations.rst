@@ -79,6 +79,10 @@ Environment models
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__
+   * - Tabulated SMAD atmosphere
+     - ``SMADAtmosphere``
+     - J\. R. Wertz and W. J. Larson (eds.), *Space Mission Analysis and Design*, 3rd ed., Space Technology Library vol. 8, Microcosm Press (Torrance) and Kluwer Academic Publishers (Dordrecht), 1999, ISBN 978-0-7923-5901-2 (hardcover), 1-881883-10-8 (paperback). The 25 reference densities from 0 to 1000 km are the table GenADCS 0.2.2 shipped; the book's table and page for these values are not yet recorded here. GenADCS interpolates ln(density) linearly in altitude.
+     - `Open Library record, ISBN 9780792359012 <https://openlibrary.org/isbn/9780792359012>`__
 
 Single-frame attitude determination
 -----------------------------------

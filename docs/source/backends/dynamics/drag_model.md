@@ -17,6 +17,33 @@ $$
 \boldsymbol{\tau}_b = \sum_{c_k > 0} \mathbf{r}_{b,k} \times \mathbf{f}_{b,k}
 $$
 
+## Atmosphere Models
+
+The density $\rho$ comes from `environment.atmosphere`. The compiled propagators in all three backends accept two models:
+
+- `NRLMSISE00()`: the NRLMSISE-00 empirical model at the geodetic altitude, with F10.7 = F10.7A = 150 sfu and Ap = 4.
+- `SMADAtmosphere()`: the tabulated profile from *Space Mission Analysis and Design* (Wertz and Larson, 3rd ed.), restored from GenADCS 0.2.2. It ignores the epoch.
+
+For `SMADAtmosphere` the altitude is spherical, $h = \|\mathbf{r}_i\| - 6378.1363\ \text{km}$. With table nodes $(h_j, \rho_j)$, $j = 0 \dots n-1$:
+
+$$
+\rho(h) =
+\begin{cases}
+\rho_0, & h \le h_0, \\
+\exp\!\left(\ln\rho_j + \dfrac{h - h_j}{h_{j+1} - h_j} \ln\dfrac{\rho_{j+1}}{\rho_j}\right), & h_j \le h < h_{j+1}, \\
+\rho_{n-1} \exp\!\left(-\dfrac{h - h_{n-1}}{H}\right), \quad H = \dfrac{h_{n-1} - h_{n-2}}{\ln(\rho_{n-2} / \rho_{n-1})}, & h \ge h_{n-1}.
+\end{cases}
+$$
+
+The default table has 25 nodes from 0 km (1.2 kg/m³) to 1000 km (2.86e-15 kg/m³), so $H \approx 179.3$ km above it. A custom table can be passed as `SMADAtmosphere(altitude_range=..., rho_range=...)` in km and kg/m³. It must be finite and strictly increasing in altitude, with positive densities that fall over the last interval.
+
+```python
+from GenADCS import Environment, SMADAtmosphere
+
+env = Environment(atmosphere=SMADAtmosphere())
+rho = env.atmosphere.interpolate(400.0)  # 3.29e-12 kg/m^3
+```
+
 ## API Reference
 
 ::::{tab-set}
