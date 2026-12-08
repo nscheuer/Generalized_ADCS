@@ -26,8 +26,8 @@ pub use controller::{
     CTRL_WISNIEWSKI,
 };
 pub use desaturation::{
-    hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, HoganSchaubManagement, NoDesaturation,
-    DESAT_HOGAN_SCHAUB, DESAT_NONE,
+    hogan_schaub_mtq_dump, hogan_schaub_u0, DesatTarget, Desaturation, HoganSchaubManagement,
+    NoDesaturation, DESAT_HOGAN_SCHAUB, DESAT_NONE,
 };
 pub use feedback::{
     mrp_feedback_linearized_step, to_gain_matrix, Feedback, GainInput, MRPFeedbackLinearized, Mat3,
@@ -38,7 +38,7 @@ pub use lovera::Lovera;
 pub use magspin::MagSpin;
 pub use runtime::{
     init_controller_work, prepare_controllers, step_controller, sync_actuator_enable,
-    ControllerRuntime, ControllerTable, CTRL_PARAM_WIDTH,
+    validate_desaturation_targets, ControllerRuntime, ControllerTable, CTRL_PARAM_WIDTH,
 };
 pub use wisniewski::Wisniewski;
 

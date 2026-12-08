@@ -34,7 +34,7 @@ pub fn step(
     kp: &Mat3,
     kd: &Mat3,
     desat_gain: f64,
-    desat_target: f64,
+    desat_target: &[f64],
     desat_mtq_gain: f64,
     readings: &[f64],
     sensor_config: &SensorConfig,
@@ -211,6 +211,10 @@ impl Controller for AttitudeController {
 
     fn feedback_matrices(&self) -> Option<(Mat3, Mat3)> {
         Some(self.feedback.to_matrices())
+    }
+
+    fn desaturation_targets(&self, n_wheels: usize) -> Result<Option<Vec<f64>>, String> {
+        self.desaturation.target_vector(n_wheels).map(Some)
     }
 
     fn validate_sensors(&self, _sensor_types: &[&str]) -> Result<(), String> {

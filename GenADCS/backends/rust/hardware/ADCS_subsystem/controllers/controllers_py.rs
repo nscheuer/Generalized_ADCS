@@ -21,8 +21,8 @@ use super::controller::{
 };
 use super::desaturation::{
     hogan_schaub_u0 as native_hogan_schaub_u0, Desaturation as NativeDesaturationTrait,
-    HoganSchaubManagement as NativeHoganSchaubManagement, NoDesaturation as NativeNoDesaturation,
-    DESAT_HOGAN_SCHAUB, DESAT_NONE,
+    DesatTarget as NativeDesatTarget, HoganSchaubManagement as NativeHoganSchaubManagement,
+    NoDesaturation as NativeNoDesaturation, DESAT_HOGAN_SCHAUB, DESAT_NONE,
 };
 use super::feedback::{
     mrp_feedback_linearized_step as native_mrp_feedback_linearized_step, to_gain_matrix,
@@ -225,6 +225,13 @@ impl PyNoDesaturation {
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         NativeNoDesaturation.to_params().to_pyarray(py)
     }
+
+    fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<&'py PyArray1<f64>> {
+        Ok(NativeNoDesaturation
+            .target_vector(n_wheels)
+            .map_err(PyValueError::new_err)?
+            .to_pyarray(py))
+    }
 }
 
 #[pyclass(name = "HoganSchaubManagement", extends = PyDesaturation)]
@@ -236,14 +243,23 @@ pub struct PyHoganSchaubManagement {
 #[pymethods]
 impl PyHoganSchaubManagement {
     #[new]
-    #[pyo3(signature = (gain, target_momentum=0.0, mtq_gain=0.0))]
+    #[pyo3(signature = (gain, target_momentum=None, mtq_gain=0.0))]
     fn new(
+        py: Python<'_>,
         gain: f64,
-        target_momentum: f64,
+        target_momentum: Option<&PyAny>,
         mtq_gain: f64,
     ) -> PyResult<(Self, PyDesaturation)> {
-        let inner = NativeHoganSchaubManagement::new(gain, target_momentum, mtq_gain)
-            .map_err(PyValueError::new_err)?;
+        let inner = match target_momentum {
+            None => NativeHoganSchaubManagement::new(gain, 0.0, mtq_gain),
+            Some(obj) => match parse_desat_target(py, obj)? {
+                NativeDesatTarget::Scalar(t) => NativeHoganSchaubManagement::new(gain, t, mtq_gain),
+                NativeDesatTarget::PerWheel(v) => {
+                    NativeHoganSchaubManagement::new_per_wheel(gain, v, mtq_gain)
+                }
+            },
+        }
+        .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyDesaturation))
     }
 
@@ -258,8 +274,16 @@ impl PyHoganSchaubManagement {
     }
 
     #[getter]
-    fn target_momentum(&self) -> f64 {
-        self.inner.target_momentum
+    fn target_momentum(&self, py: Python<'_>) -> PyObject {
+        match &self.inner.target {
+            NativeDesatTarget::Scalar(t) => t.into_py(py),
+            NativeDesatTarget::PerWheel(v) => v.to_pyarray(py).into_py(py),
+        }
+    }
+
+    #[getter]
+    fn per_wheel(&self) -> bool {
+        matches!(self.inner.target, NativeDesatTarget::PerWheel(_))
     }
 
     #[getter]
@@ -269,6 +293,31 @@ impl PyHoganSchaubManagement {
 
     fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
         self.inner.to_params().to_pyarray(py)
+    }
+
+    fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<&'py PyArray1<f64>> {
+        Ok(self
+            .inner
+            .target_vector(n_wheels)
+            .map_err(PyValueError::new_err)?
+            .to_pyarray(py))
+    }
+}
+
+/// Read a scalar or 1-D per-wheel `target_momentum` from Python.
+pub(crate) fn parse_desat_target(py: Python<'_>, obj: &PyAny) -> PyResult<NativeDesatTarget> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (obj, "float64"))?;
+    let ndim: usize = arr.getattr("ndim")?.extract()?;
+    match ndim {
+        0 => Ok(NativeDesatTarget::Scalar(arr.call_method0("item")?.extract()?)),
+        1 => Ok(NativeDesatTarget::PerWheel(
+            arr.extract::<PyReadonlyArray1<f64>>()?.as_slice()?.to_vec(),
+        )),
+        _ => Err(PyValueError::new_err(
+            "target_momentum must be a scalar or a 1-D per-wheel sequence",
+        )),
     }
 }
 
@@ -698,7 +747,7 @@ impl PyAttitudeController {
             if desat_py.extract::<PyRef<PyNoDesaturation>>(py).is_ok() {
                 Arc::new(NativeNoDesaturation)
             } else if let Ok(hs) = desat_py.extract::<PyRef<PyHoganSchaubManagement>>(py) {
-                Arc::new(hs.inner)
+                Arc::new(hs.inner.clone())
             } else {
                 return Err(PyTypeError::new_err(
                     "desaturation must be a Desaturation instance",
@@ -843,13 +892,23 @@ fn hogan_schaub_u0<'py>(
     py: Python<'py>,
     wheel_momenta: &PyAny,
     gain: f64,
-    target_momentum: f64,
+    target_momentum: &PyAny,
 ) -> PyResult<&'py PyArray1<f64>> {
     let hm = py
         .import("numpy")?
         .call_method1("asarray", (wheel_momenta, "float64"))?
         .extract::<PyReadonlyArray1<f64>>()?;
-    Ok(native_hogan_schaub_u0(hm.as_slice()?, gain, target_momentum).to_pyarray(py))
+    let h = hm.as_slice()?;
+    let target = match parse_desat_target(py, target_momentum)? {
+        NativeDesatTarget::Scalar(t) => vec![t; h.len()],
+        NativeDesatTarget::PerWheel(v) if v.len() == h.len() => v,
+        NativeDesatTarget::PerWheel(_) => {
+            return Err(PyValueError::new_err(
+                "target_momentum must have one entry per wheel",
+            ))
+        }
+    };
+    Ok(native_hogan_schaub_u0(h, gain, &target).to_pyarray(py))
 }
 
 #[pyfunction]
