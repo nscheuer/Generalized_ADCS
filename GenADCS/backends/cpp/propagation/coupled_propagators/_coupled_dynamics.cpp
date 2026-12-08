@@ -1,5 +1,6 @@
 #include "_coupled_dynamics.hpp"
 #include "../../dynamics/drag_model/projected_area.hpp"
+#include "../../dynamics/drag_model/sentman.hpp"
 #include "../../dynamics/gravity_gradient_model/static.hpp"
 #include "../../dynamics/residual_dipole_model/static.hpp"
 #include "../../dynamics/srp_model/projected_area.hpp"
@@ -75,11 +76,17 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   V accel = omni::environment::gravity_acceleration_inertial_m_s2(
         pos, jd, r.mu, r.radius, r.zonals),
     force = V::Zero(), torque = V::Zero();
-  if (r.drag_force) {
+  if (r.drag_force && r.sentman_force) {
+    force += omni::dynamics::sentman_drag(relative, q, density, r.normals,
+                                          r.areas, r.arms, r.sentman, false);
+  } else if (r.drag_force) {
     force += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
                                   r.drag_coefficients, r.arms, false);
   }
-  if (r.drag_torque) {
+  if (r.drag_torque && r.sentman_torque) {
+    torque += omni::dynamics::sentman_drag(relative, q, density, r.normals,
+                                           r.areas, r.arms, r.sentman, true);
+  } else if (r.drag_torque) {
     torque += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
                                    r.drag_coefficients, r.arms, true);
   }

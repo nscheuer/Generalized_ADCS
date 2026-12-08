@@ -25,6 +25,7 @@ fn basic_runtime(mu: f64) -> Runtime {
         thruster_enabled: Vec::new(),
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,

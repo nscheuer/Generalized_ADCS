@@ -6,6 +6,8 @@ include!("_dop853_coefficients.rs");
 include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
+#[path = "../../dynamics/drag_model/sentman.rs"]
+pub mod sentman_kernel;
 
 #[path = "../attitude_propagators/mod.rs"]
 mod attitude_propagators;
@@ -103,6 +105,9 @@ mod test_coupled_rk4_propagator;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_dop853_propagator.rs"]
 mod test_coupled_dop853_propagator;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_sentman_drag.rs"]
+mod test_coupled_sentman_drag;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_wheel_saturation.rs"]
 mod test_coupled_wheel_saturation;

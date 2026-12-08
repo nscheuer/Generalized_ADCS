@@ -1,5 +1,6 @@
 #pragma once
 #include "../../environment/native_models.hpp"
+#include "../../dynamics/drag_model/sentman.hpp"
 #include <Eigen/Dense>
 #include <memory>
 #include <utility>
@@ -17,6 +18,10 @@ struct Runtime {
   Eigen::MatrixXd normals, arms, optical_coefficients, wheel_axes, mtq_axes,
       thruster_axes, thruster_arms;
   std::vector<bool> thruster_enabled;
+  // Drag model used by drag_force/drag_torque: Sentman when set, else
+  // projected-area.
+  bool sentman_force = false, sentman_torque = false;
+  omni::dynamics::SentmanParameters sentman;
   Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
   bool drag_force = false, drag_torque = false, srp_force = false,
        srp_torque = false, gravity_gradient = false, residual_dipole = false,
