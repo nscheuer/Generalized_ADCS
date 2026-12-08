@@ -205,7 +205,10 @@ int main() {
     Eigen::MatrixXd a_full(3, 7);
     a_full.leftCols(4) = a_rw;
     for (int j = 0; j < 3; ++j) {
-      a_full.col(4 + j) = a_mtq.col(j).cross(b_body);
+      const Eigen::Vector3d col = a_mtq.col(j).cross(b_body);
+      for (int i = 0; i < 3; ++i) {
+        a_full(i, 4 + j) = col[i];
+      }
     }
     Eigen::VectorXd u_max(7);
     u_max << rw_max, mtq_max;
