@@ -295,6 +295,40 @@ def test_star_trackers(factory: str, cross: float, roll: float, exclusion: float
     np.testing.assert_array_equal(tracker.orientation, [1.0, 0.0, 0.0, 0.0])
 
 
+def test_star_tracker_positional_calls_keep_022_meaning() -> None:
+    # create_star_tracker.py:77-82 and :125-130 order the arguments as
+    # (boresight, cross, roll, fov_deg, sun_exclusion_deg) and
+    # (boresight, noise, fov_deg, sun_exclusion_deg, min_stars).
+    b = np.array([0.0, 0.0, 1.0])
+    vector = sensors.create_generic_star_tracker(b, 8.0, 40.0, 15.0, 25.0)
+    assert vector.fov_half_angle == pytest.approx(25.0 * DEG)
+    np.testing.assert_allclose(
+        vector.noise, np.diag([8.0, 8.0, 40.0]) ** 2 * ARCSEC**2, rtol=1e-12
+    )
+    quaternion = sensors.create_generic_star_tracker_quaternion(b, 5.0, 20.0, 40.0, 3)
+    assert quaternion.fov_half_angle == pytest.approx(40.0 * DEG)
+    np.testing.assert_allclose(quaternion.noise, np.eye(3) * (10.0 * ARCSEC) ** 2, rtol=1e-12)
+    # create_star_tracker.py:20-25: (boresight, bias, anisotropic_noise, ...).
+    cov = np.diag([1e-10, 2e-10, 3e-10])
+    mst = sensors.create_aeroastro_mst(b, None, cov)
+    np.testing.assert_allclose(mst.noise, cov)
+    with pytest.raises(ValueError, match="no bias"):
+        sensors.create_aeroastro_mst(b, np.zeros(3))
+
+
+def test_satellite_factory_from_imports_like_022() -> None:
+    from GenADCS.backends.python import satellite_factory as long_path
+    from GenADCS.satellite_factory import create_brite_austria
+    from GenADCS.satellite_factory.actuators import create_cubewheel_smallplus_rw
+    from GenADCS.satellite_factory.satellites import create_beavercube1_cubesat
+    from GenADCS.satellite_factory.sensors import create_bct_nst
+
+    assert create_brite_austria is long_path.create_brite_austria
+    assert create_beavercube1_cubesat is long_path.create_beavercube1_cubesat
+    assert create_cubewheel_smallplus_rw is long_path.actuators.create_cubewheel_smallplus_rw
+    assert create_bct_nst is sensors.create_bct_nst
+
+
 def test_horizon_sensors() -> None:
     generic = sensors.create_generic_earth_horizon()
     assert isinstance(generic, FineEarthSensor)
@@ -309,10 +343,12 @@ def test_horizon_sensors() -> None:
 def test_gnss_receiver() -> None:
     (gnss,) = sensors.create_pumpkinspace_GPSRM1(rng=11)
     assert isinstance(gnss, GNSS)
-    np.testing.assert_allclose(gnss.noise, np.eye(6) * 0.01)  # create_cubesat_GPS.py:34-35
+    np.testing.assert_allclose(gnss.noise, np.eye(6) * 0.01)  # create_cubesat_GPS.py:34-35 (0.1 m, m/s)
     # :28-29 random walks 0.01 (position) and 1e-4 (velocity)
     np.testing.assert_allclose(gnss.bias_model.std_bias, [0.01] * 3 + [1e-4] * 3)
-    # :25-26 bias magnitudes U(1, 10) m and U(0.1, 1) m/s
+    # :25-26 draw bias magnitudes U(1, 10) and U(0.1, 1). 0.2.2's GPS worked
+    # in km and km/s in ECEF; the port reads the same numbers as m and m/s in
+    # the inertial frame (a labelled difference from 0.2.2).
     assert 1.0 <= np.linalg.norm(gnss.bias[:3]) <= 10.0
     assert 0.1 <= np.linalg.norm(gnss.bias[3:]) <= 1.0
 

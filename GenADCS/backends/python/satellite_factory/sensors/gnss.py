@@ -26,9 +26,15 @@ def create_pumpkinspace_GPSRM1(
         calibration: a position bias of magnitude :math:`\mathcal{U}(1, 10)` m
         and a velocity bias of :math:`\mathcal{U}(0.1, 1)` m/s in random
         directions, bias random walks of ``0.01 m/sqrt(s)`` and
-        ``1e-4 m/s/sqrt(s)``, and ``0.1`` noise on every component. ``bias``
-        overrides with a ``Bias`` or 6-vector; ``noise`` with a 6x6
+        ``1e-4 m/s/sqrt(s)``, and ``0.1`` (m, m/s) noise on every component.
+        ``bias`` overrides with a ``Bias`` or 6-vector; ``noise`` with a 6x6
         covariance.
+
+    Differs from 0.2.2: 0.2.2's GPS read the orbital state in km and km/s
+    and reported in ECEF, so the same numbers there meant km-level position
+    errors and velocity biases of up to 1 km/s. 3.0's :class:`GNSS` works in
+    m and m/s in the inertial frame, and this preset reads the numbers in
+    those units, which gives a receiver of plausible accuracy.
 
     Source for hardware identity:
         https://www.pumpkinspace.com/store/p58/GNSS_Receiver_Module_%28GPSRM_1%29_Kit.html

@@ -5,8 +5,9 @@ drag and SRP torques under IGRF14, DE421 and NRLMSISE-00, in sunlight. Checks
 use independent invariants rather than another backend: a mounting rotation
 keeps vector length, so each clean magnetometer reading has the norm of the
 IGRF field and each clean gyroscope reading the norm of the body rate; a
-clean Sun-sensor pair reads ``k a . s`` from the recorded Sun vector and the
-truth attitude.
+clean Sun-sensor pair reads ``k a . s`` and a clean photodiode ``k max(n . s,
+0)`` from the recorded Sun vector and the truth attitude; a clean star tracker
+reports the mounting rotation composed with the truth attitude.
 """
 
 from typing import Any
@@ -17,6 +18,7 @@ import pytest
 import GenADCS
 from GenADCS import satellite_factory
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    AutonomousStarTracker,
     CoarseSunSensor,
     CoarseSunSensorPair,
     Gyroscope,
@@ -59,9 +61,11 @@ FORMAT = GenADCS.ResultsFormat(
     magnetometer_reading=True,
     gyroscope_clean=True,
     gyroscope_reading=True,
+    coarse_sun_sensor_clean=True,
     coarse_sun_sensor_reading=True,
     coarse_sun_sensor_pair_clean=True,
     coarse_sun_sensor_pair_reading=True,
+    autonomous_star_tracker_clean=True,
     autonomous_star_tracker_reading=True,
 )
 
@@ -141,17 +145,48 @@ def test_preset_simulates_with_consistent_readings(name: str, backend: str) -> N
                 np.linalg.norm(clean[valid, 3 * k : 3 * k + 3], axis=1), norm[valid], rtol=1e-6
             )
 
+    attitude = fields["satellite_attitude"]
+    sun = fields["relative_sun_vector"]
     n_css = _count(preset, CoarseSunSensor)
     if n_css:
-        css = fields["coarse_sun_sensor_reading"]
-        assert css.shape[1] == n_css
-        assert np.all(np.isfinite(css[np.all(np.isfinite(css), axis=1)]))
+        # A clean photodiode reads k max(n . s, 0), with s the Sun direction
+        # in sensor axes: s_sensor = C_mount C_attitude s_inertial. A cell
+        # facing away from the Sun is outside its 90 deg field of view; the
+        # C++ backend records it as unavailable (NaN), Python and Rust as 0.
+        cells = [s for s in preset.satellite.adcs.sensors if type(s) is CoarseSunSensor]
+        css, clean = fields["coarse_sun_sensor_reading"], fields["coarse_sun_sensor_clean"]
+        assert css.shape[1] == clean.shape[1] == n_css
+        lit_checked = 0
+        for t in range(rows):
+            s_body = quaternion_to_dcm(attitude[t]) @ (sun[t] / np.linalg.norm(sun[t]))
+            for k, cell in enumerate(cells):
+                c = cell.normal @ (quaternion_to_dcm(cell.orientation) @ s_body)
+                if c > 1e-6:
+                    assert clean[t, k] == pytest.approx(cell.sensitivity * c, abs=1e-9)
+                    assert np.isfinite(css[t, k])
+                    lit_checked += 1
+                elif c < -1e-6:
+                    assert clean[t, k] == 0.0 or np.isnan(clean[t, k])
+        assert lit_checked >= rows
+    n_tracker = _count(preset, AutonomousStarTracker)
+    if n_tracker:
+        # A clean tracker reports the inertial-to-sensor rotation, the mounting
+        # rotation composed with the attitude. Compare as DCMs (sign-free).
+        trackers = [s for s in preset.satellite.adcs.sensors if type(s) is AutonomousStarTracker]
+        clean = fields["autonomous_star_tracker_clean"]
+        assert clean.shape[1] == 4 * n_tracker
+        for k, tracker in enumerate(trackers):
+            q = clean[:, 4 * k : 4 * k + 4]
+            valid = np.flatnonzero(np.all(np.isfinite(q), axis=1))
+            assert valid.size >= 10
+            for t in valid:
+                expected = quaternion_to_dcm(tracker.orientation) @ quaternion_to_dcm(attitude[t])
+                np.testing.assert_allclose(quaternion_to_dcm(q[t]), expected, atol=1e-9)
     n_pair = _count(preset, CoarseSunSensorPair)
     if n_pair:
         pairs = [s for s in preset.satellite.adcs.sensors if isinstance(s, CoarseSunSensorPair)]
         clean = fields["coarse_sun_sensor_pair_clean"]
         assert clean.shape[1] == n_pair
-        sun = fields["relative_sun_vector"]
         for t in np.flatnonzero(np.all(np.isfinite(clean), axis=1)):
             s_body = quaternion_to_dcm(fields["satellite_attitude"][t]) @ (sun[t] / np.linalg.norm(sun[t]))
             for k, pair in enumerate(pairs):

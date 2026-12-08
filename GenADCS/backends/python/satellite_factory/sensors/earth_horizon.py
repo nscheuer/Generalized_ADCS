@@ -3,7 +3,8 @@
 0.2.2's ``EarthHorizonSensor`` becomes 3.0's two-axis
 :class:`FineEarthSensor`, which reads two angles of the Earth direction about
 its +Z boresight. The 0.2.2 half-cone field of view becomes the same limit on
-both angles, and the per-axis noise becomes ``diag(sigma**2, sigma**2)``.
+both angles, ``fov_half_angles = (fov, fov)``, so the field of view is square
+rather than round; and the per-axis noise becomes ``diag(sigma**2, sigma**2)``.
 """
 
 __all__ = [
