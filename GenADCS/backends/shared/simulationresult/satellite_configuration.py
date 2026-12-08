@@ -17,6 +17,8 @@ def _to_py_goal(goal):
     name = type(goal).__name__
     if name in ("NoGoal", "NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal"):
         return getattr(py_goals, name)()
+    if name in ("BFieldGoal", "AntiBFieldGoal", "PerpBFieldGoal"):
+        return getattr(py_goals, name)(boresight=getattr(goal, "_boresight", None))
     if name == "CoordinateGoal":
         return py_goals.CoordinateGoal(goal.lat_deg, goal.lon_deg, goal.alt_km)
     if name == "CoordinateFMCGoal":

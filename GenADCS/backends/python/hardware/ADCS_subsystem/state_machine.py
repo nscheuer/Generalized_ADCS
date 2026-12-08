@@ -12,17 +12,21 @@ from numba import njit
 
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
+from .goals._bfield_kernels import _bfield_goal
 from .goals._orbital_kernels import _reference as _orbital_goal_ref
 from .goals.coordinate_goal import _coordinate_fmc_rate, _coordinate_reference
 from .goals import (
     AlongTrackGoal,
     AngularRateGoal,
+    AntiBFieldGoal,
+    BFieldGoal,
     CoordinateFMCGoal,
     CoordinateGoal,
     CrossTrackGoal,
     Goal,
     NadirGoal,
     NoGoal,
+    PerpBFieldGoal,
     QuaternionGoal,
     SunGoal,
     TwoVectorGoal,
@@ -45,6 +49,9 @@ GOAL_QUATERNION = 9
 GOAL_ANGULAR_RATE = 10
 GOAL_VECTOR = 11
 GOAL_TWO_VECTOR = 12
+GOAL_BFIELD = 13
+GOAL_ANTI_BFIELD = 14
+GOAL_PERP_BFIELD = 15
 
 _GOAL_PARAM_WIDTH = 4
 _DUMMY_GOAL_STATE = np.array(
@@ -89,6 +96,18 @@ class GoalTable:
             kind = GOAL_SUN
             p[0:3] = goal._boresight
             label = "SunGoal"
+        elif isinstance(goal, BFieldGoal):
+            kind = GOAL_BFIELD
+            p[0:3] = goal._boresight
+            label = "BFieldGoal"
+        elif isinstance(goal, AntiBFieldGoal):
+            kind = GOAL_ANTI_BFIELD
+            p[0:3] = goal._boresight
+            label = "AntiBFieldGoal"
+        elif isinstance(goal, PerpBFieldGoal):
+            kind = GOAL_PERP_BFIELD
+            p[0:3] = goal._boresight
+            label = "PerpBFieldGoal"
         elif isinstance(goal, CoordinateFMCGoal):
             kind = GOAL_COORDINATE_FMC
             p[0:3] = goal.target_ecef_m
@@ -501,4 +520,20 @@ def evaluate_goal(
         return nan_q, goal_params[goal_idx, :3].copy()
     if kind == GOAL_VECTOR or kind == GOAL_TWO_VECTOR:
         return goal_params[goal_idx, :4].copy(), np.zeros(3, dtype=np.float64)
+    if kind >= GOAL_BFIELD and kind <= GOAL_PERP_BFIELD:
+        return _bfield_goal(
+            state, epoch_jd, runtime, kind - GOAL_BFIELD, goal_params[goal_idx, :3]
+        )
     return nan_q, nan_w
+
+
+def require_goal_field_model(goal_kinds: np.ndarray, magnetic_kind: int) -> None:
+    """Raise when a magnetic-field goal is compiled without a field model."""
+    kinds = np.asarray(goal_kinds)
+    if magnetic_kind not in (1, 2) and np.any(
+        (kinds >= GOAL_BFIELD) & (kinds <= GOAL_PERP_BFIELD)
+    ):
+        raise ValueError(
+            "BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
+            "environment.magnetic_field (IGRF14 or CHAOS8)"
+        )

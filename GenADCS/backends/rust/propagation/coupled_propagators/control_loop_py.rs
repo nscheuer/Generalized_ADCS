@@ -16,15 +16,16 @@ use adcs_subsystem::controllers::magspin::MagSpin;
 use adcs_subsystem::controllers::runtime::{prepare_controllers, ControllerTable};
 use adcs_subsystem::controllers::wisniewski::Wisniewski;
 use adcs_subsystem::goals::{
-    AlongTrackGoal, AngularRateGoal, CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal,
-    NadirGoal, NoGoal, QuaternionGoal, SunGoal, TwoVectorGoal, VectorGoal, VelocityGoal,
-    ZenithGoal,
+    shared_field_model, AlongTrackGoal, AngularRateGoal, AntiBFieldGoal, BFieldGoal,
+    CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal, NadirGoal, NoGoal, PerpBFieldGoal,
+    QuaternionGoal, SunGoal, TwoVectorGoal, VectorGoal, VelocityGoal, ZenithGoal,
 };
 use adcs_subsystem::state_machine::{
     prepare_adcs_sm, ADCSMode, ADCSStateMachine, ADCSTimelineTarget, DeviceMaskSpec, GoalTable as AdcsGoalTable,
-    GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE, GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK,
-    GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR,
-    GOAL_VECTOR, GOAL_VELOCITY, GOAL_ZENITH,
+    GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE, GOAL_ANTI_BFIELD, GOAL_BFIELD, GOAL_COORDINATE,
+    GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK, GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH,
+    GOAL_PERP_BFIELD, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR, GOAL_VECTOR, GOAL_VELOCITY,
+    GOAL_ZENITH,
 };
 use numpy::IntoPyArray;
 use obc_subsystem::fdir::{AngularRateMonitor, FDIR};
@@ -140,6 +141,20 @@ fn extract_goal(
         "SunGoal" => {
             let g = SunGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
+        }
+        // Field goals are bound to the simulation's field model in
+        // build_control_loop_context.
+        "BFieldGoal" => {
+            let g = BFieldGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_BFIELD, [0.0; 4], "BFieldGoal".to_string()))
+        }
+        "AntiBFieldGoal" => {
+            let g = AntiBFieldGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_ANTI_BFIELD, [0.0; 4], "AntiBFieldGoal".to_string()))
+        }
+        "PerpBFieldGoal" => {
+            let g = PerpBFieldGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_PERP_BFIELD, [0.0; 4], "PerpBFieldGoal".to_string()))
         }
         "CoordinateGoal" => {
             let lat: f64 = obj.getattr("lat_deg")?.extract()?;
@@ -649,6 +664,19 @@ pub(super) fn active_obc(obc: Option<&PyAny>) -> PyResult<Option<&PyAny>> {
     }
 }
 
+/// `(magnetic_kind, magnetic_include_static)` of a prepared Python runtime,
+/// for binding magnetic-field goals to the simulation's field model.
+pub(super) fn goal_magnetic_source(runtime_py: &PyAny) -> PyResult<(i32, bool)> {
+    let kind = if runtime_py.hasattr("magnetic_kind")? {
+        runtime_py.getattr("magnetic_kind")?.extract()?
+    } else {
+        0
+    };
+    let include_static = runtime_py.hasattr("magnetic_include_static")?
+        && runtime_py.getattr("magnetic_include_static")?.extract::<bool>()?;
+    Ok((kind, include_static))
+}
+
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &SimulationSampler,
@@ -660,6 +688,7 @@ pub(super) fn build_control_loop_context(
     dt_obc: f64,
     ctrl_log_flags: u32,
     mu: f64,
+    goal_magnetic: (i32, bool),
 ) -> PyResult<Option<ControlLoopContext>> {
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
@@ -823,6 +852,13 @@ pub(super) fn build_control_loop_context(
     .map_err(PyValueError::new_err)?;
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
         adcs_sm_rt.goal_objects.push(obj);
+    }
+    if adcs_sm_rt.goal_objects.iter().any(|g| g.requires_magnetic_field()) {
+        let field = shared_field_model(goal_magnetic.0, goal_magnetic.1)
+            .map_err(PyValueError::new_err)?;
+        for goal in &adcs_sm_rt.goal_objects {
+            goal.bind_magnetic_field(&field);
+        }
     }
 
     let default_ctrl_idx = if has_ctrl {

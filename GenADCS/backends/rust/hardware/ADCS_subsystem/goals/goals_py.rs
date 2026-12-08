@@ -9,12 +9,16 @@ use pyo3::types::PyBool;
 
 use super::along_track_goal::AlongTrackGoal as NativeAlongTrackGoal;
 use super::angular_rate_goal::AngularRateGoal as NativeAngularRateGoal;
+use super::anti_bfield_goal::AntiBFieldGoal as NativeAntiBFieldGoal;
+use super::bfield_goal::BFieldGoal as NativeBFieldGoal;
+use super::bfield_goal_base::{shared_field_model, MISSING_FIELD_MODEL};
 use super::coordinate_fmc_goal::CoordinateFMCGoal as NativeCoordinateFMCGoal;
 use super::coordinate_goal::CoordinateGoal as NativeCoordinateGoal;
 use super::cross_track_goal::CrossTrackGoal as NativeCrossTrackGoal;
 use super::goal::{Goal, GoalReference, DEFAULT_MU};
 use super::nadir_goal::NadirGoal as NativeNadirGoal;
 use super::no_goal::NoGoal as NativeNoGoal;
+use super::perp_bfield_goal::PerpBFieldGoal as NativePerpBFieldGoal;
 use super::quaternion_goal::QuaternionGoal as NativeQuaternionGoal;
 use super::sun_goal::SunGoal as NativeSunGoal;
 use super::two_vector_goal::TwoVectorGoal as NativeTwoVectorGoal;
@@ -509,6 +513,103 @@ impl PySunGoal {
     }
 }
 
+fn eval_field_goal_py(
+    py: Python<'_>,
+    goal: &super::bfield_goal_base::MagneticFieldGoal,
+    state: &PyAny,
+    epoch_jd: f64,
+    runtime: Option<&PyAny>,
+) -> PyResult<(PyObject, PyObject)> {
+    let rt = runtime
+        .filter(|r| !r.is_none())
+        .ok_or_else(|| PyValueError::new_err(MISSING_FIELD_MODEL))?;
+    if !rt.hasattr("magnetic_kind")? {
+        return Err(PyValueError::new_err(MISSING_FIELD_MODEL));
+    }
+    let kind: i32 = rt.getattr("magnetic_kind")?.extract()?;
+    let include_static = if rt.hasattr("magnetic_include_static")? {
+        rt.getattr("magnetic_include_static")?.extract::<bool>()?
+    } else {
+        false
+    };
+    let model = shared_field_model(kind, include_static).map_err(PyValueError::new_err)?;
+    let state_vec = extract_state(py, state)?;
+    let mu = extract_mu(Some(rt))?;
+    let (q_opt, r_opt): GoalReference = goal
+        .reference_with(model.as_ref(), &state_vec, epoch_jd, mu)
+        .map_err(PyValueError::new_err)?;
+    let q_py = match q_opt {
+        Some(q) => q.to_pyarray(py).into_py(py),
+        None => py.None(),
+    };
+    let r_py = match r_opt {
+        Some(r) => r.to_pyarray(py).into_py(py),
+        None => py.None(),
+    };
+    Ok((q_py, r_py))
+}
+
+macro_rules! define_py_magnetic_field_goal {
+    ($py_name:ident, $native_name:ident, $py_str_name:literal) => {
+        #[pyclass(name = $py_str_name, extends = PyGoal)]
+        pub struct $py_name {
+            inner: $native_name,
+        }
+
+        #[pymethods]
+        impl $py_name {
+            #[new]
+            #[pyo3(signature = (boresight=None))]
+            fn new(py: Python<'_>, boresight: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
+                let b = match boresight {
+                    Some(val) => Some(extract_vec::<3>(
+                        py,
+                        val,
+                        "boresight must be a finite 3-element vector",
+                    )?),
+                    None => None,
+                };
+                let inner = $native_name::with_boresight(b)
+                    .map_err(pyo3::exceptions::PyValueError::new_err)?;
+                Ok((Self { inner }, PyGoal))
+            }
+
+            #[getter]
+            fn _boresight(&self, py: Python<'_>) -> PyObject {
+                self.inner.boresight().to_pyarray(py).into_py(py)
+            }
+
+            /// Reference from the field model named by `runtime.magnetic_kind`
+            /// (1 IGRF14, 2 CHAOS8).
+            #[pyo3(signature = (state, epoch_jd, runtime=None))]
+            fn reference(
+                &self,
+                py: Python<'_>,
+                state: &PyAny,
+                epoch_jd: f64,
+                runtime: Option<&PyAny>,
+            ) -> PyResult<(PyObject, PyObject)> {
+                eval_field_goal_py(py, &self.inner, state, epoch_jd, runtime)
+            }
+
+            #[pyo3(signature = (state, epoch_jd, runtime=None))]
+            fn __call__(
+                &self,
+                py: Python<'_>,
+                state: &PyAny,
+                epoch_jd: f64,
+                runtime: Option<&PyAny>,
+            ) -> PyResult<(PyObject, PyObject)> {
+                eval_field_goal_py(py, &self.inner, state, epoch_jd, runtime)
+            }
+        }
+    };
+}
+
+define_py_magnetic_field_goal!(PyBFieldGoal, NativeBFieldGoal, "BFieldGoal");
+define_py_magnetic_field_goal!(PyAntiBFieldGoal, NativeAntiBFieldGoal, "AntiBFieldGoal");
+define_py_magnetic_field_goal!(PyPerpBFieldGoal, NativePerpBFieldGoal, "PerpBFieldGoal");
+
 #[pyclass(name = "CoordinateGoal", extends = PyGoal, subclass)]
 pub struct PyCoordinateGoal {
     inner: NativeCoordinateGoal,
@@ -655,6 +756,9 @@ pub fn register(module: &pyo3::types::PyModule) -> PyResult<()> {
     module.add_class::<PyCrossTrackGoal>()?;
     module.add_class::<PyVelocityGoal>()?;
     module.add_class::<PySunGoal>()?;
+    module.add_class::<PyBFieldGoal>()?;
+    module.add_class::<PyAntiBFieldGoal>()?;
+    module.add_class::<PyPerpBFieldGoal>()?;
     module.add_class::<PyCoordinateGoal>()?;
     module.add_class::<PyCoordinateFMCGoal>()?;
     Ok(())

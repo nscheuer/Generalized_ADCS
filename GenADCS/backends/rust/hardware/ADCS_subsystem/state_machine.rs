@@ -17,6 +17,9 @@ pub const GOAL_QUATERNION: i32 = 9;
 pub const GOAL_ANGULAR_RATE: i32 = 10;
 pub const GOAL_VECTOR: i32 = 11;
 pub const GOAL_TWO_VECTOR: i32 = 12;
+pub const GOAL_BFIELD: i32 = 13;
+pub const GOAL_ANTI_BFIELD: i32 = 14;
+pub const GOAL_PERP_BFIELD: i32 = 15;
 
 pub const GOAL_PARAM_WIDTH: usize = 4;
 

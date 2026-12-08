@@ -48,6 +48,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
+    require_goal_field_model,
     step_adcs_sm,
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
@@ -858,6 +859,7 @@ def simulate_uncoupled(
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
     )
+    require_goal_field_model(g_kinds, runtime.magnetic_kind)
     rw_enabled = np.asarray(
         [w.enabled for w in satellite.adcs.reaction_wheels], dtype=np.bool_
     )

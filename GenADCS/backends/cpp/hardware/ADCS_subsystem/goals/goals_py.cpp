@@ -1,11 +1,14 @@
 #include "goals.hpp"
 
+#include "environment/native_models.hpp"
+
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -70,10 +73,48 @@ goals::GoalRuntime to_runtime(const py::handle &runtime) {
   return rt;
 }
 
+// Shared field models for standalone magnetic-field goal references, built
+// once per process from the runtime's magnetic_kind (1 IGRF14, 2 CHAOS8).
+std::shared_ptr<const omni::environment::MagneticFieldModel>
+shared_field_model(int kind, bool include_static) {
+  static std::mutex lock;
+  static std::shared_ptr<const omni::environment::MagneticFieldModel> igrf;
+  static std::shared_ptr<const omni::environment::MagneticFieldModel> chaos[2];
+  const std::lock_guard<std::mutex> guard(lock);
+  if (kind == 1) {
+    if (!igrf) {
+      igrf = std::make_shared<omni::environment::IGRF14>();
+    }
+    return igrf;
+  }
+  if (kind == 2) {
+    auto &model = chaos[include_static ? 1 : 0];
+    if (!model) {
+      model = std::make_shared<omni::environment::CHAOS8>(include_static);
+    }
+    return model;
+  }
+  return nullptr;
+}
+
+void attach_field_model(const goals::Goal &goal, const py::handle &runtime,
+                        goals::GoalRuntime &rt) {
+  if (dynamic_cast<const goals::MagneticFieldGoal *>(&goal) == nullptr ||
+      runtime.is_none() || !py::hasattr(runtime, "magnetic_kind")) {
+    return;
+  }
+  const int kind = runtime.attr("magnetic_kind").cast<int>();
+  const bool include_static =
+      py::hasattr(runtime, "magnetic_include_static") &&
+      runtime.attr("magnetic_include_static").cast<bool>();
+  rt.magnetic = shared_field_model(kind, include_static);
+}
+
 py::tuple call_reference(const goals::Goal &goal, const py::handle &state,
                          double epoch_jd, const py::handle &runtime) {
   const Eigen::VectorXd state_vec = to_state_vector(state);
-  const goals::GoalRuntime rt = to_runtime(runtime);
+  goals::GoalRuntime rt = to_runtime(runtime);
+  attach_field_model(goal, runtime, rt);
   const goals::GoalReference ref = goal.reference(state_vec, epoch_jd, rt);
 
   py::object q_obj = py::none();
@@ -237,6 +278,29 @@ void bind_goals(py::module_ &module) {
 
   py::class_<goals::SunGoal, goals::OrbitGoal,
              std::shared_ptr<goals::SunGoal>>(module, "SunGoal")
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
+
+  py::class_<goals::MagneticFieldGoal, goals::Goal,
+             std::shared_ptr<goals::MagneticFieldGoal>>(module,
+                                                        "MagneticFieldGoal")
+      .def_property_readonly("_boresight",
+                             [](const goals::MagneticFieldGoal &self) {
+                               return to_numpy(self.boresight());
+                             });
+
+  py::class_<goals::BFieldGoal, goals::MagneticFieldGoal,
+             std::shared_ptr<goals::BFieldGoal>>(module, "BFieldGoal")
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
+
+  py::class_<goals::AntiBFieldGoal, goals::MagneticFieldGoal,
+             std::shared_ptr<goals::AntiBFieldGoal>>(module, "AntiBFieldGoal")
+      .def(py::init<std::optional<Eigen::Vector3d>>(),
+           py::arg("boresight") = std::nullopt);
+
+  py::class_<goals::PerpBFieldGoal, goals::MagneticFieldGoal,
+             std::shared_ptr<goals::PerpBFieldGoal>>(module, "PerpBFieldGoal")
       .def(py::init<std::optional<Eigen::Vector3d>>(),
            py::arg("boresight") = std::nullopt);
 

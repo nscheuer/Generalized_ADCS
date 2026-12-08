@@ -3,7 +3,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::control_loop_py::{
-    active_obc, attach_control_logs_to_pydict, build_control_loop_context,
+    active_obc, attach_control_logs_to_pydict, build_control_loop_context, goal_magnetic_source,
 };
 use super::dynamics_py::numbers;
 use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
@@ -111,6 +111,7 @@ pub(super) fn simulate_uncoupled(
         ));
     }
     let y = numbers(py, y)?;
+    let goal_magnetic = goal_magnetic_source(runtime)?;
     let (mut sampler, mut runtime) = build_sampler_and_runtime(
         py,
         jd,
@@ -139,6 +140,7 @@ pub(super) fn simulate_uncoupled(
         obc_interval,
         ctrl_log_flags,
         mu,
+        goal_magnetic,
     )?;
     let (result, signal_error) = py.allow_threads(move || {
         let mut signal_error = None;

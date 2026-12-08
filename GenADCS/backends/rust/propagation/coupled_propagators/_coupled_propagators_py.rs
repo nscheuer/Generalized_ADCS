@@ -3,7 +3,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::control_loop_py::{
-    active_obc, attach_control_logs_to_pydict, build_control_loop_context,
+    active_obc, attach_control_logs_to_pydict, build_control_loop_context, goal_magnetic_source,
 };
 use super::dynamics_py::{numbers, py_array};
 use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
@@ -176,6 +176,7 @@ pub(super) fn simulate_coupled(
         None => vec![1e-12],
     };
     let max_step = if max_step <= 0.0 { dt } else { max_step };
+    let goal_magnetic = goal_magnetic_source(runtime)?;
     let (mut sampler, mut runtime) = build_sampler_and_runtime(
         py,
         jd,
@@ -204,6 +205,7 @@ pub(super) fn simulate_coupled(
         obc_interval,
         ctrl_log_flags,
         mu,
+        goal_magnetic,
     )?;
     let result = py.allow_threads(move || {
         let mut poll = || Python::with_gil(|py| py.check_signals());
@@ -372,6 +374,7 @@ pub(super) fn simulate_constellation_coupled(
             obc_interval,
             ctrl_log_flags,
             mu,
+            goal_magnetic_source(runtimes[i])?,
         )?;
         state_vecs.push(y);
         samplers.push(sampler);

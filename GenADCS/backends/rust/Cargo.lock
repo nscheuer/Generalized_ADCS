@@ -9,6 +9,7 @@ dependencies = [
  "adcs-omni-rust-bias",
  "adcs-omni-rust-ephemeris",
  "adcs-omni-rust-frames",
+ "adcs-omni-rust-magnetic-field",
  "adcs-omni-rust-math",
  "adcs-omni-rust-random",
  "nalgebra",

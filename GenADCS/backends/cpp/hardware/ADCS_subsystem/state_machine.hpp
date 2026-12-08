@@ -32,6 +32,9 @@ inline constexpr int GOAL_QUATERNION = 9;
 inline constexpr int GOAL_ANGULAR_RATE = 10;
 inline constexpr int GOAL_VECTOR = 11;
 inline constexpr int GOAL_TWO_VECTOR = 12;
+inline constexpr int GOAL_BFIELD = 13;
+inline constexpr int GOAL_ANTI_BFIELD = 14;
+inline constexpr int GOAL_PERP_BFIELD = 15;
 
 inline constexpr int GOAL_PARAM_WIDTH = 4;
 
