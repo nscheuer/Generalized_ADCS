@@ -73,8 +73,8 @@ Environment models
      - `IGRF-14 coefficient dataset, doi:10.5281/zenodo.14012302 <https://doi.org/10.5281/zenodo.14012302>`__; `IGRF-14 paper, doi:10.1186/s40623-025-02360-0 <https://doi.org/10.1186/s40623-025-02360-0>`__
    * - World Magnetic Model
      - ``WMM``
-     - U.S. National Oceanic and Atmospheric Administration (NOAA), National Centers for Environmental Information (NCEI), *World Magnetic Model 2025*; developed with the British Geological Survey (BGS).
-     - `NOAA WMM 2025 <https://www.ncei.noaa.gov/products/world-magnetic-model>`__
+     - U.S. National Oceanic and Atmospheric Administration (NOAA), National Centers for Environmental Information (NCEI), *World Magnetic Model 2025*; developed with the British Geological Survey (BGS). Model description and the test values the tests check against (Table 6): A. Chulliat, W. Brown, M. Nair, N. Gomez Perez, L.-Y. Young, C. Watson, N. Boneh, C. Beggan, B. Meyer and M. Paniccia, "The US/UK World Magnetic Model for 2025-2030: Technical Report," NOAA NCEI (2025).
+     - `NOAA WMM 2025 <https://www.ncei.noaa.gov/products/world-magnetic-model>`__; `technical report, doi:10.25923/prbc-s316 <https://doi.org/10.25923/prbc-s316>`__
    * - CHAOS-8.7 internal geomagnetic field
      - ``CHAOS8``
      - C\. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet and A. Grayver, "The CHAOS-8 geomagnetic field model," *Earth, Planets and Space*, 78, 21 (2026). Coefficient data: CHAOS-8.7 (CC BY 4.0).
