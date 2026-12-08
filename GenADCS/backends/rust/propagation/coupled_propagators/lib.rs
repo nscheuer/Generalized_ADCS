@@ -115,3 +115,6 @@ mod test_sensor_sampling_bias;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
 mod test_control_loop;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_obc_t0_estimate.rs"]
+mod test_obc_t0_estimate;

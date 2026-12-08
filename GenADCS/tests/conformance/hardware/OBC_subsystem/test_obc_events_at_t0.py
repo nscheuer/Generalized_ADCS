@@ -19,7 +19,8 @@ out here, not taken from another backend:
   the OBC's and wins, at t=0 and on a later switch tick: every sample is finite.
 - OBC estimate conditions at t=0 see the initial estimate, before the t=0
   update: an identity estimate gives zero attitude control error although the
-  truth is 90 deg away, and the covariance trace is that of the initial P.
+  truth is 90 deg away, and the covariance trace is that of the initial P (the
+  full augmented P for an augmented filter).
 - The OBC takes at most one transition per tick, so a chain ``x -> y -> z``
   whose triggers both hold from the start is in ``y`` at t=0 and ``z`` one tick
   later. DOP853 used to step the state machines twice at t=0.
@@ -64,7 +65,10 @@ from GenADCS.backends.python.hardware import (
     Telecommand,
     Transition,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
+    AttitudeMEKF,
+    AugmentedAttitudeMEKF,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
 from GenADCS.backends.python.hardware.OBC_subsystem import (
@@ -76,11 +80,6 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
 )
 
 BACKENDS = ("Python", "C", "Rust")
-RUST_T0_ESTIMATE = pytest.mark.xfail(
-    strict=True,
-    reason="Rust reads the true attitude and NaN covariance at t=0; separate fix",
-)
-ESTIMATE_BACKENDS = ("Python", "C", pytest.param("Rust", marks=RUST_T0_ESTIMATE))
 PATHS = ("coupled_rk4", "coupled_dop853", "split")
 DT = 0.25
 TF = 2.0
@@ -272,7 +271,7 @@ def _estimator():
 
 
 @pytest.mark.parametrize("path", PATHS)
-@pytest.mark.parametrize("backend", ESTIMATE_BACKENDS)
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_t0_attitude_error_condition_uses_the_initial_estimate(backend: str, path: str) -> None:
     goal = QuaternionGoal(IDENTITY)
     adcs = ADCSSubsystem(
@@ -305,7 +304,7 @@ def test_t0_attitude_error_condition_uses_the_initial_estimate(backend: str, pat
 
 
 @pytest.mark.parametrize("path", PATHS)
-@pytest.mark.parametrize("backend", ESTIMATE_BACKENDS)
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_t0_covariance_condition_uses_the_initial_covariance(backend: str, path: str) -> None:
     trace_p0 = 6.0e-4  # trace of 1e-4 * I_6, before the t=0 measurement update
     adcs = ADCSSubsystem(
@@ -331,6 +330,56 @@ def test_t0_covariance_condition_uses_the_initial_covariance(backend: str, path:
         ),
     )
     obc_mode, _, _, _ = _run(backend, path, adcs, obc, rate=np.zeros(3))
+
+    assert obc_mode[0] == 1
+
+
+def _covariance_case(estimator, trace_p0: float):
+    adcs = ADCSSubsystem(
+        sensors=_sensors(),
+        N=1,
+        estimator=estimator,
+        state_machine=ADCSStateMachine(
+            initial="hold", modes=[ADCSMode("hold", controller=NoController())]
+        ),
+    )
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="init",
+            modes=[Mode("init"), Mode("at_p0")],
+            transitions=[
+                Transition(
+                    "init",
+                    "at_p0",
+                    CovarianceAbove(trace_p0 * (1 - 1e-9)) & CovarianceBelow(trace_p0 * (1 + 1e-9)),
+                )
+            ],
+        ),
+    )
+    return adcs, obc
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_t0_covariance_condition_uses_the_full_augmented_covariance(
+    backend: str, path: str
+) -> None:
+    # External-torque augmentation: P0 = diag(1e-4 I_6, 1e-6 I_3). The OBC
+    # sees the trace of the whole 9x9 P0, 6e-4 + 3e-6 = 6.03e-4, not 6e-4.
+    trace_p0 = 6.03e-4
+    p0 = np.diag([1.0e-4] * 6 + [1.0e-6] * 3)
+    estimator = AugmentedAttitudeMEKF(
+        IDENTITY,
+        np.zeros(3),
+        p0,
+        1e-8 * np.eye(3),
+        estimate_external_torque=True,
+        external_torque_psd=1e-14,
+    )
+    obc_mode, _, _, _ = _run(
+        backend, path, *_covariance_case(estimator, trace_p0), rate=np.zeros(3)
+    )
 
     assert obc_mode[0] == 1
 

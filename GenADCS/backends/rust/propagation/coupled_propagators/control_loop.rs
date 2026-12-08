@@ -28,18 +28,11 @@ fn compute_obc_cond_inputs(
     if obc_rt.has_ace_cond && has_adcs_sm && goal_idx > 0 {
         let (gq, _) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu);
         if gq[0].is_finite() {
-            let mut cq = [y[0], y[1], y[2], y[3]];
-            if sampler.has_estimator() {
-                let est = sampler.estimate_slice();
-                if est.len() >= 4
-                    && est[0].is_finite()
-                    && est[1].is_finite()
-                    && est[2].is_finite()
-                    && est[3].is_finite()
-                {
-                    cq = [est[0], est[1], est[2], est[3]];
-                }
-            }
+            // The estimator's current quaternion (the initial estimate at
+            // t=0, before the first sample), else the truth.
+            let cq = sampler
+                .estimate_quaternion()
+                .unwrap_or([y[0], y[1], y[2], y[3]]);
             let dq = (cq[0] * gq[0] + cq[1] * gq[1] + cq[2] * gq[2] + cq[3] * gq[3])
                 .abs()
                 .min(1.0);

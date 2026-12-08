@@ -692,23 +692,45 @@ impl SimulationSampler {
         &self.scratch_estimate
     }
 
+    /// The estimator's current attitude quaternion, or `None` without an
+    /// estimator. Before the first sample this is the initial estimate, so the
+    /// t=0 OBC conditions see it, as in C++ and Python.
+    pub fn estimate_quaternion(&self) -> Option<[f64; 4]> {
+        Some(match self.estimate.as_ref()? {
+            EstimateState::Mekf(e) => e.quaternion,
+            EstimateState::Ekf(e) => e.quaternion,
+            EstimateState::Ukf(e) => e.base.quaternion,
+            EstimateState::BatchedUkf(e) => e.base.quaternion,
+            EstimateState::Srukf(e) => e.base.quaternion,
+            EstimateState::AugmentedMekf(e) => e.quaternion,
+            EstimateState::AugmentedUkf(e) => e.base.quaternion,
+            EstimateState::AugmentedSrukf(e) => e.base.quaternion,
+        })
+    }
+
+    /// Trace of the estimator's full current covariance (7x7 for the EKF,
+    /// 6x6 for the plain filters, (6 + n_aug)^2 for the augmented ones), NaN
+    /// without an estimator. Before the first sample this is trace(P0).
     pub fn covariance_trace(&self) -> f64 {
-        let Some(ref est) = self.estimate else {
-            return f64::NAN;
-        };
-        if self.scratch_estimate.len() < 43 || !self.scratch_estimate[7].is_finite() {
-            return f64::NAN;
+        fn diag<const N: usize>(p: &[[f64; N]; N]) -> f64 {
+            (0..N).map(|i| p[i][i]).sum()
         }
-        let dim = match est {
-            EstimateState::Ekf(_) => 7,
-            _ => 6,
-        };
-        if self.scratch_estimate.len() < 7 + dim * dim {
-            return f64::NAN;
+        fn flat_diag(p: &[f64], n: usize) -> f64 {
+            (0..n).map(|i| p[i * n + i]).sum()
         }
-        (0..dim)
-            .map(|i| self.scratch_estimate[7 + i * dim + i])
-            .sum()
+        match self.estimate.as_ref() {
+            None => f64::NAN,
+            Some(EstimateState::Mekf(e)) => diag(&e.covariance),
+            Some(EstimateState::Ekf(e)) => diag(&e.covariance),
+            Some(EstimateState::Ukf(e)) => diag(&e.base.covariance),
+            Some(EstimateState::BatchedUkf(e)) => diag(&e.base.covariance),
+            Some(EstimateState::Srukf(e)) => diag(&e.base.covariance),
+            Some(EstimateState::AugmentedMekf(e)) => flat_diag(&e.covariance, e.n_total),
+            Some(EstimateState::AugmentedUkf(e)) => flat_diag(&e.base.covariance, e.base.n_total),
+            Some(EstimateState::AugmentedSrukf(e)) => {
+                flat_diag(&e.base.covariance, e.base.n_total)
+            }
+        }
     }
 
     pub fn record(&mut self, sampled_this_step: bool) {
