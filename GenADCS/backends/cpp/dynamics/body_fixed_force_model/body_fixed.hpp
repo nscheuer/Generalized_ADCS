@@ -1,4 +1,8 @@
 #pragma once
+// Uncommanded body-fixed force (leak, outgassing) giving the torque r x F about
+// the center of mass. Reference: F. L. Markley and J. L. Crassidis,
+// Fundamentals of Spacecraft Attitude Determination and Control, Springer,
+// 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
 #include "../_geometry.hpp"
 #include "../constant_torque_model/constant.hpp"
 #include <cstdint>

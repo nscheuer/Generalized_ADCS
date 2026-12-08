@@ -1,4 +1,9 @@
-"""Constant body-frame torque with optional per-step Gaussian noise."""
+"""Constant body-frame torque with optional per-step Gaussian noise.
+
+The torque enters Euler's equation. Reference: F. L. Markley and
+J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and
+Control*, Springer, 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
+"""
 import numpy as np
 from .._dynamics import DISTURBANCE_STREAM, constant_torque
 from .._body_disturbances import finite_vector, noise_factor

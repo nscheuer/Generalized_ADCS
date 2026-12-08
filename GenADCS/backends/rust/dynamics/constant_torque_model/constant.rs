@@ -1,4 +1,8 @@
 //! Constant body-frame torque with optional per-step Gaussian noise.
+//!
+//! The torque enters Euler's equation. Reference: F. L. Markley and
+//! J. L. Crassidis, Fundamentals of Spacecraft Attitude Determination and
+//! Control, Springer, 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
 
 /// First Philox stream of the constant-torque and body-fixed force models.
 /// Model `k` (body-fixed forces first, then constant torques) uses

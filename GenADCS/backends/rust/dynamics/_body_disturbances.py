@@ -6,6 +6,9 @@ The draw for plant step ``tick`` of a simulation with seed ``seed`` is
 is the model's noise factor and ``k`` its index among the body-fixed force
 models in ``dynamics.forces`` followed by the constant-torque models in
 ``dynamics.torques``.
+
+Each backend keeps its own copy of this setup-time helper, like ``_geometry.py``;
+``backends/shared`` holds only result recording and plotting.
 """
 
 import numpy as np

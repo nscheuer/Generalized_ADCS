@@ -18,7 +18,7 @@ $$
 \qquad \mathbf{z}_n \sim \mathcal{N}(\mathbf{0}, I_3),
 $$
 
-and enters Euler's equation $J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times J\boldsymbol{\omega}$ (Markley and Crassidis 2014, Ch. 3). $L$ is $\sigma I$ for `GaussianWhiteNoise(sigma)`, the Cholesky factor of `Noise(covariance)` for a 3x3 covariance, and zero for `noise=None`. Other noise classes raise `TypeError`.
+and enters Euler's equation $J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times J\boldsymbol{\omega}$ (Markley and Crassidis 2014, Ch. 3). $L$ is $\sigma I$ for `GaussianWhiteNoise(sigma)`, the Cholesky factor of `Noise(covariance)` for a 3x3 covariance, and zero for `noise=None`. Other noise classes raise `TypeError`. `Noise` needs a positive-definite covariance, so noise on one axis only needs a tiny variance on the other axes (0.2.2 allowed a zero standard deviation per axis). 0.2.2's bounds clip and fixed noise offset are not kept; a fixed offset is part of `torque_b`.
 
 - **Per step.** Every Runge-Kutta stage of a step sees the same draw. `CoupledDOP853Propagator` stops at every multiple of `dt` when a model has noise, so its draws match the fixed-step solvers. Without noise it steps as before.
 - **Scaling.** The covariance is per plant step, so the attitude effect of the noise depends on `dt`.

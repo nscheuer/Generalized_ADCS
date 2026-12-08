@@ -1,4 +1,8 @@
 #pragma once
+// Constant body-frame torque with optional per-step Gaussian noise. The torque
+// enters Euler's equation. Reference: F. L. Markley and J. L. Crassidis,
+// Fundamentals of Spacecraft Attitude Determination and Control, Springer,
+// 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
 #include "../_geometry.hpp"
 #include <cstdint>
 namespace omni::dynamics {

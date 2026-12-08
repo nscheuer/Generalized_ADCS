@@ -1,4 +1,9 @@
-"""Uncommanded body-fixed force, such as a leak or outgassing."""
+"""Uncommanded body-fixed force, such as a leak or outgassing.
+
+The torque about the center of mass is ``r x F``. Reference: F. L. Markley and
+J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and
+Control*, Springer, 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
+"""
 
 import numpy as np
 from numba import njit
