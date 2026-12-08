@@ -1,6 +1,6 @@
 # Installing Generalized ADCS 0.3.0
 
-Generalized ADCS 0.3.0 builds from source and needs Python 3.10 or newer.
+Generalized ADCS 0.3.0 builds from source. `pip install -e .` needs Python 3.10 or newer. The pinned environment in `requirements.txt` (docs, C++ and Rust build tooling, CI) needs Python 3.12 or newer, because its numpy, scipy and Sphinx pins declare `Requires-Python >=3.12`. CI tests Python 3.12 only.
 
 ## Python backend
 
@@ -13,7 +13,7 @@ python -m pip install -e .
 python GenADCS/examples/quickstart.py
 ```
 
-For a pinned development/CI environment (including docs and C++ build tooling), install `requirements.txt` first:
+For a pinned development/CI environment (including docs and C++ build tooling), use Python 3.12 or newer and install `requirements.txt` first:
 
 ```bash
 python -m pip install -r requirements.txt

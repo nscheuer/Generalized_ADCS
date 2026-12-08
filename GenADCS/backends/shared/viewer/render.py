@@ -72,7 +72,7 @@ class RenderJob:
     :param motion_blur: Sub-frames per frame, spread over ``shutter`` of the frame interval (1 = none).
     :param overlays: Overlay groups to show, e.g. ``{"vectors": False}``; others keep the log's setting.
     :param ui: Draw the timeline and HUD into the video (needs ``supersample=1`` and at least 960x540).
-    :param night_vision: Keep the spacecraft lit while it passes through eclipse.
+    :param night_vision: Light the whole scene, Earth's night side as well as the spacecraft, so eclipse does not look dark.
     :param model: Draw the spacecraft as one of the NASA models in the viewer's model menu
         (a key of :data:`GenADCS.backends.shared.viewer.assets.spacecraft.MODELS`, such as
         ``"cubesat_1ru"``), scaled to the size of the simulated spacecraft. Default: the model
@@ -257,7 +257,7 @@ def average_linear(images: Sequence[np.ndarray], supersample: int, sharp: Option
 
 # ------------------------------------------------------------------ ffmpeg
 def find_ffmpeg() -> Optional[str]:
-    """ffmpeg on PATH, else the binary shipped with the ``imageio-ffmpeg`` package (extra ``viz-video``)."""
+    """ffmpeg on PATH, else the binary shipped with the ``imageio-ffmpeg`` package (extra ``viewer``)."""
     exe = shutil.which("ffmpeg")
     if exe:
         return exe
@@ -330,7 +330,7 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
         raise ValueError(f"codec must be one of {list(CODECS)}")
     ffmpeg = find_ffmpeg() if codec != "none" else None
     if codec != "none" and ffmpeg is None:
-        raise RuntimeError("ffmpeg not found: install it, or `pip install imageio-ffmpeg` (extra viz-video), "
+        raise RuntimeError("ffmpeg not found: install it, or `pip install imageio-ffmpeg` (extra viewer), "
                            "or use codec='none' for PNG frames")
     out = Path(out)
     if codec != "none":

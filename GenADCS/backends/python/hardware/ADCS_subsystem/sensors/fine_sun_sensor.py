@@ -15,7 +15,13 @@ from .sensor import advance_sensor_bias
 
 
 class FineSunSensor:
-    """Two-axis angular Sun sensor; angles and FOV limits are in radians."""
+    """Two-axis angular Sun sensor.
+
+    In sensor axes (+z along the boresight) it reports
+    ``alpha = atan2(s_x, s_z)`` and ``beta = atan2(s_y, s_z)`` for the Sun unit
+    vector ``s``; both are zero with the Sun on the boresight. Angles and FOV
+    limits are in radians.
+    """
 
     def __init__(
         self,

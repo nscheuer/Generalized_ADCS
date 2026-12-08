@@ -74,7 +74,7 @@ magnetometer = Magnetometer(position=np.zeros(3), orientation=np.array([1.0, 0.0
                             noise=1e-18 * np.eye(3), bias=np.zeros(3))
 
 # Lovera-Astolfi: tau = -(eps^2 kp e_q + eps kd w_e), then m = (B x tau) / |B|^2.
-# Gains are 3 x 3 matrices (the C++ backend needs matrices here, not scalars).
+# Gains are 3 x 3 matrices: the C backend currently needs 3 x 3 gain matrices, not scalars.
 controller = Lovera(kp=2e-7 * np.eye(3), kd=5e-4 * np.eye(3), epsilon=1.0)
 target = (1.0, 0.0, 0.0, 0.0)  # body axes along the inertial axes; boresight (body +z) along inertial +z
 adcs = ADCSSubsystem(

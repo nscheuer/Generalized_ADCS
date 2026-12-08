@@ -105,6 +105,7 @@ exclude = ["GenADCS.tests*", "GenADCS.examples*"]
 [tool.setuptools.package-data]
 "GenADCS.kernels.environment.ephemeris.de421" = ["de421.bsp"]
 "GenADCS.kernels.environment.magnetic_field_model.chaos8" = ["*.shc"]
+"GenADCS.kernels.environment.magnetic_field_model.wmm" = ["*.COF"]
 "GenADCS.kernels.environment.magnetic_field_model.igrf14" = ["*.shc"]
 "GenADCS.backends.shared.viewer" = ["bin/LICENSE-GODOT.txt", "bin/COPYRIGHT-GODOT.txt", "viewer/*.godot", "viewer/*.tscn", "viewer/*.json", "viewer/shaders/*.gdshader", "viewer/shaders/*.gdshaderinc", "viewer/src/*.gd", "viewer/src/*/*.gd", "viewer/src/*/*/*.gd", "viewer/tests/*.gd", "_viewer_manifest.json"]
 "GenADCS.backends.shared.viewer.assets" = ["sources.json"]
@@ -116,6 +117,8 @@ exclude = ["GenADCS.tests*", "GenADCS.examples*"]
 testpaths = ["GenADCS/tests"]
 markers = [
     "local: requires locally installed or downloaded tools and is excluded from CI",
+    "lessons: runs every lesson script on every backend (slow); opt in with -m lessons",
+    "xdist_group: keep tests on one pytest-xdist worker with --dist loadgroup (registered here for runs without xdist)",
 ]
 norecursedirs = [
     ".git",
@@ -123,7 +126,7 @@ norecursedirs = [
     "venv",
 ]
 addopts = [
-    "-m", "not local",
+    "-m", "not local and not lessons",
     "-ra",
     "--tb=short",
     "--durations=15",

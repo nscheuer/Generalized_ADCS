@@ -556,6 +556,14 @@ add_library(controllers_native_core STATIC
     helpers/math/vector.cpp
 )
 target_compile_features(controllers_native_core PUBLIC cxx_std_17)
+# Python (Numba) and Rust never fuse a*b + c into an fma; GCC and Clang may. The QP
+# allocator's effort term amplifies such last-bit differences in A into different
+# commands, so build it without contraction to match the other backends.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    set_source_files_properties(
+        hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 target_include_directories(controllers_native_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     helpers/math
@@ -817,6 +825,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     environment/magnetic_field_model/_spherical_harmonics.cpp
     environment/magnetic_field_model/igrf14/igrf14.cpp
     environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
     helpers/math/frames/frames.cpp
@@ -871,6 +880,7 @@ add_library(separate_propagation_native STATIC
     environment/magnetic_field_model/_spherical_harmonics.cpp
     environment/magnetic_field_model/igrf14/igrf14.cpp
     environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
     helpers/math/frames/frames.cpp
@@ -912,6 +922,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_rk4_propagator.cpp")
     target_link_libraries(cpp_test_coupled_rk4_propagator PRIVATE separate_propagation_native)
     add_test(NAME cpp_coupled_rk4_propagator COMMAND cpp_test_coupled_rk4_propagator)
+    add_executable(cpp_test_coupled_dop853_wheel_saturation
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_dop853_wheel_saturation.cpp")
+    target_link_libraries(cpp_test_coupled_dop853_wheel_saturation PRIVATE separate_propagation_native)
+    add_test(NAME cpp_coupled_dop853_wheel_saturation COMMAND cpp_test_coupled_dop853_wheel_saturation)
     add_executable(cpp_test_coupled_dop853_propagator
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_dop853_propagator.cpp")
     target_link_libraries(cpp_test_coupled_dop853_propagator PRIVATE separate_propagation_native)
