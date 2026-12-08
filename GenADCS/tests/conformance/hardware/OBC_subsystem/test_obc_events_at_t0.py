@@ -20,7 +20,8 @@ out here, not taken from another backend:
 - OBC estimate conditions at t=0 see the initial estimate, before the t=0
   update: an identity estimate gives zero attitude control error although the
   truth is 90 deg away, and the covariance trace is that of the initial P (the
-  full augmented P for an augmented filter).
+  full augmented P for an augmented filter). On later ticks the OBC sees the
+  posterior from the tick before, again with the full augmented trace.
 - The OBC takes at most one transition per tick, so a chain ``x -> y -> z``
   whose triggers both hold from the start is in ``y`` at t=0 and ``z`` one tick
   later. DOP853 used to step the state machines twice at t=0.
@@ -106,13 +107,13 @@ def _solver(path: str):
     return CoupledSolver(propagator, tf=TF, progress=False)
 
 
-def _sensors():
+def _sensors(gyro_noise: float = 1e-30, magnetometer_noise: float = 1e-30):
     common = dict(
         position=np.zeros(3), orientation=IDENTITY, misalignment=IDENTITY, bias=np.zeros(3)
     )
     return [
-        Gyroscope(saturation_value=10.0, noise=1e-30 * np.eye(3), **common),
-        Magnetometer(saturation_value=1.0, noise=1e-30 * np.eye(3), **common),
+        Gyroscope(saturation_value=10.0, noise=gyro_noise * np.eye(3), **common),
+        Magnetometer(saturation_value=1.0, noise=magnetometer_noise * np.eye(3), **common),
     ]
 
 
@@ -123,6 +124,7 @@ def _run(
     obc: OBCSubsystem,
     orientation=IDENTITY,
     rate=RATE,
+    covariance: bool = False,
 ):
     environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14())
     speed = float(np.sqrt(environment.planetary_body.gravitational_parameter / RADIUS))
@@ -152,18 +154,22 @@ def _run(
             adcs_mode=True,
             commanded_magnetic_dipole=True,
             magnetometer_reading=True,
+            estimated_covariance=covariance,
         ),
     )
     sat = result.satellites["sat_000"]
     rows = len(sat.times_s)
     assert rows == int(TF / DT) + 1
     field = np.asarray(sat.magnetometer_reading, dtype=np.float64).reshape(rows, -1)[:, :3]
-    return (
+    out = (
         np.asarray(sat.obc_mode, dtype=np.float64)[:, 0],
         np.asarray(sat.adcs_mode, dtype=np.float64)[:, 0],
         np.asarray(sat.commanded_magnetic_dipole, dtype=np.float64),
         field,
     )
+    if covariance:
+        out += (np.asarray(sat.estimated_covariance, dtype=np.float64),)
+    return out
 
 
 def _telecommand_case(t_go: float, b_sensors: dict | None = None):
@@ -382,6 +388,81 @@ def test_t0_covariance_condition_uses_the_full_augmented_covariance(
     )
 
     assert obc_mode[0] == 1
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_later_tick_covariance_condition_uses_the_full_augmented_covariance(
+    backend: str, path: str
+) -> None:
+    # Same augmented MEKF as above, now with informative sensors, so the
+    # condition is decided by an updated covariance on a later tick. On tick k
+    # the OBC sees the posterior from tick k-1 (it steps before sampling).
+    #
+    # Tick 0 posterior. The gyro (noise 1e-10) pins the rate: about 1e-10 per
+    # axis. The magnetometer (noise 1e-16) pins the two attitude axes normal
+    # to the field but says nothing about rotation about it, which keeps its
+    # prior 1e-4. The torque block has no cross-covariance at t=0, so no
+    # measurement reaches it: it stays 3e-6. So
+    #   6x6 block trace = 1e-4 + (field-normal axes, ~1.3e-6) + 3e-10 ~ 1.013e-4
+    #   full trace      = 6x6 block + 3e-6                           ~ 1.043e-4
+    # and the threshold 1.025e-4 sits between them: the full trace is at least
+    # 1e-4 + 3e-6 = 1.03e-4 on hand-count alone. Tick 1 propagates with the
+    # gyro rate and updates again; the field axis is now observable through
+    # the motion and the trace drops to ~3.4e-5.
+    #
+    # Expected rows: tick 0 sees trace(P0) = 6.03e-4 (stay), tick 1 sees the
+    # full tick-0 trace 1.043e-4 (stay; the 6x6 block 1.013e-4 would fire,
+    # which is what Rust did before), tick 2 sees ~3.4e-5 (fire). So the
+    # transition shows on row 2.
+    threshold = 1.025e-4
+    estimator = AugmentedAttitudeMEKF(
+        IDENTITY,
+        np.zeros(3),
+        np.diag([1.0e-4] * 6 + [1.0e-6] * 3),
+        1e-8 * np.eye(3),
+        estimate_external_torque=True,
+        external_torque_psd=1e-14,
+    )
+    adcs = ADCSSubsystem(
+        sensors=_sensors(gyro_noise=1e-10, magnetometer_noise=1e-16),
+        N=1,
+        estimator=estimator,
+        state_machine=ADCSStateMachine(
+            initial="hold", modes=[ADCSMode("hold", controller=NoController())]
+        ),
+    )
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="init",
+            modes=[Mode("init"), Mode("converged")],
+            transitions=[Transition("init", "converged", CovarianceBelow(threshold))],
+        ),
+    )
+    # Truth 0.2 rad from the identity estimate, slow tumble.
+    truth = np.array([np.cos(0.1), 0.6 * np.sin(0.1), 0.8 * np.sin(0.1), 0.0])
+    obc_mode, _, _, _, cov = _run(
+        backend,
+        path,
+        adcs,
+        obc,
+        orientation=truth,
+        rate=np.array([0.001, -0.002, 0.001]),
+        covariance=True,
+    )
+
+    p = cov.reshape(len(cov), 9, 9)
+    full = np.trace(p, axis1=1, axis2=2)
+    block = np.trace(p[:, :6, :6], axis1=1, axis2=2)
+    # The traces the bracket above relies on.
+    np.testing.assert_allclose(full[0] - block[0], 3.0e-6, rtol=1e-6)
+    assert block[0] < threshold < full[0]
+    assert full[1] < threshold
+
+    expected = np.ones(len(obc_mode))
+    expected[:2] = 0.0
+    np.testing.assert_array_equal(obc_mode, expected)
 
 
 @pytest.mark.parametrize("path", PATHS)
