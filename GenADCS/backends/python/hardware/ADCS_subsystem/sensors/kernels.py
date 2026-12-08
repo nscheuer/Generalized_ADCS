@@ -19,6 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     rotate_body_to_sensor,
     rotate_inertial_to_sensor,
     sun_in_body,
+    sun_pair_measurement,
 )
 from GenADCS.backends.python.helpers.math.vector import saturate_vector, skew
 from GenADCS.backends.python.helpers.random.philox import standard_normals
@@ -272,6 +273,77 @@ def coarse_sun_information(
     normal_body = mounting_dcm(orientation, misalignment).T @ normal
     direction = np.cross(normal_body, sun_body)
     return (sensitivity**2 / noise_variance) * np.outer(direction, direction)
+
+
+@njit(cache=True)
+def sun_pair_scalar_measurement(
+    sun_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    axis: np.ndarray,
+    sensitivity_positive: float,
+    sensitivity_negative: float,
+    bias: float,
+    noise_std: float,
+    with_bias: bool,
+    with_noise: bool,
+    noise_draw: np.ndarray | None = None,
+) -> float:
+    """Signed coarse Sun sensor pair reading; bias and noise are not clipped."""
+    result = sun_pair_measurement(
+        sun_inertial,
+        attitude,
+        orientation,
+        misalignment,
+        axis,
+        sensitivity_positive,
+        sensitivity_negative,
+    )
+    if with_bias:
+        result += bias
+    if with_noise:
+        result += noise_std * (
+            standard_normals(np.uint64(0), 0, 0, 1)[0]
+            if noise_draw is None
+            else noise_draw[0]
+        )
+    return result
+
+
+@njit(cache=True)
+def sun_pair_available(sun_inertial: np.ndarray, enabled: bool, sun_visible: bool) -> bool:
+    """A pair sees the whole sphere: it reads whenever the Sun is visible."""
+    return enabled and sun_visible and np.dot(sun_inertial, sun_inertial) > 0.0
+
+
+@njit(cache=True)
+def sun_pair_information(
+    sun_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    axis: np.ndarray,
+    sensitivity_positive: float,
+    sensitivity_negative: float,
+    noise_variance: float,
+) -> np.ndarray:
+    """Attitude Fisher information k^2 / var (a x s)(a x s)^T of the lit hemisphere."""
+    lit = (
+        sun_pair_measurement(
+            sun_inertial, attitude, orientation, misalignment, axis, 1.0, 1.0
+        )
+        > 0.0
+    )
+    return coarse_sun_information(
+        sun_inertial,
+        attitude,
+        orientation,
+        misalignment,
+        axis,
+        sensitivity_positive if lit else sensitivity_negative,
+        noise_variance,
+    )
 
 
 @njit(cache=True)

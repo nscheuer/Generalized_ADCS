@@ -447,7 +447,7 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
                 name = type(sensor).__name__
                 if name in ("Gyroscope", "Magnetometer"):
                     auto_labels.extend([f"{name} x", f"{name} y", f"{name} z"])
-                elif name == "CoarseSunSensor":
+                elif name in ("CoarseSunSensor", "CoarseSunSensorPair"):
                     auto_labels.append(f"{name}")
                 elif name in ("FineSunSensor", "FineEarthSensor"):
                     auto_labels.extend([f"{name} x", f"{name} y"])
@@ -464,7 +464,7 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
             name = type(sensor).__name__
             if name in ("Gyroscope", "Magnetometer"):
                 bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:3].tolist())
-            elif name == "CoarseSunSensor":
+            elif name in ("CoarseSunSensor", "CoarseSunSensorPair"):
                 bias_vals.append(float(sensor.bias))
             elif name in ("FineSunSensor", "FineEarthSensor"):
                 bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:2].tolist())

@@ -38,6 +38,7 @@ from .kernels import (
     rotate_inertial_to_sensor,
     scalar_sun_measurement,
     star_tracker_measurement,
+    sun_pair_scalar_measurement,
     vector_measurement,
 )
 
@@ -55,6 +56,7 @@ SENSOR_NAMES = (
     "fine_earth_sensor",
     "gnss",
     "accelerometer",
+    "coarse_sun_sensor_pair",
 )
 SENSOR_CLASSES = (
     "Gyroscope",
@@ -65,8 +67,9 @@ SENSOR_CLASSES = (
     "FineEarthSensor",
     "GNSS",
     "Accelerometer",
+    "CoarseSunSensorPair",
 )
-WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3)
+WIDTHS = (3, 3, 4, 1, 2, 2, 6, 3, 1)
 
 SensorConfig = tuple[
     np.ndarray,
@@ -96,7 +99,10 @@ def prepare_sensors(
     chol = np.zeros((n, 6, 6))
     normal = np.zeros((n, 3))
     fov = np.zeros((n, 2))
-    scalars = np.zeros((n, 3))  # saturation, sensitivity, noise std
+    # saturation, sensitivity, noise std; a coarse Sun sensor pair (code 8)
+    # has no saturation, so its first column holds the negative-hemisphere
+    # sensitivity and the second the positive one.
+    scalars = np.zeros((n, 3))
     enabled = np.empty(n, np.bool_)
     offsets = np.empty(n, np.int64)
     counts = np.zeros(len(SENSOR_NAMES), np.int64)
@@ -122,6 +128,10 @@ def prepare_sensors(
             scalars[i] = sensor.saturation_value, sensor.sensitivity, sensor.noise_std
             bias[i, 0] = sensor.bias
             fov[i, 0] = sensor.fov_half_angle
+        elif kind == 8:
+            normal[i] = sensor.axis
+            scalars[i] = sensor.sensitivity[1], sensor.sensitivity[0], sensor.noise_std
+            bias[i, 0] = sensor.bias
         elif kind == 2:
             fov[i, 0] = sensor.fov_half_angle
             noise = sensor.noise_cholesky
@@ -138,7 +148,7 @@ def prepare_sensors(
     if np.any(code == 1) and environment.magnetic_field is None:
         raise ValueError("magnetometer requires an environment magnetic model")
     if (
-        np.any((code == 2) | (code == 3) | (code == 4))
+        np.any((code == 2) | (code == 3) | (code == 4) | (code == 8))
         and environment.ephemeris is None
     ):
         raise ValueError("Sun and star tracker sensors require an ephemeris")
@@ -298,7 +308,10 @@ def sample_sensors(
     illumination = 0.0
     field = np.zeros(3)
     specific = np.zeros(3)
-    if np.any((code == 2) | (code == 3) | (code == 4)) and p.ephemeris_segments.size:
+    if (
+        np.any((code == 2) | (code == 3) | (code == 4) | (code == 8))
+        and p.ephemeris_segments.size
+    ):
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
             utc_jd_to_tdb_jd(jd),
@@ -342,7 +355,7 @@ def sample_sensors(
         c = chol[i]
         s = scalars[i]
         draw_count = 3
-        if kind == 3:
+        if kind == 3 or kind == 8:
             draw_count = 1
         elif kind == 4 or kind == 5:
             draw_count = 2
@@ -466,6 +479,26 @@ def sample_sensors(
                     )
                 ]
             )
+        elif kind == 8:
+            if illumination <= 0.0:
+                clean[offset] = np.nan
+                reading[offset] = np.nan
+                continue
+            # Unclipped signed cosine: (1 + f) h + b + noise, f the scale-factor error.
+            ideal = sun_pair_scalar_measurement(
+                sun_dir, q, ori, mis, normal[i], s[1], s[0], 0.0, s[2], False, False
+            )
+            if scaled:
+                b = _scaled_bias(b, scale[i], np.array([ideal]))
+            a = np.array([ideal])
+            v = np.array(
+                [
+                    sun_pair_scalar_measurement(
+                        sun_dir, q, ori, mis, normal[i], s[1], s[0], b[0], s[2],
+                        True, True, draw,
+                    )
+                ]
+            )
         elif kind == 4 or kind == 5:
             direction = sun if kind == 4 else -pos
             if not fine_direction_available(
@@ -519,7 +552,10 @@ def attitude_references(pos, jd, p, config):
     illumination = 0.0
     field = np.zeros(3)
     specific = np.zeros(3)
-    if np.any((code == 2) | (code == 3) | (code == 4)) and p.ephemeris_segments.size:
+    if (
+        np.any((code == 2) | (code == 3) | (code == 4) | (code == 8))
+        and p.ephemeris_segments.size
+    ):
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
             utc_jd_to_tdb_jd(jd),

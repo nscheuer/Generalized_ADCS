@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_ekf import (
     step as ekf,
 )
@@ -7,6 +8,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.direction_updates import (
     measurement,
+    update,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
@@ -84,3 +86,41 @@ def test_coarse_sun_prediction_uses_sun_direction_not_metres():
         np.testing.assert_allclose(
             measurement(q, 0, config, refs), [expected], atol=1e-12
         )
+
+
+def test_coarse_sun_sensor_pair_update_matches_the_scalar_kalman_update():
+    # Code 8, a pair along x with gains 0.3 (+x lit) and 0.2 (-x lit); its
+    # scalars row holds the negative gain, the positive gain and the noise std.
+    # Worked by hand: h = k (s x a)^T = (0, 0.8 k, 0), S = h P h^T + sigma^2,
+    # K = P h^T / S, and the update turns the estimate about y by K r.
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    p_att, sigma = 1e-3, 1e-3
+    for sign, gain in ((1.0, 0.3), (-1.0, 0.2)):
+        refs = np.array([[0.0, 0.0, 1.0], [sign * 0.6e11, 0.0, 0.8e11], [0.0, 0.0, 1.0]])
+        config = (
+            np.array([8]),
+            q[None, :],
+            q[None, :],
+            np.zeros((1, 6)),
+            np.zeros((1, 6, 6)),
+            np.array([[1.0, 0.0, 0.0]]),
+            np.zeros((1, 2)),
+            np.array([[0.2, 0.3, sigma]]),
+            np.ones(1, dtype=np.bool_),
+            np.zeros(1, dtype=np.int64),
+            np.zeros(9, dtype=np.int64),
+            np.zeros(9, dtype=np.int64),
+        )
+        predicted = gain * sign * 0.6
+        assert measurement(q, 0, config, refs)[0] == pytest.approx(predicted, abs=1e-12)
+        # 0.01 above the prediction; negative for the -x Sun, which a clipped
+        # coarse Sun sensor could not report.
+        p = np.diag([p_att] * 3 + [1e-6] * 3)
+        q_new, _, p_new = update(q, np.zeros(3), p, np.array([predicted + 0.01]), config, refs, False)
+        h = gain * 0.8
+        s = h * h * p_att + sigma**2
+        k = p_att * h / s
+        angle = k * 0.01
+        assert q_new[2] == pytest.approx(np.sin(angle / 2.0), rel=1e-6)
+        assert abs(q_new[1]) < 1e-6 * angle and abs(q_new[3]) < 1e-6 * angle
+        assert p_new[1, 1] == pytest.approx(p_att * sigma**2 / s, rel=1e-6)

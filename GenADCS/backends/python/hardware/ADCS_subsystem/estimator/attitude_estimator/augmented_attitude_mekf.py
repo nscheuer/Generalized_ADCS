@@ -24,10 +24,10 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from ...sensors.kernels import (
     fine_direction_available,
     fine_direction_measurement,
-    scalar_sun_measurement,
     vector_measurement,
 )
 from .base import AttitudeEstimator
+from .direction_updates import is_scalar_sun, scalar_sun_prediction
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -179,6 +179,7 @@ class AugmentedAttitudeMEKF(AttitudeEstimator):
             "Gyroscope": 3,
             "Magnetometer": 3,
             "CoarseSunSensor": 1,
+            "CoarseSunSensorPair": 1,
             "FineSunSensor": 2,
             "FineEarthSensor": 2,
         }
@@ -484,25 +485,9 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
             True,
             False,
         )
-    if kind == 3:
+    if is_scalar_sun(kind):
         b = bias_override[0] if use_override else bias[i, 0]
-        return np.array(
-            [
-                scalar_sun_measurement(
-                    references[1],
-                    q,
-                    ori[i],
-                    mis[i],
-                    normal[i],
-                    scalars[i, 1],
-                    b,
-                    scalars[i, 2],
-                    scalars[i, 0],
-                    True,
-                    False,
-                )
-            ]
-        )
+        return np.array([scalar_sun_prediction(q, i, config, references, b)])
     direction = references[1] if kind == 4 else references[2]
     if not fine_direction_available(direction, q, ori[i], mis[i], fov[i], True, True):
         return np.full(2, np.nan)
@@ -566,9 +551,9 @@ def step_augmented(
     # 1. Direction sensors (magnetometer, sun sensors, earth sensor)
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (1, 3, 4, 5):
+        if not enabled[i] or kind not in (1, 3, 4, 5, 8):
             continue
-        width = 3 if kind == 1 else (1 if kind == 3 else 2)
+        width = 3 if kind == 1 else (1 if is_scalar_sun(kind) else 2)
         observed = readings[offsets[i] : offsets[i] + width]
         if not np.all(np.isfinite(observed)):
             continue
@@ -603,7 +588,7 @@ def step_augmented(
             continue
 
         r_cov = chol[i, :width, :width] @ chol[i, :width, :width].T
-        if kind == 3:
+        if is_scalar_sun(kind):
             r_cov[0, 0] = scalars[i, 2] ** 2
         residual = observed - expected
         if kind == 4 or kind == 5:

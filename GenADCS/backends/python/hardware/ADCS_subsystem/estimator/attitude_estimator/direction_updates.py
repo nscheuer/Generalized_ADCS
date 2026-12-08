@@ -7,6 +7,7 @@ from ...sensors.kernels import (
     scalar_sun_measurement,
     fine_direction_measurement,
     fine_direction_available,
+    sun_pair_scalar_measurement,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     multiply,
@@ -15,6 +16,31 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
 )
+
+
+@njit(cache=True)
+def is_scalar_sun(kind):
+    """Coarse Sun sensor (3) or coarse Sun sensor pair (8): one scalar reading."""
+    return kind == 3 or kind == 8
+
+
+@njit(cache=True)
+def scalar_sun_prediction(q, i, config, references, bias):
+    """Predicted reading of scalar Sun sensor ``i`` with the given bias.
+
+    A coarse Sun sensor is clipped to ``[0, saturation]``; a pair is the signed
+    cosine with the lit hemisphere's gain and is never clipped.
+    """
+    ori, mis, normal, scalars = config[1], config[2], config[5], config[7]
+    if config[0][i] == 8:
+        return sun_pair_scalar_measurement(
+            references[1], q, ori[i], mis[i], normal[i], scalars[i, 1],
+            scalars[i, 0], bias, scalars[i, 2], True, False,
+        )
+    return scalar_sun_measurement(
+        references[1], q, ori[i], mis[i], normal[i], scalars[i, 1], bias,
+        scalars[i, 2], scalars[i, 0], True, False,
+    )
 
 
 @njit(cache=True)
@@ -46,24 +72,8 @@ def measurement(q, i, config, references):
             True,
             False,
         )
-    if kind == 3:
-        return np.array(
-            [
-                scalar_sun_measurement(
-                    references[1],
-                    q,
-                    ori[i],
-                    mis[i],
-                    normal[i],
-                    scalars[i, 1],
-                    bias[i, 0],
-                    scalars[i, 2],
-                    scalars[i, 0],
-                    True,
-                    False,
-                )
-            ]
-        )
+    if is_scalar_sun(kind):
+        return np.array([scalar_sun_prediction(q, i, config, references, bias[i, 0])])
     direction = references[1] if kind == 4 else references[2]
     if not fine_direction_available(direction, q, ori[i], mis[i], fov[i], True, True):
         return np.full(2, np.nan)
@@ -76,9 +86,9 @@ def measurement(q, i, config, references):
 def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
     for i in range(config[0].size):
         kind = config[0][i]
-        if not config[8][i] or kind not in (1, 3, 4, 5):
+        if not config[8][i] or kind not in (1, 3, 4, 5, 8):
             continue
-        width = 3 if kind == 1 else (1 if kind == 3 else 2)
+        width = 3 if kind == 1 else (1 if is_scalar_sun(kind) else 2)
         observed = readings[config[9][i] : config[9][i] + width]
         if not np.all(np.isfinite(observed)):
             continue
@@ -109,7 +119,7 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
         if not np.all(np.isfinite(h)):
             continue
         r = config[4][i, :width, :width] @ config[4][i, :width, :width].T
-        if kind == 3:
+        if is_scalar_sun(kind):
             r[0, 0] = config[7][i, 2] ** 2
         residual = observed - expected
         if kind == 4 or kind == 5:

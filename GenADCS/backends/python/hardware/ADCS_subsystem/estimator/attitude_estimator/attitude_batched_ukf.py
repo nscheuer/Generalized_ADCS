@@ -120,9 +120,9 @@ def step(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5, 8):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind in (3, 8) else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
         if not np.all(np.isfinite(observed)):
             continue

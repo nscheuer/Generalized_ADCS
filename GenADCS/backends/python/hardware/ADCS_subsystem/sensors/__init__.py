@@ -1,6 +1,7 @@
 from .accelerometer import Accelerometer
 from .autonomous_star_tracker import AutonomousStarTracker
 from .coarse_sun_sensor import CoarseSunSensor
+from .coarse_sun_sensor_pair import CoarseSunSensorPair
 from .fine_earth_sensor import FineEarthSensor
 from .fine_sun_sensor import FineSunSensor
 from .gnss import GNSS
@@ -13,6 +14,7 @@ __all__ = [
     "Accelerometer",
     "AutonomousStarTracker",
     "CoarseSunSensor",
+    "CoarseSunSensorPair",
     "FineEarthSensor",
     "FineSunSensor",
     "Gyroscope",

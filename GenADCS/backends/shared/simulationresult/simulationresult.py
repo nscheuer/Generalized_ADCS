@@ -34,6 +34,7 @@ RESULT_FIELDS = (
     "fine_sun_sensor_clean", "fine_sun_sensor_reading",
     "fine_earth_sensor_clean", "fine_earth_sensor_reading",
     "gnss_clean", "gnss_reading", "accelerometer_clean", "accelerometer_reading",
+    "coarse_sun_sensor_pair_clean", "coarse_sun_sensor_pair_reading",
     "obc_mode", "adcs_mode", "adcs_goal",
     "goal_attitude", "goal_rate",
     "feedforward_torque", "feedforward_attitude", "feedforward_rate",

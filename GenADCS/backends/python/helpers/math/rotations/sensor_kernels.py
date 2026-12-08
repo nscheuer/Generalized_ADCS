@@ -164,6 +164,77 @@ def coarse_sun_attitude_jacobian(
 
 
 @njit(cache=True)
+def sun_pair_measurement(
+    sun_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    axis: np.ndarray,
+    sensitivity_positive: float,
+    sensitivity_negative: float,
+) -> float:
+    """Signed cosine law of two opposed coarse Sun sensors along ``axis``.
+
+    The reading is ``k * a . s`` with ``s`` the unit Sun direction in body axes
+    and ``k`` the gain of the lit hemisphere (``sensitivity_positive`` when
+    ``a . s > 0``, otherwise ``sensitivity_negative``). There is no clipping.
+    Cosine-law photodiodes: Markley and Crassidis, *Fundamentals of Spacecraft
+    Attitude Determination and Control*, Springer, 2014, Ch. 4,
+    doi:10.1007/978-1-4939-0802-8.
+    """
+    sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
+    if sun_norm <= 0.0:
+        return 0.0
+    sun_body = sun_in_body(sun_inertial, attitude)
+    axis_body = mounting_dcm(orientation, misalignment).T @ axis
+    projection = np.dot(axis_body, sun_body) / sun_norm
+    gain = sensitivity_positive if projection > 0.0 else sensitivity_negative
+    return gain * projection
+
+
+@njit(cache=True)
+def sun_pair_attitude_jacobian(
+    sun_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    axis: np.ndarray,
+    sensitivity_positive: float,
+    sensitivity_negative: float,
+    parameter: np.ndarray,
+    kind: int,
+) -> np.ndarray:
+    """Jacobian of :func:`sun_pair_measurement`; kind: 0 quaternion, 1 MRP, 2 angle.
+
+    The gain of the hemisphere lit at the perturbed attitude is held constant.
+    """
+    sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
+    if sun_norm <= 0.0:
+        return np.zeros(3)
+    sun_body = sun_in_body(sun_inertial / sun_norm, attitude)
+    if kind == 0:
+        perturbation = quaternion_to_dcm(
+            parameter / np.sqrt(np.dot(parameter, parameter))
+        )
+    elif kind == 1:
+        perturbation = quaternion_to_dcm(mrp_to_quaternion(parameter))
+    else:
+        perturbation = quaternion_to_dcm(rotation_vector_to_quaternion(parameter))
+    axis_body = mounting_dcm(orientation, misalignment).T @ axis
+    lit = np.dot(axis_body, perturbation @ sun_body) > 0.0
+    return coarse_sun_attitude_jacobian(
+        sun_inertial,
+        attitude,
+        orientation,
+        misalignment,
+        axis,
+        sensitivity_positive if lit else sensitivity_negative,
+        parameter,
+        kind,
+    )
+
+
+@njit(cache=True)
 def fine_sun_angles(sun_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray) -> np.ndarray:
     s = rotate_inertial_to_sensor(sun_inertial, attitude, orientation, misalignment)
     return np.array((np.arctan2(s[0], s[2]), np.arctan2(s[1], s[2])))

@@ -47,6 +47,8 @@ class ResultsFormat:
     gnss_reading: bool = False
     accelerometer_clean: bool = False
     accelerometer_reading: bool = False
+    coarse_sun_sensor_pair_clean: bool = False
+    coarse_sun_sensor_pair_reading: bool = False
     N: int = 1
     estimated_attitude: bool = False
     estimated_rate: bool = False
