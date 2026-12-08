@@ -55,7 +55,7 @@ shadow.
 .. literalinclude:: ../../../GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py
    :language: python
    :caption: GenADCS/examples/learning_adcs/attitude_sensors/sun_sensors.py
-   :start-at: # Sensitivity is the nominal output
+   :start-at: # Sensitivity is the nominal output at normal incidence
    :end-before: satellite = Satellite(
 
 Reading and Sun angle
