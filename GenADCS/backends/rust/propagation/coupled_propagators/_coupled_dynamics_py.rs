@@ -71,6 +71,19 @@ impl Runtime {
         let srp_torque = value.getattr("srp_torque")?.extract()?;
         let third_body = value.getattr("third_body")?.extract()?;
         let residual_dipole: bool = value.getattr("residual_dipole")?.extract()?;
+        let atmosphere = match value.getattr("atmosphere_kind") {
+            Err(_) => atmosphere_native::NativeAtmosphere::Nrlmsise,
+            Ok(kind) => match kind.extract::<i32>()? {
+                2 => atmosphere_native::NativeAtmosphere::Smad(
+                    atmosphere_native::SmadTable::from_tables(
+                        numbers(py, value.getattr("atmosphere_altitude_km")?)?,
+                        numbers(py, value.getattr("atmosphere_density")?)?,
+                    )
+                    .map_err(PyValueError::new_err)?,
+                ),
+                _ => atmosphere_native::NativeAtmosphere::Nrlmsise,
+            },
+        };
 
         let ephemeris = if srp_force || srp_torque || third_body {
             let path: String = match value.getattr("ephemeris_path") {
@@ -149,6 +162,7 @@ impl Runtime {
             srp_torque,
             gravity_gradient: value.getattr("gravity_gradient")?.extract()?,
             third_body,
+            atmosphere,
             ephemeris,
             magnetic,
             wheel_axes,

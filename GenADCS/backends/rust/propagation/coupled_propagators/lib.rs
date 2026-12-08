@@ -115,3 +115,6 @@ mod test_sensor_sampling_bias;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
 mod test_control_loop;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_smad_drag.rs"]
+mod test_coupled_smad_drag;
