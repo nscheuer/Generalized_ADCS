@@ -15,6 +15,7 @@ from .kernels import (
     earthshine_measurement,
     scalar_sun_measurement,
 )
+from .sensor import advance_sensor_bias
 
 #: WGS84 equatorial radius in metres, the Earth radius used across GenADCS.
 EARTH_RADIUS_M = 6378137.0
@@ -32,7 +33,6 @@ def _checked_earth_radius(earth_radius: float) -> float:
     if not np.isfinite(earth_radius) or earth_radius <= 0.0:
         raise ValueError("earth_radius must be finite and positive")
     return earth_radius
-from .sensor import advance_sensor_bias
 
 
 class CoarseSunSensor:

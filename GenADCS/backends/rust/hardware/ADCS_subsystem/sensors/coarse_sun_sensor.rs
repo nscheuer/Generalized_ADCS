@@ -213,41 +213,20 @@ impl CoarseSunSensor {
         if self.albedo == 0. {
             return Ok(row);
         }
-        let factor = kernels::earthshine_scale(
+        let extra = earthshine_attitude_jacobian(
             self.sun_from_earth(sun, position)?,
             position,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.normal,
+            self.sensitivity,
             self.albedo,
             self.earth_radius,
-        );
-        let nadir = position.map(|x| -x);
-        let facing = kernels::scalar_sun_measurement(
-            nadir,
-            attitude,
-            self.orientation,
-            self.misalignment,
-            self.normal,
-            self.sensitivity,
-            0.,
-            0.,
-            f64::INFINITY,
-            false,
-            false,
-            None,
-        ) > 0.;
-        if factor == 0. || !facing {
-            return Ok(row);
-        }
-        let extra = coarse_attitude_jacobian(
-            nadir,
-            attitude,
-            self.orientation,
-            self.misalignment,
-            self.normal,
-            self.sensitivity,
             param,
         );
         for i in 0..3 {
-            row[i] += factor * extra[i];
+            row[i] += extra[i];
         }
         Ok(row)
     }
@@ -433,6 +412,53 @@ fn next_noise() -> f64 {
     static TICK: AtomicU64 = AtomicU64::new(0);
     let tick = TICK.fetch_add(1, Ordering::Relaxed);
     philox_native::philox::standard_normals(0, tick, 0, 1)[0]
+}
+/// Attitude Jacobian of `kernels::earthshine_measurement`: the factor times
+/// the cosine-law Jacobian towards nadir (only the nadir direction depends on
+/// attitude); zero unless the sensor faces the Earth.
+#[allow(clippy::too_many_arguments)]
+fn earthshine_attitude_jacobian(
+    sun_from_earth: Vec3,
+    position: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    normal: Vec3,
+    sensitivity: f64,
+    albedo: f64,
+    earth_radius: f64,
+    param: Parameter,
+) -> Vec3 {
+    let factor = kernels::earthshine_scale(sun_from_earth, position, albedo, earth_radius);
+    let nadir = position.map(|x| -x);
+    if factor == 0.
+        || kernels::scalar_sun_measurement(
+            nadir,
+            attitude,
+            orientation,
+            misalignment,
+            normal,
+            sensitivity,
+            0.,
+            0.,
+            f64::INFINITY,
+            false,
+            false,
+            None,
+        ) <= 0.
+    {
+        return [0.; 3];
+    }
+    coarse_attitude_jacobian(
+        nadir,
+        attitude,
+        orientation,
+        misalignment,
+        normal,
+        sensitivity,
+        param,
+    )
+    .map(|x| factor * x)
 }
 fn coarse_attitude_jacobian(
     sun: Vec3,

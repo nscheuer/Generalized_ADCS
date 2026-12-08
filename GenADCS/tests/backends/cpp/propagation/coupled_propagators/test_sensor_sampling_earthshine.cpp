@@ -72,7 +72,10 @@ int main() {
   // The Sun is behind the sensor, so the reading is earthshine alone.
   CHECK(std::abs(clean(0, 0) - expected) < 1e-12);
   CHECK(std::abs(reading(0, 0) - expected) < 1e-12);
-  // Without an albedo the existing field-of-view gate is kept: no reading.
+  // Without an albedo the existing C++ field-of-view gate is kept, so a
+  // sensor facing away from the Sun gives no reading (Python and Rust give 0).
+  // This pins today's C++ gate; a fix that aligns the gate across backends
+  // will change this check.
   CHECK(std::isnan(clean(0, 1)) && std::isnan(reading(0, 1)));
   // In eclipse there is no reading even with an albedo.
   state.segment<3>(7) = -R_SAT * s_hat;
