@@ -17,6 +17,12 @@ out here, not taken from another backend:
   on; the sample before it is finite.
 - When the ADCS mode switches the magnetometer back on, its mask comes after
   the OBC's and wins, at t=0 and on a later switch tick: every sample is finite.
+- OBC estimate conditions at t=0 see the initial estimate, before the t=0
+  update: an identity estimate gives zero attitude control error although the
+  truth is 90 deg away, and the covariance trace is that of the initial P.
+- The OBC takes at most one transition per tick, so a chain ``x -> y -> z``
+  whose triggers both hold from the start is in ``y`` at t=0 and ``z`` one tick
+  later. DOP853 used to step the state machines twice at t=0.
 """
 
 import numpy as np
@@ -58,16 +64,31 @@ from GenADCS.backends.python.hardware import (
     Telecommand,
     Transition,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.OBC_subsystem import (
+    ACEAbove,
+    ACEBelow,
+    CovarianceAbove,
+    CovarianceBelow,
+    RateAbove,
+)
 
 BACKENDS = ("Python", "C", "Rust")
+RUST_T0_ESTIMATE = pytest.mark.xfail(
+    strict=True,
+    reason="Rust reads the true attitude and NaN covariance at t=0; separate fix",
+)
+ESTIMATE_BACKENDS = ("Python", "C", pytest.param("Rust", marks=RUST_T0_ESTIMATE))
 PATHS = ("coupled_rk4", "coupled_dop853", "split")
 DT = 0.25
 TF = 2.0
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 RATE = np.array([0.03, -0.04, 0.12])  # 13 times the FDIR limit below
 RADIUS = 6_878_137.0
-GAIN = 1.0e-4  # |m| about 0.4 A m^2 here: below the 1 A m^2 limit
+GAIN = 1.0e-4  # |m| about 0.25 A m^2 here: below the 1 A m^2 limit
+P0 = 1.0e-4 * np.eye(6)  # MEKF initial covariance: trace 6e-4
 MAX_DIPOLE = 1.0
 
 
@@ -96,11 +117,18 @@ def _sensors():
     ]
 
 
-def _run(backend: str, path: str, adcs: ADCSSubsystem, obc: OBCSubsystem):
+def _run(
+    backend: str,
+    path: str,
+    adcs: ADCSSubsystem,
+    obc: OBCSubsystem,
+    orientation=IDENTITY,
+    rate=RATE,
+):
     environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14())
     speed = float(np.sqrt(environment.planetary_body.gravitational_parameter / RADIUS))
     state = State(
-        attitude=AttitudeState(orientation=IDENTITY, rates=tuple(RATE)),
+        attitude=AttitudeState(orientation=tuple(orientation), rates=tuple(rate)),
         orbit=OrbitalState.from_cartesian(
             position=(RADIUS, 0.0, 0.0),
             velocity=(0.0, 0.6 * speed, 0.8 * speed),
@@ -237,3 +265,105 @@ def test_adcs_mode_masks_come_after_obc_masks(backend: str, path: str, t_go: flo
 
     assert adcs_mode[-1] == 1
     assert np.all(np.isfinite(field))
+
+
+def _estimator():
+    return AttitudeMEKF(IDENTITY, np.zeros(3), P0, 1e-8 * np.eye(3))
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", ESTIMATE_BACKENDS)
+def test_t0_attitude_error_condition_uses_the_initial_estimate(backend: str, path: str) -> None:
+    goal = QuaternionGoal(IDENTITY)
+    adcs = ADCSSubsystem(
+        sensors=_sensors(),
+        N=1,
+        estimator=_estimator(),
+        state_machine=ADCSStateMachine(
+            initial="hold", modes=[ADCSMode("hold", goal=goal, controller=NoController())]
+        ),
+    )
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="init",
+            modes=[Mode("init", bindings={"adcs": ("hold", goal)}), Mode("fine"), Mode("large")],
+            transitions=[
+                Transition("init", "large", ACEAbove(0.5), priority=10),
+                Transition("init", "fine", ACEBelow(0.1), priority=5),
+            ],
+        ),
+    )
+    # Truth: 90 deg about x. The estimate starts at identity, the goal is
+    # identity, so the error the OBC sees at t=0 is 0 rad -> "fine" (1). With
+    # the true attitude it would be pi/2 rad -> "large" (2).
+    truth = np.array([np.cos(np.pi / 4), np.sin(np.pi / 4), 0.0, 0.0])
+    obc_mode, _, _, _ = _run(backend, path, adcs, obc, orientation=truth, rate=np.zeros(3))
+
+    assert obc_mode[0] == 1
+    np.testing.assert_array_equal(obc_mode, np.ones_like(obc_mode))
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", ESTIMATE_BACKENDS)
+def test_t0_covariance_condition_uses_the_initial_covariance(backend: str, path: str) -> None:
+    trace_p0 = 6.0e-4  # trace of 1e-4 * I_6, before the t=0 measurement update
+    adcs = ADCSSubsystem(
+        sensors=_sensors(),
+        N=1,
+        estimator=_estimator(),
+        state_machine=ADCSStateMachine(
+            initial="hold", modes=[ADCSMode("hold", controller=NoController())]
+        ),
+    )
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="init",
+            modes=[Mode("init"), Mode("at_p0")],
+            transitions=[
+                Transition(
+                    "init",
+                    "at_p0",
+                    CovarianceAbove(trace_p0 * (1 - 1e-9)) & CovarianceBelow(trace_p0 * (1 + 1e-9)),
+                )
+            ],
+        ),
+    )
+    obc_mode, _, _, _ = _run(backend, path, adcs, obc, rate=np.zeros(3))
+
+    assert obc_mode[0] == 1
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_transition_chain_takes_one_step_per_tick_from_t0(backend: str, path: str) -> None:
+    adcs = ADCSSubsystem(
+        sensors=_sensors(),
+        N=1,
+        state_machine=ADCSStateMachine(
+            initial="a", modes=[ADCSMode("a"), ADCSMode("b"), ADCSMode("c")]
+        ),
+    )
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="x",
+            modes=[
+                Mode("x", bindings={"adcs": "a"}),
+                Mode("y", bindings={"adcs": "b"}),
+                Mode("z", bindings={"adcs": "c"}),
+            ],
+            transitions=[
+                Transition("x", "y", RateAbove(0.01)),
+                Transition("y", "z", RateAbove(0.01)),
+            ],
+        ),
+    )
+    obc_mode, adcs_mode, _, _ = _run(backend, path, adcs, obc)
+
+    # |RATE| = 0.13 rad/s > 0.01 throughout: x -> y at t=0, y -> z at t=DT.
+    expected = np.full(len(obc_mode), 2.0)
+    expected[0] = 1.0
+    np.testing.assert_array_equal(obc_mode, expected)
+    np.testing.assert_array_equal(adcs_mode, expected)

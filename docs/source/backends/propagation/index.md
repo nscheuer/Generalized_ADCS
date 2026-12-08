@@ -16,12 +16,12 @@ Each step of every propagator runs the same closed-loop sequence:
 
 ```{image} /_static/diagrams/simulation_loop-light.svg
 :class: only-light
-:alt: Each step propagates the state, samples sensors and updates the estimator on ADCS ticks, runs the state machines and controller, and records on record ticks.
+:alt: Each step propagates the state, runs the state machines, samples sensors and updates the estimator on ADCS ticks, runs the controller, and records on record ticks.
 ```
 
 ```{image} /_static/diagrams/simulation_loop-dark.svg
 :class: only-dark
-:alt: Each step propagates the state, samples sensors and updates the estimator on ADCS ticks, runs the state machines and controller, and records on record ticks.
+:alt: Each step propagates the state, runs the state machines, samples sensors and updates the estimator on ADCS ticks, runs the controller, and records on record ticks.
 ```
 
 See {doc}`/learning_genadcs/simulation_loop` for the clocks and recording options.

@@ -24,10 +24,12 @@ rectangle "<b>Propagators & Dynamics</b>\n<size:11>DynamicsConfig forces &amp; t
 
 rectangle "<b>SimulationResult</b>\n<size:11>record_control_row() every N_save</size>" as res #f1f5f9
 
+sm --> sens : masks first
 env --> sens
 sens --> est
-est --> sm
-sm --> ctrl
+est --> ctrl
+est ..> sm : estimate (next tick)
+sm --> ctrl : mode, goal
 ctrl --> act
 act --> prop
 prop --> env : next state y(t + dt)

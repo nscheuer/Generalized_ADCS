@@ -25,13 +25,15 @@ the coupled propagators (`coupled_rk4_propagator.py`,
 | Function | When | What it does |
 |---|---|---|
 | `prepare_control_loop` | once | Builds the `GoalTable` and `ControllerTable`, compiles the ADCS and OBC state-machine runtimes, and records base wheel/MTQ limits. |
-| `init_control_loop_state` | once | Allocates `obc_work`, `adcs_work`, and `ctrl_work`, steps both state machines at `t = 0`, applies initial hardware masks, and syncs actuator enables. |
-| `step_control_and_sm` | on SM / ADCS ticks | Steps the OBC state machine every `obc.N` steps and the ADCS state machine every `adcs.N` steps, applies hardware masks, and runs the active controller. |
+| `init_control_loop_state` | once | Allocates `obc_work`, `adcs_work`, and `ctrl_work`, steps the OBC and then the ADCS state machine at `t = 0` (OBC conditions see the initial estimate), applies the OBC masks and then the ADCS mode masks, and syncs actuator enables. |
+| `step_state_machines` | on SM ticks | Steps the OBC state machine every `obc.N` steps and then the ADCS state machine every `adcs.N` steps, and applies their hardware masks in that order. The coupled loops call it before the tick's sensor sample; the split path does the same steps inline. |
+| `step_control_and_sm` | on ADCS ticks | Runs the active controller after the sensor sample and estimator update. It can call `step_state_machines` first, but the loops have already stepped them and pass those flags off. |
 | `record_control_row` | on record ticks | Writes `sm_trace`, goal/feedforward/reference torque logs, and commanded wheel/dipole logs into the output buffers. |
 
-Before entering the main time loop, the propagator also samples sensors, runs
-the estimator, steps the state machines and controller, and records row `0` at
-`t = 0`.
+At `t = 0` the order is the same as on every later tick. `init_control_loop_state`
+steps the OBC and then the ADCS state machine, so an FDIR trip or telecommand at
+`t = 0` reaches the ADCS at `t = 0`. The propagator then samples the sensors
+with those masks, runs the estimator and the controller, and records row `0`.
 
 ## Step-by-step walkthrough
 
@@ -50,23 +52,30 @@ the estimator, steps the state machines and controller, and records row `0` at
    optional `EphemerisModel`, `JGravityModel`, `AtmosphericModel`, and
    `MagneticFieldModel` (such as IGRF-14 or CHAOS-8) used by both the dynamics
    and sensor/estimator reference models.
-3. **Sensors (every `sensor_every` / `adcs.N` steps)** — `sample_sensors()`
+3. **State Machines (`obc.N` and `adcs.N` steps)** — `step_state_machines()`
+   runs first on a tick, before the sensors:
+   - Every `obc.N` steps, `_step_obc_core()` checks FDIR monitors first, then
+     telecommands, `Completion`/`After` timers, and `InFOV` triggers, emitting
+     pending ADCS mode/goal commands and OBC/telecommand hardware masks.
+     Estimate conditions (attitude control error, covariance trace) see the
+     estimate from the previous ADCS tick, or the initial estimate at `t = 0`
+     (the Rust backend still uses the true attitude and no covariance at
+     `t = 0`).
+   - Every `adcs.N` steps, `step_adcs_sm()` applies any pending OBC command and
+     the ADCS timeline, updating the active ADCS mode, pointing goal, and
+     mode hardware masks (`apply_hw_mask` + `sync_actuator_enable`). The ADCS
+     mode masks come after the OBC masks, so they win.
+4. **Sensors (every `sensor_every` / `adcs.N` steps)** — `sample_sensors()`
    evaluates each enabled sensor against the true state and reference fields,
    applying orientation, misalignment, bias, noise, and field-of-view /
-   occlusion checks.
-4. **Estimator (every `sensor_every` / `adcs.N` steps)** — If an estimator is
+   occlusion checks. A reading taken on a switch tick already uses the new
+   masks.
+5. **Estimator (every `sensor_every` / `adcs.N` steps)** — If an estimator is
    configured (`AttitudeMEKF`, `AttitudeEKF`, `AttitudeSequentialUKF`,
    `AttitudeSequentialSRUKF`, `AttitudeBatchedUKF`, or augmented filters
    `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`, `AugmentedAttitudeSRUKF`),
    `update_estimator()` or `update_augmented_estimator()` updates `estimate_q`,
    `estimate_w`, covariance `estimate_p`, and any augmented states.
-5. **State Machines (`obc.N` and `adcs.N` steps)** —
-   - Every `obc.N` steps, `_step_obc_core()` checks FDIR monitors first, then
-     telecommands, `Completion`/`After` timers, and `InFOV` triggers, emitting
-     pending ADCS mode/goal commands and OBC/telecommand hardware masks.
-   - Every `adcs.N` steps, `step_adcs_sm()` applies any pending OBC command and
-     the ADCS timeline, updating the active ADCS mode, pointing goal, and
-     mode hardware masks (`apply_hw_mask` + `sync_actuator_enable`).
 6. **Subsystems & Controller (every `adcs.N` steps)** — `step_controller()`
    evaluates the active pointing goal (`evaluate_goal`) and computes feedback,
    feedforward, and wheel desaturation terms, allocating torque across enabled
