@@ -153,6 +153,7 @@ from .propagation import (
 from .propagation import (
     SGP4OrbitalPropagator as SGP4OrbitalPropagator,
 )
+from . import satellite_factory as satellite_factory
 from .simulate import SimulationResult as SimulationResult
 from .simulate import simulate as simulate
 from .simulate_constellation import simulate_constellation as simulate_constellation
@@ -248,6 +249,7 @@ __all__ = [
     "StateMachine",
     "UniformNoise",
     "WheelMomentumState",
+    "satellite_factory",
     "simulate",
     "simulate_constellation",
 ]
