@@ -44,6 +44,8 @@ _NATIVE_ALLOCATORS = frozenset({
     "LInfinityAllocator",
     "LPAllocator",
     "QPAllocator",
+    "QPWAllocator",
+    "QPGAllocator",
 })
 
 _NATIVE_FEEDBACKS = frozenset({

@@ -9,6 +9,8 @@ l2_allocator
 linfty_allocator
 lp_allocator
 qp_allocator
+qpw_allocator
+qpg_allocator
 ```
 
 ## Mathematical Model
@@ -19,6 +21,10 @@ Allocator kinds are identified by integer constants:
 - `ALLOC_LINFINITY = 1` (`LInfinityAllocator`): minimum-$L_\infty$-norm (min-max) allocation for reaction wheels.
 - `ALLOC_LP = 2` (`LPAllocator`): linear-programming combined reaction-wheel and magnetorquer allocation.
 - `ALLOC_QP = 3` (`QPAllocator`): quadratic-programming combined reaction-wheel and magnetorquer allocation.
+- `ALLOC_QPW = 4` (`QPWAllocator`): direction-weighted QP combined allocation.
+- `ALLOC_QPG = 5` (`QPGAllocator`): body-rate-weighted QP combined allocation.
+
+An allocator's one parameter (the QPW weight ratio or the QPG `gamma`; `0` for the others) is `Allocator.to_params()[0]` and is stored in the compiled controller's last parameter slot.
 
 Wheel-only allocators clamp commanded wheel torques to per-wheel limits (`saturate_wheels`):
 

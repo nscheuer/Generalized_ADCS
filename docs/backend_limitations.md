@@ -9,7 +9,7 @@ silently falling back to default behaviour.
 
 | Feature / Component | Python | C (`cpp` / `C++`) | Rust |
 |---|---|---|---|
-| **Allocators** (custom `Allocator` subclasses) | Supported | Unsupported (`L2Allocator`, `LInfinityAllocator`, `LPAllocator`, `QPAllocator` only) | Unsupported (`L2Allocator`, `LInfinityAllocator`, `LPAllocator`, `QPAllocator` only) |
+| **Allocators** (custom `Allocator` subclasses) | Supported | Unsupported (`L2Allocator`, `LInfinityAllocator`, `LPAllocator`, `QPAllocator`, `QPWAllocator`, `QPGAllocator` only) | Unsupported (`L2Allocator`, `LInfinityAllocator`, `LPAllocator`, `QPAllocator`, `QPWAllocator`, `QPGAllocator` only) |
 | **Custom Controllers** (non-built-in `Controller` subclasses) | Supported | Unsupported | Unsupported |
 | **Custom Feedback / Feedforward / Desaturation** | Supported | Unsupported (`MRPFeedbackLinearized`, `Passthrough`, `NoDesaturation`, `HoganSchaubManagement` only) | Unsupported (`MRPFeedbackLinearized`, `Passthrough`, `NoDesaturation`, `HoganSchaubManagement` only) |
 | **Goals** (custom `Goal` subclasses) | Supported | Unsupported | Unsupported |

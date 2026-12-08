@@ -47,6 +47,10 @@ Control laws
      - :doc:`MagSpin <../backends/hardware/controllers/magspin>`
      - Algorithm 1 of P. Fisch, P. Cachim, M. Holliday, R. Ventura, P. Lourenço and Z. Manchester, "A Lyapunov-Based Magnetorquer-Only Sun-Pointing Controller," IEEE Aerospace Conference, Big Sky, MT, 2026.
      - (conference paper)
+   * - Weighted least-squares control allocation (QPW and QPG allocators)
+     - :doc:`QPWAllocator <../backends/hardware/controllers/allocators/qpw_allocator>`, :doc:`QPGAllocator <../backends/hardware/controllers/allocators/qpg_allocator>`
+     - O\. Härkegård, "Efficient Active Set Algorithms for Solving Constrained Least Squares Problems in Aircraft Control Allocation," *Proceedings of the 41st IEEE Conference on Decision and Control*, Vol. 2, 2002, pp. 1295-1300. Survey: T. A. Johansen and T. I. Fossen, "Control Allocation—A Survey," *Automatica*, Vol. 49, No. 5, 2013, pp. 1087-1103.
+     - `doi:10.1109/CDC.2002.1184694 <https://doi.org/10.1109/CDC.2002.1184694>`__; `doi:10.1016/j.automatica.2013.01.035 <https://doi.org/10.1016/j.automatica.2013.01.035>`__
 
 Environment models
 ------------------

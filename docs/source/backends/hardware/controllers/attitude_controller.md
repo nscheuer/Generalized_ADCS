@@ -22,7 +22,7 @@ $$
 
 4. **Allocation**:
    - For wheel-only allocators (`L2Allocator`, `LInfinityAllocator`), maps $(\boldsymbol{\tau}_c, \mathbf{u}_0)$ to reaction-wheel torque commands $\mathbf{u}_{\text{rw}}$ subject to $|\mathbf{u}_{\text{rw}}| \le \mathbf{u}_{\text{rw},\max}$.
-   - For combined RW + MTQ allocators (`LPAllocator`, `QPAllocator`), reads the body magnetic field $\mathbf{B}_b$ from the first enabled magnetometer and jointly allocates $(\mathbf{u}_{\text{rw}}, \mathbf{u}_{\text{mtq}})$ subject to $|\mathbf{u}_{\text{rw}}| \le \mathbf{u}_{\text{rw},\max}$ and $|\mathbf{u}_{\text{mtq}}| \le \mathbf{m}_{\max}$.
+   - For combined RW + MTQ allocators (`LPAllocator`, `QPAllocator`, `QPWAllocator`, `QPGAllocator`), reads the body magnetic field $\mathbf{B}_b$ from the first enabled magnetometer and jointly allocates $(\mathbf{u}_{\text{rw}}, \mathbf{u}_{\text{mtq}})$ subject to $|\mathbf{u}_{\text{rw}}| \le \mathbf{u}_{\text{rw},\max}$ and $|\mathbf{u}_{\text{mtq}}| \le \mathbf{m}_{\max}$.
 
 ## API Reference
 
