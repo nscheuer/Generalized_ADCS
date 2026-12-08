@@ -96,11 +96,6 @@ pub(super) fn integrate_uncoupled_observed(
         let elapsed = row as f64 * dt;
         let step_dt = if row == full { remainder } else { dt };
         let epoch = jd + elapsed / 86400.0;
-        if reference_mode < 0 {
-            y = super::attitude_propagators::rk4_attitude_propagator::attitude_rk4(
-                &y, epoch, step_dt, runtime,
-            )?;
-        }
         let (position, velocity) =
             super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
                 [y[7], y[8], y[9]],
@@ -108,6 +103,26 @@ pub(super) fn integrate_uncoupled_observed(
                 runtime.mu,
                 step_dt,
             )?;
+        if reference_mode < 0 {
+            // Each attitude RK4 stage sees the Keplerian orbit at its own stage time.
+            let (mid_position, mid_velocity) =
+                super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
+                    [y[7], y[8], y[9]],
+                    [y[10], y[11], y[12]],
+                    runtime.mu,
+                    step_dt * 0.5,
+                )?;
+            y = super::attitude_propagators::rk4_attitude_propagator::attitude_rk4_on_orbit(
+                &y,
+                epoch,
+                step_dt,
+                runtime,
+                mid_position,
+                mid_velocity,
+                position,
+                velocity,
+            )?;
+        }
         y[7..10].copy_from_slice(&position);
         y[10..13].copy_from_slice(&velocity);
         if reference_mode >= 0 {

@@ -92,7 +92,8 @@ What you can do with Generalized ADCS
 
       Gyroscopes, magnetometers, accelerometers, star trackers, coarse and
       fine Sun sensors, Earth sensors and GNSS; reaction wheels and
-      magnetorquers; noise and bias models for each.
+      magnetorquers; noise for each sensor and bias models for every sensor
+      but the star tracker.
 
       :doc:`Hardware API <backends/hardware/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>`__ ·
@@ -114,7 +115,7 @@ What you can do with Generalized ADCS
       magnetic control, and a modular controller built from MRP feedback,
       L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
 
-      :doc:`Controllers API <backends/hardware/controllers>` ·
+      :doc:`Controllers API <backends/hardware/controllers/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>`__ ·
       :doc:`Lesson <learning_adcs/attitude_control>`
 

@@ -14,18 +14,19 @@ three-axis rate sensor. Its reading is
 
 .. math::
 
-   \tilde{\boldsymbol\omega} = \mathbf C_{s\leftarrow b}\,\boldsymbol\omega
+   \tilde{\boldsymbol\omega} = \mathbf R_{\mathcal S\leftarrow\mathcal B}\,\boldsymbol\omega
    + \mathbf b + \boldsymbol\eta,
-   \qquad \boldsymbol\eta \sim \mathcal N(\mathbf 0, \mathbf R),
+   \qquad \boldsymbol\eta \sim \mathcal N(\mathbf 0, \boldsymbol\Sigma),
 
-where :math:`\mathbf C_{s\leftarrow b}` is the mounting rotation (``orientation``
+where :math:`\mathbf R_{\mathcal S\leftarrow\mathcal B}` is the mounting rotation (``orientation``
 and ``misalignment``), :math:`\mathbf b` the constant ``bias`` and
-:math:`\mathbf R` the ``noise`` covariance, all in rad/s units. The reading is
+:math:`\boldsymbol\Sigma` the ``noise`` covariance, all in rad/s units. The reading is
 clipped at ``saturation_value``.
 
 The example uses a deliberately poor gyro on the tumbling 3U CubeSat of the
 :doc:`Dzhanibekov effect lesson <dzhanibekov_effect>`: 0.05 °/s white noise
-per 1 s sample and fixed axis offsets of 0.2, −0.15 and 0.1 °/s.
+per 1 s sample (an angle random walk of 3 °/√h, see :doc:`sensor_noise`)
+and fixed axis offsets of 0.2, −0.15 and 0.1 °/s.
 
 .. admonition:: Run it
    :class: run-it

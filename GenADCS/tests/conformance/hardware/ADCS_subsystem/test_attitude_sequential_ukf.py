@@ -10,6 +10,8 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import EphemerisModel
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
+    FineEarthSensor,
+    FineSunSensor,
     Gyroscope,
     Sensor,
 )
@@ -61,6 +63,42 @@ def _build_sensors(sensor_cls: Any) -> Any:
     s_tracker.offset = 3
     s_tracker.noise_cholesky = np.eye(3) * 1e-3
     return [s_gyro, s_tracker]
+
+
+def _star_trackers(sensor_cls: Any, sigmas: list[float]) -> Any:
+    """One identity-mounted star tracker per noise sigma (rad)."""
+    if sensor_cls is None:
+        trackers = [
+            AutonomousStarTracker(
+                np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * s**2, np.zeros(3)
+            )
+            for s in sigmas
+        ]
+        return prepare_sensors(
+            cast(list[Sensor], trackers),
+            Environment(ephemeris=cast(EphemerisModel, object())),
+        )
+    out = []
+    for i, s in enumerate(sigmas):
+        tracker = sensor_cls()
+        tracker.code = 2
+        tracker.offset = 4 * i
+        tracker.noise_cholesky = np.eye(3) * s
+        out.append(tracker)
+    return out
+
+
+def _rotated_prior(d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Prior with attitude block U diag(d) U^T and rate block 1e-4 I, and U."""
+    axis = np.array([1.0, 2.0, 3.0]) / np.sqrt(14.0)
+    k = np.array(
+        [[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]]
+    )
+    u = np.eye(3) + np.sin(0.7) * k + (1.0 - np.cos(0.7)) * k @ k
+    p = np.eye(6) * 1e-4
+    p[:3, :3] = u @ np.diag(d) @ u.T
+    p[:3, :3] = 0.5 * (p[:3, :3] + p[:3, :3].T)
+    return p, u
 
 
 def test_ukf_constructor_and_prepare_conformance(adcs_api: Any) -> None:
@@ -123,3 +161,125 @@ def test_ukf_predict_and_step_conformance(adcs_api: Any) -> None:
     assert np.linalg.norm(w2) < np.linalg.norm(w1)
     assert np.linalg.norm(q2[1:]) < np.linalg.norm(q1[1:])
     assert np.linalg.eigvalsh(p2).min() >= -1e-12
+
+
+# One tick from a wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth)
+# off boresight, outside the +-60 deg fields of view. Expected values come from an
+# independent numpy UKF (textbook scaled unscented transform on the plain atan2
+# angle model), not from any GenADCS backend.
+WIDE_FOV = np.deg2rad([60.0, 60.0])
+WIDE_FES_MOUNT = np.array([0.7071067811865476, 0.0, -0.7071067811865475, 0.0])
+WIDE_SUN = np.array([0.282216260515, 0.188144173677, 0.940720868384])
+WIDE_NADIR = np.array([0.960030721475, -0.240007680369, 0.144004608221])
+WIDE_Q0 = np.array([0.986159102054, -0.124427058713, 0.0867680470827, -0.0669286074935])
+WIDE_W0 = np.array([0.01, -0.02, 0.005])
+WIDE_P0 = np.diag([0.25, 0.25, 0.25, 1e-4, 1e-4, 1e-4])
+WIDE_READINGS = np.array([0.201171, 0.157416, -0.215663, -0.196876])
+WIDE_Q_REF = np.array([0.999484281507, -0.0319880367583, -0.00224797723274, 0.00169797592265])
+WIDE_W_REF = np.array([0.00992169259504, -0.0199221276038, 0.00494109476751])
+WIDE_P_REF = np.array(
+    [
+        [
+            0.0705317568889, -0.000503417551062, 0.0141539127804,
+            -2.82666152664e-05, 2.00522710584e-06, -3.24388950617e-06,
+        ],
+        [
+            -0.000503417551062, 0.017573306382, -0.00724530865686,
+            1.21587177107e-08, -6.7152025309e-06, 3.46846613331e-06,
+        ],
+        [
+            0.0141539127804, -0.00724530865686, 0.0153472874866,
+            -5.9456995586e-06, 2.80296872875e-06, -5.82078080055e-06,
+        ],
+        [
+            -2.82666152664e-05, 1.21587177107e-08, -5.9456995586e-06,
+            9.99813564974e-05, -7.18818205711e-10, 1.40023035994e-09,
+        ],
+        [
+            2.00522710584e-06, -6.7152025309e-06, 2.80296872875e-06,
+            -7.18818205711e-10, 9.99726360097e-05, -1.27865057735e-09,
+        ],
+        [
+            -3.24388950617e-06, 3.46846613331e-06, -5.82078080055e-06,
+            1.40023035994e-09, -1.27865057735e-09, 9.99723177827e-05,
+        ],
+    ]
+)
+
+
+def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov(adcs_api: Any) -> None:
+    predict_fn, step_fn, sensor_cls = _ukf_kernels(adcs_api)
+    psd = np.eye(3) * 1e-8
+    if sensor_cls is None:
+        sensors = prepare_sensors(
+            cast(
+                list[Sensor],
+                [
+                    FineSunSensor(
+                        np.zeros(3), IDENTITY, IDENTITY, np.eye(2) * 1e-6,
+                        np.array([0.002, -0.001]), WIDE_FOV,
+                    ),
+                    FineEarthSensor(
+                        np.zeros(3), WIDE_FES_MOUNT, IDENTITY, np.eye(2) * 4e-6,
+                        np.zeros(2), WIDE_FOV,
+                    ),
+                ],
+            ),
+            Environment(ephemeris=cast(EphemerisModel, object())),
+        )
+        extra: dict[str, Any] = {"references": np.array([np.zeros(3), WIDE_SUN, WIDE_NADIR])}
+    else:
+        fss = sensor_cls()
+        fss.code = 4
+        fss.offset = 0
+        fss.bias = np.array([0.002, -0.001, 0.0])
+        fss.noise_cholesky = np.eye(3) * 1e-3
+        fss.fov = WIDE_FOV
+        fss.reference = WIDE_SUN
+        fes = sensor_cls()
+        fes.code = 5
+        fes.offset = 2
+        fes.orientation = WIDE_FES_MOUNT
+        fes.noise_cholesky = np.eye(3) * 2e-3
+        fes.fov = WIDE_FOV
+        fes.reference = WIDE_NADIR
+        sensors = [fss, fes]
+        extra = {}
+
+    q1, w1, p1 = step_fn(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, sensors, **extra)
+    np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
+    np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
+    np.testing.assert_allclose(p1, WIDE_P_REF, atol=1e-9)
+
+    # The reading is the gate: without fine readings the step is a prediction.
+    q_nan, _, p_nan = step_fn(
+        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, np.full(4, np.nan), sensors, **extra
+    )
+    q_pred, _, p_pred = predict_fn(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0)
+    np.testing.assert_allclose(q_nan, q_pred, atol=1e-13)
+    np.testing.assert_allclose(p_nan, p_pred, atol=1e-13)
+
+
+def test_ukf_star_tracker_update_on_ill_conditioned_prior(adcs_api: Any) -> None:
+    """P_zz = P_a + R with cond 7e8. The star tracker sees the attitude error
+    directly and the reading equals the estimate, so the unscented update must
+    give the information-form posterior U diag(d r / (d + r)) U^T."""
+    _, step_fn, sensor_cls = _ukf_kernels(adcs_api)
+    d = np.array([7e-3, 1e-6, 9e-12])
+    r = 1e-12
+    p0, u = _rotated_prior(d)
+    _, _, p1 = step_fn(
+        IDENTITY,
+        np.zeros(3),
+        p0,
+        np.zeros((3, 3)),
+        0.0,
+        IDENTITY.copy(),
+        _star_trackers(sensor_cls, [np.sqrt(r)]),
+    )
+    exact = u @ np.diag(d * r / (d + r)) @ u.T
+    np.testing.assert_allclose(
+        p1[:3, :3], exact, rtol=0.0, atol=1e-4 * np.abs(exact).max()
+    )
+    np.testing.assert_allclose(p1[3:, 3:], np.eye(3) * 1e-4, rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(p1[:3, 3:], 0.0, rtol=0.0, atol=1e-12)

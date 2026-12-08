@@ -48,6 +48,9 @@ jobs:
           python -m pip install --upgrade build
           python -m build --wheel
           python -m pip install -e '.[dev]'
+      - name: Test wheel contents
+        shell: bash
+        run: python -m pytest GenADCS/tests/test_packaging_viewer_wheel.py
       - name: Test Python backend
         shell: bash
         run: python -m pytest GenADCS/tests/backends/python -n auto --dist loadfile

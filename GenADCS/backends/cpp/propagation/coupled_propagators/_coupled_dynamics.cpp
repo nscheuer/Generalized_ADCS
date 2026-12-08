@@ -25,16 +25,24 @@ void Runtime::initialize_models() {
     } else if (magnetic_kind == 2) {
       chaos =
           std::make_unique<omni::environment::CHAOS8>(magnetic_include_static);
+    } else if (magnetic_kind == 3) {
+      wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("unsupported magnetic model");
     }
   }
 }
 void project(Vector &y, const Runtime &r) {
+  // Momentum clipped from a wheel goes to the body rate, so J w + sum a h is
+  // unchanged.
+  V clipped = V::Zero();
   for (Eigen::Index i = 0; i < r.wheel_max_momentum.size(); ++i) {
+    const double momentum = y[13 + i];
     y[13 + i] = std::clamp(y[13 + i], -r.wheel_max_momentum[i],
                            r.wheel_max_momentum[i]);
+    clipped += r.wheel_axes.row(i).transpose() * (momentum - y[13 + i]);
   }
+  y.segment<3>(4) += r.inverse_inertia * clipped;
 }
 Vector derivative(const Vector &y, double jd, const Runtime &r) {
 
@@ -63,8 +71,9 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
   }
   if (r.residual_dipole || r.dipole_commands.size() > 0) {
-    field = r.igrf ? r.igrf->field_inertial_tesla(pos, jd)
-                   : r.chaos->field_inertial_tesla(pos, jd);
+    field = r.igrf    ? r.igrf->field_inertial_tesla(pos, jd)
+            : r.chaos ? r.chaos->field_inertial_tesla(pos, jd)
+                      : r.wmm->field_inertial_tesla(pos, jd);
   }
   V accel = omni::environment::gravity_acceleration_inertial_m_s2(
         pos, jd, r.mu, r.radius, r.zonals),

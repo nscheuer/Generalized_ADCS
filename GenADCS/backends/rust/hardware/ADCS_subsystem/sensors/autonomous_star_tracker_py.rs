@@ -39,13 +39,25 @@ impl PyAutonomousStarTracker {
             .call_method1("asarray", (noise, "float64"))?
             .call_method0("tolist")?
             .extract()?;
+        // The tracker applies no bias: a model it would ignore is an error, a
+        // constant vector is stored and ignored as before.
+        let model = bias.hasattr("std_bias")?;
+        if model && bias.is_true()? {
+            return Err(PyValueError::new_err(
+                "AutonomousStarTracker applies no bias and cannot take a bias model",
+            ));
+        }
         let mut inner = AutonomousStarTracker::new(
             &arr::<3>(py, position, "position")?,
             &arr::<4>(py, orientation, "orientation")?,
             &arr::<4>(py, misalignment, "misalignment")?,
             saturation_value,
             &noise,
-            &arr::<3>(py, bias, "bias")?,
+            &if model {
+                [0.0; 3]
+            } else {
+                arr::<3>(py, bias, "bias")?
+            },
             fov_half_angle.unwrap_or(std::f64::consts::PI),
         )
         .map_err(PyValueError::new_err)?;
