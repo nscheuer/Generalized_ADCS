@@ -48,6 +48,22 @@ Control laws
      - Algorithm 1 of P. Fisch, P. Cachim, M. Holliday, R. Ventura, P. Lourenço and Z. Manchester, "A Lyapunov-Based Magnetorquer-Only Sun-Pointing Controller," IEEE Aerospace Conference, Big Sky, MT, 2026.
      - (conference paper)
 
+Sensor models
+-------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Class
+     - Original citation
+     - Paper
+   * - Cosine-law coarse Sun sensors, single and as an opposed pair
+     - ``CoarseSunSensor``, ``CoarseSunSensorPair``
+     - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014, Ch. 4, "Sensors and Actuators." The pair is GenADCS 0.2.2's ``SunPair``.
+     - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
+
 Environment models
 ------------------
 

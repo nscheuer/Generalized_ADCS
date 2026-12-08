@@ -163,6 +163,8 @@ _CPP_SENSOR_ARGS = {
     "Accelerometer": ("position", "orientation", "misalignment", "saturation_value", "noise", "bias"),
     "CoarseSunSensor": ("position", "orientation", "misalignment", "normal", "sensitivity",
                         "saturation_value", "noise_variance", "bias", "fov_half_angle"),
+    "CoarseSunSensorPair": ("position", "orientation", "misalignment", "axis", "sensitivity",
+                            "noise_variance", "bias"),
     "FineSunSensor": ("position", "orientation", "misalignment", "noise", "bias", "fov_half_angles"),
     "FineEarthSensor": ("position", "orientation", "misalignment", "noise", "bias", "fov_half_angles"),
     "GNSS": ("noise", "bias"),

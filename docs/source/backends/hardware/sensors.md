@@ -54,6 +54,10 @@ Rust backends.
 
    Coarse Sun sensor cosine/vector measurement model.
 
+.. cpp:class:: CoarseSunSensorPair
+
+   Two opposed coarse Sun sensors along one axis: one signed, unclipped reading.
+
 .. cpp:class:: FineEarthSensor
 
    Fine Earth horizon/nadir sensor model.
@@ -97,6 +101,10 @@ Rust backends.
 
    Coarse Sun sensor cosine/vector measurement model.
 
+.. describe:: struct CoarseSunSensorPair
+
+   Two opposed coarse Sun sensors along one axis: one signed, unclipped reading.
+
 .. describe:: struct FineEarthSensor
 
    Fine Earth horizon/nadir sensor model.
@@ -122,6 +130,34 @@ Rust backends.
 
 ::::
 
+## Coarse Sun sensor pair
+
+`CoarseSunSensorPair` is two opposed photodiodes along one axis that give one
+signed reading (GenADCS 0.2.2's `SunPair`):
+
+$$\tilde{y} = k_\pm \, (\mathbf{a} \cdot \hat{\mathbf{s}}) + b + \eta,
+\qquad k_\pm = \begin{cases} k_+ & \mathbf{a} \cdot \hat{\mathbf{s}} > 0 \\
+k_- & \text{otherwise,} \end{cases}$$
+
+with $\mathbf{a}$ the unit axis and $\hat{\mathbf{s}}$ the unit Sun direction
+in body axes (Markley and Crassidis 2014, Ch. 4). `sensitivity` is one gain
+for both sides or a pair $(k_+, k_-)$.
+
+- Nothing is clipped: there is no saturation, no field of view and no clamp at
+  zero, so readings near $\mathbf{a} \cdot \hat{\mathbf{s}} = 0$ go negative
+  with the noise. A `CoarseSunSensor` reads $\max(0, \cdot)$ instead.
+- `simulate()` returns `NaN` in eclipse, and the filters skip it. Results are
+  `coarse_sun_sensor_pair_clean` and `coarse_sun_sensor_pair_reading`.
+- Every attitude filter uses it like a coarse Sun sensor, with the same
+  signed model and the lit side's gain in the Jacobian. Augmented filters
+  can estimate its bias (`estimate_bias=True`).
+
+```python
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import CoarseSunSensorPair
+q = np.array([1.0, 0.0, 0.0, 0.0])
+pair = CoarseSunSensorPair(np.zeros(3), q, q, np.array([1.0, 0.0, 0.0]), (0.3, 0.2), 9e-8, 0.0)
+```
+
 <!-- Python module pages: generated start -->
 
 ## Python modules
@@ -132,6 +168,7 @@ Rust backends.
 Accelerometer <../python_reference/hardware/ADCS_subsystem/sensors/accelerometer>
 Autonomous Star Tracker <../python_reference/hardware/ADCS_subsystem/sensors/autonomous_star_tracker>
 Coarse Sun Sensor <../python_reference/hardware/ADCS_subsystem/sensors/coarse_sun_sensor>
+Coarse Sun Sensor Pair <../python_reference/hardware/ADCS_subsystem/sensors/coarse_sun_sensor_pair>
 Fine Earth Sensor <../python_reference/hardware/ADCS_subsystem/sensors/fine_earth_sensor>
 Fine Sun Sensor <../python_reference/hardware/ADCS_subsystem/sensors/fine_sun_sensor>
 GNSS <../python_reference/hardware/ADCS_subsystem/sensors/gnss>
