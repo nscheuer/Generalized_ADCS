@@ -129,7 +129,8 @@ The C++ and Rust backends print the same mode changes.
   give `ADCSStateMachine` a `timeline=[(t, "mode_name"), ...]`.
 - **Hardware switches stack, and the last one wins.** On the coupled path, the
   OBC mode's switches apply first, then the telecommand's. When the ADCS mode
-  changes, its switches apply last. The split path applies the ADCS mode's
+  changes, its switches apply last. The C++ and Rust split paths use the same
+  order. Only the Python split path differs: it applies the ADCS mode's
   switches first, then the OBC mode's, then the telecommand's.
 - **Priorities** order transitions within one trigger type only.
 - **Device keys** in `sensors={...}` and `actuators={...}` can be a class name
