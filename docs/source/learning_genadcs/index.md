@@ -53,12 +53,12 @@ final attitude quaternion: [ 0.746253 -0.434755  0.003847  0.504063]
 The three backends agree to the printed precision. The C++ and Rust backends
 need a native build first; see {doc}`/local_build`.
 
-:::{admonition} Backend names
+:::{admonition} Backend names are case-sensitive
 :class: tip
 
-`simulate()` accepts `"Python"`, `"C"` (also `"cpp"` or `"C++"`) and `"Rust"`,
-in any letter case, so `"python"` and `"RUST"` work too. An unknown name
-raises `ValueError` with the list of valid names.
+`simulate()` accepts `"Python"`, `"C"` (or `"cpp"`) and `"Rust"` (or `"rust"`).
+Any other name, including lowercase `"python"`, raises `ValueError` with the
+list of valid names.
 :::
 
 ## What's in this section
