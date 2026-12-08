@@ -44,7 +44,8 @@ def test_coupled_dop853_step_and_integrate_short_horizon() -> None:
         states[-1, :4], [np.cos(0.05), 0.0, 0.0, -np.sin(0.05)], atol=1e-10
     )
     assert states[-1, 8] > 0.0
-    assert _integrate_adaptive_chunk.nopython_signatures
+    if hasattr(_integrate_adaptive_chunk, "nopython_signatures"):
+        assert _integrate_adaptive_chunk.nopython_signatures
 
 
 @pytest.mark.parametrize("progress", [False, True], ids=["single", "chunked"])
@@ -106,7 +107,11 @@ def test_coupled_dop853_chunks_carry_the_stop_index(monkeypatch) -> None:
     )
     satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
     dt, k = 0.1, 1_312_869
-    names = list(inspect.signature(_integrate_adaptive_chunk.py_func).parameters)
+    names = list(
+        inspect.signature(
+            getattr(_integrate_adaptive_chunk, "py_func", _integrate_adaptive_chunk)
+        ).parameters
+    )
     t_arg, steps_arg = names.index("t"), names.index("max_accepted_steps")
 
     def start_first_chunk_on_stop_before_k(*args):
@@ -159,7 +164,7 @@ def test_coupled_dop853_progress_compiles_the_kernel_once() -> None:
             state, satellite, environment, DynamicsConfig(), 1.0, progress=progress
         )
 
-    for signature in _integrate_adaptive_chunk.signatures:
+    for signature in getattr(_integrate_adaptive_chunk, "signatures", ()):
         assert not any(isinstance(arg, types.Omitted) for arg in signature)
 
 

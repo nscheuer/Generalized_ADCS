@@ -51,6 +51,10 @@ jobs:
           python -m pip install --upgrade build
           python -m build --wheel
           python -m pip install -e '.[dev]'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cpp-extensions-${{ inputs.runner }}
+          path: GenADCS/backends/cpp
       - name: Test Python backend
         shell: bash
         run: python -m pytest GenADCS/tests/backends/python -n auto --dist loadfile
