@@ -46,6 +46,13 @@ def _to_cpp_sensor(sensor, sensors_mod):
             sensor.noise_variance, _sensor_bias(sensor), sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
         )
+    elif name == "CoarseSunSensorPair":
+        converted = cls(
+            sensor.position, sensor.orientation, sensor.misalignment,
+            sensor.axis, sensor.sensitivity, sensor.noise_variance,
+            _sensor_bias(sensor),
+            estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+        )
     elif name in ("FineSunSensor", "FineEarthSensor"):
         converted = cls(
             sensor.position, sensor.orientation, sensor.misalignment,
@@ -175,7 +182,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         raise ValueError("ADCSSubsystem.N must be positive")
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**64:
         raise ValueError("seed must be an unsigned 64-bit integer")
-    if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
+    if any(type(s).__name__ in ("CoarseSunSensor", "CoarseSunSensorPair", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
 
     is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"

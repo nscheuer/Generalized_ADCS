@@ -8,6 +8,7 @@ void bind_sensors_gyroscope(py::module_ &module);
 void bind_sensors_magnetometer(py::module_ &module);
 void bind_sensors_accelerometer(py::module_ &module);
 void bind_sensors_coarse_sun_sensor(py::module_ &module);
+void bind_sensors_coarse_sun_sensor_pair(py::module_ &module);
 void bind_sensors_autonomous_star_tracker(py::module_ &module);
 void bind_sensors_fine_sun_sensor(py::module_ &module);
 void bind_sensors_fine_earth_sensor(py::module_ &module);
@@ -26,6 +27,7 @@ PYBIND11_MODULE(_adcs_subsystem, module) {
   bind_sensors_magnetometer(module);
   bind_sensors_accelerometer(module);
   bind_sensors_coarse_sun_sensor(module);
+  bind_sensors_coarse_sun_sensor_pair(module);
   bind_sensors_autonomous_star_tracker(module);
   bind_sensors_fine_sun_sensor(module);
   bind_sensors_fine_earth_sensor(module);

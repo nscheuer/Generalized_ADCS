@@ -39,6 +39,35 @@ V coarse_sun_attitude_jacobian(const V &sun, const Q &attitude,
 M coarse_sun_information(const V &sun, const Q &attitude, const Q &orientation,
                          const Q &misalignment, const V &normal,
                          double sensitivity, double variance);
+/// Signed cosine law of two opposed coarse Sun sensors along `axis`:
+/// k (a . s) + bias + noise with the lit hemisphere's gain k
+/// (`sensitivity_positive` when a . s > 0). Nothing is clipped. Markley and
+/// Crassidis, Fundamentals of Spacecraft Attitude Determination and Control,
+/// Springer, 2014, Ch. 4, doi:10.1007/978-1-4939-0802-8.
+double sun_pair_measurement(const V &sun, const Q &attitude,
+                            const Q &orientation, const Q &misalignment,
+                            const V &axis, double sensitivity_positive,
+                            double sensitivity_negative, double bias,
+                            double noise_std, bool with_bias, bool with_noise,
+                            double noise_draw);
+/// Attitude Jacobian of the pair reading; the gain of the hemisphere lit at
+/// the perturbed attitude is held constant. kind: 1 MRP, 2 angle vector.
+V sun_pair_attitude_jacobian(const V &sun, const Q &attitude,
+                             const Q &orientation, const Q &misalignment,
+                             const V &axis, double sensitivity_positive,
+                             double sensitivity_negative, const Q &delta,
+                             int kind);
+V sun_pair_attitude_jacobian(const V &sun, const Q &attitude,
+                             const Q &orientation, const Q &misalignment,
+                             const V &axis, double sensitivity_positive,
+                             double sensitivity_negative, const V &delta,
+                             int kind);
+/// A pair sees the whole sphere: it reads whenever the Sun is visible.
+bool sun_pair_available(const V &sun, bool enabled, bool visible);
+M sun_pair_information(const V &sun, const Q &attitude, const Q &orientation,
+                       const Q &misalignment, const V &axis,
+                       double sensitivity_positive,
+                       double sensitivity_negative, double variance);
 std::array<double, 2> fine_direction_measurement(
     const V &sun, const Q &attitude, const Q &orientation,
     const Q &misalignment, const std::array<double, 2> &bias,

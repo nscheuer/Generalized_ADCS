@@ -53,7 +53,7 @@ Eigen::MatrixXd qr_lower_triangular_dyn(const Eigen::MatrixXd &compound) {
 }
 
 Eigen::MatrixXd sensor_noise_sqrt_dyn(const Sensor &sensor, int meas_width) {
-  if (sensor.code == 3) {
+  if (is_scalar_sun(sensor.code)) {
     Eigen::MatrixXd s_r(1, 1);
     s_r(0, 0) = std::abs(sensor.noise_std);
     return s_r;
@@ -382,11 +382,11 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
     const int kind = sensor.code;
-    if (!sensor.enabled || kind < 0 || kind > 5) {
+    if (!sensor.enabled || !is_attitude_sensor(kind)) {
       continue;
     }
     const int obs_width =
-        kind == 2 ? 4 : ((kind == 0 || kind == 1) ? 3 : (kind == 3 ? 1 : 2));
+        kind == 2 ? 4 : ((kind == 0 || kind == 1) ? 3 : (is_scalar_sun(kind) ? 1 : 2));
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
@@ -399,7 +399,7 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     if (kind == 1 && mag_field_i_override != nullptr) {
       local_sensor.reference = *mag_field_i_override;
     }
-    if ((kind == 1 || kind == 3 || kind == 4 || kind == 5) &&
+    if ((kind == 1 || is_scalar_sun(kind) || kind == 4 || kind == 5) &&
         !local_sensor.reference.allFinite()) {
       continue;
     }

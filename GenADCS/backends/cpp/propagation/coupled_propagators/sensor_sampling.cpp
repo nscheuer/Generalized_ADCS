@@ -17,8 +17,9 @@ const char *names[] = {"gyroscope",
                        "fine_sun_sensor",
                        "fine_earth_sensor",
                        "gnss",
-                       "autonomous_star_tracker"};
-const int widths[] = {3, 3, 3, 1, 2, 2, 6, 4};
+                       "autonomous_star_tracker",
+                       "coarse_sun_sensor_pair"};
+const int widths[] = {3, 3, 3, 1, 2, 2, 6, 4, 1};
 } // namespace
 SensorSampler::SensorSampler(Runtime &runtime,
     std::vector<omni::hardware::Sensor> devices, double initial_epoch,
@@ -29,7 +30,7 @@ SensorSampler::SensorSampler(Runtime &runtime,
     offsets.push_back(counts[kind]);
     counts[kind] += widths[kind];
   }
-  need_sun = counts[3] || counts[4] || counts[7];
+  need_sun = counts[3] || counts[4] || counts[7] || counts[8];
   if (need_sun && !r.ephemeris) {
     r.ephemeris = std::make_unique<omni::environment::DE421>();
   }
@@ -46,7 +47,7 @@ SensorSampler::SensorSampler(Runtime &runtime,
 }
 SampleRows SensorSampler::allocate(Eigen::Index rows) const {
   std::map<std::string, Eigen::MatrixXd> result;
-  for (int k = 0; k < 8; ++k) {
+  for (int k = 0; k < static_cast<int>(counts.size()); ++k) {
     for (auto suffix : {"_clean", "_reading"}) {
       result[std::string(names[k]) + suffix] = Eigen::MatrixXd::Constant(
           rows, counts[k], std::numeric_limits<double>::quiet_NaN());
@@ -145,6 +146,14 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
             if (s.availability(q, earth, sun)) {
               store(s.noiseless_biasfree_measurement(q),
                     s.noisy_biased_measurement(q));
+            }
+          } else if constexpr (std::is_same_v<T, CoarseSunSensorPair>) {
+            // NaN in eclipse; the signed reading is never clipped.
+            if (s.availability(sun_dir, q, visible)) {
+              store(
+                  std::array<double, 1>{
+                      s.noiseless_biasfree_measurement(sun_dir, q)},
+                  std::array<double, 1>{s.noisy_biased_measurement(sun_dir, q)});
             }
           } else if constexpr (std::is_same_v<T, CoarseSunSensor>) {
             if (s.availability(sun_dir, q, visible)) {

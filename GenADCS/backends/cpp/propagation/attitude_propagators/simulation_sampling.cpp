@@ -64,6 +64,16 @@ SimulationSampler::SimulationSampler(
             entry.sensitivity = device.sensitivity;
             entry.saturation = device.saturation_value;
             entry.noise_std = device.noise_std;
+          } else if constexpr (std::is_same_v<T, omni::hardware::sensors::
+                                                     CoarseSunSensorPair>) {
+            entry.code = 8;
+            field = "coarse_sun_sensor_pair_reading";
+            width = 1;
+            for (int i = 0; i < 3; ++i)
+              entry.normal[i] = device.axis[i];
+            entry.sensitivity = device.sensitivity[0];
+            entry.sensitivity_negative = device.sensitivity[1];
+            entry.noise_std = device.noise_std;
           } else if constexpr (std::is_same_v<
                                    T, omni::hardware::sensors::FineSunSensor>) {
             entry.code = 4;
@@ -92,7 +102,9 @@ SimulationSampler::SimulationSampler(
               entry.misalignment[i] = device.misalignment[i];
             }
             if constexpr (!std::is_same_v<
-                              T, omni::hardware::sensors::CoarseSunSensor>) {
+                              T, omni::hardware::sensors::CoarseSunSensor> &&
+                          !std::is_same_v<T, omni::hardware::sensors::
+                                                 CoarseSunSensorPair>) {
               for (int i = 0; i < (entry.code == 2 ? 3 : width); ++i) {
                 if (entry.code != 2)
                   entry.bias[i] = device.bias[i];
@@ -195,7 +207,7 @@ void SimulationSampler::sample(const Vector &state, double time,
   for (auto &device : devices_) {
     if (device.code == 1)
       device.reference = field;
-    else if (device.code == 3 || device.code == 4)
+    else if (device.code == 3 || device.code == 4 || device.code == 8)
       device.reference = sun;
     else if (device.code == 5)
       device.reference = -pos;

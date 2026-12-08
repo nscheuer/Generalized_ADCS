@@ -125,12 +125,12 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
                          const std::vector<Sensor> &sensors) {
   State current = predict(state, a, dt);
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || !is_attitude_sensor(sensor.code)) {
       continue;
     }
     const Eigen::Index width = sensor.code == 0 || sensor.code == 1 ? 3
                                : sensor.code == 2                   ? 4
-                               : sensor.code == 3                   ? 1
+                               : is_scalar_sun(sensor.code)                   ? 1
                                                                     : 2;
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
@@ -140,7 +140,7 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
+      if (sensor.code == 1 || is_scalar_sun(sensor.code) || sensor.code == 4 ||
           sensor.code == 5) {
         if (!direction_prediction(sensor, current.quaternion).allFinite())
           continue;
@@ -254,12 +254,12 @@ void AttitudeMEKF::update_sample(State &current,
     }
   };
   for (const auto &sensor : sensors) {
-    if (!sensor.enabled || sensor.code > 5 || sensor.code < 0) {
+    if (!sensor.enabled || !is_attitude_sensor(sensor.code)) {
       continue;
     }
     const int width = sensor.code == 0 || sensor.code == 1 ? 3
                       : sensor.code == 2                   ? 4
-                      : sensor.code == 3                   ? 1
+                      : is_scalar_sun(sensor.code)                   ? 1
                                                            : 2;
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
@@ -269,7 +269,7 @@ void AttitudeMEKF::update_sample(State &current,
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
+      if (sensor.code == 1 || is_scalar_sun(sensor.code) || sensor.code == 4 ||
           sensor.code == 5) {
         if (!direction_prediction(sensor, current.quaternion).allFinite())
           continue;

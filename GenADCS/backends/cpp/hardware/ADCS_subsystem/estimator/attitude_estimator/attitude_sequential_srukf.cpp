@@ -379,12 +379,7 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
               .cwiseMin(sensor.saturation);
     return out.allFinite();
   } else if constexpr (M == 1) {
-    // The cosine law needs the Sun direction, not the vector in metres.
-    out[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
-        0.0, sensor.saturation);
+    out[0] = scalar_sun_prediction(sensor, direction);
     return std::isfinite(out[0]);
   } else {
     const double angle_x = std::atan2(direction[0], direction[2]);
@@ -588,13 +583,13 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   SigmaDeviations dx_pts;
 
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || !is_attitude_sensor(sensor.code)) {
       continue;
     }
     const Eigen::Index obs_width =
         sensor.code == 2                            ? 4
         : (sensor.code == 0 || sensor.code == 1)    ? 3
-        : sensor.code == 3                          ? 1
+        : is_scalar_sun(sensor.code)                          ? 1
                                                     : 2;
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
@@ -669,7 +664,7 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         const Eigen::Vector3d observed = observed_seg;
         process_direction_sensor<3>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
                                     w_m, w_c, output, row);
-      } else if (sensor.code == 3) {
+      } else if (is_scalar_sun(sensor.code)) {
         const Eigen::Matrix<double, 1, 1> observed = observed_seg;
         process_direction_sensor<1>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
                                     w_m, w_c, output, row);

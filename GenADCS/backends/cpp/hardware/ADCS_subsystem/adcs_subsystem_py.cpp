@@ -65,6 +65,10 @@ hardware::Sensor as_sensor(py::handle value) {
     return hardware::Sensor(std::in_place_type<sensors::CoarseSunSensor>,
                             value.cast<const sensors::CoarseSunSensor &>());
   }
+  if (py::isinstance<sensors::CoarseSunSensorPair>(value)) {
+    return hardware::Sensor(std::in_place_type<sensors::CoarseSunSensorPair>,
+                            value.cast<const sensors::CoarseSunSensorPair &>());
+  }
   if (py::isinstance<sensors::GNSS>(value)) {
     return hardware::Sensor(std::in_place_type<sensors::GNSS>,
                             value.cast<const sensors::GNSS &>());

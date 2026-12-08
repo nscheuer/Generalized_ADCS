@@ -453,7 +453,7 @@ inline Eigen::VectorXd direction_prediction_aug(
   if (use_override) {
     if (sensor.code == 1) {
       s.bias = bias_override.head<3>();
-    } else if (sensor.code == 3) {
+    } else if (is_scalar_sun(sensor.code)) {
       s.bias[0] = bias_override[0];
     } else if (sensor.code == 4 || sensor.code == 5) {
       s.bias[0] = bias_override[0];
@@ -469,6 +469,7 @@ inline int sensor_bias_width(int code) {
   case 1:
     return 3;
   case 3:
+  case 8:
     return 1;
   case 4:
   case 5:
@@ -657,7 +658,7 @@ inline void validate_sensor_bias_map(
 
 inline Eigen::MatrixXd sensor_noise_matrix_dyn(const Sensor &sensor,
                                                int meas_width) {
-  if (sensor.code == 3) {
+  if (is_scalar_sun(sensor.code)) {
     Eigen::MatrixXd r(1, 1);
     r(0, 0) = sensor.noise_std * sensor.noise_std;
     return r;

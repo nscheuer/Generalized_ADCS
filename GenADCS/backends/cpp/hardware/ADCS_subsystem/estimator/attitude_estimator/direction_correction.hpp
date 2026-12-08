@@ -30,14 +30,9 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
         .cwiseMax(-sensor.saturation)
         .cwiseMin(sensor.saturation);
   }
-  if (sensor.code == 3) {
-    // The cosine law needs the Sun direction, not the vector in metres.
+  if (is_scalar_sun(sensor.code)) {
     Eigen::VectorXd result(1);
-    result[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
-        0.0, sensor.saturation);
+    result[0] = scalar_sun_prediction(sensor, direction);
     return result;
   }
   const double angle_x = std::atan2(direction[0], direction[2]);
@@ -95,7 +90,7 @@ inline DirectionCorrection correct_direction(const State &prior,
   Eigen::MatrixXd r =
       sensor.noise_cholesky.topLeftCorner(width, width) *
       sensor.noise_cholesky.topLeftCorner(width, width).transpose();
-  if (sensor.code == 3)
+  if (is_scalar_sun(sensor.code))
     r(0, 0) = sensor.noise_std * sensor.noise_std;
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
   const auto solver = s.ldlt();

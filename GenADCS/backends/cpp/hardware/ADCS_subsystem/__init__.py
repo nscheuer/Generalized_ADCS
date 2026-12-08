@@ -5,11 +5,12 @@ from .sensors.gyroscope import Gyroscope
 from .sensors.magnetometer import Magnetometer
 from .sensors.accelerometer import Accelerometer
 from .sensors.coarse_sun_sensor import CoarseSunSensor
+from .sensors.coarse_sun_sensor_pair import CoarseSunSensorPair
 from .sensors.fine_sun_sensor import FineSunSensor
 from .sensors.fine_earth_sensor import FineEarthSensor
 from .sensors import GNSS
 
-__all__ = ["ADCSMode", "ADCSStateMachine", "ADCSSubsystem", "Accelerometer", "CoarseSunSensor", "FineEarthSensor", "FineSunSensor", "GNSS", "Gyroscope", "Magnetometer", "Magnetorquer", "ReactionWheel", "Thruster"]
+__all__ = ["ADCSMode", "ADCSStateMachine", "ADCSSubsystem", "Accelerometer", "CoarseSunSensor", "CoarseSunSensorPair", "FineEarthSensor", "FineSunSensor", "GNSS", "Gyroscope", "Magnetometer", "Magnetorquer", "ReactionWheel", "Thruster"]
 
 from .estimator import (
     AttitudeBatchedUKF,

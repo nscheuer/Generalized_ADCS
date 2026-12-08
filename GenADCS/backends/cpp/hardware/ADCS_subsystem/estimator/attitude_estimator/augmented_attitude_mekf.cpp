@@ -163,7 +163,7 @@ Eigen::VectorXd direction_prediction_aug(const Sensor &sensor,
   if (use_override) {
     if (sensor.code == 1) {
       s.bias = bias_override.head<3>();
-    } else if (sensor.code == 3) {
+    } else if (is_scalar_sun(sensor.code)) {
       s.bias[0] = bias_override[0];
     } else if (sensor.code == 4 || sensor.code == 5) {
       s.bias[0] = bias_override[0];
@@ -220,6 +220,7 @@ int sensor_bias_width(int code) {
   case 1:
     return 3;
   case 3:
+  case 8:
     return 1;
   case 4:
   case 5:
@@ -598,10 +599,10 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
     const int kind = sensor.code;
     if (!sensor.enabled ||
-        (kind != 1 && kind != 3 && kind != 4 && kind != 5)) {
+        (kind != 1 && !is_scalar_sun(kind) && kind != 4 && kind != 5)) {
       continue;
     }
-    const int width = kind == 1 ? 3 : (kind == 3 ? 1 : 2);
+    const int width = kind == 1 ? 3 : (is_scalar_sun(kind) ? 1 : 2);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
@@ -647,7 +648,7 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     Eigen::MatrixXd r_cov =
         sensor.noise_cholesky.topLeftCorner(width, width) *
         sensor.noise_cholesky.topLeftCorner(width, width).transpose();
-    if (kind == 3) {
+    if (is_scalar_sun(kind)) {
       r_cov(0, 0) = sensor.noise_std * sensor.noise_std;
     }
     Eigen::VectorXd residual = observed - expected;

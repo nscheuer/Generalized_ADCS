@@ -221,8 +221,8 @@ if(BUILD_TESTING)
     )
     target_include_directories(cpp_test_satellite PRIVATE hardware)
     add_test(NAME cpp_satellite COMMAND cpp_test_satellite)
-    foreach(component adcs_subsystem magnetorquer reaction_wheel gyroscope magnetometer accelerometer coarse_sun_sensor autonomous_star_tracker fine_sun_sensor fine_earth_sensor gnss)
-        if(component STREQUAL "gyroscope" OR component STREQUAL "magnetometer" OR component STREQUAL "accelerometer" OR component STREQUAL "coarse_sun_sensor" OR component STREQUAL "autonomous_star_tracker" OR component STREQUAL "fine_sun_sensor" OR component STREQUAL "fine_earth_sensor" OR component STREQUAL "gnss")
+    foreach(component adcs_subsystem magnetorquer reaction_wheel gyroscope magnetometer accelerometer coarse_sun_sensor coarse_sun_sensor_pair autonomous_star_tracker fine_sun_sensor fine_earth_sensor gnss)
+        if(component STREQUAL "gyroscope" OR component STREQUAL "magnetometer" OR component STREQUAL "accelerometer" OR component STREQUAL "coarse_sun_sensor" OR component STREQUAL "coarse_sun_sensor_pair" OR component STREQUAL "autonomous_star_tracker" OR component STREQUAL "fine_sun_sensor" OR component STREQUAL "fine_earth_sensor" OR component STREQUAL "gnss")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/sensors/test_${component}.cpp")
         else()
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/test_${component}.cpp")
@@ -247,7 +247,7 @@ if(BUILD_TESTING)
             target_sources(cpp_test_${component} PRIVATE hardware/ADCS_subsystem/actuators/reaction_wheel.cpp)
             target_include_directories(cpp_test_${component} PRIVATE hardware/ADCS_subsystem/actuators)
         endif()
-        if(component STREQUAL "coarse_sun_sensor" OR component STREQUAL "autonomous_star_tracker" OR component STREQUAL "magnetometer" OR component STREQUAL "accelerometer" OR component STREQUAL "fine_sun_sensor" OR component STREQUAL "fine_earth_sensor" OR component STREQUAL "gyroscope" OR component STREQUAL "gnss")
+        if(component STREQUAL "coarse_sun_sensor" OR component STREQUAL "coarse_sun_sensor_pair" OR component STREQUAL "autonomous_star_tracker" OR component STREQUAL "magnetometer" OR component STREQUAL "accelerometer" OR component STREQUAL "fine_sun_sensor" OR component STREQUAL "fine_earth_sensor" OR component STREQUAL "gyroscope" OR component STREQUAL "gnss")
             target_sources(cpp_test_${component} PRIVATE
                 hardware/ADCS_subsystem/sensors/kernels.cpp
                 helpers/math/rotations/sensor_kernels.cpp
@@ -267,6 +267,13 @@ if(BUILD_TESTING)
             if(component STREQUAL "coarse_sun_sensor")
                 target_sources(cpp_test_${component} PRIVATE
                     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
+                    helpers/random/philox.cpp
+                )
+                target_include_directories(cpp_test_${component} PRIVATE helpers/random)
+            endif()
+            if(component STREQUAL "coarse_sun_sensor_pair")
+                target_sources(cpp_test_${component} PRIVATE
+                    hardware/ADCS_subsystem/sensors/coarse_sun_sensor_pair.cpp
                     helpers/random/philox.cpp
                 )
                 target_include_directories(cpp_test_${component} PRIVATE helpers/random)
@@ -314,7 +321,7 @@ if(BUILD_TESTING)
                 target_include_directories(cpp_test_${component} PRIVATE helpers/random)
             endif()
         endif()
-        if(NOT component STREQUAL "effects" AND NOT component STREQUAL "fine_earth_sensor" AND NOT component STREQUAL "coarse_sun_sensor" AND NOT component STREQUAL "autonomous_star_tracker" AND NOT component STREQUAL "fine_sun_sensor" AND NOT component STREQUAL "magnetometer" AND NOT component STREQUAL "accelerometer" AND NOT component STREQUAL "gyroscope" AND NOT component STREQUAL "reaction_wheel" AND NOT component STREQUAL "magnetorquer" AND NOT component STREQUAL "gnss")
+        if(NOT component STREQUAL "effects" AND NOT component STREQUAL "fine_earth_sensor" AND NOT component STREQUAL "coarse_sun_sensor" AND NOT component STREQUAL "coarse_sun_sensor_pair" AND NOT component STREQUAL "autonomous_star_tracker" AND NOT component STREQUAL "fine_sun_sensor" AND NOT component STREQUAL "magnetometer" AND NOT component STREQUAL "accelerometer" AND NOT component STREQUAL "gyroscope" AND NOT component STREQUAL "reaction_wheel" AND NOT component STREQUAL "magnetorquer" AND NOT component STREQUAL "gnss")
             target_compile_definitions(cpp_test_${component} PRIVATE
                 GENADCS_PYTHON_SITE_PACKAGES="${GENADCS_PYTHON_SITE_PACKAGES}"
                 GENADCS_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../../.."
@@ -610,6 +617,7 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/kernels.cpp
     hardware/ADCS_subsystem/sensors/accelerometer.cpp
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
+    hardware/ADCS_subsystem/sensors/coarse_sun_sensor_pair.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
@@ -682,8 +690,8 @@ target_include_directories(_satellite_geometry PRIVATE hardware/satellite_geomet
 set_target_properties(_satellite_geometry PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/hardware/satellite_geometry")
 if(BUILD_TESTING)
-    foreach(component adcs_subsystem magnetorquer reaction_wheel gyroscope magnetometer accelerometer coarse_sun_sensor autonomous_star_tracker fine_sun_sensor fine_earth_sensor gnss)
-        if(component STREQUAL "coarse_sun_sensor" OR component STREQUAL "autonomous_star_tracker" OR component STREQUAL "magnetometer" OR component STREQUAL "accelerometer" OR component STREQUAL "gyroscope" OR component STREQUAL "magnetorquer" OR component STREQUAL "gnss")
+    foreach(component adcs_subsystem magnetorquer reaction_wheel gyroscope magnetometer accelerometer coarse_sun_sensor coarse_sun_sensor_pair autonomous_star_tracker fine_sun_sensor fine_earth_sensor gnss)
+        if(component STREQUAL "coarse_sun_sensor" OR component STREQUAL "coarse_sun_sensor_pair" OR component STREQUAL "autonomous_star_tracker" OR component STREQUAL "magnetometer" OR component STREQUAL "accelerometer" OR component STREQUAL "gyroscope" OR component STREQUAL "magnetorquer" OR component STREQUAL "gnss")
             add_test(NAME cpp_${component} COMMAND cpp_test_${component})
         elseif(component STREQUAL "reaction_wheel")
             add_test(NAME cpp_${component} COMMAND cpp_test_${component})
@@ -788,6 +796,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/magnetometer.cpp
     hardware/ADCS_subsystem/sensors/accelerometer.cpp
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
+    hardware/ADCS_subsystem/sensors/coarse_sun_sensor_pair.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
@@ -842,6 +851,7 @@ add_library(separate_propagation_native STATIC
     hardware/ADCS_subsystem/sensors/magnetometer.cpp
     hardware/ADCS_subsystem/sensors/accelerometer.cpp
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
+    hardware/ADCS_subsystem/sensors/coarse_sun_sensor_pair.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
@@ -986,6 +996,12 @@ if(BUILD_TESTING)
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)
         add_test(NAME cpp_estimator_${component} COMMAND cpp_test_estimator_${component})
     endforeach()
+endif()
+if(BUILD_TESTING)
+    add_executable(cpp_test_estimator_direction_correction
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_direction_correction.cpp")
+    target_link_libraries(cpp_test_estimator_direction_correction PRIVATE attitude_estimator_native)
+    add_test(NAME cpp_estimator_direction_correction COMMAND cpp_test_estimator_direction_correction)
 endif()
 
 add_library(noise_native STATIC noise/noise.cpp helpers/random/philox.cpp)

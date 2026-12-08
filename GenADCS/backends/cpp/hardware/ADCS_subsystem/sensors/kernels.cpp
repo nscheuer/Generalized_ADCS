@@ -195,6 +195,96 @@ M coarse_sun_information(const V &sun, const Q &attitude, const Q &orientation,
       information;
   return result;
 }
+namespace {
+/// Whether the pair's positive hemisphere is lit at attitude delta * q.
+bool pair_positive_lit(const V &sun, const Q &attitude, const Q &orientation,
+                       const Q &misalignment, const V &axis, const Q &delta) {
+  bool ok = false;
+  const V sun_unit = unit_sun(sun, ok);
+  if (!ok) {
+    return false;
+  }
+  const V body = multiply(quaternion_matrix(normalize(attitude)), sun_unit);
+  const V rotated = multiply(quaternion_matrix(normalize(delta)), body);
+  const V axis_body = multiply(
+      transpose(quaternion_matrix(multiply(misalignment, orientation))), axis);
+  return axis_body[0] * rotated[0] + axis_body[1] * rotated[1] +
+             axis_body[2] * rotated[2] >
+         0.0;
+}
+Q parameter_quaternion(const V &delta, int kind) {
+  if (kind == 1) {
+    const double s =
+        delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    const double den = 1.0 + s;
+    return {{(1.0 - s) / den, 2.0 * delta[0] / den, 2.0 * delta[1] / den,
+             2.0 * delta[2] / den}};
+  }
+  return rotation_vector_quaternion(delta);
+}
+} // namespace
+double sun_pair_measurement(const V &sun, const Q &attitude,
+                            const Q &orientation, const Q &misalignment,
+                            const V &axis, double sensitivity_positive,
+                            double sensitivity_negative, double bias,
+                            double noise_std, bool with_bias, bool with_noise,
+                            double draw) {
+  bool ok = false;
+  const V sun_unit = unit_sun(sun, ok);
+  double value = 0.0;
+  if (ok) {
+    const V sensor_sun =
+        rotate_inertial_to_sensor(sun_unit, attitude, orientation, misalignment);
+    const double projection =
+        Eigen::Map<const Eigen::Vector3d>(axis.data())
+            .dot(Eigen::Map<const Eigen::Vector3d>(sensor_sun.data()));
+    value = (projection > 0.0 ? sensitivity_positive : sensitivity_negative) *
+            projection;
+  }
+  if (with_bias) {
+    value += bias;
+  }
+  if (with_noise) {
+    value += noise_std * draw;
+  }
+  return value;
+}
+V sun_pair_attitude_jacobian(const V &sun, const Q &attitude,
+                             const Q &orientation, const Q &misalignment,
+                             const V &axis, double sensitivity_positive,
+                             double sensitivity_negative, const Q &delta,
+                             int kind) {
+  const bool lit = pair_positive_lit(sun, attitude, orientation, misalignment,
+                                     axis, delta);
+  return coarse_sun_attitude_jacobian(
+      sun, attitude, orientation, misalignment, axis,
+      lit ? sensitivity_positive : sensitivity_negative, delta, kind);
+}
+V sun_pair_attitude_jacobian(const V &sun, const Q &attitude,
+                             const Q &orientation, const Q &misalignment,
+                             const V &axis, double sensitivity_positive,
+                             double sensitivity_negative, const V &delta,
+                             int kind) {
+  const bool lit = pair_positive_lit(sun, attitude, orientation, misalignment,
+                                     axis, parameter_quaternion(delta, kind));
+  return coarse_sun_attitude_jacobian(
+      sun, attitude, orientation, misalignment, axis,
+      lit ? sensitivity_positive : sensitivity_negative, delta, kind);
+}
+bool sun_pair_available(const V &sun, bool enabled, bool visible) {
+  return enabled && visible &&
+         sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2] > 0.0;
+}
+M sun_pair_information(const V &sun, const Q &attitude, const Q &orientation,
+                       const Q &misalignment, const V &axis,
+                       double sensitivity_positive,
+                       double sensitivity_negative, double variance) {
+  const bool lit = pair_positive_lit(sun, attitude, orientation, misalignment,
+                                     axis, Q{{1.0, 0.0, 0.0, 0.0}});
+  return coarse_sun_information(
+      sun, attitude, orientation, misalignment, axis,
+      lit ? sensitivity_positive : sensitivity_negative, variance);
+}
 std::array<double, 2> fine_direction_measurement(
     const V &sun, const Q &attitude, const Q &orientation,
     const Q &misalignment, const std::array<double, 2> &bias,

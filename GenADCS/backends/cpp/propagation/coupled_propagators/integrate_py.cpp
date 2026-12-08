@@ -91,6 +91,8 @@ void bind_integrate(py::module_ &m) {
               sensors.emplace_back(item.cast<sen::Accelerometer>());
             } else if (py::isinstance<sen::CoarseSunSensor>(item)) {
               sensors.emplace_back(item.cast<sen::CoarseSunSensor>());
+            } else if (py::isinstance<sen::CoarseSunSensorPair>(item)) {
+              sensors.emplace_back(item.cast<sen::CoarseSunSensorPair>());
             } else if (py::isinstance<sen::FineEarthSensor>(item)) {
               sensors.emplace_back(item.cast<sen::FineEarthSensor>());
             } else if (py::isinstance<sen::FineSunSensor>(item)) {

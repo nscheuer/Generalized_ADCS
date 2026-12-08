@@ -68,6 +68,10 @@ hardware::Sensor as_sensor(py::handle value) {
     return hardware::Sensor(std::in_place_type<sensors::CoarseSunSensor>,
                             value.cast<const sensors::CoarseSunSensor &>());
   }
+  if (py::isinstance<sensors::CoarseSunSensorPair>(value)) {
+    return hardware::Sensor(std::in_place_type<sensors::CoarseSunSensorPair>,
+                            value.cast<const sensors::CoarseSunSensorPair &>());
+  }
   if (py::isinstance<sensors::GNSS>(value)) {
     return hardware::Sensor(std::in_place_type<sensors::GNSS>,
                             value.cast<const sensors::GNSS &>());
@@ -348,6 +352,8 @@ omni::propagation::ControlLoopContext build_control_context(
             tname = "AutonomousStarTracker";
           } else if constexpr (std::is_same_v<T, hardware::sensors::CoarseSunSensor>) {
             tname = "CoarseSunSensor";
+          } else if constexpr (std::is_same_v<T, hardware::sensors::CoarseSunSensorPair>) {
+            tname = "CoarseSunSensorPair";
           } else if constexpr (std::is_same_v<T, hardware::sensors::FineSunSensor>) {
             tname = "FineSunSensor";
           } else if constexpr (std::is_same_v<T, hardware::sensors::FineEarthSensor>) {
@@ -387,7 +393,8 @@ omni::propagation::ControlLoopContext build_control_context(
             width = 3;
           } else if constexpr (std::is_same_v<T, hardware::sensors::AutonomousStarTracker>) {
             width = 4;
-          } else if constexpr (std::is_same_v<T, hardware::sensors::CoarseSunSensor>) {
+          } else if constexpr (std::is_same_v<T, hardware::sensors::CoarseSunSensor> ||
+                               std::is_same_v<T, hardware::sensors::CoarseSunSensorPair>) {
             width = 1;
           } else if constexpr (std::is_same_v<T, hardware::sensors::FineSunSensor>) {
             width = 2;
