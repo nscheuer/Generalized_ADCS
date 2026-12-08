@@ -551,6 +551,8 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/allocator/linftyallocator.cpp
     hardware/ADCS_subsystem/controllers/allocator/lpallocator.cpp
     hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
+    hardware/ADCS_subsystem/controllers/allocator/qpwallocator.cpp
+    hardware/ADCS_subsystem/controllers/allocator/qpgallocator.cpp
     helpers/math/rotations/quaternion/conversions.cpp
     helpers/math/rotations/quaternion/algebra.cpp
     helpers/math/vector.cpp
@@ -574,6 +576,8 @@ if(BUILD_TESTING)
         feedforward/test_passthrough
         feedback/test_mrpfeedbacklinearization
         desaturation/test_hoganschaubdesaturation
+        allocators/test_qpwallocator
+        allocators/test_qpgallocator
         allocators/test_l2allocator
         allocators/test_linftyallocator
         allocators/test_lpallocator

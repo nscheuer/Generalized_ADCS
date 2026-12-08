@@ -35,7 +35,13 @@ attitude_controller_step(
     const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> wheel_commands,
-    Eigen::Ref<Eigen::VectorXd> dipole_commands);
+    Eigen::Ref<Eigen::VectorXd> dipole_commands, double alloc_param);
+
+// Whether alloc_kind allocates reaction wheels and magnetorquers jointly.
+inline bool is_combined_allocator(int alloc_kind) {
+  return alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP ||
+         alloc_kind == ALLOC_QPW || alloc_kind == ALLOC_QPG;
+}
 
 class AttitudeController final : public Controller {
 public:

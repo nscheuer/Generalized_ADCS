@@ -15,6 +15,8 @@
 #include "../hardware/ADCS_subsystem/controllers/allocator/linftyallocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/lpallocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/qpallocator.hpp"
+#include "../hardware/ADCS_subsystem/controllers/allocator/qpgallocator.hpp"
+#include "../hardware/ADCS_subsystem/controllers/allocator/qpwallocator.hpp"
 #include "../hardware/ADCS_subsystem/goals/along_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/angular_rate_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/coordinate_fmc_goal.hpp"
@@ -202,6 +204,13 @@ extract_controller(const py::handle &obj) {
         alloc = std::make_shared<c::LPAllocator>();
       } else if (alloc_name == "QPAllocator") {
         alloc = std::make_shared<c::QPAllocator>();
+      } else if (alloc_name == "QPWAllocator") {
+        alloc = std::make_shared<c::QPWAllocator>(
+            alloc_obj.attr("parallel_weight").cast<double>(),
+            alloc_obj.attr("perpendicular_weight").cast<double>());
+      } else if (alloc_name == "QPGAllocator") {
+        alloc = std::make_shared<c::QPGAllocator>(
+            alloc_obj.attr("gamma").cast<double>());
       } else {
         throw py::type_error("unsupported Allocator: " + alloc_name);
       }

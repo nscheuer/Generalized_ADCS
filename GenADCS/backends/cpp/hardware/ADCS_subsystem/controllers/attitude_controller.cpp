@@ -4,6 +4,8 @@
 #include "allocator/linftyallocator.hpp"
 #include "allocator/lpallocator.hpp"
 #include "allocator/qpallocator.hpp"
+#include "allocator/qpgallocator.hpp"
+#include "allocator/qpwallocator.hpp"
 #include "desaturation/hoganschaubdesaturation.hpp"
 #include "feedback/mrpfeedbacklinearization.hpp"
 #include "feedforward/passthrough.hpp"
@@ -33,7 +35,7 @@ attitude_controller_step(
     const Eigen::Ref<const Eigen::MatrixXd> &mtq_pinv,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     Eigen::Ref<Eigen::VectorXd> wheel_commands,
-    Eigen::Ref<Eigen::VectorXd> dipole_commands) {
+    Eigen::Ref<Eigen::VectorXd> dipole_commands, double alloc_param) {
   // 1. Feedforward
   Eigen::Vector4d q_d;
   Eigen::Vector3d w_d;
@@ -59,7 +61,7 @@ attitude_controller_step(
     tau_c = ff_torque;
   }
 
-  if (alloc_kind != ALLOC_LP && alloc_kind != ALLOC_QP &&
+  if (!is_combined_allocator(alloc_kind) &&
       (wheel_commands.size() == 0 ||
        (wheel_max_torque.array() <= 0.0).all())) {
     wheel_commands.setZero();
@@ -85,7 +87,7 @@ attitude_controller_step(
       (dipole_commands.size() > 0);
   bool ok_mag = false;
   Eigen::Vector3d b_body = Eigen::Vector3d::Zero();
-  if (alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP || mtq_dump_active) {
+  if (is_combined_allocator(alloc_kind) || mtq_dump_active) {
     std::tie(ok_mag, b_body) =
         read_first_sensor_body(1, readings, sensor_config);
     if (!ok_mag) {
@@ -102,7 +104,7 @@ attitude_controller_step(
     tau_rw_req = tau_c - m_cmd_body.cross(b_body);
   }
 
-  if (alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP) {
+  if (is_combined_allocator(alloc_kind)) {
     const Eigen::MatrixXd empty_mtq_axes = Eigen::MatrixXd::Zero(3, 0);
     const Eigen::VectorXd empty_mtq_max = Eigen::VectorXd::Zero(0);
     const Eigen::MatrixXd a_mtq_alloc =
@@ -110,12 +112,23 @@ attitude_controller_step(
     const Eigen::Ref<const Eigen::VectorXd> mtq_max_alloc =
         mtq_dump_active ? Eigen::Ref<const Eigen::VectorXd>(empty_mtq_max)
                         : Eigen::Ref<const Eigen::VectorXd>(mtq_max_dipole);
-    const auto [u_rw_raw, u_mtq] =
-        (alloc_kind == ALLOC_LP)
-            ? allocate_lp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
-                          b_body, wheel_max_torque, mtq_max_alloc)
-            : allocate_qp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
-                          b_body, wheel_max_torque, mtq_max_alloc);
+    std::pair<Eigen::VectorXd, Eigen::VectorXd> alloc_out;
+    if (alloc_kind == ALLOC_LP) {
+      alloc_out = allocate_lp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
+                              b_body, wheel_max_torque, mtq_max_alloc);
+    } else if (alloc_kind == ALLOC_QPW) {
+      alloc_out = allocate_qpw(tau_rw_req, wheel_axes.transpose(),
+                               a_mtq_alloc, b_body, wheel_max_torque,
+                               mtq_max_alloc, 1.0, alloc_param);
+    } else if (alloc_kind == ALLOC_QPG) {
+      alloc_out = allocate_qpg(tau_rw_req, wheel_axes.transpose(),
+                               a_mtq_alloc, b_body, wheel_max_torque,
+                               mtq_max_alloc, omega, alloc_param);
+    } else {
+      alloc_out = allocate_qp(tau_rw_req, wheel_axes.transpose(), a_mtq_alloc,
+                              b_body, wheel_max_torque, mtq_max_alloc);
+    }
+    const auto &[u_rw_raw, u_mtq] = alloc_out;
     wheel_commands =
         (desat_kind == DESAT_HOGAN_SCHAUB)
             ? desaturate_nullspace(u_rw_raw, null_basis, null_proj, u_0,
@@ -158,12 +171,12 @@ AttitudeController::AttitudeController(
 
 Eigen::VectorXd AttitudeController::to_params() const {
   const Eigen::VectorXd desat_p = desaturation_->to_params();
-  Eigen::VectorXd p(7);
+  Eigen::VectorXd p(8);
   p << static_cast<double>(feedforward_->kind()),
       static_cast<double>(feedback_->kind()),
       static_cast<double>(allocator_->kind()),
       static_cast<double>(desaturation_->kind()), desat_p[0], desat_p[1],
-      desat_p[2];
+      desat_p[2], allocator_->to_params()[0];
   return p;
 }
 

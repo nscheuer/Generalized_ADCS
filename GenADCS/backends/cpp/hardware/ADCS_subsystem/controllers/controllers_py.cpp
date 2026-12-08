@@ -106,7 +106,8 @@ void bind_controllers(py::module_ &module) {
 
   py::class_<ctrl::Allocator, std::shared_ptr<ctrl::Allocator>>(module,
                                                                 "Allocator")
-      .def_property_readonly("kind", &ctrl::Allocator::kind);
+      .def_property_readonly("kind", &ctrl::Allocator::kind)
+      .def("to_params", &ctrl::Allocator::to_params);
 
   py::class_<ctrl::L2Allocator, ctrl::Allocator,
              std::shared_ptr<ctrl::L2Allocator>>(module, "L2Allocator")
@@ -124,6 +125,20 @@ void bind_controllers(py::module_ &module) {
   py::class_<ctrl::QPAllocator, ctrl::Allocator,
              std::shared_ptr<ctrl::QPAllocator>>(module, "QPAllocator")
       .def(py::init<>());
+
+  py::class_<ctrl::QPWAllocator, ctrl::Allocator,
+             std::shared_ptr<ctrl::QPWAllocator>>(module, "QPWAllocator")
+      .def(py::init<double, double>(), py::arg("parallel_weight") = 1.0,
+           py::arg("perpendicular_weight") = 100.0)
+      .def_property_readonly("parallel_weight",
+                             &ctrl::QPWAllocator::parallel_weight)
+      .def_property_readonly("perpendicular_weight",
+                             &ctrl::QPWAllocator::perpendicular_weight);
+
+  py::class_<ctrl::QPGAllocator, ctrl::Allocator,
+             std::shared_ptr<ctrl::QPGAllocator>>(module, "QPGAllocator")
+      .def(py::init<double>(), py::arg("gamma"))
+      .def_property_readonly("gamma", &ctrl::QPGAllocator::gamma);
 
   py::class_<ctrl::Controller, std::shared_ptr<ctrl::Controller>>(module,
                                                                   "Controller")
@@ -236,4 +251,12 @@ void bind_controllers(py::module_ &module) {
   module.def("allocate_qp", &ctrl::allocate_qp, py::arg("tau_ref"),
              py::arg("a_rw"), py::arg("a_mtq"), py::arg("b_body"),
              py::arg("rw_max_torque"), py::arg("mtq_max_dipole"));
+  module.def("allocate_qpw", &ctrl::allocate_qpw, py::arg("tau_ref"),
+             py::arg("a_rw"), py::arg("a_mtq"), py::arg("b_body"),
+             py::arg("rw_max_torque"), py::arg("mtq_max_dipole"),
+             py::arg("parallel_weight"), py::arg("perpendicular_weight"));
+  module.def("allocate_qpg", &ctrl::allocate_qpg, py::arg("tau_ref"),
+             py::arg("a_rw"), py::arg("a_mtq"), py::arg("b_body"),
+             py::arg("rw_max_torque"), py::arg("mtq_max_dipole"),
+             py::arg("omega"), py::arg("gamma"));
 }
