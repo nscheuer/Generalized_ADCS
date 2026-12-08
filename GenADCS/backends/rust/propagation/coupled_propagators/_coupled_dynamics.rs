@@ -260,7 +260,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 q,
                 density,
                 &p.normals,
-                Some(&p.arms),
+                sentman_torque.then_some(p.arms.as_slice()),
                 &p.areas,
                 &sentman.parameters,
             )

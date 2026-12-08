@@ -145,14 +145,17 @@ fn invalid_parameters_and_panels_are_rejected() {
     }
     let two = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
     assert!(sentman_face_forces([0.0, 0.0, 7600.0], 1e-11, &two, &AREA, &p).is_err());
-    assert!(sentman_drag(
+    // A non-finite state passes through as NaN, as in the Python and C++
+    // kernels and in projected-area drag; only the parameters are checked.
+    let (force, _) = sentman_drag(
         [f64::NAN, 0.0, 0.0],
         IDENTITY,
         1e-11,
         &NORMAL,
         None,
         &AREA,
-        &p
+        &p,
     )
-    .is_err());
+    .unwrap();
+    assert!(force.iter().all(|v| v.is_nan()));
 }

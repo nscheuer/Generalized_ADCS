@@ -331,21 +331,6 @@ pub fn sentman_drag(
     areas_m2: &[f64],
     p: &SentmanParameters,
 ) -> Result<(Vector3, Vector3), &'static str> {
-    if !relative_velocity_i
-        .iter()
-        .chain(q_b_from_i.iter())
-        .chain(areas_m2)
-        .chain(std::iter::once(&density_kg_m3))
-        .all(|v| v.is_finite())
-        || normals_b.iter().flatten().any(|v| !v.is_finite())
-        || arms_b
-            .unwrap_or(&[])
-            .iter()
-            .flatten()
-            .any(|v| !v.is_finite())
-    {
-        return Err("drag inputs must be finite");
-    }
     if arms_b.is_some_and(|arms| arms.len() != areas_m2.len()) {
         return Err("panel arrays must have matching row counts");
     }
