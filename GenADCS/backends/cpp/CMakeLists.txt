@@ -817,6 +817,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     environment/magnetic_field_model/_spherical_harmonics.cpp
     environment/magnetic_field_model/igrf14/igrf14.cpp
     environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
     helpers/math/frames/frames.cpp
@@ -871,6 +872,7 @@ add_library(separate_propagation_native STATIC
     environment/magnetic_field_model/_spherical_harmonics.cpp
     environment/magnetic_field_model/igrf14/igrf14.cpp
     environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     environment/gravity/j_gravity_model.cpp
     environment/atmosphere/atmospheric_model.cpp
     helpers/math/frames/frames.cpp
