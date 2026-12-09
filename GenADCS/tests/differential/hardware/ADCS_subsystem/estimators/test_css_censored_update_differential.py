@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from GenADCS.tests.vv.test_css_censored_update import (
+from GenADCS.tests.conformance.hardware.ADCS_subsystem.estimators.css_censored_update_reference import (
     BACKENDS,
     FILTERS,
     LINEAR_NOISE,
