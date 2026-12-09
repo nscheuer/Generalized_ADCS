@@ -66,7 +66,7 @@ int main() {
   CHECK(with_ephemeris.body_positions.size() == 2);
 
   // from_tle: reference is Skyfield 1.55 EarthSatellite.at GCRS position of
-  // SGP4-VER case 00005 at its epoch (tests/vv/propagation/sgp4).
+  // SGP4-VER case 00005 at its epoch (tests/conformance/propagation/sgp4_reference.py).
   const std::string l1 =
       "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753";
   const std::string l2 =

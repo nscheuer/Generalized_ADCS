@@ -30,7 +30,7 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.dynamics import StaticGravityGradientModel
-from GenADCS.tests.vv.propagation.sgp4.sgp4_reference import GCRF_CASES
+from GenADCS.tests.conformance.propagation.sgp4_reference import GCRF_CASES
 
 sgp4_api = pytest.importorskip("sgp4.api")
 skyfield_api = pytest.importorskip("skyfield.api")

@@ -1,7 +1,8 @@
 """The three backends agree on one SGP4 split-solver run (supplementary).
 
-The independent checks are in tests/vv/propagation/sgp4 and the conformance
-suite; this only guards backend parity of the fitted TLE and the rows.
+The independent checks are in the conformance suite
+(tests/conformance/propagation); this only guards backend parity of the
+fitted TLE and the rows.
 """
 
 import numpy as np

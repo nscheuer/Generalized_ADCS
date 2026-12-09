@@ -4,7 +4,7 @@
 //! `Satrec` (the Vallado et al. 2006 C++ code, WGS-72, opsmode 'i') on cases
 //! of the SGP4-VER.TLE verification set, checked against the published
 //! tcppver.out; GCRF rows are Skyfield 1.55 `EarthSatellite.at` GCRS vectors.
-//! Generator: GenADCS/tests/vv/propagation/sgp4/generate_reference.py.
+//! Generator: GenADCS/tests/conformance/propagation/generate_sgp4_reference.py.
 use std::f64::consts::PI;
 
 use crate::orbital_propagators::sgp4_orbital_propagator::{

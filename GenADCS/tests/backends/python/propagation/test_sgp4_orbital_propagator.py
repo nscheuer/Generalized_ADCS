@@ -2,7 +2,7 @@
 
 Expected values never come from GenADCS: TEME rows are sgp4 2.27 ``Satrec``
 (the Vallado et al. 2006 C++ code) on SGP4-VER.TLE cases, GCRF rows are
-Skyfield 1.55 ``EarthSatellite.at``; see ``tests/vv/propagation/sgp4``.
+Skyfield 1.55 ``EarthSatellite.at``; see ``tests/conformance/propagation/sgp4_reference.py``.
 """
 
 import math
@@ -28,7 +28,7 @@ from GenADCS.backends.python.propagation.orbital_propagators._tle import (
     tle_record,
 )
 from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
-from GenADCS.tests.vv.propagation.sgp4.sgp4_reference import GCRF_CASES, TEME_CASES
+from GenADCS.tests.conformance.propagation.sgp4_reference import GCRF_CASES, TEME_CASES
 
 ARCSEC = math.pi / 648000.0
 LEO = TEME_CASES[7]  # 28057, near-circular polar LEO

@@ -2,7 +2,7 @@
 
 Expected orbit rows are Skyfield 1.55 ``EarthSatellite.at`` GCRS vectors for
 SGP4-VER case 28057 at its epoch and 1.25 days later (independent of GenADCS;
-see ``tests/vv/propagation/sgp4``).  The package's frame model is within
+see ``tests/conformance/propagation/sgp4_reference.py``).  The package's frame model is within
 0.17 arcsec of Skyfield's, so rows must agree to 0.17 arcsec of arc + 1 m.
 """
 
@@ -36,7 +36,7 @@ from GenADCS.backends.python.dynamics import (
     ZonalForceModel,
 )
 from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
-from GenADCS.tests.vv.propagation.sgp4.sgp4_reference import GCRF_CASES, TEME_CASES
+from GenADCS.tests.conformance.propagation.sgp4_reference import GCRF_CASES, TEME_CASES
 
 BACKENDS = ("Python", "C", "Rust")
 ARCSEC = math.pi / 648000.0

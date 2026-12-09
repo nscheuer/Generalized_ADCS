@@ -10,7 +10,7 @@ from importlib import import_module
 import numpy as np
 import pytest
 
-from GenADCS.tests.vv.propagation.sgp4.sgp4_reference import TEME_CASES
+from GenADCS.tests.conformance.propagation.sgp4_reference import TEME_CASES
 
 NATIVE = {
     "cpp": "GenADCS.backends.cpp.propagation._separate",
