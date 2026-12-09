@@ -8,6 +8,7 @@ import math
 
 import numpy as np
 
+from GenADCS.backends.shared.runconfig import records_run_config
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
@@ -46,6 +47,7 @@ def _normalize_inputs(
     return sat_list, dyn_list, state_list
 
 
+@records_run_config(constellation=True)
 def simulate_constellation(
     satellites,
     environment,

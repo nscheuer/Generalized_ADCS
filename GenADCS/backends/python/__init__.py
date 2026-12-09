@@ -183,6 +183,9 @@ from .state import (
 from .state import (
     WheelMomentumState as WheelMomentumState,
 )
+from GenADCS.backends.shared.runconfig import RunConfig as RunConfig
+from GenADCS.backends.shared.runconfig import load_run as load_run
+from GenADCS.backends.shared.runconfig import save_run as save_run
 from GenADCS.backends.shared.simulationresult import SimulationResults as SimulationResults
 
 __all__ = [
@@ -236,6 +239,7 @@ __all__ = [
     "Thruster",
     "ResultsFormat",
     "Rodrigues_Parameters",
+    "RunConfig",
     "Rodriguez_Parameters",
     "SGP4OrbitalPropagator",
     "Satellite",
@@ -252,4 +256,6 @@ __all__ = [
     "WheelMomentumState",
     "simulate",
     "simulate_constellation",
+    "load_run",
+    "save_run",
 ]

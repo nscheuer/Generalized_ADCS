@@ -20,5 +20,22 @@ void bind_environment(py::module_ &module) {
       .def_readwrite("atmosphere", &env::Environment::atmosphere)
       .def_readwrite("magnetic_field", &env::Environment::magnetic_field)
       .def_readwrite("j_gravity", &env::Environment::j_gravity)
-      .def_readwrite("ephemeris", &env::Environment::ephemeris);
+      .def_readwrite("ephemeris", &env::Environment::ephemeris)
+      // JSON lives in the shared run-config codec so all backends write the
+      // same document; this binding only forwards to it.
+      .def(
+          "to_json",
+          [](py::object self) {
+            return py::module_::import("GenADCS.backends.shared.runconfig")
+                .attr("environment_to_json")(self);
+          },
+          "Return the models and their settings as versioned JSON.")
+      .def_static(
+          "from_json",
+          [](py::object text, bool allow_custom) {
+            return py::module_::import("GenADCS.backends.shared.runconfig")
+                .attr("environment_from_json")(text, "C", allow_custom);
+          },
+          py::arg("text"), py::arg("allow_custom") = false,
+          "Rebuild an environment from to_json text written on any backend.");
 }

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from GenADCS.backends.shared.runconfig import records_run_config
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
@@ -141,6 +142,7 @@ def _as_cpp_adcs(adcs):
     )
 
 
+@records_run_config()
 def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0):
     """Integrate with the C++ propagator and assemble the sampled result in Python."""
     backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive

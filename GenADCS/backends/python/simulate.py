@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from GenADCS.backends.shared.runconfig import records_run_config
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult
@@ -51,6 +52,7 @@ def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
     return np.flatnonzero(whole & (steps % every == 0))
 
 
+@records_run_config()
 def simulate(
     satellite: Satellite,
     environment: Environment,

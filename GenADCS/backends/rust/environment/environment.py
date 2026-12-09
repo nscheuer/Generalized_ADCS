@@ -12,5 +12,18 @@ class Environment:
         self.j_gravity = j_gravity
         self.ephemeris = ephemeris
 
+    def to_json(self):
+        """Return the models and their settings as versioned JSON (see the Python backend)."""
+        from GenADCS.backends.shared.runconfig import environment_to_json
+
+        return environment_to_json(self)
+
+    @classmethod
+    def from_json(cls, text, allow_custom=False):
+        """Rebuild an environment from ``to_json`` text written on any backend."""
+        from GenADCS.backends.shared.runconfig import environment_from_json
+
+        return environment_from_json(text, "Rust", allow_custom)
+
 
 __all__ = ["Environment"]
