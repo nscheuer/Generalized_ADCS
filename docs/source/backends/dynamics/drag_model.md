@@ -17,6 +17,50 @@ $$
 \boldsymbol{\tau}_b = \sum_{c_k > 0} \mathbf{r}_{b,k} \times \mathbf{f}_{b,k}
 $$
 
+## Atmospheric density and space weather
+
+The density $\rho$ comes from `environment.atmosphere`, an `NRLMSISE00`
+model (Picone et al., 2002). NRLMSISE-00 needs three indices: the previous
+day's 10.7 cm solar flux F10.7, its centred 81-day mean F10.7A, and the daily
+geomagnetic Ap. With no arguments the model uses F10.7 = F10.7A = 150 sfu and
+Ap = 4, the NRLMSISE-00 reference case. To use the recorded indices for the
+simulated date, give the model a `SpaceWeather` record:
+
+```python
+from GenADCS import NRLMSISE00, SpaceWeather
+
+record = SpaceWeather.from_csv("SW-All.csv")  # or SpaceWeather.download()
+atmosphere = NRLMSISE00(space_weather=record)
+f107, f107a, ap = atmosphere.indices(epoch_jd)
+```
+
+`SpaceWeather` reads CelesTrak's `SW-All.csv` (or a trimmed copy with the
+same column names) with the conventions of pymsis, which GenADCS 0.2.2 used:
+
+| Index | Value for UTC day $d$ |
+| --- | --- |
+| F10.7 | `F10.7_OBS` of day $d-1$; a value $\le 0$ or $> 400$ sfu (a radio burst) is replaced by that day's `F10.7_OBS_CENTER81` |
+| F10.7A | `F10.7_OBS_CENTER81` of day $d$ |
+| Ap | `AP_AVG` of day $d$ |
+
+The record starts on the file's second day and ends at the first day without
+Ap; monthly predictions (`PRM`) are skipped and daily predictions are kept.
+Each index steps at 00:00 UTC. The 3-hourly Ap history (storm-time mode) is
+not used.
+
+`NRLMSISE00(f107=..., f107a=..., ap=...)` pins single indices. Each index is
+the pinned value if given, else the recorded value, else `FALLBACK_F107`,
+`FALLBACK_F107A` or `FALLBACK_AP` (150, 150, 4). `simulate` warns once when a
+drag run leaves the record. Python, C++ and Rust parse the file and look the
+indices up natively, also inside the compiled integration loops.
+
+`SpaceWeather.download()` keeps one copy of the file in the per-user GenADCS
+directory (next to the viewer assets). It asks before downloading when run in
+a terminal and raises `FileNotFoundError` otherwise; pass
+`allow_download=True` to skip the question. Delete the cached file to fetch a
+newer record. Kp/Ap come from GFZ Potsdam (Matzka et al., 2021, CC BY 4.0) and
+F10.7 from the Government of Canada (Tapping, 2013), compiled by CelesTrak.
+
 ## API Reference
 
 ::::{tab-set}

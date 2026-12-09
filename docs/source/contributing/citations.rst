@@ -83,6 +83,14 @@ Environment models
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__
+   * - Geomagnetic Kp and Ap indices (recorded space weather)
+     - ``SpaceWeather``
+     - J\. Matzka, C. Stolle, Y. Yamazaki, O. Bronkalla, and A. Morschhauser, "The Geomagnetic Kp Index and Derived Indices of Geomagnetic Activity," *Space Weather*, 19(5), e2020SW002641 (2021). Data from GFZ German Research Centre for Geosciences (CC BY 4.0), compiled with F10.7 in CelesTrak's ``SW-All.csv`` (T. S. Kelso).
+     - `doi:10.1029/2020SW002641 <https://doi.org/10.1029/2020SW002641>`__; `CelesTrak space-weather format <https://celestrak.org/SpaceData/SpaceWx-format.php>`__
+   * - 10.7 cm solar radio flux (recorded space weather)
+     - ``SpaceWeather``
+     - K\. F. Tapping, "The 10.7 cm solar radio flux (F10.7)," *Space Weather*, 11(7), 394-406 (2013). Measured by the National Research Council Canada and Natural Resources Canada.
+     - `doi:10.1002/swe.20064 <https://doi.org/10.1002/swe.20064>`__
 
 Single-frame attitude determination
 -----------------------------------
