@@ -56,12 +56,13 @@ def thruster_body_force_and_torque(
         force_body[0] += fx
         force_body[1] += fy
         force_body[2] += fz
-        rx = arms[i, 0]
-        ry = arms[i, 1]
-        rz = arms[i, 2]
-        torque_body[0] += ry * fz - rz * fy
-        torque_body[1] += rz * fx - rx * fz
-        torque_body[2] += rx * fy - ry * fx
+        if arms.shape[0] > 0:
+            rx = arms[i, 0]
+            ry = arms[i, 1]
+            rz = arms[i, 2]
+            torque_body[0] += ry * fz - rz * fy
+            torque_body[1] += rz * fx - rx * fz
+            torque_body[2] += rx * fy - ry * fx
     return force_body, torque_body
 
 

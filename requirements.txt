@@ -1,10 +1,14 @@
 # Pinned development / CI environment.
 #
 # This is NOT the package's dependency set -- that lives in pyproject.toml as
-# compatible ranges, and is what `pip install generalized-adcs` resolves. This
+# compatible ranges, and is what `pip install GenADCS` resolves. This
 # file pins an exact environment for CI and for contributors who want a
 # known-good set, and additionally carries docs and C++-add-on build tooling
 # that the runtime package does not need.
+#
+# These pins need Python >= 3.12: numpy 2.5.4, scipy 1.18.1 and Sphinx 9.1.1
+# declare Requires-Python >=3.12 on PyPI. The package itself (pyproject.toml
+# requires-python) still installs on 3.10+.
 #
 # Keep it consistent with pyproject.toml: the two silently drifting apart is
 # how `rich` ended up undeclared, which made `pip install .` produce a package
