@@ -18,6 +18,7 @@ void bind_gravity_j3(py::module_ &module);
 void bind_gravity_j4(py::module_ &module);
 void bind_gravity_j5(py::module_ &module);
 void bind_gravity_j6(py::module_ &module);
+void bind_star_catalogue_star_catalogue(py::module_ &module);
 
 PYBIND11_MODULE(_environment, module) {
   module.doc() = "Native C/C++ environmental models with pybind11 bindings";
@@ -39,4 +40,5 @@ PYBIND11_MODULE(_environment, module) {
   bind_gravity_j4(module);
   bind_gravity_j5(module);
   bind_gravity_j6(module);
+  bind_star_catalogue_star_catalogue(module);
 }

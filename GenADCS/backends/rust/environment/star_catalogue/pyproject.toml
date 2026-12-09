@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "adcs-omni-rust-star-catalogue"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+python-source = "../../../../../"
+module-name = "GenADCS.backends.rust.environment.star_catalogue._star_catalogue"
+include = [{ path = "../../../../kernels/environment/star_catalogue/bsc5/bsc5_catalog.dat", format = ["sdist", "wheel"] }]
