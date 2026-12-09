@@ -7,8 +7,9 @@ namespace omni::hardware::goals {
 
 class ZenithGoal final : public OrbitGoal {
 public:
-  explicit ZenithGoal(std::optional<Vector3> boresight = std::nullopt)
-      : OrbitGoal(OrbitGoalMode::Zenith, boresight) {}
+  explicit ZenithGoal(std::optional<Vector3> boresight = std::nullopt,
+                      bool constrain_roll = false)
+      : OrbitGoal(OrbitGoalMode::Zenith, boresight, constrain_roll) {}
 };
 
 } // namespace omni::hardware::goals

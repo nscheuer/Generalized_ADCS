@@ -25,7 +25,7 @@ import warnings
 from pathlib import Path
 from typing import Iterable, Optional
 
-BACKENDS = ("Python", "C", "Rust")
+from GenADCS.backends.shared.backend_names import BACKENDS
 
 # NASA models for the videos (``python -m GenADCS.backends.shared.viewer.assets.spacecraft``),
 # with the quarter turns that line each one up with the lessons' body axes.
@@ -53,16 +53,7 @@ class Lesson:
 
     def __init__(self, description: Optional[str] = None, argv: Optional[Iterable[str]] = None):
         parser = argparse.ArgumentParser(description=(description or "").strip().splitlines()[0] if description else None)
-        from GenADCS.backends.shared.backend_names import normalize_backend
-
-        def backend_name(name: str) -> str:
-            try:
-                return normalize_backend(name)
-            except ValueError as error:
-                raise argparse.ArgumentTypeError(str(error)) from None
-
-        parser.add_argument("--backend", default="Python", type=backend_name, choices=BACKENDS,
-                            help="simulation backend: Python, C or Rust, in any letter case (default: Python)")
+        parser.add_argument("--backend", default="Python", choices=BACKENDS, help="simulation backend (default: Python)")
         parser.add_argument("--save", type=Path, default=None, metavar="DIR", help="save figures and replays here")
         parser.add_argument("--video", action="store_true", help="render replays to looping GIFs (needs --save)")
         parser.add_argument("--show", action="store_true", help="open the figures in a window")

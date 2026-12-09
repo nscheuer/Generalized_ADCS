@@ -143,7 +143,7 @@ def _as_cpp_adcs(adcs):
 
 def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0):
     """Integrate with the C++ propagator and assemble the sampled result in Python."""
-    backend = normalize_backend(backend)  # any letter case; "cpp" and "C++" mean "C"
+    backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive
     if backend != "C":
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
     validate_simulation_config(satellite, backend)

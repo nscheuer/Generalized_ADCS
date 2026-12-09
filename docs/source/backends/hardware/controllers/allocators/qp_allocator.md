@@ -22,7 +22,17 @@ $$
 |\mathbf{u}_{\text{mtq}}| \le \mathbf{m}_{\max}
 $$
 
-In dimensionless normalized coordinates $\mathbf{u} \in [-1, 1]^{n_a}$ with scaled effectiveness matrix $A$ and target $\mathbf{b}$, this is solved as $\min_{\mathbf{u} \in [-1, 1]^{n_a}} \frac{1}{2} \mathbf{u}^\top H \mathbf{u} - \mathbf{g}^\top \mathbf{u}$ where $H = A^\top A$ and $\mathbf{g} = A^\top \mathbf{b}$ using a primal active-set solver.
+In dimensionless normalized coordinates $\mathbf{u} \in [-1, 1]^{n_a}$ (each command divided by its limit) with scaled effectiveness matrix $A$ and target $\mathbf{b}$ (columns and torque divided by $\tau_{\max}$, the largest torque component any single actuator can produce), this is solved as
+
+$$
+\min_{\mathbf{u} \in [-1, 1]^{n_a}} \;
+\tfrac{1}{2} \left\| A \mathbf{u} - \mathbf{b} \right\|_2^2 + \tfrac{1}{2} \mu \left\| \mathbf{u} \right\|_2^2,
+\qquad \mu = 10^{-12},
+$$
+
+using a primal active-set solver. With more actuators than torque axes (for example a 4-wheel pyramid, or magnetorquers, which cannot make torque along $\mathbf{B}$), $A^\top A$ is singular and many commands give the same torque. The small effort term makes the optimum unique: among those commands the allocator returns the one with the least normalized effort $\sum_i (u_i / u_{i,\max})^2$. When the requested torque cannot be met, the residual $A\mathbf{u} - \mathbf{b}$ stays large and the effort term would amplify its rounding into the torque-free part of the command. Two things prevent this. The gradient $A^\top (A\mathbf{u} - \mathbf{b}) + \mu \mathbf{u}$ is formed with a compensated dot product. Magnetorquer columns, which are normal to $\mathbf{B}$ only up to rounding, see only the part of the residual normal to $\mathbf{B}$; this is exact, since magnetorquers cannot make torque along $\mathbf{B}$. The C++ allocator is built with `-ffp-contract=off` so that it rounds like the Python and Rust ones.
+
+The effort term makes the achieved torque slightly smaller than the exact box-constrained least-squares torque. Along an axis whose actuators can produce at most $\sigma \tau_{\max}$ there, the relative shortfall is about $\mu / \sigma^2$, whatever the size of the requested torque. It is below $10^{-6}$ unless an axis is served only by actuators more than $10^{3}$ times weaker than the strongest one. For example, with one 20 mN·m wheel and 0.1 A·m² magnetorquers in a 42 µT field ($\sigma \approx 2 \times 10^{-4}$), the magnetorquer axes lose 1 to 4 $\times 10^{-5}$ of their torque; with a 0.3 N·m wheel and 0.05 A·m² magnetorquers ($\sigma \approx 7 \times 10^{-6}$) they lose 1 to 5 %.
 
 ## API Reference
 

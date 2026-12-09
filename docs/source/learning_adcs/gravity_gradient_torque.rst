@@ -88,13 +88,13 @@ takes about 3,700 s, close to the small-angle pitch value
 :math:`x` along the orbit normal, :math:`y` along-track and :math:`z` toward
 nadir. (Here :math:`J_x = J_y`, so writing :math:`J_x - J_z` would give the
 same number, but not in general.) The torque is
-16.7 nN m at the start and falls to zero each time the axis passes the
+16.7 nN·m at the start and falls to zero each time the axis passes the
 vertical.
 
-In the unstable run, the torque at the start is also 16.7 nN m, but it pushes
+In the unstable run, the torque at the start is also 16.7 nN·m, but it pushes
 the long axis away from the flight direction. The axis swings all the way
 through the vertical to 80° on the other side and back, and the torque peaks
-at 48.9 nN m on the way.
+at 48.9 nN·m on the way.
 
 The rule behind this: pitch (rotation about the orbit normal) is stable when
 the along-track moment of inertia is larger than the nadir one,

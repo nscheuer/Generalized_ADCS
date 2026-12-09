@@ -3,7 +3,8 @@ EKF with Residual Dipole Estimation
 
 This example keeps the noisy sensors and gyro bias estimation from the
 previous page. The satellite now has a fixed residual magnetic dipole of
-[0.04, −0.03, 0.02] A·m² in the body frame, a realistic size for a CubeSat.
+[0.04, −0.03, 0.02] A·m² in the body frame (0.054 A·m² in magnitude), on
+the large side for a CubeSat so that its effect is easy to see [#inamori]_.
 Its interaction with Earth's magnetic field produces a torque
 
 .. math::
@@ -81,3 +82,10 @@ because this is a simulation.
    - The dipole can only be seen through the torque it makes, so the filter
      needs a good inertia. By default it uses the spacecraft's geometry; pass
      ``inertia=`` to give it a different (for example, a wrong) one.
+
+.. [#inamori] For residual-dipole estimation and compensation on
+   nano-satellites, see T. Inamori, N. Sako and S. Nakasuka, "Magnetic Dipole
+   Moment Estimation and Compensation for an Accurate Attitude Control in
+   Nano-Satellite Missions," *Acta Astronautica* 68(11–12):2038–2046, 2011.
+   `doi:10.1016/j.actaastro.2010.10.022
+   <https://doi.org/10.1016/j.actaastro.2010.10.022>`__
