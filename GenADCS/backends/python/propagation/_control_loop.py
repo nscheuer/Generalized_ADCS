@@ -305,13 +305,16 @@ def step_state_machines(
     mtq_enabled: np.ndarray,
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
-    cov_trace: float = np.nan,
+    cov_trace: float = -1.0,
 ):
     """Step the OBC, then the ADCS state machine, and apply their hardware masks.
 
     Run this before the tick's sensor sample, so readings taken at a switch
-    use the new masks, as in the C++ and Rust loops.
+    use the new masks, as in the C++ and Rust loops. A negative
+    ``cov_trace`` means no covariance trace is available (NaN).
     """
+    if cov_trace < 0.0:
+        cov_trace = np.nan
     hw_dirty = False
     if on_obc:
         ace_rad, _cov_ignored, in_eclipse = compute_obc_cond_inputs(
@@ -418,7 +421,7 @@ def step_control_and_sm(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
-    cov_trace: float = np.nan,
+    cov_trace: float = -1.0,
 ):
     """Step OBC, ADCS state machine, hardware masks, and controller."""
     (

@@ -15,6 +15,7 @@ The wheel terms are as in [Attitude Propagators](attitude_propagators.md), with 
 - **RK4**: Fixed step $\Delta t$ with 4 stages per step.
 - **DOP853**: Adaptive 12-stage 8(5,3) Dormand-Prince method with componentwise error control:
   $$\text{err} = \sqrt{\frac{1}{N}\sum_{i=1}^N \left(\frac{e_i}{\text{atol}_i + \text{rtol}\cdot\max(|y_i|, |y_{\text{next},i}|)}\right)^2} \le 1.$$
+  A wheel reaching its momentum limit is an event: no step crosses it. The step ends just short of the predicted crossing, the wheel is set onto its limit with its momentum moved to the body rate, and the next step starts with the wheel held.
 
 ## API Reference
 

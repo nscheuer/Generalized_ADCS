@@ -33,12 +33,14 @@ SensorSampler::SensorSampler(Runtime &runtime,
   if (need_sun && !r.ephemeris) {
     r.ephemeris = std::make_unique<omni::environment::DE421>();
   }
-  if (counts[1] && !r.igrf && !r.chaos) {
+  if (counts[1] && !r.igrf && !r.chaos && !r.wmm) {
     if (r.magnetic_kind == 1) {
       r.igrf = std::make_unique<omni::environment::IGRF14>();
     } else if (r.magnetic_kind == 2) {
       r.chaos = std::make_unique<omni::environment::CHAOS8>(
           r.magnetic_include_static);
+    } else if (r.magnetic_kind == 3) {
+      r.wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("magnetometer requires a magnetic model");
     }
@@ -102,8 +104,9 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   }
   if (counts[1]) {
     field =
-        array(r.igrf ? r.igrf->field_inertial_tesla(y.segment<3>(7), jd)
-                     : r.chaos->field_inertial_tesla(y.segment<3>(7), jd));
+        array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(7), jd)
+              : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(7), jd)
+                        : r.wmm->field_inertial_tesla(y.segment<3>(7), jd));
   }
   if (counts[2]) {
     acceleration = array(derivative(y, jd, r).segment<3>(10));
