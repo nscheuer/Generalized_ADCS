@@ -308,9 +308,11 @@ def step_control_and_sm(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
-    cov_trace: float = np.nan,
+    cov_trace: float = -1.0,
 ):
     """Step OBC, ADCS state machine, hardware masks, and controller."""
+    if cov_trace < 0.0:
+        cov_trace = np.nan
     hw_dirty = False
     if on_obc:
         ace_rad, _cov_ignored, in_eclipse = compute_obc_cond_inputs(

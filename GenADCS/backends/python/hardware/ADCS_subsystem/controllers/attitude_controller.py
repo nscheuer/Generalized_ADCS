@@ -29,7 +29,13 @@ from .desaturation import (
     hogan_schaub_mtq_dump,
     hogan_schaub_u0,
 )
-from .feedback import FB_MRP_FEEDBACK_LINEARIZED, Feedback, mrp_feedback_linearized_step
+from .feedback import (
+    FB_MRP_FEEDBACK_LINEARIZED,
+    FB_QUATERNION_PD,
+    Feedback,
+    mrp_feedback_linearized_step,
+    quaternion_pd_step,
+)
 from .feedforward import FF_PASSTHROUGH, Feedforward, Passthrough, passthrough_step
 
 if False:
@@ -94,6 +100,19 @@ def step(
             wheel_momenta,
             total_inertia,
             bus_inertia,
+            wheel_axes,
+            kp,
+            kd,
+        )
+    elif fb_kind == FB_QUATERNION_PD:
+        tau_c = quaternion_pd_step(
+            q,
+            omega,
+            q_d,
+            w_d,
+            ff_torque,
+            wheel_momenta,
+            total_inertia,
             wheel_axes,
             kp,
             kd,

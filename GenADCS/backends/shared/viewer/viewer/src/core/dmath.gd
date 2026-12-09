@@ -227,3 +227,17 @@ static func hermite(r0: PackedFloat64Array, v0: PackedFloat64Array, r1: PackedFl
 	for i in 3:
 		out[i] = h00 * r0[i] + h10 * h * v0[i] + h01 * r1[i] + h11 * h * v1[i]
 	return out
+
+
+## Largest displayed wheel turn per rendered frame [rad]. The reaction wheel
+## glyph (four alternating quarters) repeats every PI, so a step below PI / 2
+## always looks like turning the right way; PI / 4 leaves margin.
+const MAX_WHEEL_STEP := PI / 4.0
+
+
+## Displayed wheel turn for one rendered frame: speed omega [rad/s] times the
+## simulated time dt [s] since the last frame, clamped to +-MAX_WHEEL_STEP.
+## Clamping the step (not the speed) keeps the direction right at any playback
+## speed; fast wheels show as turning MAX_WHEEL_STEP per frame.
+static func wheel_step(omega: float, dt: float) -> float:
+	return clampf(omega * dt, -MAX_WHEEL_STEP, MAX_WHEEL_STEP)
