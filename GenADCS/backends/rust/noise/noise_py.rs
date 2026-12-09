@@ -39,9 +39,14 @@ impl Noise {
         let b = match bounds {
             Some(pair) => {
                 if pair.len()? != 2 {
-                    return Err(PyValueError::new_err("bounds must be a (lower, upper) pair"));
+                    return Err(PyValueError::new_err(
+                        "bounds must be a (lower, upper) pair",
+                    ));
                 }
-                Some((values(py, pair.get_item(0)?)?, values(py, pair.get_item(1)?)?))
+                Some((
+                    values(py, pair.get_item(0)?)?,
+                    values(py, pair.get_item(1)?)?,
+                ))
             }
             None => None,
         };

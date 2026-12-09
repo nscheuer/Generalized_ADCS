@@ -127,10 +127,19 @@ fn bounded_unit_noise_clips_at_the_gaussian_tail_rate() {
 #[test]
 fn mean_and_bounds_reject_invalid_inputs() {
     let eye = || Noise::new(Some(vec![vec![1.0, 0.0], vec![0.0, 1.0]])).unwrap();
-    assert!(eye().with_mean_and_bounds(None, Some((vec![1.0], vec![-1.0]))).is_err());
-    assert!(eye().with_mean_and_bounds(Some(vec![0.0; 3]), None).is_err());
-    assert!(eye().with_mean_and_bounds(Some(vec![f64::NAN]), None).is_err());
-    assert!(Noise::new(None).unwrap().with_mean_and_bounds(Some(vec![1.0]), None).is_err());
+    assert!(eye()
+        .with_mean_and_bounds(None, Some((vec![1.0], vec![-1.0])))
+        .is_err());
+    assert!(eye()
+        .with_mean_and_bounds(Some(vec![0.0; 3]), None)
+        .is_err());
+    assert!(eye()
+        .with_mean_and_bounds(Some(vec![f64::NAN]), None)
+        .is_err());
+    assert!(Noise::new(None)
+        .unwrap()
+        .with_mean_and_bounds(Some(vec![1.0]), None)
+        .is_err());
     // No mean and no bounds leaves the model unchanged.
     assert_eq!(eye().with_mean_and_bounds(None, None).unwrap(), eye());
 }

@@ -19,7 +19,11 @@ pub struct Noise {
     pub bounds: Option<(Vec<f64>, Vec<f64>)>,
 }
 
-fn broadcast(value: Vec<f64>, size: usize, message: &'static str) -> Result<Vec<f64>, &'static str> {
+fn broadcast(
+    value: Vec<f64>,
+    size: usize,
+    message: &'static str,
+) -> Result<Vec<f64>, &'static str> {
     if value.len() == 1 {
         return Ok(vec![value[0]; size]);
     }
@@ -89,15 +93,27 @@ impl Noise {
             .ok_or("mean and bounds require a covariance")?
             .len();
         if let Some(m) = mean {
-            let m = broadcast(m, size, "mean must be a scalar or match the covariance dimension")?;
+            let m = broadcast(
+                m,
+                size,
+                "mean must be a scalar or match the covariance dimension",
+            )?;
             if m.iter().any(|x| !x.is_finite()) {
                 return Err("mean must be finite");
             }
             self.mean = Some(m);
         }
         if let Some((lo, hi)) = bounds {
-            let lo = broadcast(lo, size, "lower bound must be a scalar or match the covariance dimension")?;
-            let hi = broadcast(hi, size, "upper bound must be a scalar or match the covariance dimension")?;
+            let lo = broadcast(
+                lo,
+                size,
+                "lower bound must be a scalar or match the covariance dimension",
+            )?;
+            let hi = broadcast(
+                hi,
+                size,
+                "upper bound must be a scalar or match the covariance dimension",
+            )?;
             if lo.iter().chain(hi.iter()).any(|x| x.is_nan()) {
                 return Err("bounds must not be NaN");
             }
@@ -159,7 +175,11 @@ impl Noise {
         if value.len() != sample.len() {
             return Err("value length must match noise covariance");
         }
-        Ok(value.iter().zip(self.shape(sample)).map(|(v, n)| v + n).collect())
+        Ok(value
+            .iter()
+            .zip(self.shape(sample))
+            .map(|(v, n)| v + n)
+            .collect())
     }
 }
 
