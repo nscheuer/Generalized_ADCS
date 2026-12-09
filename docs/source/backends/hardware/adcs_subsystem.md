@@ -48,3 +48,51 @@ The `ADCSSubsystem` aggregates the spacecraft's attitude sensors, actuators (rea
 :::
 
 ::::
+
+## Goal schedules (`GoalList`)
+
+`GoalList` switches pointing goals at given times, like 0.2.2's `GoalList`.
+It builds an `ADCSStateMachine` with one mode and a Goal-only `timeline`, so
+every backend runs the schedule natively. Each backend's `hardware` package
+exports its own `GoalList`.
+
+```python
+from GenADCS.backends.python.hardware import GoalList
+
+gl = GoalList({jd0: NadirGoal(), jd0 + 600 / 86400: SunGoal()}, time_units="julian_date")
+adcs = ADCSSubsystem(..., state_machine=gl.adcs_state_machine(controller, state.orbit.julian_date))
+```
+
+| `time_units` | Plain number keys mean |
+|---|---|
+| `"seconds"` (default) | Seconds after `start_julian_date`, or after the run start if none is given |
+| `"julian_date"` | Absolute UTC Julian date, the scale of `OrbitalState.julian_date` |
+| `"centuries"` | Julian centuries since J2000 (0.2.2's unit), `jd = 2451545 + 36525 T` |
+
+A `datetime` key is always an absolute UTC epoch (naive means UTC). Days are
+86400 s with no leap seconds, as in the simulation loop.
+
+- **Active goal.** At time `t` the goal with the latest time `t_i <= t` is
+  active. Before the first time, the first goal is active. An empty list
+  means `NoGoal`.
+- **Epochs before the start.** The latest goal at or before the run start
+  becomes the mode's goal at `t = 0`.
+- **Duplicates.** Two keys at the same time after conversion raise
+  `ValueError`. `add_goal` replaces an entry closer than 1e-12 centuries
+  (3.16 ms).
+- **Rounding.** Absolute epochs are converted to elapsed seconds and rounded
+  to 1 ms, because a Julian date double resolves only about 40 µs.
+- **Cadence.** Switches happen on ADCS ticks (`ADCSSubsystem(N=...)`). With
+  `N > 1` a switch waits for the next tick, and of several entries due on one
+  tick the last one wins.
+- **With your own state machine.** `gl.timeline(jd0)` returns
+  `[(elapsed_s, goal), ...]` to append to an existing `timeline`. An
+  OBC-commanded mode change resets the goal to that mode's default until the
+  next entry.
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.shared.goal_list
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+```
