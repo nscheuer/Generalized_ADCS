@@ -197,7 +197,7 @@ class MRPPlot(SatelliteAttitudeQuaternionPlot):
     sigma = -MRP(q), the MRP that satisfies sigma_dot = B(sigma) omega / 4 (as
     in MRPFeedbackLinearized). It is opposite in sign to
     Modified_Rodriguez_Parameters.from_quaternion(q). The shadow set keeps
-    |sigma| <= 1.
+    ``||sigma|| <= 1``.
     """
 
     def __init__(self, **kwargs):

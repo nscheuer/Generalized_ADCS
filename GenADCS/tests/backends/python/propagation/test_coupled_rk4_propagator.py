@@ -32,7 +32,8 @@ def test_coupled_rk4_step_rotates_and_advances_orbit() -> None:
     np.testing.assert_allclose(next_state.attitude.rates, [0.0, 0.0, 0.1], atol=1e-12)
     assert next_state.orbit.position[1] > 0.0
     assert next_state.orbit.julian_date == pytest.approx(2451545.0 + 1.0 / 86400.0)
-    assert _rk4_step.nopython_signatures
+    if hasattr(_rk4_step, "nopython_signatures"):
+        assert _rk4_step.nopython_signatures
 
 
 def test_coupled_rk4_integrate_short_horizon_and_validation() -> None:

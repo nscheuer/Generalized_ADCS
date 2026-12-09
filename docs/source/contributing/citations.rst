@@ -43,6 +43,10 @@ Control laws
      - :doc:`BDot <../backends/hardware/controllers/bdot>`
      - A\. C. Stickler and K. T. Alfriend, "Elementary Magnetic Attitude Control System," *Journal of Spacecraft and Rockets*, Vol. 13, No. 5, 1976, pp. 282-287.
      - `doi:10.2514/3.57089 <https://doi.org/10.2514/3.57089>`__
+   * - B-cross magnetic detumbling
+     - :doc:`BCross <../backends/hardware/controllers/bcross>`
+     - Analysis of the B-cross law: G. Avanzini and F. Giulietti, "Magnetic Detumbling of a Rigid Spacecraft," *Journal of Guidance, Control, and Dynamics*, Vol. 35, No. 4, 2012, pp. 1326-1334.
+     - `doi:10.2514/1.53074 <https://doi.org/10.2514/1.53074>`__
    * - Magnetorquer-only spin-stabilized vector pointing (MagSpin)
      - :doc:`MagSpin <../backends/hardware/controllers/magspin>`
      - Algorithm 1 of P. Fisch, P. Cachim, M. Holliday, R. Ventura, P. Lourenço and Z. Manchester, "A Lyapunov-Based Magnetorquer-Only Sun-Pointing Controller," IEEE Aerospace Conference, Big Sky, MT, 2026.
@@ -93,7 +97,7 @@ derived and implemented in the Learning ADCS lessons.
    * - Method
      - Original citation
      - Paper
-   * - Wahba's problem (the loss every single-frame method minimises)
+   * - Wahba's problem (the loss every single-frame method minimizes)
      - G\. Wahba, "A Least Squares Estimate of Satellite Attitude," *SIAM Review*, Vol. 7, No. 3, 1965, p. 409.
      - `doi:10.1137/1007077 <https://doi.org/10.1137/1007077>`__
    * - TRIAD two-vector attitude determination
@@ -130,6 +134,10 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
+   * - Residual dipole estimation
+     - ``AugmentedAttitudeMEKF``
+     - Related work on estimating and compensating the residual magnetic dipole: T. Inamori, N. Sako and S. Nakasuka, "Magnetic Dipole Moment Estimation and Compensation for an Accurate Attitude Control in Nano-Satellite Missions," *Acta Astronautica*, Vol. 68, No. 11-12, 2011, pp. 2038-2046.
+     - `doi:10.1016/j.actaastro.2010.10.022 <https://doi.org/10.1016/j.actaastro.2010.10.022>`__
    * - Unscented transform and unscented Kalman filter
      - ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AugmentedAttitudeUKF``
      - S\. J. Julier and J. K. Uhlmann, "Unscented Filtering and Nonlinear Estimation," *Proceedings of the IEEE*, Vol. 92, No. 3, 2004, pp. 401-422. E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *IEEE Adaptive Systems for Signal Processing, Communications, and Control Symposium*, 2000, pp. 153-158.

@@ -23,6 +23,7 @@ from .controllers import (
     NoController,
     NoDesaturation,
     Passthrough,
+    QuaternionPD,
     Wisniewski,
 )
 from .sensors import Sensor
@@ -77,6 +78,7 @@ __all__ = [
     "Passthrough",
     "Feedback",
     "MRPFeedbackLinearized",
+    "QuaternionPD",
     "Allocator",
     "L2Allocator",
     "LInfinityAllocator",
