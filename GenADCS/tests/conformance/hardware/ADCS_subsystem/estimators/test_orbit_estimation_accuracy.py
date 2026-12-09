@@ -1,4 +1,4 @@
-"""V&V of orbit estimation against an independent truth (Python backend).
+"""Orbit estimation against an independent truth (Python backend).
 
 (a) The truth orbit is the coupled RK4 integration of point mass + J2..J6
     zonal gravity + NRLMSISE-00 drag. The orbit EKF models point mass + J2
