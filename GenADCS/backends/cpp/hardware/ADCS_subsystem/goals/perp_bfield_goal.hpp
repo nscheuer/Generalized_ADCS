@@ -9,8 +9,10 @@ namespace omni::hardware::goals {
 /// perpendicular to the local magnetic field.
 class PerpBFieldGoal final : public MagneticFieldGoal {
 public:
-  explicit PerpBFieldGoal(std::optional<Vector3> boresight = std::nullopt)
-      : MagneticFieldGoal(MagneticFieldGoalMode::Perpendicular, boresight) {}
+  explicit PerpBFieldGoal(std::optional<Vector3> boresight = std::nullopt,
+                          bool constrain_roll = false)
+      : MagneticFieldGoal(MagneticFieldGoalMode::Perpendicular, boresight,
+                          constrain_roll) {}
 };
 
 } // namespace omni::hardware::goals

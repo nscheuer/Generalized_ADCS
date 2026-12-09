@@ -26,13 +26,16 @@ inline constexpr double kPerpFallbackTolerance = 1e-6;
 
 /// Reference for a given inertial field ``b_eci`` [T] and its rate [T/s].
 ///
-/// Body +Z (or ``boresight``) points along the mode's direction. Body +X
-/// follows the along-track direction projected normal to it (radial when
-/// parallel). The returned rate is the exact body rate of that frame.
+/// Body +Z (or ``boresight``) points along the mode's direction. With
+/// ``constrain_roll`` body +X follows the along-track direction projected
+/// normal to it (radial when parallel) and the rate is the exact body rate of
+/// that frame; without, the shortest-arc rotation from the current attitude
+/// is used with the turn rate of the pointing direction (as for OrbitGoal).
 GoalReference bfield_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                const Vector3 &b_eci, const Vector3 &b_dot_eci,
                                MagneticFieldGoalMode mode,
-                               const Vector3 &boresight, double mu);
+                               const Vector3 &boresight, double mu,
+                               bool constrain_roll = false);
 
 /// Field at the spacecraft and its rate along the two-body arc, by a central
 /// difference over ``kFieldRateStepS`` seconds.
@@ -51,14 +54,17 @@ public:
 
   const Vector3 &boresight() const { return boresight_; }
   MagneticFieldGoalMode mode() const { return mode_; }
+  bool constrain_roll() const { return constrain_roll_; }
 
 protected:
   explicit MagneticFieldGoal(MagneticFieldGoalMode mode,
-                             std::optional<Vector3> boresight = std::nullopt);
+                             std::optional<Vector3> boresight = std::nullopt,
+                             bool constrain_roll = false);
 
 private:
   MagneticFieldGoalMode mode_;
   Vector3 boresight_;
+  bool constrain_roll_;
 };
 
 } // namespace omni::hardware::goals

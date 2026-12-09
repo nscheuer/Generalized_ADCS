@@ -16,7 +16,7 @@ use super::goal::{
     validate_reference_state, vec_add, vec_cross, vec_dot, vec_norm, vec_scale, vec_sub,
     GoalReference,
 };
-use super::orbit_goal_base::{frame_reference, orbit_axes, unit_rate, validate_boresight};
+use super::orbit_goal_base::{orbit_axes, pointing_reference, unit_rate, validate_boresight};
 
 /// Half-width in seconds of the central difference that gives `dB/dt`.
 pub const FIELD_RATE_STEP_S: f64 = 1.0;
@@ -26,7 +26,7 @@ const SECONDS_PER_DAY: f64 = 86400.0;
 
 /// Error for a magnetic-field goal evaluated without a field model.
 pub const MISSING_FIELD_MODEL: &str = "BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require \
-     environment.magnetic_field (IGRF14 or CHAOS8)";
+     environment.magnetic_field (IGRF14, CHAOS8 or WMM)";
 
 /// Pointing direction built from the local magnetic field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl GoalFieldModel for NativeMagneticField {
     }
 }
 
-/// Process-wide field model for `magnetic_kind` (1 IGRF14, 2 CHAOS8), built
+/// Process-wide field model for `magnetic_kind` (1 IGRF14, 2 CHAOS8, 3 WMM), built
 /// once and shared by every goal that needs it.
 pub fn shared_field_model(
     magnetic_kind: i32,
@@ -60,6 +60,7 @@ pub fn shared_field_model(
     static IGRF: OnceLock<Arc<NativeMagneticField>> = OnceLock::new();
     static CHAOS: OnceLock<Arc<NativeMagneticField>> = OnceLock::new();
     static CHAOS_STATIC: OnceLock<Arc<NativeMagneticField>> = OnceLock::new();
+    static WMM: OnceLock<Arc<NativeMagneticField>> = OnceLock::new();
     let (cell, build): (
         &OnceLock<Arc<NativeMagneticField>>,
         fn(bool) -> Result<NativeMagneticField, String>,
@@ -67,6 +68,7 @@ pub fn shared_field_model(
         1 => (&IGRF, |_| NativeMagneticField::igrf14()),
         2 if include_static => (&CHAOS_STATIC, NativeMagneticField::chaos8),
         2 => (&CHAOS, NativeMagneticField::chaos8),
+        3 => (&WMM, |_| NativeMagneticField::wmm()),
         _ => return Err(MISSING_FIELD_MODEL.to_string()),
     };
     if let Some(model) = cell.get() {
@@ -85,6 +87,7 @@ pub fn bfield_reference(
     mode: MagneticFieldGoalMode,
     boresight: [f64; 3],
     mu: f64,
+    constrain_roll: bool,
 ) -> Result<GoalReference, String> {
     validate_reference_state(state)?;
     let position = [state[7], state[8], state[9]];
@@ -123,7 +126,7 @@ pub fn bfield_reference(
     } else {
         (axes.tangent, axes.tangent_dot)
     };
-    frame_reference(z, z_dot, x_raw, x_dot_raw, boresight)
+    pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll)
 }
 
 /// Field at the spacecraft and its rate along the two-body arc, by a central
@@ -152,13 +155,15 @@ pub fn field_and_rate(
     Ok((b, vec_scale(vec_sub(b_plus, b_minus), 1.0 / (2.0 * h))))
 }
 
-/// Shared state of the three goals: mode, boresight and the bound field model.
+/// Shared state of the three goals: mode, boresight, roll rule and the bound
+/// field model.
 ///
 /// The field model is bound once (at construction or by the propagator through
 /// `Goal::bind_magnetic_field`); an unbound goal returns an error.
 pub struct MagneticFieldGoal {
     mode: MagneticFieldGoalMode,
     boresight: [f64; 3],
+    constrain_roll: bool,
     field: OnceLock<Arc<dyn GoalFieldModel>>,
 }
 
@@ -166,10 +171,12 @@ impl MagneticFieldGoal {
     pub(super) fn new(
         mode: MagneticFieldGoalMode,
         boresight: Option<[f64; 3]>,
+        constrain_roll: bool,
     ) -> Result<Self, String> {
         Ok(Self {
             mode,
             boresight: validate_boresight(boresight)?,
+            constrain_roll,
             field: OnceLock::new(),
         })
     }
@@ -180,6 +187,12 @@ impl MagneticFieldGoal {
 
     pub fn boresight(&self) -> [f64; 3] {
         self.boresight
+    }
+
+    /// Whether roll is fixed by the orbit tangent (true) or left free by a
+    /// shortest-arc rotation from the current attitude (false, the default).
+    pub fn constrain_roll(&self) -> bool {
+        self.constrain_roll
     }
 
     /// Whether a field model is bound.
@@ -202,7 +215,15 @@ impl MagneticFieldGoal {
         let position = [state[7], state[8], state[9]];
         let velocity = [state[10], state[11], state[12]];
         let (b, b_dot) = field_and_rate(model, position, velocity, epoch_jd, mu)?;
-        bfield_reference(state, b, b_dot, self.mode, self.boresight, mu)
+        bfield_reference(
+            state,
+            b,
+            b_dot,
+            self.mode,
+            self.boresight,
+            mu,
+            self.constrain_roll,
+        )
     }
 
     pub(super) fn bind(&self, field: &Arc<dyn GoalFieldModel>) {
@@ -233,8 +254,20 @@ macro_rules! define_magnetic_field_goal {
         impl $name {
             /// Goal with no field model bound yet (the propagator binds one).
             pub fn with_boresight(boresight: Option<[f64; 3]>) -> Result<Self, String> {
+                Self::with_options(boresight, false)
+            }
+
+            /// Goal with a boresight and roll rule, no field model bound yet.
+            pub fn with_options(
+                boresight: Option<[f64; 3]>,
+                constrain_roll: bool,
+            ) -> Result<Self, String> {
                 Ok(Self {
-                    base: super::bfield_goal_base::MagneticFieldGoal::new($mode, boresight)?,
+                    base: super::bfield_goal_base::MagneticFieldGoal::new(
+                        $mode,
+                        boresight,
+                        constrain_roll,
+                    )?,
                 })
             }
 

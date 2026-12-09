@@ -1,8 +1,9 @@
 """Python-backend tests for BFieldGoal, AntiBFieldGoal and PerpBFieldGoal.
 
 Expected values are worked out by hand: the pointing axis from the field
-vector, body +X from the hand-projected along-track direction, and the body
-rate from closed-form rotations of the reference frame.
+vector, body +X from the hand-projected along-track direction (roll fixed),
+the shortest-arc attitude from the current one (roll free), and the body rate
+from closed-form rotations of the reference frame.
 """
 
 from __future__ import annotations
@@ -101,7 +102,7 @@ def _projected(t, z) -> np.ndarray:
     return _unit(t - np.dot(t, z) * z)
 
 
-def _ref(state, b, b_dot, mode, boresight=Z):
+def _ref(state, b, b_dot, mode, boresight=Z, constrain_roll=True):
     return _bfield_reference(
         state,
         np.asarray(b, dtype=np.float64),
@@ -109,6 +110,7 @@ def _ref(state, b, b_dot, mode, boresight=Z):
         mode,
         np.asarray(boresight, dtype=np.float64),
         MU,
+        constrain_roll,
     )
 
 
@@ -246,12 +248,16 @@ def test_field_model_central_difference(runtime: _Runtime, igrf: IGRF14) -> None
     b_minus = igrf.field_inertial_tesla(r - v * h + 0.5 * a * h * h, JD - h / 86400.0)
     b_dot = (b_plus - b_minus) / (2.0 * h)
     for mode, cls in ((ALONG, goals.BFieldGoal), (AGAINST, goals.AntiBFieldGoal), (PERP, goals.PerpBFieldGoal)):
-        q, w = cls().reference(state, JD, runtime)
-        q_ref, w_ref = _ref(state, b, b_dot, mode)
-        assert abs(abs(np.dot(q, q_ref)) - 1.0) < 1e-14
-        np.testing.assert_allclose(w, w_ref, rtol=0, atol=1e-15)
-        q_k, w_k = _bfield_goal(state, JD, runtime, mode, Z)
-        np.testing.assert_array_equal(q_k, q)
+        for constrain_roll in (False, True):
+            q, w = cls(constrain_roll=constrain_roll).reference(state, JD, runtime)
+            q_ref, w_ref = _ref(state, b, b_dot, mode, Z, constrain_roll)
+            assert abs(abs(np.dot(q, q_ref)) - 1.0) < 1e-14
+            np.testing.assert_allclose(w, w_ref, rtol=0, atol=1e-15)
+            q_k, w_k = _bfield_goal(state, JD, runtime, mode, Z, constrain_roll)
+            np.testing.assert_array_equal(q_k, q)
+        q_default, _ = cls().reference(state, JD, runtime)
+        q_free, _ = cls(constrain_roll=False).reference(state, JD, runtime)
+        np.testing.assert_array_equal(q_default, q_free)
 
 
 def test_goal_table_and_evaluate_goal(runtime: _Runtime, igrf: IGRF14) -> None:
@@ -259,14 +265,69 @@ def test_goal_table_and_evaluate_goal(runtime: _Runtime, igrf: IGRF14) -> None:
     assert table.register(goals.BFieldGoal()) == 1
     assert table.register(goals.AntiBFieldGoal(boresight=[0.0, 2.0, 0.0])) == 2
     assert table.register(goals.PerpBFieldGoal()) == 3
+    assert table.register(goals.BFieldGoal(constrain_roll=True)) == 4
     kinds, params, names = table.to_arrays()
-    assert list(kinds[1:]) == [GOAL_BFIELD, GOAL_ANTI_BFIELD, GOAL_PERP_BFIELD] == [13, 14, 15]
-    assert names[1:] == ("BFieldGoal", "AntiBFieldGoal", "PerpBFieldGoal")
+    assert list(kinds[1:4]) == [GOAL_BFIELD, GOAL_ANTI_BFIELD, GOAL_PERP_BFIELD] == [13, 14, 15]
+    assert names[1:] == ("BFieldGoal", "AntiBFieldGoal", "PerpBFieldGoal", "BFieldGoal")
     np.testing.assert_array_equal(params[2, :3], [0.0, 1.0, 0.0])
+    np.testing.assert_array_equal(params[1:, 3], [0.0, 0.0, 0.0, 1.0])
     q, w = evaluate_goal(2, kinds, params, STATE, JD, runtime)
     b_hat = _unit(igrf.field_inertial_tesla(STATE[7:10], JD))
     np.testing.assert_allclose(_body_axes(q)[1], -b_hat, rtol=0, atol=1e-14)
     assert np.all(np.isfinite(w))
+    for idx, constrain_roll in ((1, False), (4, True)):
+        q, w = evaluate_goal(idx, kinds, params, STATE, JD, runtime)
+        q_goal, w_goal = goals.BFieldGoal(constrain_roll=constrain_roll).reference(
+            STATE, JD, runtime
+        )
+        np.testing.assert_array_equal(q, q_goal)
+        np.testing.assert_array_equal(w, w_goal)
+
+
+def _quat_about_z(angle: float) -> np.ndarray:
+    return np.array([np.cos(angle / 2), 0.0, 0.0, np.sin(angle / 2)])
+
+
+def test_roll_free_keeps_aligned_attitude() -> None:
+    """With the boresight already on the target, the reference is the current attitude."""
+    b = np.array([0.0, 0.0, 2e-5])
+    for angle in (0.0, 0.7, -2.4):
+        q_cur = _quat_about_z(angle)
+        state = STATE.copy()
+        state[:4] = q_cur
+        q, _ = _ref(state, b, np.zeros(3), ALONG, Z, False)
+        np.testing.assert_allclose(q, q_cur, rtol=0, atol=1e-15)
+
+
+def test_roll_free_rates_and_flip() -> None:
+    """Rate is z x dz/dt in body axes; an antiparallel boresight flips 180 deg about +Y."""
+    omega = 2e-3
+    b = np.array([0.0, 0.0, 2e-5])
+    b_dot = 2e-5 * omega * np.array([1.0, 0.0, 0.0])
+    # Identity attitude: body +Z already on B; z x z_dot = omega e_y.
+    q, w = _ref(STATE, b, b_dot, ALONG, Z, False)
+    np.testing.assert_allclose(q, [1.0, 0.0, 0.0, 0.0], rtol=0, atol=1e-15)
+    np.testing.assert_allclose(w, [0.0, omega, 0.0], rtol=0, atol=1e-18)
+    # -B is antiparallel to body +Z: q = [0, 0, 1, 0]; (-e_z) x (-omega e_x) = omega e_y,
+    # unchanged by the half turn about +Y.
+    q, w = _ref(STATE, b, b_dot, AGAINST, Z, False)
+    np.testing.assert_allclose(q, [0.0, 0.0, 1.0, 0.0], rtol=0, atol=1e-15)
+    np.testing.assert_allclose(w, [0.0, omega, 0.0], rtol=0, atol=1e-18)
+
+
+@pytest.mark.parametrize("mode", [ALONG, AGAINST, PERP])
+def test_roll_free_points_boresight(mode: int) -> None:
+    state = _state([6.9e6, 1.2e6, -0.4e6], [-1.1e3, 6.8e3, 3.1e3])
+    state[:4] = _unit([0.9, 0.2, -0.3, 0.25])
+    b = np.array([1.3e-5, -2.1e-5, 2.4e-5])
+    b_dot = np.array([4e-8, 3e-8, -5e-8])
+    q_fixed, _ = _ref(state, b, b_dot, mode, Z, True)
+    z = _body_axes(q_fixed)[2]
+    for boresight in (Z, _unit([0.3, -0.5, 0.8])):
+        q, _ = _ref(state, b, b_dot, mode, boresight, False)
+        # Rows of _body_axes are body axes in inertial; the boresight in
+        # inertial coordinates is C^T b.
+        np.testing.assert_allclose(_body_axes(q).T @ boresight, z, rtol=0, atol=1e-14)
 
 
 def test_aliases() -> None:
@@ -274,3 +335,7 @@ def test_aliases() -> None:
     assert goals.antibfieldgoal is goals.AntiBFieldGoal
     assert goals.perpbfieldgoal is goals.PerpBFieldGoal
     np.testing.assert_array_equal(goals.BFieldGoal()._boresight, Z)
+    assert goals.BFieldGoal().constrain_roll is False
+    assert goals.PerpBFieldGoal(constrain_roll=True).constrain_roll is True
+    with pytest.raises(TypeError):
+        goals.BFieldGoal(constrain_roll=1)

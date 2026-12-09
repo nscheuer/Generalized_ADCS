@@ -135,12 +135,29 @@ GoalReference frame_reference(const Vector3 &z, const Vector3 &z_dot,
   return {quaternion, rate};
 }
 
+GoalReference pointing_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
+                                 const Vector3 &z, const Vector3 &z_dot,
+                                 const Vector3 &x_raw, const Vector3 &x_dot_raw,
+                                 const Vector3 &boresight, bool constrain_roll) {
+  if (!constrain_roll) {
+    const Quaternion quaternion =
+        shortest_arc_goal_quaternion(state.head<4>(), z, boresight);
+    const Vector3 w_inertial = z.cross(z_dot);
+    const Vector3 rate =
+        omni::rotations::quaternion_to_dcm(quaternion) * w_inertial;
+    return {quaternion, rate};
+  }
+  return frame_reference(z, z_dot, x_raw, x_dot_raw, boresight);
+}
+
 } // namespace detail
 
 using detail::unit_rate;
 
-OrbitGoal::OrbitGoal(OrbitGoalMode mode, std::optional<Vector3> boresight)
-    : mode_(mode), boresight_(detail::validate_boresight(boresight)) {}
+OrbitGoal::OrbitGoal(OrbitGoalMode mode, std::optional<Vector3> boresight,
+                     bool constrain_roll)
+    : mode_(mode), boresight_(detail::validate_boresight(boresight)),
+      constrain_roll_(constrain_roll) {}
 
 GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                    double epoch_jd,
@@ -224,7 +241,8 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
   }
   }
 
-  return detail::frame_reference(z, z_dot, x_raw, x_dot_raw, boresight_);
+  return detail::pointing_reference(state, z, z_dot, x_raw, x_dot_raw,
+                                    boresight_, constrain_roll_);
 }
 
 } // namespace omni::hardware::goals

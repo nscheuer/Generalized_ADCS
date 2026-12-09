@@ -1,7 +1,8 @@
 //! Native tests for BFieldGoal, AntiBFieldGoal and PerpBFieldGoal.
 //!
 //! Expected values are worked out by hand here: the pointing axis from the
-//! field vector, body +X from the hand-projected along-track direction, and the
+//! field vector, body +X from the hand-projected along-track direction (roll
+//! fixed), the shortest-arc attitude from the current one (roll free), and the
 //! body rate from closed-form rotations of the reference frame.
 
 use std::sync::Arc;
@@ -94,7 +95,74 @@ fn assert_close(a: V3, b: V3, tol: f64) {
 }
 
 fn reference(state: &[f64], b: V3, b_dot: V3, mode: MagneticFieldGoalMode) -> GoalReference {
-    bfield_reference(state, b, b_dot, mode, Z, MU).unwrap()
+    bfield_reference(state, b, b_dot, mode, Z, MU, true).unwrap()
+}
+
+fn reference_free(
+    state: &[f64],
+    b: V3,
+    b_dot: V3,
+    mode: MagneticFieldGoalMode,
+    boresight: V3,
+) -> GoalReference {
+    bfield_reference(state, b, b_dot, mode, boresight, MU, false).unwrap()
+}
+
+fn transpose_times(m: [V3; 3], v: V3) -> V3 {
+    [
+        m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2],
+        m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2],
+        m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+fn assert_quat_close(a: [f64; 4], b: [f64; 4], tol: f64) {
+    for i in 0..4 {
+        assert!((a[i] - b[i]).abs() <= tol, "{a:?} != {b:?} (tol {tol})");
+    }
+}
+
+#[test]
+fn test_roll_free() {
+    let b = [0.0, 0.0, 2e-5];
+    // Boresight already on B: the reference keeps the current attitude.
+    for angle in [0.0_f64, 0.7, -2.4] {
+        let q_cur = [(angle / 2.0).cos(), 0.0, 0.0, (angle / 2.0).sin()];
+        let mut state = equatorial_state();
+        state[..4].copy_from_slice(&q_cur);
+        let r = reference_free(&state, b, [0.0; 3], MagneticFieldGoalMode::Along, Z);
+        assert_quat_close(r.0.unwrap(), q_cur, 1e-15);
+    }
+    // Rate is z x dz/dt in body axes: B along +Z turning toward +X at omega
+    // gives omega e_y. -B is antiparallel to body +Z: a half turn about +Y,
+    // q = [0, 0, 1, 0], and (-e_z) x (-omega e_x) = omega e_y is unchanged.
+    let omega = 2e-3;
+    let b_dot = [2e-5 * omega, 0.0, 0.0];
+    let state = equatorial_state();
+    let r = reference_free(&state, b, b_dot, MagneticFieldGoalMode::Along, Z);
+    assert_quat_close(r.0.unwrap(), [1.0, 0.0, 0.0, 0.0], 1e-15);
+    assert_close(r.1.unwrap(), [0.0, omega, 0.0], 1e-18);
+    let r = reference_free(&state, b, b_dot, MagneticFieldGoalMode::Against, Z);
+    assert_quat_close(r.0.unwrap(), [0.0, 0.0, 1.0, 0.0], 1e-15);
+    assert_close(r.1.unwrap(), [0.0, omega, 0.0], 1e-18);
+
+    // From a general attitude the boresight lands on the roll-fixed +Z.
+    let mut general = make_state([6.9e6, 1.2e6, -0.4e6], [-1.1e3, 6.8e3, 3.1e3]);
+    let qn = (0.81_f64 + 0.04 + 0.09 + 0.0625).sqrt();
+    general[..4].copy_from_slice(&[0.9 / qn, 0.2 / qn, -0.3 / qn, 0.25 / qn]);
+    let bg = [1.3e-5, -2.1e-5, 2.4e-5];
+    let bg_dot = [4e-8, 3e-8, -5e-8];
+    for mode in [
+        MagneticFieldGoalMode::Along,
+        MagneticFieldGoalMode::Against,
+        MagneticFieldGoalMode::Perpendicular,
+    ] {
+        let z = body_axes(reference(&general, bg, bg_dot, mode).0.unwrap())[2];
+        for bs in [Z, unit([0.3, -0.5, 0.8])] {
+            let r = reference_free(&general, bg, bg_dot, mode, bs);
+            assert_close(transpose_times(body_axes(r.0.unwrap()), bs), z, 1e-14);
+        }
+    }
 }
 
 fn check_frame(r: GoalReference, z: V3, x: V3) {
@@ -195,7 +263,16 @@ fn test_degenerate_cases() {
     assert_close(body_axes(r.0.unwrap())[2], expected, 1e-12);
 
     // Errors: zero field, zero or non-finite boresight, missing field model.
-    assert!(bfield_reference(&state, zero, zero, MagneticFieldGoalMode::Along, Z, MU).is_err());
+    assert!(bfield_reference(
+        &state,
+        zero,
+        zero,
+        MagneticFieldGoalMode::Along,
+        Z,
+        MU,
+        true
+    )
+    .is_err());
     assert!(BFieldGoal::with_boresight(Some([0.0, 0.0, 0.0])).is_err());
     assert!(PerpBFieldGoal::with_boresight(Some([f64::NAN, 0.0, 1.0])).is_err());
     let unbound = AntiBFieldGoal::with_boresight(None).unwrap();
@@ -276,6 +353,7 @@ fn test_custom_boresight() {
         MagneticFieldGoalMode::Along,
         boresight,
         MU,
+        true,
     )
     .unwrap();
     assert_close(body_axes(r.0.unwrap())[1], b_hat, 1e-14);
@@ -286,6 +364,7 @@ fn test_custom_boresight() {
         MagneticFieldGoalMode::Against,
         boresight,
         MU,
+        true,
     )
     .unwrap();
     assert_close(body_axes(r.0.unwrap())[1], scale(b_hat, -1.0), 1e-14);
@@ -371,13 +450,31 @@ fn test_field_model_rate() {
     ];
     for (goal, mode) in goals.iter() {
         assert!(goal.requires_magnetic_field());
+        // The default leaves roll free.
         let got = goal.reference(&state, JD, MU).unwrap();
-        let want = reference(&state, b_expected, b_dot_expected, *mode);
+        let want = reference_free(&state, b_expected, b_dot_expected, *mode, Z);
         let (qg, qw) = (got.0.unwrap(), want.0.unwrap());
         let qdot = qg[0] * qw[0] + qg[1] * qw[1] + qg[2] * qw[2] + qg[3] * qw[3];
         assert!((qdot.abs() - 1.0).abs() < 1e-14);
         assert_close(got.1.unwrap(), want.1.unwrap(), 1e-15);
     }
+    let fixed = PerpBFieldGoal::with_options(None, true).unwrap();
+    assert!(fixed.constrain_roll());
+    assert!(!PerpBFieldGoal::with_boresight(None)
+        .unwrap()
+        .constrain_roll());
+    fixed.bind_magnetic_field(&field);
+    let got = fixed.reference(&state, JD, MU).unwrap();
+    let want = reference(
+        &state,
+        b_expected,
+        b_dot_expected,
+        MagneticFieldGoalMode::Perpendicular,
+    );
+    let (qg, qw) = (got.0.unwrap(), want.0.unwrap());
+    let qdot = qg[0] * qw[0] + qg[1] * qw[1] + qg[2] * qw[2] + qg[3] * qw[3];
+    assert!((qdot.abs() - 1.0).abs() < 1e-14);
+    assert_close(got.1.unwrap(), want.1.unwrap(), 1e-15);
     // The default boresight is +Z.
     assert_eq!(BFieldGoal::with_boresight(None).unwrap().boresight(), Z);
     assert_eq!(

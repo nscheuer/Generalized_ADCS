@@ -9,8 +9,10 @@ namespace omni::hardware::goals {
 /// ``-B / |B|``.
 class AntiBFieldGoal final : public MagneticFieldGoal {
 public:
-  explicit AntiBFieldGoal(std::optional<Vector3> boresight = std::nullopt)
-      : MagneticFieldGoal(MagneticFieldGoalMode::Against, boresight) {}
+  explicit AntiBFieldGoal(std::optional<Vector3> boresight = std::nullopt,
+                          bool constrain_roll = false)
+      : MagneticFieldGoal(MagneticFieldGoalMode::Against, boresight,
+                          constrain_roll) {}
 };
 
 } // namespace omni::hardware::goals

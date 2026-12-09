@@ -8,7 +8,7 @@ $$\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}}^{-1} \otimes \mathbf{q}, \qq
 
 `BFieldGoal`, `AntiBFieldGoal` and `PerpBFieldGoal` point body +Z (or the
 `boresight` argument) along a direction built from the local field
-$\mathbf{B}$ of `environment.magnetic_field` (IGRF14 or CHAOS8) at the
+$\mathbf{B}$ of `environment.magnetic_field` (IGRF14, CHAOS8 or WMM) at the
 spacecraft:
 
 | Goal | Pointing direction |
@@ -17,20 +17,28 @@ spacecraft:
 | `AntiBFieldGoal` | $-\hat{\mathbf{B}}$ |
 | `PerpBFieldGoal` | $\hat{\mathbf{B}}\times\hat{\mathbf{v}}$ normalized; $\hat{\mathbf{B}}\times\mathbf{e}_x$, then $\hat{\mathbf{B}}\times\mathbf{e}_y$, when its norm is below $10^{-6}$ |
 
-Roll follows the `SunGoal` rule: body +X lies along the along-track direction
-projected normal to the pointing axis, or along the radial direction when the
-two are parallel. The reference rate is the exact body rate of this frame;
+Roll follows the `constrain_roll` flag of the orbit goals. With
+`constrain_roll=False` (the default) the reference is the shortest-arc rotation
+from the current attitude that puts the boresight on the pointing direction
+$\hat{\mathbf{z}}$, and the reference rate is
+$\hat{\mathbf{z}}\times\dot{\hat{\mathbf{z}}}$ in body axes. With
+`constrain_roll=True` the `SunGoal` rule fixes roll: body +X lies along the
+along-track direction projected normal to the pointing axis, or along the
+radial direction when the two are parallel, and the reference rate is the
+exact body rate of this frame. In both cases
 $\dot{\mathbf{B}}$ comes from a central difference of the field model over
 $\pm 1$ s along the two-body arc. A simulation with one of these goals and no
 field model stops at setup with a `ValueError`. A standalone
 `goal.reference(state, epoch_jd, runtime)` reads the model from
-`runtime.magnetic_kind` (1 IGRF14, 2 CHAOS8).
+`runtime.magnetic_kind` (1 IGRF14, 2 CHAOS8, 3 WMM).
 
 Differences from 0.2.2 (`BField_Goal`, `AntiBField_Goal`, `PerpBField_Goal`):
-those were vector goals with free roll and a zero reference rate (the
+those had free roll, as the default here does, and a zero reference rate (the
 perpendicular goal used the inertial orbital rate $\mathbf{r}\times\mathbf{v}/\|\mathbf{r}\|^2$);
-3.0 goals are full quaternions, so roll is fixed as above and the rate is the
-frame's own. The boresight is a body vector rather than a named boresight.
+here the rate is the turn rate of the pointing direction, because a zero rate
+makes the controller lag a target that turns at about twice the orbital rate.
+`constrain_roll=True` is new. The boresight is a body vector rather than a
+named boresight.
 
 ## API Reference
 

@@ -62,26 +62,3 @@ fn coefficients_from_py(py: Python<'_>, value: &PyAny) -> PyResult<Vec<Vec<f64>>
         .extract::<Vec<Vec<f64>>>()
         .map_err(Into::into)
 }
-
-#[pyclass(extends = MagneticFieldModel)]
-pub(super) struct WMM;
-
-#[pymethods]
-impl WMM {
-    #[new]
-    fn new() -> (Self, MagneticFieldModel) {
-        (Self, MagneticFieldModel)
-    }
-
-    fn field_inertial_tesla(&self, _position: &PyAny, _epoch_jd: f64) -> PyResult<()> {
-        Err(pyo3::exceptions::PyNotImplementedError::new_err(
-            "Choose a magnetic field model",
-        ))
-    }
-
-    fn field(&self, _position: &PyAny, _epoch_jd: f64) -> PyResult<()> {
-        Err(pyo3::exceptions::PyNotImplementedError::new_err(
-            "Choose a magnetic field model",
-        ))
-    }
-}

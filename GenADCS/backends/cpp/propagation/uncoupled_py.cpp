@@ -10,6 +10,7 @@
 #include "../hardware/ADCS_subsystem/controllers/wisniewski.hpp"
 #include "../hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.hpp"
 #include "../hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
+#include "../hardware/ADCS_subsystem/controllers/feedback/quaternionpd.hpp"
 #include "../hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/l2allocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/linftyallocator.hpp"
@@ -94,26 +95,30 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
   const auto boresight = [&]() {
     return obj.attr("_boresight").cast<Eigen::Vector3d>();
   };
+  const auto constrain_roll = [&]() {
+    return py::hasattr(obj, "constrain_roll") &&
+           obj.attr("constrain_roll").cast<bool>();
+  };
   if (tname == "NoGoal")
     return std::make_shared<g::NoGoal>();
   if (tname == "NadirGoal")
-    return std::make_shared<g::NadirGoal>(boresight());
+    return std::make_shared<g::NadirGoal>(boresight(), constrain_roll());
   if (tname == "ZenithGoal")
-    return std::make_shared<g::ZenithGoal>(boresight());
+    return std::make_shared<g::ZenithGoal>(boresight(), constrain_roll());
   if (tname == "AlongTrackGoal")
-    return std::make_shared<g::AlongTrackGoal>(boresight());
+    return std::make_shared<g::AlongTrackGoal>(boresight(), constrain_roll());
   if (tname == "CrossTrackGoal")
-    return std::make_shared<g::CrossTrackGoal>(boresight());
+    return std::make_shared<g::CrossTrackGoal>(boresight(), constrain_roll());
   if (tname == "VelocityGoal")
-    return std::make_shared<g::VelocityGoal>(boresight());
+    return std::make_shared<g::VelocityGoal>(boresight(), constrain_roll());
   if (tname == "SunGoal")
-    return std::make_shared<g::SunGoal>(boresight());
+    return std::make_shared<g::SunGoal>(boresight(), constrain_roll());
   if (tname == "BFieldGoal")
-    return std::make_shared<g::BFieldGoal>(boresight());
+    return std::make_shared<g::BFieldGoal>(boresight(), constrain_roll());
   if (tname == "AntiBFieldGoal")
-    return std::make_shared<g::AntiBFieldGoal>(boresight());
+    return std::make_shared<g::AntiBFieldGoal>(boresight(), constrain_roll());
   if (tname == "PerpBFieldGoal")
-    return std::make_shared<g::PerpBFieldGoal>(boresight());
+    return std::make_shared<g::PerpBFieldGoal>(boresight(), constrain_roll());
   if (tname == "QuaternionGoal") {
     return std::make_shared<g::QuaternionGoal>(
         obj.attr("quaternion").cast<Eigen::Vector4d>());
@@ -123,11 +128,20 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
         obj.attr("rate").cast<Eigen::Vector3d>());
   }
   if (tname == "VectorGoal") {
+    std::optional<g::Vector3> ir = std::nullopt;
+    py::object ir_obj = obj.attr("inertial_roll");
+    if (!ir_obj.is_none()) {
+      ir = ir_obj.cast<Eigen::Vector3d>();
+    }
+    std::optional<g::Vector3> br = std::nullopt;
+    py::object br_obj = obj.attr("body_roll");
+    if (!br_obj.is_none()) {
+      br = br_obj.cast<Eigen::Vector3d>();
+    }
     return std::make_shared<g::VectorGoal>(
         obj.attr("inertial_vector").cast<Eigen::Vector3d>(),
-        obj.attr("body_axis").cast<Eigen::Vector3d>(),
-        obj.attr("inertial_roll").cast<Eigen::Vector3d>(),
-        obj.attr("body_roll").cast<Eigen::Vector3d>());
+        obj.attr("body_axis").cast<Eigen::Vector3d>(), ir, br,
+        constrain_roll());
   }
   if (tname == "TwoVectorGoal") {
     Eigen::Matrix<double, 2, 3> iv;
@@ -174,6 +188,9 @@ goal_field_model(const std::vector<int> &goal_kinds,
   if (runtime.chaos) {
     return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.chaos.get());
   }
+  if (runtime.wmm) {
+    return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.wmm.get());
+  }
   if (runtime.magnetic_kind == 1) {
     return std::make_shared<omni::environment::IGRF14>();
   }
@@ -181,8 +198,11 @@ goal_field_model(const std::vector<int> &goal_kinds,
     return std::make_shared<omni::environment::CHAOS8>(
         runtime.magnetic_include_static);
   }
+  if (runtime.magnetic_kind == 3) {
+    return std::make_shared<omni::environment::WMM>();
+  }
   throw py::value_error("BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
-                        "environment.magnetic_field (IGRF14 or CHAOS8)");
+                        "environment.magnetic_field (IGRF14, CHAOS8 or WMM)");
 }
 
 std::shared_ptr<hardware::controllers::Controller>
@@ -225,9 +245,21 @@ extract_controller(const py::handle &obj) {
     const py::object ff_obj = obj.attr("feedforward");
     const py::object alloc_obj = obj.attr("allocator");
     const py::object desat_obj = obj.attr("desaturation");
-    auto fb = std::make_shared<c::MRPFeedbackLinearized>(
-        fb_obj.attr("kp").cast<Eigen::Matrix3d>(),
-        fb_obj.attr("kd").cast<Eigen::Matrix3d>());
+    const std::string fb_name =
+        py::str(py::type::handle_of(fb_obj).attr("__name__"))
+            .cast<std::string>();
+    std::shared_ptr<c::Feedback> fb;
+    if (fb_name == "MRPFeedbackLinearized") {
+      fb = std::make_shared<c::MRPFeedbackLinearized>(
+          fb_obj.attr("kp").cast<Eigen::Matrix3d>(),
+          fb_obj.attr("kd").cast<Eigen::Matrix3d>());
+    } else if (fb_name == "QuaternionPD") {
+      fb = std::make_shared<c::QuaternionPD>(
+          fb_obj.attr("kp").cast<Eigen::Matrix3d>(),
+          fb_obj.attr("kd").cast<Eigen::Matrix3d>());
+    } else {
+      throw py::type_error("unsupported Feedback: " + fb_name);
+    }
     auto ff = std::make_shared<c::Passthrough>();
     (void)ff_obj;
     std::shared_ptr<c::Allocator> alloc;

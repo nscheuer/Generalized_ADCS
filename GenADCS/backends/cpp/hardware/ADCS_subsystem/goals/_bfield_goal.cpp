@@ -15,14 +15,15 @@ namespace {
 constexpr double kSecondsPerDay = 86400.0;
 constexpr const char *kMissingModel =
     "BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
-    "environment.magnetic_field (IGRF14 or CHAOS8)";
+    "environment.magnetic_field (IGRF14, CHAOS8 or WMM)";
 
 } // namespace
 
 GoalReference bfield_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                                const Vector3 &b_eci, const Vector3 &b_dot_eci,
                                MagneticFieldGoalMode mode,
-                               const Vector3 &boresight, double mu) {
+                               const Vector3 &boresight, double mu,
+                               bool constrain_roll) {
   validate_reference_state(state);
   const Vector3 position = state.segment<3>(7);
   const Vector3 velocity = state.segment<3>(10);
@@ -74,7 +75,8 @@ GoalReference bfield_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
     x_raw = axes.radial;
     x_dot_raw = axes.radial_dot;
   }
-  return detail::frame_reference(z, z_dot, x_raw, x_dot_raw, boresight);
+  return detail::pointing_reference(state, z, z_dot, x_raw, x_dot_raw,
+                                    boresight, constrain_roll);
 }
 
 std::pair<Vector3, Vector3>
@@ -99,8 +101,10 @@ field_and_rate(const omni::environment::MagneticFieldModel &model,
 }
 
 MagneticFieldGoal::MagneticFieldGoal(MagneticFieldGoalMode mode,
-                                     std::optional<Vector3> boresight)
-    : mode_(mode), boresight_(detail::validate_boresight(boresight)) {}
+                                     std::optional<Vector3> boresight,
+                                     bool constrain_roll)
+    : mode_(mode), boresight_(detail::validate_boresight(boresight)),
+      constrain_roll_(constrain_roll) {}
 
 GoalReference
 MagneticFieldGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &state,
@@ -116,7 +120,8 @@ MagneticFieldGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &state,
   const auto [b, b_dot] =
       field_and_rate(*runtime.magnetic, state.segment<3>(7),
                      state.segment<3>(10), epoch_jd, runtime.mu);
-  return bfield_reference(state, b, b_dot, mode_, boresight_, runtime.mu);
+  return bfield_reference(state, b, b_dot, mode_, boresight_, runtime.mu,
+                          constrain_roll_);
 }
 
 } // namespace omni::hardware::goals

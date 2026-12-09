@@ -1,8 +1,9 @@
 // Native tests for BFieldGoal, AntiBFieldGoal and PerpBFieldGoal.
 //
 // Expected values are worked out by hand in this file: the pointing axis from
-// the field vector, body +X from the hand-projected along-track direction, and
-// the body rate from closed-form rotations of the reference frame.
+// the field vector, body +X from the hand-projected along-track direction
+// (roll fixed), the shortest-arc attitude from the current one (roll free),
+// and the body rate from closed-form rotations of the reference frame.
 #include "check.hpp"
 #include "environment/native_models.hpp"
 #include "hardware/ADCS_subsystem/goals/goals.hpp"
@@ -69,8 +70,10 @@ const Vec3 kBoresightZ(0.0, 0.0, 1.0);
 
 goals::GoalReference ref(const Eigen::VectorXd &state, const Vec3 &b,
                          const Vec3 &b_dot, MagneticFieldGoalMode mode,
-                         const Vec3 &boresight = kBoresightZ) {
-  return goals::bfield_reference(state, b, b_dot, mode, boresight, kMu);
+                         const Vec3 &boresight = kBoresightZ,
+                         bool constrain_roll = true) {
+  return goals::bfield_reference(state, b, b_dot, mode, boresight, kMu,
+                                 constrain_roll);
 }
 
 void check_frame(const goals::GoalReference &r, const Vec3 &z, const Vec3 &x,
@@ -209,6 +212,57 @@ void test_reference_rates() {
   CHECK(close(*a.second, Vec3(0.0, -nu, 0.0), 1e-16));
 }
 
+Eigen::Vector4d quat_about_z(double angle) {
+  return Eigen::Vector4d(std::cos(angle / 2.0), 0.0, 0.0,
+                         std::sin(angle / 2.0));
+}
+
+void test_roll_free() {
+  const Vec3 zero = Vec3::Zero();
+  const Vec3 b(0.0, 0.0, 2e-5);
+  // Boresight already on B: the reference keeps the current attitude.
+  for (const double angle : {0.0, 0.7, -2.4}) {
+    Eigen::VectorXd state = equatorial_state();
+    state.head<4>() = quat_about_z(angle);
+    const auto r =
+        ref(state, b, zero, MagneticFieldGoalMode::Along, kBoresightZ, false);
+    CHECK((*r.first - quat_about_z(angle)).cwiseAbs().maxCoeff() <= 1e-15);
+  }
+  // Rate is z x dz/dt in body axes: B along +Z turning toward +X at omega
+  // gives omega e_y. -B is antiparallel to body +Z: a half turn about +Y,
+  // q = [0, 0, 1, 0], and (-e_z) x (-omega e_x) = omega e_y is unchanged.
+  const double omega = 2e-3;
+  const Vec3 b_dot = 2e-5 * omega * Vec3::UnitX();
+  const Eigen::VectorXd state = equatorial_state();
+  auto r = ref(state, b, b_dot, MagneticFieldGoalMode::Along, kBoresightZ,
+               false);
+  CHECK((*r.first - Eigen::Vector4d(1.0, 0.0, 0.0, 0.0)).cwiseAbs().maxCoeff() <=
+        1e-15);
+  CHECK(close(*r.second, Vec3(0.0, omega, 0.0), 1e-18));
+  r = ref(state, b, b_dot, MagneticFieldGoalMode::Against, kBoresightZ, false);
+  CHECK((*r.first - Eigen::Vector4d(0.0, 0.0, 1.0, 0.0)).cwiseAbs().maxCoeff() <=
+        1e-15);
+  CHECK(close(*r.second, Vec3(0.0, omega, 0.0), 1e-18));
+
+  // From a general attitude the boresight lands on the roll-fixed +Z.
+  Eigen::VectorXd general =
+      make_state(Vec3(6.9e6, 1.2e6, -0.4e6), Vec3(-1.1e3, 6.8e3, 3.1e3));
+  general.head<4>() = Eigen::Vector4d(0.9, 0.2, -0.3, 0.25).normalized();
+  const Vec3 bg(1.3e-5, -2.1e-5, 2.4e-5);
+  const Vec3 bg_dot(4e-8, 3e-8, -5e-8);
+  for (const auto mode :
+       {MagneticFieldGoalMode::Along, MagneticFieldGoalMode::Against,
+        MagneticFieldGoalMode::Perpendicular}) {
+    const Vec3 z = body_axes(*ref(general, bg, bg_dot, mode).first)
+                       .row(2)
+                       .transpose();
+    for (const Vec3 &bs : {kBoresightZ, Vec3(0.3, -0.5, 0.8).normalized()}) {
+      const auto rf = ref(general, bg, bg_dot, mode, bs, false);
+      CHECK(close(body_axes(*rf.first).transpose() * bs, z, 1e-14));
+    }
+  }
+}
+
 void test_custom_boresight() {
   const Eigen::VectorXd state = equatorial_state();
   const Vec3 b(1e-5, 2e-5, -3e-5);
@@ -265,8 +319,20 @@ void test_field_model_rate() {
                {std::make_shared<goals::PerpBFieldGoal>(),
                 MagneticFieldGoalMode::Perpendicular}};
   for (const auto &[goal, mode] : cases) {
+    // The default leaves roll free.
     const auto got = goal->reference(state, kJd, rt);
-    const auto want = ref(state, b_expected, b_dot_expected, mode);
+    const auto want =
+        ref(state, b_expected, b_dot_expected, mode, kBoresightZ, false);
+    CHECK(std::abs(std::abs(got.first->dot(*want.first)) - 1.0) < 1e-14);
+    CHECK(close(*got.second, *want.second, 1e-15));
+  }
+  {
+    const goals::PerpBFieldGoal fixed(std::nullopt, true);
+    CHECK(fixed.constrain_roll());
+    CHECK(!goals::PerpBFieldGoal().constrain_roll());
+    const auto got = fixed.reference(state, kJd, rt);
+    const auto want = ref(state, b_expected, b_dot_expected,
+                          MagneticFieldGoalMode::Perpendicular);
     CHECK(std::abs(std::abs(got.first->dot(*want.first)) - 1.0) < 1e-14);
     CHECK(close(*got.second, *want.second, 1e-15));
   }
@@ -318,6 +384,7 @@ int main() {
     test_degenerate_cases();
     test_reference_rates();
     test_custom_boresight();
+    test_roll_free();
     test_field_model_rate();
     test_state_machine_compilation();
   } catch (const std::exception &e) {

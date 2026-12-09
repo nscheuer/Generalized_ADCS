@@ -39,6 +39,14 @@ GoalReference frame_reference(const Vector3 &z, const Vector3 &z_dot,
                               const Vector3 &x_raw, const Vector3 &x_dot_raw,
                               const Vector3 &boresight);
 
+/// Reference for pointing ``boresight`` along ``z``. With ``constrain_roll``
+/// it is ``frame_reference``; without, the shortest-arc rotation from the
+/// current attitude in ``state`` with rate ``z x z_dot`` in body axes.
+GoalReference pointing_reference(const Eigen::Ref<const Eigen::VectorXd> &state,
+                                 const Vector3 &z, const Vector3 &z_dot,
+                                 const Vector3 &x_raw, const Vector3 &x_dot_raw,
+                                 const Vector3 &boresight, bool constrain_roll);
+
 } // namespace detail
 
 enum class OrbitGoalMode {
@@ -56,13 +64,18 @@ public:
                           double epoch_jd,
                           const GoalRuntime &runtime = {}) const override;
 
+  const Vector3 &boresight() const { return boresight_; }
+  bool constrain_roll() const { return constrain_roll_; }
+
 protected:
   explicit OrbitGoal(OrbitGoalMode mode,
-                     std::optional<Vector3> boresight = std::nullopt);
+                     std::optional<Vector3> boresight = std::nullopt,
+                     bool constrain_roll = false);
 
 private:
   OrbitGoalMode mode_;
   Vector3 boresight_;
+  bool constrain_roll_;
 };
 
 } // namespace omni::hardware::goals

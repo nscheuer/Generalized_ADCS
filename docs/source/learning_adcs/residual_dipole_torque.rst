@@ -51,13 +51,13 @@ Torque and rate
 
 Over these 900 s (one sixth of an orbit) the field strength is 21.0 to
 23.7 µT; over a full equatorial orbit it reaches about 33 µT. The torque
-starts at 209 nN m and peaks at 211 nN m; its :math:`x` component is always
+starts at 209 nN·m and peaks at 211 nN·m; its :math:`x` component is always
 zero, because :math:`\mathbf m \times \mathbf B` is perpendicular to the
 dipole.
 
 The torque swings the dipole toward the field, like a compass needle. In this
 run the angle between :math:`\mathbf m` and :math:`\mathbf B` falls from 100°
-at the start to 18° at 840 s, and the torque falls from 209 to 74 nN m. There
+at the start to 18° at 840 s, and the torque falls from 209 to 74 nN·m. There
 is no damping, and the field direction turns along the orbit, so the motion
 does not settle. After 900 s the body rate is 0.31 °/s.
 

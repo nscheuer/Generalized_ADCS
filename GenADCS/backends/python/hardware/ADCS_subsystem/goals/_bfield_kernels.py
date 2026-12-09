@@ -9,11 +9,14 @@ from the local geomagnetic field ``B`` in the inertial frame:
   ``B_hat x e_x`` and then ``B_hat x e_y`` when the cross product norm is below
   ``1e-6`` (the v0.2.2 rule).
 
-Roll follows the SunGoal rule: body +X lies along the orbital along-track
-direction projected normal to ``z``, or along the radial direction when the
-two are parallel. The body rate is the exact rate of that reference frame. Its
-``dB/dt`` comes from a central difference of the field model over
-``FIELD_RATE_STEP_S`` seconds along the two-body arc.
+Roll follows the orbit goals' ``constrain_roll`` rule. When False (the
+default), the shortest-arc rotation from the current attitude aligns the
+boresight and the reference rate is the turn rate of ``z``. When True, body +X
+lies along the orbital along-track direction projected normal to ``z``, or
+along the radial direction when the two are parallel (the SunGoal rule), and
+the body rate is the exact rate of that frame. ``dB/dt`` comes from a central
+difference of the field model over ``FIELD_RATE_STEP_S`` seconds along the
+two-body arc.
 """
 
 from __future__ import annotations
@@ -27,8 +30,11 @@ from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 impo
 from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
     igrf14_field_inertial_tesla,
 )
+from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
+    wmm_field_inertial_tesla,
+)
 
-from ._orbital_kernels import _frame_reference, _orbit_axes, _unit_rate
+from ._orbital_kernels import _orbit_axes, _pointing_reference, _unit_rate
 
 #: Half-width in seconds of the central difference that gives ``dB/dt``.
 FIELD_RATE_STEP_S = 1.0
@@ -39,7 +45,7 @@ _SECONDS_PER_DAY = 86400.0
 
 
 @njit(cache=True)
-def _bfield_reference(state, b_eci, b_dot_eci, mode, boresight, mu):
+def _bfield_reference(state, b_eci, b_dot_eci, mode, boresight, mu, constrain_roll=False):
     """Reference for a given inertial field ``b_eci`` [T] and its rate [T/s].
 
     ``mode`` is 0 (along B), 1 (against B) or 2 (perpendicular to B and the
@@ -75,12 +81,14 @@ def _bfield_reference(state, b_eci, b_dot_eci, mode, boresight, mu):
     x_raw, x_dot_raw = tangent, tangent_dot
     if np.linalg.norm(x_raw - np.dot(x_raw, z) * z) < 1e-10:
         x_raw, x_dot_raw = radial, radial_dot
-    return _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight)
+    return _pointing_reference(
+        state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll
+    )
 
 
 @njit(cache=True)
 def _runtime_field(position, epoch_jd, runtime):
-    """Evaluate the simulation's field model (IGRF-14 or CHAOS-8) in ECI."""
+    """Evaluate the simulation's field model (IGRF-14, CHAOS-8 or WMM) in ECI."""
     if runtime.magnetic_kind == 1:
         return igrf14_field_inertial_tesla(
             position,
@@ -100,13 +108,21 @@ def _runtime_field(position, epoch_jd, runtime):
             runtime.magnetic_static_h,
             runtime.magnetic_include_static,
         )
+    if runtime.magnetic_kind == 3:
+        return wmm_field_inertial_tesla(
+            position,
+            epoch_jd,
+            runtime.magnetic_times[0],
+            runtime.magnetic_g,
+            runtime.magnetic_h,
+        )
     raise ValueError(
-        "magnetic field goals require environment.magnetic_field (IGRF14 or CHAOS8)"
+        "magnetic field goals require environment.magnetic_field (IGRF14, CHAOS8 or WMM)"
     )
 
 
 @njit(cache=True)
-def _bfield_goal(state, epoch_jd, runtime, mode, boresight):
+def _bfield_goal(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
     """Model-driven reference: B and its central-difference rate, then frame."""
     position = state[7:10]
     velocity = state[10:13]
@@ -122,19 +138,21 @@ def _bfield_goal(state, epoch_jd, runtime, mode, boresight):
     b_plus = _runtime_field(position + step + bend, epoch_jd + dt_days, runtime)
     b_minus = _runtime_field(position - step + bend, epoch_jd - dt_days, runtime)
     b_dot = (b_plus - b_minus) / (2.0 * h)
-    return _bfield_reference(state, b, b_dot, mode, boresight, runtime.mu)
+    return _bfield_reference(
+        state, b, b_dot, mode, boresight, runtime.mu, constrain_roll
+    )
 
 
 @njit(cache=True)
-def _bfield(state, epoch_jd, runtime, boresight):
-    return _bfield_goal(state, epoch_jd, runtime, 0, boresight)
+def _bfield(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _bfield_goal(state, epoch_jd, runtime, 0, boresight, constrain_roll)
 
 
 @njit(cache=True)
-def _anti_bfield(state, epoch_jd, runtime, boresight):
-    return _bfield_goal(state, epoch_jd, runtime, 1, boresight)
+def _anti_bfield(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _bfield_goal(state, epoch_jd, runtime, 1, boresight, constrain_roll)
 
 
 @njit(cache=True)
-def _perp_bfield(state, epoch_jd, runtime, boresight):
-    return _bfield_goal(state, epoch_jd, runtime, 2, boresight)
+def _perp_bfield(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _bfield_goal(state, epoch_jd, runtime, 2, boresight, constrain_roll)

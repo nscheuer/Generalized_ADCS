@@ -10,8 +10,8 @@ class AntiBFieldGoal(MagneticFieldGoal):
     The pointing direction is :math:`-\hat{\mathbf{B}}`. Roll, reference rate
     and the field model are as for :class:`BFieldGoal`.
 
-    Differs from 0.2.2: ``AntiBField_Goal`` left roll free and used a zero
-    reference rate.
+    Differs from 0.2.2: ``AntiBField_Goal`` used a zero reference rate, for
+    the reason given in :class:`BFieldGoal`.
     """
 
     kernel = staticmethod(_anti_bfield)

@@ -20,10 +20,10 @@ class PerpBFieldGoal(MagneticFieldGoal):
     :math:`\hat{\mathbf{B}} \times \mathbf{e}_y` (as in 0.2.2). Roll and the
     field model are as for :class:`BFieldGoal`.
 
-    Differs from 0.2.2: ``PerpBField_Goal`` left roll free and used the
-    inertial orbital rate :math:`\mathbf{r}\times\mathbf{v}/\|\mathbf{r}\|^2`
-    as an approximate reference rate; this goal returns the exact body rate
-    of its reference frame.
+    Differs from 0.2.2: ``PerpBField_Goal`` used the inertial orbital rate
+    :math:`\mathbf{r}\times\mathbf{v}/\|\mathbf{r}\|^2` as an approximate
+    reference rate; this goal returns the turn rate of its pointing direction
+    (or, with ``constrain_roll=True``, the exact body rate of its frame).
     """
 
     kernel = staticmethod(_perp_bfield)

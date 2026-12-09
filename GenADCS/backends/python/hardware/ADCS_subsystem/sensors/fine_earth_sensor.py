@@ -15,7 +15,13 @@ from .sensor import advance_sensor_bias
 
 
 class FineEarthSensor:
-    """Two-axis angular Earth sensor; angles and FOV limits are in radians."""
+    """Two-axis angular Earth sensor.
+
+    In sensor axes (+z along the boresight) it reports
+    ``alpha = atan2(e_x, e_z)`` and ``beta = atan2(e_y, e_z)`` for the nadir
+    direction ``e`` (toward the Earth's center); both are zero with the Earth's
+    center on the boresight. Angles and FOV limits are in radians.
+    """
 
     def __init__(
         self,

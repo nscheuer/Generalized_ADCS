@@ -269,13 +269,14 @@ pub struct PyVectorGoal {
 #[pymethods]
 impl PyVectorGoal {
     #[new]
-    #[pyo3(signature = (inertial_vector, body_axis=None, *, inertial_roll=None, body_roll=None))]
+    #[pyo3(signature = (inertial_vector, body_axis=None, *, inertial_roll=None, body_roll=None, constrain_roll=false))]
     fn new(
         py: Python<'_>,
         inertial_vector: &PyAny,
         body_axis: Option<&PyAny>,
         inertial_roll: Option<&PyAny>,
         body_roll: Option<&PyAny>,
+        constrain_roll: bool,
     ) -> PyResult<(Self, PyGoal)> {
         let iv = extract_vec::<3>(
             py,
@@ -291,7 +292,8 @@ impl PyVectorGoal {
         let br = body_roll
             .map(|v| extract_vec::<3>(py, v, "body_roll must be a finite 3-element vector"))
             .transpose()?;
-        let inner = NativeVectorGoal::new(iv, ba, ir, br).map_err(PyValueError::new_err)?;
+        let inner = NativeVectorGoal::new(iv, ba, ir, br, constrain_roll)
+            .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
     }
 
@@ -306,13 +308,20 @@ impl PyVectorGoal {
     }
 
     #[getter]
-    fn inertial_roll(&self, py: Python<'_>) -> PyObject {
-        self.inner.inertial_roll.to_pyarray(py).into_py(py)
+    fn inertial_roll(&self, py: Python<'_>) -> Option<PyObject> {
+        self.inner
+            .inertial_roll
+            .map(|v| v.to_pyarray(py).into_py(py))
     }
 
     #[getter]
-    fn body_roll(&self, py: Python<'_>) -> PyObject {
-        self.inner.body_roll.to_pyarray(py).into_py(py)
+    fn body_roll(&self, py: Python<'_>) -> Option<PyObject> {
+        self.inner.body_roll.map(|v| v.to_pyarray(py).into_py(py))
+    }
+
+    #[getter]
+    fn constrain_roll(&self) -> bool {
+        self.inner.constrain_roll
     }
 
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
@@ -410,8 +419,12 @@ macro_rules! define_py_simple_orbit_goal {
         #[pymethods]
         impl $py_name {
             #[new]
-            #[pyo3(signature = (boresight=None))]
-            fn new(py: Python<'_>, boresight: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
+            #[pyo3(signature = (boresight=None, constrain_roll=false))]
+            fn new(
+                py: Python<'_>,
+                boresight: Option<&PyAny>,
+                constrain_roll: bool,
+            ) -> PyResult<(Self, PyGoal)> {
                 let b = match boresight {
                     Some(val) => Some(extract_vec::<3>(
                         py,
@@ -420,7 +433,7 @@ macro_rules! define_py_simple_orbit_goal {
                     )?),
                     None => None,
                 };
-                let inner = $native_name::with_boresight(b)
+                let inner = $native_name::with_options(b, constrain_roll)
                     .map_err(pyo3::exceptions::PyValueError::new_err)?;
                 Ok((Self { inner }, PyGoal))
             }
@@ -428,6 +441,11 @@ macro_rules! define_py_simple_orbit_goal {
             #[getter]
             fn _boresight(&self, py: Python<'_>) -> PyObject {
                 self.inner.boresight().to_pyarray(py).into_py(py)
+            }
+
+            #[getter]
+            fn constrain_roll(&self) -> bool {
+                self.inner.constrain_roll()
             }
 
             #[pyo3(signature = (state, epoch_jd, runtime=None))]
@@ -469,8 +487,12 @@ pub struct PySunGoal {
 #[pymethods]
 impl PySunGoal {
     #[new]
-    #[pyo3(signature = (boresight=None))]
-    fn new(py: Python<'_>, boresight: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
+    #[pyo3(signature = (boresight=None, constrain_roll=false))]
+    fn new(
+        py: Python<'_>,
+        boresight: Option<&PyAny>,
+        constrain_roll: bool,
+    ) -> PyResult<(Self, PyGoal)> {
         let b = match boresight {
             Some(val) => Some(extract_vec::<3>(
                 py,
@@ -480,7 +502,7 @@ impl PySunGoal {
             None => None,
         };
         let eph = default_ephemeris(py)?;
-        let inner = NativeSunGoal::from_ephemeris_with_boresight(eph, b)
+        let inner = NativeSunGoal::from_ephemeris_with_options(eph, b, constrain_roll)
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
     }
@@ -488,6 +510,11 @@ impl PySunGoal {
     #[getter]
     fn _boresight(&self, py: Python<'_>) -> PyObject {
         self.inner.boresight().to_pyarray(py).into_py(py)
+    }
+
+    #[getter]
+    fn constrain_roll(&self) -> bool {
+        self.inner.constrain_roll()
     }
 
     #[pyo3(signature = (state, epoch_jd, runtime=None))]
@@ -559,8 +586,12 @@ macro_rules! define_py_magnetic_field_goal {
         #[pymethods]
         impl $py_name {
             #[new]
-            #[pyo3(signature = (boresight=None))]
-            fn new(py: Python<'_>, boresight: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
+            #[pyo3(signature = (boresight=None, constrain_roll=false))]
+            fn new(
+                py: Python<'_>,
+                boresight: Option<&PyAny>,
+                constrain_roll: bool,
+            ) -> PyResult<(Self, PyGoal)> {
                 let b = match boresight {
                     Some(val) => Some(extract_vec::<3>(
                         py,
@@ -569,7 +600,7 @@ macro_rules! define_py_magnetic_field_goal {
                     )?),
                     None => None,
                 };
-                let inner = $native_name::with_boresight(b)
+                let inner = $native_name::with_options(b, constrain_roll)
                     .map_err(pyo3::exceptions::PyValueError::new_err)?;
                 Ok((Self { inner }, PyGoal))
             }
@@ -579,8 +610,13 @@ macro_rules! define_py_magnetic_field_goal {
                 self.inner.boresight().to_pyarray(py).into_py(py)
             }
 
+            #[getter]
+            fn constrain_roll(&self) -> bool {
+                self.inner.constrain_roll()
+            }
+
             /// Reference from the field model named by `runtime.magnetic_kind`
-            /// (1 IGRF14, 2 CHAOS8).
+            /// (1 IGRF14, 2 CHAOS8, 3 WMM).
             #[pyo3(signature = (state, epoch_jd, runtime=None))]
             fn reference(
                 &self,

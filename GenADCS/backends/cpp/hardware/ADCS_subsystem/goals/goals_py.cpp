@@ -74,12 +74,14 @@ goals::GoalRuntime to_runtime(const py::handle &runtime) {
 }
 
 // Shared field models for standalone magnetic-field goal references, built
-// once per process from the runtime's magnetic_kind (1 IGRF14, 2 CHAOS8).
+// once per process from the runtime's magnetic_kind (1 IGRF14, 2 CHAOS8,
+// 3 WMM).
 std::shared_ptr<const omni::environment::MagneticFieldModel>
 shared_field_model(int kind, bool include_static) {
   static std::mutex lock;
   static std::shared_ptr<const omni::environment::MagneticFieldModel> igrf;
   static std::shared_ptr<const omni::environment::MagneticFieldModel> chaos[2];
+  static std::shared_ptr<const omni::environment::MagneticFieldModel> wmm;
   const std::lock_guard<std::mutex> guard(lock);
   if (kind == 1) {
     if (!igrf) {
@@ -93,6 +95,12 @@ shared_field_model(int kind, bool include_static) {
       model = std::make_shared<omni::environment::CHAOS8>(include_static);
     }
     return model;
+  }
+  if (kind == 3) {
+    if (!wmm) {
+      wmm = std::make_shared<omni::environment::WMM>();
+    }
+    return wmm;
   }
   return nullptr;
 }
@@ -191,21 +199,30 @@ void bind_goals(py::module_ &module) {
   py::class_<goals::VectorGoal, goals::Goal,
              std::shared_ptr<goals::VectorGoal>>(module, "VectorGoal")
       .def(py::init([](py::object inertial_vector, py::object body_axis,
-                       py::object inertial_roll, py::object body_roll) {
+                       py::object inertial_roll, py::object body_roll,
+                       bool constrain_roll) {
+             std::optional<goals::Vector3> ir = std::nullopt;
+             if (!inertial_roll.is_none()) {
+               ir = to_vec3(inertial_roll,
+                            "inertial_roll must be a finite 3-element vector");
+             }
+             std::optional<goals::Vector3> br = std::nullopt;
+             if (!body_roll.is_none()) {
+               br = to_vec3(body_roll,
+                            "body_roll must be a finite 3-element vector");
+             }
              return goals::VectorGoal(
                  to_vec3(inertial_vector,
                          "inertial_vector must be a finite 3-element vector"),
                  to_vec3(body_axis,
                          "body_axis must be a finite 3-element vector"),
-                 to_vec3(inertial_roll,
-                         "inertial_roll must be a finite 3-element vector"),
-                 to_vec3(body_roll,
-                         "body_roll must be a finite 3-element vector"));
+                 ir, br, constrain_roll);
            }),
            py::arg("inertial_vector"),
            py::arg("body_axis") = py::make_tuple(0.0, 0.0, 1.0), py::kw_only(),
-           py::arg("inertial_roll") = py::make_tuple(1.0, 0.0, 0.0),
-           py::arg("body_roll") = py::make_tuple(1.0, 0.0, 0.0))
+           py::arg("inertial_roll") = py::none(),
+           py::arg("body_roll") = py::none(),
+           py::arg("constrain_roll") = false)
       .def_property_readonly("inertial_vector",
                              [](const goals::VectorGoal &self) {
                                return to_numpy(self.inertial_vector());
@@ -214,13 +231,24 @@ void bind_goals(py::module_ &module) {
                              [](const goals::VectorGoal &self) {
                                return to_numpy(self.body_axis());
                              })
-      .def_property_readonly("inertial_roll",
-                             [](const goals::VectorGoal &self) {
-                               return to_numpy(self.inertial_roll());
-                             })
-      .def_property_readonly("body_roll", [](const goals::VectorGoal &self) {
-        return to_numpy(self.body_roll());
-      });
+      .def_property_readonly(
+          "inertial_roll",
+          [](const goals::VectorGoal &self) -> py::object {
+            if (!self.inertial_roll().has_value()) {
+              return py::none();
+            }
+            return to_numpy(*self.inertial_roll());
+          })
+      .def_property_readonly(
+          "body_roll",
+          [](const goals::VectorGoal &self) -> py::object {
+            if (!self.body_roll().has_value()) {
+              return py::none();
+            }
+            return to_numpy(*self.body_roll());
+          })
+      .def_property_readonly("constrain_roll",
+                             &goals::VectorGoal::constrain_roll);
 
   py::class_<goals::TwoVectorGoal, goals::Goal,
              std::shared_ptr<goals::TwoVectorGoal>>(module, "TwoVectorGoal")
@@ -249,37 +277,49 @@ void bind_goals(py::module_ &module) {
                              });
 
   py::class_<goals::OrbitGoal, goals::Goal, std::shared_ptr<goals::OrbitGoal>>(
-      module, "OrbitGoal");
+      module, "OrbitGoal")
+      .def_property_readonly("_boresight",
+                             [](const goals::OrbitGoal &self) {
+                               return to_numpy(self.boresight());
+                             })
+      .def_property_readonly("constrain_roll",
+                             &goals::OrbitGoal::constrain_roll);
 
   py::class_<goals::NadirGoal, goals::OrbitGoal,
              std::shared_ptr<goals::NadirGoal>>(module, "NadirGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::ZenithGoal, goals::OrbitGoal,
              std::shared_ptr<goals::ZenithGoal>>(module, "ZenithGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::AlongTrackGoal, goals::OrbitGoal,
              std::shared_ptr<goals::AlongTrackGoal>>(module, "AlongTrackGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::CrossTrackGoal, goals::OrbitGoal,
              std::shared_ptr<goals::CrossTrackGoal>>(module, "CrossTrackGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::VelocityGoal, goals::OrbitGoal,
              std::shared_ptr<goals::VelocityGoal>>(module, "VelocityGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::SunGoal, goals::OrbitGoal,
              std::shared_ptr<goals::SunGoal>>(module, "SunGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::MagneticFieldGoal, goals::Goal,
              std::shared_ptr<goals::MagneticFieldGoal>>(module,
@@ -287,22 +327,27 @@ void bind_goals(py::module_ &module) {
       .def_property_readonly("_boresight",
                              [](const goals::MagneticFieldGoal &self) {
                                return to_numpy(self.boresight());
-                             });
+                             })
+      .def_property_readonly("constrain_roll",
+                             &goals::MagneticFieldGoal::constrain_roll);
 
   py::class_<goals::BFieldGoal, goals::MagneticFieldGoal,
              std::shared_ptr<goals::BFieldGoal>>(module, "BFieldGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::AntiBFieldGoal, goals::MagneticFieldGoal,
              std::shared_ptr<goals::AntiBFieldGoal>>(module, "AntiBFieldGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::PerpBFieldGoal, goals::MagneticFieldGoal,
              std::shared_ptr<goals::PerpBFieldGoal>>(module, "PerpBFieldGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>>(),
-           py::arg("boresight") = std::nullopt);
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
 
   py::class_<goals::CoordinateGoal, goals::Goal,
              std::shared_ptr<goals::CoordinateGoal>>(module, "CoordinateGoal")

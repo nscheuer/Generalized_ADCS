@@ -7,10 +7,13 @@ another backend:
   (``B`` at the spacecraft, ``dB/dt`` from a +-1 s central difference along the
   two-body arc).
 - The frame is written out in NumPy: body +Z along ``B_hat``, ``-B_hat`` or
-  ``unit(B_hat x v_hat)`` (0.2.2 fallbacks), body +X the along-track direction
-  projected normal to +Z (radial when parallel).
-- The body rate is ``-dC/dt C^T`` from a finite difference of that NumPy frame
-  along the arc with ``B(t) = B + dB/dt t``.
+  ``unit(B_hat x v_hat)`` (0.2.2 fallbacks). With ``constrain_roll=True`` body
+  +X is the along-track direction projected normal to +Z (radial when
+  parallel) and the body rate is ``-dC/dt C^T`` from a finite difference of
+  that frame along the arc with ``B(t) = B + dB/dt t``.
+- With ``constrain_roll=False`` (the default) the attitude is the shortest-arc
+  rotation from the current one, written out as an axis-angle in NumPy, and the
+  rate is ``z x dz/dt`` (finite difference of ``z``) in body axes.
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ from GenADCS import (
     State,
     simulate,
 )
-from GenADCS.backends.python.environment import CHAOS8, IGRF14
+from GenADCS.backends.python.environment import CHAOS8, IGRF14, WMM
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
@@ -142,11 +145,30 @@ def _hand_frame(mode: int, r: np.ndarray, v: np.ndarray, b: np.ndarray) -> np.nd
     return np.vstack([x, np.cross(z, x), z])
 
 
-def _field_and_rate(model: Any, r: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _hand_z(mode: int, r, v, b) -> np.ndarray:
+    return _hand_frame(mode, r, v, b)[2]
+
+
+def _hand_shortest_arc(q_cur: np.ndarray, z: np.ndarray, boresight: np.ndarray) -> np.ndarray:
+    """Body axes after the smallest rotation that takes ``boresight`` onto ``z``."""
+    c_cur = _body_axes(q_cur)
+    u = c_cur @ z  # target in current body axes
+    axis = np.cross(boresight, u)
+    angle = np.arctan2(np.linalg.norm(axis), boresight @ u)
+    k = axis / np.linalg.norm(axis)
+    kx = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    rot = np.eye(3) + np.sin(angle) * kx + (1.0 - np.cos(angle)) * kx @ kx
+    # rot turns boresight onto u in body axes; the new body axes are rot^T applied.
+    return rot.T @ c_cur
+
+
+def _field_and_rate(
+    model: Any, r: np.ndarray, v: np.ndarray, jd: float = JD
+) -> tuple[np.ndarray, np.ndarray]:
     a = -MU * r / np.linalg.norm(r) ** 3
-    b = np.asarray(model.field_inertial_tesla(r, JD))
-    b_plus = np.asarray(model.field_inertial_tesla(r + v + 0.5 * a, JD + 1.0 / 86400.0))
-    b_minus = np.asarray(model.field_inertial_tesla(r - v + 0.5 * a, JD - 1.0 / 86400.0))
+    b = np.asarray(model.field_inertial_tesla(r, jd))
+    b_plus = np.asarray(model.field_inertial_tesla(r + v + 0.5 * a, jd + 1.0 / 86400.0))
+    b_minus = np.asarray(model.field_inertial_tesla(r - v + 0.5 * a, jd - 1.0 / 86400.0))
     return b, (b_plus - b_minus) / 2.0
 
 
@@ -176,6 +198,8 @@ def test_exports_and_aliases(backend: str) -> None:
         np.testing.assert_allclose(
             getattr(mod, name)(boresight=[0.0, 2.0, 0.0])._boresight, [0.0, 1.0, 0.0]
         )
+        assert getattr(mod, name)().constrain_roll is False
+        assert getattr(mod, name)(constrain_roll=True).constrain_roll is True
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -187,16 +211,45 @@ def test_reference_matches_hand_frame(
     state = STATES[state_index]
     r, v = state[7:10], state[10:13]
     b, b_dot = _field_and_rate(_igrf(backend), r, v)
-    q, w = getattr(_goals(backend), goal_name)().reference(state, JD, runtime)
+    cls = getattr(_goals(backend), goal_name)
+    q, w = cls(constrain_roll=True).reference(state, JD, runtime)
     np.testing.assert_allclose(_body_axes(q), _hand_frame(mode, r, v, b), rtol=0, atol=1e-12)
     np.testing.assert_allclose(w, _hand_rate(mode, r, v, b, b_dot), rtol=0, atol=1e-9)
     assert np.linalg.norm(w) > 1e-4
 
     # Custom boresight: C(q)^T [0, 1, 0] is the pointing direction.
-    q_b, _ = getattr(_goals(backend), goal_name)(boresight=[0.0, 1.0, 0.0]).reference(
+    q_b, _ = cls(boresight=[0.0, 1.0, 0.0], constrain_roll=True).reference(
         state, JD, runtime
     )
     np.testing.assert_allclose(_body_axes(q_b)[1], _hand_frame(mode, r, v, b)[2], rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("goal_name,mode", GOALS)
+@pytest.mark.parametrize("boresight", [(0.0, 0.0, 1.0), (0.0, 0.6, 0.8)])
+def test_roll_free_reference_is_shortest_arc(
+    backend: str, goal_name: str, mode: int, boresight, runtime: _Runtime
+) -> None:
+    state = STATES[0].copy()
+    state[:4] = _unit(np.array([0.9, 0.2, -0.3, 0.25]))
+    r, v = state[7:10], state[10:13]
+    b, b_dot = _field_and_rate(_igrf(backend), r, v)
+    bs = np.asarray(boresight)
+    q, w = getattr(_goals(backend), goal_name)(boresight=bs).reference(state, JD, runtime)
+    z = _hand_z(mode, r, v, b)
+    expected = _hand_shortest_arc(state[:4], z, bs)
+    np.testing.assert_allclose(_body_axes(q), expected, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(_body_axes(q).T @ bs, z, rtol=0, atol=1e-12)
+
+    a = -MU * r / np.linalg.norm(r) ** 3
+    dt = 1e-2
+
+    def z_at(s: float) -> np.ndarray:
+        return _hand_z(mode, r + v * s + 0.5 * a * s * s, v + a * s, b + b_dot * s)
+
+    z_dot = (z_at(dt) - z_at(-dt)) / (2.0 * dt)
+    np.testing.assert_allclose(w, expected @ np.cross(z, z_dot), rtol=0, atol=1e-9)
+    assert np.linalg.norm(w) > 1e-4
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -220,9 +273,27 @@ def test_chaos8_runtime_uses_chaos8(backend: str, include_static: bool) -> None:
     state = STATES[0]
     r, v = state[7:10], state[10:13]
     b, b_dot = _field_and_rate(model, r, v)
-    q, w = _goals(backend).PerpBFieldGoal().reference(state, JD, runtime)
+    q, w = _goals(backend).PerpBFieldGoal(constrain_roll=True).reference(state, JD, runtime)
     np.testing.assert_allclose(_body_axes(q), _hand_frame(2, r, v, b), rtol=0, atol=1e-12)
     np.testing.assert_allclose(w, _hand_rate(2, r, v, b, b_dot), rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_wmm_runtime_uses_wmm(backend: str) -> None:
+    """``magnetic_kind == 3`` selects WMM2025 (valid 2025-2029)."""
+    py_model = WMM()
+    runtime = _Runtime(
+        MU, 3, py_model._epochs, py_model._g, py_model._h,
+        np.empty((0, 0)), np.empty((0, 0)), False,
+    )
+    model = import_module(f"GenADCS.backends.{backend}.environment").WMM()
+    jd = 2_461_000.5
+    state = STATES[0]
+    r, v = state[7:10], state[10:13]
+    b, b_dot = _field_and_rate(model, r, v, jd)
+    q, w = _goals(backend).BFieldGoal(constrain_roll=True).reference(state, jd, runtime)
+    np.testing.assert_allclose(_body_axes(q), _hand_frame(0, r, v, b), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(w, _hand_rate(0, r, v, b, b_dot), rtol=0, atol=1e-9)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
