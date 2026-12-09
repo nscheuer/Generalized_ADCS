@@ -242,8 +242,13 @@ void bind_goals(py::module_ &module) {
 
   py::class_<goals::CoordinateGoal, goals::Goal,
              std::shared_ptr<goals::CoordinateGoal>>(module, "CoordinateGoal")
-      .def(py::init<double, double, double>(), py::arg("lat"), py::arg("lon"),
-           py::arg("alt") = 0.0)
+      .def(py::init<double, double, double, std::optional<Eigen::Vector3d>>(),
+           py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
+           py::arg("boresight") = std::nullopt)
+      .def_property_readonly("_boresight",
+                             [](const goals::CoordinateGoal &self) {
+                               return to_numpy(self.boresight());
+                             })
       .def_property_readonly("lat_deg", &goals::CoordinateGoal::lat_deg)
       .def_property_readonly("lon_deg", &goals::CoordinateGoal::lon_deg)
       .def_property_readonly("alt_km", &goals::CoordinateGoal::alt_km)

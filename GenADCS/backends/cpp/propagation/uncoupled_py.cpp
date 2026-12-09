@@ -132,7 +132,7 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
   if (tname == "CoordinateGoal") {
     return std::make_shared<g::CoordinateGoal>(
         obj.attr("lat_deg").cast<double>(), obj.attr("lon_deg").cast<double>(),
-        obj.attr("alt_km").cast<double>());
+        obj.attr("alt_km").cast<double>(), boresight());
   }
   if (tname == "CoordinateFMCGoal") {
     return std::make_shared<g::CoordinateFMCGoal>(

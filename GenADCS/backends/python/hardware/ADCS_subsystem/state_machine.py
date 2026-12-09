@@ -46,7 +46,7 @@ GOAL_ANGULAR_RATE = 10
 GOAL_VECTOR = 11
 GOAL_TWO_VECTOR = 12
 
-_GOAL_PARAM_WIDTH = 4
+_GOAL_PARAM_WIDTH = 7
 _DUMMY_GOAL_STATE = np.array(
     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7e6, 0.0, 0.0, 0.0, 7500.0, 0.0],
     dtype=np.float64,
@@ -97,6 +97,7 @@ class GoalTable:
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
             p[0:3] = goal.target_ecef_m
+            p[3:6] = goal._boresight
             label = f"CoordinateGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f})"
         elif isinstance(goal, QuaternionGoal):
             kind = GOAL_QUATERNION
@@ -485,7 +486,11 @@ def evaluate_goal(
         return _orbital_goal_ref(state, epoch_jd, runtime, kind - 1, goal_params[goal_idx, :3])
     if kind == GOAL_COORDINATE:
         return _coordinate_reference(
-            state, epoch_jd, goal_params[goal_idx, :3], runtime.mu
+            state,
+            epoch_jd,
+            goal_params[goal_idx, :3],
+            runtime.mu,
+            goal_params[goal_idx, 3:6],
         )
     if kind == GOAL_COORDINATE_FMC:
         return _coordinate_fmc_rate(
