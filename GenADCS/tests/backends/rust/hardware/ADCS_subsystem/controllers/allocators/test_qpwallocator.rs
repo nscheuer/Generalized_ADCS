@@ -1,12 +1,69 @@
 //! Native tests for QPWAllocator and allocate_qpw. Expected values are solved by hand from the
 //! weighted problem or checked with its KKT conditions.
 
+use std::sync::Arc;
+
 use nalgebra::DMatrix;
 
 use super::weighted_qp_kkt::{
     concat, pyramid, qpw_weight, satisfies_kkt, skew_four, torque_columns, Lcg,
 };
 use crate::controllers::allocator::{allocate_qpw, Allocator, QPWAllocator, ALLOC_QPW};
+use crate::controllers::{
+    init_controller_work, prepare_controllers, step_controller, AttitudeController,
+    ControllerTable, MRPFeedbackLinearized, NoDesaturation, Passthrough, SensorConfig,
+};
+
+/// One AttitudeController step on three unit-limit orthogonal wheels. With unit inertia, zero
+/// wheel momentum and the attitude on its goal, the MRP feedback-linearized law reduces to
+/// `tau_c = -kd (omega - w_goal)` with kd = 1.
+fn controller_step_wheel_torque(
+    allocator: Arc<dyn Allocator>,
+    omega: [f64; 3],
+    w_goal: [f64; 3],
+) -> Vec<f64> {
+    let ctrl = AttitudeController::new(
+        Arc::new(MRPFeedbackLinearized::new(1.0, 1.0).unwrap()),
+        Some(Arc::new(Passthrough)),
+        Some(allocator),
+        Some(Arc::new(NoDesaturation)),
+    );
+    let mut table = ControllerTable::new();
+    let idx = table.register_attitude(ctrl);
+    let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let rt = prepare_controllers(
+        &[],
+        &[],
+        vec![],
+        vec![],
+        Some(&mut table),
+        Some(eye.to_vec()),
+        Some(vec![1.0; 3]),
+        Some(eye),
+        Some(eye),
+    )
+    .unwrap();
+    let identity = [1.0, 0.0, 0.0, 0.0];
+    let mut ctrl_work = init_controller_work();
+    let mut wheel_cmd = vec![0.0; 3];
+    let mut dipole_cmd: Vec<f64> = vec![];
+    step_controller(
+        idx,
+        0.1,
+        identity,
+        omega,
+        identity,
+        w_goal,
+        &[0.0; 3],
+        &[],
+        &SensorConfig::default(),
+        &rt,
+        &mut ctrl_work,
+        &mut wheel_cmd,
+        &mut dipole_cmd,
+    );
+    wheel_cmd
+}
 
 fn none() -> DMatrix<f64> {
     DMatrix::zeros(3, 0)
@@ -150,4 +207,24 @@ fn test_qpw_kkt_on_random_cases() {
             "trial {trial}"
         );
     }
+}
+
+/// The controller must pass the weight ratio, not its inverse: omega = (-2, -1, 0) gives
+/// tau_c = (2, 1, 0), so u = (1, (3 + 2r)/(1 + 4r), 0) with r = perpendicular / parallel.
+#[test]
+fn test_qpw_controller_step_matches_hand_solution() {
+    let omega = [-2.0, -1.0, 0.0];
+    for (w_par, w_perp) in [(1.0, 100.0), (2.0, 200.0), (1.0, 10.0), (1.0, 1.0)] {
+        let r: f64 = w_perp / w_par;
+        let u = controller_step_wheel_torque(
+            Arc::new(QPWAllocator::new(w_par, w_perp).unwrap()),
+            omega,
+            [0.0; 3],
+        );
+        assert!((u[0] - 1.0).abs() <= 1e-12, "{u:?}");
+        assert!((u[1] - (3.0 + 2.0 * r) / (1.0 + 4.0 * r)).abs() <= 1e-12, "{u:?}");
+        assert!(u[2].abs() <= 1e-12, "{u:?}");
+    }
+    let u = controller_step_wheel_torque(Arc::new(QPWAllocator::default()), omega, [0.0; 3]);
+    assert!((u[1] - 203.0 / 401.0).abs() <= 1e-12, "{u:?}");
 }

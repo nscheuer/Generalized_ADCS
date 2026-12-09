@@ -3,9 +3,15 @@
 #include "check.hpp"
 #include "controllers/allocators/weighted_qp_kkt.hpp"
 #include "hardware/ADCS_subsystem/controllers/allocator/qpwallocator.hpp"
+#include "hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
+#include "hardware/ADCS_subsystem/controllers/desaturation/desaturation.hpp"
+#include "hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
+#include "hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
+#include "hardware/ADCS_subsystem/controllers/runtime.hpp"
 
 #include <Eigen/Core>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -28,6 +34,36 @@ bool throws_invalid(double w_par, double w_perp) {
     return true;
   }
   return false;
+}
+
+// One AttitudeController step on three unit-limit orthogonal wheels. With unit
+// inertia, zero wheel momentum and the attitude on its goal, the MRP
+// feedback-linearized law reduces to tau_c = -kd (omega - w_goal) with kd = 1.
+Eigen::VectorXd
+controller_step_wheel_torque(std::shared_ptr<Allocator> allocator,
+                             const Eigen::Vector3d &omega,
+                             const Eigen::Vector3d &w_goal) {
+  auto ctrl = std::make_shared<AttitudeController>(
+      std::make_shared<MRPFeedbackLinearized>(1.0, 1.0),
+      std::make_shared<Passthrough>(), std::move(allocator),
+      std::make_shared<NoDesaturation>());
+  ControllerTable table;
+  const std::size_t idx = table.register_controller(ctrl);
+  const Eigen::MatrixXd wheel_axes = Eigen::Matrix3d::Identity();
+  const Eigen::VectorXd wheel_max = Eigen::VectorXd::Ones(3);
+  const Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity();
+  const ControllerRuntime rt = prepare_controllers(
+      {}, {}, Eigen::MatrixXd::Zero(0, 3), Eigen::VectorXd::Zero(0), &table,
+      &wheel_axes, &wheel_max, &inertia, &inertia);
+  const Eigen::Vector4d identity(1.0, 0.0, 0.0, 0.0);
+  SensorConfig sc;
+  Eigen::VectorXd ctrl_work = init_controller_work();
+  Eigen::VectorXd wheel_cmd = Eigen::VectorXd::Zero(3);
+  Eigen::VectorXd dipole_cmd = Eigen::VectorXd::Zero(0);
+  step_controller(idx, 0.1, identity, omega, identity, w_goal,
+                  Eigen::VectorXd::Zero(3), Eigen::VectorXd::Zero(0), sc, rt,
+                  ctrl_work, wheel_cmd, dipole_cmd);
+  return wheel_cmd;
 }
 
 } // namespace
@@ -196,6 +232,27 @@ int main() {
       CHECK(satisfies_kkt(qpw_weight(tau, w_par, w_perp), m, tau,
                           stack(u_rw, u_mtq), stack(rw_max, mtq_max), 1e-9));
     }
+  }
+
+  // One controller step: the controller must pass the weight ratio, not its
+  // inverse. omega = (-2, -1, 0) gives tau_c = (2, 1, 0), so
+  // u = (1, (3 + 2r)/(1 + 4r), 0) with r = perpendicular / parallel.
+  {
+    const Eigen::Vector3d omega(-2.0, -1.0, 0.0);
+    const double weights[4][2] = {
+        {1.0, 100.0}, {2.0, 200.0}, {1.0, 10.0}, {1.0, 1.0}};
+    for (const auto &wt : weights) {
+      const double r = wt[1] / wt[0];
+      const Eigen::VectorXd u = controller_step_wheel_torque(
+          std::make_shared<QPWAllocator>(wt[0], wt[1]), omega,
+          Eigen::Vector3d::Zero());
+      CHECK(std::abs(u[0] - 1.0) <= 1e-12);
+      CHECK(std::abs(u[1] - (3.0 + 2.0 * r) / (1.0 + 4.0 * r)) <= 1e-12);
+      CHECK(std::abs(u[2]) <= 1e-12);
+    }
+    const Eigen::VectorXd u_default = controller_step_wheel_torque(
+        std::make_shared<QPWAllocator>(), omega, Eigen::Vector3d::Zero());
+    CHECK(std::abs(u_default[1] - 203.0 / 401.0) <= 1e-12);
   }
 
   return 0;

@@ -190,3 +190,78 @@ def test_qpw_kkt_on_random_cases() -> None:
             np.concatenate([u_rw, u_mtq]),
             np.concatenate([case["rw_max"], case["mtq_max"]]), 1e-9,
         ), trial
+
+
+# --- one AttitudeController step: checks the controller passes the weights correctly ---
+
+
+def _controller_step_wheel_torque(allocator, omega: np.ndarray, w_goal: np.ndarray) -> np.ndarray:
+    """One AttitudeController step on three unit-limit orthogonal wheels.
+
+    With unit inertia, zero wheel momentum and the attitude on its goal, the MRP
+    feedback-linearized law reduces to ``tau_c = -kd (omega - w_goal)`` (kd = 1).
+    """
+    from GenADCS.backends.python.environment import Earth, Environment
+    from GenADCS.backends.python.hardware import (
+        AttitudeController,
+        MRPFeedbackLinearized,
+        NoDesaturation,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
+        ControllerTable,
+        init_controller_work,
+        prepare_controllers,
+        step_controller,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+        prepare_sensors,
+    )
+
+    ctrl = AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=1.0, kd=1.0),
+        allocator=allocator,
+        desaturation=NoDesaturation(),
+    )
+    tbl = ControllerTable()
+    idx = tbl.register(ctrl)
+    rt = prepare_controllers(
+        [],
+        [],
+        np.zeros((0, 3)),
+        np.zeros(0),
+        table=tbl,
+        wheel_axes=np.eye(3),
+        wheel_max_torque=np.ones(3),
+        total_inertia=np.eye(3),
+        bus_inertia=np.eye(3),
+    )
+    wheel_cmd = np.zeros(3)
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    step_controller(
+        idx,
+        0.1,
+        identity,
+        omega,
+        identity,
+        w_goal,
+        np.zeros(3),
+        np.zeros(0),
+        prepare_sensors([], Environment(planetary_body=Earth())),
+        rt,
+        init_controller_work(),
+        wheel_cmd,
+        np.zeros(0),
+    )
+    return wheel_cmd
+
+
+def test_qpw_controller_step_matches_hand_solution() -> None:
+    """omega = (-2, -1, 0) gives tau_c = (2, 1, 0) on unit-limit wheels, so the step
+    must command u = (1, (3 + 2r)/(1 + 4r), 0) with r = perpendicular / parallel."""
+    omega = np.array([-2.0, -1.0, 0.0])
+    for w_par, w_perp in ((1.0, 100.0), (2.0, 200.0), (1.0, 10.0), (1.0, 1.0)):
+        r = w_perp / w_par
+        u = _controller_step_wheel_torque(QPWAllocator(w_par, w_perp), omega, np.zeros(3))
+        np.testing.assert_allclose(u, [1.0, (3.0 + 2.0 * r) / (1.0 + 4.0 * r), 0.0], atol=1e-12)
+    u_default = _controller_step_wheel_torque(QPWAllocator(), omega, np.zeros(3))
+    np.testing.assert_allclose(u_default, [1.0, 203.0 / 401.0, 0.0], atol=1e-12)
