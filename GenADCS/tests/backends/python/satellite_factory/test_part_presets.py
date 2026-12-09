@@ -7,6 +7,8 @@ A 0.2.2 single-axis channel ``std_noise = s`` becomes a diagonal 3.0
 covariance entry ``s**2``.
 """
 
+from importlib import import_module
+
 import numpy as np
 import pytest
 
@@ -316,17 +318,27 @@ def test_star_tracker_positional_calls_keep_022_meaning() -> None:
         sensors.create_aeroastro_mst(b, np.zeros(3))
 
 
-def test_satellite_factory_from_imports_like_022() -> None:
-    from GenADCS.backends.python import satellite_factory as long_path
-    from GenADCS.satellite_factory import create_brite_austria
-    from GenADCS.satellite_factory.actuators import create_cubewheel_smallplus_rw
-    from GenADCS.satellite_factory.satellites import create_beavercube1_cubesat
-    from GenADCS.satellite_factory.sensors import create_bct_nst
+def test_satellite_factory_import_path() -> None:
+    import GenADCS
+    from GenADCS import satellite_factory
+    from GenADCS.backends.python.satellite_factory import create_brite_austria
+    from GenADCS.backends.python.satellite_factory.actuators import (
+        create_cubewheel_smallplus_rw,
+    )
+    from GenADCS.backends.python.satellite_factory.satellites import create_beavercube1_cubesat
+    from GenADCS.backends.python.satellite_factory.sensors import create_bct_nst
 
-    assert create_brite_austria is long_path.create_brite_austria
-    assert create_beavercube1_cubesat is long_path.create_beavercube1_cubesat
-    assert create_cubewheel_smallplus_rw is long_path.actuators.create_cubewheel_smallplus_rw
+    assert create_brite_austria is satellite_factory.create_brite_austria
+    assert create_beavercube1_cubesat is satellite_factory.create_beavercube1_cubesat
+    assert create_cubewheel_smallplus_rw is satellite_factory.actuators.create_cubewheel_smallplus_rw
     assert create_bct_nst is sensors.create_bct_nst
+    assert GenADCS.satellite_factory is satellite_factory
+    # Differs from 0.2.2: no GenADCS.satellite_factory submodule alias, so the
+    # 0.2.2-style dotted import fails.
+    with pytest.raises(ModuleNotFoundError):
+        import_module("GenADCS.satellite_factory")
+    with pytest.raises(ModuleNotFoundError):
+        import_module("GenADCS.satellite_factory.sensors")
 
 
 def test_horizon_sensors() -> None:
