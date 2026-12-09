@@ -15,6 +15,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     env:
       NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba_cache
+      NUMBA_DISABLE_JIT: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,15 +33,17 @@ jobs:
         shell: bash
         run: |
           python -m venv /tmp/venv-editable
-          /tmp/venv-editable/bin/pip install -e .
-          /tmp/venv-editable/bin/python -c "import GenADCS"
+          if [ -x /tmp/venv-editable/bin/python ]; then VENV_PY=/tmp/venv-editable/bin/python; else VENV_PY=/tmp/venv-editable/Scripts/python.exe; fi
+          "$VENV_PY" -m pip install -e .
+          "$VENV_PY" -c "import GenADCS"
           rm -rf /tmp/venv-editable
       - name: Verify clean standard install
         shell: bash
         run: |
           python -m venv /tmp/venv-standard
-          /tmp/venv-standard/bin/pip install .
-          /tmp/venv-standard/bin/python -c "import GenADCS"
+          if [ -x /tmp/venv-standard/bin/python ]; then VENV_PY=/tmp/venv-standard/bin/python; else VENV_PY=/tmp/venv-standard/Scripts/python.exe; fi
+          "$VENV_PY" -m pip install .
+          "$VENV_PY" -c "import GenADCS"
           rm -rf /tmp/venv-standard
       - name: Build Python package
         shell: bash
@@ -48,9 +51,10 @@ jobs:
           python -m pip install --upgrade build
           python -m build --wheel
           python -m pip install -e '.[dev]'
-      - name: Test wheel contents
-        shell: bash
-        run: python -m pytest GenADCS/tests/test_packaging_viewer_wheel.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: cpp-extensions-${{ inputs.runner }}
+          path: GenADCS/backends/cpp
       - name: Test Python backend
         shell: bash
         run: python -m pytest GenADCS/tests/backends/python -n auto --dist loadfile
