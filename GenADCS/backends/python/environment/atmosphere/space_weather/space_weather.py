@@ -13,6 +13,9 @@ conventions of pymsis 0.13, which GenADCS 0.2.2 used:
 * Ap for day ``d`` is ``AP_AVG`` of day ``d``.
 * Monthly-prediction rows (``PRM``) are skipped and the record ends at the
   first row without Ap. Daily predictions (``PRD``) are kept, as in pymsis.
+* A day is flagged in :attr:`SpaceWeather.estimated` when the F10.7 it uses
+  (the previous day's) was interpolated (``INT``), predicted (``PRD``) or
+  replaced by the 81-day mean, the days pymsis warns about.
 
 The table starts on the second day of the file, the first day that has a
 previous-day F10.7, and covers whole UTC days ``[start_jd, end_jd)``. Lookup is
@@ -117,6 +120,7 @@ class SpaceWeather:
         f107: ArrayLike,
         f107a: ArrayLike,
         ap: ArrayLike,
+        estimated: ArrayLike | None = None,
     ) -> None:
         r"""Store a daily record of already-aligned indices.
 
@@ -128,6 +132,9 @@ class SpaceWeather:
         :type f107a: ArrayLike
         :param ap: Daily Ap for each day.
         :type ap: ArrayLike
+        :param estimated: Whether each day's F10.7 was interpolated or
+            predicted rather than observed; ``None`` means all observed.
+        :type estimated: ArrayLike | None
         :raises ValueError: If the arrays are empty, differ in length or are
             not finite, or ``start_jd`` is not a finite midnight.
         """
@@ -142,12 +149,25 @@ class SpaceWeather:
             raise ValueError("f107, f107a and ap must be non-empty and equally long")
         if not all(np.all(np.isfinite(a)) for a in arrays):
             raise ValueError("space-weather indices must be finite")
+        if estimated is None:
+            flags = np.zeros(arrays[0].size, dtype=bool)
+        else:
+            flags = np.ascontiguousarray(np.asarray(estimated, dtype=bool).reshape(-1))
+            if flags.size != arrays[0].size:
+                raise ValueError("estimated must be as long as f107")
         self.start_jd = start
         self.f107, self.f107a, self.ap = arrays
+        #: Whether each day's F10.7 was interpolated or predicted (not observed).
+        self.estimated = flags
 
     @classmethod
     def from_arrays(
-        cls, start_jd: float, f107: ArrayLike, f107a: ArrayLike, ap: ArrayLike
+        cls,
+        start_jd: float,
+        f107: ArrayLike,
+        f107a: ArrayLike,
+        ap: ArrayLike,
+        estimated: ArrayLike | None = None,
     ) -> SpaceWeather:
         r"""Build a record from aligned daily arrays (same as the constructor).
 
@@ -159,10 +179,13 @@ class SpaceWeather:
         :type f107a: ArrayLike
         :param ap: Daily Ap for each day.
         :type ap: ArrayLike
+        :param estimated: Whether each day's F10.7 was interpolated or
+            predicted; ``None`` means all observed.
+        :type estimated: ArrayLike | None
         :return: Space-weather record.
         :rtype: SpaceWeather
         """
-        return cls(start_jd, f107, f107a, ap)
+        return cls(start_jd, f107, f107a, ap, estimated)
 
     @classmethod
     def from_csv(cls, path: str | Path) -> SpaceWeather:
@@ -184,6 +207,7 @@ class SpaceWeather:
         observed: list[float] = []
         centred: list[float] = []
         daily_ap: list[float] = []
+        flagged: list[bool] = []
         with path.open(newline="") as stream:
             reader = csv.reader(stream)
             header = [name.strip() for name in next(reader, [])]
@@ -196,7 +220,8 @@ class SpaceWeather:
                     continue
                 if len(row) <= max(col.values()):
                     break
-                if row[col["F10.7_DATA_TYPE"]].strip() == "PRM":
+                data_type = row[col["F10.7_DATA_TYPE"]].strip()
+                if data_type == "PRM":
                     continue
                 values = [
                     row[col[name]].strip()
@@ -208,15 +233,19 @@ class SpaceWeather:
                 if dates and abs(jd - dates[-1] - 1.0) > 1e-9:
                     raise ValueError(f"{path}: dates must be consecutive days")
                 ap_value, obs, mean = (float(value) for value in values)
+                estimated = data_type in ("INT", "PRD")
                 if obs <= 0.0 or obs > SOLAR_RADIO_BURST_SFU:
                     obs = mean
+                    estimated = True
                 dates.append(jd)
                 observed.append(obs)
                 centred.append(mean)
                 daily_ap.append(ap_value)
+                flagged.append(estimated)
         if len(dates) < 2:
             raise ValueError(f"{path}: needs at least two complete days")
-        return cls(dates[1], observed[:-1], centred[1:], daily_ap[1:])
+        # Day d uses day d - 1's F10.7, so its flag moves with it.
+        return cls(dates[1], observed[:-1], centred[1:], daily_ap[1:], flagged[:-1])
 
     @classmethod
     def download(
@@ -224,25 +253,30 @@ class SpaceWeather:
         path: str | Path | None = None,
         *,
         allow_download: bool = False,
+        refresh: bool = False,
     ) -> SpaceWeather:
         r"""Load CelesTrak ``SW-All.csv``, downloading it once if needed.
 
         The file is looked for at ``path`` (or in the GenADCS user cache) and
         downloaded there when missing. The download asks for confirmation in
         a terminal unless ``allow_download`` is true, and raises
-        ``FileNotFoundError`` without a terminal. Delete the cached file to
-        fetch a newer record.
+        ``FileNotFoundError`` without a terminal. A cached file is kept until
+        ``refresh`` is true, which downloads the current record over it.
 
         :param path: Optional file location.
         :type path: str | pathlib.Path | None
         :param allow_download: Download without asking.
         :type allow_download: bool
+        :param refresh: Replace an existing file with a fresh download.
+        :type refresh: bool
         :return: Space-weather record.
         :rtype: SpaceWeather
         """
         from GenADCS.backends.shared.space_weather import space_weather_file
 
-        return cls.from_csv(space_weather_file(path, allow_download=allow_download))
+        return cls.from_csv(
+            space_weather_file(path, allow_download=allow_download, refresh=refresh)
+        )
 
     @property
     def end_jd(self) -> float:

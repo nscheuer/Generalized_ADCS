@@ -5,6 +5,7 @@ Expected values are read by hand from the CelesTrak rows in
 density comparison).
 """
 
+import warnings
 from pathlib import Path
 from types import ModuleType
 
@@ -40,6 +41,40 @@ def test_synthetic_record(atmosphere_api: ModuleType) -> None:
     np.testing.assert_array_equal(record.f107, (100.0, 120.0, 130.0))
     np.testing.assert_array_equal(record.f107a, (120.0, 130.0, 115.0))
     np.testing.assert_array_equal(record.ap, (7.0, 9.0, 11.0))
+    # Flags follow the previous day: 01-01 observed, 01-02 burst, 01-03 0 sfu.
+    assert record.estimated.dtype == bool
+    np.testing.assert_array_equal(record.estimated, (False, True, True))
+
+
+def test_estimated_flags(atmosphere_api: ModuleType) -> None:
+    record = atmosphere_api.SpaceWeather.from_csv(CELESTRAK)
+    # Only 2024-07-31 uses a non-observed F10.7 (07-30's burst).
+    assert np.flatnonzero(record.estimated).tolist() == [151]
+    built = atmosphere_api.SpaceWeather.from_arrays(
+        2462503.5, [1.0, 2.0], [1.0, 2.0], [1.0, 2.0], estimated=[False, True]
+    )
+    np.testing.assert_array_equal(built.estimated, (False, True))
+    with pytest.raises(ValueError):
+        atmosphere_api.SpaceWeather.from_arrays(2462503.5, [1.0], [1.0], [1.0], estimated=[True, True])
+
+
+def test_density_warns_like_022(atmosphere_api: ModuleType) -> None:
+    model = atmosphere_api.NRLMSISE00(space_weather=atmosphere_api.SpaceWeather.from_csv(CELESTRAK))
+    position = np.array([6_778_137.0, 1_000_000.0, -500_000.0])
+
+    def messages(jd: float, **pins: float) -> list[str]:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            model.density(position, jd, **pins)
+        return [str(w.message) for w in caught if str(w.message).startswith("NRLMSISE00:")]
+
+    assert messages(2460441.5) == []
+    (outside,) = messages(2460600.0)
+    assert "2460371.5 to 2460528.5" in outside
+    (estimated,) = messages(2460522.625)
+    assert "interpolated or predicted" in estimated
+    assert messages(2460600.0, f107=150.0, f107a=150.0, ap=4.0) == []
+    assert len(messages(2460600.0, ap=4.0)) == 1
 
 
 @pytest.mark.parametrize(

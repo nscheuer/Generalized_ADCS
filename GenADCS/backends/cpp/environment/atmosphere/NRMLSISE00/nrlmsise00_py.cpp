@@ -117,6 +117,24 @@ void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module) {
              std::optional<double> f107, std::optional<double> f107a,
              std::optional<double> ap, bool effective, py::object history) {
             const auto values = self.indices(jd);
+            const auto &pinned = self.settings().pinned;
+            if (self.settings().record) {
+              // 0.2.2 warned per call; the Python helper owns the messages.
+              auto pin = [](const std::optional<double> &given, double own) {
+                if (given) {
+                  return py::object(py::float_(*given));
+                }
+                return std::isfinite(own) ? py::object(py::float_(own))
+                                          : py::object(py::none());
+              };
+              py::module_::import("GenADCS.backends.shared.space_weather")
+                  .attr("warn_space_weather_use")(
+                      py::cast(&self, py::return_value_policy::reference),
+                      jd, jd,
+                      py::make_tuple(pin(f107, pinned[0]),
+                                     pin(f107a, pinned[1]),
+                                     pin(ap, pinned[2])));
+            }
             return env::nrlmsise_density(
                 p, jd, f107.value_or(values.f107),
                 f107a.value_or(values.f107a), ap.value_or(values.ap),
@@ -127,6 +145,8 @@ void bind_atmosphere_NRMLSISE00_nrlmsise00(py::module_ &module) {
           py::arg("ap") = py::none(), py::arg("effective_density") = true,
           py::arg("ap_array") = py::none())
       .def_static("density_geodetic", density_geodetic,
+                  "Density at a geodetic point with explicit indices "
+                  "(default 150/150/4); ignores the model's settings.",
                   py::arg("day_of_year_utc"), py::arg("seconds_utc"),
                   py::arg("altitude_km"), py::arg("latitude_deg"),
                   py::arg("longitude_deg"), py::arg("f107") = 150.0,

@@ -3,7 +3,8 @@
 // Recorded solar and geomagnetic indices for NRLMSISE-00 (CelesTrak
 // SW-All.csv, pymsis 0.13 conventions). Row i holds the previous day's F10.7,
 // the centred 81-day mean F10.7 and the daily Ap of the UTC day starting at
-// start_jd + i. Sources: Matzka et al. (2021) doi:10.1029/2020SW002641 (Kp/Ap);
+// start_jd + i. estimated[i] marks a day whose F10.7 (the previous day's) was
+// interpolated, predicted or replaced by the 81-day mean. Sources: Matzka et al. (2021) doi:10.1029/2020SW002641 (Kp/Ap);
 // Tapping (2013) doi:10.1002/swe.20064 (F10.7).
 #include <array>
 #include <filesystem>
@@ -23,9 +24,11 @@ struct SpaceWeatherValues {
 /// @brief Daily F10.7, F10.7A and Ap record covering [start_jd, end_jd).
 class SpaceWeather {
 public:
-  /// @brief Store already-aligned daily indices; throws on bad input.
+  /// @brief Store already-aligned daily indices; throws on bad input. An
+  /// empty estimated means every day was observed.
   SpaceWeather(double start_jd, std::vector<double> f107,
-               std::vector<double> f107a, std::vector<double> ap);
+               std::vector<double> f107a, std::vector<double> ap,
+               std::vector<bool> estimated = {});
   /// @brief Read a CelesTrak SW-All.csv style file (columns found by name).
   static SpaceWeather from_csv(const std::filesystem::path &path);
 
@@ -36,6 +39,8 @@ public:
   const std::vector<double> &f107() const { return f107_; }
   const std::vector<double> &f107a() const { return f107a_; }
   const std::vector<double> &ap() const { return ap_; }
+  /// @brief Whether each day's F10.7 was interpolated or predicted.
+  const std::vector<bool> &estimated() const { return estimated_; }
   /// @brief Whether the UTC day containing epoch_jd is recorded.
   bool covers(double epoch_jd) const;
   /// @brief Recorded indices; throws std::out_of_range outside the record.
@@ -44,6 +49,7 @@ public:
 private:
   double start_jd_;
   std::vector<double> f107_, f107a_, ap_;
+  std::vector<bool> estimated_;
 };
 
 /// @brief How NRLMSISE-00 finds its indices: pinned, then recorded, then

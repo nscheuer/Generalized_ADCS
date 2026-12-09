@@ -50,15 +50,21 @@ not used.
 
 `NRLMSISE00(f107=..., f107a=..., ap=...)` pins single indices. Each index is
 the pinned value if given, else the recorded value, else `FALLBACK_F107`,
-`FALLBACK_F107A` or `FALLBACK_AP` (150, 150, 4). `simulate` warns once when a
-drag run leaves the record. Python, C++ and Rust parse the file and look the
-indices up natively, also inside the compiled integration loops.
+`FALLBACK_F107A` or `FALLBACK_AP` (150, 150, 4). As in 0.2.2, a warning is
+issued when unpinned indices are taken from outside the record, and another
+when a day's F10.7 was interpolated, predicted or replaced by the 81-day mean
+rather than observed (`SpaceWeather.estimated` flags those days, as pymsis
+does). `NRLMSISE00.density`, `simulate` and `simulate_constellation` warn;
+propagators called directly do not. Python, C++ and Rust parse the file and
+look the indices up natively, also inside the compiled integration loops.
+`NRLMSISE00.density_geodetic` takes explicit indices (default 150/150/4) and
+ignores the model's settings, because a day of year does not fix the date.
 
 `SpaceWeather.download()` keeps one copy of the file in the per-user GenADCS
 directory (next to the viewer assets). It asks before downloading when run in
 a terminal and raises `FileNotFoundError` otherwise; pass
-`allow_download=True` to skip the question. Delete the cached file to fetch a
-newer record. Kp/Ap come from GFZ Potsdam (Matzka et al., 2021, CC BY 4.0) and
+`allow_download=True` to skip the question. The cached file is not refreshed
+on its own; pass `refresh=True` to download the current record over it. Kp/Ap come from GFZ Potsdam (Matzka et al., 2021, CC BY 4.0) and
 F10.7 from the Government of Canada (Tapping, 2013), compiled by CelesTrak.
 
 ## API Reference

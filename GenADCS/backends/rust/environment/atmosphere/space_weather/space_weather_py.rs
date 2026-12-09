@@ -14,6 +14,15 @@ fn numpy_array(py: Python<'_>, values: &[f64]) -> PyResult<PyObject> {
         .into_py(py))
 }
 
+fn bool_vector(py: Python<'_>, values: &PyAny) -> PyResult<Vec<bool>> {
+    py.import("numpy")?
+        .call_method1("asarray", (values,))?
+        .call_method1("astype", ("bool",))?
+        .call_method0("ravel")?
+        .call_method0("tolist")?
+        .extract()
+}
+
 /// Daily F10.7, F10.7A and Ap record used by NRLMSISE00.
 #[pyclass(name = "SpaceWeather")]
 pub struct PySpaceWeather {
@@ -23,36 +32,43 @@ pub struct PySpaceWeather {
 #[pymethods]
 impl PySpaceWeather {
     #[new]
-    #[pyo3(signature = (start_jd, f107, f107a, ap))]
+    #[pyo3(signature = (start_jd, f107, f107a, ap, estimated=None))]
     fn new(
         py: Python<'_>,
         start_jd: f64,
         f107: &PyAny,
         f107a: &PyAny,
         ap: &PyAny,
+        estimated: Option<&PyAny>,
     ) -> PyResult<Self> {
-        let record = SpaceWeather::new(
+        let mut record = SpaceWeather::new(
             start_jd,
             float_vector(py, f107)?,
             float_vector(py, f107a)?,
             float_vector(py, ap)?,
         )
         .map_err(PyValueError::new_err)?;
+        if let Some(flags) = estimated {
+            record = record
+                .with_estimated(bool_vector(py, flags)?)
+                .map_err(PyValueError::new_err)?;
+        }
         Ok(Self {
             inner: std::sync::Arc::new(record),
         })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (start_jd, f107, f107a, ap))]
+    #[pyo3(signature = (start_jd, f107, f107a, ap, estimated=None))]
     fn from_arrays(
         py: Python<'_>,
         start_jd: f64,
         f107: &PyAny,
         f107a: &PyAny,
         ap: &PyAny,
+        estimated: Option<&PyAny>,
     ) -> PyResult<Self> {
-        Self::new(py, start_jd, f107, f107a, ap)
+        Self::new(py, start_jd, f107, f107a, ap, estimated)
     }
 
     #[staticmethod]
@@ -65,11 +81,18 @@ impl PySpaceWeather {
 
     /// Load CelesTrak SW-All.csv, downloading it once (after confirmation in
     /// a terminal unless `allow_download`) through the shared Python helper.
+    /// `refresh` downloads the current record over an existing file.
     #[staticmethod]
-    #[pyo3(signature = (path=None, *, allow_download=false))]
-    fn download(py: Python<'_>, path: Option<&PyAny>, allow_download: bool) -> PyResult<Self> {
+    #[pyo3(signature = (path=None, *, allow_download=false, refresh=false))]
+    fn download(
+        py: Python<'_>,
+        path: Option<&PyAny>,
+        allow_download: bool,
+        refresh: bool,
+    ) -> PyResult<Self> {
         let kwargs = pyo3::types::PyDict::new(py);
         kwargs.set_item("allow_download", allow_download)?;
+        kwargs.set_item("refresh", refresh)?;
         let file: std::path::PathBuf = py
             .import("GenADCS.backends.shared.space_weather")?
             .getattr("space_weather_file")?
@@ -101,6 +124,14 @@ impl PySpaceWeather {
     #[getter]
     fn ap(&self, py: Python<'_>) -> PyResult<PyObject> {
         numpy_array(py, self.inner.ap())
+    }
+
+    #[getter]
+    fn estimated(&self, py: Python<'_>) -> PyResult<PyObject> {
+        Ok(py
+            .import("numpy")?
+            .call_method1("array", (self.inner.estimated().to_vec(), "bool"))?
+            .into_py(py))
     }
 
     fn covers(&self, epoch_jd: f64) -> bool {

@@ -161,6 +161,36 @@ fn synthetic_file_skips_monthly_rows_and_ends_at_missing_ap() {
     assert_eq!(record.f107(), &[100.0, 120.0, 130.0]);
     assert_eq!(record.f107a(), &[120.0, 130.0, 115.0]);
     assert_eq!(record.ap(), &[7.0, 9.0, 11.0]);
+    // Flags follow the previous day: 01-01 observed, 01-02 burst, 01-03 0 sfu
+    // (the 01-04 PRD flag would belong to 01-05, which is not recorded).
+    assert_eq!(record.estimated(), &[false, true, true]);
+}
+
+#[test]
+fn estimated_flags_follow_the_previous_day() {
+    let record = SpaceWeather::from_csv(&fixture("SW-2024-03_2024-08.csv")).unwrap();
+    // Only 07-31 uses a non-observed F10.7 (07-30's burst, replaced by the mean).
+    assert_eq!(record.estimated().len(), 157);
+    assert_eq!(record.estimated().iter().filter(|&&f| f).count(), 1);
+    assert!(record.estimated()[(2460522.5 - 2460371.5) as usize]);
+    // An INT row flags the next day.
+    let path = std::env::temp_dir().join("genadcs_space_weather_int_rs.csv");
+    std::fs::write(
+        &path,
+        "DATE,AP_AVG,F10.7_OBS,F10.7_DATA_TYPE,F10.7_OBS_CENTER81\n\
+         2030-01-01,5,100.0,OBS,110.0\n\
+         2030-01-02,6,101.0,INT,111.0\n\
+         2030-01-03,7,102.0,OBS,112.0\n",
+    )
+    .unwrap();
+    let interpolated = SpaceWeather::from_csv(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(interpolated.f107(), &[100.0, 101.0]);
+    assert_eq!(interpolated.estimated(), &[false, true]);
+    let plain =
+        SpaceWeather::new(2462503.5, vec![1.0, 2.0], vec![1.0, 2.0], vec![1.0, 2.0]).unwrap();
+    assert_eq!(plain.estimated(), &[false, false]);
+    assert!(plain.with_estimated(vec![true]).is_err());
 }
 
 #[test]
@@ -207,6 +237,10 @@ fn indexed_density_uses_the_configured_indices() {
     let position = [6_778_137.0, 0.0, 0.0];
     let jd = 2460441.5;
     let fixed = native_density(position, jd).unwrap();
+    assert_eq!(
+        fixed,
+        native_density_with(position, jd, 150.0, 150.0, 4.0, [-1.0; 7], true).unwrap()
+    );
     assert_eq!(
         native_density_indexed(position, jd, &SpaceWeatherIndices::default()).unwrap(),
         fixed

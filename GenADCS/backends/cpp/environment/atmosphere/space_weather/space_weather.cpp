@@ -91,9 +91,10 @@ SpaceWeatherValues space_weather_indices(double epoch_jd, double start_jd,
 }
 
 SpaceWeather::SpaceWeather(double start_jd, std::vector<double> f107,
-                           std::vector<double> f107a, std::vector<double> ap)
+                           std::vector<double> f107a, std::vector<double> ap,
+                           std::vector<bool> estimated)
     : start_jd_(start_jd), f107_(std::move(f107)), f107a_(std::move(f107a)),
-      ap_(std::move(ap)) {
+      ap_(std::move(ap)), estimated_(std::move(estimated)) {
   if (!std::isfinite(start_jd_) ||
       std::abs((start_jd_ - 0.5) - std::round(start_jd_ - 0.5)) > 1e-9) {
     throw std::invalid_argument(
@@ -109,6 +110,11 @@ SpaceWeather::SpaceWeather(double start_jd, std::vector<double> f107,
                      [](double v) { return std::isfinite(v); })) {
       throw std::invalid_argument("space-weather indices must be finite");
     }
+  }
+  if (estimated_.empty()) {
+    estimated_.assign(f107_.size(), false);
+  } else if (estimated_.size() != f107_.size()) {
+    throw std::invalid_argument("estimated must be as long as f107");
   }
 }
 
@@ -137,6 +143,7 @@ SpaceWeather SpaceWeather::from_csv(const std::filesystem::path &path) {
     widest = std::max(widest, column[name]);
   }
   std::vector<double> dates, observed, centred, daily_ap;
+  std::vector<bool> flagged;
   while (std::getline(stream, line)) {
     if (trim(line).empty()) {
       continue;
@@ -145,7 +152,8 @@ SpaceWeather SpaceWeather::from_csv(const std::filesystem::path &path) {
     if (row.size() <= widest) {
       break;
     }
-    if (row[column["F10.7_DATA_TYPE"]] == "PRM") {
+    const std::string &data_type = row[column["F10.7_DATA_TYPE"]];
+    if (data_type == "PRM") {
       continue;
     }
     const std::string &ap_text = row[column["AP_AVG"]];
@@ -161,23 +169,29 @@ SpaceWeather SpaceWeather::from_csv(const std::filesystem::path &path) {
     }
     double obs = parse_number(obs_text, "F10.7_OBS");
     const double mean = parse_number(mean_text, "F10.7_OBS_CENTER81");
+    bool estimated = data_type == "INT" || data_type == "PRD";
     if (obs <= 0.0 || obs > solar_radio_burst_sfu) {
       obs = mean;
+      estimated = true;
     }
     dates.push_back(jd);
     observed.push_back(obs);
     centred.push_back(mean);
     daily_ap.push_back(parse_number(ap_text, "AP_AVG"));
+    flagged.push_back(estimated);
   }
   if (dates.size() < 2) {
     throw std::invalid_argument(path.string() +
                                 ": needs at least two complete days");
   }
+  // Day d uses day d - 1's F10.7, so its flag moves with it.
   observed.pop_back();
+  flagged.pop_back();
   return SpaceWeather(dates[1], std::move(observed),
                       std::vector<double>(centred.begin() + 1, centred.end()),
                       std::vector<double>(daily_ap.begin() + 1,
-                                          daily_ap.end()));
+                                          daily_ap.end()),
+                      std::move(flagged));
 }
 
 double SpaceWeather::end_jd() const {

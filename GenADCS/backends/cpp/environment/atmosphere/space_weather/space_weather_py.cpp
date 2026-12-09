@@ -28,14 +28,36 @@ std::vector<double> as_vector(const py::object &values) {
   }
   return {array.data(), array.data() + array.size()};
 }
+std::vector<bool> as_flags(const py::object &values) {
+  if (values.is_none()) {
+    return {};
+  }
+  auto array =
+      py::array_t<bool, py::array::c_style | py::array::forcecast>::ensure(
+          values);
+  if (!array) {
+    throw py::value_error("estimated must be a boolean array");
+  }
+  return std::vector<bool>(array.data(), array.data() + array.size());
+}
+py::array_t<bool> flags_array(const std::vector<bool> &values) {
+  py::array_t<bool> out(static_cast<py::ssize_t>(values.size()));
+  auto view = out.mutable_unchecked<1>();
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    view(static_cast<py::ssize_t>(i)) = values[i];
+  }
+  return out;
+}
 } // namespace
 
 void bind_atmosphere_space_weather(py::module_ &module) {
   auto make = [](double start_jd, const py::object &f107,
-                 const py::object &f107a, const py::object &ap) {
+                 const py::object &f107a, const py::object &ap,
+                 const py::object &estimated) {
     try {
       return std::make_shared<env::SpaceWeather>(
-          start_jd, as_vector(f107), as_vector(f107a), as_vector(ap));
+          start_jd, as_vector(f107), as_vector(f107a), as_vector(ap),
+          as_flags(estimated));
     } catch (const std::invalid_argument &error) {
       throw py::value_error(error.what());
     }
@@ -43,9 +65,10 @@ void bind_atmosphere_space_weather(py::module_ &module) {
   py::class_<env::SpaceWeather, std::shared_ptr<env::SpaceWeather>>(
       module, "SpaceWeather")
       .def(py::init(make), py::arg("start_jd"), py::arg("f107"),
-           py::arg("f107a"), py::arg("ap"))
+           py::arg("f107a"), py::arg("ap"), py::arg("estimated") = py::none())
       .def_static("from_arrays", make, py::arg("start_jd"), py::arg("f107"),
-                  py::arg("f107a"), py::arg("ap"))
+                  py::arg("f107a"), py::arg("ap"),
+                  py::arg("estimated") = py::none())
       .def_static(
           "from_csv",
           [](const std::filesystem::path &path) {
@@ -70,6 +93,10 @@ void bind_atmosphere_space_weather(py::module_ &module) {
       .def_property_readonly(
           "ap",
           [](const env::SpaceWeather &self) { return as_array(self.ap()); })
+      .def_property_readonly("estimated",
+                             [](const env::SpaceWeather &self) {
+                               return flags_array(self.estimated());
+                             })
       .def("covers", &env::SpaceWeather::covers, py::arg("epoch_jd"))
       .def(
           "indices",

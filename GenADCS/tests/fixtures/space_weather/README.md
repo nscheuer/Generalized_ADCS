@@ -19,6 +19,14 @@ Sources of the remaining columns:
   (F10.7)", Space Weather 11, 394-406 (2013), doi:10.1002/swe.20064.
 - Compilation, 81-day averages and data-type flags: CelesTrak (T. S. Kelso).
 
+Licence status: GFZ publishes Kp/ap/Ap under CC BY 4.0. No licence specific
+to the F10.7 data was found: the spaceweather.gc.ca pages carry only the
+Government of Canada terms (canada.ca/en/transparency/terms.html), which allow
+non-commercial reproduction with attribution and require permission for
+commercial redistribution. CelesTrak states no licence for its compiled file.
+This 157-row factual extract is kept for tests only, with attribution; if it
+must go, `SW-synthetic.csv` plus regenerated pymsis literals can replace it.
+
 Made with:
 
 ```sh

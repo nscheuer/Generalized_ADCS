@@ -1,7 +1,8 @@
 // Recorded solar and geomagnetic indices for NRLMSISE-00 (CelesTrak
 // SW-All.csv, pymsis 0.13 conventions). Row i holds the previous day's F10.7,
 // the centred 81-day mean F10.7 and the daily Ap of the UTC day starting at
-// start_jd + i. Sources: Matzka et al. (2021) doi:10.1029/2020SW002641 (Kp/Ap);
+// start_jd + i. estimated[i] marks a day whose F10.7 (the previous day's) was
+// interpolated, predicted or replaced by the 81-day mean. Sources: Matzka et al. (2021) doi:10.1029/2020SW002641 (Kp/Ap);
 // Tapping (2013) doi:10.1002/swe.20064 (F10.7).
 
 /// Above this F10.7 [sfu] an observation is treated as a solar radio burst.
@@ -14,6 +15,7 @@ pub struct SpaceWeather {
     f107: Vec<f64>,
     f107a: Vec<f64>,
     ap: Vec<f64>,
+    estimated: Vec<bool>,
 }
 
 /// Step-function lookup: pinned (finite) values win, then the recorded day,
@@ -90,12 +92,23 @@ impl SpaceWeather {
         if f107.iter().chain(&f107a).chain(&ap).any(|v| !v.is_finite()) {
             return Err("space-weather indices must be finite".to_owned());
         }
+        let estimated = vec![false; f107.len()];
         Ok(Self {
             start_jd,
             f107,
             f107a,
             ap,
+            estimated,
         })
+    }
+
+    /// Mark the days whose F10.7 was interpolated or predicted.
+    pub fn with_estimated(mut self, estimated: Vec<bool>) -> Result<Self, String> {
+        if estimated.len() != self.f107.len() {
+            return Err("estimated must be as long as f107".to_owned());
+        }
+        self.estimated = estimated;
+        Ok(self)
     }
 
     /// Read a CelesTrak SW-All.csv style file (columns found by name).
@@ -131,6 +144,7 @@ impl SpaceWeather {
         let mut observed: Vec<f64> = Vec::new();
         let mut centred: Vec<f64> = Vec::new();
         let mut daily_ap: Vec<f64> = Vec::new();
+        let mut flagged: Vec<bool> = Vec::new();
         for line in lines {
             if line.trim().is_empty() {
                 continue;
@@ -153,24 +167,30 @@ impl SpaceWeather {
             }
             let mut obs = parse_number(row[obs_col], "F10.7_OBS")?;
             let mean = parse_number(row[mean_col], "F10.7_OBS_CENTER81")?;
+            let mut estimated = row[type_col] == "INT" || row[type_col] == "PRD";
             if obs <= 0.0 || obs > SOLAR_RADIO_BURST_SFU {
                 obs = mean;
+                estimated = true;
             }
             dates.push(jd);
             observed.push(obs);
             centred.push(mean);
             daily_ap.push(parse_number(row[ap_col], "AP_AVG")?);
+            flagged.push(estimated);
         }
         if dates.len() < 2 {
             return Err(format!("{name}: needs at least two complete days"));
         }
+        // Day d uses day d - 1's F10.7, so its flag moves with it.
         observed.pop();
+        flagged.pop();
         Self::new(
             dates[1],
             observed,
             centred[1..].to_vec(),
             daily_ap[1..].to_vec(),
-        )
+        )?
+        .with_estimated(flagged)
     }
 
     pub fn start_jd(&self) -> f64 {
@@ -188,6 +208,10 @@ impl SpaceWeather {
     }
     pub fn ap(&self) -> &[f64] {
         &self.ap
+    }
+    /// Whether each day's F10.7 was interpolated or predicted.
+    pub fn estimated(&self) -> &[bool] {
+        &self.estimated
     }
     /// Whether the UTC day containing `epoch_jd` is recorded.
     pub fn covers(&self, epoch_jd: f64) -> bool {

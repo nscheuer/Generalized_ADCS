@@ -89,6 +89,52 @@ def test_synthetic_file_skips_monthly_rows_and_ends_at_missing_ap() -> None:
     np.testing.assert_array_equal(record.f107, (100.0, 120.0, 130.0))
     np.testing.assert_array_equal(record.f107a, (120.0, 130.0, 115.0))
     np.testing.assert_array_equal(record.ap, (7.0, 9.0, 11.0))
+    # Flags follow the previous day: 01-01 observed, 01-02 burst, 01-03 0 sfu
+    # (the 01-04 PRD flag would belong to 01-05, which is not recorded).
+    np.testing.assert_array_equal(record.estimated, (False, True, True))
+
+
+def test_estimated_flags_follow_the_previous_day(tmp_path: Path) -> None:
+    record = SpaceWeather.from_csv(CELESTRAK)
+    # Only 07-31 uses a non-observed F10.7 (07-30's burst, replaced by the mean).
+    assert record.estimated.dtype == bool and record.estimated.shape == (157,)
+    assert np.flatnonzero(record.estimated).tolist() == [int(2460522.5 - 2460371.5)]
+    interpolated = tmp_path / "int.csv"
+    interpolated.write_text(
+        "DATE,AP_AVG,F10.7_OBS,F10.7_DATA_TYPE,F10.7_OBS_CENTER81\n"
+        "2030-01-01,5,100.0,OBS,110.0\n2030-01-02,6,101.0,INT,111.0\n"
+        "2030-01-03,7,102.0,OBS,112.0\n"
+    )
+    flagged = SpaceWeather.from_csv(interpolated)
+    np.testing.assert_array_equal(flagged.f107, (100.0, 101.0))
+    np.testing.assert_array_equal(flagged.estimated, (False, True))
+    plain = SpaceWeather.from_arrays(2462503.5, [1.0, 2.0], [1.0, 2.0], [1.0, 2.0])
+    np.testing.assert_array_equal(plain.estimated, (False, False))
+    with pytest.raises(ValueError, match="estimated"):
+        SpaceWeather.from_arrays(2462503.5, [1.0], [1.0], [1.0], estimated=[True, False])
+
+
+def _space_weather_warnings(caught: list[warnings.WarningMessage]) -> list[str]:
+    return [str(w.message) for w in caught if str(w.message).startswith("NRLMSISE00:")]
+
+
+def test_density_warns_outside_the_record_and_on_estimated_days() -> None:
+    position = np.array((6_778_137.0, 0.0, 0.0))
+    model = NRLMSISE00(space_weather=SpaceWeather.from_csv(CELESTRAK))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.density(position, 2460441.5)  # 2024-05-11: observed, inside
+        assert _space_weather_warnings(caught) == []
+        assert model.density(position, 2460600.0) == nrlmsise00_density(position, 2460600.0)
+        assert len(_space_weather_warnings(caught)) == 1
+        assert "space-weather record covers" in _space_weather_warnings(caught)[0]
+        model.density(position, 2460522.625)  # 2024-07-31: burst-replaced F10.7
+        assert "interpolated or predicted" in _space_weather_warnings(caught)[1]
+        # Pinning every index, per call or on the model, silences both.
+        model.density(position, 2460600.0, f107=150.0, f107a=150.0, ap=4.0)
+        NRLMSISE00(space_weather=model.space_weather, f107=1.0, f107a=1.0, ap=1.0).density(position, 2460600.0)
+        NRLMSISE00().density(position, 2460600.0)
+        assert len(_space_weather_warnings(caught)) == 2
 
 
 def test_trimmed_columns_and_bad_files(tmp_path: Path) -> None:
@@ -212,6 +258,30 @@ def test_download_uses_cache_and_asks_first(tmp_path: Path, monkeypatch: pytest.
     assert len(requests) == 1
     explicit = SpaceWeather.download(SYNTHETIC)
     assert explicit.start_jd == record.start_jd and len(requests) == 1
+
+
+def test_download_refresh_replaces_the_cached_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GENADCS_VIEWER_DIR", str(tmp_path / "genADCS" / "viewer"))
+    target = tmp_path / "genADCS" / "space_weather" / "SW-All.csv"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(CELESTRAK.read_bytes())
+    requests: list[str] = []
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float = 0.0) -> _Response:
+        requests.append(request.full_url)
+        return _Response(SYNTHETIC.read_bytes())
+
+    monkeypatch.setattr(ASSET_MANAGER, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    assert SpaceWeather.download().start_jd == 2460371.5 and requests == []
+    with pytest.raises(FileNotFoundError):  # A refresh still needs consent.
+        SpaceWeather.download(refresh=True)
+    assert target.read_bytes() == CELESTRAK.read_bytes()
+    record = SpaceWeather.download(allow_download=True, refresh=True)
+    assert requests == [shared.SPACE_WEATHER_URL]
+    assert record.start_jd == 2462503.5
+    assert target.read_bytes() == SYNTHETIC.read_bytes()
+    assert sorted(p.name for p in target.parent.iterdir()) == ["SW-All.csv"]
 
 
 def test_download_prompt_can_be_declined(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

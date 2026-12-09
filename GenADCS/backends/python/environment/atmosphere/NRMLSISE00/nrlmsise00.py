@@ -140,7 +140,10 @@ class NRLMSISE00(AtmosphericModel):
     table, and ``f107``, ``f107a`` or ``ap`` to pin single indices. Each
     index is the pinned value if given, else the recorded value for the UTC
     day, else :attr:`FALLBACK_F107`, :attr:`FALLBACK_F107A` or
-    :attr:`FALLBACK_AP`. Simulations warn once when they leave the record.
+    :attr:`FALLBACK_AP`. :meth:`density` and simulations warn when they leave
+    the record or use a day whose F10.7 was not observed.
+    :meth:`density_geodetic` takes explicit indices (default 150/150/4) and
+    ignores this model's settings, because a day of year does not fix a date.
 
     Source: J. M. Picone et al., J. Geophys. Res. 107(A12), 1468 (2002),
     doi:10.1029/2002JA009430.
@@ -223,7 +226,9 @@ class NRLMSISE00(AtmosphericModel):
         r"""NRLMSISE-00 mass density [kg/m³] with this model's indices.
 
         Explicit ``f107``, ``f107a`` or ``ap`` arguments override the
-        configured value for this call only.
+        configured value for this call only. Like 0.2.2, it warns when an
+        unpinned index falls outside the record (fallback values) or on a
+        day whose F10.7 was interpolated or predicted.
 
         :param position_inertial_m: Inertial position vector in ECI coordinates [m].
         :type position_inertial_m: NDArray[np.float64]
@@ -243,6 +248,14 @@ class NRLMSISE00(AtmosphericModel):
         :rtype: float
         """
         configured = self.indices(epoch_jd)
+        if self.space_weather is not None:
+            from GenADCS.backends.shared.space_weather import warn_space_weather_use
+
+            pins = tuple(
+                own if given is None else given
+                for own, given in zip((self.f107, self.f107a, self.ap), (f107, f107a, ap))
+            )
+            warn_space_weather_use(self, epoch_jd, epoch_jd, pins)
         return nrlmsise00_density(
             np.asarray(position_inertial_m, dtype=np.float64),
             float(epoch_jd),

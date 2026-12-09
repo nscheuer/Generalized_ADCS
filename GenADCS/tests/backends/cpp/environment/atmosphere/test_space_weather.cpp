@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -75,6 +76,11 @@ int main() {
   CHECK(same(record.indices(2460441.5 - 1.0 / 86400.0), 233.2, 176.2, 105.0));
   // 2024-07-30 observed 400.7 sfu (a burst); 07-31 uses that day's CENTER81.
   CHECK(record.indices(2460522.625).f107 == 221.6);
+  // Only 07-31 uses a non-observed F10.7 (07-30's burst, replaced by the mean).
+  CHECK(record.estimated().size() == 157U);
+  CHECK(std::count(record.estimated().begin(), record.estimated().end(),
+                   true) == 1);
+  CHECK(record.estimated()[2460522.5 - 2460371.5]);
   CHECK(throws([&] { (void)record.indices(2460371.4); }));
   CHECK(throws([&] { (void)record.indices(2460528.5); }));
   for (const auto &row : pymsis) {
@@ -106,6 +112,25 @@ int main() {
   CHECK((synthetic->f107() == std::vector<double>{100.0, 120.0, 130.0}));
   CHECK((synthetic->f107a() == std::vector<double>{120.0, 130.0, 115.0}));
   CHECK((synthetic->ap() == std::vector<double>{7.0, 9.0, 11.0}));
+  // Flags follow the previous day: 01-01 observed, 01-02 burst, 01-03 0 sfu
+  // (the 01-04 PRD flag would belong to 01-05, which is not recorded).
+  CHECK((synthetic->estimated() == std::vector<bool>{false, true, true}));
+  {
+    // An INT row flags the next day.
+    const auto path = std::filesystem::temp_directory_path() /
+                      "genadcs_space_weather_int.csv";
+    std::ofstream(path) << "DATE,AP_AVG,F10.7_OBS,F10.7_DATA_TYPE,"
+                           "F10.7_OBS_CENTER81\n"
+                           "2030-01-01,5,100.0,OBS,110.0\n"
+                           "2030-01-02,6,101.0,INT,111.0\n"
+                           "2030-01-03,7,102.0,OBS,112.0\n";
+    const auto interpolated = SpaceWeather::from_csv(path);
+    std::filesystem::remove(path);
+    CHECK((interpolated.f107() == std::vector<double>{100.0, 101.0}));
+    CHECK((interpolated.estimated() == std::vector<bool>{false, true}));
+  }
+  CHECK((SpaceWeather(2462503.5, {1.0, 2.0}, {1.0, 2.0}, {1.0, 2.0})
+             .estimated() == std::vector<bool>{false, false}));
 
   // Pinned, then recorded, then fallback.
   CHECK(same(SpaceWeatherIndices{}.at(2462504.0), 150.0, 150.0, 4.0));
@@ -135,6 +160,9 @@ int main() {
   CHECK(throws([] { SpaceWeather(2462503.5, {}, {}, {}); }));
   CHECK(throws([] { SpaceWeather(2462503.5, {1.0}, {1.0, 2.0}, {1.0}); }));
   CHECK(throws([] { SpaceWeather(2462503.5, {NAN}, {1.0}, {1.0}); }));
+  CHECK(throws([] {
+    SpaceWeather(2462503.5, {1.0}, {1.0}, {1.0}, std::vector<bool>{true, false});
+  }));
   CHECK(throws([] { (void)SpaceWeather::from_csv(fixture("missing.csv")); }));
   return 0;
 }

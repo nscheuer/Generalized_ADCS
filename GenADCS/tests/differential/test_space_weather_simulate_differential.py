@@ -23,6 +23,7 @@ from GenADCS import (
     SpaceWeather,
     State,
     simulate,
+    simulate_constellation,
 )
 from GenADCS.backends.python.dynamics import ProjectedAreaDragForceModel, ProjectedAreaDragTorqueModel
 
@@ -123,3 +124,35 @@ def test_warns_once_when_the_run_leaves_the_record(record: SpaceWeather, backend
         _run(NRLMSISE00(space_weather=record), backend, tf=120.0)
         _run(NRLMSISE00(space_weather=record, f107=1.0, f107a=1.0, ap=1.0), backend, epoch_jd=2470000.5, tf=20.0)
     assert not [w for w in caught if "space-weather record" in str(w.message)]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_warns_like_simulate(record: SpaceWeather, backend: str) -> None:
+    geometry = _cube()
+    environment = Environment(atmosphere=NRLMSISE00(space_weather=record))
+    dynamics = DynamicsConfig(forces=[ProjectedAreaDragForceModel(geometry)])
+    mu = environment.planetary_body.gravitational_parameter
+    speed = float(np.sqrt(mu / 6_778_137.0))
+
+    def run(epoch_jd: float) -> list[str]:
+        state = State(
+            AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+            OrbitalState.from_cartesian([6_778_137.0, 0.0, 0.0], [0.0, speed, 0.0], epoch_jd),
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            simulate_constellation(
+                [Satellite(geometry), Satellite(geometry)],
+                environment,
+                dynamics,
+                [state, state],
+                CoupledSolver(propagator=CoupledRK4Propagator(10.0), tf=20.0),
+                backend=backend,
+            )
+        return [str(w.message) for w in caught if str(w.message).startswith("NRLMSISE00:")]
+
+    assert run(STORM_JD) == []
+    (outside,) = run(2460528.5 - 10.0 / 86400.0)  # crosses the record's end
+    assert "space-weather record covers" in outside
+    (estimated,) = run(2460522.625)  # 2024-07-31: burst-replaced F10.7
+    assert "interpolated or predicted" in estimated

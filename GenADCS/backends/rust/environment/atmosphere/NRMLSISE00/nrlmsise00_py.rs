@@ -163,7 +163,7 @@ impl NRLMSISE00 {
     #[pyo3(signature = (position_inertial_m, epoch_jd, f107=None, f107a=None, ap=None, effective_density=true, ap_array=None))]
     #[allow(clippy::too_many_arguments)]
     fn density(
-        &self,
+        slf: PyRef<'_, Self>,
         py: Python<'_>,
         position_inertial_m: &PyAny,
         epoch_jd: f64,
@@ -173,7 +173,20 @@ impl NRLMSISE00 {
         effective_density: bool,
         ap_array: Option<[f64; 7]>,
     ) -> PyResult<f64> {
-        let [c107, c107a, cap] = self.settings.at(epoch_jd);
+        let [c107, c107a, cap] = slf.settings.at(epoch_jd);
+        if slf.record.is_some() {
+            // 0.2.2 warned per call; the Python helper owns the messages.
+            let own = slf.settings.pinned;
+            let pins = (
+                f107.or(optional_index(own[0])),
+                f107a.or(optional_index(own[1])),
+                ap.or(optional_index(own[2])),
+            );
+            let model: PyObject = slf.into_py(py);
+            py.import("GenADCS.backends.shared.space_weather")?
+                .getattr("warn_space_weather_use")?
+                .call1((model, epoch_jd, epoch_jd, pins))?;
+        }
         nrlmsise00_density(
             py,
             position_inertial_m,
@@ -186,6 +199,8 @@ impl NRLMSISE00 {
         )
     }
 
+    /// Density at a geodetic point with explicit indices (default 150/150/4);
+    /// ignores the model's settings.
     #[staticmethod]
     #[pyo3(signature = (day_of_year_utc, seconds_utc, altitude_km, latitude_deg, longitude_deg, f107=150.0, f107a=150.0, ap=4.0, effective_density=true))]
     fn density_geodetic(
