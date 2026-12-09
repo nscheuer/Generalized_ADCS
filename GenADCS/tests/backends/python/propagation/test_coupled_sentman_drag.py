@@ -1,7 +1,7 @@
 """Sentman drag in the Python coupled equations of motion.
 
 The expected force and torque come from the independent quadrature reference
-in ``GenADCS/tests/vv/dynamics/drag_model``. The density is the backend's
+in ``GenADCS/tests/conformance/dynamics/drag_model``. The density is the backend's
 NRLMSISE-00, which is not under test here.
 """
 
@@ -34,7 +34,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     _derivative,
     _prepare,
 )
-from GenADCS.tests.vv.dynamics.drag_model.sentman_reference import (
+from GenADCS.tests.conformance.dynamics.drag_model.sentman_reference import (
     body_force_torque,
     rotation_b_from_i,
 )

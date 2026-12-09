@@ -1,7 +1,7 @@
 // Native tests of the Sentman free-molecular drag kernel.
 //
 // Expected panel forces are printed by
-// GenADCS/tests/vv/dynamics/drag_model/generate_sentman_literals.py, which
+// GenADCS/tests/conformance/dynamics/drag_model/generate_sentman_literals.py, which
 // integrates the drifting-Maxwellian fluxes numerically (no erf closed form,
 // no GenADCS code): flat plate, normal +z, area 2 m^2, density 1e-11 kg/m^3,
 // 7600 m/s at the stated incidence in the x-z plane, T_inf 900 K, T_wall

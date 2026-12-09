@@ -1,7 +1,7 @@
 //! Sentman drag in the coupled equations of motion.
 //!
 //! The expected force and torque per unit density are printed by
-//! GenADCS/tests/vv/dynamics/drag_model/generate_sentman_literals.py from
+//! GenADCS/tests/conformance/dynamics/drag_model/generate_sentman_literals.py from
 //! numerical quadrature of the drifting-Maxwellian fluxes (independent of
 //! the code under test). The density comes from the backend's NRLMSISE-00,
 //! which is not under test here. Over the pole the co-rotating atmosphere is

@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from GenADCS.tests.vv.dynamics.drag_model.sentman_reference import (
+from GenADCS.tests.conformance.dynamics.drag_model.sentman_reference import (
     body_force_torque,
     rotation_b_from_i,
 )

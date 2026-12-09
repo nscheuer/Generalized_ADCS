@@ -11,8 +11,8 @@ from decimal import Decimal
 import numpy as np
 import pytest
 
-from GenADCS.tests.vv.dynamics.drag_model.generate_sentman_literals import decimal_erf
-from GenADCS.tests.vv.dynamics.drag_model.sentman_reference import (
+from GenADCS.tests.conformance.dynamics.drag_model.generate_sentman_literals import decimal_erf
+from GenADCS.tests.conformance.dynamics.drag_model.sentman_reference import (
     panel_coefficients,
     panel_force,
     reemission_speed,

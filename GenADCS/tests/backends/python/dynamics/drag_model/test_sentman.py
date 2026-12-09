@@ -1,7 +1,7 @@
 """Python Sentman drag kernels and models against independent values.
 
 Expected panel forces are printed by
-``GenADCS/tests/vv/dynamics/drag_model/generate_sentman_literals.py`` from
+``GenADCS/tests/conformance/dynamics/drag_model/generate_sentman_literals.py`` from
 numerical quadrature of the drifting-Maxwellian fluxes: flat plate, normal
 +z, area 2 m^2, density 1e-11 kg/m^3, 7600 m/s at the stated incidence in the
 x-z plane, T_inf 900 K, T_wall 300 K, alpha 0.93, 16 amu.

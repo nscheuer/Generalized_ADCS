@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from GenADCS.tests.vv.dynamics.drag_model.sentman_reference import (
+from GenADCS.tests.conformance.dynamics.drag_model.sentman_reference import (
     body_force_torque,
     panel_coefficients,
     rotation_b_from_i,

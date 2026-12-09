@@ -2,7 +2,7 @@
 
 Run from the repository root:
 
-    python -m GenADCS.tests.vv.dynamics.drag_model.generate_sentman_literals
+    python -m GenADCS.tests.conformance.dynamics.drag_model.generate_sentman_literals
 
 The panel forces come from the quadrature reference in ``sentman_reference``.
 The erf/erfc table comes from a 60-digit Taylor series in ``decimal``, which
@@ -16,7 +16,7 @@ from decimal import Decimal, getcontext
 
 import numpy as np
 
-from GenADCS.tests.vv.dynamics.drag_model.sentman_reference import (
+from GenADCS.tests.conformance.dynamics.drag_model.sentman_reference import (
     body_force_torque,
     panel_force,
 )
