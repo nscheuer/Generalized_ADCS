@@ -13,6 +13,7 @@ _CONTROLLER_NAMES = {
     "Passthrough",
     "Feedback",
     "MRPFeedbackLinearized",
+    "QuaternionPD",
     "Allocator",
     "L2Allocator",
     "LInfinityAllocator",

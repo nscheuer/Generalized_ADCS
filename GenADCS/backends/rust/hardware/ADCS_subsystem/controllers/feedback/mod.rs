@@ -1,5 +1,9 @@
 pub mod feedback;
 pub mod mrpfeedbacklinearization;
+pub mod quaternionpd;
 
-pub use feedback::{to_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
+pub use feedback::{
+    to_gain_matrix, Feedback, GainInput, Mat3, FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
+};
 pub use mrpfeedbacklinearization::{mrp_feedback_linearized_step, MRPFeedbackLinearized};
+pub use quaternionpd::{quaternion_pd_step, QuaternionPD};

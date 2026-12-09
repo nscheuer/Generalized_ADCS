@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 FB_MRP_FEEDBACK_LINEARIZED = 1
+FB_QUATERNION_PD = 2
 
 
 def to_gain_matrix(value: float | ArrayLike, name: str, *, require_spd: bool) -> np.ndarray:

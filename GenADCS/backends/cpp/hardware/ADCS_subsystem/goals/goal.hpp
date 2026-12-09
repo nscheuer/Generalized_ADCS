@@ -44,6 +44,9 @@ Vector3 validate_vector(const Eigen::Ref<const Eigen::Vector3d> &vector,
 namespace detail {
 Quaternion triad_quaternion(const Vector3 &i0, const Vector3 &i_roll,
                             const Vector3 &b0, const Vector3 &b_roll);
+Quaternion shortest_arc_goal_quaternion(const Quaternion &q_cur,
+                                        const Vector3 &inertial_dir,
+                                        const Vector3 &body_dir);
 } // namespace detail
 
 } // namespace omni::hardware::goals
