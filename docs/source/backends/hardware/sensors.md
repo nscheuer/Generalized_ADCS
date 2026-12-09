@@ -28,6 +28,52 @@ Rust backends.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
 
+## Star tracker gates
+
+`AutonomousStarTracker` reports nothing while the Earth or the Sun centre lies
+within `fov_half_angle` of its +Z axis. Two optional gates, restored from
+GenADCS 0.2.2, are off by default so existing runs do not change:
+
+- `moon_exclusion_half_angle` blinds the tracker while the Moon centre lies
+  within that angle of +Z.
+- `min_stars` makes the tracker report only while at least that many catalogue
+  stars lie within `star_fov_half_angle` (default 10 deg) of +Z and outside
+  the Earth and Moon discs. `star_catalogue` defaults to
+  `StarCatalogue.default()`, the 30 bright stars of 0.2.2.
+
+```python
+from GenADCS.backends.python.environment import StarCatalogue
+
+tracker = AutonomousStarTracker(position, orientation, misalignment, 1.0, noise, bias,
+                                np.deg2rad(30.0), min_stars=3,
+                                star_catalogue=StarCatalogue.bright_star(5.0),
+                                moon_exclusion_half_angle=np.deg2rad(20.0))
+```
+
+`simulate()` looks the Moon up in DE421 only when a tracker uses a gate. The
+same keywords work on the C++ and Rust trackers, and each backend accepts a
+`StarCatalogue` from any backend.
+
+### Star catalogues
+
+`StarCatalogue` (in `GenADCS.backends.<backend>.environment`) holds fixed
+inertial (ICRS/J2000) star directions with visual magnitudes, sorted
+brightest first. Parallax, proper motion and aberration are neglected.
+
+- `StarCatalogue.default()`: the 30 bright navigation stars of GenADCS 0.2.2.
+- `StarCatalogue.bright_star(max_vmag=6.5)`: the Yale Bright Star Catalogue,
+  5th revised edition (Hoffleit and Warren 1991, CDS catalogue V/50). The CDS
+  file ships unchanged with GenADCS and each backend reads it natively. 9,096
+  of its 9,110 records have a position; 8,404 of those have Vmag <= 6.5.
+- `StarCatalogue(directions, vmag, ids, names)` and
+  `StarCatalogue.from_ra_dec(ra, dec, vmag, ids, names)` build your own.
+
+`visible_stars(boresight, fov_half_angle, position, moon)` returns the stars in
+the field of view that are not behind the Earth disc (seen from `position`) or
+the Moon disc (`moon` is the Moon relative to the spacecraft, in metres).
+`count_visible_stars`, `stars_in_cone` and `stars_in_region` (also
+`load_sky_swath`) complete the queries.
+
 ## Other backends
 
 ::::{tab-set}
@@ -44,7 +90,12 @@ Rust backends.
 
 .. cpp:class:: AutonomousStarTracker
 
-   Star tracker attitude quaternion sensor model.
+   Star tracker attitude quaternion sensor model, with optional Moon
+   exclusion and minimum-star gates (``set_star_gates``).
+
+.. cpp:class:: omni::environment::StarCatalogue
+
+   Star directions and magnitudes; reads the bundled CDS V/50 file natively.
 
 .. cpp:class:: CoarseSunSensor
 
@@ -87,7 +138,13 @@ Rust backends.
 
 .. describe:: struct AutonomousStarTracker
 
-   Star tracker attitude quaternion sensor model.
+   Star tracker attitude quaternion sensor model, with optional Moon
+   exclusion and minimum-star gates (``set_star_gates``).
+
+.. describe:: struct StarCatalogue
+
+   Star directions and magnitudes; reads the bundled CDS V/50 file natively
+   (crate ``adcs-omni-rust-star-catalogue``).
 
 .. describe:: struct CoarseSunSensor
 

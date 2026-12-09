@@ -83,6 +83,14 @@ Environment models
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__
+   * - Bright Star Catalogue
+     - ``StarCatalogue.bright_star``
+     - D\. Hoffleit and W. H. Warren Jr., *The Bright Star Catalogue, 5th Revised Edition (Preliminary Version)*, Yale University Observatory (1991), distributed by the CDS as catalogue V/50. GenADCS bundles the CDS ``catalog`` file unchanged and credits the authors and the CDS. The 30-star default catalogue is GenADCS 0.2.2's table. Star directions from right ascension and declination, and the Earth-disc occlusion test, follow D. A. Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed., Microcosm Press (2013).
+     - `HEASARC BSC5P description <https://heasarc.gsfc.nasa.gov/w3browse/star-catalog/bsc5p.html>`__
+   * - Star-tracker exclusion cones
+     - ``AutonomousStarTracker`` (``moon_exclusion_half_angle``, ``min_stars``)
+     - C\. C. Liebe, "Accuracy performance of star trackers - a tutorial," *IEEE Transactions on Aerospace and Electronic Systems*, Vol. 38, No. 2, 2002, pp. 587-599.
+     - `doi:10.1109/TAES.2002.1008988 <https://doi.org/10.1109/TAES.2002.1008988>`__
 
 Single-frame attitude determination
 -----------------------------------
