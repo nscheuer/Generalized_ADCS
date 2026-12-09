@@ -7,8 +7,9 @@ namespace omni::hardware::goals {
 
 class AlongTrackGoal final : public OrbitGoal {
 public:
-  explicit AlongTrackGoal(std::optional<Vector3> boresight = std::nullopt)
-      : OrbitGoal(OrbitGoalMode::AlongTrack, boresight) {}
+  explicit AlongTrackGoal(std::optional<Vector3> boresight = std::nullopt,
+                          bool constrain_roll = false)
+      : OrbitGoal(OrbitGoalMode::AlongTrack, boresight, constrain_roll) {}
 };
 
 } // namespace omni::hardware::goals

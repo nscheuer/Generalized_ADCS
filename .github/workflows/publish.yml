@@ -25,6 +25,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Rewrite relative README links for PyPI
+        run: python .github/scripts/rewrite_readme_links.py --repo "${{ github.repository }}" --ref main
+
       - name: Build sdist and wheel
         run: |
           python -m pip install --upgrade pip build
