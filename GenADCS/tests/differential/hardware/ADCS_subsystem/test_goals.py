@@ -119,14 +119,26 @@ def test_basic_goals_differential(
         assert q_ref is None and q_cur is None
         assert np.allclose(w_cur, w_ref, atol=1e-12)
 
-        # VectorGoal
+        # VectorGoal (default: constrain_roll=False)
+        q_free_ref, w_free_ref = py_mod.VectorGoal(
+            (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+        ).reference(orbital_state, epoch_jd, goal_runtime)
+        q_free_cur, w_free_cur = mod.VectorGoal(
+            (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+        ).reference(orbital_state, epoch_jd, goal_runtime)
+        _assert_quat_close(q_free_cur, q_free_ref)
+        assert np.allclose(w_free_cur, w_free_ref, atol=1e-12)
+
+        # VectorGoal (constrain_roll=True)
         q_ref, w_ref = py_mod.VectorGoal(
             (0.0, 1.0, 2.0), (0.0, 0.0, 1.0),
             inertial_roll=(1.0, 0.0, 0.0), body_roll=(0.0, 1.0, 0.0),
+            constrain_roll=True,
         ).reference(orbital_state, epoch_jd, goal_runtime)
         q_cur, w_cur = mod.VectorGoal(
             (0.0, 1.0, 2.0), (0.0, 0.0, 1.0),
             inertial_roll=(1.0, 0.0, 0.0), body_roll=(0.0, 1.0, 0.0),
+            constrain_roll=True,
         ).reference(orbital_state, epoch_jd, goal_runtime)
         _assert_quat_close(q_cur, q_ref)
         assert np.allclose(w_cur, w_ref, atol=1e-12)
@@ -140,24 +152,29 @@ def test_basic_goals_differential(
         assert np.allclose(w_cur, w_ref, atol=1e-12)
 
 
+@pytest.mark.parametrize("constrain_roll", [False, True])
 @pytest.mark.parametrize(
     "goal_name",
     ["NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal"],
 )
 def test_orbit_goals_differential(
     goal_name: str,
+    constrain_roll: bool,
     goal_backends: dict[str, Any],
     goal_runtime: SimpleNamespace,
     orbital_state: np.ndarray,
 ) -> None:
     epoch_jd = 2460000.5
-    q_py, w_py = getattr(goal_backends["python"], goal_name)().reference(
-        orbital_state, epoch_jd, goal_runtime
-    )
+    q_py, w_py = getattr(goal_backends["python"], goal_name)(
+        constrain_roll=constrain_roll
+    ).reference(orbital_state, epoch_jd, goal_runtime)
+    if not constrain_roll:
+        # Unconstrained roll has zero angular-rate component along body +Z.
+        assert abs(w_py[2]) < 1e-12
     for name in ("cpp", "rust"):
-        q_cur, w_cur = getattr(goal_backends[name], goal_name)().reference(
-            orbital_state, epoch_jd, goal_runtime
-        )
+        q_cur, w_cur = getattr(goal_backends[name], goal_name)(
+            constrain_roll=constrain_roll
+        ).reference(orbital_state, epoch_jd, goal_runtime)
         _assert_quat_close(q_cur, q_py, atol=1e-10)
         assert np.allclose(w_cur, w_py, atol=1e-10)
 

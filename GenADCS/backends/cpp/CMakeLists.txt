@@ -545,6 +545,7 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/feedforward/passthrough.cpp
     hardware/ADCS_subsystem/controllers/feedback/feedback.cpp
     hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.cpp
+    hardware/ADCS_subsystem/controllers/feedback/quaternionpd.cpp
     hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.cpp
     hardware/ADCS_subsystem/controllers/allocator/allocator.cpp
     hardware/ADCS_subsystem/controllers/allocator/l2allocator.cpp
@@ -581,6 +582,7 @@ if(BUILD_TESTING)
         test_attitudecontroller
         feedforward/test_passthrough
         feedback/test_mrpfeedbacklinearization
+        feedback/test_quaternionpd
         desaturation/test_hoganschaubdesaturation
         allocators/test_l2allocator
         allocators/test_linftyallocator
