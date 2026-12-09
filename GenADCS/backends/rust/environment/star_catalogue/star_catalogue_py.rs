@@ -21,7 +21,9 @@ fn integers(py: Python<'_>, x: &PyAny) -> PyResult<Vec<i64>> {
 fn rows(py: Python<'_>, x: &PyAny) -> PyResult<Vec<[f64; 3]>> {
     let flat = floats(py, x)?;
     if flat.len() % 3 != 0 {
-        return Err(PyValueError::new_err("directions must be (n, 3) and vmag (n,)"));
+        return Err(PyValueError::new_err(
+            "directions must be (n, 3) and vmag (n,)",
+        ));
     }
     Ok(flat.chunks(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
@@ -67,7 +69,9 @@ pub fn star_catalogue_from_py(py: Python<'_>, value: &PyAny) -> PyResult<StarCat
             let kind: String = source.get_item("kind")?.extract()?;
             catalogue.source = match kind.as_str() {
                 "default" => CatalogueSource::Default,
-                "bright_star" => CatalogueSource::BrightStar(source.get_item("max_vmag")?.extract()?),
+                "bright_star" => {
+                    CatalogueSource::BrightStar(source.get_item("max_vmag")?.extract()?)
+                }
                 _ => CatalogueSource::Custom,
             };
         }
@@ -92,7 +96,10 @@ impl PyStarCatalogue {
         ids: Option<&PyAny>,
         names: Option<Vec<String>>,
     ) -> PyResult<Self> {
-        let ids = ids.filter(|x| !x.is_none()).map(|x| integers(py, x)).transpose()?;
+        let ids = ids
+            .filter(|x| !x.is_none())
+            .map(|x| integers(py, x))
+            .transpose()?;
         Ok(Self {
             inner: Arc::new(
                 StarCatalogue::new(rows(py, directions)?, floats(py, vmag)?, ids, names)
@@ -110,17 +117,28 @@ impl PyStarCatalogue {
         ids: Option<&PyAny>,
         names: Option<Vec<String>>,
     ) -> PyResult<Self> {
-        let ids = ids.filter(|x| !x.is_none()).map(|x| integers(py, x)).transpose()?;
+        let ids = ids
+            .filter(|x| !x.is_none())
+            .map(|x| integers(py, x))
+            .transpose()?;
         Ok(Self {
             inner: Arc::new(
-                StarCatalogue::from_ra_dec(&floats(py, ra)?, &floats(py, dec)?, floats(py, vmag)?, ids, names)
-                    .map_err(PyValueError::new_err)?,
+                StarCatalogue::from_ra_dec(
+                    &floats(py, ra)?,
+                    &floats(py, dec)?,
+                    floats(py, vmag)?,
+                    ids,
+                    names,
+                )
+                .map_err(PyValueError::new_err)?,
             ),
         })
     }
     #[staticmethod]
     fn default() -> Self {
-        Self { inner: Arc::new(StarCatalogue::default_catalogue()) }
+        Self {
+            inner: Arc::new(StarCatalogue::default_catalogue()),
+        }
     }
     #[staticmethod]
     #[pyo3(signature=(max_vmag=Some(6.5), path=None))]
@@ -130,11 +148,14 @@ impl PyStarCatalogue {
             Some(p) => p,
             None => package_bright_star_path(py)?,
         };
-        let mut catalogue = StarCatalogue::bright_star(max_vmag, &file).map_err(PyValueError::new_err)?;
+        let mut catalogue =
+            StarCatalogue::bright_star(max_vmag, &file).map_err(PyValueError::new_err)?;
         if bundled {
             catalogue.source = CatalogueSource::BrightStar(max_vmag);
         }
-        Ok(Self { inner: Arc::new(catalogue) })
+        Ok(Self {
+            inner: Arc::new(catalogue),
+        })
     }
     #[staticmethod]
     fn bright_star_path(py: Python<'_>) -> PyResult<PathBuf> {
@@ -146,8 +167,7 @@ impl PyStarCatalogue {
     #[getter]
     fn directions(&self, py: Python<'_>) -> PyResult<PyObject> {
         let flat: Vec<f64> = self.inner.directions().iter().flatten().copied().collect();
-        Ok(array(py, flat)
-            .call_method1(py, "reshape", (self.inner.len(), 3))?)
+        Ok(array(py, flat).call_method1(py, "reshape", (self.inner.len(), 3))?)
     }
     #[getter]
     fn vmag(&self, py: Python<'_>) -> PyObject {

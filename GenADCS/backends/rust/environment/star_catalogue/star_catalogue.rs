@@ -350,7 +350,10 @@ impl StarCatalogue {
         dec_max: f64,
         max_vmag: Option<f64>,
     ) -> Result<Vec<usize>, String> {
-        if ![ra_min, ra_max, dec_min, dec_max].iter().all(|x| x.is_finite()) {
+        if ![ra_min, ra_max, dec_min, dec_max]
+            .iter()
+            .all(|x| x.is_finite())
+        {
             return Err("sky-region angles must be finite".into());
         }
         let half_pi = std::f64::consts::FRAC_PI_2;
