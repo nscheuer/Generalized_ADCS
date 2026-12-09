@@ -289,4 +289,5 @@ def test_python_timeline_applies_goal_only_entries_in_order() -> None:
         for t, goal in zip(times, expected):
             mode, idx = step_adcs_sm(t, runtime, work, -1, -1)
             assert mode == 0
-            np.testing.assert_array_equal(runtime.goal_params[idx], goal.quaternion)
+            # Quaternion goals fill the first four slots of the goal-table row.
+            np.testing.assert_array_equal(runtime.goal_params[idx, :4], goal.quaternion)
