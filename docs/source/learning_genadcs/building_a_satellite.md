@@ -60,7 +60,7 @@ estimated final rate: 0.0085 rad/s
   components ($q_{B \leftarrow I}$).
 - **Units are SI**: meters, kilograms, seconds, radians, tesla, A·m². The
   exception is `CoordinateGoal`, which takes latitude and longitude in degrees
-  and altitude in kilometres.
+  and altitude in kilometers.
 - **`ADCSSubsystem.N`** sets how often the ADCS runs: sensors, estimator and
   controller run every `N` integrator steps. See {doc}`simulation_loop`.
 - **Sensor arguments** are, in order: position, orientation (quaternion),

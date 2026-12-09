@@ -287,6 +287,8 @@ GenADCS/tests/bindings/environment/**/__pycache__/
 !GenADCS/kernels/
 !GenADCS/kernels/environment/
 !GenADCS/kernels/environment/**
+GenADCS/kernels/**/__pycache__/
+GenADCS/kernels/**/*.py[cod]
 
 # Benchmark tool environments (benchmarks/setup.sh)
 .bench/

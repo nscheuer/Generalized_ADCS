@@ -64,8 +64,8 @@ panel plots their magnitudes on a log scale:
    :header-rows: 1
 
    * - Torque
-     - Orbit mean [nN m]
-     - Peak [nN m]
+     - Orbit mean [nN·m]
+     - Peak [nN·m]
    * - Residual dipole
      - 175
      - 306
@@ -89,7 +89,7 @@ These numbers depend on the orbit and on solar activity. The atmosphere uses
 fixed indices, F10.7 = 150 sfu and Ap = 4. Along this orbit, NRLMSISE-00 gives
 a mean density about 8 times lower at solar minimum (F10.7 = 70 sfu, Ap = 4)
 and about 4 times higher at solar maximum (F10.7 = 250 sfu, Ap = 15), which
-would put the orbit-mean drag torque near 120 nN m, still below the 175 nN m
+would put the orbit-mean drag torque near 120 nN·m, still below the 175 nN·m
 of the residual dipole. In a polar or sun-synchronous orbit the field, and
 with it the dipole torque, can be about 1.5 times stronger (up to about 50 µT
 at 500 km, against 33 µT on the equator), and the eclipse fraction differs.
@@ -133,8 +133,10 @@ broadside face :math:`A = 0.03` m², :math:`C_D = 2.2`, moment arm
 :math:`\delta = 2` cm, reflectivity :math:`q = \eta_s + \eta_d = 0.6`,
 :math:`v` the speed relative to the co-rotating atmosphere, and the drag
 torque averaged over the orbit with NRLMSISE-00 at F10.7 = 150 sfu, Ap = 4.
+The table is for the epoch 21 November 2025 (JD 2461000.5), the same
+``julian_date`` as in ``comparing_disturbance_torques.py``.
 
-.. list-table:: Order-of-magnitude torque estimates for the 3U [nN m]
+.. list-table:: Order-of-magnitude torque estimates for the 3U [nN·m]
    :header-rows: 1
 
    * - Altitude

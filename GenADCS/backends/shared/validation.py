@@ -48,6 +48,7 @@ _NATIVE_ALLOCATORS = frozenset({
 
 _NATIVE_FEEDBACKS = frozenset({
     "MRPFeedbackLinearized",
+    "QuaternionPD",
 })
 
 _NATIVE_FEEDFORWARDS = frozenset({
