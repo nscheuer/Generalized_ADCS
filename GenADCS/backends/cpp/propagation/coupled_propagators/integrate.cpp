@@ -136,7 +136,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
         states.push_back(y);
         if (interval > 0) {
           ++sample_idx;
-          next_sample = static_cast<double>(sample_idx * record_every) * dt;
+          next_sample = static_cast<double>(sample_idx) * interval;
         }
       }
       if (progress) {
