@@ -9,8 +9,10 @@ from numba import njit
 from GenADCS.backends.python.environment.ephemeris.ephemeris_model import planetary_state
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     dcm_to_quaternion,
+    quaternion_to_dcm,
 )
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from .goal import shortest_arc_goal_quaternion
 
 
 @njit(cache=True, inline="always")
@@ -50,12 +52,15 @@ def _boresight_rotation(boresight):
 
 
 @njit(cache=True)
-def _reference(state, epoch_jd, runtime, mode, boresight):
+def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
     """Construct attitude/rate using the propagator's moving-frame convention.
 
-    Body +Z is the primary pointing axis. The selected secondary direction
-    fixes roll. Mode IDs: nadir, zenith, along-track, cross-track, velocity,
-    Sun. The returned body rate is resolved in body coordinates.
+    Body +Z (or ``boresight``) is the primary pointing axis. When
+    ``constrain_roll`` is True, the selected secondary direction fixes roll;
+    when False, the shortest-arc rotation from the current attitude aligns
+    the boresight with zero roll torque. Mode IDs: nadir, zenith, along-track,
+    cross-track, velocity, Sun. The returned body rate is resolved in body
+    coordinates.
     """
     position = state[7:10]
     velocity = state[10:13]
@@ -110,6 +115,12 @@ def _reference(state, epoch_jd, runtime, mode, boresight):
         if np.linalg.norm(projected) < 1e-10:
             x_raw, x_dot_raw = radial, radial_dot
 
+    if not constrain_roll:
+        quaternion = shortest_arc_goal_quaternion(state[:4], z, boresight)
+        w_inertial = np.cross(z, z_dot)
+        rate = quaternion_to_dcm(quaternion) @ w_inertial
+        return quaternion, rate
+
     # Project the secondary axis into the plane normal to body +Z and include
     # the derivative of the projection so the reference rate tracks the frame.
     scalar = np.dot(x_raw, z)
@@ -140,30 +151,30 @@ def _reference(state, epoch_jd, runtime, mode, boresight):
 
 
 @njit(cache=True)
-def _nadir(state, epoch_jd, runtime, boresight):
-    return _reference(state, epoch_jd, runtime, 0, boresight)
+def _nadir(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _reference(state, epoch_jd, runtime, 0, boresight, constrain_roll)
 
 
 @njit(cache=True)
-def _zenith(state, epoch_jd, runtime, boresight):
-    return _reference(state, epoch_jd, runtime, 1, boresight)
+def _zenith(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _reference(state, epoch_jd, runtime, 1, boresight, constrain_roll)
 
 
 @njit(cache=True)
-def _alongtrack(state, epoch_jd, runtime, boresight):
-    return _reference(state, epoch_jd, runtime, 2, boresight)
+def _alongtrack(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _reference(state, epoch_jd, runtime, 2, boresight, constrain_roll)
 
 
 @njit(cache=True)
-def _crosstrack(state, epoch_jd, runtime, boresight):
-    return _reference(state, epoch_jd, runtime, 3, boresight)
+def _crosstrack(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _reference(state, epoch_jd, runtime, 3, boresight, constrain_roll)
 
 
 @njit(cache=True)
-def _velocity(state, epoch_jd, runtime, boresight):
-    return _reference(state, epoch_jd, runtime, 4, boresight)
+def _velocity(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _reference(state, epoch_jd, runtime, 4, boresight, constrain_roll)
 
 
 @njit(cache=True)
-def _sun(state, epoch_jd, runtime, boresight):
-    return _reference(state, epoch_jd, runtime, 5, boresight)
+def _sun(state, epoch_jd, runtime, boresight, constrain_roll=False):
+    return _reference(state, epoch_jd, runtime, 5, boresight, constrain_roll)

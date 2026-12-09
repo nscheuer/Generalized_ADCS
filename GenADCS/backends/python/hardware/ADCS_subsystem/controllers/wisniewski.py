@@ -1,4 +1,7 @@
-"""Wisniewski-Blanke magnetorquer-only attitude tracking controller."""
+"""Constant-gain unit-field magnetorquer-only attitude tracking controller.
+
+GenADCS variant; see Wisniewski and Blanke (1999) for related work.
+"""
 
 from __future__ import annotations
 
@@ -61,7 +64,9 @@ def step(
 
 @dataclass(slots=True)
 class Wisniewski(Controller):
-    """Wisniewski-Blanke constant-gain unit-field magnetorquer-only controller.
+    """Constant-gain unit-field magnetorquer-only controller (GenADCS variant).
+
+    See Wisniewski and Blanke (1999) for related work.
 
     Computes ``tau_des = -(kp @ e_q + kd @ w_e)`` and commands the dipole
     ``m = (B / ||B||) x tau_des``.

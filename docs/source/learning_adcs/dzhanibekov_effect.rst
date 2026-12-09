@@ -103,7 +103,7 @@ and plots the three body-frame angular velocity components of each run:
    fig, _ = plot(result, BodyAngularRatePlot(title="Body angular rate"))
 
 .. image:: ../_static/learning_adcs/attitude_dynamics/intermediate_axis_rates.png
-   :alt: Body rates for the spin about the intermediate axis y. The y rate swings between +5 and -5 deg/s, changing sign at about 104, 364, 623 and 883 s, while the x and z rates grow from 0.1 deg/s to bursts of a few deg/s at each sign change.
+   :alt: Body rates for the spin about the intermediate axis y. The y rate swings between +0.087 and -0.087 rad/s (5 deg/s), changing sign at about 104, 364, 623 and 883 s, while the x and z rates grow from 0.002 rad/s to bursts of 0.06 and 0.076 rad/s at each sign change.
    :width: 100%
 
 The angular momentum :math:`\mathbf{H}` is fixed in inertial space. The
@@ -127,7 +127,7 @@ energy stay constant to within :math:`10^{-14}`, as they must without torque.
          <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/major_axis.gif" alt="The box spinning steadily about its major axis x, the short 10 cm side.">
 
       .. image:: ../_static/learning_adcs/attitude_dynamics/major_axis_rates.png
-         :alt: Body rates for the spin about the major axis x. The x rate stays at 5 deg/s and the y and z rates stay within 0.2 deg/s.
+         :alt: Body rates for the spin about the major axis x. The x rate stays at 0.087 rad/s (5 deg/s) and the y and z rates stay below 0.003 rad/s.
          :width: 100%
 
    .. grid-item-card:: Minor axis, :math:`\boldsymbol{\omega} = (0.1, 0.1, 5)` °/s
@@ -137,7 +137,7 @@ energy stay constant to within :math:`10^{-14}`, as they must without torque.
          <img class="adcs-video" src="../_static/learning_adcs/attitude_dynamics/minor_axis.gif" alt="The box spinning steadily about its minor axis z, the long 30 cm side.">
 
       .. image:: ../_static/learning_adcs/attitude_dynamics/minor_axis_rates.png
-         :alt: Body rates for the spin about the minor axis z. The z rate stays at 5 deg/s and the x and y rates stay within 0.2 deg/s.
+         :alt: Body rates for the spin about the minor axis z. The z rate stays at 0.087 rad/s (5 deg/s) and the x and y rates stay below 0.004 rad/s.
          :width: 100%
 
 About the major and the minor axis the same nudge stays small: the spin axis

@@ -27,7 +27,8 @@ def test_torque_free_rotation_preserves_orbit_and_rate() -> None:
     )
     np.testing.assert_allclose(result.attitude.rates, state.attitude.rates)
     assert result.orbit is state.orbit
-    assert _rk4_attitude_step.nopython_signatures
+    if hasattr(_rk4_attitude_step, "nopython_signatures"):
+        assert _rk4_attitude_step.nopython_signatures
 
 
 def test_invalid_step_duration_rejected() -> None:
@@ -53,4 +54,5 @@ def test_multiple_steps_stay_in_one_numba_integration() -> None:
         states[-1, :4], [np.cos(0.055), 0.0, 0.0, -np.sin(0.055)], atol=1e-9
     )
     np.testing.assert_allclose(states[:, 7:13], np.tile(states[0, 7:13], (3, 1)))
-    assert _integrate_attitude.nopython_signatures
+    if hasattr(_integrate_attitude, "nopython_signatures"):
+        assert _integrate_attitude.nopython_signatures

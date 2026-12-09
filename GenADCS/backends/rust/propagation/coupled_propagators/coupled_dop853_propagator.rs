@@ -56,3 +56,60 @@ pub fn dop853_vec(
     };
     Ok((next, k[12].to_vec(), error))
 }
+
+/// Treat a wheel reaching its momentum limit as an event.
+///
+/// The held-wheel switch in `derivative_vec` is a discontinuity, so no step
+/// may straddle it. A wheel driven outward and within its error scale
+/// `atol + rtol * limit` of the limit is set onto the limit, its momentum goes
+/// to the body rate so `J w + sum a h` is unchanged, and `f` is recomputed so
+/// the next step starts with the wheel held. Otherwise the step is limited to
+/// end just short of the predicted crossing. Returns that step limit
+/// (infinity if no wheel is near its limit).
+pub fn wheel_saturation_step(
+    y: &mut [f64],
+    f: &mut Vec<f64>,
+    jd: f64,
+    p: &Runtime,
+    rtol: f64,
+    atol: &[f64],
+) -> Result<f64, String> {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (wheel, &limit) in p.wheel_max_momentum.iter().enumerate() {
+            let rate = f[13 + wheel];
+            let gap = if rate > 0. {
+                limit - y[13 + wheel]
+            } else {
+                limit + y[13 + wheel]
+            };
+            if rate != 0. && gap > 0. && gap <= atol[13 + wheel] + rtol * limit {
+                let held = if rate > 0. { limit } else { -limit };
+                let moved = scale3(p.wheel_axes[wheel], y[13 + wheel] - held);
+                for (omega, change) in y[4..7].iter_mut().zip(mv3(p.inverse_inertia, moved)) {
+                    *omega += change;
+                }
+                y[13 + wheel] = held;
+                changed = true;
+            }
+        }
+        if changed {
+            *f = derivative_vec(y, jd, p)?;
+        }
+    }
+    let mut step = f64::INFINITY;
+    for (wheel, &limit) in p.wheel_max_momentum.iter().enumerate() {
+        let rate = f[13 + wheel];
+        let gap = if rate > 0. {
+            limit - y[13 + wheel]
+        } else {
+            limit + y[13 + wheel]
+        };
+        if rate != 0. && gap > 0. {
+            let band = atol[13 + wheel] + rtol * limit;
+            step = step.min((gap - 0.5 * band) / rate.abs());
+        }
+    }
+    Ok(step)
+}

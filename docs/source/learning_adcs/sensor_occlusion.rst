@@ -3,7 +3,7 @@ Sensor Occlusion
 
 .. raw:: html
 
-   <img class="adcs-video" src="../_static/learning_adcs/attitude_estimation/sensor_occlusion.gif" alt="A slowly turning 3U CubeSat with a coarse Sun sensor, seen from beside the Sun direction as it orbits into Earth&#x27;s shadow and goes dark, in the GenADCS 3-D viewer." style="width:80%;">
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_estimation/sensor_occlusion.gif" alt="A slowly turning 3U CubeSat with six coarse Sun sensors, seen from beside the Sun direction as it orbits into Earth&#x27;s shadow and goes dark, in the GenADCS 3-D viewer." style="width:80%;">
 
 Sun sensors lose their view of the Sun when the satellite enters Earth's
 shadow. The same noisy Sun, gyro, and magnetic sensors and the same
@@ -65,9 +65,9 @@ This run (seed 17) is an unlucky one. Over 110 noise seeds, the median
 eclipse-average error is 4.7° and the median eclipse peak is 11.2°; only one
 seed did worse than seed 17. Across those runs the filter's 1-sigma (the
 square root of the trace of its attitude covariance) matches the RMS
-attitude error, in eclipse (ratio 1.05) as well as in sunlight (0.99), so the
-filter's uncertainty is consistent with its actual error. A single run can
-still stray to three or four sigma for a while, as this one does.
+attitude error, in eclipse (RMS error divided by RMS 1-sigma: 1.05) as well
+as in sunlight (0.99), so the filter's uncertainty is consistent with its
+actual error. A single run can still stray to three or four sigma for a while, as this one does.
 
 .. admonition:: Tips and tricks
    :class: tutorial-tip
