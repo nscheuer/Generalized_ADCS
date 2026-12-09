@@ -24,6 +24,7 @@ from .ADCS_subsystem import (
 from .ADCS_subsystem import (
     Magnetorquer as Magnetorquer,
 )
+from .ADCS_subsystem.goal_list import GoalList as GoalList
 from .ADCS_subsystem import (
     ReactionWheel as ReactionWheel,
     Thruster as Thruster,

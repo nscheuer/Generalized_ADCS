@@ -1,0 +1,264 @@
+"""GoalList time conversion, 0.2.2 rules and the Python ADCS timeline it uses.
+
+Reference epochs are worked out by hand:
+
+- ``JD0 = 2461041.5`` is 2026-01-01 00:00 UTC. 2000-01-01 00:00 UTC is
+  JD 2451544.5, and the 26 years to 2026 hold 7 leap days (2000 to 2024), so
+  ``2451544.5 + 26 * 365 + 7 = 2461041.5``.
+- In 0.2.2 units the same epoch is ``(JD0 - 2451545) / 36525 = 9496.5 / 36525``
+  Julian centuries.
+- One second is ``1 / 86400`` day and ``1 / (86400 * 36525)`` century.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import numpy as np
+import pytest
+
+from GenADCS.backends.python.hardware import ADCSStateMachine, GoalList, NoController
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NoGoal, QuaternionGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    init_adcs_work,
+    prepare_adcs_sm,
+    step_adcs_sm,
+)
+from GenADCS.backends.shared.goal_list import GoalList as SharedGoalList
+
+JD0 = 2461041.5
+SECOND_DAY = 1.0 / 86400.0
+SECOND_CENTURY = 1.0 / (86400.0 * 36525.0)
+JD0_CENTURIES = 9496.5 / 36525.0
+
+A = QuaternionGoal([1.0, 0.0, 0.0, 0.0])
+B = QuaternionGoal([0.0, 1.0, 0.0, 0.0])
+C = QuaternionGoal([0.0, 0.0, 1.0, 0.0])
+
+
+def _times(entries):
+    return [t for t, _ in entries]
+
+
+def _goals(entries):
+    return [g for _, g in entries]
+
+
+# ---------------- time keys ----------------
+
+
+def test_julian_date_key_is_elapsed_seconds_from_start() -> None:
+    gl = GoalList({JD0: A, JD0 + 30.0 * SECOND_DAY: B}, time_units="julian_date")
+    entries = gl.timeline(JD0)
+    # A Julian date double near 2.46e6 only resolves ~40 us; the 1 ms
+    # rounding returns the exact 30 s the schedule asked for.
+    assert _times(entries) == [0.0, 30.0]
+    assert _goals(entries) == [A, B]
+
+
+def test_datetime_key_is_absolute_utc() -> None:
+    aware = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
+    naive = datetime(2026, 1, 1, 0, 1, 0)
+    gl = GoalList({JD0: A, aware: B, naive: C}, time_units="julian_date")
+    assert _times(gl.timeline(JD0)) == [0.0, 30.0, 60.0]
+
+
+def test_datetime_key_in_relative_schedule_needs_start() -> None:
+    with pytest.raises(ValueError, match="start_julian_date"):
+        GoalList({0.0: A, datetime(2026, 1, 1, tzinfo=timezone.utc): B})
+
+
+def test_centuries_key_matches_022_units() -> None:
+    gl = GoalList(
+        {JD0_CENTURIES: A, JD0_CENTURIES + 30.0 * SECOND_CENTURY: B},
+        time_units="centuries",
+    )
+    assert _times(gl.timeline(JD0)) == [0.0, 30.0]
+
+
+def test_022_start_epoch_2022() -> None:
+    # 0.2.2's switching test starts at 0.22 centuries:
+    # 2451545 + 0.22 * 36525 = 2459580.5 = 2022-01-01 00:00 UTC.
+    gl = GoalList({0.22: A, 0.22 + 30.0 * SECOND_CENTURY: B}, time_units="centuries")
+    assert _times(gl.timeline(2459580.5)) == [0.0, 30.0]
+    as_datetime = GoalList(
+        {datetime(2022, 1, 1): A, datetime(2022, 1, 1, 0, 0, 30): B},
+        time_units="centuries",
+    )
+    assert _times(as_datetime.timeline(2459580.5)) == [0.0, 30.0]
+
+
+def test_seconds_after_start_julian_date() -> None:
+    # Seconds count from start_julian_date (0.2.2 meaning), here 10 s before
+    # the run start, so a 40 s key fires 30 s into the run.
+    gl = GoalList({0.0: A, 40.0: B}, start_julian_date=JD0 - 10.0 * SECOND_DAY)
+    assert _times(gl.timeline(JD0)) == [0.0, 30.0]
+    # Without a run start the schedule's own start is used.
+    assert _times(gl.timeline()) == [0.0, 40.0]
+
+
+def test_seconds_without_start_are_run_relative() -> None:
+    gl = GoalList({0.0: A, 2.0: B, 2.5: C})
+    assert gl.relative
+    assert gl.timeline() == [(0.0, A), (2.0, B), (2.5, C)]
+    # The run start is not needed and does not move relative entries.
+    assert gl.timeline(JD0) == [(0.0, A), (2.0, B), (2.5, C)]
+
+
+def test_absolute_schedule_without_run_start_raises() -> None:
+    gl = GoalList({JD0: A}, time_units="julian_date")
+    with pytest.raises(ValueError, match="state.orbit.julian_date"):
+        gl.timeline()
+
+
+# ---------------- validation (0.2.2 rules) ----------------
+
+
+def test_unsorted_input_is_sorted() -> None:
+    gl = GoalList([(30.0, C), (10.0, A), (20.0, B)])
+    assert gl.times == [10.0, 20.0, 30.0]
+    assert gl.goals == [A, B, C]
+
+
+def test_duplicate_times_raise() -> None:
+    with pytest.raises(ValueError, match="strictly increasing"):
+        GoalList([(10.0, A), (10.0, B)])
+    # Same instant given two ways: 2026-01-01 00:00 UTC as a JD and a datetime.
+    with pytest.raises(ValueError, match="strictly increasing"):
+        GoalList([(JD0, A), (datetime(2026, 1, 1), B)], time_units="julian_date")
+
+
+def test_bad_keys_goals_and_units_raise() -> None:
+    with pytest.raises(ValueError, match="None goal"):
+        GoalList({1.0: None})
+    with pytest.raises(TypeError, match="float-like"):
+        GoalList({"noon": A})
+    with pytest.raises(TypeError, match="float-like"):
+        GoalList([(object(), A)])
+    with pytest.raises(ValueError, match="finite"):
+        GoalList({float("nan"): A})
+    with pytest.raises(ValueError, match="time_units"):
+        GoalList({1.0: A}, time_units="minutes")
+    with pytest.raises(ValueError, match="None"):
+        GoalList().add_goal(1.0, None)
+
+
+def test_relative_and_absolute_keys_do_not_mix() -> None:
+    gl = GoalList({0.0: A})
+    with pytest.raises(ValueError, match="absolute time"):
+        gl.add_goal(JD0, B, time_units="julian_date")
+    absolute = GoalList({JD0: A}, time_units="julian_date")
+    with pytest.raises(ValueError, match="start_julian_date"):
+        absolute.add_goal(5.0, B, time_units="seconds")
+
+
+def test_add_goal_replaces_within_022_tolerance() -> None:
+    # 0.2.2 replaces entries closer than 1e-12 centuries = 3.15576 ms
+    # (|T_i - T| < 1e-12), on either side of the new time.
+    gl = GoalList({10.0: A})
+    gl.add_goal(10.003, B)
+    assert gl.times == [10.0] and gl.goals == [B]
+    gl.add_goal(9.997, C)
+    assert gl.times == [10.0] and gl.goals == [C]
+    gl.add_goal(10.004, A)
+    assert gl.times == [10.0, 10.004] and gl.goals == [C, A]
+    gl.add_goal(5.0, B)
+    assert gl.times == [5.0, 10.0, 10.004]
+    assert len(gl) == 3
+
+
+def test_get_active_goal_matches_022_table() -> None:
+    gl = GoalList({10.0: A, 20.0: B})
+    # max{i : t_i <= t}; before the first time, the first goal.
+    table = [(-5.0, A), (0.0, A), (10.0, A), (19.999, A), (20.0, B), (1e6, B)]
+    for t, goal in table:
+        assert gl.get_active_goal(t) is goal, t
+    absolute = GoalList({JD0_CENTURIES: A, JD0_CENTURIES + 30.0 * SECOND_CENTURY: B}, time_units="centuries")
+    assert absolute.get_active_goal(JD0 + 29.0 * SECOND_DAY, time_units="julian_date") is A
+    assert absolute.get_active_goal(JD0 + 31.0 * SECOND_DAY, time_units="julian_date") is B
+    assert absolute.get_active_goal(datetime(2026, 1, 1, 0, 0, 31)) is B
+
+
+def test_empty_schedule_is_no_goal() -> None:
+    gl = GoalList()
+    assert len(gl) == 0
+    assert isinstance(gl.get_active_goal(0.0), NoGoal)
+    assert gl.timeline() == []
+    sm = gl.adcs_state_machine()
+    assert isinstance(sm.modes[0].goal, NoGoal)
+    assert sm.timeline == []
+
+
+# ---------------- before the run start ----------------
+
+
+def test_latest_epoch_before_start_is_active_at_zero() -> None:
+    gl = GoalList(
+        {JD0 - 20.0 * SECOND_DAY: A, JD0 - 5.0 * SECOND_DAY: B, JD0 + 2.0 * SECOND_DAY: C},
+        time_units="julian_date",
+    )
+    assert gl.timeline(JD0) == [(0.0, B), (2.0, C)]
+
+
+def test_entry_exactly_at_start_is_active_at_zero() -> None:
+    gl = GoalList({JD0 - 5.0 * SECOND_DAY: A, JD0: B, JD0 + 2.0 * SECOND_DAY: C}, time_units="julian_date")
+    assert gl.timeline(JD0) == [(0.0, B), (2.0, C)]
+
+
+def test_first_goal_covers_time_before_first_epoch() -> None:
+    gl = GoalList({JD0 + 2.0 * SECOND_DAY: A, JD0 + 5.0 * SECOND_DAY: B}, time_units="julian_date")
+    # 0.2.2 returns the first goal before its own time, so it is active from
+    # 0 and its own entry at 2 s would repeat it.
+    assert gl.timeline(JD0) == [(0.0, A), (5.0, B)]
+
+
+# ---------------- ADCS state machine ----------------
+
+
+def test_adcs_state_machine_matches_hand_written_machine() -> None:
+    controller = NoController()
+    gl = GoalList(
+        {JD0 - 5.0 * SECOND_DAY: A, JD0 + 2.0 * SECOND_DAY: B, JD0 + 2.5 * SECOND_DAY: C},
+        time_units="julian_date",
+    )
+    sm = gl.adcs_state_machine(controller, JD0, mode_name="pointing")
+    assert isinstance(sm, ADCSStateMachine)
+    assert sm.initial == "pointing"
+    assert len(sm.modes) == 1
+    mode = sm.modes[0]
+    assert mode.name == "pointing" and mode.goal is A and mode.controller is controller
+    assert sm.timeline == [(2.0, B), (2.5, C)]
+
+
+def test_adcs_state_machine_passes_device_masks() -> None:
+    sm = GoalList({0.0: A}).adcs_state_machine(sensors={"Gyroscope": False}, actuators={"*": True})
+    assert sm.modes[0].sensors == {"Gyroscope": False}
+    assert sm.modes[0].actuators == {"*": True}
+    assert sm.initial == "goal_list"
+
+
+def test_shared_class_needs_a_backend() -> None:
+    gl = SharedGoalList({0.0: A})
+    assert gl.timeline() == [(0.0, A)]
+    with pytest.raises(TypeError, match="backend GoalList"):
+        gl.adcs_state_machine()
+
+
+def test_python_timeline_applies_goal_only_entries_in_order() -> None:
+    """Numba ``step_adcs_sm`` on the machine GoalList builds.
+
+    Hand rows: stepped at 0, 1, 2, 3 s with {2.0: B, 2.5: C} gives A, A, B, C
+    (the 2.0 entry fires at exactly 2.0 because the test is ``>=``). Stepped
+    every 2 s with {2.5: B, 3.5: C}, both are due at 4 s and apply in time
+    order, so C wins and B is never active.
+    """
+    for schedule, times, expected in (
+        ({0.0: A, 2.5: C, 2.0: B}, (0.0, 1.0, 2.0, 3.0), (A, A, B, C)),
+        ({0.0: A, 2.5: B, 3.5: C}, (0.0, 2.0, 4.0), (A, A, C)),
+    ):
+        runtime = prepare_adcs_sm(GoalList(schedule).adcs_state_machine())
+        work = init_adcs_work(runtime)
+        for t, goal in zip(times, expected):
+            mode, idx = step_adcs_sm(t, runtime, work, -1, -1)
+            assert mode == 0
+            np.testing.assert_array_equal(runtime.goal_params[idx], goal.quaternion)

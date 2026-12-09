@@ -27,6 +27,7 @@ from .ADCS_subsystem import (
     Thruster,
     Wisniewski,
 )
+from .ADCS_subsystem.goal_list import GoalList
 from .OBC_subsystem import (
     After,
     AngularRateMonitor,
@@ -49,6 +50,7 @@ __all__ = [
     "ADCSMode",
     "ADCSStateMachine",
     "ADCSSubsystem",
+    "GoalList",
     "Magnetorquer",
     "ReactionWheel",
     "Thruster",

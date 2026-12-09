@@ -44,6 +44,7 @@ __all__ = [
     "ADCSMode",
     "ADCSStateMachine",
     "ADCSSubsystem",
+    "GoalList",
     "Magnetorquer",
     "ReactionWheel",
     "Thruster",
@@ -62,6 +63,9 @@ def __getattr__(name):
     if name in ("ADCSMode", "ADCSStateMachine", "ADCSSubsystem", "Magnetorquer", "ReactionWheel", "Thruster") or name in _CONTROLLER_NAMES:
         from . import ADCS_subsystem
         return getattr(ADCS_subsystem, name)
+    if name == "GoalList":
+        from .ADCS_subsystem.goal_list import GoalList
+        return GoalList
     if name in _OBC_NAMES:
         from . import OBC_subsystem
         if name == "OBCStateMachine":
