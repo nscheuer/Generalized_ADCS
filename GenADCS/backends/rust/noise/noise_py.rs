@@ -27,12 +27,43 @@ pub struct Noise {
 #[pymethods]
 impl Noise {
     #[new]
-    #[pyo3(signature=(covariance=None))]
-    fn new(py: Python<'_>, covariance: Option<&PyAny>) -> PyResult<Self> {
+    #[pyo3(signature=(covariance=None, mean=None, bounds=None))]
+    fn new(
+        py: Python<'_>,
+        covariance: Option<&PyAny>,
+        mean: Option<&PyAny>,
+        bounds: Option<&PyAny>,
+    ) -> PyResult<Self> {
         let c = covariance.map(|x| covariance_values(py, x)).transpose()?;
+        let m = mean.map(|x| values(py, x)).transpose()?;
+        let b = match bounds {
+            Some(pair) => {
+                if pair.len()? != 2 {
+                    return Err(PyValueError::new_err("bounds must be a (lower, upper) pair"));
+                }
+                Some((values(py, pair.get_item(0)?)?, values(py, pair.get_item(1)?)?))
+            }
+            None => None,
+        };
         Ok(Self {
-            inner: NativeNoise::new(c).map_err(PyValueError::new_err)?,
+            inner: NativeNoise::new(c)
+                .and_then(|n| n.with_mean_and_bounds(m, b))
+                .map_err(PyValueError::new_err)?,
         })
+    }
+    #[getter]
+    fn mean(&self, py: Python<'_>) -> PyResult<PyObject> {
+        match &self.inner.mean {
+            Some(m) => result(py, m.clone()),
+            None => Ok(py.None()),
+        }
+    }
+    #[getter]
+    fn bounds(&self, py: Python<'_>) -> PyResult<PyObject> {
+        match &self.inner.bounds {
+            Some((lo, hi)) => Ok((result(py, lo.clone())?, result(py, hi.clone())?).into_py(py)),
+            None => Ok(py.None()),
+        }
     }
     #[getter]
     fn covariance(&self, py: Python<'_>) -> PyResult<PyObject> {
