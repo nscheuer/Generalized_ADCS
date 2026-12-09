@@ -30,8 +30,8 @@ pub use desaturation::{
     DESAT_HOGAN_SCHAUB, DESAT_NONE,
 };
 pub use feedback::{
-    mrp_feedback_linearized_step, to_gain_matrix, Feedback, GainInput, MRPFeedbackLinearized, Mat3,
-    FB_MRP_FEEDBACK_LINEARIZED,
+    mrp_feedback_linearized_step, quaternion_pd_step, to_gain_matrix, Feedback, GainInput,
+    MRPFeedbackLinearized, Mat3, QuaternionPD, FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
 };
 pub use feedforward::{passthrough_step, Feedforward, Passthrough, FF_PASSTHROUGH};
 pub use lovera::Lovera;
@@ -66,6 +66,9 @@ mod test_passthrough;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/feedback/test_mrpfeedbacklinearization.rs"]
 mod test_mrpfeedbacklinearization;
+#[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/feedback/test_quaternionpd.rs"]
+mod test_quaternionpd;
 #[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/controllers/desaturation/test_hoganschaubdesaturation.rs"]
 mod test_hoganschaubdesaturation;

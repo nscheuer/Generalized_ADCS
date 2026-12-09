@@ -9,6 +9,7 @@ have the matrix ``2 a a^T - I`` in either quaternion convention.
 """
 
 from importlib import import_module
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -28,6 +29,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.shared.backend_names import BACKENDS
+from GenADCS.backends.shared.viewer.fov import sensor_fov
+from GenADCS.backends.shared.viewer.from_results import _compute_sensor_active
 
 AU = 1.495978707e11  # IAU 2012 Resolution B2, metres
 HALF = np.sqrt(0.5)
@@ -282,3 +285,36 @@ def test_simulate_filters_use_coarse_sun_sensor_pairs(backend: str, name: str) -
     ]
     assert np.allclose(truth, IDENTITY, atol=1e-6)
     assert errors[-1] < 0.5, f"Sun-direction error {errors[-1]:.3f} deg (start 5 deg)"
+
+
+def test_viewer_pair_fov_and_activity(adcs_api: Any) -> None:
+    """The viewer draws the pair over both hemispheres; it is inactive only in eclipse."""
+    sensors = import_module(f"{adcs_api.__name__}.sensors")
+    # Sensor frame rotated 90 deg about body z: sensor +x is body +/-y.
+    quarter_z = np.array([np.cos(np.pi / 4), 0.0, 0.0, np.sin(np.pi / 4)])
+    pair = sensors.CoarseSunSensorPair(
+        np.zeros(3), quarter_z, IDENTITY, np.array([2.0, 0.0, 0.0]), GAINS, 1e-6, 0.0
+    )
+    fov = sensor_fov(pair)
+    assert fov is not None
+    assert fov.bidirectional is True
+    assert fov.fov_half_rad == pytest.approx(np.pi / 2)
+    # Hand reference: a 90 deg turn about z takes sensor +x to body +/-y; the
+    # pair's boresight must match the CSS normal mapping for the same mounting.
+    css = sensors.CoarseSunSensor(
+        np.zeros(3), quarter_z, IDENTITY, np.array([1.0, 0.0, 0.0]), 1.0, 1.0, 1e-6, 0.0, np.pi / 3
+    )
+    assert np.allclose(np.abs(fov.boresight_body), [0.0, 1.0, 0.0], atol=1e-12)
+    assert np.allclose(fov.boresight_body, sensor_fov(css).boresight_body, atol=1e-12)
+
+    sat = SimpleNamespace(adcs=SimpleNamespace(sensors=[pair]))
+    # Sun along -body y (the back hemisphere), then the same Sun in eclipse.
+    active = _compute_sensor_active(
+        sat,
+        r_sc_km=np.zeros((2, 3)),
+        r_sun_km=np.array([[0.0, -1.5e8, 0.0], [0.0, -1.5e8, 0.0]]),
+        q_gcrs_body=np.tile(IDENTITY, (2, 1)),
+        shadow=np.array([1.0, 0.0]),
+    )
+    assert active is not None
+    assert active[:, 0].tolist() == [1.0, 0.0]

@@ -1,4 +1,4 @@
-use math_native::dcm_to_quaternion_native;
+use math_native::{dcm_to_quaternion_native, quaternion_to_dcm_native};
 use nalgebra::{Matrix3, RowVector3};
 
 /// Default Earth gravitational parameter (m^3 / s^2).
@@ -130,4 +130,67 @@ pub(crate) fn triad_quaternion(
     let body_basis = Matrix3::from_columns(&[b0.into(), b1.into(), b2.into()]);
     let dcm = body_basis * inertial_basis.transpose();
     dcm_to_quaternion_native(dcm).map_err(|e| e.to_string())
+}
+
+/// Return shortest-arc inertial-to-body quaternion aligning `body_dir` to `inertial_dir`.
+pub(crate) fn shortest_arc_goal_quaternion(
+    q_cur: [f64; 4],
+    inertial_dir: [f64; 3],
+    body_dir: [f64; 3],
+) -> [f64; 4] {
+    let q_norm =
+        (q_cur[0] * q_cur[0] + q_cur[1] * q_cur[1] + q_cur[2] * q_cur[2] + q_cur[3] * q_cur[3])
+            .sqrt();
+    let q = [
+        q_cur[0] / q_norm,
+        q_cur[1] / q_norm,
+        q_cur[2] / q_norm,
+        q_cur[3] / q_norm,
+    ];
+    let dcm_cur = quaternion_to_dcm_native(q);
+    let mut u_b = [
+        dcm_cur[(0, 0)] * inertial_dir[0]
+            + dcm_cur[(0, 1)] * inertial_dir[1]
+            + dcm_cur[(0, 2)] * inertial_dir[2],
+        dcm_cur[(1, 0)] * inertial_dir[0]
+            + dcm_cur[(1, 1)] * inertial_dir[1]
+            + dcm_cur[(1, 2)] * inertial_dir[2],
+        dcm_cur[(2, 0)] * inertial_dir[0]
+            + dcm_cur[(2, 1)] * inertial_dir[1]
+            + dcm_cur[(2, 2)] * inertial_dir[2],
+    ];
+    let u_b_norm = vec_norm(u_b);
+    if u_b_norm > 0.0 {
+        u_b = vec_scale(u_b, 1.0 / u_b_norm);
+    }
+
+    let c = vec_dot(u_b, body_dir);
+    let dq = if c < -1.0 + 1e-12 {
+        let e = if body_dir[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let k_raw = vec_cross(body_dir, e);
+        let k = vec_scale(k_raw, 1.0 / vec_norm(k_raw));
+        [0.0, k[0], k[1], k[2]]
+    } else {
+        let v = vec_cross(u_b, body_dir);
+        let raw = [1.0 + c, v[0], v[1], v[2]];
+        let n = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2] + raw[3] * raw[3]).sqrt();
+        [raw[0] / n, raw[1] / n, raw[2] / n, raw[3] / n]
+    };
+
+    let q_goal = [
+        dq[0] * q[0] - dq[1] * q[1] - dq[2] * q[2] - dq[3] * q[3],
+        dq[0] * q[1] + dq[1] * q[0] + dq[2] * q[3] - dq[3] * q[2],
+        dq[0] * q[2] - dq[1] * q[3] + dq[2] * q[0] + dq[3] * q[1],
+        dq[0] * q[3] + dq[1] * q[2] - dq[2] * q[1] + dq[3] * q[0],
+    ];
+    let n = (q_goal[0] * q_goal[0]
+        + q_goal[1] * q_goal[1]
+        + q_goal[2] * q_goal[2]
+        + q_goal[3] * q_goal[3])
+        .sqrt();
+    [q_goal[0] / n, q_goal[1] / n, q_goal[2] / n, q_goal[3] / n]
 }

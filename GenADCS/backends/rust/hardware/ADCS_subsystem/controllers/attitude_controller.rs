@@ -10,7 +10,10 @@ use super::controller::{cross3, read_first_sensor_body, Controller, SensorConfig
 use super::desaturation::{
     hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, NoDesaturation, DESAT_HOGAN_SCHAUB,
 };
-use super::feedback::{mrp_feedback_linearized_step, Feedback, Mat3, FB_MRP_FEEDBACK_LINEARIZED};
+use super::feedback::{
+    mrp_feedback_linearized_step, quaternion_pd_step, Feedback, Mat3, FB_MRP_FEEDBACK_LINEARIZED,
+    FB_QUATERNION_PD,
+};
 use super::feedforward::{passthrough_step, Feedforward, Passthrough, FF_PASSTHROUGH};
 
 #[allow(clippy::too_many_arguments)]
@@ -61,6 +64,19 @@ pub fn step(
             wheel_momenta,
             total_inertia,
             bus_inertia,
+            wheel_axes,
+            kp,
+            kd,
+        )
+    } else if fb_kind == FB_QUATERNION_PD {
+        quaternion_pd_step(
+            q,
+            omega,
+            q_d,
+            w_d,
+            ff_torque,
+            wheel_momenta,
+            total_inertia,
             wheel_axes,
             kp,
             kd,

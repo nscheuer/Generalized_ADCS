@@ -16,6 +16,7 @@ pub fn default_de421_path() -> PathBuf {
 pub struct SunGoal {
     ephemeris: Arc<NativeEphemeris>,
     boresight: [f64; 3],
+    constrain_roll: bool,
 }
 
 impl SunGoal {
@@ -28,6 +29,7 @@ impl SunGoal {
         Ok(Self {
             ephemeris,
             boresight: [0.0, 0.0, 1.0],
+            constrain_roll: false,
         })
     }
 
@@ -35,6 +37,7 @@ impl SunGoal {
         Self {
             ephemeris,
             boresight: [0.0, 0.0, 1.0],
+            constrain_roll: false,
         }
     }
 
@@ -42,19 +45,39 @@ impl SunGoal {
         ephemeris: Arc<NativeEphemeris>,
         boresight: Option<[f64; 3]>,
     ) -> Result<Self, String> {
+        Self::from_ephemeris_with_options(ephemeris, boresight, false)
+    }
+
+    pub fn from_ephemeris_with_options(
+        ephemeris: Arc<NativeEphemeris>,
+        boresight: Option<[f64; 3]>,
+        constrain_roll: bool,
+    ) -> Result<Self, String> {
         Ok(Self {
             ephemeris,
             boresight: validate_boresight(boresight)?,
+            constrain_roll,
         })
     }
 
     pub fn with_boresight(boresight: Option<[f64; 3]>) -> Result<Self, String> {
+        Self::with_options(boresight, false)
+    }
+
+    pub fn with_options(
+        boresight: Option<[f64; 3]>,
+        constrain_roll: bool,
+    ) -> Result<Self, String> {
         let ephemeris = Arc::new(NativeEphemeris::from_path(&default_de421_path())?);
-        Self::from_ephemeris_with_boresight(ephemeris, boresight)
+        Self::from_ephemeris_with_options(ephemeris, boresight, constrain_roll)
     }
 
     pub fn boresight(&self) -> [f64; 3] {
         self.boresight
+    }
+
+    pub fn constrain_roll(&self) -> bool {
+        self.constrain_roll
     }
 }
 
@@ -67,6 +90,7 @@ impl Goal for SunGoal {
             OrbitMode::Sun,
             Some(&self.ephemeris),
             self.boresight,
+            self.constrain_roll,
         )
     }
 }
