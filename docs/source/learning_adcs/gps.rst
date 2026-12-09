@@ -3,7 +3,7 @@ GPS
 
 .. raw:: html
 
-   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/gps.gif" alt="A CubeSat travelling once around Earth in an inclined orbit, seen from far away." style="width:80%;">
+   <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/gps.gif" alt="A CubeSat traveling once around Earth in an inclined orbit, seen from far away." style="width:80%;">
 
 A GPS receiver, or more generally a GNSS receiver (GPS, Galileo, GLONASS,
 BeiDou), measures the spacecraft's position and velocity from the signals of

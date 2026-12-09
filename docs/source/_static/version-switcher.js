@@ -30,8 +30,14 @@
     var target = new URL(version.path + page, root).href;
     var home = new URL(version.path, root).href;
     // Stay on the same page if it exists in the other version, otherwise open its home page.
-    fetch(target, { method: "HEAD" })
-      .then(function (r) { window.location.href = r.ok ? target : home; })
+    // A root page written by docs/build_historical_versions.py only redirects back to an
+    // archived release, so it counts as missing from the latest documentation.
+    fetch(target)
+      .then(function (r) { return r.ok ? r.text() : ""; })
+      .then(function (text) {
+        var real = text && text.indexOf("<!-- archived-page redirect -->") === -1;
+        window.location.href = real ? target : home;
+      })
       .catch(function () { window.location.href = home; });
   }
 

@@ -5,8 +5,8 @@ Fine Sun Sensor
 
    <img class="adcs-video" src="../_static/learning_adcs/attitude_sensors/fine_sun_sensor.gif" alt="A 3U CubeSat with a fine Sun sensor, whose field of view is shown as it turns in orbit." style="width:80%;">
 
-A fine Sun sensor reports two angles between its boresight and the Sun. With
-both angles, one sensor gives the Sun direction in its own frame while the Sun
+A fine Sun sensor reports the Sun direction as two angles, measured from its
+boresight in two perpendicular planes (defined below). With both angles, one sensor gives the Sun direction in its own frame while the Sun
 is inside its field of view. It measures where the Sun's image falls behind an
 aperture, either from ratios of currents in a quadrant detector or from the
 spot position on a detector array, so it does not depend on absolute
@@ -28,6 +28,10 @@ and the Sun unit vector follows back from them:
 
    \mathbf s = \frac{(\tan\alpha,\ \tan\beta,\ 1)}
                      {\sqrt{1 + \tan^2\alpha + \tan^2\beta}} .
+
+Both angles are zero when the Sun is on the boresight. :math:`\alpha` is
+positive when the Sun lies toward sensor +x, and :math:`\beta` when it lies
+toward sensor +y.
 
 Added in GenADCS 0.3.0, ``FineSunSensor`` (:doc:`../backends/hardware/sensors`) reports
 :math:`\alpha` and :math:`\beta` in radians. ``fov_half_angles`` limits

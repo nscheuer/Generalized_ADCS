@@ -1,7 +1,8 @@
 """Drag-driven orbit decay: a 3U CubeSat at 300 km, with and without drag.
 
-The same 4 kg 3U CubeSat starts on a circular 300 km orbit inclined 50 deg
-and is propagated for two days twice, both times with J2 gravity: once with
+The same 4 kg 3U CubeSat starts at the two-body circular speed for 300 km,
+inclined 50 deg (in the J2 field the orbit is really about 288 x 300 km), and
+is propagated for two days twice, both times with J2 gravity: once with
 aerodynamic drag (NRLMSISE-00 atmosphere, projected-area drag model) and once
 without. The difference in semi-major axis shows how drag removes orbital
 energy. SGP4 is not available in GenADCS 0.3.0, so the drag is integrated
@@ -56,7 +57,7 @@ geometry = SatelliteGeometry(
 satellite = Satellite(geometry=geometry)
 environment = Environment(planetary_body=Earth(), atmosphere=NRLMSISE00())
 
-# A circular 300 km orbit, inclined 50 degrees.
+# Two-body circular speed at 300 km, inclined 50 degrees (about 288 x 300 km with J2).
 mu, RE = 3.986004418e14, 6_378_137.0
 radius = RE + 300e3
 speed = np.sqrt(mu / radius)

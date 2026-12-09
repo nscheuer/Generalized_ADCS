@@ -433,9 +433,8 @@ func update_articulation(frame: Dictionary) -> void:
 		var i: int = key[0]
 		if i >= speeds.size() or is_nan(speeds[i]):
 			continue
-		# Cap the displayed rate below ~1/3 turn per frame so spin never aliases backwards.
-		var w := clampf(speeds[i], -20.0, 20.0)
-		_wheel_angle[key] = fmod(float(_wheel_angle.get(key, 0.0)) + w * dt, TAU)
+		# Cap the displayed turn per frame (not the rate) so spin never aliases backwards.
+		_wheel_angle[key] = fmod(float(_wheel_angle.get(key, 0.0)) + D.wheel_step(speeds[i], dt), TAU)
 		# Spin about the wheel's own centre: the model stores parts at identity
 		# transforms with vertices in body coordinates.
 		var entry: Array = wheel_nodes[key]
