@@ -1,4 +1,4 @@
-"""Rust-backed IGRF-14 and CHAOS-8.7 magnetic field models."""
+"""Rust-backed IGRF-14, CHAOS-8.7 and WMM2025 magnetic field models."""
 
 from .magnetic_field_model import MagneticFieldModel, magnetic_field_inertial_tesla, read_shc
 from .igrf14 import IGRF14

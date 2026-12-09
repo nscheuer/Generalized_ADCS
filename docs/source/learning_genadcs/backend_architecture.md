@@ -28,8 +28,8 @@ components, and control loop, organized into parallel directory trees under
 | **Rust** | `GenADCS/backends/rust/` | `*_py.rs` (PyO3) | `simulate.rs`, `integrate.rs`, `separate_solver.rs`, `control_loop.rs`, `_coupled_dynamics.rs` |
 
 1. **Entry & dispatch (`GenADCS/backends/python/simulate.py`)**: `normalize_backend()`
-   in `GenADCS/backends/shared/backend_names.py` normalizes `"Python"`, `"C"`
-   (also `"cpp"` or `"C++"`), and `"Rust"` (case-insensitive), and
+   in `GenADCS/backends/shared/backend_names.py` accepts `"Python"`, `"C"`
+   (or `"cpp"`), and `"Rust"` (or `"rust"`), case-sensitive, and
    `validate_simulation_config()` checks the satellite configuration.
 2. **Stays inside the compiled core**: Once execution enters the selected
    backend—whether Numba JIT-compiled Python, pybind11 C++, or PyO3 Rust—the

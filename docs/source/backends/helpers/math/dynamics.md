@@ -10,13 +10,13 @@ $$
 J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times (J\boldsymbol{\omega}).
 $$
 
-With $N$ reaction wheels having spin axes $A \in \mathbb{R}^{N\times 3}$ (rows), rotor inertias $D = \operatorname{diag}(I_{w,1}, \dots, I_{w,N})$, and wheel angular momenta $\mathbf{h}_w \in \mathbb{R}^N$ relative to the body, the coupled bus and wheel equations are:
+With $N$ reaction wheels having unit spin axes stacked as the rows of $A \in \mathbb{R}^{N\times 3}$, rotor spin-axis inertias $D = \operatorname{diag}(I_{w,1}, \dots, I_{w,N})$, wheel angular momenta $\mathbf{h}_w \in \mathbb{R}^N$ relative to the body, and wheel torques $\mathbf{u}_w \in \mathbb{R}^N$ (the torque each wheel applies to the body about its spin axis), the coupled bus and wheel equations are:
 
 $$
-J_{\text{bus}}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega} \times \left(J_{\text{bus}}\boldsymbol{\omega} + A^T \mathbf{h}_w\right), \qquad \dot{\mathbf{h}}_w = -\mathbf{u}_w - D A\dot{\boldsymbol{\omega}},
+\left(J - A^T D A\right)\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + A^T\mathbf{u}_w - \boldsymbol{\omega} \times \left(J\boldsymbol{\omega} + A^T \mathbf{h}_w\right), \qquad \dot{\mathbf{h}}_w = -\mathbf{u}_w - D A\dot{\boldsymbol{\omega}},
 $$
 
-where $\mathbf{u}_w$ are the wheels' reaction torques on the body (included in $\boldsymbol{\tau}$ as $A^T\mathbf{u}_w$), as in [Actuators](../../hardware/actuators.md). The simulator integrates this law; the `wheel_momentum_derivative` helper below returns $\boldsymbol{\tau}_w - A\dot{\boldsymbol{\omega}}$ and omits the rotor inertia.
+where $J$ is the total spacecraft inertia including the rotors, $J - A^T D A$ is the effective inertia used in the angular-acceleration solve (the same matrix as $\mathbf{J}_{\text{bus}}$ in [Attitude Propagators](../../propagation/attitude_propagators.md)), and $\boldsymbol{\tau}_{\text{ext}}$ is the net external torque. Wheel torques follow the sign convention in [Actuators](../../hardware/actuators.md). The simulator integrates this law; the `wheel_momentum_derivative` helper below returns $\boldsymbol{\tau}_w - A\dot{\boldsymbol{\omega}}$ (with $\boldsymbol{\tau}_w$ its `wheel_torque` argument) and omits the rotor inertia.
 
 ## API Reference
 

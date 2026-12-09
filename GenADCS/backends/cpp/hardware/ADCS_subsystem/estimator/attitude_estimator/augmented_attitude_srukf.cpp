@@ -437,7 +437,9 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
       }
       const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
       dz_pts = z_pts.rowwise() - z_mean.transpose();
-      residual = observed - z_mean;
+      for (int j = 0; j < 3; ++j) {
+        residual[j] = observed[j] - z_mean[j];
+      }
     } else if (kind == 2) {
       const Q mount_q = (detail::quat(sensor.misalignment) *
                          detail::quat(sensor.orientation))
@@ -454,7 +456,11 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
             detail::logmap(z_pts[static_cast<std::size_t>(k)] * z_mean_conj)
                 .transpose();
       }
-      residual = detail::logmap(detail::quat(observed).normalized() * z_mean_conj);
+      const Eigen::Vector3d err =
+          detail::logmap(detail::quat(observed).normalized() * z_mean_conj);
+      for (int j = 0; j < 3; ++j) {
+        residual[j] = err[j];
+      }
     } else {
       const Eigen::Index b_off =
           i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;

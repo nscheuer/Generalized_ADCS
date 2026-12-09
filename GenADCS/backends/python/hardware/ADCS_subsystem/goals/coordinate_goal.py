@@ -190,7 +190,7 @@ class CoordinateGoal(Goal):
     lon : float
         WGS84 longitude in degrees.
     alt : float
-        Altitude above the WGS84 ellipsoid in kilometres, matching the
+        Altitude above the WGS84 ellipsoid in kilometers, matching the
         upstream ``Coordinate_Goal`` constructor.
     """
 

@@ -14,7 +14,7 @@ from .bcross import BCross
 from .bdot import BDot
 from .controller import Controller, NoController
 from .desaturation import Desaturation, HoganSchaubManagement, NoDesaturation
-from .feedback import Feedback, MRPFeedbackLinearized
+from .feedback import Feedback, MRPFeedbackLinearized, QuaternionPD
 from .feedforward import Feedforward, Passthrough
 from .lovera import Lovera
 from .magspin import MagSpin
@@ -33,6 +33,7 @@ __all__ = [
     "Passthrough",
     "Feedback",
     "MRPFeedbackLinearized",
+    "QuaternionPD",
     "Allocator",
     "L2Allocator",
     "LInfinityAllocator",

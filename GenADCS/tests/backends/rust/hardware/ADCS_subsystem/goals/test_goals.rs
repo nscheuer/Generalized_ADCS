@@ -109,12 +109,21 @@ fn test_angular_rate_goal() {
 #[test]
 fn test_vector_and_two_vector_goals() {
     let state = circular_equatorial_state();
+    // Unconstrained roll (default) allows +X inertial without roll error
+    let vg_free = VectorGoal::new([1.0, 0.0, 0.0], None, None, None, false).unwrap();
+    let (qf, rf) = vg_free.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
+    let qf = qf.unwrap();
+    assert!((norm4(qf) - 1.0).abs() < 1e-12);
+    assert_eq!(rf.unwrap(), [0.0, 0.0, 0.0]);
+    assert!(dot3(body_axis_in_inertial(qf, [0.0, 0.0, 1.0]), [1.0, 0.0, 0.0]) > 1.0 - 1e-12);
+
     // Align body +Z to inertial +X, with +X roll to +Y -> body +Y = +Z
     let vg = VectorGoal::new(
         [1.0, 0.0, 0.0],
         Some([0.0, 0.0, 1.0]),
         Some([0.0, 1.0, 0.0]),
         Some([1.0, 0.0, 0.0]),
+        true,
     )
     .unwrap();
     let (q, r) = vg.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
@@ -126,13 +135,14 @@ fn test_vector_and_two_vector_goals() {
     let x_inert = body_axis_in_inertial(q, [1.0, 0.0, 0.0]);
     assert!(dot3(x_inert, [0.0, 1.0, 0.0]) > 1.0 - 1e-12);
 
-    // Parallel roll rejected
-    assert!(VectorGoal::new([1.0, 0.0, 0.0], None, None, None).is_err());
+    // Parallel roll rejected when constrain_roll = true
+    assert!(VectorGoal::new([1.0, 0.0, 0.0], None, None, None, true).is_err());
     assert!(VectorGoal::new(
         [0.0, 1.0, 0.0],
         Some([1.0, 0.0, 0.0]),
         Some([1.0, 0.0, 0.0]),
         Some([1.0, 0.0, 0.0]),
+        true,
     )
     .is_err());
 
@@ -190,7 +200,14 @@ fn test_orbit_goals() {
         .reference(&state, 2451545.0, DEFAULT_MU)
         .unwrap();
     assert!(dot3(body_axis_in_inertial(qc.unwrap(), [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]) > 1.0 - 1e-12);
-    assert!((norm3(rc.unwrap()) - mean_motion).abs() < 1e-12);
+    assert!(norm3(rc.unwrap()) < 1e-12);
+
+    let (qc_r, rc_r) = CrossTrackGoal::with_options(None, true)
+        .unwrap()
+        .reference(&state, 2451545.0, DEFAULT_MU)
+        .unwrap();
+    assert!(dot3(body_axis_in_inertial(qc_r.unwrap(), [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]) > 1.0 - 1e-12);
+    assert!((norm3(rc_r.unwrap()) - mean_motion).abs() < 1e-12);
 
     let (qv, rv) = VelocityGoal::new()
         .reference(&state, 2451545.0, DEFAULT_MU)

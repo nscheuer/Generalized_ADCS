@@ -342,6 +342,10 @@ pub(super) fn build_sampler_and_runtime(
                 )
                 .map_err(PyValueError::new_err)?,
             );
+        } else if mag_kind == 3 {
+            r.magnetic = Some(
+                magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
+            );
         } else if counts[1] > 0 {
             return Err(PyValueError::new_err(
                 "magnetometer requires a magnetic model",
@@ -742,6 +746,7 @@ pub fn sample_sensors(
                 runtime.getattr("magnetic_include_static")?.extract()?,
             )
             .map_err(PyValueError::new_err)?,
+            3 => magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
             _ => {
                 return Err(PyValueError::new_err(
                     "magnetometer requires a magnetic model",

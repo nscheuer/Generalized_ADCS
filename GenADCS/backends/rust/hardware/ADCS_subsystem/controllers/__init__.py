@@ -22,6 +22,7 @@ from .._subsystem import (
     NoController,
     NoDesaturation,
     Passthrough,
+    QuaternionPD,
     Wisniewski,
 )
 
@@ -38,6 +39,7 @@ __all__ = [
     "Passthrough",
     "Feedback",
     "MRPFeedbackLinearized",
+    "QuaternionPD",
     "Allocator",
     "L2Allocator",
     "LInfinityAllocator",

@@ -2,6 +2,11 @@ use nalgebra::DMatrix;
 
 use super::allocator::{Allocator, ALLOC_QP};
 
+/// Weight of the effort term `mu * ||u||^2` in normalized units (torques divided by
+/// the largest actuator torque). `A^T A` is singular when there are more actuators
+/// than torque axes, so without it the optimum is not unique.
+const EFFORT_WEIGHT: f64 = 1e-12;
+
 /// Solve an n x n linear system via Gaussian elimination with partial pivoting.
 fn solve_spd(mat: &[f64], rhs: &[f64], n: usize) -> Vec<f64> {
     let stride = n + 1;
@@ -57,10 +62,40 @@ fn solve_spd(mat: &[f64], rhs: &[f64], n: usize) -> Vec<f64> {
     sol
 }
 
+/// `(s, e)` with `s = fl(a + b)` and `s + e = a + b` exactly (Knuth's TwoSum).
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let z = s - a;
+    (s, (a - (s - z)) + (b - z))
+}
+
+/// `x[0]*y[0] + ... + x[3]*y[3]` as if in twice the working precision.
+///
+/// Compensated dot product (Ogita, Rump and Oishi's Dot2): the rounding error of
+/// every product (exact via `mul_add`) and sum is carried along and added back.
+fn dot4(x: [f64; 4], y: [f64; 4]) -> f64 {
+    let mut s = x[0] * y[0];
+    let mut c = x[0].mul_add(y[0], -s);
+    for (&xk, &yk) in x.iter().zip(y.iter()).skip(1) {
+        let p = xk * yk;
+        let q = xk.mul_add(yk, -p);
+        let (t, e) = two_sum(s, p);
+        s = t;
+        c += q + e;
+    }
+    s + c
+}
+
 /// Allocate reaction-wheel and magnetorquer commands via box-constrained QP.
 ///
 /// Minimizes `||[A_rw  -[B]_x A_mtq] [u_rw; u_mtq] - tau_ref||_2^2` subject to:
 ///   `|u_rw| <= rw_max_torque,  |u_mtq| <= mtq_max_dipole`
+///
+/// The solve runs in normalized units (commands divided by their limits, torques by
+/// the largest actuator torque) and adds a small effort term
+/// `1e-12 * ||u / u_max||_2^2`. Redundant actuators leave the torque error flat
+/// along a null space; the effort term makes the optimum unique, picking the
+/// least-effort command among those that give the same torque.
 ///
 /// Returns `(u_rw, u_mtq)`.
 pub fn allocate_qp(
@@ -145,23 +180,26 @@ pub fn allocate_qp(
         return (u_rw, u_mtq);
     }
 
-    // Dimensionless A (3 x n_a) and b (3,)
+    // Dimensionless A (3 x n_a) and b (3,), in units of the largest actuator torque
+    // so that the effort weight, and the torque bias it causes, do not depend on
+    // how large tau_ref is.
     let mut a_mat = vec![[0.0; 3]; n_a];
     for (k, &orig) in active_idx.iter().enumerate() {
         a_mat[k] = [
-            m_scaled[orig][0] / scale,
-            m_scaled[orig][1] / scale,
-            m_scaled[orig][2] / scale,
+            m_scaled[orig][0] / max_m_abs,
+            m_scaled[orig][1] / max_m_abs,
+            m_scaled[orig][2] / max_m_abs,
         ];
     }
-    let b_vec = [tau_ref[0] / scale, tau_ref[1] / scale, tau_ref[2] / scale];
+    let b_vec = [
+        tau_ref[0] / max_m_abs,
+        tau_ref[1] / max_m_abs,
+        tau_ref[2] / max_m_abs,
+    ];
 
-    // H = A^T A (n_a x n_a), g = A^T b (n_a,)
+    // H = A^T A + mu I (n_a x n_a)
     let mut h_mat = vec![0.0; n_a * n_a];
-    let mut g_vec = vec![0.0; n_a];
     for i in 0..n_a {
-        g_vec[i] =
-            a_mat[i][0] * b_vec[0] + a_mat[i][1] * b_vec[1] + a_mat[i][2] * b_vec[2];
         for j in i..n_a {
             let dot_ij = a_mat[i][0] * a_mat[j][0]
                 + a_mat[i][1] * a_mat[j][1]
@@ -169,23 +207,47 @@ pub fn allocate_qp(
             h_mat[i * n_a + j] = dot_ij;
             h_mat[j * n_a + i] = dot_ij;
         }
+        h_mat[i * n_a + i] += EFFORT_WEIGHT;
     }
 
-    // Primal Active-Set QP on [-1, 1]^n_a: min 0.5 u^T H u - g^T u
+    // Primal Active-Set QP on [-1, 1]^n_a: min 0.5 ||A u - b||^2 + 0.5 mu ||u||^2
     let mut u = vec![0.0; n_a];
     let mut state = vec![0_i8; n_a]; // 0: free, +1: at +1, -1: at -1
     let mut free_idx = vec![0_usize; n_a];
     let mut grad = vec![0.0; n_a];
     let mut p_full = vec![0.0; n_a];
 
+    // Unit vector along B. Magnetorquer columns are normal to B, but only up to
+    // rounding (~1e-16), and mu would amplify that by |r| / mu when torque along B
+    // cannot be met. Their gradient therefore uses the residual normal to B, which
+    // is exact for the physical problem.
+    let b_norm = (bx * bx + by * by + bz * bz).sqrt();
+    let bh = if b_norm > 0.0 {
+        [bx / b_norm, by / b_norm, bz / b_norm]
+    } else {
+        [0.0; 3]
+    };
+
     let max_iter = 6 * n_a + 12;
     for _ in 0..max_iter {
+        // Gradient A^T (A u - b) + mu u, formed from the residual r = A u - b with a
+        // compensated dot product. Rounding of A^T r (~1e-16 |A| |r|) lands in the
+        // null space of A, where only mu acts; r stays large when the torque cannot
+        // be met, so plain rounding would move the torque-free part of u.
+        let mut r = [-b_vec[0], -b_vec[1], -b_vec[2]];
+        for j in 0..n_a {
+            r[0] += a_mat[j][0] * u[j];
+            r[1] += a_mat[j][1] * u[j];
+            r[2] += a_mat[j][2] * u[j];
+        }
+        let r_b = bh[0] * r[0] + bh[1] * r[1] + bh[2] * r[2];
+        let q = [r[0] - bh[0] * r_b, r[1] - bh[1] * r_b, r[2] - bh[2] * r_b];
         for i in 0..n_a {
-            let mut s = -g_vec[i];
-            for j in 0..n_a {
-                s += h_mat[i * n_a + j] * u[j];
-            }
-            grad[i] = s;
+            let ri = if active_idx[i] < n_rw { r } else { q };
+            grad[i] = dot4(
+                [a_mat[i][0], a_mat[i][1], a_mat[i][2], EFFORT_WEIGHT],
+                [ri[0], ri[1], ri[2], u[i]],
+            );
         }
 
         let mut n_f = 0;
@@ -209,7 +271,6 @@ pub fn allocate_qp(
                     let ib = free_idx[b];
                     h_ff[a * n_f + b] = h_mat[ia * n_a + ib];
                 }
-                h_ff[a * n_f + a] += 1e-14;
             }
             let p_f = solve_spd(&h_ff, &rhs_f, n_f);
             for a in 0..n_f {

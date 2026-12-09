@@ -3,6 +3,7 @@
 #include "helpers/math/rotations/rotation_types.hpp"
 
 #include <Eigen/Geometry>
+#include <cmath>
 #include <stdexcept>
 
 namespace omni::hardware::goals {
@@ -64,6 +65,39 @@ Quaternion triad_quaternion(const Vector3 &i0, const Vector3 &i_roll,
 
   return omni::rotations::dcm_to_quaternion(body_basis *
                                             inertial_basis.transpose());
+}
+
+Quaternion shortest_arc_goal_quaternion(const Quaternion &q_cur,
+                                        const Vector3 &inertial_dir,
+                                        const Vector3 &body_dir) {
+  const Quaternion q = q_cur.normalized();
+  const Eigen::Matrix3d dcm_cur = omni::rotations::quaternion_to_dcm(q);
+  Vector3 u_b = dcm_cur * inertial_dir;
+  const double u_b_norm = u_b.norm();
+  if (u_b_norm > 0.0) {
+    u_b /= u_b_norm;
+  }
+
+  const double c = u_b.dot(body_dir);
+  Quaternion dq;
+  if (c < -1.0 + 1e-12) {
+    const Vector3 e =
+        std::abs(body_dir[0]) < 0.9 ? Vector3(1.0, 0.0, 0.0)
+                                    : Vector3(0.0, 1.0, 0.0);
+    const Vector3 k = body_dir.cross(e).normalized();
+    dq << 0.0, k[0], k[1], k[2];
+  } else {
+    const Vector3 v = u_b.cross(body_dir);
+    dq << 1.0 + c, v[0], v[1], v[2];
+    dq.normalize();
+  }
+
+  Quaternion q_goal;
+  q_goal[0] = dq[0] * q[0] - dq[1] * q[1] - dq[2] * q[2] - dq[3] * q[3];
+  q_goal[1] = dq[0] * q[1] + dq[1] * q[0] + dq[2] * q[3] - dq[3] * q[2];
+  q_goal[2] = dq[0] * q[2] - dq[1] * q[3] + dq[2] * q[0] + dq[3] * q[1];
+  q_goal[3] = dq[0] * q[3] + dq[1] * q[2] - dq[2] * q[1] + dq[3] * q[0];
+  return q_goal.normalized();
 }
 
 } // namespace detail
