@@ -123,7 +123,7 @@ def _prepare(satellite, environment, dynamics):
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
         residual_dipole=bool(rd),third_body=bool(pick(forces,"LunisolarForceModel")),
-        magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 0,
+        magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 3 if type(magnetic).__name__=="WMM" else 0,
         magnetic_include_static=bool(getattr(magnetic,"include_static",True)),
         ephemeris_path=str(Path(__file__).resolve().parents[4] / "kernels/environment/ephemeris/de421/de421.bsp"),
         wheel_axes=wheel_axes,wheel_inertias=wheel_inertias,inverse_bus_inertia=inverse_bus_inertia,

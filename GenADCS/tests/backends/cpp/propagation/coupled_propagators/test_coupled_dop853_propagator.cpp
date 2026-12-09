@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <string>
 
 namespace {
 using namespace omni::propagation;
@@ -32,7 +33,12 @@ void stops_stay_on_the_dt_grid(const Runtime &runtime, const Vector &state,
     const double stop = static_cast<double>(k * record_every) * dt;
     const double tol = record_every == 1 ? 0.0 : 1e-15 * stop;
     if (std::abs(trajectory.times[k] - stop) > tol) {
-      throw std::runtime_error("coupled DOP853 stop is off the dt grid");
+      throw std::runtime_error(
+          "coupled DOP853 stop is off the dt grid: dt=" + std::to_string(dt) +
+          " record_every=" + std::to_string(record_every) +
+          " k=" + std::to_string(k) +
+          " time=" + std::to_string(trajectory.times[k]) +
+          " stop=" + std::to_string(stop));
     }
   }
   if (trajectory.times.back() != tf ||

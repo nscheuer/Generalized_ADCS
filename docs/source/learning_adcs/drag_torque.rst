@@ -86,7 +86,7 @@ velocity. The dashed line is a second, torque-free run from the same start:
 its attitude stays fixed in inertial space while the velocity turns with the
 orbit, so the angle grows from 45° to 70.9°. With drag, the long axis swings
 toward the flow and is 4.1° from it after 390 s. The torque peaks at about
-610 nN m and acts only about body :math:`x`, the orbit normal.
+610 nN·m and acts only about body :math:`x`, the orbit normal.
 
 .. code-block:: python
 

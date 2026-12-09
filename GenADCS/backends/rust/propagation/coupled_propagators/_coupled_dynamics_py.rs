@@ -109,6 +109,7 @@ impl Runtime {
                     value.getattr("magnetic_include_static")?.extract()?,
                 )
                 .map_err(PyValueError::new_err)?,
+                3 => magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
                 _ => return Err(PyValueError::new_err("unsupported magnetic model")),
             })
         } else {

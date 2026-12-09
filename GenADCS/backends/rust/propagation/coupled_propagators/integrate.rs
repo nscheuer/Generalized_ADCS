@@ -488,6 +488,17 @@ where
         if hold > 0. && next_hold < tf {
             step = step.min(next_hold - t);
         }
+        let event_step = wheel_saturation_step(
+            &mut y,
+            &mut f,
+            jd + t / 86400.,
+            runtime.as_ref(),
+            rtol,
+            &atol,
+        )?;
+        let event_limited = event_step < step;
+        step = step.min(event_step);
+        let cut_short = step < h;
         if step <= 0. || t + step == t {
             return Err(IntegrationError::Native(
                 "DOP853 step is too small to advance simulation time".to_owned(),
@@ -497,7 +508,7 @@ where
             && next_sample < tf
             && next_sample - t <= min_step)
             || (hold > 0. && next_hold < tf && next_hold - t <= min_step);
-        if step < min_step && remaining > min_step && !boundary_limited {
+        if step < min_step && remaining > min_step && !boundary_limited && !event_limited {
             return Err(IntegrationError::Native(
                 "DOP853 reached min_step before satisfying tolerances".to_owned(),
             ));
@@ -552,7 +563,10 @@ where
             } else {
                 (0.9 * error.powf(-0.125)).clamp(0.2, 10.)
             };
-            h = max_step.min(step * factor);
+            // A step cut short by a sample time or a saturation event does not
+            // shrink the proposed step size.
+            let proposed = max_step.min(step * factor);
+            h = if cut_short { h.max(proposed) } else { proposed };
         } else {
             h = step * (0.9 * error.powf(-0.125)).max(0.2);
             if h < min_step && !boundary_limited {

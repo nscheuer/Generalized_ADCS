@@ -58,8 +58,9 @@ Eigen::Matrix3d boresight_rotation(const Vector3 &boresight) {
 
 } // namespace
 
-OrbitGoal::OrbitGoal(OrbitGoalMode mode, std::optional<Vector3> boresight)
-    : mode_(mode), boresight_(0.0, 0.0, 1.0) {
+OrbitGoal::OrbitGoal(OrbitGoalMode mode, std::optional<Vector3> boresight,
+                     bool constrain_roll)
+    : mode_(mode), boresight_(0.0, 0.0, 1.0), constrain_roll_(constrain_roll) {
   if (boresight.has_value()) {
     if (!boresight->allFinite()) {
       throw std::invalid_argument("boresight must be finite");
@@ -160,6 +161,15 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
     }
     break;
   }
+  }
+
+  if (!constrain_roll_) {
+    const Quaternion quaternion = detail::shortest_arc_goal_quaternion(
+        state.head<4>(), z, boresight_);
+    const Vector3 w_inertial = z.cross(z_dot);
+    const Vector3 rate =
+        omni::rotations::quaternion_to_dcm(quaternion) * w_inertial;
+    return {quaternion, rate};
   }
 
   const double scalar = x_raw.dot(z);
