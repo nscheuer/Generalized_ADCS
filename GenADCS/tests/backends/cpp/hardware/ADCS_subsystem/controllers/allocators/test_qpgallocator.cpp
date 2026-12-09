@@ -9,6 +9,9 @@
 #include "hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
 #include "hardware/ADCS_subsystem/controllers/runtime.hpp"
 
+// Command checks use 1e-10: allocate_qp's least-effort term (1e-12 in units of
+// the largest actuator torque) moves an optimum by up to about 5e-11 here.
+
 #include <Eigen/Core>
 #include <cmath>
 #include <memory>
@@ -94,7 +97,7 @@ int main() {
     for (const double gamma : {0.0, 0.1, 3.0}) {
       const auto [u_rw, u_mtq] = allocate_qpg(tau, eye, no_mtq, no_b, ones3,
                                               no_max, omega_xy, gamma);
-      CHECK((u_rw - tau).cwiseAbs().maxCoeff() <= 1e-12);
+      CHECK((u_rw - tau).cwiseAbs().maxCoeff() <= 1e-10);
     }
   }
 
@@ -109,9 +112,9 @@ int main() {
                                            no_max, 3.0 * omega_xy, gamma);
       const double c = 2.0 * gamma + gamma * gamma;
       const double y = c / (2.0 + c);
-      CHECK(std::abs(u[0] - 1.0) <= 1e-12);
+      CHECK(std::abs(u[0] - 1.0) <= 1e-10);
       CHECK(std::abs(u[1] - y) <= 1e-10);
-      CHECK(std::abs(u[2]) <= 1e-12);
+      CHECK(std::abs(u[2]) <= 1e-10);
       if (gamma > 0.0) {
         CHECK(u[1] > 0.0);
       }
@@ -125,10 +128,10 @@ int main() {
     // omega = 0 or gamma = 0 gives the unweighted optimum clip(tau).
     const auto [u0, m0] = allocate_qpg(tau, eye, no_mtq, no_b, ones3, no_max,
                                        Eigen::Vector3d::Zero(), 5.0);
-    CHECK((u0 - Eigen::Vector3d(1.0, 0.0, 0.0)).cwiseAbs().maxCoeff() <= 1e-12);
+    CHECK((u0 - Eigen::Vector3d(1.0, 0.0, 0.0)).cwiseAbs().maxCoeff() <= 1e-10);
     const auto [ug, mg] = allocate_qpg(tau, eye, no_mtq, no_b, ones3, no_max,
                                        omega_xy, 0.0);
-    CHECK((ug - Eigen::Vector3d(1.0, 0.0, 0.0)).cwiseAbs().maxCoeff() <= 1e-12);
+    CHECK((ug - Eigen::Vector3d(1.0, 0.0, 0.0)).cwiseAbs().maxCoeff() <= 1e-10);
   }
 
   // 4. Four wheels (three orthogonal + (1,1,1)/sqrt3), unique optima
@@ -141,7 +144,7 @@ int main() {
     const Eigen::Vector3d omega_perp(1.0, -1.0, 0.0);
     const auto [u_d, m_d] = allocate_qpg(tau_diag, a_rw, no_mtq, no_b, ones4,
                                          no_max, omega_perp, 2.0);
-    CHECK((u_d - ones4).cwiseAbs().maxCoeff() <= 1e-12);
+    CHECK((u_d - ones4).cwiseAbs().maxCoeff() <= 1e-10);
     CHECK(satisfies_kkt(qpg_weight(omega_perp, 2.0), a_rw, tau_diag, u_d, ones4,
                         1e-10));
     const Eigen::Vector3d tau_face(4.0, 4.0, 0.0);
@@ -235,9 +238,9 @@ int main() {
       const double c = 2.0 * gamma + gamma * gamma;
       const Eigen::VectorXd u = controller_step_wheel_torque(
           std::make_shared<QPGAllocator>(gamma), omega, w_goal);
-      CHECK(std::abs(u[0] - 1.0) <= 1e-12);
-      CHECK(std::abs(u[1] - c / (2.0 + c)) <= 1e-12);
-      CHECK(std::abs(u[2]) <= 1e-12);
+      CHECK(std::abs(u[0] - 1.0) <= 1e-10);
+      CHECK(std::abs(u[1] - c / (2.0 + c)) <= 1e-10);
+      CHECK(std::abs(u[2]) <= 1e-10);
     }
   }
 

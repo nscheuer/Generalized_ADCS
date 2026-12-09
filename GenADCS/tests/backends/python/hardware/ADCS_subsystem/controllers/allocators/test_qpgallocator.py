@@ -15,6 +15,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.allocator impor
     allocate_qpg,
 )
 
+# Command checks use atol 1e-10: allocate_qp's least-effort term (1e-12 in units
+# of the largest actuator torque) moves an optimum by up to about 5e-11 here.
+
 # --- independent KKT check of the weighted problem (no allocator code) ---
 
 
@@ -115,7 +118,7 @@ def test_qpg_allocator_kind_and_validation() -> None:
 def test_qpg_unsaturated_three_wheels_tracks_request(gamma: float) -> None:
     tau = np.array([0.3, -0.2, 0.5])
     u, _ = allocate_qpg(tau, EYE, NO_MTQ, NO_B, ONES3, NO_MAX, OMEGA_XY, gamma)
-    np.testing.assert_allclose(u, tau, atol=1e-12)
+    np.testing.assert_allclose(u, tau, rtol=0.0, atol=1e-10)
 
 
 def test_qpg_hand_solved_saturation_and_weight_direction() -> None:
@@ -134,7 +137,7 @@ def test_qpg_hand_solved_saturation_and_weight_direction() -> None:
         assert satisfies_kkt(qpg_weight(OMEGA_XY, gamma), EYE, tau, u, ONES3, 1e-10)
     for omega, gamma in ((np.zeros(3), 5.0), (OMEGA_XY, 0.0)):
         u, _ = allocate_qpg(tau, EYE, NO_MTQ, NO_B, ONES3, NO_MAX, omega, gamma)
-        np.testing.assert_allclose(u, [1.0, 0.0, 0.0], atol=1e-12)
+        np.testing.assert_allclose(u, [1.0, 0.0, 0.0], rtol=0.0, atol=1e-10)
 
 
 def test_qpg_four_wheel_unique_optima() -> None:
@@ -144,7 +147,7 @@ def test_qpg_four_wheel_unique_optima() -> None:
     tau_diag = np.full(3, 10.0)
     omega_perp = np.array([1.0, -1.0, 0.0])
     u_d, _ = allocate_qpg(tau_diag, a_rw, NO_MTQ, NO_B, ones4, NO_MAX, omega_perp, 2.0)
-    np.testing.assert_allclose(u_d, ones4, atol=1e-12)
+    np.testing.assert_allclose(u_d, ones4, rtol=0.0, atol=1e-10)
     assert satisfies_kkt(qpg_weight(omega_perp, 2.0), a_rw, tau_diag, u_d, ones4, 1e-10)
     tau_face = np.array([4.0, 4.0, 0.0])
     for om in (np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])):
@@ -263,4 +266,4 @@ def test_qpg_controller_step_matches_hand_solution() -> None:
     for gamma in (1.0, 3.0, 0.5):
         c = 2.0 * gamma + gamma * gamma
         u = _controller_step_wheel_torque(QPGAllocator(gamma), omega, w_goal)
-        np.testing.assert_allclose(u, [1.0, c / (2.0 + c), 0.0], atol=1e-12)
+        np.testing.assert_allclose(u, [1.0, c / (2.0 + c), 0.0], rtol=0.0, atol=1e-10)

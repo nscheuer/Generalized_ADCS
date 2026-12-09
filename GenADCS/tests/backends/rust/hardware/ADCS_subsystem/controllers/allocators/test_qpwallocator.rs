@@ -1,6 +1,9 @@
 //! Native tests for QPWAllocator and allocate_qpw. Expected values are solved by hand from the
 //! weighted problem or checked with its KKT conditions.
 
+// Command checks use 1e-10: allocate_qp's least-effort term (1e-12 in units of
+// the largest actuator torque) moves an optimum by up to about 5e-11 here.
+
 use std::sync::Arc;
 
 use nalgebra::DMatrix;
@@ -92,7 +95,7 @@ fn test_qpw_unsaturated_three_wheels_tracks_request() {
         let (u, m) = allocate_qpw(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], wp, wq);
         assert!(m.is_empty());
         for i in 0..3 {
-            assert!((u[i] - tau[i]).abs() <= 1e-12);
+            assert!((u[i] - tau[i]).abs() <= 1e-10);
         }
     }
 }
@@ -106,9 +109,9 @@ fn test_qpw_hand_solved_saturation_and_weight_direction() {
     for r in [1.0, 4.0, 100.0, 1e4] {
         let (u, _) = allocate_qpw(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], 1.0, r);
         let y = (3.0 + 2.0 * r) / (1.0 + 4.0 * r);
-        assert!((u[0] - 1.0).abs() <= 1e-12);
+        assert!((u[0] - 1.0).abs() <= 1e-10);
         assert!((u[1] - y).abs() <= 1e-10, "r={r}: {} vs {y}", u[1]);
-        assert!(u[2].abs() <= 1e-12);
+        assert!(u[2].abs() <= 1e-10);
         let dot = u[0] * tau[0] + u[1] * tau[1];
         let un = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
         let angle = (dot / (un * 5.0_f64.sqrt())).acos();
@@ -118,17 +121,17 @@ fn test_qpw_hand_solved_saturation_and_weight_direction() {
         assert!(satisfies_kkt(&qpw_weight(tau, 1.0, r), &m, tau, &u, &[1.0; 3], 1e-10));
     }
     let (u1, _) = allocate_qpw(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], 5.0, 5.0);
-    assert!((u1[0] - 1.0).abs() <= 1e-12 && (u1[1] - 1.0).abs() <= 1e-12);
+    assert!((u1[0] - 1.0).abs() <= 1e-10 && (u1[1] - 1.0).abs() <= 1e-10);
     let (ua, _) = allocate_qpw(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], 1.0, 100.0);
     let (ub, _) = allocate_qpw(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], 7.0, 700.0);
     for i in 0..3 {
-        assert!((ua[i] - ub[i]).abs() <= 1e-12);
+        assert!((ua[i] - ub[i]).abs() <= 1e-10);
     }
     let (uc, _) =
         allocate_qpw([2.0, 1.0, 0.3], &eye, &none(), [0.0; 3], &[1.0; 3], &[], 2.0, 2.0);
     let expect = [1.0, 1.0, 0.3];
     for i in 0..3 {
-        assert!((uc[i] - expect[i]).abs() <= 1e-12);
+        assert!((uc[i] - expect[i]).abs() <= 1e-10);
     }
 }
 
@@ -140,7 +143,7 @@ fn test_qpw_four_wheel_unique_optima() {
     let tau_diag = [10.0, 10.0, 10.0];
     let (u_d, _) = allocate_qpw(tau_diag, &a_rw, &none(), [0.0; 3], &ones4, &[], 1.0, 100.0);
     for v in &u_d {
-        assert!((v - 1.0).abs() <= 1e-12);
+        assert!((v - 1.0).abs() <= 1e-10);
     }
     assert!(satisfies_kkt(&qpw_weight(tau_diag, 1.0, 100.0), &a_rw, tau_diag, &u_d, &ones4, 1e-10));
     let tau_face = [4.0, 4.0, 0.0];
@@ -221,10 +224,10 @@ fn test_qpw_controller_step_matches_hand_solution() {
             omega,
             [0.0; 3],
         );
-        assert!((u[0] - 1.0).abs() <= 1e-12, "{u:?}");
-        assert!((u[1] - (3.0 + 2.0 * r) / (1.0 + 4.0 * r)).abs() <= 1e-12, "{u:?}");
-        assert!(u[2].abs() <= 1e-12, "{u:?}");
+        assert!((u[0] - 1.0).abs() <= 1e-10, "{u:?}");
+        assert!((u[1] - (3.0 + 2.0 * r) / (1.0 + 4.0 * r)).abs() <= 1e-10, "{u:?}");
+        assert!(u[2].abs() <= 1e-10, "{u:?}");
     }
     let u = controller_step_wheel_torque(Arc::new(QPWAllocator::default()), omega, [0.0; 3]);
-    assert!((u[1] - 203.0 / 401.0).abs() <= 1e-12, "{u:?}");
+    assert!((u[1] - 203.0 / 401.0).abs() <= 1e-10, "{u:?}");
 }

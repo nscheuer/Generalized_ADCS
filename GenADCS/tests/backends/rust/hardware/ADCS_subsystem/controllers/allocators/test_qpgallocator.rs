@@ -1,6 +1,9 @@
 //! Native tests for QPGAllocator and allocate_qpg. Expected values are solved by hand from the
 //! weighted problem or checked with its KKT conditions.
 
+// Command checks use 1e-10: allocate_qp's least-effort term (1e-12 in units of
+// the largest actuator torque) moves an optimum by up to about 5e-11 here.
+
 use std::sync::Arc;
 
 use nalgebra::DMatrix;
@@ -91,7 +94,7 @@ fn test_qpg_unsaturated_three_wheels_tracks_request() {
     for gamma in [0.0, 0.1, 3.0] {
         let (u, _) = allocate_qpg(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], OMEGA_XY, gamma);
         for i in 0..3 {
-            assert!((u[i] - tau[i]).abs() <= 1e-12);
+            assert!((u[i] - tau[i]).abs() <= 1e-10);
         }
     }
 }
@@ -108,9 +111,9 @@ fn test_qpg_hand_solved_saturation_and_weight_direction() {
         let (u, _) = allocate_qpg(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], omega3, gamma);
         let c = 2.0 * gamma + gamma * gamma;
         let y = c / (2.0 + c);
-        assert!((u[0] - 1.0).abs() <= 1e-12);
+        assert!((u[0] - 1.0).abs() <= 1e-10);
         assert!((u[1] - y).abs() <= 1e-10, "gamma={gamma}: {} vs {y}", u[1]);
-        assert!(u[2].abs() <= 1e-12);
+        assert!(u[2].abs() <= 1e-10);
         if gamma > 0.0 {
             assert!(u[1] > 0.0);
         }
@@ -123,7 +126,7 @@ fn test_qpg_hand_solved_saturation_and_weight_direction() {
     let (u0, _) = allocate_qpg(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], [0.0; 3], 5.0);
     let (ug, _) = allocate_qpg(tau, &eye, &none(), [0.0; 3], &[1.0; 3], &[], OMEGA_XY, 0.0);
     for u in [u0, ug] {
-        assert!((u[0] - 1.0).abs() <= 1e-12 && u[1].abs() <= 1e-12 && u[2].abs() <= 1e-12);
+        assert!((u[0] - 1.0).abs() <= 1e-10 && u[1].abs() <= 1e-10 && u[2].abs() <= 1e-10);
     }
 }
 
@@ -136,7 +139,7 @@ fn test_qpg_four_wheel_unique_optima() {
     let omega_perp = [1.0, -1.0, 0.0];
     let (u_d, _) = allocate_qpg(tau_diag, &a_rw, &none(), [0.0; 3], &ones4, &[], omega_perp, 2.0);
     for v in &u_d {
-        assert!((v - 1.0).abs() <= 1e-12);
+        assert!((v - 1.0).abs() <= 1e-10);
     }
     assert!(satisfies_kkt(&qpg_weight(omega_perp, 2.0), &a_rw, tau_diag, &u_d, &ones4, 1e-10));
     let tau_face = [4.0, 4.0, 0.0];
@@ -220,8 +223,8 @@ fn test_qpg_controller_step_matches_hand_solution() {
             omega,
             w_goal,
         );
-        assert!((u[0] - 1.0).abs() <= 1e-12, "{u:?}");
-        assert!((u[1] - c / (2.0 + c)).abs() <= 1e-12, "{u:?}");
-        assert!(u[2].abs() <= 1e-12, "{u:?}");
+        assert!((u[0] - 1.0).abs() <= 1e-10, "{u:?}");
+        assert!((u[1] - c / (2.0 + c)).abs() <= 1e-10, "{u:?}");
+        assert!(u[2].abs() <= 1e-10, "{u:?}");
     }
 }

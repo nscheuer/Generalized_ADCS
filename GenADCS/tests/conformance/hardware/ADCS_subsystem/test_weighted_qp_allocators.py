@@ -6,7 +6,8 @@ the weighted problem ``min ||W (M u - tau)||^2, |u| <= u_max`` with
 weighted achieved torque ``W M u`` are unique at the optimum and are compared on every
 case. A command ``u_i`` is compared only where it is the same over the whole optimal
 set (its range from two SciPy ``linprog`` solves over ``{u : W M u = W M u_ref,
-|u| <= u_max}`` is zero), because redundant actuator sets have many optimal ``u``.
+|u| <= u_max}`` is zero), because redundant actuator sets have many optimal ``u``,
+and within the first-order bias of ``allocate_qp``'s least-effort term.
 """
 
 from __future__ import annotations
@@ -108,6 +109,14 @@ def _check_against_scipy(
     # Range of each command over the optimal set, in units of its limit.
     a_eq = wm * u_max / scale
     b_eq = a_eq @ (ref.x / u_max)
+    # allocate_qp adds a least-effort term mu ||x||^2, mu = 1e-12, in units of the
+    # largest actuator torque (x = u / u_max). To first order it moves a unique
+    # command by at most mu |x| / sigma_min^2, sigma_min the smallest nonzero
+    # singular value of the normalized weighted matrix; allow twice that.
+    a_norm = wm * u_max / max(np.linalg.norm(wm[:, i]) * u_max[i] for i in range(m.shape[1]))
+    sv = np.linalg.svd(a_norm, compute_uv=False)
+    sigma_min = sv[sv > 1e-12 * sv[0]].min()
+    effort_bias = 2.0 * 1e-12 * np.linalg.norm(ref.x / u_max) / sigma_min**2
     for i in range(m.shape[1]):
         c = np.zeros(m.shape[1])
         c[i] = 1.0
@@ -115,7 +124,7 @@ def _check_against_scipy(
         hi = linprog(-c, A_eq=a_eq, b_eq=b_eq, bounds=(-1.0, 1.0), method="highs")
         assert lo.success and hi.success
         if hi.x[i] - lo.x[i] < 1e-7:
-            assert abs(u[i] - ref.x[i]) <= 1e-8 * u_max[i], (i, u[i], ref.x[i])
+            assert abs(u[i] - ref.x[i]) <= (1e-8 + effort_bias) * u_max[i], (i, u[i], ref.x[i])
 
 @pytest.mark.parametrize("weights", _QPW_WEIGHTS, ids=lambda w: f"w{w[0]}-{w[1]}")
 @pytest.mark.parametrize("case", _CASES, ids=lambda c: c[0])

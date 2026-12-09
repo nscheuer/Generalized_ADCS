@@ -9,6 +9,9 @@
 #include "hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
 #include "hardware/ADCS_subsystem/controllers/runtime.hpp"
 
+// Command checks use 1e-10: allocate_qp's least-effort term (1e-12 in units of
+// the largest actuator torque) moves an optimum by up to about 5e-11 here.
+
 #include <Eigen/Core>
 #include <cmath>
 #include <memory>
@@ -98,7 +101,7 @@ int main() {
                                  std::pair{3.0, 0.5}}) {
       const auto [u_rw, u_mtq] =
           allocate_qpw(tau, eye, no_mtq, no_b, ones3, no_max, wp, wq);
-      CHECK((u_rw - tau).cwiseAbs().maxCoeff() <= 1e-12);
+      CHECK((u_rw - tau).cwiseAbs().maxCoeff() <= 1e-10);
       CHECK(u_mtq.size() == 0);
     }
   }
@@ -112,9 +115,9 @@ int main() {
       const auto [u, u_mtq] =
           allocate_qpw(tau, eye, no_mtq, no_b, ones3, no_max, 1.0, r);
       const double y = (3.0 + 2.0 * r) / (1.0 + 4.0 * r);
-      CHECK(std::abs(u[0] - 1.0) <= 1e-12);
+      CHECK(std::abs(u[0] - 1.0) <= 1e-10);
       CHECK(std::abs(u[1] - y) <= 1e-10);
-      CHECK(std::abs(u[2]) <= 1e-12);
+      CHECK(std::abs(u[2]) <= 1e-10);
       // The direction error shrinks as the perpendicular weight grows.
       const double angle =
           std::acos(u.dot(tau) / (u.norm() * tau.norm()));
@@ -125,18 +128,18 @@ int main() {
     // r = 1 is the unweighted problem; y = 1 there.
     const auto [u1, m1] =
         allocate_qpw(tau, eye, no_mtq, no_b, ones3, no_max, 5.0, 5.0);
-    CHECK((u1 - Eigen::Vector3d(1.0, 1.0, 0.0)).cwiseAbs().maxCoeff() <= 1e-12);
+    CHECK((u1 - Eigen::Vector3d(1.0, 1.0, 0.0)).cwiseAbs().maxCoeff() <= 1e-10);
     // Scaling both weights leaves the solution unchanged.
     const auto [ua, ma] =
         allocate_qpw(tau, eye, no_mtq, no_b, ones3, no_max, 1.0, 100.0);
     const auto [ub, mb] =
         allocate_qpw(tau, eye, no_mtq, no_b, ones3, no_max, 7.0, 700.0);
-    CHECK((ua - ub).cwiseAbs().maxCoeff() <= 1e-12);
+    CHECK((ua - ub).cwiseAbs().maxCoeff() <= 1e-10);
     // Equal weights give the separable unweighted optimum clip(tau).
     const Eigen::Vector3d tau2(2.0, 1.0, 0.3);
     const auto [uc, mc] =
         allocate_qpw(tau2, eye, no_mtq, no_b, ones3, no_max, 2.0, 2.0);
-    CHECK((uc - Eigen::Vector3d(1.0, 1.0, 0.3)).cwiseAbs().maxCoeff() <= 1e-12);
+    CHECK((uc - Eigen::Vector3d(1.0, 1.0, 0.3)).cwiseAbs().maxCoeff() <= 1e-10);
   }
 
   // 4. Four wheels (three orthogonal + (1,1,1)/sqrt3), unique optima
@@ -149,7 +152,7 @@ int main() {
     const Eigen::Vector3d tau_diag(10.0, 10.0, 10.0);
     const auto [u_d, m_d] =
         allocate_qpw(tau_diag, a_rw, no_mtq, no_b, ones4, no_max, 1.0, 100.0);
-    CHECK((u_d - ones4).cwiseAbs().maxCoeff() <= 1e-12);
+    CHECK((u_d - ones4).cwiseAbs().maxCoeff() <= 1e-10);
     CHECK(satisfies_kkt(qpw_weight(tau_diag, 1.0, 100.0), a_rw, tau_diag, u_d,
                         ones4, 1e-10));
     // tau = (4, 4, 0): wheels 1, 2, 4 at +1 and wheel 3 cancels the skew
@@ -246,13 +249,13 @@ int main() {
       const Eigen::VectorXd u = controller_step_wheel_torque(
           std::make_shared<QPWAllocator>(wt[0], wt[1]), omega,
           Eigen::Vector3d::Zero());
-      CHECK(std::abs(u[0] - 1.0) <= 1e-12);
-      CHECK(std::abs(u[1] - (3.0 + 2.0 * r) / (1.0 + 4.0 * r)) <= 1e-12);
-      CHECK(std::abs(u[2]) <= 1e-12);
+      CHECK(std::abs(u[0] - 1.0) <= 1e-10);
+      CHECK(std::abs(u[1] - (3.0 + 2.0 * r) / (1.0 + 4.0 * r)) <= 1e-10);
+      CHECK(std::abs(u[2]) <= 1e-10);
     }
     const Eigen::VectorXd u_default = controller_step_wheel_torque(
         std::make_shared<QPWAllocator>(), omega, Eigen::Vector3d::Zero());
-    CHECK(std::abs(u_default[1] - 203.0 / 401.0) <= 1e-12);
+    CHECK(std::abs(u_default[1] - 203.0 / 401.0) <= 1e-10);
   }
 
   return 0;
