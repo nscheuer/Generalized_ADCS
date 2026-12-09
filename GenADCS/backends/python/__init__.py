@@ -183,6 +183,7 @@ from .state import (
 from .state import (
     WheelMomentumState as WheelMomentumState,
 )
+from GenADCS.backends.shared.simulationresult import SimulationResults as SimulationResults
 
 __all__ = [
     "CHAOS8",
@@ -243,6 +244,7 @@ __all__ = [
     "ScaleFactorError",
     "SimulationConfig",
     "SimulationResult",
+    "SimulationResults",
     "Solver",
     "State",
     "StateMachine",

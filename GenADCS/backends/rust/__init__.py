@@ -1,6 +1,6 @@
 """Rust-backed ADCS Omni components."""
 
-__all__ = ["ResultsFormat", "SimulationResult", "simulate", "simulate_constellation"]
+__all__ = ["ResultsFormat", "SimulationResult", "SimulationResults", "simulate", "simulate_constellation"]
 
 
 def __getattr__(name):
@@ -8,6 +8,9 @@ def __getattr__(name):
         from importlib import import_module
         mod = import_module(".simulate_constellation", __name__)
         return getattr(mod, name)
+    if name == "SimulationResults":
+        from GenADCS.backends.shared.simulationresult import SimulationResults
+        return SimulationResults
     if name in __all__:
         from importlib import import_module
         simulation = import_module(".simulate", __name__)

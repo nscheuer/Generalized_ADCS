@@ -94,12 +94,16 @@ class SimulationResult:
     The epoch is a Julian date stored once for the run. Each satellite's
     sample times are elapsed seconds from that epoch. Samples are taken at
     step zero and every ``N`` full ``dt`` intervals.
+
+    ``run_config`` is the ``GenADCS.RunConfig`` document of the call that
+    made the result, or ``None``; ``RunConfig.from_result`` reruns it.
     """
 
     epoch_jd: float
     N: int
     backend: str
     satellites: dict[str, SatelliteResult]
+    run_config: dict | None = None
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)
@@ -117,36 +121,62 @@ class SimulationResult:
             value._backend = self.backend
 
     def save(self, path: str | Path) -> Path:
-        """Write one HDF5 group per satellite."""
+        """Write one HDF5 group per satellite and the run configuration."""
         import h5py
 
         path = Path(path)
         with h5py.File(path, "w") as file:
-            file.attrs["schema_version"] = 5
-            file.attrs["backend"] = self.backend
-            file.attrs["N"] = self.N
-            file.attrs["epoch_jd"] = self.epoch_jd
-            file.attrs["sampling"] = "initial and every Nth full dt interval"
-            for key, satellite in self.satellites.items():
-                group = file.create_group(key)
-                group.attrs["satellite_config"] = json.dumps(satellite.satellite_config)
-                group.create_dataset("times_s", data=satellite.times_s)
-                for name, value in satellite.fields.items():
-                    group.create_dataset(name, data=value)
+            file.attrs["schema_version"] = SCHEMA_VERSION
+            self._write(file)
         return path
+
+    def _write(self, group) -> None:
+        group.attrs["backend"] = self.backend
+        group.attrs["N"] = self.N
+        group.attrs["epoch_jd"] = self.epoch_jd
+        group.attrs["sampling"] = "initial and every Nth full dt interval"
+        if self.run_config is not None:
+            group.attrs["run_config"] = json.dumps(self.run_config)
+        for key, satellite in self.satellites.items():
+            sat_group = group.create_group(key)
+            sat_group.attrs["satellite_config"] = json.dumps(satellite.satellite_config)
+            sat_group.create_dataset("times_s", data=satellite.times_s)
+            for name, value in satellite.fields.items():
+                sat_group.create_dataset(name, data=value)
 
     @classmethod
     def load(cls, path: str | Path) -> SimulationResult:
-        """Read run metadata and all satellite groups."""
+        """Read run metadata and all satellite groups (schema 5 or 6)."""
         import h5py
 
         with h5py.File(path, "r") as file:
-            if file.attrs.get("schema_version") != 5:
-                raise ValueError("Unsupported SimulationResult HDF5 schema version")
-            satellites = {}
-            for key, group in file.items():
-                fields = {name: group[name][...] for name in group if name != "times_s"}
-                satellites[key] = SatelliteResult(group["times_s"][...], fields,
-                                                  json.loads(group.attrs["satellite_config"]))
-            return cls(epoch_jd=float(file.attrs["epoch_jd"]), N=int(file.attrs["N"]),
-                       backend=str(file.attrs["backend"]), satellites=satellites)
+            check_schema_version(file.attrs.get("schema_version"))
+            return cls._read(file)
+
+    @classmethod
+    def _read(cls, group) -> SimulationResult:
+        satellites = {}
+        for key, sat_group in group.items():
+            fields = {name: sat_group[name][...] for name in sat_group if name != "times_s"}
+            satellites[key] = SatelliteResult(sat_group["times_s"][...], fields,
+                                              json.loads(sat_group.attrs["satellite_config"]))
+        run_config = group.attrs.get("run_config")
+        return cls(epoch_jd=float(group.attrs["epoch_jd"]), N=int(group.attrs["N"]),
+                   backend=str(group.attrs["backend"]), satellites=satellites,
+                   run_config=None if run_config is None else json.loads(run_config))
+
+
+#: HDF5 layout written by ``save``: schema 6 adds the ``run_config`` attribute.
+SCHEMA_VERSION = 6
+READABLE_SCHEMA_VERSIONS = (5, 6)
+
+
+def check_schema_version(version) -> None:
+    """Raise ``ValueError`` unless ``version`` is a schema this GenADCS reads."""
+    if hasattr(version, "item"):
+        version = version.item()
+    if version not in READABLE_SCHEMA_VERSIONS:
+        raise ValueError(
+            f"Unsupported SimulationResult HDF5 schema version {version!r}; "
+            f"this GenADCS reads versions {READABLE_SCHEMA_VERSIONS}"
+        )
