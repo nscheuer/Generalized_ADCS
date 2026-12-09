@@ -10,7 +10,9 @@ import pytest
 BACKEND_NAMES = {"python": "Python", "cpp": "C", "rust": "Rust"}
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 ZERO = np.zeros(3)
-EPOCH_JD = 2461000.5
+# Neither value is exact in float32, so a codec that loses precision fails the tests.
+EPOCH_JD = 2461000.5 + 1.0 / 3.0
+X0 = 6_878_137.3
 
 
 def load_backend(name: str) -> SimpleNamespace:
@@ -86,7 +88,7 @@ def cartesian_state(api: SimpleNamespace, offset: float = 0.0):
     st = api.state
     return st.State(
         st.AttitudeState(np.array([0.96, 0.1, -0.2, 0.15]), np.array([0.01, -0.02, 0.03])),
-        st.OrbitalState.from_cartesian([6_878_137.0 + offset, 0.0, 0.0], [0.0, 5000.0, 5612.6], EPOCH_JD),
+        st.OrbitalState.from_cartesian([X0 + offset, 0.0, 0.0], [0.0, 5000.0, 5612.6], EPOCH_JD),
         st.InternalState(wheel_momentum=np.array([1e-4, 0.0, -2e-4])),
     )
 
@@ -95,6 +97,6 @@ def keplerian_state(api: SimpleNamespace):
     st = api.state
     return st.State(
         st.AttitudeState(np.array([0.5, 0.5, 0.5, 0.5]), np.array([0.0, 0.001, -0.002])),
-        st.OrbitalState.from_keplerian(6_878_137.0, 0.001, 0.9, 0.1, 0.2, 0.3, EPOCH_JD),
+        st.OrbitalState.from_keplerian(X0, 0.001, 0.9, 0.1, 0.2, 0.3, EPOCH_JD),
         st.InternalState(wheel_momentum=np.zeros(3)),
     )

@@ -18,7 +18,7 @@ from GenADCS.backends.shared.runconfig import RunConfig, codecs, run_config
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult.simulationresult import RESULT_FIELDS
 
-from .conftest import EPOCH_JD, cartesian_state, keplerian_state, load_backend, satellite
+from .conftest import EPOCH_JD, X0, cartesian_state, keplerian_state, load_backend, satellite
 
 MU, RADIUS, J2 = 3.986004418e14, 6378137.0, 0.00108262668
 
@@ -115,14 +115,14 @@ def _solvers(api, dynamics):
 
 CARTESIAN_STATE = {
     "attitude": {"orientation": [0.96, 0.1, -0.2, 0.15], "rates": [0.01, -0.02, 0.03]},
-    "orbit": {"position": [6878137.0, 0.0, 0.0], "velocity": [0.0, 5000.0, 5612.6], "julian_date": EPOCH_JD,
+    "orbit": {"position": [X0, 0.0, 0.0], "velocity": [0.0, 5000.0, 5612.6], "julian_date": EPOCH_JD,
               "keplerian_elements": None, "ephemeris": None},
     "internal": {"type": "InternalState", "wheel_momentum": [1e-4, 0.0, -2e-4]},
 }
 KEPLERIAN_STATE = {
     "attitude": {"orientation": [0.5, 0.5, 0.5, 0.5], "rates": [0.0, 0.001, -0.002]},
     "orbit": {"position": None, "velocity": None, "julian_date": EPOCH_JD,
-              "keplerian_elements": [6878137.0, 0.001, 0.9, 0.1, 0.2, 0.3], "ephemeris": None},
+              "keplerian_elements": [X0, 0.001, 0.9, 0.1, 0.2, 0.3], "ephemeris": None},
     "internal": {"type": "InternalState", "wheel_momentum": [0.0, 0.0, 0.0]},
 }
 

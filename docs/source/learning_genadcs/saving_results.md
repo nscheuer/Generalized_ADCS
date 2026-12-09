@@ -154,10 +154,14 @@ Some things to know:
   estimator, state machine) as pickles. Unpickling runs code from the file, so
   loading a file needs `allow_pickle=True`; pass it only for files you trust.
   A result in memory needs no flag.
-- **What is not saved yet.** A satellite with an ADCS state machine, a
-  controller or an OBC, a C++ estimator or a Rust estimator other than
-  `AttitudeMEKF` cannot be saved exactly yet. `simulate()` then warns with
-  `RunConfigWarning` and leaves `run_config` as `None`.
+- **What is not saved yet.** Some satellites cannot be saved exactly yet:
+  one with an ADCS state machine, a controller or an OBC, a C++ estimator, a
+  Rust estimator other than `AttitudeMEKF`, a disabled wheel or
+  magnetorquer, or a C++ or Rust sensor whose bias is a model (random walk,
+  drift, scale factor). `simulate()` then leaves `run_config` as `None`
+  without a warning, and `result.run_config_skipped` says what was missing.
+  `RunConfig.from_objects(...).to_json()` raises `NotSavedYetError`. Only an
+  unexpected recording error raises a `RunConfigWarning`.
 - **Custom models.** As in 0.2.2, a model class that implements
   `to_json_config()` and a classmethod `from_json_config(config)` is saved as
   `{"kind": "custom", "class": "module:qualname", ...}`. Loading it imports

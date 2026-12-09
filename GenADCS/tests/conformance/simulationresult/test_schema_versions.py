@@ -55,3 +55,13 @@ def test_save_writes_schema_6_and_the_run_config(tmp_path) -> None:
         assert file.attrs["schema_version"] == 6
         assert json.loads(file.attrs["run_config"]) == result.run_config
     assert str(SimulationResult.load(path).run_config["x"][0]) == "-0.0"
+
+
+def test_a_simulation_results_file_is_refused_with_a_pointer(tmp_path) -> None:
+    path = tmp_path / "runs.h5"
+    with h5py.File(path, "w") as file:
+        file.attrs["schema_version"] = 6
+        file.attrs["layout"] = "SimulationResults"
+        file.create_group("run_000")
+    with pytest.raises(ValueError, match="use SimulationResults.load"):
+        SimulationResult.load(path)

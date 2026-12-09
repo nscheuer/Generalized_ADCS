@@ -96,7 +96,9 @@ class SimulationResult:
     step zero and every ``N`` full ``dt`` intervals.
 
     ``run_config`` is the ``GenADCS.RunConfig`` document of the call that
-    made the result, or ``None``; ``RunConfig.from_result`` reruns it.
+    made the result, or ``None``; ``RunConfig.from_result`` reruns it. When
+    ``simulate()`` could not record it, ``run_config_skipped`` says why (it is
+    not written to files).
     """
 
     epoch_jd: float
@@ -104,6 +106,7 @@ class SimulationResult:
     backend: str
     satellites: dict[str, SatelliteResult]
     run_config: dict | None = None
+    run_config_skipped: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)
@@ -151,6 +154,8 @@ class SimulationResult:
 
         with h5py.File(path, "r") as file:
             check_schema_version(file.attrs.get("schema_version"))
+            if file.attrs.get("layout") == "SimulationResults":
+                raise ValueError(f"{path} holds several runs; use SimulationResults.load")
             return cls._read(file)
 
     @classmethod

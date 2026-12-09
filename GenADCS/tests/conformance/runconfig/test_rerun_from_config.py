@@ -11,10 +11,10 @@ import json
 import numpy as np
 import pytest
 
-from GenADCS.backends.shared.runconfig import RunConfig, RunConfigWarning, load_run, save_run
+from GenADCS.backends.shared.runconfig import NotSavedYetError, RunConfig, RunConfigWarning, load_run, save_run
 from GenADCS.backends.shared.simulationresult import SimulationResult
 
-from .conftest import cartesian_state, environment, full_dynamics, satellite
+from .conftest import IDENTITY, ZERO, cartesian_state, environment, full_dynamics, satellite
 
 
 def _assert_identical(first: SimulationResult, second: SimulationResult) -> None:
@@ -116,7 +116,7 @@ def test_constellation_rerun_is_bit_identical(api, tmp_path) -> None:
     _assert_identical(original, rerun.simulate())
 
 
-def test_unsavable_satellite_warns_and_leaves_run_config_empty(api) -> None:
+def test_unsavable_satellite_is_recorded_silently_with_the_reason(api) -> None:
     sat, env, dynamics, state, solver, fmt = _split_run(api)
     hw = api.hardware
     goals = __import__(f"GenADCS.backends.{api.name}.hardware.ADCS_subsystem.goals", fromlist=["QuaternionGoal"])
@@ -126,13 +126,67 @@ def test_unsavable_satellite_warns_and_leaves_run_config_empty(api) -> None:
                            feedforward=hw.Passthrough(), allocator=hw.L2Allocator(),
                            desaturation=hw.NoDesaturation()))
     sat.adcs.state_machine = hw.ADCSStateMachine(initial="hold", modes=[hold])
-    with pytest.warns(RunConfigWarning, match="adcs.state_machine"):
+    import warnings
+
+    with warnings.catch_warnings():
+        # A known gap of the satellite codec is not worth a warning on every closed-loop run.
+        warnings.simplefilter("error", RunConfigWarning)
         result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt)
     assert result.run_config is None
-    with pytest.raises(ValueError, match="holds no run configuration"):
+    assert "adcs.state_machine" in result.run_config_skipped
+    with pytest.raises(ValueError, match="holds no run configuration.*adcs.state_machine"):
         RunConfig.from_result(result)
-    with pytest.raises(TypeError, match="does not save adcs.state_machine"):
+    with pytest.raises(NotSavedYetError, match="does not save adcs.state_machine"):
         RunConfig.from_objects(sat, env, dynamics, state, solver, api.backend).to_json()
+
+
+def test_unexpected_recording_error_warns(api, monkeypatch) -> None:
+    from GenADCS.backends.shared.runconfig import codecs
+
+    sat, env, dynamics, state, solver, fmt = _split_run(api)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("planted codec failure")
+
+    monkeypatch.setattr(codecs, "encode_solver", broken)
+    with pytest.warns(RunConfigWarning, match="planted codec failure"):
+        result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt)
+    assert result.run_config is None and "planted codec failure" in result.run_config_skipped
+
+
+def _random_walk_gyro_run(api):
+    """A gyro whose bias is a random walk: the bias changes every step, from the seeded generator."""
+    bias = __import__(f"GenADCS.backends.{api.name}.bias", fromlist=["RandomWalkBias"])
+    sat = satellite(api, sensors=False)
+    sat.adcs.sensors = [api.sensors.Gyroscope(ZERO, IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-8,
+                                              bias.RandomWalkBias(1e-3, 0.0))]
+    env = api.env.Environment(magnetic_field=api.env.IGRF14())
+    dynamics = api.config.DynamicsConfig()
+    solver = api.solver.Solver(dynamics=dynamics, coupled=api.solver.CoupledSolver(
+        api.propagation.CoupledRK4Propagator(0.5), tf=5.0, progress=False))
+    return sat, env, dynamics, cartesian_state(api), solver, _fmt(api, gyroscope_reading=True)
+
+
+def test_sensor_bias_model_reruns_identically_or_is_not_recorded(api) -> None:
+    """Python pickles the sensor with its model; C++ and Rust save only the bias vector, so they refuse."""
+    sat, env, dynamics, state, solver, fmt = _random_walk_gyro_run(api)
+    original = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt, seed=3)
+    if api.name == "python":
+        _assert_identical(original, RunConfig.from_result(original).simulate())
+    else:
+        assert original.run_config is None
+        assert "bias model of adcs.sensors[0] (Gyroscope)" in original.run_config_skipped
+
+
+def test_disabled_wheel_is_not_recorded(api) -> None:
+    """The satellite codec saves wheels and magnetorquers without ``enabled``; a rebuilt one would be enabled."""
+    sat, env, dynamics, state, solver, fmt = _split_run(api)
+    sat.adcs.reaction_wheels[1].enabled = False
+    sat.adcs.magnetorquers[2].enabled = False
+    with pytest.raises(NotSavedYetError, match=r"reaction_wheels\[1\].*magnetorquers\[2\]"):
+        RunConfig.from_objects(sat, env, dynamics, state, solver, api.backend).to_json()
+    result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt)
+    assert result.run_config is None and "disabled device" in result.run_config_skipped
 
 
 @pytest.mark.parametrize("backend", ("C", "Rust"))

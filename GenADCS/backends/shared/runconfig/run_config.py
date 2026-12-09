@@ -31,7 +31,15 @@ _PICKLED_KEYS = ("sensors", "estimator", "state_machine", "adcs_state_machine", 
 
 
 class RunConfigWarning(UserWarning):
-    """``simulate()`` could not record its run configuration."""
+    """``simulate()`` could not record its run configuration for an unexpected reason."""
+
+
+class NotSavedYetError(TypeError):
+    """The satellite holds a part that the satellite codec does not save yet.
+
+    ``simulate()`` records such a run silently: ``run_config`` is ``None`` and
+    ``run_config_skipped`` says which parts were not saved.
+    """
 
 
 def _version() -> str:
@@ -41,6 +49,22 @@ def _version() -> str:
         return version("GenADCS")
     except Exception:  # noqa: BLE001 - informational only
         return "unknown"
+
+
+def _plain_bias(sensor) -> bool:
+    """True when a native sensor's bias is the fixed vector the codec saves."""
+    import numpy as np
+
+    model = getattr(sensor, "bias_model", None)
+    if model is None:
+        return True
+    lower, upper = model.bounds
+    return (np.array_equal(np.asarray(model.bias, dtype=float), np.asarray(sensor.bias, dtype=float))
+            and not np.any(np.asarray(model.std_bias, dtype=float))
+            and not np.any(np.asarray(getattr(model, "drift_rate", 0.0), dtype=float))
+            and not np.any(np.asarray(getattr(model, "scale_factor_error", 0.0), dtype=float))
+            and np.all(np.isneginf(np.asarray(lower, dtype=float)))
+            and np.all(np.isposinf(np.asarray(upper, dtype=float))))
 
 
 def _satellite_losses(satellite, backend: str) -> list[str]:
@@ -56,6 +80,17 @@ def _satellite_losses(satellite, backend: str) -> list[str]:
     estimator = getattr(adcs, "estimator", None)
     if estimator is not None and (backend == "C" or (backend == "Rust" and type(estimator).__name__ != "AttitudeMEKF")):
         lost.append(f"adcs.estimator ({type(estimator).__name__} on the {backend} backend)")
+    # Wheels and magnetorquers are saved without their ``enabled`` flag.
+    for kind in ("reaction_wheels", "magnetorquers"):
+        for index, device in enumerate(getattr(adcs, kind, None) or ()):
+            if not getattr(device, "enabled", True):
+                lost.append(f"a disabled device (adcs.{kind}[{index}])")
+    # Native sensors are saved by their constructor arguments, which hold the
+    # current bias vector only, not a bias model (random walk, drift, ...).
+    if backend in ("C", "Rust"):
+        for index, sensor in enumerate(getattr(adcs, "sensors", None) or ()):
+            if not _plain_bias(sensor):
+                lost.append(f"the bias model of adcs.sensors[{index}] ({type(sensor).__name__})")
     return lost
 
 
@@ -63,7 +98,7 @@ def encode_satellite(satellite, backend: str) -> dict:
     """Return the satellite block, refusing parts the codec would drop."""
     lost = _satellite_losses(satellite, backend)
     if lost:
-        raise TypeError(
+        raise NotSavedYetError(
             "the satellite codec does not save " + ", ".join(lost)
             + " yet, so this run could not be rerun exactly"
         )
@@ -271,9 +306,11 @@ class RunConfig:
         elif allow_pickle is False:
             allow_pickle = True
         if result.run_config is None:
+            reason = getattr(result, "run_config_skipped", None)
             raise ValueError(
-                "this result holds no run configuration: it was written with HDF5 schema 5, or simulate() "
-                "could not record it (see the RunConfigWarning it raised)"
+                "this result holds no run configuration: "
+                + (f"simulate() did not record it because {reason}" if reason else
+                   "it was written with HDF5 schema 5, or simulate() could not record it")
             )
         return cls.from_document(result.run_config, backend, allow_custom, allow_pickle)
 
@@ -320,7 +357,8 @@ def load_run(path, backend: str | None = None, allow_custom: bool = False, allow
 _ACTIVE = threading.local()
 
 
-def _snapshot(arguments: dict, constellation: bool) -> dict | None:
+def _snapshot(arguments: dict, constellation: bool) -> dict | str | None:
+    """The run document, or a string saying why it was not recorded."""
     try:
         normalize_backend(arguments["backend"])
     except ValueError:
@@ -331,10 +369,14 @@ def _snapshot(arguments: dict, constellation: bool) -> dict | None:
             arguments["dynamics"], arguments["states" if constellation else "state"], arguments["solver"],
             arguments["backend"], arguments["resultsformat"], arguments["seed"], constellation,
         )
+    except NotSavedYetError as exc:
+        # A known gap of the satellite codec: record nothing, silently, and
+        # keep the reason on the result.
+        return str(exc)
     except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation
         # Python's default warning filter shows each message once per call site.
         warnings.warn(f"simulate() did not record its run configuration: {exc}", RunConfigWarning, stacklevel=4)
-        return None
+        return f"unexpected error while recording: {exc}"
 
 
 def records_run_config(constellation: bool = False):
@@ -361,7 +403,10 @@ def records_run_config(constellation: bool = False):
             finally:
                 _ACTIVE.depth = 0
             if hasattr(result, "run_config"):
-                result.run_config = document
+                if isinstance(document, str):
+                    result.run_config, result.run_config_skipped = None, document
+                else:
+                    result.run_config = document
             return result
 
         return run

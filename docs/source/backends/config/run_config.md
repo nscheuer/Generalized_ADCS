@@ -17,7 +17,7 @@ files embed the document (HDF5 schema 6); see
 
 ```{eval-rst}
 .. automodule:: GenADCS.backends.shared.runconfig.run_config
-   :members: RunConfig, RunConfigWarning, save_run, load_run
+   :members: RunConfig, RunConfigWarning, NotSavedYetError, save_run, load_run
    :undoc-members: false
 
 .. automodule:: GenADCS.backends.shared.runconfig.codecs
@@ -38,6 +38,8 @@ The C++ backend exports the same `RunConfig`, `save_run`, `load_run` and
 `SimulationResults` from `GenADCS.backends.cpp`. `Environment.to_json()` and
 the static `Environment.from_json(text, allow_custom=False)` are pybind11
 methods that forward to the shared codec; no production C++ changes.
+Saving a run is orchestration, like `simulate()` itself, which is Python in
+every backend; the numerics stay native. There is no C++-only serializer.
 
 :::
 
@@ -47,7 +49,8 @@ methods that forward to the shared codec; no production C++ changes.
 The Rust backend exports the same `RunConfig`, `save_run`, `load_run` and
 `SimulationResults` from `GenADCS.backends.rust`. `Environment.to_json()` and
 `Environment.from_json(text, allow_custom=False)` are methods of its Python
-`Environment` class; no Rust changes.
+`Environment` class; no Rust changes. As for C++, there is no Rust-only
+serializer.
 
 :::
 
