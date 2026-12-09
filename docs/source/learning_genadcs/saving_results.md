@@ -64,7 +64,8 @@ fmt = ResultsFormat(
 
 ## HDF5 file structure
 
-`SimulationResult.save()` stores run metadata as root HDF5 attributes and
+`SimulationResult.save()` stores run metadata, including the run
+configuration described below, as root HDF5 attributes and
 creates one HDF5 group per satellite (`sat_000`, `sat_001`, ...). Each
 satellite group holds `satellite_config` (JSON) as a group attribute, a 1-D
 `times_s` dataset, and one 2-D `float64` dataset per recorded field:
@@ -72,11 +73,12 @@ satellite group holds `satellite_config` (JSON) as a group attribute, a 1-D
 ```text
 run_output.h5
 ├── attrs:
-│   ├── schema_version = 5
+│   ├── schema_version = 6
 │   ├── backend        = "Python" | "C" | "Rust"
 │   ├── N              = 4
 │   ├── epoch_jd       = 2461000.5
-│   └── sampling       = "initial and every Nth full dt interval"
+│   ├── sampling       = "initial and every Nth full dt interval"
+│   └── run_config     = "<GenADCS.RunConfig JSON string>"  (when recorded)
 └── sat_000/
     ├── attrs:
     │   └── satellite_config = "<JSON string>"
@@ -105,4 +107,87 @@ with h5py.File("run_output.h5", "r") as f:
     quaternions = sat_group["satellite_attitude"][:]
     rates = sat_group["satellite_rate"][:]
     config = json.loads(sat_group.attrs["satellite_config"])
+```
+
+`SimulationResult.load()` reads schema 6 files and the older schema 5 files
+(their `run_config` is `None`); any other version raises `ValueError`.
+
+## Saving and rerunning a run configuration
+
+Every `simulate()` and `simulate_constellation()` call records its full
+argument set in `result.run_config`: satellite(s), environment, dynamics,
+initial state(s), solver with its propagators, backend, `ResultsFormat` and
+seed. It is taken on entry, before anything is integrated, and saved with the
+result. `RunConfig` rebuilds the objects from it, and `.simulate()` reruns the
+same call. On the same backend the rerun is bit-identical.
+
+```python
+from GenADCS import RunConfig, load_run, save_run
+
+# Save the configuration alone, before or instead of running it
+save_run("run.json", satellite, environment, dynamics, state, solver, backend="Rust", seed=7)
+rerun = load_run("run.json", allow_pickle=True).simulate()
+
+# Or rerun a saved result
+again = RunConfig.from_result("run_output.h5", allow_pickle=True).simulate()
+```
+
+The file is one JSON document, `{"schema": "GenADCS.RunConfig", "version": 1,
+...}`. Each model is written as `{"kind": "builtin", "name": <class>,
+"config": {...}}`, the entry format of GenADCS 0.2.2's `Environment.to_json()`.
+Floats are written exactly (`-0.0` included); infinities and NaN use the
+`Infinity` and `NaN` tokens of Python's `json`. Another version raises
+`ValueError`. `Environment.to_json()` and `Environment.from_json(text)` write
+and read the environment alone on every backend.
+
+Some things to know:
+
+- **Loading for another backend.** `load_run(path, backend="C")` rebuilds C++
+  objects from a Python file (and so on). That rebuilds the objects; it does
+  not promise the same numbers as the original backend. Types that exist only
+  in Python (`SGP4OrbitalPropagator`, `AdaptiveRK45AttitudePropagator`) raise
+  `TypeError` for C++ and Rust.
+- **Python objects on a native backend.** `GenADCS.simulate(..., backend="C")`
+  runs Python objects on C++. The record notes both (`backend` and
+  `object_backend`), and the rerun uses the same classes and backend again.
+- **Pickles.** The satellite block still stores some Python objects (sensors,
+  estimator, state machine) as pickles. Unpickling runs code from the file, so
+  loading a file needs `allow_pickle=True`; pass it only for files you trust.
+  A result in memory needs no flag.
+- **What is not saved yet.** A satellite with an ADCS state machine, a
+  controller or an OBC, a C++ estimator or a Rust estimator other than
+  `AttitudeMEKF` cannot be saved exactly yet. `simulate()` then warns with
+  `RunConfigWarning` and leaves `run_config` as `None`.
+- **Custom models.** As in 0.2.2, a model class that implements
+  `to_json_config()` and a classmethod `from_json_config(config)` is saved as
+  `{"kind": "custom", "class": "module:qualname", ...}`. Loading it imports
+  that class, so it needs `allow_custom=True` and works on the Python backend
+  only.
+
+## Several runs: `SimulationResults`
+
+`SimulationResults(runs, configs=None, run_ids=None)` restores 0.2.2's
+multi-run container, for example for a seed sweep. It has `len()`, iteration,
+indexing, `first()`, `map(attr)` and `satellite()`, and stacks one
+satellite's fields as `(runs, samples, width)` arrays:
+
+| Method | Columns |
+| --- | --- |
+| `stack_time()` | sample times, `(runs, samples)` |
+| `stack_state()` | `satellite_rate`, `satellite_attitude`, `satellite_wheel_momenta` (0.2.2's `[w, q, h]`) |
+| `stack_estimated_state()` | `estimated_rate`, `estimated_attitude`, then any recorded bias or augmented estimates |
+| `stack_control()` | `commanded_magnetic_dipole`, `commanded_wheel_torque` (the recorded ones) |
+| `stack(field)` | any recorded field |
+
+Runs with different sample counts, or a field that a run did not record, raise
+`ValueError`. `save(path)` writes one HDF5 file with groups `run_000`,
+`run_001`, ... (each laid out like a single result) and `load(path)` reads it.
+`plot()` accepts the container directly.
+
+```python
+from GenADCS import SimulationResults
+
+runs = SimulationResults([simulate(..., seed=s) for s in range(10)], run_ids=list(range(10)))
+w_q_h = runs.stack_state()           # shape (10, samples, 7 + wheels)
+runs.save("sweep.h5")
 ```

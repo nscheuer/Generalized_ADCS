@@ -1,0 +1,54 @@
+# Run Configuration (`runconfig`)
+
+`RunConfig` holds the full argument set of one `simulate()` or
+`simulate_constellation()` call and writes it as versioned JSON
+(`GenADCS.RunConfig`, version 1). The codec is shared Python code, so the
+three backends write the same document and each can rebuild its own objects
+from it. `save_run()` and `load_run()` are thin wrappers. `SimulationResult`
+files embed the document (HDF5 schema 6); see
+{doc}`../../learning_genadcs/saving_results`.
+
+## API Reference
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```{eval-rst}
+.. automodule:: GenADCS.backends.shared.runconfig.run_config
+   :members: RunConfig, RunConfigWarning, save_run, load_run
+   :undoc-members: false
+
+.. automodule:: GenADCS.backends.shared.runconfig.codecs
+   :members: environment_to_json, environment_from_json
+   :undoc-members: false
+
+.. automodule:: GenADCS.backends.shared.simulationresult.simulation_results
+   :members: SimulationResults
+   :undoc-members: false
+```
+
+:::
+
+:::{tab-item} C++
+:sync: cpp
+
+The C++ backend exports the same `RunConfig`, `save_run`, `load_run` and
+`SimulationResults` from `GenADCS.backends.cpp`. `Environment.to_json()` and
+the static `Environment.from_json(text, allow_custom=False)` are pybind11
+methods that forward to the shared codec; no production C++ changes.
+
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+The Rust backend exports the same `RunConfig`, `save_run`, `load_run` and
+`SimulationResults` from `GenADCS.backends.rust`. `Environment.to_json()` and
+`Environment.from_json(text, allow_custom=False)` are methods of its Python
+`Environment` class; no Rust changes.
+
+:::
+
+::::

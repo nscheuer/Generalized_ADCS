@@ -6,5 +6,6 @@ The `config` domain provides top-level configuration containers for assembling A
 :maxdepth: 2
 
 dynamics_config
+run_config
 simulation_config
 ```
