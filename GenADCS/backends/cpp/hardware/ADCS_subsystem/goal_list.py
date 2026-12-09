@@ -1,6 +1,7 @@
 """Goal schedule that compiles to the C++ backend's ADCS state machine."""
 
 from GenADCS.backends.shared.goal_list import GoalList as _SharedGoalList
+from GenADCS.backends.cpp.helpers.math.time import tt_jd_to_utc_jd
 
 from . import ADCSMode, ADCSStateMachine
 from .goals import NoGoal
@@ -18,3 +19,4 @@ class GoalList(_SharedGoalList):
     _ADCSMode = ADCSMode
     _ADCSStateMachine = ADCSStateMachine
     _NoGoal = NoGoal
+    _tt_jd_to_utc_jd = staticmethod(tt_jd_to_utc_jd)

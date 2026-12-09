@@ -67,10 +67,12 @@ adcs = ADCSSubsystem(..., state_machine=gl.adcs_state_machine(controller, state.
 |---|---|
 | `"seconds"` (default) | Seconds after `start_julian_date`, or after the run start if none is given |
 | `"julian_date"` | Absolute UTC Julian date, the scale of `OrbitalState.julian_date` |
-| `"centuries"` | Julian centuries since J2000 (0.2.2's unit), `jd = 2451545 + 36525 T` |
+| `"centuries"` | Julian centuries since J2000 on TT (0.2.2's unit), `jd_tt = 2451545 + 36525 T` |
 
-A `datetime` key is always an absolute UTC epoch (naive means UTC). Days are
-86400 s with no leap seconds, as in the simulation loop.
+A `datetime` key is always an absolute UTC epoch (naive means UTC).
+Centuries are on TT, as in 0.2.2, and are moved to UTC with the backend's
+leap-second table (TT − UTC = 69.184 s since 2017), so they work from 1972
+on. Otherwise days are 86400 s, as in the simulation loop.
 
 - **Active goal.** At time `t` the goal with the latest time `t_i <= t` is
   active. Before the first time, the first goal is active. An empty list

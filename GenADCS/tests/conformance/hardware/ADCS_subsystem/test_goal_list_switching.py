@@ -15,8 +15,10 @@ worked out by hand, not against another backend:
   ``A A C C``.
 
 The 0.2.2 switching test (two goals, switch 30 s after a start of 0.22 J2000
-centuries) is ported with an exact row: 0.22 centuries is JD 2459580.5
-(2022-01-01 00:00 UTC), so the switch lands on row 30.
+centuries) is ported with an exact row. 0.2.2's centuries are on TT, so the
+0.2.2 start, 0.22 centuries = JD 2459580.5 TT (2022-01-01 00:00 TT), is
+2021-12-31 23:58:50.816 UTC (TT - UTC = 32.184 s + 37 leap seconds = 69.184 s).
+The run starts at that UTC epoch and the switch lands on row 30.
 """
 
 from datetime import datetime
@@ -178,13 +180,14 @@ def test_goal_list_equals_hand_written_state_machine(backend: SimpleNamespace) -
 @pytest.mark.parametrize("key", ("centuries", "datetime"))
 def test_022_switch_lands_on_row_30(backend: SimpleNamespace, key: str) -> None:
     g = backend.goals
-    start = 2459580.5  # 0.22 J2000 centuries = 2022-01-01 00:00 UTC
+    # 0.22 J2000 centuries = 2022-01-01 00:00 TT = 2021-12-31 23:58:50.816 UTC
+    start = 2459580.5 - 69.184 * SECOND_DAY
     if key == "centuries":
         schedule = {0.22: g.QuaternionGoal(QA), 0.22 + 30.0 * SECOND_CENTURY: g.QuaternionGoal(QB)}
     else:
         schedule = {
-            datetime(2022, 1, 1): g.QuaternionGoal(QA),
-            datetime(2022, 1, 1, 0, 0, 30): g.QuaternionGoal(QB),
+            datetime(2021, 12, 31, 23, 58, 50, 816000): g.QuaternionGoal(QA),
+            datetime(2021, 12, 31, 23, 59, 20, 816000): g.QuaternionGoal(QB),
         }
     gl = backend.hardware.GoalList(schedule, time_units="centuries")
     sat = _run(backend, gl.adcs_state_machine(_controller(backend.hardware), start), jd0=start, tf=60.0)

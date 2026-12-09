@@ -5,8 +5,11 @@ Reference epochs are worked out by hand:
 - ``JD0 = 2461041.5`` is 2026-01-01 00:00 UTC. 2000-01-01 00:00 UTC is
   JD 2451544.5, and the 26 years to 2026 hold 7 leap days (2000 to 2024), so
   ``2451544.5 + 26 * 365 + 7 = 2461041.5``.
-- In 0.2.2 units the same epoch is ``(JD0 - 2451545) / 36525 = 9496.5 / 36525``
-  Julian centuries.
+- 0.2.2's J2000 centuries are on TT. TT - UTC = 32.184 s + (TAI - UTC), and
+  TAI - UTC is 37 s since 2017-01-01 and 32 s through 2000-2005 (IERS leap
+  second table), so TT - UTC is 69.184 s in 2022-2026 and 64.184 s at J2000.
+- ``9496.5 / 36525`` centuries is JD 2461041.5 on TT, which is
+  2025-12-31 23:58:50.816 UTC, i.e. ``JD0 - 69.184 s``.
 - One second is ``1 / 86400`` day and ``1 / (86400 * 36525)`` century.
 """
 
@@ -29,7 +32,9 @@ from GenADCS.backends.shared.goal_list import GoalList as SharedGoalList
 JD0 = 2461041.5
 SECOND_DAY = 1.0 / 86400.0
 SECOND_CENTURY = 1.0 / (86400.0 * 36525.0)
-JD0_CENTURIES = 9496.5 / 36525.0
+JD0_CENTURIES = 9496.5 / 36525.0  # JD0 on TT
+TT_MINUS_UTC = 69.184  # seconds, 2017 onward
+JD0_CENTURIES_UTC = JD0 - TT_MINUS_UTC * SECOND_DAY
 
 A = QuaternionGoal([1.0, 0.0, 0.0, 0.0])
 B = QuaternionGoal([0.0, 1.0, 0.0, 0.0])
@@ -68,24 +73,44 @@ def test_datetime_key_in_relative_schedule_needs_start() -> None:
         GoalList({0.0: A, datetime(2026, 1, 1, tzinfo=timezone.utc): B})
 
 
-def test_centuries_key_matches_022_units() -> None:
+def test_centuries_key_is_tt_like_022() -> None:
     gl = GoalList(
         {JD0_CENTURIES: A, JD0_CENTURIES + 30.0 * SECOND_CENTURY: B},
         time_units="centuries",
     )
-    assert _times(gl.timeline(JD0)) == [0.0, 30.0]
+    # JD0 on TT is 69.184 s before JD0 on UTC.
+    assert _times(gl.timeline(JD0_CENTURIES_UTC)) == [0.0, 30.0]
+    # Read against the UTC JD0, both keys are already past.
+    assert gl.timeline(JD0) == [(0.0, B)]
+
+
+def test_centuries_uses_leap_second_table() -> None:
+    # J2000.0 itself (0 cy, 2000-01-01 12:00 TT) is 64.184 s before
+    # 2000-01-01 12:00 UTC, while 0.22 cy is 69.184 s before 2022-01-01 00:00.
+    gl = GoalList({0.0: A, 0.22: B}, time_units="centuries")
+    seconds_per_century = 36525.0 * 86400.0
+    assert gl.times[0] == pytest.approx(-64.184, abs=1e-9)
+    assert gl.times[1] == pytest.approx(0.22 * seconds_per_century - 69.184, abs=1e-6)
+    # Before 1972 there is no leap-second table.
+    with pytest.raises(ValueError, match="1972"):
+        GoalList({-0.3: A}, time_units="centuries")
 
 
 def test_022_start_epoch_2022() -> None:
     # 0.2.2's switching test starts at 0.22 centuries:
-    # 2451545 + 0.22 * 36525 = 2459580.5 = 2022-01-01 00:00 UTC.
+    # 2451545 + 0.22 * 36525 = 2459580.5 = 2022-01-01 00:00 TT
+    # = 2021-12-31 23:58:50.816 UTC.
+    start = 2459580.5 - TT_MINUS_UTC * SECOND_DAY
     gl = GoalList({0.22: A, 0.22 + 30.0 * SECOND_CENTURY: B}, time_units="centuries")
-    assert _times(gl.timeline(2459580.5)) == [0.0, 30.0]
+    assert _times(gl.timeline(start)) == [0.0, 30.0]
     as_datetime = GoalList(
-        {datetime(2022, 1, 1): A, datetime(2022, 1, 1, 0, 0, 30): B},
+        {
+            datetime(2021, 12, 31, 23, 58, 50, 816000): A,
+            datetime(2021, 12, 31, 23, 59, 20, 816000): B,
+        },
         time_units="centuries",
     )
-    assert _times(as_datetime.timeline(2459580.5)) == [0.0, 30.0]
+    assert _times(as_datetime.timeline(start)) == [0.0, 30.0]
 
 
 def test_seconds_after_start_julian_date() -> None:
@@ -174,9 +199,12 @@ def test_get_active_goal_matches_022_table() -> None:
     for t, goal in table:
         assert gl.get_active_goal(t) is goal, t
     absolute = GoalList({JD0_CENTURIES: A, JD0_CENTURIES + 30.0 * SECOND_CENTURY: B}, time_units="centuries")
-    assert absolute.get_active_goal(JD0 + 29.0 * SECOND_DAY, time_units="julian_date") is A
-    assert absolute.get_active_goal(JD0 + 31.0 * SECOND_DAY, time_units="julian_date") is B
-    assert absolute.get_active_goal(datetime(2026, 1, 1, 0, 0, 31)) is B
+    # B is due at JD0 - 69.184 s + 30 s = 2025-12-31 23:59:20.816 UTC.
+    assert absolute.get_active_goal(JD0_CENTURIES_UTC + 29.0 * SECOND_DAY, time_units="julian_date") is A
+    assert absolute.get_active_goal(JD0_CENTURIES_UTC + 31.0 * SECOND_DAY, time_units="julian_date") is B
+    assert absolute.get_active_goal(datetime(2025, 12, 31, 23, 59, 20)) is A
+    assert absolute.get_active_goal(datetime(2025, 12, 31, 23, 59, 21)) is B
+    assert absolute.get_active_goal(JD0_CENTURIES + 31.0 * SECOND_CENTURY) is B
 
 
 def test_empty_schedule_is_no_goal() -> None:

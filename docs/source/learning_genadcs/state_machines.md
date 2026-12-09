@@ -128,7 +128,7 @@ The C++ and Rust backends print the same mode changes.
 - **ADCS only.** A satellite without an OBC can still switch ADCS modes:
   give `ADCSStateMachine` a `timeline=[(t, "mode_name"), ...]`.
 - **Goals at absolute times.** `GoalList` turns a schedule of goals keyed by
-  Julian date, J2000 centuries, `datetime` or seconds into an
+  Julian date, J2000 centuries (TT), `datetime` or seconds into an
   `ADCSStateMachine`. See the ADCS subsystem reference page.
 - **Hardware switches stack, and the last one wins.** On the coupled path, the
   OBC mode's switches apply first, then the telecommand's. When the ADCS mode

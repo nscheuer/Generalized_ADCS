@@ -4,7 +4,8 @@
 turns them into an ``ADCSStateMachine`` timeline that every backend already
 runs natively. This module only converts times; each backend subclasses
 :class:`GoalList` in ``hardware/ADCS_subsystem/goal_list.py`` and supplies its
-own ``ADCSMode``, ``ADCSStateMachine`` and ``NoGoal`` classes.
+own ``ADCSMode``, ``ADCSStateMachine`` and ``NoGoal`` classes and its own
+``tt_jd_to_utc_jd`` time-scale conversion.
 
 Time keys
 ---------
@@ -14,12 +15,16 @@ Time keys
   given, otherwise seconds after the start of the run.
 - ``"julian_date"``: absolute UTC Julian date, the scale of
   ``OrbitalState.julian_date``.
-- ``"centuries"``: Julian centuries since J2000 (the 0.2.2 unit),
-  ``jd = 2451545.0 + 36525 T``.
+- ``"centuries"``: Julian centuries since J2000 on the TT scale (the 0.2.2
+  unit, as 0.2.2's ``OrbitalState.J2000``), ``jd_tt = 2451545.0 + 36525 T``.
+  It is converted to UTC with the backend's leap-second table
+  (TT - UTC = 32.184 s + TAI - UTC, 69.184 s since 2017), so it is only
+  defined from 1972 on.
 
 A ``datetime`` key is always absolute. A naive ``datetime`` is read as UTC.
-All conversions use uniform 86400 s days with no leap seconds, the same
-convention the simulation loop uses for ``epoch = jd0 + elapsed / 86400``.
+Apart from the TT to UTC step above, all conversions use uniform 86400 s days,
+the same convention the simulation loop uses for
+``epoch = jd0 + elapsed / 86400``.
 
 The active goal at time ``t`` is the goal with the latest activation time
 ``t_i <= t``. Before the first activation time the first goal is active, and
@@ -85,6 +90,8 @@ class GoalList:
     _ADCSMode: ClassVar[Any] = None
     _ADCSStateMachine: ClassVar[Any] = None
     _NoGoal: ClassVar[Any] = None
+    # Backend TT -> UTC Julian date conversion, wrapped in staticmethod.
+    _tt_jd_to_utc_jd: ClassVar[Any] = None
 
     def __init__(
         self,
@@ -253,7 +260,16 @@ class GoalList:
             raise ValueError(self._mix_message(key))
         if units == "julian_date":
             return _jd_to_j2000_seconds(value)
-        return value * _DAYS_PER_CENTURY * _SECONDS_PER_DAY
+        return self._tt_centuries_to_j2000_seconds(value)
+
+    def _tt_centuries_to_j2000_seconds(self, centuries: float) -> float:
+        """Convert J2000 centuries on TT (0.2.2's unit) to UTC seconds after J2000."""
+        tt_jd = _J2000_JD + _DAYS_PER_CENTURY * centuries
+        utc_jd = float(self._backend("_tt_jd_to_utc_jd")(tt_jd))
+        # TT - UTC is 32.184 s plus whole leap seconds; rounding to 1 ms drops
+        # the ~40 us round-off of a Julian date double.
+        tt_minus_utc = round((tt_jd - utc_jd) * _SECONDS_PER_DAY, 3)
+        return centuries * _DAYS_PER_CENTURY * _SECONDS_PER_DAY - tt_minus_utc
 
     @staticmethod
     def _mix_message(key: Any) -> str:

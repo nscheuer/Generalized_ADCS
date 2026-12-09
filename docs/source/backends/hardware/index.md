@@ -36,6 +36,7 @@ Feedback <../python_reference/hardware/ADCS_subsystem/controllers/feedback/feedb
 Mrpfeedbacklinearization <../python_reference/hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization>
 Feedforward <../python_reference/hardware/ADCS_subsystem/controllers/feedforward/feedforward>
 Runtime <../python_reference/hardware/ADCS_subsystem/controllers/runtime>
+Goal List <../python_reference/hardware/ADCS_subsystem/goal_list>
 Fdir <../python_reference/hardware/OBC_subsystem/fdir>
 Runtime <../python_reference/hardware/OBC_subsystem/runtime>
 ```

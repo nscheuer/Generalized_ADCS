@@ -72,3 +72,18 @@ def test_native_state_machine_rejects_bad_mode_name(subsystem_backend_name: str)
     goals = _goals(subsystem_backend_name)
     with pytest.raises(ValueError):
         hw.GoalList({0.0: goals.NadirGoal()}).adcs_state_machine(mode_name="")
+
+
+def test_centuries_use_backend_tt_to_utc(subsystem_backend_name: str) -> None:
+    # 0.2.2 centuries are TT. 0 cy = 2000-01-01 12:00 TT, and
+    # TT - UTC = 32.184 s + 32 leap seconds = 64.184 s then; 0.25 cy is in
+    # 2025, where TT - UTC = 32.184 s + 37 s = 69.184 s.
+    hw = _hardware(subsystem_backend_name)
+    goals = _goals(subsystem_backend_name)
+    time_module = import_module(f"GenADCS.backends.{subsystem_backend_name}.helpers.math.time")
+    assert hw.GoalList._tt_jd_to_utc_jd is time_module.tt_jd_to_utc_jd
+    gl = hw.GoalList({0.0: goals.NadirGoal(), 0.25: goals.NadirGoal()}, time_units="centuries")
+    assert gl.times[0] == pytest.approx(-64.184, abs=1e-9)
+    assert gl.times[1] == pytest.approx(0.25 * 36525.0 * 86400.0 - 69.184, abs=1e-6)
+    with pytest.raises(ValueError):
+        hw.GoalList({-0.3: goals.NadirGoal()}, time_units="centuries")
