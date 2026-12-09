@@ -1,4 +1,4 @@
-"""V&V: an augmented MEKF estimates an injected constant external torque.
+"""Conformance: an augmented MEKF estimates an injected constant external torque.
 
 The truth simulation applies a ConstantTorqueModel and nothing else, so the
 torque the filter should find is the injected value itself, not the output of
