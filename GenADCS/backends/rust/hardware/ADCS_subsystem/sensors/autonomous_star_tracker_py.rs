@@ -18,11 +18,13 @@ fn result(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
 #[pyclass(name = "AutonomousStarTracker")]
 pub struct PyAutonomousStarTracker {
     inner: AutonomousStarTracker,
+    /// The catalogue object given at construction, returned unchanged.
+    star_catalogue: Option<PyObject>,
 }
 #[pymethods]
 impl PyAutonomousStarTracker {
     #[new]
-    #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false))]
+    #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false,*,min_stars=0,star_fov_half_angle=0.17453292519943295,star_catalogue=None,moon_exclusion_half_angle=0.0))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -33,7 +35,18 @@ impl PyAutonomousStarTracker {
         bias: &PyAny,
         fov_half_angle: Option<f64>,
         estimate_bias: bool,
+        min_stars: i64,
+        star_fov_half_angle: f64,
+        star_catalogue: Option<&PyAny>,
+        moon_exclusion_half_angle: f64,
     ) -> PyResult<Self> {
+        if min_stars < 0 {
+            return Err(PyValueError::new_err("min_stars must be a nonnegative integer"));
+        }
+        let star_catalogue = star_catalogue.filter(|c| !c.is_none());
+        let native = star_catalogue
+            .map(|c| star_catalogue_native::star_catalogue_from_py(py, c).map(std::sync::Arc::new))
+            .transpose()?;
         let noise: Vec<Vec<f64>> = py
             .import("numpy")?
             .call_method1("asarray", (noise, "float64"))?
@@ -62,7 +75,13 @@ impl PyAutonomousStarTracker {
         )
         .map_err(PyValueError::new_err)?;
         inner.sensor.estimate_bias = estimate_bias;
-        Ok(Self { inner })
+        inner
+            .set_star_gates(min_stars as usize, star_fov_half_angle, native, moon_exclusion_half_angle)
+            .map_err(PyValueError::new_err)?;
+        Ok(Self {
+            inner,
+            star_catalogue: star_catalogue.map(|c| c.into_py(py)),
+        })
     }
     #[getter]
     fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -103,6 +122,33 @@ impl PyAutonomousStarTracker {
         }
         self.inner.fov_half_angle = x;
         Ok(())
+    }
+    #[getter]
+    fn min_stars(&self) -> usize {
+        self.inner.min_stars
+    }
+    #[getter]
+    fn star_fov_half_angle(&self) -> f64 {
+        self.inner.star_fov_half_angle
+    }
+    #[getter]
+    fn moon_exclusion_half_angle(&self) -> f64 {
+        self.inner.moon_exclusion_half_angle
+    }
+    #[getter]
+    fn star_catalogue(&self, py: Python<'_>) -> PyResult<PyObject> {
+        if let Some(c) = &self.star_catalogue {
+            return Ok(c.clone_ref(py));
+        }
+        if self.inner.star_catalogue.is_none() {
+            return Ok(py.None());
+        }
+        // The default catalogue chosen for min_stars > 0.
+        Ok(py
+            .import("GenADCS.backends.rust.environment.star_catalogue")?
+            .getattr("StarCatalogue")?
+            .call_method0("default")?
+            .into_py(py))
     }
     #[getter]
     fn enabled(&self) -> bool {
@@ -180,15 +226,18 @@ impl PyAutonomousStarTracker {
                 .to_vec(),
         )
     }
-    #[pyo3(signature=(attitude=None,earth_inertial=None,sun_inertial=None))]
+    #[pyo3(signature=(attitude=None,earth_inertial=None,sun_inertial=None,moon_inertial=None,position=None,earth_radius=6378137.0))]
     fn availability(
         &self,
         py: Python<'_>,
         attitude: Option<&PyAny>,
         earth_inertial: Option<&PyAny>,
         sun_inertial: Option<&PyAny>,
+        moon_inertial: Option<&PyAny>,
+        position: Option<&PyAny>,
+        earth_radius: f64,
     ) -> PyResult<bool> {
-        Ok(self.inner.availability(
+        Ok(self.inner.availability_with_stars(
             attitude.map(|x| arr(py, x, "attitude")).transpose()?,
             earth_inertial
                 .map(|x| arr(py, x, "earth direction"))
@@ -196,6 +245,11 @@ impl PyAutonomousStarTracker {
             sun_inertial
                 .map(|x| arr(py, x, "sun direction"))
                 .transpose()?,
+            moon_inertial
+                .map(|x| arr(py, x, "moon direction"))
+                .transpose()?,
+            position.map(|x| arr(py, x, "position")).transpose()?,
+            earth_radius,
         ))
     }
     fn fisher_information_matrix(&self, py: Python<'_>) -> PyResult<PyObject> {

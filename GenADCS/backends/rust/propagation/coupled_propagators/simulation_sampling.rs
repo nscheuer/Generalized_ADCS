@@ -26,6 +26,76 @@ pub const SENSOR_CLASSES: [&str; 8] = [
 
 pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
 
+/// Star-field gates of one autonomous star tracker: a Moon exclusion cone
+/// and at least `min_stars` catalogue stars within `star_fov_half_angle`
+/// of +Z, outside the Earth and Moon discs.
+#[derive(Clone, Debug)]
+pub struct StarGate {
+    pub min_stars: usize,
+    pub star_fov_half_angle: f64,
+    pub moon_exclusion_half_angle: f64,
+    pub directions: std::sync::Arc<Vec<[f64; 3]>>,
+}
+
+impl StarGate {
+    /// Whether the tracker may report: `moon` points from the spacecraft
+    /// to the Moon [m].
+    pub fn open(
+        &self,
+        q: [f64; 4],
+        ori: [f64; 4],
+        mis: [f64; 4],
+        pos: [f64; 3],
+        earth_radius: f64,
+        moon: [f64; 3],
+    ) -> bool {
+        if self.moon_exclusion_half_angle > 0.0
+            && adcs_subsystem::sensors::in_forward_cone(
+                k::rotate_inertial_to_sensor(moon, q, ori, mis),
+                self.moon_exclusion_half_angle,
+            )
+        {
+            return false;
+        }
+        if self.min_stars > 0 {
+            let boresight =
+                adcs_subsystem::sensors::boresight_inertial(q, ori, mis);
+            let count = star_catalogue_native::star_catalogue::count_visible(
+                &self.directions,
+                boresight,
+                self.star_fov_half_angle,
+                pos,
+                earth_radius,
+                moon,
+                self.min_stars,
+            );
+            if count < self.min_stars {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The Moon relative to the spacecraft [m] when a gate needs it, else zero.
+pub fn gate_moon(
+    gates: &[Option<StarGate>],
+    r: &Runtime,
+    jd: f64,
+    pos: [f64; 3],
+) -> Result<[f64; 3], String> {
+    if !gates.iter().flatten().any(|g| g.min_stars > 0 || g.moon_exclusion_half_angle > 0.0) {
+        return Ok([0.0; 3]);
+    }
+    let eph = r
+        .ephemeris
+        .as_ref()
+        .ok_or_else(|| "Sun and star tracker sensors require an ephemeris".to_owned())?;
+    let tdb = magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?;
+    let mp = super::scale3(eph.position_km(2, tdb).map_err(|e| e.to_string())?, 1000.0);
+    Ok(super::sub3(mp, pos))
+}
+
 #[derive(Clone, Debug)]
 pub struct SensorSpec {
     pub kind: usize,
@@ -265,6 +335,8 @@ pub struct SimulationSampler {
     pub previous_time: f64,
     bias_time: Option<f64>,
     pub sun_needed: bool,
+    /// Star-tracker gates by sensor index; missing or `None` = no gate.
+    pub star_gates: Vec<Option<StarGate>>,
     pub recorded_clean: [Vec<f64>; 8],
     pub recorded_reading: [Vec<f64>; 8],
     pub recorded_estimates: Vec<f64>,
@@ -338,6 +410,7 @@ impl SimulationSampler {
             previous_time: 0.0,
             bias_time: None,
             sun_needed,
+            star_gates: Vec::new(),
             recorded_clean: std::array::from_fn(|_| Vec::new()),
             recorded_reading: std::array::from_fn(|_| Vec::new()),
             recorded_estimates: Vec::new(),
@@ -396,6 +469,7 @@ impl SimulationSampler {
             }
             visible = ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.0).0 > 0.0;
         }
+        let moon = gate_moon(&self.star_gates, r, jd, pos)?;
         let need_aug_mag = self
             .estimate
             .as_ref()
@@ -458,6 +532,11 @@ impl SimulationSampler {
                 })
             {
                 continue;
+            }
+            if let Some(Some(gate)) = self.star_gates.get(index) {
+                if !gate.open(q, ori, mis, pos, r.radius, moon) {
+                    continue;
+                }
             }
             let draw = philox_native::philox::standard_normals(self.seed, tick, index as u32, 6);
             let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));

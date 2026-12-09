@@ -1,0 +1,216 @@
+"""Star-tracker gates through simulate(): the same NaN pattern in every backend.
+
+Three trackers ride a spinning spacecraft near full Moon (2024-01-25): one
+needs three Bright Star Catalogue stars (Vmag <= 4) in an 8 deg field, one has
+a 40 deg Moon exclusion cone, and one uses neither gate. The expected pattern
+is rebuilt row by row from the recorded truth attitude and position with an
+independent reference: the Moon from the DE421 kernel read by ``jplephem``,
+star directions from a separate fixed-width reader of the bundled CDS V/50
+file, and angles by the haversine formula on RA/Dec.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import GenADCS
+from GenADCS.backends.python.environment import StarCatalogue
+from GenADCS.backends.python.environment.star_catalogue import bright_star_path
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    AutonomousStarTracker,
+)
+from GenADCS.backends.shared.backend_names import BACKENDS
+
+JD = 2460335.25  # 2024-01-25 18:00 UTC, full Moon at 17:54 UTC
+TT_MINUS_UTC = 69.184  # 37 leap seconds + 32.184 s (TDB - TT < 2 ms)
+RADIUS = 6_878_137.0
+EARTH_RADIUS = 6_378_137.0
+MOON_RADIUS = 1_737_400.0
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+CONE = np.deg2rad(30.0)  # Sun/Earth exclusion cone of every tracker
+STAR_FOV = np.deg2rad(8.0)
+MOON_CONE = np.deg2rad(40.0)
+MAX_VMAG = 4.0
+MIN_STARS = 3
+SPIN = 0.01  # rad/s about body +X
+
+
+def _moon_geocentric_m(jd_utc):
+    """Geocentric Moon [m] at UTC Julian date(s), straight from the DE421 kernel."""
+    spk = pytest.importorskip("jplephem.spk")
+    path = Path(GenADCS.__file__).parent / "kernels/environment/ephemeris/de421/de421.bsp"
+    kernel = spk.SPK.open(str(path))
+    try:
+        tdb = np.asarray(jd_utc, dtype=float) + TT_MINUS_UTC / 86400.0
+        return 1000.0 * (kernel[3, 301].compute(tdb) - kernel[3, 399].compute(tdb)).T
+    finally:
+        kernel.close()
+
+
+def _reference_stars() -> tuple[np.ndarray, np.ndarray]:
+    """RA, Dec [rad] of positioned V/50 records with Vmag <= MAX_VMAG."""
+    ra, dec = [], []
+    with open(bright_star_path(), encoding="ascii") as source:
+        for line in source:
+            fields = (line[75:77], line[77:79], line[79:83], line[84:86],
+                      line[86:88], line[88:90], line[102:107])
+            if len(line.rstrip("\n")) < 107 or any(not f.strip() for f in fields):
+                continue
+            h, m, s, d, dm, ds, v = (float(f) for f in fields)
+            if v > MAX_VMAG:
+                continue
+            ra.append(np.deg2rad(15.0 * (h + m / 60.0 + s / 3600.0)))
+            sign = -1.0 if line[83] == "-" else 1.0
+            dec.append(sign * np.deg2rad(d + dm / 60.0 + ds / 3600.0))
+    return np.array(ra), np.array(dec)
+
+
+def _haversine(ra1, dec1, ra2, dec2):
+    a = np.sin((dec2 - dec1) / 2) ** 2 + np.cos(dec1) * np.cos(dec2) * np.sin((ra2 - ra1) / 2) ** 2
+    return 2.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+
+
+def _ra_dec(v: np.ndarray) -> tuple[float, float]:
+    v = v / np.linalg.norm(v)
+    return float(np.arctan2(v[1], v[0])), float(np.arcsin(v[2]))
+
+
+def _rotation(q: np.ndarray) -> np.ndarray:
+    """Inertial-to-body matrix of a scalar-first quaternion (3.0 convention)."""
+    w, x, y, z = q / np.linalg.norm(q)
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+        [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+        [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+    ])
+
+
+def _in_cone(direction_body: np.ndarray, half_angle: float) -> bool:
+    return direction_body[2] > 0 and np.arctan2(np.hypot(*direction_body[:2]), direction_body[2]) < half_angle
+
+
+def _start_attitude() -> np.ndarray:
+    """Attitude whose body +Z points at the Moon, so the +X spin sweeps across it."""
+    moon = _moon_geocentric_m(JD) - RADIUS * np.array([1.0, 0.0, 0.0])
+    z = moon / np.linalg.norm(moon)
+    x = np.cross([0.0, 0.0, 1.0], z)
+    x /= np.linalg.norm(x)
+    rows = np.array([x, np.cross(z, x), z])  # inertial-to-body rotation
+    w = 0.5 * np.sqrt(1.0 + np.trace(rows))
+    return np.array([w, (rows[2, 1] - rows[1, 2]) / (4 * w),
+                     (rows[0, 2] - rows[2, 0]) / (4 * w), (rows[1, 0] - rows[0, 1]) / (4 * w)])
+
+
+def _trackers() -> list[AutonomousStarTracker]:
+    def make(**kwargs):
+        return AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-10 * np.eye(3),
+                                     np.zeros(3), CONE, **kwargs)
+    return [
+        make(min_stars=MIN_STARS, star_fov_half_angle=STAR_FOV,
+             star_catalogue=StarCatalogue.bright_star(MAX_VMAG)),
+        make(moon_exclusion_half_angle=MOON_CONE),
+        make(),
+    ]
+
+
+def _simulate(backend: str) -> dict:
+    return _simulate_with(backend, _trackers())
+
+
+def _simulate_with(backend: str, trackers: list) -> dict:
+    env = GenADCS.Environment(planetary_body=GenADCS.Earth(), ephemeris=GenADCS.DE421())
+    speed = float(np.sqrt(env.planetary_body.gravitational_parameter / RADIUS))
+    sat = GenADCS.Satellite(
+        GenADCS.SatelliteGeometry(4.0, np.diag([0.05, 0.05, 0.05])),
+        adcs=GenADCS.ADCSSubsystem(N=1, sensors=trackers),
+    )
+    state = GenADCS.State(
+        GenADCS.AttitudeState(list(_start_attitude()), [SPIN, 0.0, 0.0]),
+        GenADCS.OrbitalState.from_cartesian([RADIUS, 0.0, 0.0], [0.0, speed * 0.6, speed * 0.8], JD),
+    )
+    fmt = GenADCS.ResultsFormat(
+        satellite_attitude=True, satellite_position=True, relative_sun_vector=True,
+        autonomous_star_tracker_clean=True, autonomous_star_tracker_reading=True,
+    )
+    result = GenADCS.simulate(
+        sat, env, GenADCS.DynamicsConfig(forces=[], torques=[]), state,
+        GenADCS.CoupledSolver(GenADCS.CoupledRK4Propagator(2.0), tf=700.0, progress=False),
+        backend=backend, resultsformat=fmt, seed=3,
+    )
+    satellite = result.satellites["sat_000"]
+    return {"times_s": np.asarray(satellite.times_s), **{k: np.asarray(v) for k, v in satellite.fields.items()}}
+
+
+@pytest.fixture(scope="module")
+def runs() -> dict[str, dict]:
+    return {backend: _simulate(backend) for backend in BACKENDS}
+
+
+def _expected(run: dict) -> np.ndarray:
+    star_ra, star_dec = _reference_stars()
+    rows = []
+    moons = _moon_geocentric_m(JD + run["times_s"] / 86400.0) - run["satellite_position"]
+    for q, pos, sun, moon in zip(run["satellite_attitude"], run["satellite_position"],
+                                 run["relative_sun_vector"], moons):
+        r = _rotation(q)
+        blind = _in_cone(r @ -pos, CONE) or _in_cone(r @ sun, CONE)
+        b_ra, b_dec = _ra_dec(r[2])  # body +Z in inertial axes
+        in_fov = _haversine(b_ra, b_dec, star_ra, star_dec) <= STAR_FOV
+        n_ra, n_dec = _ra_dec(-pos)
+        behind_earth = _haversine(n_ra, n_dec, star_ra, star_dec) < np.arcsin(EARTH_RADIUS / np.linalg.norm(pos))
+        m_ra, m_dec = _ra_dec(moon)
+        behind_moon = _haversine(m_ra, m_dec, star_ra, star_dec) < np.arcsin(MOON_RADIUS / np.linalg.norm(moon))
+        stars = int(np.sum(in_fov & ~behind_earth & ~behind_moon))
+        rows.append([
+            not blind and stars >= MIN_STARS,
+            not blind and not _in_cone(r @ moon, MOON_CONE),
+            not blind,
+        ])
+    return np.array(rows)
+
+
+def test_nan_pattern_matches_independent_geometry(runs: dict[str, dict]) -> None:
+    run = runs["Python"]
+    expected = _expected(run)
+    # The scenario exercises every gate both ways.
+    assert expected[:, 0].any() and (~expected[:, 0] & expected[:, 2]).any()
+    assert expected[:, 1].any() and (~expected[:, 1] & expected[:, 2]).any()
+    for backend in BACKENDS:
+        clean = runs[backend]["autonomous_star_tracker_clean"].reshape(-1, 3, 4)
+        available = np.all(np.isfinite(clean), axis=2)
+        np.testing.assert_array_equal(available, expected, err_msg=backend)
+
+
+def test_backends_agree_on_readings(runs: dict[str, dict]) -> None:
+    reference = runs["Python"]
+    for backend in ("C", "Rust"):
+        np.testing.assert_allclose(runs[backend]["autonomous_star_tracker_clean"],
+                                   reference["autonomous_star_tracker_clean"], rtol=0.0,
+                                   atol=1e-9, err_msg=backend)
+        # Noise is 1e-5 rad; readings agree to that and are missing together.
+        np.testing.assert_allclose(runs[backend]["autonomous_star_tracker_reading"],
+                                   reference["autonomous_star_tracker_reading"], rtol=0.0,
+                                   atol=1e-4, err_msg=backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_default_gates_leave_runs_unchanged(backend: str) -> None:
+    """Explicit default gates give the same run, bit for bit, as no gates."""
+    def plain():
+        return [AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-10 * np.eye(3),
+                                      np.zeros(3), CONE)]
+
+    def defaults():
+        return [AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-10 * np.eye(3),
+                                      np.zeros(3), CONE, min_stars=0,
+                                      star_fov_half_angle=np.deg2rad(10.0), star_catalogue=None,
+                                      moon_exclusion_half_angle=0.0)]
+
+    first = _simulate_with(backend, plain())
+    second = _simulate_with(backend, defaults())
+    for field in ("autonomous_star_tracker_clean", "autonomous_star_tracker_reading"):
+        np.testing.assert_array_equal(first[field], second[field])
+    assert np.isfinite(first["autonomous_star_tracker_clean"]).any()

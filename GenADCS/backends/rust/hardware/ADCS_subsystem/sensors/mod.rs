@@ -26,6 +26,7 @@ pub use accelerometer_py::PyAccelerometer;
 pub use autonomous_star_tracker::AutonomousStarTracker;
 pub use autonomous_star_tracker::AutonomousStarTracker as NativeAutonomousStarTracker;
 pub use autonomous_star_tracker_py::PyAutonomousStarTracker;
+pub use autonomous_star_tracker::{boresight_inertial, in_forward_cone};
 pub use coarse_sun_sensor::CoarseSunSensor;
 pub use coarse_sun_sensor::CoarseSunSensor as NativeCoarseSunSensor;
 pub use coarse_sun_sensor_py::PyCoarseSunSensor;

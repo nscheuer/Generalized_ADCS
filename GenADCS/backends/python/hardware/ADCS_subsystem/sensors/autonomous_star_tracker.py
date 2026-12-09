@@ -6,6 +6,15 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     star_tracker_angle_jacobian,
 )
 from GenADCS.backends.python.bias.bias import Bias
+from GenADCS.backends.python.environment.star_catalogue import StarCatalogue
+from GenADCS.backends.python.environment.star_catalogue.kernels import (
+    count_visible_stars,
+    in_forward_cone,
+    sensor_boresight_inertial,
+)
+from GenADCS.backends.python.environment.star_catalogue.star_catalogue import (
+    EARTH_RADIUS_M,
+)
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import (
@@ -24,6 +33,18 @@ class AutonomousStarTracker:
     of the sensor's forward axis. Noise covariance is in the tracker frame.
     The tracker applies no bias: a constant ``bias`` vector is stored and
     ignored, and a non-zero bias model is rejected.
+
+    Optional star-field gates (all off by default):
+
+    - ``moon_exclusion_half_angle > 0``: unavailable while the Moon centre lies
+      within that angle of the forward axis (same cone test as Earth and Sun).
+    - ``min_stars > 0``: unavailable while fewer than ``min_stars`` catalogue
+      stars lie within ``star_fov_half_angle`` of the forward axis and outside
+      the Earth and Moon discs. ``star_catalogue`` defaults to
+      :meth:`StarCatalogue.default` (30 bright stars) when ``min_stars > 0``.
+
+    Bright-body exclusion cones and minimum star counts follow Liebe (2002),
+    "Accuracy performance of star trackers - a tutorial", IEEE TAES 38(2).
     """
 
     def __init__(
@@ -36,6 +57,11 @@ class AutonomousStarTracker:
         bias: np.ndarray,
         fov_half_angle: float = np.pi,
         estimate_bias: bool = False,
+        *,
+        min_stars: int = 0,
+        star_fov_half_angle: float = np.deg2rad(10.0),
+        star_catalogue: StarCatalogue | None = None,
+        moon_exclusion_half_angle: float = 0.0,
     ) -> None:
         if isinstance(bias, Bias):
             if bias:
@@ -59,6 +85,21 @@ class AutonomousStarTracker:
         if not np.isfinite(fov_half_angle) or not 0 < fov_half_angle <= np.pi:
             raise ValueError("fov_half_angle must be in (0, pi]")
         self.fov_half_angle = float(fov_half_angle)
+        if isinstance(min_stars, bool) or int(min_stars) != min_stars or min_stars < 0:
+            raise ValueError("min_stars must be a nonnegative integer")
+        if not np.isfinite(star_fov_half_angle) or not 0 < star_fov_half_angle <= np.pi:
+            raise ValueError("star_fov_half_angle must be in (0, pi]")
+        if (
+            not np.isfinite(moon_exclusion_half_angle)
+            or not 0 <= moon_exclusion_half_angle <= np.pi
+        ):
+            raise ValueError("moon_exclusion_half_angle must be in [0, pi]")
+        self.min_stars = int(min_stars)
+        self.star_fov_half_angle = float(star_fov_half_angle)
+        self.moon_exclusion_half_angle = float(moon_exclusion_half_angle)
+        if star_catalogue is None and self.min_stars > 0:
+            star_catalogue = StarCatalogue.default()
+        self.star_catalogue = star_catalogue
 
     def noiseless_biasfree_measurement(self, attitude: np.ndarray) -> np.ndarray:
         return star_tracker_measurement(
@@ -100,7 +141,16 @@ class AutonomousStarTracker:
         attitude: np.ndarray | None = None,
         earth_inertial: np.ndarray | None = None,
         sun_inertial: np.ndarray | None = None,
+        moon_inertial: np.ndarray | None = None,
+        position: np.ndarray | None = None,
+        earth_radius: float = EARTH_RADIUS_M,
     ) -> bool:
+        """Whether the tracker reports at ``attitude``.
+
+        ``earth_inertial``, ``sun_inertial`` and ``moon_inertial`` point from
+        the spacecraft to each body [m]; ``position`` is the spacecraft
+        position [m], used for Earth occlusion of catalogue stars.
+        """
         if not self.enabled:
             return False
         if attitude is None:
@@ -120,6 +170,26 @@ class AutonomousStarTracker:
                 and np.arctan2(np.linalg.norm(vector[:2]), vector[2])
                 < self.fov_half_angle
             ):
+                return False
+        attitude = np.asarray(attitude, dtype=np.float64)
+        if moon_inertial is not None and self.moon_exclusion_half_angle > 0.0:
+            vector = rotate_inertial_to_sensor(
+                np.asarray(moon_inertial, dtype=np.float64),
+                attitude, self.orientation, self.misalignment,
+            )
+            if in_forward_cone(vector, self.moon_exclusion_half_angle):
+                return False
+        if self.min_stars > 0:
+            count = count_visible_stars(
+                self.star_catalogue.directions,
+                sensor_boresight_inertial(attitude, self.orientation, self.misalignment),
+                self.star_fov_half_angle,
+                np.zeros(3) if position is None else np.asarray(position, dtype=np.float64),
+                float(earth_radius),
+                np.zeros(3) if moon_inertial is None else np.asarray(moon_inertial, dtype=np.float64),
+                self.min_stars,
+            )
+            if count < self.min_stars:
                 return False
         return True
 

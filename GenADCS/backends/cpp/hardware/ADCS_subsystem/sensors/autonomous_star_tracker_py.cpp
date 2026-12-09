@@ -1,3 +1,4 @@
+#include "../../../environment/star_catalogue/star_catalogue_py.hpp"
 #include "../../../helpers/math/rotations/sensor_kernels_py.hpp"
 #include "autonomous_star_tracker.hpp"
 #include <pybind11/numpy.h>
@@ -24,7 +25,9 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
   py::class_<sensors::AutonomousStarTracker>(module, "AutonomousStarTracker")
       .def(py::init([](py::handle p, py::handle o, py::handle m,
                        double saturation, py::handle noise, py::handle bias,
-                       double fov, bool estimate_bias) {
+                       double fov, bool estimate_bias, int min_stars,
+                       double star_fov, const py::object &catalogue,
+                       double moon_angle) {
              // The tracker applies no bias: a model it would ignore is an
              // error, a constant vector is stored and ignored as before.
              const bool model = py::hasattr(bias, "std_bias");
@@ -32,7 +35,10 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                throw py::value_error("AutonomousStarTracker applies no bias "
                                      "and cannot take a bias model");
              }
-             return sensors::AutonomousStarTracker(
+             if (min_stars < 0) {
+               throw py::value_error("min_stars must be a nonnegative integer");
+             }
+             sensors::AutonomousStarTracker tracker(
                  sensors::kernels::read_vector3(p, "position"),
                  sensors::kernels::read_quaternion(o, "orientation"),
                  sensors::kernels::read_quaternion(m, "misalignment"),
@@ -40,11 +46,23 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                  model ? sensors::AutonomousStarTracker::V{}
                        : sensors::kernels::read_vector3(bias, "bias"),
                  fov, estimate_bias);
+             tracker.set_star_gates(
+                 static_cast<std::size_t>(min_stars), star_fov,
+                 catalogue.is_none()
+                     ? nullptr
+                     : omni::environment::python::star_catalogue_from_python(
+                           catalogue),
+                 moon_angle);
+             return tracker;
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
            py::arg("fov_half_angle") = 3.14159265358979323846,
-           py::arg("estimate_bias") = false)
+           py::arg("estimate_bias") = false, py::kw_only(),
+           py::arg("min_stars") = 0,
+           py::arg("star_fov_half_angle") = 0.17453292519943295,
+           py::arg("star_catalogue") = py::none(),
+           py::arg("moon_exclusion_half_angle") = 0.0)
       .def_property_readonly("position",
                              [](const sensors::AutonomousStarTracker &s) {
                                return vector_array(s.position);
@@ -74,6 +92,16 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                     &sensors::AutonomousStarTracker::saturation_value)
       .def_readonly("fov_half_angle",
                     &sensors::AutonomousStarTracker::fov_half_angle)
+      .def_readonly("min_stars", &sensors::AutonomousStarTracker::min_stars)
+      .def_readonly("star_fov_half_angle",
+                    &sensors::AutonomousStarTracker::star_fov_half_angle)
+      .def_readonly("moon_exclusion_half_angle",
+                    &sensors::AutonomousStarTracker::moon_exclusion_half_angle)
+      .def_property_readonly("star_catalogue",
+                             [](const sensors::AutonomousStarTracker &s) {
+                               return omni::environment::python::
+                                   star_catalogue_to_python(s.star_catalogue);
+                             })
       .def_readwrite("enabled", &sensors::AutonomousStarTracker::enabled)
       .def_readwrite("estimate_bias", &sensors::AutonomousStarTracker::estimate_bias)
       .def_readwrite("seed", &sensors::AutonomousStarTracker::seed)
@@ -123,9 +151,16 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
       .def(
           "availability",
           [](const sensors::AutonomousStarTracker &s, py::object q,
-             py::object earth, py::object sun) {
+             py::object earth, py::object sun, py::object moon,
+             py::object position, double earth_radius) {
             std::optional<sensors::AutonomousStarTracker::Q> attitude;
-            std::optional<sensors::AutonomousStarTracker::V> e, so;
+            std::optional<sensors::AutonomousStarTracker::V> e, so, mo, r;
+            if (!moon.is_none()) {
+              mo = sensors::kernels::read_vector3(moon, "moon_inertial");
+            }
+            if (!position.is_none()) {
+              r = sensors::kernels::read_vector3(position, "position");
+            }
             if (!q.is_none()) {
               attitude = sensors::kernels::read_quaternion(q, "attitude");
             }
@@ -135,11 +170,14 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
             if (!sun.is_none()) {
               so = sensors::kernels::read_vector3(sun, "sun_inertial");
             }
-            return s.availability(attitude, e, so);
+            return s.availability(attitude, e, so, mo, r, earth_radius);
           },
           py::arg("attitude") = py::none(),
           py::arg("earth_inertial") = py::none(),
-          py::arg("sun_inertial") = py::none())
+          py::arg("sun_inertial") = py::none(),
+          py::arg("moon_inertial") = py::none(),
+          py::arg("position") = py::none(),
+          py::arg("earth_radius") = omni::environment::STAR_EARTH_RADIUS_M)
       .def("fisher_information_matrix",
            [](const sensors::AutonomousStarTracker &s) {
              return sensors::kernels::array_matrix(

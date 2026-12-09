@@ -156,6 +156,31 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
     Ok(c)
 }
 
+/// A star tracker's gates, or `None` when it uses none (the default).
+fn star_gate(py: Python<'_>, s: &PyAny) -> PyResult<Option<super::simulation_sampling::StarGate>> {
+    let read = |name: &str| -> PyResult<f64> {
+        Ok(if s.hasattr(name)? { s.getattr(name)?.extract()? } else { 0.0 })
+    };
+    let min_stars = read("min_stars")? as usize;
+    let moon = read("moon_exclusion_half_angle")?;
+    if min_stars == 0 && moon == 0.0 {
+        return Ok(None);
+    }
+    let directions = if min_stars > 0 {
+        star_catalogue_native::star_catalogue_from_py(py, s.getattr("star_catalogue")?)?
+            .directions()
+            .to_vec()
+    } else {
+        Vec::new()
+    };
+    Ok(Some(super::simulation_sampling::StarGate {
+        min_stars,
+        star_fov_half_angle: read("star_fov_half_angle")?,
+        moon_exclusion_half_angle: moon,
+        directions: std::sync::Arc::new(directions),
+    }))
+}
+
 pub(super) fn build_sampler_and_runtime(
     py: Python<'_>,
     epoch: f64,
@@ -169,6 +194,7 @@ pub(super) fn build_sampler_and_runtime(
 ) -> PyResult<(SimulationSampler, Runtime)> {
     let mut counts = [0; 8];
     let mut specs = Vec::new();
+    let mut star_gates = Vec::new();
     for item in sensors.iter()? {
         let s = item?;
         let name = s.get_type().name()?;
@@ -177,6 +203,7 @@ pub(super) fn build_sampler_and_runtime(
             .position(|x| *x == name)
             .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
         specs.push(sensor_spec(py, s, kind, counts[kind])?);
+        star_gates.push(if kind == 2 { star_gate(py, s)? } else { None });
         counts[kind] += SENSOR_WIDTH[kind];
     }
     let estimate = match estimator.filter(|e| !e.is_none()) {
@@ -352,10 +379,9 @@ pub(super) fn build_sampler_and_runtime(
             ));
         }
     }
-    Ok((
-        SimulationSampler::new(specs, counts, estimate, epoch, seed, nees),
-        r,
-    ))
+    let mut sampler = SimulationSampler::new(specs, counts, estimate, epoch, seed, nees);
+    sampler.star_gates = star_gates;
+    Ok((sampler, r))
 }
 
 pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> PyResult<PyObject> {
@@ -525,6 +551,7 @@ pub fn sample_sensors(
     }
     let mut counts = [0; 8];
     let mut config = Vec::new();
+    let mut star_gates = Vec::new();
     for item in sensors.iter()? {
         let s = item?;
         let name = s.get_type().name()?;
@@ -533,6 +560,7 @@ pub fn sample_sensors(
             .position(|x| *x == name)
             .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
         config.push(sensor_spec(py, s, kind, counts[kind])?);
+        star_gates.push(if kind == 2 { star_gate(py, s)? } else { None });
         counts[kind] += WIDTH[kind];
     }
     enum EstimateState {
@@ -811,6 +839,7 @@ pub fn sample_sensors(
                     visible =
                         ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.).0 > 0.;
                 }
+                let moon = super::simulation_sampling::gate_moon(&star_gates, &r, jd, pos)?;
                 let field = if counts[1] > 0 {
                     r.magnetic
                         .as_ref()
@@ -858,6 +887,11 @@ pub fn sample_sensors(
                         })
                     {
                         continue;
+                    }
+                    if let Some(Some(gate)) = star_gates.get(index) {
+                        if !gate.open(q, ori, mis, pos, r.radius, moon) {
+                            continue;
+                        }
                     }
                     let draw =
                         philox_native::philox::standard_normals(seed, tick as u64, index as u32, 6);

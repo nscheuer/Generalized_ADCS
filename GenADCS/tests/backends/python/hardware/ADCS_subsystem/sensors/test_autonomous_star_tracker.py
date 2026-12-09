@@ -146,3 +146,101 @@ def test_availability_and_mounting_adjusted_fisher_information() -> None:
     rotation = mounting_dcm(orientation, misalignment)
     expected = rotation.T @ np.linalg.solve(covariance, rotation)
     np.testing.assert_allclose(tracker.fisher_information_matrix(), expected)
+
+
+# Star-field gates. Expected values come from hand geometry: with the
+# identity mounting the tracker +Z axis in inertial coordinates is the third
+# row of the attitude's active rotation matrix.
+def _tilted(degrees: float) -> np.ndarray:
+    """+Z tilted toward +X by ``degrees`` (explicit rotation about +Y)."""
+    a = np.deg2rad(degrees)
+    return np.array([np.sin(a), 0.0, np.cos(a)])
+
+
+def _five_stars():
+    from GenADCS.backends.python.environment import StarCatalogue
+
+    return StarCatalogue([_tilted(d) for d in (0, 2, 4, 6, 8)], [1.0, 2.0, 3.0, 4.0, 5.0])
+
+
+def _gated(**kwargs: Any) -> AutonomousStarTracker:
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    return AutonomousStarTracker(
+        np.zeros(3), identity, identity, 1.0, np.eye(3) * 1e-8, np.zeros(3), **kwargs
+    )
+
+
+def test_star_gates_default_off() -> None:
+    tracker = make_tracker()
+    assert tracker.min_stars == 0 and tracker.moon_exclusion_half_angle == 0.0
+    assert tracker.star_catalogue is None
+    assert tracker.star_fov_half_angle == np.deg2rad(10.0)
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    assert tracker.availability(identity, moon_inertial=np.array([0.0, 0.0, 3.844e8]))
+    assert len(_gated(min_stars=1).star_catalogue) == 30
+
+
+def test_boresight_matches_hand_rotation() -> None:
+    from GenADCS.backends.python.environment.star_catalogue.kernels import (
+        sensor_boresight_inertial,
+    )
+
+    q = _axis_angle_to_quaternion(np.array([1.0, 0.0, 0.0]), np.deg2rad(30.0))
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    # R = [[1,0,0],[0,c,-s],[0,s,c]]; its third row is [0, sin 30, cos 30].
+    np.testing.assert_allclose(
+        sensor_boresight_inertial(q, identity, identity), [0.0, 0.5, np.sqrt(3) / 2], atol=1e-15
+    )
+
+
+def test_min_stars_thresholds_on_synthetic_catalogue() -> None:
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    for min_stars, expected in ((4, True), (5, True), (6, False)):
+        tracker = _gated(min_stars=min_stars, star_catalogue=_five_stars())
+        assert tracker.availability(identity) is expected
+    assert not _gated(min_stars=5, star_fov_half_angle=np.deg2rad(7.0), star_catalogue=_five_stars()).availability(identity)
+    # At 7000 km on -Z the Earth hides the +Z sky; on +Z it does not.
+    tracker = _gated(min_stars=1, star_catalogue=_five_stars())
+    assert tracker.availability(identity, position=np.array([0.0, 0.0, 7.0e6]))
+    assert not tracker.availability(identity, position=np.array([0.0, 0.0, -7.0e6]))
+
+
+def test_moon_exclusion_cone_by_hand() -> None:
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    tracker = _gated(moon_exclusion_half_angle=np.deg2rad(10.0))
+    assert not tracker.availability(identity, moon_inertial=3.844e8 * _tilted(9.0))
+    assert tracker.availability(identity, moon_inertial=3.844e8 * _tilted(11.0))
+    assert tracker.availability(identity)
+
+
+def test_star_gate_arguments_are_validated() -> None:
+    import pytest
+
+    for kwargs in (
+        {"min_stars": -1},
+        {"min_stars": 1.5},
+        {"star_fov_half_angle": 0.0},
+        {"moon_exclusion_half_angle": -0.1},
+    ):
+        with pytest.raises(ValueError):
+            _gated(**kwargs)
+
+
+def test_sampler_packs_star_gates_per_tracker() -> None:
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+        prepare_sensor_errors,
+    )
+
+    trackers = [
+        _gated(min_stars=2, star_fov_half_angle=0.1, star_catalogue=_five_stars()),
+        make_tracker(),
+        _gated(min_stars=1, moon_exclusion_half_angle=0.3),
+    ]
+    errors = prepare_sensor_errors(trackers, 1.0)
+    gate, rows, directions = errors[8], errors[9], errors[10]
+    np.testing.assert_array_equal(
+        gate, [[2, 0.1, 0.0], [0, np.deg2rad(10.0), 0.0], [1, np.deg2rad(10.0), 0.3]]
+    )
+    np.testing.assert_array_equal(rows, [[0, 5], [0, 0], [5, 30]])
+    np.testing.assert_array_equal(directions[:5], _five_stars().directions)
+    assert directions.shape == (35, 3)

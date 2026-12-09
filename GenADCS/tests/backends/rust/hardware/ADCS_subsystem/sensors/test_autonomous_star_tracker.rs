@@ -95,3 +95,65 @@ fn information_is_zero_when_disabled() {
     assert_eq!(t.fisher_information_matrix(), [[0.; 3]; 3]);
     assert!(!t.availability(None, None, None));
 }
+
+// Star-field gates. Expected values come from hand geometry: with the
+// identity mounting, the tracker +Z axis in inertial coordinates is the
+// third row of the active rotation matrix of the attitude.
+fn tilted(angle_deg: f64) -> [f64; 3] {
+    // +Z tilted toward +X by angle: an explicit hand rotation about +Y.
+    let a = angle_deg.to_radians();
+    [a.sin(), 0., a.cos()]
+}
+fn five_star_catalogue() -> std::sync::Arc<star_catalogue_native::StarCatalogue> {
+    let dirs = vec![tilted(0.), tilted(2.), tilted(4.), tilted(6.), tilted(8.)];
+    std::sync::Arc::new(
+        star_catalogue_native::StarCatalogue::new(dirs, vec![1., 2., 3., 4., 5.], None, None).unwrap(),
+    )
+}
+#[test]
+fn boresight_matches_hand_rotation() {
+    let t = tracker([[1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]], id(), id());
+    // 30 deg about +X: R = [[1,0,0],[0,c,-s],[0,s,c]], third row [0, s, c].
+    let b = t.boresight_inertial(q([1., 0., 0.], 30f64.to_radians()));
+    let expected = [0., 0.5, 3f64.sqrt() / 2.];
+    for i in 0..3 {
+        assert!((b[i] - expected[i]).abs() < 1e-15);
+    }
+}
+#[test]
+fn min_stars_thresholds_on_a_synthetic_catalogue() {
+    let noise = [[1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]];
+    for (min_stars, expected) in [(4, true), (5, true), (6, false)] {
+        let mut t = tracker(noise, id(), id());
+        t.set_star_gates(min_stars, 10f64.to_radians(), Some(five_star_catalogue()), 0.)
+            .unwrap();
+        assert_eq!(
+            t.availability_with_stars(Some(id()), None, None, None, None, 6_378_137.),
+            expected
+        );
+    }
+    // A 7 deg star FOV holds only the four stars at 0-6 deg.
+    let mut t = tracker(noise, id(), id());
+    t.set_star_gates(5, 7f64.to_radians(), Some(five_star_catalogue()), 0.).unwrap();
+    assert!(!t.availability_with_stars(Some(id()), None, None, None, None, 6_378_137.));
+    // Defaults change nothing and min_stars > 0 alone takes the default catalogue.
+    let mut t = tracker(noise, id(), id());
+    assert!(t.star_catalogue.is_none() && t.min_stars == 0 && t.moon_exclusion_half_angle == 0.);
+    t.set_star_gates(1, 10f64.to_radians(), None, 0.).unwrap();
+    assert_eq!(t.star_catalogue.as_ref().unwrap().len(), 30);
+    assert!(t.set_star_gates(1, 0., None, 0.).is_err());
+    assert!(t.set_star_gates(1, 0.1, None, -0.1).is_err());
+}
+#[test]
+fn moon_exclusion_cone_by_hand() {
+    let noise = [[1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]];
+    let mut t = tracker(noise, id(), id());
+    t.set_star_gates(0, 10f64.to_radians(), None, 10f64.to_radians()).unwrap();
+    let moon = |deg: f64| tilted(deg).map(|x| x * 3.844e8);
+    assert!(!t.availability_with_stars(Some(id()), None, None, Some(moon(9.)), None, 6_378_137.));
+    assert!(t.availability_with_stars(Some(id()), None, None, Some(moon(11.)), None, 6_378_137.));
+    assert!(t.availability_with_stars(Some(id()), None, None, None, None, 6_378_137.));
+    // Off by default: a Moon on the boresight does not blind the tracker.
+    let t = tracker(noise, id(), id());
+    assert!(t.availability_with_stars(Some(id()), None, None, Some(moon(0.)), None, 6_378_137.));
+}

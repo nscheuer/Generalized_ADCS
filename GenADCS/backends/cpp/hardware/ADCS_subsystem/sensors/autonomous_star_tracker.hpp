@@ -1,8 +1,11 @@
 #ifndef GENADCS_HARDWARE_SENSORS_AUTONOMOUS_STAR_TRACKER_HPP
 #define GENADCS_HARDWARE_SENSORS_AUTONOMOUS_STAR_TRACKER_HPP
 
+#include "../../../environment/star_catalogue/star_catalogue.hpp"
+
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 namespace omni::hardware::sensors {
@@ -15,6 +18,15 @@ struct AutonomousStarTracker {
                         double saturation_value, M noise, V bias,
                         double fov_half_angle = 3.14159265358979323846,
                         bool estimate_bias = false);
+  /// Star-field gates (all off by default): a Moon exclusion cone around
+  /// +Z, and at least `min_stars` catalogue stars within
+  /// `star_fov_half_angle` of +Z and outside the Earth and Moon discs. A
+  /// null catalogue with min_stars > 0 uses StarCatalogue::default_catalogue.
+  /// Exclusion cones and star counts follow Liebe (2002), IEEE TAES 38(2).
+  void set_star_gates(std::size_t min_stars, double star_fov_half_angle,
+                      std::shared_ptr<const omni::environment::StarCatalogue>
+                          star_catalogue,
+                      double moon_exclusion_half_angle);
   Q noiseless_biasfree_measurement(const Q &attitude) const;
   Q noiseless_biased_measurement(const Q &attitude) const;
   Q noisy_biasfree_measurement(const Q &attitude);
@@ -23,15 +35,30 @@ struct AutonomousStarTracker {
   M jacobian_relative_quaternion() const;
   M jacobian_relative_mrp(const V &delta_mrp) const;
   M jacobian_relative_angle_vector(const V &delta_angle) const;
+  /// earth/sun/moon point from the spacecraft to each body [m]; position
+  /// is the spacecraft position [m] for Earth occlusion of stars.
   bool availability(std::optional<Q> attitude = std::nullopt,
                     std::optional<V> earth_inertial = std::nullopt,
-                    std::optional<V> sun_inertial = std::nullopt) const;
+                    std::optional<V> sun_inertial = std::nullopt,
+                    std::optional<V> moon_inertial = std::nullopt,
+                    std::optional<V> position = std::nullopt,
+                    double earth_radius =
+                        omni::environment::STAR_EARTH_RADIUS_M) const;
+  /// Inertial direction of the tracker's +Z axis at `attitude`.
+  V boresight_inertial(const Q &attitude) const;
+  bool needs_moon() const {
+    return min_stars > 0 || moon_exclusion_half_angle > 0.0;
+  }
   M fisher_information_matrix() const;
 
   V position{}, bias{};
   Q orientation{}, misalignment{};
   M noise{}, noise_cholesky{};
   double saturation_value, fov_half_angle;
+  std::size_t min_stars = 0;
+  double star_fov_half_angle = 0.17453292519943295; // 10 deg
+  double moon_exclusion_half_angle = 0.0;
+  std::shared_ptr<const omni::environment::StarCatalogue> star_catalogue;
   bool enabled = true;
   bool estimate_bias = false;
   std::uint64_t seed = 0, random_tick = 0;

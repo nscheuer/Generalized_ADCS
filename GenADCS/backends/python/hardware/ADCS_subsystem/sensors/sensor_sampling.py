@@ -10,6 +10,7 @@ from GenADCS.backends.python.bias.bias import advance_bias
 from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import (
+    BODY_MOON,
     BODY_SUN,
     eclipse_state,
     ephemeris_position,
@@ -25,6 +26,11 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 )
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_inertial_tesla,
+)
+from GenADCS.backends.python.environment.star_catalogue.kernels import (
+    count_visible_stars,
+    in_forward_cone,
+    sensor_boresight_inertial,
 )
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.python.helpers.random.philox import standard_normals
@@ -168,8 +174,14 @@ def prepare_sensors(
 # Truth-side sensor error models and their state for one run: drift rate,
 # random-walk rate, lower and upper bounds, scale-factor error and current
 # bias (all ``(n, 6)``), then the last sampled tick and the tick interval in
-# seconds (one element each).
+# seconds (one element each). The last three entries are the star-tracker
+# gates: per sensor ``[min_stars, star_fov_half_angle,
+# moon_exclusion_half_angle]`` ``(n, 3)``, the ``[start, count]`` rows of its
+# catalogue ``(n, 2)``, and all catalogues stacked ``(N, 3)``.
 SensorErrors = tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
     np.ndarray,
     np.ndarray,
     np.ndarray,
@@ -197,10 +209,27 @@ def prepare_sensor_errors(
     upper = np.full((n, 6), np.inf)
     scale = np.zeros((n, 6))
     current = np.zeros((n, 6))
+    star_gate = np.zeros((n, 3))
+    star_rows = np.zeros((n, 2), np.int64)
+    star_blocks = []
+    star_total = 0
     for i, sensor in enumerate(sensors):
         sensor = cast(Any, sensor)
         kind = SENSOR_CLASSES.index(type(sensor).__name__)
         if kind == 2:
+            min_stars = int(getattr(sensor, "min_stars", 0))
+            star_gate[i] = (
+                min_stars,
+                getattr(sensor, "star_fov_half_angle", 0.0),
+                getattr(sensor, "moon_exclusion_half_angle", 0.0),
+            )
+            if min_stars > 0:
+                directions = np.asarray(
+                    sensor.star_catalogue.directions, dtype=np.float64
+                ).reshape(-1, 3)
+                star_rows[i] = star_total, directions.shape[0]
+                star_blocks.append(directions)
+                star_total += directions.shape[0]
             continue
         width = WIDTHS[kind]
         current[i, :width] = sensor.bias
@@ -221,6 +250,9 @@ def prepare_sensor_errors(
         current,
         np.full(1, -1, np.int64),
         np.full(1, float(interval_seconds)),
+        star_gate,
+        star_rows,
+        np.ascontiguousarray(np.vstack(star_blocks)) if star_blocks else np.zeros((0, 3)),
     )
 
 
@@ -229,7 +261,8 @@ def advance_sensor_errors(
     sensor_errors: SensorErrors, seed: int | np.uint64, tick: int
 ) -> None:
     """Advance every sensor's bias to ``tick``; the first sampled tick keeps the initial bias."""
-    drift, std, lower, upper, _scale, current, last_tick, interval = sensor_errors
+    drift, std, lower, upper = sensor_errors[0], sensor_errors[1], sensor_errors[2], sensor_errors[3]
+    current, last_tick, interval = sensor_errors[5], sensor_errors[6], sensor_errors[7]
     previous = last_tick[0]
     if previous < 0:
         last_tick[0] = tick
@@ -274,7 +307,9 @@ def sample_sensors(
     """Write every sensor's clean and noisy values into preallocated rows.
 
     With ``sensor_errors`` the truth bias follows each sensor's bias model
-    (drift, random walk, scale factor); without it the configured bias is constant.
+    (drift, random walk, scale factor) and star trackers apply their Moon and
+    ``min_stars`` gates; without it the configured bias is constant and only
+    the Earth and Sun exclusion cones apply.
     """
     (
         code,
@@ -291,10 +326,16 @@ def sample_sensors(
         _starts,
     ) = config
     scale = np.zeros((0, 6))
+    star_gate = np.zeros((0, 3))
+    star_rows = np.zeros((0, 2), np.int64)
+    star_directions = np.zeros((0, 3))
     if sensor_errors is not None:
         advance_sensor_errors(sensor_errors, seed, tick)
         scale = sensor_errors[4]
         bias = sensor_errors[5]
+        star_gate = sensor_errors[8]
+        star_rows = sensor_errors[9]
+        star_directions = sensor_errors[10]
     q, w, pos, vel = y[:4], y[4:7], y[7:10], y[10:13]
     sun = np.zeros(3)
     sun_dir = np.zeros(3)
@@ -314,6 +355,20 @@ def sample_sensors(
         if sun_norm > 0.0:
             sun_dir = sun / sun_norm
         illumination, _, _ = eclipse_state(pos, sun_position, p.radius, SUN_RADIUS_M)
+    # The Moon is looked up only when a star tracker gates on it or on stars.
+    moon = np.zeros(3)
+    if (
+        star_gate.shape[0] > 0
+        and np.any((star_gate[:, 0] > 0.0) | (star_gate[:, 2] > 0.0))
+        and p.ephemeris_segments.size
+    ):
+        moon = 1000.0 * ephemeris_position(
+            BODY_MOON,
+            utc_jd_to_tdb_jd(jd),
+            p.ephemeris_segments,
+            p.ephemeris_times,
+            p.ephemeris_data,
+        ) - pos
     if np.any(code == 1):
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
@@ -410,6 +465,25 @@ def sample_sensors(
             )
             if earth_occulted or sun_occulted:
                 continue
+            if star_gate.shape[0] > 0:
+                if star_gate[i, 2] > 0.0 and in_forward_cone(
+                    rotate_inertial_to_sensor(moon, q, ori, mis), star_gate[i, 2]
+                ):
+                    continue
+                needed = int(star_gate[i, 0])
+                if needed > 0:
+                    start = star_rows[i, 0]
+                    visible = count_visible_stars(
+                        star_directions[start : start + star_rows[i, 1]],
+                        sensor_boresight_inertial(q, ori, mis),
+                        star_gate[i, 1],
+                        pos,
+                        p.radius,
+                        moon,
+                        needed,
+                    )
+                    if visible < needed:
+                        continue
             v = star_tracker_measurement(q, ori, mis, c[:3, :3], True, draw)
         elif kind == 3:
             if illumination <= 0.0:

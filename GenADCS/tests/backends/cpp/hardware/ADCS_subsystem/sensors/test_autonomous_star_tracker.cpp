@@ -1,5 +1,8 @@
 #include "autonomous_star_tracker.hpp"
 #include <cmath>
+#include <memory>
+#include <utility>
+#include <vector>
 #include <stdexcept>
 #include <string>
 
@@ -174,10 +177,74 @@ void information_and_invalid() {
   }
   CHECK(threw);
 }
+// Star-field gates. Expected values come from hand geometry: with the
+// identity mounting the tracker +Z axis in inertial coordinates is the third
+// row of the attitude's active rotation matrix.
+AutonomousStarTracker::V tilted(double degrees) {
+  // +Z tilted toward +X: an explicit hand rotation about +Y.
+  const double a = degrees * std::acos(-1.0) / 180.0;
+  return {{std::sin(a), 0.0, std::cos(a)}};
+}
+std::shared_ptr<const omni::environment::StarCatalogue> five_stars() {
+  return std::make_shared<const omni::environment::StarCatalogue>(
+      std::vector<AutonomousStarTracker::V>{tilted(0), tilted(2), tilted(4),
+                                            tilted(6), tilted(8)},
+      std::vector<double>{1, 2, 3, 4, 5});
+}
+void star_gates() {
+  const double deg = std::acos(-1.0) / 180.0;
+  auto s = make();
+  CHECK(s.min_stars == 0 && s.moon_exclusion_half_angle == 0.0 &&
+        !s.star_catalogue && !s.needs_moon());
+  const auto b = s.boresight_inertial(axis({{1, 0, 0}}, 30 * deg));
+  CHECK(std::abs(b[0]) < 1e-15 && std::abs(b[1] - 0.5) < 1e-15 &&
+        std::abs(b[2] - std::sqrt(3.0) / 2) < 1e-15);
+  const std::pair<std::size_t, bool> thresholds[] = {
+      {4, true}, {5, true}, {6, false}};
+  for (const auto &[stars, expected] : thresholds) {
+    auto t = make();
+    t.set_star_gates(stars, 10 * deg, five_stars(), 0.0);
+    CHECK(t.availability(id, std::nullopt, std::nullopt, std::nullopt,
+                         std::nullopt) == expected);
+  }
+  auto narrow = make();
+  narrow.set_star_gates(5, 7 * deg, five_stars(), 0.0);
+  CHECK(!narrow.availability(id));
+  // Earth disc: at 7000 km on -Z the Earth hides +Z (angular radius 65.7 deg).
+  auto earth = make();
+  earth.set_star_gates(1, 10 * deg, five_stars(), 0.0);
+  CHECK(earth.availability(id, std::nullopt, std::nullopt, std::nullopt,
+                           AutonomousStarTracker::V{{0, 0, 7.0e6}}));
+  CHECK(!earth.availability(id, std::nullopt, std::nullopt, std::nullopt,
+                            AutonomousStarTracker::V{{0, 0, -7.0e6}}));
+  auto defaults = make();
+  defaults.set_star_gates(1, 10 * deg, nullptr, 0.0);
+  CHECK(defaults.star_catalogue && defaults.star_catalogue->size() == 30);
+  auto moon = make();
+  moon.set_star_gates(0, 10 * deg, nullptr, 10 * deg);
+  CHECK(moon.needs_moon() && !moon.star_catalogue);
+  auto at = [](double degrees) {
+    auto v = tilted(degrees);
+    for (double &x : v)
+      x *= 3.844e8;
+    return v;
+  };
+  CHECK(!moon.availability(id, std::nullopt, std::nullopt, at(9)));
+  CHECK(moon.availability(id, std::nullopt, std::nullopt, at(11)));
+  CHECK(make().availability(id, std::nullopt, std::nullopt, at(0)));
+  bool threw = false;
+  try {
+    moon.set_star_gates(0, 0.0, nullptr, 0.0);
+  } catch (const std::invalid_argument &) {
+    threw = true;
+  }
+  CHECK(threw);
+}
 } // namespace
 int main() {
   availability();
   mounted_measurement();
   noise_residual_jacobians();
   information_and_invalid();
+  star_gates();
 }
