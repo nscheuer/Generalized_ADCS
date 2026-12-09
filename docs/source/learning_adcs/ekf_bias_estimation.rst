@@ -4,7 +4,7 @@ EKF with Bias Estimates
 This example keeps the same satellite, sensor noise, and fixed gyro offsets
 as the previous page, but the filter no longer knows the gyro bias. An
 ``AugmentedAttitudeMEKF`` adds the three gyro biases to the filter state, so
-it estimates them while it estimates attitude and rate:
+it estimates them while it estimates attitude and rate [#biasstate]_:
 
 .. math::
 
@@ -85,3 +85,14 @@ and bias are available here only because this is a simulation.
      flattened row by row; reshape each sample to a square matrix and take
      the square root of its diagonal to plot each state's 1-sigma, for
      example the bias uncertainties.
+
+.. [#biasstate] Gyro-bias estimation is a standard part of the MEKF: E. J.
+   Lefferts, F. L. Markley and M. D. Shuster, "Kalman Filtering for
+   Spacecraft Attitude Estimation," *Journal of Guidance, Control, and
+   Dynamics* 5(5):417–429, 1982.
+   `doi:10.2514/3.56190 <https://doi.org/10.2514/3.56190>`__; F. L. Markley
+   and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination
+   and Control*, Springer, 2014, ch. 6. The classic MEKF estimates the bias
+   with a gyro-driven model, where the bias-corrected gyro reading propagates
+   the attitude. GenADCS instead keeps the rate as a filter state and
+   augments that filter with the bias, so the gyro stays a measurement.

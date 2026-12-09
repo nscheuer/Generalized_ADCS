@@ -164,6 +164,8 @@ peak = np.argmax(errors[0] * (t >= 120.0))
 dip = np.argmin(np.where(t >= 120.0, errors[0], np.inf))
 print(f"after 120 s: max {late.max():.3f} deg (at {t[peak]:.0f} s), min {late.min():.3f} deg "
       f"(at {t[dip]:.0f} s), final {errors[:, -1].max():.3f} deg")
+second = np.argmax(errors[0] * (t > t[dip]))
+print(f"after the dip: max {errors[0, second]:.3f} deg (at {t[second]:.0f} s)")
 print(f"largest wheel momentum: {peak_h.max() * 1e3:.2f} mN m s (limit 20)")
 
 
