@@ -102,3 +102,75 @@ fn test_adcs_state_machine_modes_masks_and_timeline() {
     )
     .is_err());
 }
+
+fn quaternion_goal_spec(q: [f64; 4]) -> ADCSTimelineTarget {
+    ADCSTimelineTarget::GoalSpec {
+        goal: Arc::new(QuaternionGoal::new(q, None).unwrap()),
+        kind: GOAL_QUATERNION,
+        params: q,
+        label: "QuaternionGoal".to_string(),
+    }
+}
+
+fn goal_list_mode(qa: [f64; 4]) -> ADCSMode {
+    ADCSMode::new(
+        "goal_list".to_string(),
+        Some(Arc::new(QuaternionGoal::new(qa, None).unwrap())),
+        GOAL_QUATERNION,
+        qa,
+        "QuaternionGoal".to_string(),
+        None,
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+    .unwrap()
+}
+
+/// A single mode with a Goal-only timeline, the form GoalList produces.
+/// Expected rows follow from the rule "apply every entry with
+/// elapsed >= t_i, in time order", worked out by hand below.
+#[test]
+fn test_adcs_state_machine_goal_only_schedule() {
+    let qa = [1.0, 0.0, 0.0, 0.0];
+    let qb = [0.0, 1.0, 0.0, 0.0];
+    let qc = [0.0, 0.0, 1.0, 0.0];
+
+    // Unsorted input {2.5: C, 2.0: B}, stepped at 0, 1, 2, 3 s:
+    // t=0 and t=1 keep A, t=2 fires the 2.0 entry (>=), t=3 fires 2.5.
+    let sm = ADCSStateMachine::new(
+        "goal_list".to_string(),
+        vec![goal_list_mode(qa)],
+        vec![(2.5, quaternion_goal_spec(qc)), (2.0, quaternion_goal_spec(qb))],
+    )
+    .unwrap();
+    let mut gt = GoalTable::new();
+    let mut ct = ControllerTable::new();
+    let rt = prepare_adcs_sm(Some(&sm), Some(&mut gt), Some(&mut ct), &[], &[], &[], &[])
+        .unwrap();
+    let mut work = init_adcs_work(&rt);
+    for (t, expected) in [(0.0, qa), (1.0, qa), (2.0, qb), (3.0, qc)] {
+        let (mode, goal) = step_adcs_sm(t, &rt, &mut work, -1, -1);
+        assert_eq!(mode, 0);
+        assert_eq!(rt.goal_params[goal], expected, "t = {t}");
+    }
+
+    // {2.5: B, 3.5: C} stepped every 2 s: both entries are due at t=4 and
+    // apply in time order, so C wins and B is never active.
+    let sm = ADCSStateMachine::new(
+        "goal_list".to_string(),
+        vec![goal_list_mode(qa)],
+        vec![(2.5, quaternion_goal_spec(qb)), (3.5, quaternion_goal_spec(qc))],
+    )
+    .unwrap();
+    let mut gt = GoalTable::new();
+    let mut ct = ControllerTable::new();
+    let rt = prepare_adcs_sm(Some(&sm), Some(&mut gt), Some(&mut ct), &[], &[], &[], &[])
+        .unwrap();
+    let mut work = init_adcs_work(&rt);
+    for (t, expected) in [(0.0, qa), (2.0, qa), (4.0, qc)] {
+        let (mode, goal) = step_adcs_sm(t, &rt, &mut work, -1, -1);
+        assert_eq!(mode, 0);
+        assert_eq!(rt.goal_params[goal], expected, "t = {t}");
+    }
+    assert_eq!(work[2], 2);
+}

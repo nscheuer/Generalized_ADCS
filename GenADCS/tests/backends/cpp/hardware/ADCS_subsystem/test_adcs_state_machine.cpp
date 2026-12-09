@@ -14,6 +14,65 @@ using namespace omni::hardware;
 using namespace omni::hardware::goals;
 using namespace omni::hardware::controllers;
 
+namespace {
+
+// Quaternion stored for the goal active after a step.
+Eigen::Vector4d active_quaternion(const ADCSSMRuntime &rt, int goal) {
+  return rt.goal_params[static_cast<std::size_t>(goal)];
+}
+
+// A single mode with a Goal-only timeline, the form GoalList produces.
+// Expected rows follow from the rule "apply every entry with
+// elapsed >= t_i, in time order", worked out by hand below.
+void check_goal_only_schedule() {
+  const Eigen::Vector4d qa(1.0, 0.0, 0.0, 0.0);
+  const Eigen::Vector4d qb(0.0, 1.0, 0.0, 0.0);
+  const Eigen::Vector4d qc(0.0, 0.0, 1.0, 0.0);
+  auto goal_a = std::make_shared<QuaternionGoal>(qa);
+  auto goal_b = std::make_shared<QuaternionGoal>(qb);
+  auto goal_c = std::make_shared<QuaternionGoal>(qc);
+  ADCSMode schedule("goal_list", goal_a, std::make_shared<NoController>());
+
+  // Unsorted input {2.5: C, 2.0: B}, stepped at 0, 1, 2, 3 s:
+  // t=0 and t=1 keep A, t=2 fires the 2.0 entry (>=), t=3 fires 2.5.
+  {
+    GoalTable gt;
+    ControllerTable ct;
+    ADCSStateMachine sm("goal_list", {schedule},
+                        {{2.5, goal_c}, {2.0, goal_b}});
+    const ADCSSMRuntime rt = prepare_adcs_sm(&sm, &gt, &ct);
+    auto work = init_adcs_work(rt);
+    const double times[] = {0.0, 1.0, 2.0, 3.0};
+    const Eigen::Vector4d expected[] = {qa, qa, qb, qc};
+    for (int k = 0; k < 4; ++k) {
+      const auto [mode, goal] = step_adcs_sm(times[k], rt, work, -1, -1);
+      CHECK(mode == 0);
+      CHECK(active_quaternion(rt, goal) == expected[k]);
+    }
+  }
+
+  // {2.5: B, 3.5: C} stepped every 2 s: both entries are due at t=4 and
+  // apply in time order, so C wins and B is never active.
+  {
+    GoalTable gt;
+    ControllerTable ct;
+    ADCSStateMachine sm("goal_list", {schedule},
+                        {{2.5, goal_b}, {3.5, goal_c}});
+    const ADCSSMRuntime rt = prepare_adcs_sm(&sm, &gt, &ct);
+    auto work = init_adcs_work(rt);
+    const double times[] = {0.0, 2.0, 4.0};
+    const Eigen::Vector4d expected[] = {qa, qa, qc};
+    for (int k = 0; k < 3; ++k) {
+      const auto [mode, goal] = step_adcs_sm(times[k], rt, work, -1, -1);
+      CHECK(mode == 0);
+      CHECK(active_quaternion(rt, goal) == expected[k]);
+    }
+    CHECK(work[2] == 2);
+  }
+}
+
+} // namespace
+
 int main() {
   GoalTable gt;
   ControllerTable ct;
@@ -68,5 +127,7 @@ int main() {
     threw = true;
   }
   CHECK(threw);
+
+  check_goal_only_schedule();
   return 0;
 }
