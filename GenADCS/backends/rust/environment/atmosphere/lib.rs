@@ -8,10 +8,16 @@ include!("NRMLSISE00/nrlmsise00_py.rs");
 include!("atmospheric_model.rs");
 include!("atmospheric_model_py.rs");
 include!("native.rs");
+include!("space_weather/space_weather.rs");
+include!("space_weather/space_weather_py.rs");
 
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/environment/atmosphere/test_atmosphere.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/environment/atmosphere/test_space_weather.rs"]
+mod space_weather_tests;
 
 #[pymodule]
 fn _atmosphere(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
@@ -20,6 +26,7 @@ fn _atmosphere(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(atmospheric_density, m)?)?;
     m.add_function(wrap_pyfunction!(co_rotating_atmosphere_velocity, m)?)?;
     m.add_class::<AtmosphericModel>()?;
+    m.add_class::<PySpaceWeather>()?;
     m.add_class::<NRLMSISE00>()?;
     m.add("NRMLSISE", m.getattr("NRLMSISE00")?)?;
     Ok(())

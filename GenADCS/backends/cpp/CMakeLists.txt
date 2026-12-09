@@ -141,6 +141,7 @@ if(BUILD_TESTING)
         environment/native_models.cpp
         environment/atmosphere/atmospheric_model.cpp
         environment/atmosphere/NRMLSISE00/nrlmsise00.cpp
+        environment/atmosphere/space_weather/space_weather.cpp
         environment/atmosphere/NRMLSISE00/_nrlmsise00_core.cpp
         environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
         environment/atmosphere/NRMLSISE00/nrlmsise00_core.c
@@ -177,13 +178,14 @@ if(BUILD_TESTING)
     add_test(NAME cpp_environment_environment COMMAND cpp_test_environment_environment)
     set(environment_test_cases
         atmosphere
+        space_weather
         de421
         j2 j3 j4 j5 j6 gravity_invalid_inputs
         igrf14 chaos8 wmm shc
     )
     foreach(component IN LISTS environment_test_cases)
-        if(component STREQUAL "atmosphere")
-            set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/atmosphere/test_atmosphere.cpp")
+        if(component STREQUAL "atmosphere" OR component STREQUAL "space_weather")
+            set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/atmosphere/test_${component}.cpp")
         elseif(component STREQUAL "de421")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/ephemeris/test_de421.cpp")
         elseif(component MATCHES "^j[2-6]$")
@@ -200,6 +202,10 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment"
         )
         target_link_libraries(cpp_test_environment_${component} PRIVATE environment_native_test_core)
+        if(component STREQUAL "space_weather")
+            target_compile_definitions(cpp_test_environment_${component} PRIVATE
+                GENADCS_SPACE_WEATHER_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/space_weather")
+        endif()
         add_test(NAME cpp_environment_${component} COMMAND cpp_test_environment_${component})
     endforeach()
     foreach(component satellite_geometry satellite_panel)
@@ -715,6 +721,7 @@ pybind11_add_module(_environment ${GENADCS_PYBIND_OPTIONS}
     ${ENVIRONMENT_PYBIND_SOURCES}
     environment/native_models.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00.cpp
+    environment/atmosphere/space_weather/space_weather.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_core.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
     environment/ephemeris/de421/de421.cpp
@@ -816,6 +823,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     dynamics/third_body_model/lunisolar.cpp
     environment/native_models.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00.cpp
+    environment/atmosphere/space_weather/space_weather.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_core.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00_core.c
@@ -871,6 +879,7 @@ add_library(separate_propagation_native STATIC
     dynamics/third_body_model/lunisolar.cpp
     environment/native_models.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00.cpp
+    environment/atmosphere/space_weather/space_weather.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_core.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00_core.c

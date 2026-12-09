@@ -32,6 +32,7 @@ fn runtime() -> Runtime {
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
+        space_weather: Default::default(),
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),

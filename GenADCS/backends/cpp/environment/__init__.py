@@ -5,7 +5,7 @@ from ._environment import (
     PlanetaryBody, WMM, co_rotating_atmosphere_velocity,
     gravity_acceleration_inertial_m_s2,
 )
-from .atmosphere import AtmosphericModel, atmospheric_density
+from .atmosphere import AtmosphericModel, SpaceWeather, atmospheric_density
 from .ephemeris import EphemerisModel, eclipse_state, ephemeris_position, ephemeris_velocity
 from .magnetic_field_model import MagneticFieldModel, magnetic_field_inertial_tesla
 

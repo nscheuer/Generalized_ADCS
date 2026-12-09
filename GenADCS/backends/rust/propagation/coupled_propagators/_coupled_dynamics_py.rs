@@ -56,6 +56,42 @@ pub(super) fn py_array(py: Python<'_>, values: &[f64]) -> PyObject {
     values.to_pyarray(py).into_py(py)
 }
 
+fn space_weather_from_py(
+    py: Python<'_>,
+    value: &PyAny,
+) -> PyResult<atmosphere_native::SpaceWeatherIndices> {
+    let mut indices = atmosphere_native::SpaceWeatherIndices::default();
+    if !value.hasattr("sw_pinned")? {
+        return Ok(indices);
+    }
+    // NaN marks an unpinned index, so these are read without the finite check.
+    let raw = |name: &str| -> PyResult<Vec<f64>> {
+        py.import("numpy")?
+            .call_method1("asarray", (value.getattr(name)?,))?
+            .call_method1("astype", ("float64",))?
+            .call_method0("tolist")?
+            .extract()
+    };
+    indices.pinned = raw("sw_pinned")?
+        .try_into()
+        .map_err(|_| PyValueError::new_err("sw_pinned must contain three values"))?;
+    indices.fallback = numbers(py, value.getattr("sw_fallback")?)?
+        .try_into()
+        .map_err(|_| PyValueError::new_err("sw_fallback must contain three values"))?;
+    let f107 = numbers(py, value.getattr("sw_f107")?)?;
+    if !f107.is_empty() {
+        let record = atmosphere_native::SpaceWeather::new(
+            value.getattr("sw_start_jd")?.extract()?,
+            f107,
+            numbers(py, value.getattr("sw_f107a")?)?,
+            numbers(py, value.getattr("sw_ap")?)?,
+        )
+        .map_err(PyValueError::new_err)?;
+        indices.record = Some(std::sync::Arc::new(record));
+    }
+    Ok(indices)
+}
+
 impl Runtime {
     pub(super) fn from_py(py: Python<'_>, value: &PyAny) -> PyResult<Self> {
         let normals = rows3(py, value.getattr("normals")?)?;
@@ -150,6 +186,7 @@ impl Runtime {
             srp_torque,
             gravity_gradient: value.getattr("gravity_gradient")?.extract()?,
             third_body,
+            space_weather: space_weather_from_py(py, value)?,
             ephemeris,
             magnetic,
             wheel_axes,

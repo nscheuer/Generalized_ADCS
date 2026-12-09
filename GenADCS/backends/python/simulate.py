@@ -9,6 +9,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 from .config import DynamicsConfig
@@ -107,6 +108,7 @@ def simulate(
             solver = solver.coupled
         dt = solver.propagator.dt
         tf = solver.tf
+    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
     if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:

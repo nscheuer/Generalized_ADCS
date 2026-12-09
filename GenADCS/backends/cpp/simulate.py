@@ -8,6 +8,7 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -148,6 +149,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
     validate_simulation_config(satellite, backend)
     validate_simulation_config(satellite, backend)
+    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 

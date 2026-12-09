@@ -4,6 +4,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 
 __all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
 
@@ -12,6 +13,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     """Validate configuration and run the Rust simulation entrypoint."""
     backend = normalize_backend(backend)
     validate_simulation_config(satellite, backend)
+    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     return _rust_simulate(
         satellite,
         environment,

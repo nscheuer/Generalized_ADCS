@@ -1,5 +1,6 @@
 #pragma once
 #include "../../environment/native_models.hpp"
+#include "../../environment/atmosphere/space_weather/space_weather.hpp"
 #include <Eigen/Dense>
 #include <memory>
 #include <utility>
@@ -22,6 +23,8 @@ struct Runtime {
        srp_torque = false, gravity_gradient = false, residual_dipole = false,
        third_body = false, magnetic_include_static = false;
   int magnetic_kind = 0;
+  // NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
+  omni::environment::SpaceWeatherIndices space_weather;
   std::unique_ptr<omni::environment::DE421> ephemeris;
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;

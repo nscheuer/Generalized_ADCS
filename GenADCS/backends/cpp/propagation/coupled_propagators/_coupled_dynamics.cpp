@@ -55,8 +55,9 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   if (r.drag_force || r.drag_torque) {
     std::array<double, 7> history;
     history.fill(-1.);
-    density = omni::environment::nrlmsise_density(pos, jd, 150., 150., 4., true,
-                                                  history);
+    const auto indices = r.space_weather.at(jd);
+    density = omni::environment::nrlmsise_density(
+        pos, jd, indices.f107, indices.f107a, indices.ap, true, history);
     relative -= omni::environment::co_rotating_atmosphere_velocity(pos, jd);
   }
   if (r.srp_force || r.srp_torque || r.third_body) {

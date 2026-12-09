@@ -7,6 +7,9 @@ from .atmosphere import (
 from .atmosphere import (
     AtmosphericModel as AtmosphericModel,
 )
+from .atmosphere import (
+    SpaceWeather as SpaceWeather,
+)
 from .environment import Environment as Environment
 from .ephemeris import DE421 as DE421
 from .ephemeris import EphemerisModel as EphemerisModel

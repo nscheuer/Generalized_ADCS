@@ -25,7 +25,7 @@ def test_nrlmsise00_density_changes_with_altitude() -> None:
 
 def test_nrlmsise00_rejects_ap_history_with_wrong_length() -> None:
     with pytest.raises(ValueError, match="seven Ap values"):
-        NRLMSISE00.density(
+        NRLMSISE00().density(
             np.array((6_778_137.0, 0.0, 0.0)),
             calendar_to_jd(2020, 1, 1),
             ap_array=np.ones(6),

@@ -66,35 +66,121 @@ fn nrlmsise00_density(
     .map_err(PyValueError::new_err)
 }
 
+/// NRLMSISE-00 with pinned, recorded or fallback F10.7, F10.7A and Ap.
 #[pyclass(name = "NRLMSISE00")]
-struct NRLMSISE00;
+struct NRLMSISE00 {
+    settings: SpaceWeatherIndices,
+    record: Option<Py<PySpaceWeather>>,
+}
+
+fn pinned_index(value: Option<f64>, name: &str) -> PyResult<f64> {
+    match value {
+        Some(v) if !v.is_finite() => Err(PyValueError::new_err(format!("{name} must be finite"))),
+        Some(v) => Ok(v),
+        None => Ok(f64::NAN),
+    }
+}
+
+fn optional_index(value: f64) -> Option<f64> {
+    value.is_finite().then_some(value)
+}
 
 #[pymethods]
 impl NRLMSISE00 {
     #[new]
-    fn new() -> Self {
-        Self
+    #[pyo3(signature = (*, f107=None, f107a=None, ap=None, space_weather=None))]
+    fn new(
+        py: Python<'_>,
+        f107: Option<f64>,
+        f107a: Option<f64>,
+        ap: Option<f64>,
+        space_weather: Option<Py<PySpaceWeather>>,
+    ) -> PyResult<Self> {
+        let settings = SpaceWeatherIndices {
+            record: space_weather
+                .as_ref()
+                .map(|record| record.borrow(py).inner.clone()),
+            pinned: [
+                pinned_index(f107, "f107")?,
+                pinned_index(f107a, "f107a")?,
+                pinned_index(ap, "ap")?,
+            ],
+            ..SpaceWeatherIndices::default()
+        };
+        Ok(Self {
+            settings,
+            record: space_weather,
+        })
     }
 
-    #[staticmethod]
-    #[pyo3(signature = (position_inertial_m, epoch_jd, f107=150.0, f107a=150.0, ap=4.0, effective_density=true, ap_array=None))]
+    /// F10.7 [sfu] used when neither pinned nor recorded (0.2.2 name).
+    #[classattr]
+    #[allow(non_snake_case)]
+    fn FALLBACK_F107() -> f64 {
+        150.0
+    }
+
+    /// 81-day mean F10.7 [sfu] used when neither pinned nor recorded.
+    #[classattr]
+    #[allow(non_snake_case)]
+    fn FALLBACK_F107A() -> f64 {
+        150.0
+    }
+
+    /// Daily Ap used when neither pinned nor recorded.
+    #[classattr]
+    #[allow(non_snake_case)]
+    fn FALLBACK_AP() -> f64 {
+        4.0
+    }
+
+    #[getter]
+    fn f107(&self) -> Option<f64> {
+        optional_index(self.settings.pinned[0])
+    }
+
+    #[getter]
+    fn f107a(&self) -> Option<f64> {
+        optional_index(self.settings.pinned[1])
+    }
+
+    #[getter]
+    fn ap(&self) -> Option<f64> {
+        optional_index(self.settings.pinned[2])
+    }
+
+    #[getter]
+    fn space_weather(&self, py: Python<'_>) -> Option<Py<PySpaceWeather>> {
+        self.record.as_ref().map(|record| record.clone_ref(py))
+    }
+
+    /// F10.7, F10.7A and daily Ap used at a UTC epoch.
+    fn indices(&self, epoch_jd: f64) -> (f64, f64, f64) {
+        let [f107, f107a, ap] = self.settings.at(epoch_jd);
+        (f107, f107a, ap)
+    }
+
+    #[pyo3(signature = (position_inertial_m, epoch_jd, f107=None, f107a=None, ap=None, effective_density=true, ap_array=None))]
+    #[allow(clippy::too_many_arguments)]
     fn density(
+        &self,
         py: Python<'_>,
         position_inertial_m: &PyAny,
         epoch_jd: f64,
-        f107: f64,
-        f107a: f64,
-        ap: f64,
+        f107: Option<f64>,
+        f107a: Option<f64>,
+        ap: Option<f64>,
         effective_density: bool,
         ap_array: Option<[f64; 7]>,
     ) -> PyResult<f64> {
+        let [c107, c107a, cap] = self.settings.at(epoch_jd);
         nrlmsise00_density(
             py,
             position_inertial_m,
             epoch_jd,
-            f107,
-            f107a,
-            ap,
+            f107.unwrap_or(c107),
+            f107a.unwrap_or(c107a),
+            ap.unwrap_or(cap),
             effective_density,
             ap_array,
         )
