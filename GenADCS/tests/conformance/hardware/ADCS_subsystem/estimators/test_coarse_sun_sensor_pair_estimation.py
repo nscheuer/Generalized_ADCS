@@ -1,4 +1,4 @@
-"""V&V: attitude filters converge with coarse Sun sensor pairs on every backend.
+"""Conformance: attitude filters converge with coarse Sun sensor pairs on every backend.
 
 Setup after GenADCS 0.2.2's Clydespace 3U array: three pairs on the body axes
 with gain 0.3 and noise std 0.3e-3 (0.2.2's ``sun_eff`` and ``1e-3 * sun_eff``),
