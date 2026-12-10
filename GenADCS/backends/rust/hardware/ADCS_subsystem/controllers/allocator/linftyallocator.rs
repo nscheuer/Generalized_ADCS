@@ -1,8 +1,26 @@
 use nalgebra::DMatrix;
 
 use super::allocator::{
-    apply_nullspace_desaturation, saturate_wheels, Allocator, ALLOC_LINFINITY,
+    apply_nullspace_desaturation, check_nullspace_sizes, saturate_wheels, Allocator,
+    ALLOC_LINFINITY,
 };
+
+/// Check the `allocate_linfinity` input sizes; the kernel itself indexes unchecked.
+pub fn check_linfinity_sizes(
+    a_pinv: &DMatrix<f64>,
+    null_basis: &DMatrix<f64>,
+    null_proj: &DMatrix<f64>,
+    u_0: &[f64],
+    max_torque: &[f64],
+) -> Result<(), String> {
+    if a_pinv.ncols() != 3 {
+        return Err("a_pinv must have 3 columns".to_string());
+    }
+    if null_basis.nrows() != a_pinv.nrows() {
+        return Err("null_basis must have one row per wheel".to_string());
+    }
+    check_nullspace_sizes(a_pinv.nrows(), null_proj, u_0, max_torque)
+}
 
 pub fn allocate_linfinity(
     tau_c: [f64; 3],
