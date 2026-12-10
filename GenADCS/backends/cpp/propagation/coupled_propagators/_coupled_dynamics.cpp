@@ -25,6 +25,8 @@ void Runtime::initialize_models() {
     } else if (magnetic_kind == 2) {
       chaos =
           std::make_unique<omni::environment::CHAOS8>(magnetic_include_static);
+    } else if (magnetic_kind == 3) {
+      wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("unsupported magnetic model");
     }
@@ -69,8 +71,9 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
   }
   if (r.residual_dipole || r.dipole_commands.size() > 0) {
-    field = r.igrf ? r.igrf->field_inertial_tesla(pos, jd)
-                   : r.chaos->field_inertial_tesla(pos, jd);
+    field = r.igrf    ? r.igrf->field_inertial_tesla(pos, jd)
+            : r.chaos ? r.chaos->field_inertial_tesla(pos, jd)
+                      : r.wmm->field_inertial_tesla(pos, jd);
   }
   V accel = omni::environment::gravity_acceleration_inertial_m_s2(
         pos, jd, r.mu, r.radius, r.zonals),

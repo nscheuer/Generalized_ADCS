@@ -36,3 +36,12 @@ Rust modules are usually small crates: `name.rs` (or module files) contains the 
 - `GenADCS/tests/differential/`: compares backend results for matching inputs, useful for numerical parity and regression checks.
 
 Directories within these suites mirror the domain modules (for example `dynamics/zonal_model` or `helpers/math/rotations`). `conftest.py` files provide scoped fixtures and parameterization; keep fixtures near the tests that use them and reuse shared fixtures from parent conftests. Python suites use pytest. Native C++ tests are registered in CMake and run as CTest executables. Rust unit tests use Cargo; Rust extensions are built/imported for Python-level Rust suites. Use the repository commands in the `build.*.just` files: Python runs pytest over `GenADCS/tests`, C++ runs CTest after CMake builds, and Rust runs workspace Cargo tests plus its configured Python extension environment. Add tests to the appropriate layer: native algorithms to native tests, conversion contracts to binding tests, and cross-backend behavior to conformance/differential tests.
+
+## Questions to ask yourself after every feature implementation
+Can you confirm that for python, the hot-loop stays fully in numba?
+
+That for the C++ backend, there is a *.cpp file and a separate *_py.cpp file, which houses the pybindings. In the hot-loop, only the *.cpp file is used and no pybindings are accessed or used?
+
+That for the Rust backend, there is a *.rsfile and a separate *_py.rs file, which houses the pyo3 bindings. In the hot-loop, only the *.rs file is used and no pyo3 are accessed or used?
+
+In the tests, equivalent tests exist for all three backends?

@@ -25,6 +25,7 @@ struct Runtime {
   std::unique_ptr<omni::environment::DE421> ephemeris;
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;
+  std::unique_ptr<omni::environment::WMM> wmm;
   Runtime() = default;
   void initialize_models();
 };

@@ -5,16 +5,17 @@ The previous :doc:`goal comparison <pointing_goals>` used fixed inertial
 targets. These two goals move as the spacecraft orbits Earth. A
 **coordinate goal** (``CoordinateGoal``) tracks a location fixed on the
 rotating Earth; a **nadir goal** (``NadirGoal``) tracks the direction toward
-Earth's center. Both point body +z at their target. Like every GenADCS goal,
-they also fix the rotation around that axis: body +x follows the flight
-direction, projected into the plane normal to body +z. See
-:doc:`../backends/hardware/goals`.
+Earth's center. Both point body +z at their target and also fix the rotation
+around that axis: for ``CoordinateGoal`` body +x follows the inertial velocity
+projected into the plane normal to body +z, and for ``NadirGoal`` it follows
+the orbit tangent. Other goals use other roll conventions; each class's
+docstring gives its own. See :doc:`../backends/hardware/goals`.
 
 Both runs use the 3U CubeSat, four-wheel pyramid and controller from
 :doc:`reaction_wheel_pd_control`, and the same starting attitude as
 :doc:`pointing_goals`. The orbit is circular and equatorial, with a 7000 km
 radius (about 620 km altitude), and each run lasts 480 s. The ground target
-is 3° N, 46.8° W: 3° north of the ground track, at the longitude the
+is 3° N, 46.1° W: 3° north of the ground track, at the longitude the
 spacecraft passes 240 s into the run. The replays use a camera that moves
 with the spacecraft along its orbit.
 
@@ -68,23 +69,29 @@ Results
 The top panel shows the angle between body +z and the goal's +z axis. The
 bottom panel shows how fast each goal turns (``ResultsFormat(goal_rate=True)``).
 
-- **Coordinate goal.** The boresight error falls from 120° to below 5° after
-  77 s. After 150 s it stays between 0.008° and 0.75°. The goal turns at
-  0.127°/s at the start and end of the run, and at 0.564°/s as the
-  spacecraft passes the target. ``Passthrough`` feed-forward passes on the goal
-  rate but not its rate of change, so the controller lags a little while the
-  line of sight speeds up and slows down.
-- **Nadir goal.** The boresight starts 150° from nadir and is within 5° after
-  78 s. After 150 s it stays below 0.006° while the goal turns at a steady
-  0.062°/s, once per orbit.
+- **Coordinate goal.** The boresight error starts at 119.5°, rises briefly to
+  120.7° at 7 s, and is below 5° after 77 s. After 150 s it stays between
+  0.004° and 0.778°. The goal turns at 0.126°/s at the start and end of the
+  run, and at 0.577°/s as the spacecraft passes the target. ``Passthrough``
+  feed-forward passes on the goal rate but not its rate of change, so the
+  controller lags a little while the line of sight speeds up and slows down.
+- **Nadir goal.** The boresight starts 150.0° from nadir, but first turns the
+  long way round: the error climbs to 179.2° at 11 s, with the boresight
+  almost at anti-nadir, before it falls. This is the straight-line MRP path
+  described in :doc:`reaction_wheel_pd_control`. The boresight is within 5°
+  of nadir after 78 s. After 150 s it stays below 0.006° while the goal
+  turns at a steady 0.062°/s, once per orbit.
 
 .. image:: ../_static/learning_adcs/attitude_control/earth_relative_goals.png
-   :alt: Top, the boresight error falls from 120 degrees for the coordinate goal and from 150 degrees for the nadir goal; both settle near zero. Bottom, the coordinate goal's rate rises from about 0.13 to 0.56 degrees per second at 240 seconds and falls again, while the nadir goal's rate stays at 0.06 degrees per second.
+   :alt: Top, the coordinate goal's boresight error starts at 120 degrees, and the nadir goal's starts at 150 degrees and first climbs to about 179 degrees at 11 seconds; both fall below 5 degrees by about 80 seconds and settle near zero. Bottom, the coordinate goal's rate rises from about 0.13 to 0.58 degrees per second at 240 seconds and falls again, while the nadir goal's rate stays at 0.06 degrees per second.
    :width: 80%
    :align: center
 
 Other orbit-related goals include ``ZenithGoal`` (away from Earth),
 ``AlongTrackGoal``, ``CrossTrackGoal`` and ``VelocityGoal``. ``SunGoal``
-points at the Sun. ``CoordinateFMCGoal`` tilts the boresight from nadir
-toward a ground coordinate by a set forward-motion-compensation (FMC) level,
-which slows the boresight's sweep across the ground.
+points at the Sun. ``CoordinateFMCGoal`` tilts the boresight from nadir by a
+fixed angle :math:`\arccos(1/n)` for forward-motion-compensation (FMC) level
+:math:`n`, in the horizontal direction of a ground coordinate. It adds no
+pitch rate, so the tilt stays fixed and does not slow the footprint. From level
+3 (70.5°) up, the tilt is larger than the angle to Earth's limb above about
+390 km altitude, so the boresight misses the Earth in a typical LEO orbit.

@@ -14,6 +14,7 @@
 #include "desaturation/hoganschaubdesaturation.hpp"
 #include "feedback/feedback.hpp"
 #include "feedback/mrpfeedbacklinearization.hpp"
+#include "feedback/quaternionpd.hpp"
 #include "feedforward/feedforward.hpp"
 #include "feedforward/passthrough.hpp"
 #include "lovera.hpp"

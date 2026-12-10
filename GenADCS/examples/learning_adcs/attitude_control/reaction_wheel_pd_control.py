@@ -72,11 +72,11 @@ for name, orientation in normals.items():
                                  dimensions=tuple(np.delete(size, axis))))
 geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=panels)
 
-# Four wheels in a pyramid around body z: rotor inertia 5e-6 kg m^2,
-# max torque 1 mN m, max momentum 20 mN m s.
+# Four wheels in a pyramid around body z: rotor inertia 3e-5 kg m^2,
+# max torque 1 mN m, max momentum 20 mN m s (about 6400 rpm when full).
 pyramid = np.array([[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1]], dtype=float)
 pyramid /= np.linalg.norm(pyramid, axis=1)[:, None]
-wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=5e-6,
+wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=3e-5,
                         max_torque=1e-3, max_momentum=0.02) for axis in pyramid]
 
 # Feedback-linearized PD on the MRP error, pseudoinverse allocation to the wheels.

@@ -6,6 +6,7 @@
 #include "allocator/qpallocator.hpp"
 #include "desaturation/hoganschaubdesaturation.hpp"
 #include "feedback/mrpfeedbacklinearization.hpp"
+#include "feedback/quaternionpd.hpp"
 #include "feedforward/passthrough.hpp"
 
 #include <Eigen/Geometry>
@@ -55,6 +56,9 @@ attitude_controller_step(
     tau_c = mrp_feedback_linearized_step(
         q, omega, q_d, w_d, w_d_dot, ff_torque, wheel_momenta, total_inertia,
         bus_inertia, wheel_axes, kp, kd);
+  } else if (fb_kind == FB_QUATERNION_PD) {
+    tau_c = quaternion_pd_step(q, omega, q_d, w_d, ff_torque, wheel_momenta,
+                               total_inertia, wheel_axes, kp, kd);
   } else {
     tau_c = ff_torque;
   }

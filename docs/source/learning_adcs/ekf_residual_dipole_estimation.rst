@@ -3,7 +3,8 @@ EKF with Residual Dipole Estimation
 
 This example keeps the noisy sensors and gyro bias estimation from the
 previous page. The satellite now has a fixed residual magnetic dipole of
-[0.04, −0.03, 0.02] A·m² in the body frame, a realistic size for a CubeSat.
+[0.04, −0.03, 0.02] A·m² in the body frame (0.054 A·m² in magnitude), on
+the large side for a CubeSat so that its effect is easy to see [#inamori]_.
 Its interaction with Earth's magnetic field produces a torque
 
 .. math::
@@ -12,11 +13,15 @@ Its interaction with Earth's magnetic field produces a torque
 
 that changes the satellite's motion (see :doc:`residual_dipole_torque`).
 Over the 25-minute run the body rate changes from 1.01 °/s to as much as
-1.72 °/s, ending at 1.34 °/s.
+1.72 °/s, ending at 1.32 °/s.
 
 The augmented MEKF predicts how the rate changes with Euler's equations,
 using the spacecraft's inertia and the torque from its own dipole estimate
-and the field model.
+and the field model. It does so because the dipole states are switched on;
+with only bias states, as on the previous page, it uses the constant-rate
+model. Because the dynamics explain most of the rate change,
+``acceleration_psd`` can be as small as
+:math:`10^{-9}\ \text{rad}^2/\text{s}^3` here.
 It starts with a zero dipole estimate, an uncertainty of 0.1 A·m² per axis,
 and updates the three components alongside attitude, rate, and gyro bias.
 When the predicted rate change disagrees with what the gyro and the
@@ -77,3 +82,10 @@ because this is a simulation.
    - The dipole can only be seen through the torque it makes, so the filter
      needs a good inertia. By default it uses the spacecraft's geometry; pass
      ``inertia=`` to give it a different (for example, a wrong) one.
+
+.. [#inamori] For residual-dipole estimation and compensation on
+   nano-satellites, see T. Inamori, N. Sako and S. Nakasuka, "Magnetic Dipole
+   Moment Estimation and Compensation for an Accurate Attitude Control in
+   Nano-Satellite Missions," *Acta Astronautica* 68(11–12):2038–2046, 2011.
+   `doi:10.1016/j.actaastro.2010.10.022
+   <https://doi.org/10.1016/j.actaastro.2010.10.022>`__
