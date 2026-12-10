@@ -53,6 +53,21 @@ pub struct SensorSpec {
     pub std: f64,
 }
 
+impl SensorSpec {
+    pub(super) fn tracker_available(&self, earth: [f64; 3], sun: [f64; 3], q: [f64; 4]) -> bool {
+        // For trackers fov[1] stores the Earth limb margin, or -1 for the legacy cone.
+        k::star_tracker_available(
+            Some(earth),
+            Some(sun),
+            q,
+            self.ori,
+            self.mis,
+            self.fov[0],
+            (self.fov[1] >= 0.0).then_some(self.fov[1]),
+        )
+    }
+}
+
 /// Advance each sensor's truth bias by `dt` seconds of drift and random walk.
 /// The draw for sensor i is keyed (seed, tick, BIAS_STREAM + i), as in Python
 /// and C++. Sensors without drift or random walk are left alone.
@@ -469,12 +484,7 @@ impl SimulationSampler {
             {
                 continue;
             }
-            if kind == 2
-                && [earth, sun].iter().any(|&v| {
-                    let v = k::rotate_inertial_to_sensor(v, q, ori, mis);
-                    v[2] > 0.0 && v[0].hypot(v[1]).atan2(v[2]) < s.fov[0]
-                })
-            {
+            if kind == 2 && !s.tracker_available(earth, sun, q) {
                 continue;
             }
             let draw = philox_native::philox::standard_normals(self.seed, tick, index as u32, 6);

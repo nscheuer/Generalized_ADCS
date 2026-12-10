@@ -9,6 +9,7 @@ from GenADCS.backends.python.bias.bias import Bias
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import (
+    star_tracker_excluded,
     star_tracker_information,
     star_tracker_measurement,
     star_tracker_mrp_jacobian,
@@ -20,11 +21,17 @@ from .sensor import Sensor
 class AutonomousStarTracker:
     """Attitude sensor with a forward (+Z) exclusion cone for bright bodies.
 
-    Readings are unavailable while Earth or Sun lies within ``fov_half_angle``
-    of the sensor's forward axis. Noise covariance is in the tracker frame.
+    By default the forward cone ``fov_half_angle`` excludes both Earth and Sun
+    centers. Set ``earth_limb_margin`` in radians to exclude Earth's apparent
+    disk plus this clearance instead. Zero rejects the disk alone. In this
+    mode ``earth_inertial`` must point from spacecraft to Earth center in
+    metres. The Sun cone is unchanged. Noise covariance is in the tracker frame.
     The tracker applies no bias: a constant ``bias`` vector is stored and
     ignored, and a non-zero bias model is rejected.
     """
+
+    # Older pickled trackers have no limb setting.
+    _earth_limb_margin: float | None = None
 
     def __init__(
         self,
@@ -36,6 +43,7 @@ class AutonomousStarTracker:
         bias: np.ndarray,
         fov_half_angle: float = np.pi,
         estimate_bias: bool = False,
+        earth_limb_margin: float | None = None,
     ) -> None:
         if isinstance(bias, Bias):
             if bias:
@@ -59,6 +67,14 @@ class AutonomousStarTracker:
         if not np.isfinite(fov_half_angle) or not 0 < fov_half_angle <= np.pi:
             raise ValueError("fov_half_angle must be in (0, pi]")
         self.fov_half_angle = float(fov_half_angle)
+        if earth_limb_margin is not None:
+            if not 0.0 <= earth_limb_margin <= np.pi:
+                raise ValueError("earth_limb_margin must be in [0, pi]")
+            self._earth_limb_margin = float(earth_limb_margin)
+
+    @property
+    def earth_limb_margin(self) -> float | None:
+        return self._earth_limb_margin
 
     def noiseless_biasfree_measurement(self, attitude: np.ndarray) -> np.ndarray:
         return star_tracker_measurement(
@@ -105,23 +121,23 @@ class AutonomousStarTracker:
             return False
         if attitude is None:
             return True
-        from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
-            rotate_inertial_to_sensor,
+        margin = self.earth_limb_margin
+        if earth_inertial is not None and star_tracker_excluded(
+            np.asarray(earth_inertial, dtype=np.float64),
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.fov_half_angle,
+            -1.0 if margin is None else margin,
+        ):
+            return False
+        return sun_inertial is None or not star_tracker_excluded(
+            np.asarray(sun_inertial, dtype=np.float64),
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.fov_half_angle,
         )
-
-        for direction in (earth_inertial, sun_inertial):
-            if direction is None:
-                continue
-            vector = rotate_inertial_to_sensor(
-                direction, attitude, self.orientation, self.misalignment
-            )
-            if (
-                vector[2] > 0
-                and np.arctan2(np.linalg.norm(vector[:2]), vector[2])
-                < self.fov_half_angle
-            ):
-                return False
-        return True
 
     def fisher_information_matrix(self) -> np.ndarray:
         if not self.enabled:

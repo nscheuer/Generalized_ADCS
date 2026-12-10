@@ -4,6 +4,9 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import add_bias
+from GenADCS.backends.python.environment.gravity.j_gravity_model import (
+    EARTH_REFERENCE_RADIUS_M,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
@@ -149,6 +152,28 @@ def gnss_measurement(
             else result + noise_cholesky @ noise_draw
         )
     return result
+
+
+@njit(cache=True)
+def star_tracker_excluded(
+    direction: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    fov_half_angle: float,
+    earth_limb_margin: float = -1.0,
+) -> bool:
+    """Negative margin selects the original forward cone for a point source."""
+    v = rotate_inertial_to_sensor(direction, attitude, orientation, misalignment)
+    separation = np.arctan2(np.hypot(v[0], v[1]), v[2])
+    if earth_limb_margin < 0.0:
+        return v[2] > 0.0 and separation < fov_half_angle
+    distance = np.sqrt(np.dot(direction, direction))
+    if not np.isfinite(distance) or distance <= EARTH_REFERENCE_RADIUS_M:
+        return True
+    radius = np.arcsin(EARTH_REFERENCE_RADIUS_M / distance)
+    # Include a tangent ray despite roundoff after mounting rotations.
+    return separation <= radius + earth_limb_margin + 1e-14
 
 
 @njit(cache=True)

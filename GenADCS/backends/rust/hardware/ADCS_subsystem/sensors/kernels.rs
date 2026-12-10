@@ -158,6 +158,39 @@ pub fn gnss_measurement(
     out
 }
 
+/// Optional Earth limb clearance uses the full spacecraft-to-Earth vector
+/// in metres. The Sun and legacy Earth checks use the forward cone only.
+pub fn star_tracker_available(
+    earth: Option<Vec3>,
+    sun: Option<Vec3>,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    fov_half_angle: f64,
+    earth_limb_margin: Option<f64>,
+) -> bool {
+    const EARTH_RADIUS_M: f64 = 6_378_137.0;
+    // Include roundoff at tangency in the exclusion.
+    const LIMB_TOLERANCE_RAD: f64 = 1e-14;
+    for (direction, margin) in [(earth, earth_limb_margin), (sun, None)] {
+        let Some(v) = direction else { continue };
+        let s = rotate_inertial_to_sensor(v, attitude, orientation, misalignment);
+        let angle = s[0].hypot(s[1]).atan2(s[2]);
+        if let Some(clearance) = margin {
+            let r = dot(v, v).sqrt();
+            if !r.is_finite() || r <= EARTH_RADIUS_M {
+                return false;
+            }
+            if angle <= (EARTH_RADIUS_M / r).asin() + clearance + LIMB_TOLERANCE_RAD {
+                return false;
+            }
+        } else if s[2] > 0.0 && angle < fov_half_angle {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn star_tracker_measurement(
     attitude: [f64; 4],
     orientation: [f64; 4],

@@ -1,5 +1,6 @@
 #include "autonomous_star_tracker.hpp"
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -62,6 +63,56 @@ void availability() {
   CHECK(!s.availability(id, AutonomousStarTracker::V{{0, 0, 1}}));
   s.enabled = false;
   CHECK(!s.availability());
+}
+void earth_limb_availability() {
+  using V = AutonomousStarTracker::V;
+  using M = AutonomousStarTracker::M;
+  const double pi = std::acos(-1.);
+  const double deg = pi / 180.;
+  const double radius = 6378137., low = radius + 500000.;
+  const auto tracker = [deg](std::optional<double> margin) {
+    const M noise{{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}};
+    return AutonomousStarTracker(V{}, id, id, 1., noise, V{}, 20 * deg, false,
+                                 margin);
+  };
+  const auto direction = [deg](double degrees, double distance = 1.) {
+    return V{{distance * std::sin(degrees * deg), 0.,
+              distance * std::cos(degrees * deg)}};
+  };
+  const auto limb = tracker(0.);
+  const auto near = direction(45, low), far = direction(45, 2 * radius);
+  CHECK(tracker(std::nullopt).availability(id, near));
+  CHECK(!limb.availability(id, near));
+  CHECK(limb.availability(AutonomousStarTracker::Q{{0, 1, 0, 0}}, near));
+  CHECK(limb.availability(id, far, direction(21)));
+  CHECK(!limb.availability(id, far, direction(19)));
+
+  // At two Earth radii the limb is exactly 30 degrees from nadir.
+  for (double margin : {0., 5.}) {
+    const auto t = tracker(margin * deg);
+    for (double offset : {-1e-6, 0., 1e-6}) {
+      const auto earth = direction(30 + margin + offset, 2 * radius);
+      CHECK(t.availability(id, earth) == (offset > 0));
+    }
+  }
+  const auto wide = tracker(30 * deg);
+  CHECK(!wide.availability(id, direction(95, low)));
+  CHECK(wide.availability(id, direction(100, low)));
+  CHECK(!tracker(pi).availability(id, direction(180, low)));
+
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (double distance : {0., 1., radius, inf, nan})
+    CHECK(!limb.availability(id, V{{0., 0., -distance}}));
+  for (double margin : {-0.01, pi + 0.01, inf, nan}) {
+    bool threw = false;
+    try {
+      tracker(margin);
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
 }
 void mounted_measurement() {
   auto s = make({{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}},
@@ -177,6 +228,7 @@ void information_and_invalid() {
 } // namespace
 int main() {
   availability();
+  earth_limb_availability();
   mounted_measurement();
   noise_residual_jacobians();
   information_and_invalid();

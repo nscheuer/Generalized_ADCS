@@ -28,6 +28,28 @@ Rust backends.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
 
+## Star tracker exclusion angles
+
+By default, `AutonomousStarTracker` checks the Sun and Earth's center against
+the same forward cone (`fov_half_angle`). To give Earth its own exclusion,
+set `earth_limb_margin` in radians. For example, a tracker with a 30° Sun
+exclusion and a 15° Earth limb clearance uses
+`fov_half_angle=np.deg2rad(30), earth_limb_margin=np.deg2rad(15)`.
+
+- `None` preserves the original center check.
+- `0.0` rejects any boresight that intersects or grazes the spherical Earth.
+- A positive margin adds clearance beyond the limb. The boresight angle
+  from nadir must exceed $\arcsin(R_E/r)$ plus the margin, even if the
+  sum exceeds 90°. Here $R_E = 6{,}378{,}137$ m. Margins must be finite
+  and in $[0,\pi]$.
+
+Simulation supplies the spacecraft-to-Earth vector automatically. When
+calling `availability` directly in limb mode, pass the full inertial vector
+in metres as `earth_inertial` along with the attitude. Its norm gives $r$.
+A unit vector, a nonfinite range or a range at or below the surface gives
+no solution. As before, omitted directions are skipped. The Sun check
+still uses the forward cone.
+
 ## Other backends
 
 ::::{tab-set}
