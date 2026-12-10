@@ -153,6 +153,7 @@ from .propagation import (
 from .propagation import (
     SGP4OrbitalPropagator as SGP4OrbitalPropagator,
 )
+from .simulate import MonteCarloResult as MonteCarloResult
 from .simulate import SimulationResult as SimulationResult
 from .simulate import simulate as simulate
 from .simulate_constellation import simulate_constellation as simulate_constellation
@@ -220,6 +221,7 @@ __all__ = [
     "LinearDrift",
     "MagneticFieldModel",
     "Magnetorquer",
+    "MonteCarloResult",
     "Modified_Rodrigues_Parameters",
     "Modified_Rodriguez_Parameters",
     "Noise",

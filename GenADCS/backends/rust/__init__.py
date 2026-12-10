@@ -1,6 +1,6 @@
 """Rust-backed ADCS Omni components."""
 
-__all__ = ["ResultsFormat", "SimulationResult", "simulate", "simulate_constellation"]
+__all__ = ["MonteCarloResult", "ResultsFormat", "SimulationResult", "simulate", "simulate_constellation"]
 
 
 def __getattr__(name):

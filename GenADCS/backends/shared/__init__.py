@@ -1,6 +1,6 @@
 """Objects shared by the simulation backends."""
 
-from .simulationresult import SimulationResult
+from .simulationresult import MonteCarloResult, SimulationResult
 from .viewer import viewer
 
-__all__ = ["SimulationResult", "viewer"]
+__all__ = ["MonteCarloResult", "SimulationResult", "viewer"]

@@ -7,7 +7,7 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
-from GenADCS.backends.shared.simulationresult import SimulationResult
+from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.validation import validate_simulation_config
 
@@ -34,7 +34,7 @@ from .propagation.attitude_propagators.reference_attitude_propagator import Refe
 from .solver import CoupledSolver, Solver
 from .state import State
 
-__all__ = ["SimulationResult", "simulate"]
+__all__ = ["MonteCarloResult", "SimulationResult", "simulate"]
 
 
 def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
