@@ -41,6 +41,7 @@ class AttitudeSequentialUKF(AttitudeEstimator):
     A fine Sun or Earth sensor reading is fused whenever it is finite (the
     sensor saw the target). Sigma points are not tested against the sensor's
     field of view.
+
     Args:
         quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
             normalized on input.
