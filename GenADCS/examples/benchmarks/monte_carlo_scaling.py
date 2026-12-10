@@ -73,24 +73,36 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=10_000)
     parser.add_argument("--dt", type=float, default=0.25)
     parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument(
+        "--parallel-only",
+        action="store_true",
+        help="Run only the parallel Monte Carlo pass (skip sequential baseline)",
+    )
     args = parser.parse_args()
 
     sat, env, dyn, state, solver, rf, mc_cfg = _build_workload(args.steps, args.dt)
 
     print(f"Monte Carlo scaling benchmark: {args.runs} runs x {args.steps} steps, workers={args.workers}")
-    print(f"{'Backend':<10} {'Sequential (s)':>16} {'Parallel (s)':>14} {'Speedup':>10}")
-    print("-" * 54)
+    if args.parallel_only:
+        print(f"{'Backend':<10} {'Parallel (s)':>14}")
+        print("-" * 26)
+    else:
+        print(f"{'Backend':<10} {'Sequential (s)':>16} {'Parallel (s)':>14} {'Speedup':>10}")
+        print("-" * 54)
 
     for backend in args.backends:
         # Warm up JIT / native runtime before timing
         _ = simulate(sat, env, dyn, state, solver, backend=backend, resultsformat=rf, seed=0)
 
-        t0 = perf_counter()
-        seq = simulate_mc(
-            sat, env, dyn, state, solver, mc_cfg,
-            n_runs=args.runs, backend=backend, resultsformat=rf, seed=0, max_workers=1,
-        )
-        t_seq = perf_counter() - t0
+        t_seq = None
+        seq = None
+        if not args.parallel_only:
+            t0 = perf_counter()
+            seq = simulate_mc(
+                sat, env, dyn, state, solver, mc_cfg,
+                n_runs=args.runs, backend=backend, resultsformat=rf, seed=0, max_workers=1,
+            )
+            t_seq = perf_counter() - t0
 
         t0 = perf_counter()
         par = simulate_mc(
@@ -99,12 +111,15 @@ def main() -> None:
         )
         t_par = perf_counter() - t0
 
-        np.testing.assert_allclose(
-            seq[0].satellites["sat_000"].satellite_attitude,
-            par[0].satellites["sat_000"].satellite_attitude,
-            rtol=0, atol=0,
-        )
-        print(f"{backend:<10} {t_seq:>16.3f} {t_par:>14.3f} {t_seq / t_par:>9.2f}x")
+        if seq is not None and t_seq is not None:
+            np.testing.assert_allclose(
+                seq[0].satellites["sat_000"].satellite_attitude,
+                par[0].satellites["sat_000"].satellite_attitude,
+                rtol=0, atol=0,
+            )
+            print(f"{backend:<10} {t_seq:>16.3f} {t_par:>14.3f} {t_seq / t_par:>9.2f}x")
+        else:
+            print(f"{backend:<10} {t_par:>14.3f}")
 
 
 if __name__ == "__main__":
