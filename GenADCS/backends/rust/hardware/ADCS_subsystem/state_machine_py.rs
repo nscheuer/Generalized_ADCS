@@ -9,6 +9,7 @@ use super::controllers::{Controller, NoController};
 use super::controllers::controllers_py::{
     PyAttitudeController, PyBCross, PyBDot, PyLovera, PyMagSpin, PyNoController, PyWisniewski,
 };
+use crate::estimator::attitude_estimator::PyAttitudeEstimator;
 use super::goals::{Goal, NoGoal};
 use super::state_machine::{
     ADCSMode as NativeADCSMode, ADCSStateMachine as NativeADCSStateMachine, ADCSTimelineTarget,
@@ -36,6 +37,7 @@ pub struct PyADCSMode {
     pub(crate) inner: NativeADCSMode,
     goal_py: Py<PyAny>,
     controller_py: Py<PyAny>,
+    estimator_py: Py<PyAny>,
     sensors_py: Py<PyAny>,
     actuators_py: Py<PyAny>,
 }
@@ -43,12 +45,14 @@ pub struct PyADCSMode {
 #[pymethods]
 impl PyADCSMode {
     #[new]
-    #[pyo3(signature = (name, goal=None, controller=None, sensors=None, actuators=None))]
+    #[pyo3(signature = (name, goal=None, controller=None, estimator=None, reset_estimator=false, sensors=None, actuators=None))]
     fn new(
         py: Python<'_>,
         name: String,
         goal: Option<Py<PyAny>>,
         controller: Option<Py<PyAny>>,
+        estimator: Option<Py<PyAny>>,
+        reset_estimator: bool,
         sensors: Option<Py<PyAny>>,
         actuators: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
@@ -86,6 +90,18 @@ impl PyADCSMode {
             }
             None => Py::new(py, PyNoController::new())?.into_py(py),
         };
+        let estimator_py = match estimator {
+            Some(e) => {
+                let e_ref = e.as_ref(py);
+                if !e_ref.is_none() && e_ref.extract::<PyRef<PyAttitudeEstimator>>().is_err() {
+                    return Err(PyTypeError::new_err(
+                        "ADCSMode estimator must be an AttitudeEstimator instance",
+                    ));
+                }
+                e
+            }
+            None => py.None(),
+        };
         let sensors_ref = sensors.as_ref().map(|o| o.as_ref(py));
         let actuators_ref = actuators.as_ref().map(|o| o.as_ref(py));
         let g_native: Arc<dyn Goal + Send + Sync> = Arc::new(NoGoal);
@@ -100,11 +116,13 @@ impl PyADCSMode {
             parse_mask(sensors_ref)?,
             parse_mask(actuators_ref)?,
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        .with_estimator(None, reset_estimator);
         Ok(Self {
             inner,
             goal_py,
             controller_py: ctrl_py,
+            estimator_py,
             sensors_py: sensors.unwrap_or_else(|| py.None()),
             actuators_py: actuators.unwrap_or_else(|| py.None()),
         })
@@ -123,6 +141,16 @@ impl PyADCSMode {
     #[getter]
     fn controller(&self, py: Python<'_>) -> Py<PyAny> {
         self.controller_py.clone_ref(py)
+    }
+
+    #[getter]
+    fn estimator(&self, py: Python<'_>) -> Py<PyAny> {
+        self.estimator_py.clone_ref(py)
+    }
+
+    #[getter]
+    fn reset_estimator(&self) -> bool {
+        self.inner.reset_estimator
     }
 
     #[getter]

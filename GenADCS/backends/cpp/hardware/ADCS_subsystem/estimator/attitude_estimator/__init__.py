@@ -3,8 +3,10 @@ from ._attitude_estimator import (
     AttitudeEstimator,
     AttitudeEKF,
     AttitudeMEKF,
+    AttitudeQUEST,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
+    AttitudeTRIAD,
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
@@ -25,14 +27,17 @@ from ._attitude_estimator import (
     step_augmented_srukf,
     sample_augmented_srukf,
 )
+from ._attitude_estimator import quest, triad
 
 __all__ = [
     "AttitudeEstimator",
     "AttitudeMEKF",
+    "AttitudeQUEST",
     "AttitudeEKF",
     "AttitudeSequentialUKF",
     "AttitudeBatchedUKF",
     "AttitudeSequentialSRUKF",
+    "AttitudeTRIAD",
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeUKF",
     "AugmentedAttitudeSRUKF",
@@ -63,6 +68,8 @@ __all__ = [
     "batched_ukf_step",
     "srukf_predict",
     "srukf_step",
+    "quest",
+    "triad",
 ]
 
 # Native objects retain the same simulation configuration round-trip as Python.

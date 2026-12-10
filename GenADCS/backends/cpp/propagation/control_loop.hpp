@@ -50,6 +50,8 @@ struct ControlLoopContext {
   int active_adcs_mode = 0;
   int active_adcs_goal = 0;
   int prev_ctrl_idx = -1;
+  int prev_est_mode = -1;
+  const omni::hardware::estimator::AttitudeEstimator *prev_est_ptr = nullptr;
   int pending_cmd_mode = -1;
   int pending_cmd_goal = -1;
 

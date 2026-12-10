@@ -81,6 +81,10 @@ def _to_cpp_estimator(estimator, est_mod):
     if isinstance(estimator, cls):
         return estimator
     record = set(getattr(estimator, "record", ()))
+    if name == "AttitudeQUEST":
+        return cls(weights=estimator.weights, record=record)
+    if name == "AttitudeTRIAD":
+        return cls(record=record)
     if name in ("AttitudeMEKF", "AttitudeEKF"):
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
@@ -125,9 +129,38 @@ def _as_cpp_adcs(adcs):
 
     sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
     estimator = _to_cpp_estimator(getattr(adcs, "estimator", None), est_mod)
+    sm = getattr(adcs, "state_machine", None)
+    sm_changed = False
+    if sm is not None:
+        new_modes = []
+        for m in getattr(sm, "modes", ()):
+            m_est = getattr(m, "estimator", None)
+            cpp_m_est = _to_cpp_estimator(m_est, est_mod)
+            if cpp_m_est is not m_est:
+                sm_changed = True
+                new_modes.append(
+                    SimpleNamespace(
+                        name=m.name,
+                        goal=m.goal,
+                        controller=m.controller,
+                        estimator=cpp_m_est,
+                        reset_estimator=getattr(m, "reset_estimator", False),
+                        sensors=m.sensors,
+                        actuators=m.actuators,
+                    )
+                )
+            else:
+                new_modes.append(m)
+        if sm_changed:
+            sm = SimpleNamespace(
+                initial=sm.initial,
+                modes=new_modes,
+                timeline=sm.timeline,
+            )
     if (
         sensors == tuple(getattr(adcs, "sensors", ()))
         and estimator is getattr(adcs, "estimator", None)
+        and not sm_changed
     ):
         return adcs
     return SimpleNamespace(
@@ -138,7 +171,7 @@ def _as_cpp_adcs(adcs):
         thrusters=getattr(adcs, "thrusters", ()),
         estimator=estimator,
         controller=getattr(adcs, "controller", None),
-        state_machine=getattr(adcs, "state_machine", None),
+        state_machine=sm,
     )
 
 

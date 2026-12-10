@@ -4,11 +4,12 @@ use adcs_subsystem::controllers::runtime::{
 };
 use adcs_subsystem::estimator::attitude_estimator::attitude_mekf::SensorConfig as AdcsSensorConfig;
 use adcs_subsystem::state_machine::{
-    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, GOAL_QUATERNION,
+    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, ModeEstimator,
+    GOAL_QUATERNION,
 };
 use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
 
-use super::simulation_sampling::SimulationSampler;
+use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
 #[allow(clippy::too_many_arguments)]
@@ -135,6 +136,101 @@ pub(crate) fn controller_attitude(y: &[f64], estimate: Option<&[f64]>) -> ([f64;
     ([x[0], x[1], x[2], x[3]], [x[4], x[5], x[6]])
 }
 
+fn mode_estimator_to_state(m: &ModeEstimator) -> EstimateState {
+    match m {
+        ModeEstimator::Mekf(b) => EstimateState::Mekf(
+            super::base::AttitudeEstimator::new(
+                b.quaternion,
+                b.rate,
+                b.covariance,
+                b.acceleration_psd,
+                b.record.clone(),
+            )
+            .expect("validated ModeEstimator"),
+        ),
+        ModeEstimator::Quest(q) => EstimateState::Quest(
+            super::base::AttitudeEstimator::new(
+                q.base.quaternion,
+                q.base.rate,
+                q.base.covariance,
+                q.base.acceleration_psd,
+                q.base.record.clone(),
+            )
+            .expect("validated ModeEstimator"),
+        ),
+        ModeEstimator::Triad(t) => EstimateState::Triad(
+            super::base::AttitudeEstimator::new(
+                t.base.quaternion,
+                t.base.rate,
+                t.base.covariance,
+                t.base.acceleration_psd,
+                t.base.record.clone(),
+            )
+            .expect("validated ModeEstimator"),
+        ),
+        ModeEstimator::Ekf(e) => EstimateState::Ekf(
+            super::attitude_ekf::AttitudeEKF::new(
+                e.quaternion,
+                e.rate,
+                e.covariance,
+                e.acceleration_psd,
+                e.record.clone(),
+            )
+            .expect("validated ModeEstimator"),
+        ),
+        ModeEstimator::Ukf(u) => {
+            let base = super::base::AttitudeEstimator::new(
+                u.base.quaternion,
+                u.base.rate,
+                u.base.covariance,
+                u.base.acceleration_psd,
+                u.base.record.clone(),
+            )
+            .expect("validated ModeEstimator");
+            EstimateState::Ukf(
+                super::attitude_sequential_ukf::AttitudeSequentialUKF::new(
+                    base, u.alpha, u.beta, u.kappa,
+                )
+                .expect("validated ModeEstimator")
+                .with_fine_sensor_underweighting(u.fine_sensor_underweighting),
+            )
+        }
+        ModeEstimator::BatchedUkf(u) => {
+            let base = super::base::AttitudeEstimator::new(
+                u.base.quaternion,
+                u.base.rate,
+                u.base.covariance,
+                u.base.acceleration_psd,
+                u.base.record.clone(),
+            )
+            .expect("validated ModeEstimator");
+            EstimateState::BatchedUkf(
+                super::attitude_batched_ukf::AttitudeBatchedUKF::new(
+                    base, u.alpha, u.beta, u.kappa,
+                )
+                .expect("validated ModeEstimator"),
+            )
+        }
+        ModeEstimator::Srukf(u) => {
+            let base = super::base::AttitudeEstimator::new(
+                u.base.quaternion,
+                u.base.rate,
+                u.base.covariance,
+                u.base.acceleration_psd,
+                u.base.record.clone(),
+            )
+            .expect("validated ModeEstimator");
+            EstimateState::Srukf(
+                super::attitude_sequential_srukf::AttitudeSequentialSRUKF::new(
+                    base, u.alpha, u.beta, u.kappa,
+                )
+                .expect("validated ModeEstimator")
+                .with_fine_sensor_underweighting(u.fine_sensor_underweighting),
+            )
+        }
+    }
+}
+
 pub struct ControlLoopContext {
     pub has_obc: bool,
     pub obc_rt: OBCRuntime,
@@ -183,6 +279,9 @@ pub struct ControlLoopContext {
     pending_cmd_mode: i64,
     pending_cmd_goal: i64,
     prev_ctrl_idx: i64,
+    prev_est_mode: i64,
+    using_mode_estimator: bool,
+    default_estimator: Option<EstimateState>,
     initialized: bool,
 }
 
@@ -281,6 +380,9 @@ impl ControlLoopContext {
             pending_cmd_mode: -1,
             pending_cmd_goal: -1,
             prev_ctrl_idx: -1,
+            prev_est_mode: -1,
+            using_mode_estimator: false,
+            default_estimator: sampler.estimate.clone(),
             initialized: false,
         }
     }
@@ -516,6 +618,30 @@ impl ControlLoopContext {
 
         if hw_dirty {
             self.sync_hardware(sampler, runtime);
+        }
+
+        if self.has_adcs_sm && self.active_adcs_mode >= 0 && self.active_adcs_mode != self.prev_est_mode {
+            let idx = self.active_adcs_mode as usize;
+            let mode_est = self
+                .adcs_sm_rt
+                .mode_default_estimator
+                .get(idx)
+                .and_then(|e| e.as_ref());
+            let reset_est = self
+                .adcs_sm_rt
+                .mode_reset_estimator
+                .get(idx)
+                .copied()
+                .unwrap_or(false);
+            if let Some(m) = mode_est {
+                let next = mode_estimator_to_state(m);
+                let _ = sampler.switch_estimator(Some(next), reset_est);
+                self.using_mode_estimator = true;
+            } else if self.using_mode_estimator || self.prev_est_mode < 0 || reset_est {
+                let _ = sampler.switch_estimator(self.default_estimator.clone(), reset_est);
+                self.using_mode_estimator = false;
+            }
+            self.prev_est_mode = self.active_adcs_mode;
         }
 
         self.scratch_sm = [

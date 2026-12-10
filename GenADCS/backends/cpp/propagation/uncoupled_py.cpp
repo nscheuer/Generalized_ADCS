@@ -486,19 +486,44 @@ omni::propagation::ControlLoopContext build_control_context(
   if (has_sm) {
     std::vector<hardware::ADCSMode> modes;
     for (py::handle m : adcs_sm_obj.attr("modes")) {
+      std::shared_ptr<hardware::estimator::AttitudeEstimator> mode_est;
+      if (py::hasattr(m, "estimator") && !m.attr("estimator").is_none()) {
+        const py::object est_obj = m.attr("estimator");
+        if (!py::isinstance<hardware::estimator::AttitudeEstimator>(est_obj)) {
+          throw py::type_error(
+              "ADCSMode estimator must be an AttitudeEstimator instance");
+        }
+        auto *ptr = est_obj.cast<hardware::estimator::AttitudeEstimator *>();
+        mode_est = std::shared_ptr<hardware::estimator::AttitudeEstimator>(
+            ptr, [](hardware::estimator::AttitudeEstimator *) {});
+      }
+      const bool reset_est =
+          py::hasattr(m, "reset_estimator")
+              ? m.attr("reset_estimator").cast<bool>()
+              : false;
       modes.emplace_back(
           m.attr("name").cast<std::string>(), extract_goal(m.attr("goal")),
           extract_controller(m.attr("controller")),
           extract_device_mask(m.attr("sensors")),
-          extract_device_mask(m.attr("actuators")));
+          extract_device_mask(m.attr("actuators")), std::move(mode_est),
+          reset_est);
     }
     native_adcs_sm = std::make_shared<hardware::ADCSStateMachine>(
         adcs_sm_obj.attr("initial").cast<std::string>(), std::move(modes),
         extract_adcs_timeline(adcs_sm_obj.attr("timeline")));
   }
+  std::shared_ptr<hardware::estimator::AttitudeEstimator> default_est;
+  if (py::hasattr(adcs, "estimator") && !adcs.attr("estimator").is_none()) {
+    const py::object est_obj = adcs.attr("estimator");
+    if (py::isinstance<hardware::estimator::AttitudeEstimator>(est_obj)) {
+      auto *ptr = est_obj.cast<hardware::estimator::AttitudeEstimator *>();
+      default_est = std::shared_ptr<hardware::estimator::AttitudeEstimator>(
+          ptr, [](hardware::estimator::AttitudeEstimator *) {});
+    }
+  }
   ctx.adcs_sm_rt = hardware::prepare_adcs_sm(
       native_adcs_sm.get(), &goal_table, &ctrl_table, sensor_names, rw_names,
-      mtq_names, thruster_names);
+      mtq_names, thruster_names, std::move(default_est));
   ctx.adcs_work = hardware::init_adcs_work(ctx.adcs_sm_rt);
   ctx.adcs_sm_every = (has_sm || has_obc) ? adcs.attr("N").cast<int>() : 0;
 

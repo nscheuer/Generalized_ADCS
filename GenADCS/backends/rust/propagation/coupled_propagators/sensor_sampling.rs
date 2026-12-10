@@ -182,6 +182,22 @@ pub(super) fn build_sampler_and_runtime(
     let estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
         Some(e) => match e.get_type().name()? {
+            "AttitudeQUEST" | "AttitudeTRIAD" => {
+                let name = e.get_type().name()?;
+                let base = super::base::AttitudeEstimator::new(
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0; 3],
+                    [[0.0; 6]; 6],
+                    [[0.0; 3]; 3],
+                    Vec::new(),
+                )
+                .map_err(PyValueError::new_err)?;
+                Some(if name == "AttitudeQUEST" {
+                    EstimateState::Quest(base)
+                } else {
+                    EstimateState::Triad(base)
+                })
+            }
             "AttitudeMEKF" => {
                 let p = array::<36>(py, e, "covariance")?;
                 let a = array::<9>(py, e, "acceleration_psd")?;
@@ -549,6 +565,8 @@ pub fn sample_sensors(
         Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
         BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
         Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
+        Quest(super::base::AttitudeEstimator),
+        Triad(super::base::AttitudeEstimator),
         AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
         AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
         AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
@@ -556,6 +574,22 @@ pub fn sample_sensors(
     let mut estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
         Some(e) => match e.get_type().name()? {
+            "AttitudeQUEST" | "AttitudeTRIAD" => {
+                let name = e.get_type().name()?;
+                let base = super::base::AttitudeEstimator::new(
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0; 3],
+                    [[0.0; 6]; 6],
+                    [[0.0; 3]; 3],
+                    Vec::new(),
+                )
+                .map_err(PyValueError::new_err)?;
+                Some(if name == "AttitudeQUEST" {
+                    EstimateState::Quest(base)
+                } else {
+                    EstimateState::Triad(base)
+                })
+            }
             "AttitudeMEKF" => {
                 let p = array::<36>(py, e, "covariance")?;
                 let a = array::<9>(py, e, "acceleration_psd")?;
@@ -1036,6 +1070,50 @@ pub fn sample_sensors(
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {
                                 estimates.as_mut().unwrap()[[row, j]] = v;
+                            }
+                        }
+                        EstimateState::Quest(base) => {
+                            super::attitude_determination::step_determination(
+                                true,
+                                &mut base.quaternion,
+                                &mut base.rate,
+                                &readings,
+                                &estimator_config,
+                                field,
+                                sun,
+                                earth,
+                            );
+                            let out = estimates.as_mut().unwrap();
+                            for j in 0..4 {
+                                out[[row, j]] = base.quaternion[j];
+                            }
+                            for j in 0..3 {
+                                out[[row, 4 + j]] = base.rate[j];
+                            }
+                            for j in 7..43 {
+                                out[[row, j]] = 0.0;
+                            }
+                        }
+                        EstimateState::Triad(base) => {
+                            super::attitude_determination::step_determination(
+                                false,
+                                &mut base.quaternion,
+                                &mut base.rate,
+                                &readings,
+                                &estimator_config,
+                                field,
+                                sun,
+                                earth,
+                            );
+                            let out = estimates.as_mut().unwrap();
+                            for j in 0..4 {
+                                out[[row, j]] = base.quaternion[j];
+                            }
+                            for j in 0..3 {
+                                out[[row, 4 + j]] = base.rate[j];
+                            }
+                            for j in 7..43 {
+                                out[[row, j]] = 0.0;
                             }
                         }
                         EstimateState::AugmentedMekf(aug) => {
