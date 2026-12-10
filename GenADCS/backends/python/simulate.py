@@ -135,6 +135,15 @@ def simulate(
         and not isinstance(solver.propagator, CoupledRK4Propagator)
         else resultsformat.N
     )
+    # The OBC state machine ticks every obc.N steps, which DOP853 only reaches
+    # if they are stops too. The ADCS state machine ticks with the sensors.
+    if (
+        not separate
+        and not isinstance(solver.propagator, CoupledRK4Propagator)
+        and satellite.obc is not None
+        and satellite.obc.state_machine is not None
+    ):
+        record_every = math.gcd(record_every, satellite.obc.N)
     diagnostic_names = (
         "estimated_attitude",
         "estimated_rate",
