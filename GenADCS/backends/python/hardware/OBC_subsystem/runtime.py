@@ -818,11 +818,15 @@ def _step_obc_core(
     dt_obc: float,
     obc: OBCRuntime,
     work: np.ndarray,
-    ace_rad: float = np.nan,
-    cov_trace: float = np.nan,
+    ace_rad: float = -1.0,
+    cov_trace: float = -1.0,
     in_eclipse: bool = False,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
+    if ace_rad < 0.0:
+        ace_rad = np.nan
+    if cov_trace < 0.0:
+        cov_trace = np.nan
     state = int(work[0])
     cmd_mode = -1
     cmd_goal = -1

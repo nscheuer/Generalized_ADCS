@@ -5,11 +5,12 @@
    bias (0.01 deg/s on every axis). Integrating each gyro's rate gives the
    attitude the spacecraft *thinks* it turned through. Bias grows the error
    linearly in time; white noise grows it only with the square root of time.
-2. Real biases drift. The ``Bias`` model of GenADCS starts at ``bias`` and
-   random-walks with rate ``std_bias``: after a time step dt, the change has
-   standard deviation std_bias * sqrt(dt). The script steps that random walk
-   for one hour with three rates. (In GenADCS 0.3.0 a sensor's own bias is a
-   constant vector, so this part runs the bias model by itself.)
+2. Real biases drift. A ``RandomWalkBias`` passed as a sensor's ``bias``
+   starts at ``initial_value`` and random-walks with rate
+   ``standard_deviation``: after a time step dt, the change has standard
+   deviation standard_deviation * sqrt(dt). ``simulate()`` steps the model
+   with the sensor. The script flies three gyroscopes with three rates for
+   one hour and records reading minus clean, which is the bias.
 
 Run from the repository root:
     python GenADCS/examples/learning_adcs/attitude_sensors/sensor_bias.py [--save DIR]
@@ -38,8 +39,7 @@ from GenADCS import (  # noqa: E402
     State,
     simulate,
 )
-from GenADCS.backends.python.bias import Bias  # noqa: E402
-from GenADCS.backends.python.bias.bias import advance_random_walk_bias  # noqa: E402
+from GenADCS.backends.python.bias import RandomWalkBias  # noqa: E402
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope  # noqa: E402
 
 lesson = Lesson(__doc__)
@@ -90,22 +90,33 @@ ax.grid(alpha=0.3)
 fig.tight_layout()
 lesson.figure(fig, "bias_drift")
 
-# 2) Random-walk bias with three rates, stepped every 10 s for one hour.
+# 2) Random-walk bias with three rates: three gyros, sampled every 10 s for one hour.
+std_biases = (0.0, 1e-5, 3e-5)                      # (rad/s)/sqrt(s)
+drifting_gyros = [
+    Gyroscope(np.zeros(3), identity, identity, 1.0,
+              noise=np.eye(3) * 1e-18,              # practically noise-free
+              bias=RandomWalkBias(standard_deviation=std_bias, initial_value=1e-3))   # rad/s
+    for std_bias in std_biases
+]
+satellite = Satellite(
+    geometry=SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=[]),
+    adcs=ADCSSubsystem(sensors=drifting_gyros, N=1),
+)
 step, duration = 10.0, 3_600.0
-times = np.arange(0.0, duration + step, step)
+solver = CoupledSolver(CoupledRK4Propagator(dt=step), tf=duration, progress=False)
+result = simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(forces=[], torques=[]),
+                  initial, solver, backend=lesson.backend, seed=10,
+                  resultsformat=ResultsFormat(gyroscope_clean=True, gyroscope_reading=True))
+run = result.satellites["sat_000"]
+times = run.times_s
+bias = (np.asarray(run.gyroscope_reading) - np.asarray(run.gyroscope_clean)).reshape(len(times), 3, 3)
 fig, ax = plt.subplots(figsize=(9, 4.5))
-for k, std_bias in enumerate((0.0, 1e-5, 3e-5)):    # (rad/s)/sqrt(s)
-    model = Bias(bias=1e-3, std_bias=std_bias, bounds=(-0.02, 0.02))   # rad/s
-    values = [model.bias.copy()]
-    for tick in range(1, len(times)):
-        model.bias = advance_random_walk_bias(model.bias, model.std_bias, *model.bounds, step,
-                                              seed=np.uint64(10 + k), tick=tick)
-        values.append(model.bias.copy())
-    values = np.concatenate(values)
+for k, std_bias in enumerate(std_biases):
+    values = bias[:, k, 0]                           # x axis of gyro k
     expected = std_bias * np.sqrt(duration)
-    print(f"std_bias = {std_bias:g} (rad/s)/sqrt(s): bias after 1 h = {values[-1]:.5f} rad/s, "
-          f"expected spread std_bias*sqrt(3600 s) = {expected:.5f} rad/s")
-    ax.plot(times, values, color=f"C{k}", label=f"std_bias = {std_bias:g} (rad/s)/sqrt(s)")
+    print(f"sigma_b = {std_bias:g} (rad/s)/sqrt(s): x bias after 1 h = {values[-1]:.5f} rad/s, "
+          f"expected spread sigma_b*sqrt(3600 s) = {expected:.5f} rad/s")
+    ax.plot(times, values, color=f"C{k}", label=f"sigma_b = {std_bias:g} (rad/s)/sqrt(s)")
 ax.axhline(1e-3, color="black", linestyle="--", linewidth=1, label="initial bias")
 ax.set(title="Gyro bias random walk", xlabel="Time [s]", ylabel="Gyro bias [rad/s]")
 ax.legend(fontsize=9)

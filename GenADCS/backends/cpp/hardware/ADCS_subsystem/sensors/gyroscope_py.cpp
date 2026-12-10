@@ -1,6 +1,7 @@
 #include "../../../helpers/math/rotations/sensor_kernels_py.hpp"
 #include "../adcs_subsystem.hpp"
 #include "accelerometer.hpp"
+#include "bias_model_py.hpp"
 #include "coarse_sun_sensor.hpp"
 #include "fine_earth_sensor.hpp"
 #include "fine_sun_sensor.hpp"
@@ -44,16 +45,22 @@ void bind_sensors_gyroscope(py::module_ &module) {
       .def(py::init([](py::object position, py::object orientation,
                        py::object misalignment, double saturation_value,
                        py::object noise, py::object bias, bool estimate_bias) {
-             return native_sensors::Gyroscope(
-                 native_sensors::kernels::read_vector3(position, "position"),
-                 native_sensors::kernels::read_quaternion(orientation,
-                                                          "orientation"),
-                 native_sensors::kernels::read_quaternion(misalignment,
-                                                          "misalignment"),
-                 saturation_value,
-                 native_sensors::kernels::read_matrix(noise, "noise"),
-                 native_sensors::kernels::read_vector3(bias, "bias"),
-                 estimate_bias);
+             namespace sensor_bias = native_sensors::sensor_bias;
+             return sensor_bias::with_model(
+                 native_sensors::Gyroscope(
+                     native_sensors::kernels::read_vector3(position,
+                                                           "position"),
+                     native_sensors::kernels::read_quaternion(orientation,
+                                                              "orientation"),
+                     native_sensors::kernels::read_quaternion(misalignment,
+                                                              "misalignment"),
+                     saturation_value,
+                     native_sensors::kernels::read_matrix(noise, "noise"),
+                     sensor_bias::is_model(bias)
+                         ? native_sensors::Gyroscope::V{}
+                         : native_sensors::kernels::read_vector3(bias, "bias"),
+                     estimate_bias),
+                 bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
@@ -124,4 +131,6 @@ void bind_sensors_gyroscope(py::module_ &module) {
              return matrix_array(s.jacobian_bias());
            })
       .def("availability", &native_sensors::Gyroscope::availability);
+  py::class_<native_sensors::Gyroscope> sensor(module.attr("Gyroscope"));
+  native_sensors::sensor_bias::bind(sensor);
 }

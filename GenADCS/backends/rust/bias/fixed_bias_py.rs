@@ -2,11 +2,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::{
-    bias_py::{array_values, numpy_array},
+    bias_py::{array_values, numpy_array, PyBias},
     fixed_bias::FixedBias as NativeFixedBias,
 };
 
-#[pyclass(name = "FixedBias")]
+#[pyclass(name = "FixedBias", extends = PyBias)]
 pub struct FixedBias {
     inner: NativeFixedBias,
 }
@@ -14,18 +14,24 @@ pub struct FixedBias {
 #[pymethods]
 impl FixedBias {
     #[new]
-    fn new(value: f64) -> PyResult<Self> {
-        Ok(Self {
-            inner: NativeFixedBias::new(value).map_err(PyValueError::new_err)?,
-        })
+    fn new(value: f64) -> PyResult<(Self, PyBias)> {
+        let inner = NativeFixedBias::new(value).map_err(PyValueError::new_err)?;
+        Ok((
+            Self { inner },
+            PyBias {
+                inner: inner.to_bias(1),
+            },
+        ))
     }
     #[getter]
     fn value(&self) -> f64 {
         self.inner.value
     }
     #[setter]
-    fn set_value(&mut self, value: f64) -> PyResult<()> {
-        self.inner = NativeFixedBias::new(value).map_err(PyValueError::new_err)?;
+    fn set_value(mut self_: PyRefMut<'_, Self>, value: f64) -> PyResult<()> {
+        self_.inner = NativeFixedBias::new(value).map_err(PyValueError::new_err)?;
+        let model = self_.inner.to_bias(1);
+        self_.as_mut().inner = model;
         Ok(())
     }
     #[pyo3(signature = (value, dt, rng=None))]

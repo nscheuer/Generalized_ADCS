@@ -10,6 +10,11 @@ from numba import njit
 
 from .allocator import ALLOC_QP, Allocator, check_combined_sizes
 
+# Weight of the effort term mu * ||u||^2 in normalized units (torques divided by the
+# largest actuator torque). A^T A is singular when there are more actuators than
+# torque axes, so without it the optimum is not unique.
+_EFFORT_WEIGHT = 1e-12
+
 
 @njit(cache=True)
 def _solve_spd(mat: np.ndarray, rhs: np.ndarray, n: int) -> np.ndarray:
@@ -55,6 +60,61 @@ def _solve_spd(mat: np.ndarray, rhs: np.ndarray, n: int) -> np.ndarray:
 
 
 @njit(cache=True)
+def _two_prod(a: float, b: float) -> tuple[float, float]:
+    """Return ``(p, e)`` with ``p = fl(a * b)`` and ``p + e = a * b`` exactly.
+
+    Dekker's TwoProduct; Numba has no ``fma``, which the C++ and Rust backends use.
+    """
+    p = a * b
+    c = 134217729.0 * a  # 2^27 + 1 splits a double into two 26-bit halves
+    a_hi = c - (c - a)
+    a_lo = a - a_hi
+    c = 134217729.0 * b
+    b_hi = c - (c - b)
+    b_lo = b - b_hi
+    e = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo
+    return p, e
+
+
+@njit(cache=True)
+def _two_sum(a: float, b: float) -> tuple[float, float]:
+    """Return ``(s, e)`` with ``s = fl(a + b)`` and ``s + e = a + b`` exactly."""
+    s = a + b
+    z = s - a
+    e = (a - (s - z)) + (b - z)
+    return s, e
+
+
+@njit(cache=True)
+def _dot4(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    x3: float,
+    y3: float,
+) -> float:
+    """``x0*y0 + x1*y1 + x2*y2 + x3*y3`` as if in twice the working precision.
+
+    Compensated dot product (Ogita, Rump and Oishi's Dot2): the rounding error of
+    every product and sum is carried along and added back at the end.
+    """
+    s, c = _two_prod(x0, y0)
+    p, q = _two_prod(x1, y1)
+    s, e = _two_sum(s, p)
+    c += q + e
+    p, q = _two_prod(x2, y2)
+    s, e = _two_sum(s, p)
+    c += q + e
+    p, q = _two_prod(x3, y3)
+    s, e = _two_sum(s, p)
+    c += q + e
+    return s + c
+
+
+@njit(cache=True)
 def allocate_qp(
     tau_ref: np.ndarray,
     a_rw: np.ndarray,
@@ -68,6 +128,12 @@ def allocate_qp(
     Minimizes ``||[A_rw  -[B]_x A_mtq] [u_rw; u_mtq] - tau_ref||_2^2`` subject to::
 
         |u_rw| <= rw_max_torque,  |u_mtq| <= mtq_max_dipole
+
+    The solve runs in normalized units (commands divided by their limits, torques by
+    the largest actuator torque) and adds a small effort term
+    ``1e-12 * ||u / u_max||_2^2``. Redundant actuators leave the torque error flat
+    along a null space; the effort term makes the optimum unique, picking the
+    least-effort command among those that give the same torque.
 
     Returns ``(u_rw, u_mtq)``.
     """
@@ -138,24 +204,20 @@ def allocate_qp(
     if n_a == 0:
         return u_rw, u_mtq
 
-    # Dimensionless A (3 x n_a) and b (3,)
+    # Dimensionless A (3 x n_a) and b (3,), in units of the largest actuator torque
+    # so that the effort weight, and the torque bias it causes, do not depend on
+    # how large tau_ref is.
     a_mat = np.empty((3, n_a), dtype=np.float64)
     for k in range(n_a):
         orig = active_idx[k]
-        a_mat[0, k] = m_scaled[0, orig] / scale
-        a_mat[1, k] = m_scaled[1, orig] / scale
-        a_mat[2, k] = m_scaled[2, orig] / scale
-    b_vec = tau_ref / scale
+        a_mat[0, k] = m_scaled[0, orig] / max_m_abs
+        a_mat[1, k] = m_scaled[1, orig] / max_m_abs
+        a_mat[2, k] = m_scaled[2, orig] / max_m_abs
+    b_vec = tau_ref / max_m_abs
 
-    # H = A^T A (n_a x n_a), g = A^T b (n_a,)
+    # H = A^T A + mu I (n_a x n_a)
     h_mat = np.zeros((n_a, n_a), dtype=np.float64)
-    g_vec = np.zeros(n_a, dtype=np.float64)
     for i in range(n_a):
-        g_vec[i] = (
-            a_mat[0, i] * b_vec[0]
-            + a_mat[1, i] * b_vec[1]
-            + a_mat[2, i] * b_vec[2]
-        )
         for j in range(i, n_a):
             dot_ij = (
                 a_mat[0, i] * a_mat[0, j]
@@ -164,21 +226,49 @@ def allocate_qp(
             )
             h_mat[i, j] = dot_ij
             h_mat[j, i] = dot_ij
+        h_mat[i, i] += _EFFORT_WEIGHT
 
-    # Primal Active-Set QP on [-1, 1]^n_a: min 0.5 u^T H u - g^T u
+    # Primal Active-Set QP on [-1, 1]^n_a: min 0.5 ||A u - b||^2 + 0.5 mu ||u||^2
     u = np.zeros(n_a, dtype=np.float64)
     state = np.zeros(n_a, dtype=np.int64)  # 0: free, +1: at +1, -1: at -1
     free_idx = np.empty(n_a, dtype=np.int64)
     grad = np.empty(n_a, dtype=np.float64)
     p_full = np.zeros(n_a, dtype=np.float64)
 
+    # Unit vector along B. Magnetorquer columns are normal to B, but only up to
+    # rounding (~1e-16), and mu would amplify that by |r| / mu when torque along B
+    # cannot be met. Their gradient therefore uses the residual normal to B, which
+    # is exact for the physical problem.
+    b_norm = np.sqrt(bx * bx + by * by + bz * bz)
+    bh0 = bx / b_norm if b_norm > 0.0 else 0.0
+    bh1 = by / b_norm if b_norm > 0.0 else 0.0
+    bh2 = bz / b_norm if b_norm > 0.0 else 0.0
+
     max_iter = 6 * n_a + 12
     for _ in range(max_iter):
+        # Gradient A^T (A u - b) + mu u, formed from the residual r = A u - b with a
+        # compensated dot product. Rounding of A^T r (~1e-16 |A| |r|) lands in the
+        # null space of A, where only mu acts; r stays large when the torque cannot
+        # be met, so plain rounding would move the torque-free part of u.
+        r0 = -b_vec[0]
+        r1 = -b_vec[1]
+        r2 = -b_vec[2]
+        for j in range(n_a):
+            r0 += a_mat[0, j] * u[j]
+            r1 += a_mat[1, j] * u[j]
+            r2 += a_mat[2, j] * u[j]
+        r_b = bh0 * r0 + bh1 * r1 + bh2 * r2
+        q0 = r0 - bh0 * r_b
+        q1 = r1 - bh1 * r_b
+        q2 = r2 - bh2 * r_b
         for i in range(n_a):
-            s = -g_vec[i]
-            for j in range(n_a):
-                s += h_mat[i, j] * u[j]
-            grad[i] = s
+            if active_idx[i] < n_rw:
+                s0, s1, s2 = r0, r1, r2
+            else:
+                s0, s1, s2 = q0, q1, q2
+            grad[i] = _dot4(
+                a_mat[0, i], s0, a_mat[1, i], s1, a_mat[2, i], s2, _EFFORT_WEIGHT, u[i]
+            )
 
         n_f = 0
         for i in range(n_a):
@@ -199,7 +289,6 @@ def allocate_qp(
                 for b in range(n_f):
                     ib = free_idx[b]
                     h_ff[a, b] = h_mat[ia, ib]
-                h_ff[a, a] += 1e-14
             p_f = _solve_spd(h_ff, rhs_f, n_f)
             for a in range(n_f):
                 ia = free_idx[a]

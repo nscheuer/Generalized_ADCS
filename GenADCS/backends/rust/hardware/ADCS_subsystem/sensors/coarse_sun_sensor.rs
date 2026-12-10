@@ -1,6 +1,8 @@
 //! Rust-native photodiode coarse Sun sensor.
 
+use super::bias_model;
 use super::kernels::{self, Mat3, Vec3};
+use bias_native::bias::Bias;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoarseSunSensor {
@@ -13,6 +15,7 @@ pub struct CoarseSunSensor {
     pub noise_variance: f64,
     pub noise_std: f64,
     pub bias: f64,
+    pub bias_model: Bias,
     pub fov_half_angle: f64,
     pub enabled: bool,
     pub estimate_bias: bool,
@@ -50,10 +53,36 @@ impl CoarseSunSensor {
             noise_variance,
             noise_std: noise_variance.sqrt(),
             bias,
+            bias_model: bias_model::constant([bias]),
             fov_half_angle,
             enabled: true,
             estimate_bias: false,
         })
+    }
+    /// Replace the constant bias by a model (drift, random walk, bounds, scale
+    /// factor). A scalar model is repeated per axis; `bias` becomes its value.
+    pub fn set_bias_model(&mut self, model: &Bias) -> Result<(), String> {
+        let (owned, bias) = bias_model::adopt::<1>(model, "CoarseSunSensor")?;
+        self.bias_model = owned;
+        self.bias = bias[0];
+        Ok(())
+    }
+    /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
+    /// model's own Philox stream is used.
+    pub fn advance_bias(
+        &mut self,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&[f64]>,
+    ) -> Result<(), String> {
+        let mut bias = [self.bias];
+        bias_model::advance(
+            &mut self.bias_model,
+            &mut bias,
+            elapsed_seconds,
+            standard_normal_draw,
+        )?;
+        self.bias = bias[0];
+        Ok(())
     }
     pub fn noiseless_biasfree_measurement(&self, sun: Vec3, attitude: [f64; 4]) -> f64 {
         self.measure(sun, attitude, false, false, None)
@@ -75,6 +104,26 @@ impl CoarseSunSensor {
         noise: bool,
         draw: Option<f64>,
     ) -> f64 {
+        let applied = if bias {
+            bias_model::effective(&self.bias_model, [self.bias], || {
+                [kernels::scalar_sun_measurement(
+                    sun,
+                    attitude,
+                    self.orientation,
+                    self.misalignment,
+                    self.normal,
+                    self.sensitivity,
+                    self.bias,
+                    self.noise_std,
+                    f64::INFINITY,
+                    false,
+                    false,
+                    None,
+                )]
+            })[0]
+        } else {
+            self.bias
+        };
         kernels::scalar_sun_measurement(
             sun,
             attitude,
@@ -82,7 +131,7 @@ impl CoarseSunSensor {
             self.misalignment,
             self.normal,
             self.sensitivity,
-            self.bias,
+            applied,
             self.noise_std,
             self.saturation_value,
             bias,

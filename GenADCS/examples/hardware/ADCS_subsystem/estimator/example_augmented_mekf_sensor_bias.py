@@ -6,7 +6,7 @@ backend = "python"
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 
 import numpy as np
 
@@ -21,25 +21,28 @@ from GenADCS.backends.shared.plotting import (
 def run_example(*, multi_sensor: bool = True, show: bool = True, backend: str = backend):
     if backend not in ("rust", "cpp", "python"):
         raise ValueError("backend must be rust, cpp, or python")
-    from GenADCS import CoupledRK4Propagator, CoupledSolver, DynamicsConfig
-    DE421, Earth, Environment, IGRF14 = (
-        _environment.DE421,
-        _environment.Earth,
-        _environment.Environment,
-        _environment.IGRF14,
+    from GenADCS import (
+        ADCSSubsystem,
+        AttitudeState,
+        CoupledRK4Propagator,
+        CoupledSolver,
+        DE421,
+        DynamicsConfig,
+        Earth,
+        Environment,
+        IGRF14,
+        OrbitalState,
+        ResultsFormat,
+        Satellite,
+        SatelliteGeometry,
+        State,
+        simulate,
     )
-    Satellite, SatelliteGeometry = _hardware.Satellite, _hardware.SatelliteGeometry
-    ADCSSubsystem, AugmentedAttitudeMEKF = _adcs.ADCSSubsystem, _adcs.AugmentedAttitudeMEKF
-    AutonomousStarTracker, Gyroscope, Magnetometer = (
-        _sensors.AutonomousStarTracker,
-        _sensors.Gyroscope,
-        _sensors.Magnetometer,
-    )
-    ResultsFormat, simulate = _simulate.ResultsFormat, _simulate.simulate
-    AttitudeState, OrbitalState, State = (
-        _state.AttitudeState,
-        _state.OrbitalState,
-        _state.State,
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AugmentedAttitudeMEKF
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+        AutonomousStarTracker,
+        Gyroscope,
+        Magnetometer,
     )
 
     identity = np.array([1.0, 0.0, 0.0, 0.0])
@@ -102,6 +105,7 @@ def run_example(*, multi_sensor: bool = True, show: bool = True, backend: str = 
         DynamicsConfig(),
         state,
         CoupledSolver(CoupledRK4Propagator(0.5), tf=120.0, progress=False),
+        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
         resultsformat=ResultsFormat(
             estimated_attitude=True,
             estimated_rate=True,

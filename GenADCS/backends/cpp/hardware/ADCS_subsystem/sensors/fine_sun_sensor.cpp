@@ -30,6 +30,17 @@ FineSunSensor::FineSunSensor(V p, Q q, Q m, M2 covariance, V2 b, V2 fov,
           "FOV half-angles must be positive and <= pi/2");
     }
   }
+  bias_model = sensor_bias::constant(bias);
+}
+
+void FineSunSensor::set_bias_model(const omni::bias::Bias &model,
+                                   const char *owner) {
+  bias_model = sensor_bias::adopt(model, bias, owner);
+}
+void FineSunSensor::advance_bias(
+    double elapsed_seconds, const std::vector<double> *standard_normal_draw) {
+  sensor_bias::advance(bias_model, bias, elapsed_seconds, standard_normal_draw,
+                       seed);
 }
 
 FineSunSensor::V2 FineSunSensor::measure(const V &sun, const Q &attitude,
@@ -40,9 +51,17 @@ FineSunSensor::V2 FineSunSensor::measure(const V &sun, const Q &attitude,
         seed, random_tick++, 0x40000000U, 2);
     draw = {{values[0], values[1]}};
   }
+  V2 applied = bias;
+  if (with_bias) {
+    applied = sensor_bias::effective(bias_model, bias, [&] {
+      return kernels::fine_direction_measurement(
+          sun, attitude, orientation, misalignment, bias, noise_cholesky, false,
+          false, nullptr);
+    });
+  }
   return kernels::fine_direction_measurement(
-      sun, attitude, orientation, misalignment, bias, noise_cholesky, with_bias,
-      with_noise, with_noise ? &draw : nullptr);
+      sun, attitude, orientation, misalignment, applied, noise_cholesky,
+      with_bias, with_noise, with_noise ? &draw : nullptr);
 }
 
 FineSunSensor::V2

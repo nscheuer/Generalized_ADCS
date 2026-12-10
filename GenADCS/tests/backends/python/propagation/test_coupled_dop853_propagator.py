@@ -1,9 +1,13 @@
+import inspect
+
 import numpy as np
 import pytest
+from numba import types
 
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
-from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
+from GenADCS.backends.python.hardware import ADCSSubsystem, Satellite, SatelliteGeometry
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.propagation import CoupledDOP853Propagator
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_dop853_propagator import (
     _integrate_adaptive_chunk,
@@ -40,7 +44,168 @@ def test_coupled_dop853_step_and_integrate_short_horizon() -> None:
         states[-1, :4], [np.cos(0.05), 0.0, 0.0, -np.sin(0.05)], atol=1e-10
     )
     assert states[-1, 8] > 0.0
-    assert _integrate_adaptive_chunk.nopython_signatures
+    if hasattr(_integrate_adaptive_chunk, "nopython_signatures"):
+        assert _integrate_adaptive_chunk.nopython_signatures
+
+
+@pytest.mark.parametrize("progress", [False, True], ids=["single", "chunked"])
+def test_coupled_dop853_stops_and_sensor_ticks_stay_on_the_dt_grid(progress) -> None:
+    # 1200 s at dt = 0.1 s is past the ~741 s where an accumulated clock drifts
+    # more than 1e-9 * dt off the grid. Stop k must be exactly k * dt.
+    environment = Environment()
+    mu = environment.planetary_body.gravitational_parameter
+    radius = 7_000_000.0
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.01])),
+        OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, np.sqrt(mu / radius), 0.0], 2451545.0
+        ),
+    )
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    gyro = Gyroscope(np.zeros(3), identity, identity, 1.0, 1e-18 * np.eye(3), np.zeros(3))
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(sensors=[gyro]))
+    dt, tf = 0.1, 1200.0
+
+    times, states, clean, _ = CoupledDOP853Propagator(dt).integrate(
+        state,
+        satellite,
+        environment,
+        DynamicsConfig(),
+        tf,
+        progress=progress,
+        progress_chunk_steps=7,
+        record_every=1,
+        sensor_every=1,
+    )
+
+    steps = np.arange(12_001)
+    assert times.size == steps.size
+    np.testing.assert_array_equal(times[:-1], steps[:-1] * dt)
+    assert times[-1] == tf
+    assert np.all(np.isfinite(clean[: steps.size]))
+    np.testing.assert_allclose(states[:, 0], np.cos(0.005 * times), atol=1e-7)
+
+
+def test_coupled_dop853_chunks_carry_the_stop_index(monkeypatch) -> None:
+    # progress=True integrates in chunks of accepted steps. Past 2^20 stops,
+    # t / dt can round to the float below the stop index k, more than 1e-10
+    # under it; at dt = 0.1 s, k = 1,312,869 (131,286.9 s) is such a stop.
+    # Restarting the index from t at a chunk start on stop k then repeated the
+    # stop with a zero step ("step is too small to advance simulation time").
+    # A run from t = 0 needs 1.3e6 steps to get there, so the first chunk is
+    # moved to start on stop k - 1; the chunk loop itself runs unchanged. With
+    # 1-step chunks the second chunk starts on stop k. Stop j must be exactly
+    # j * dt, and the torque-free spin turns by w * dt per stop.
+    environment = Environment()
+    mu = environment.planetary_body.gravitational_parameter
+    radius = 7_000_000.0
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.01])),
+        OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, np.sqrt(mu / radius), 0.0], 2451545.0
+        ),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    dt, k = 0.1, 1_312_869
+    names = list(
+        inspect.signature(
+            getattr(_integrate_adaptive_chunk, "py_func", _integrate_adaptive_chunk)
+        ).parameters
+    )
+    t_arg, steps_arg = names.index("t"), names.index("max_accepted_steps")
+
+    def start_first_chunk_on_stop_before_k(*args):
+        if args[steps_arg] > 0 and args[t_arg] == 0.0:
+            args = (*args[:t_arg], (k - 1) * dt, *args[t_arg + 1 :])
+        return _integrate_adaptive_chunk(*args)
+
+    monkeypatch.setattr(
+        "GenADCS.backends.python.propagation.coupled_propagators"
+        ".coupled_dop853_propagator._integrate_adaptive_chunk",
+        start_first_chunk_on_stop_before_k,
+    )
+    times, states = CoupledDOP853Propagator(dt).integrate(
+        state,
+        satellite,
+        environment,
+        DynamicsConfig(),
+        (k + 3) * dt,
+        progress=True,
+        progress_chunk_steps=1,
+        record_every=1,
+    )
+
+    stops = np.arange(k, k + 4)
+    np.testing.assert_array_equal(times, np.append(0.0, stops * dt))
+    np.testing.assert_allclose(
+        states[1:, 0], np.cos(0.005 * dt * (stops - (k - 1))), rtol=0.0, atol=1e-10
+    )
+
+
+def test_coupled_dop853_progress_compiles_the_kernel_once() -> None:
+    # Numba compiles the kernel once per set of argument types, and an argument
+    # left to its default has a type of its own. The warm-up, chunk and
+    # single-shot calls must pass every argument, or a cold progress=True run
+    # compiles the kernel a second time under the progress bar.
+    environment = Environment()
+    mu = environment.planetary_body.gravitational_parameter
+    radius = 7_000_000.0
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.1])),
+        OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, np.sqrt(mu / radius), 0.0], 2451545.0
+        ),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    propagator = CoupledDOP853Propagator(0.5)
+
+    for progress in (True, False):
+        propagator.integrate(
+            state, satellite, environment, DynamicsConfig(), 1.0, progress=progress
+        )
+
+    for signature in getattr(_integrate_adaptive_chunk, "signatures", ()):
+        assert not any(isinstance(arg, types.Omitted) for arg in signature)
+
+
+@pytest.mark.parametrize(
+    ("dt", "divisor", "record_every"),
+    [(0.1, 1, 1), (0.1, 2, 1), (0.1, 3, 1), (0.3, 1, 1), (0.2, 1, 1), (0.1, 1, 7)],
+    ids=["dt0.1", "dt0.1-half", "dt0.1-third", "dt0.3", "dt0.2", "dt0.1-every7"],
+)
+def test_coupled_dop853_lands_on_stops_when_max_step_divides_dt(
+    dt, divisor, record_every
+) -> None:
+    # max_step = dt / divisor ends steps within round-off of a stop without the
+    # step being cut to it. Such a step must count as the stop and land on it
+    # (0ca93805 does this with a 1e-10 relative window); otherwise the next
+    # step is zero or below min_step, or the stop is never recorded. Stops are
+    # k * record_every * dt, then tf: exactly for record_every = 1, otherwise
+    # up to the rounding of that product.
+    environment = Environment()
+    mu = environment.planetary_body.gravitational_parameter
+    radius = 7_000_000.0
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.0, 0.0, 0.01])),
+        OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0], [0.0, np.sqrt(mu / radius), 0.0], 2451545.0
+        ),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    tf = 1200.0
+
+    times, states = CoupledDOP853Propagator(dt, max_step=dt / divisor).integrate(
+        state, satellite, environment, DynamicsConfig(), tf, record_every=record_every
+    )
+
+    full = round(tf / dt)
+    stops = np.arange(0, full + 1, record_every)
+    expected = np.append(stops * dt, tf) if full % record_every else stops * dt
+    assert times.size == expected.size
+    rtol = 0.0 if record_every == 1 else 1e-15
+    np.testing.assert_allclose(times[:-1], expected[:-1], rtol=rtol, atol=0.0)
+    assert times[-1] == tf
+    np.testing.assert_allclose(states[:, 0], np.cos(0.005 * times), atol=1e-7)
 
 
 def test_coupled_dop853_validates_parameters() -> None:

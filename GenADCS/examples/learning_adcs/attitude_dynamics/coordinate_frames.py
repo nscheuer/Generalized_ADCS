@@ -2,7 +2,7 @@
 
 A slowly tumbling 3U CubeSat flies one orbit at 500 km, 45 deg inclination.
 From its recorded position, velocity and attitude the script builds the
-rotation matrices R_BI (inertial to body) and R_OI (inertial to orbit/LVLH),
+rotation matrices R_BI (inertial to body) and R_OI (inertial to orbit),
 draws the three frames in 3-D, and checks that the same nadir vector,
 expressed in each frame, is related by those matrices.
 
@@ -60,7 +60,7 @@ def R_BI(q):
 
 
 def R_OI(r, v):
-    """Inertial-to-orbit (LVLH) matrix: x along-track, z nadir, y = z cross x."""
+    """Inertial-to-orbit matrix for this lesson's frame: x along-track, z nadir, y = z cross x."""
     z = -r / np.linalg.norm(r)                 # nadir
     y = -np.cross(r, v)
     y /= np.linalg.norm(y)                     # minus the orbit normal

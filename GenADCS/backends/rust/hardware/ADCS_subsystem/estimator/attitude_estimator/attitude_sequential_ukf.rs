@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction, inverse_submatrix};
+use super::direction_correction::{direction_prediction_ungated, innovation_nis, ldlt_solve};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -72,6 +72,26 @@ fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_CO
     w_m[0] = lam / scale;
     w_c[0] = lam / scale + (1.0 - alpha * alpha + beta);
     Ok((gamma, w_m, w_c))
+}
+
+/// Returns the alpha that keeps every sigma point below the chart limit.
+///
+/// Shrinks the whole sigma set instead of clipping single points (as v0.2.2
+/// `UKF._weights` did), so the weights for the returned alpha still reproduce
+/// `factor * factor^T` exactly.
+pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 {
+    let largest = (0..COVARIANCE_SIZE)
+        .map(|i| {
+            let column = [factor[0][i], factor[1][i], factor[2][i]];
+            dot3(column, column).sqrt()
+        })
+        .fold(0.0, f64::max);
+    let root = (COVARIANCE_SIZE as f64 + kappa).sqrt();
+    let spread = alpha * root * largest;
+    if spread.is_finite() && spread > chart_limit_angle() {
+        return chart_limit_angle() / (root * largest);
+    }
+    alpha
 }
 
 fn jacobi_eigh6(mut a: Mat6) -> ([f64; 6], Mat6) {
@@ -283,21 +303,15 @@ pub(crate) fn sigma_points(
     ),
     &'static str,
 > {
-    let (gamma, w_m, w_c) = ukf_weights(alpha, beta, kappa)?;
     let chol = cholesky_psd(p)?;
+    let (gamma, w_m, w_c) = ukf_weights(chart_limited_alpha(alpha, kappa, &chol), beta, kappa)?;
     let mut q_pts = [[0.0; 4]; SIGMA_COUNT];
     let mut w_pts = [[0.0; 3]; SIGMA_COUNT];
     q_pts[0] = normalize(q);
     w_pts[0] = w;
-    let limit = chart_limit_angle();
     for i in 0..COVARIANCE_SIZE {
-        let mut d_theta = [gamma * chol[0][i], gamma * chol[1][i], gamma * chol[2][i]];
+        let d_theta = [gamma * chol[0][i], gamma * chol[1][i], gamma * chol[2][i]];
         let d_omega = [gamma * chol[3][i], gamma * chol[4][i], gamma * chol[5][i]];
-        let theta_norm = dot3(d_theta, d_theta).sqrt();
-        if theta_norm > limit {
-            let s = limit / theta_norm;
-            d_theta = [d_theta[0] * s, d_theta[1] * s, d_theta[2] * s];
-        }
         let dq = rotation_to_q(d_theta);
         q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
         w_pts[1 + i] = [w[0] + d_omega[0], w[1] + d_omega[1], w[2] + d_omega[2]];
@@ -426,15 +440,16 @@ fn correct_unscented(
         }
     }
 
-    let sinv = inverse_submatrix(p_zz, width).ok_or("innovation covariance is singular")?;
+    // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
+    let mut a_zz: Vec<f64> = (0..width * width)
+        .map(|k| p_zz[k / width][k % width])
+        .collect();
+    let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
+    ldlt_solve(&mut a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
         for b in 0..width {
-            let mut sum = 0.0;
-            for k in 0..width {
-                sum += p_xz[a][k] * sinv[k][b];
-            }
-            gain[a][b] = sum;
+            gain[a][b] = gain_t[b * 6 + a];
         }
     }
 
@@ -532,14 +547,7 @@ fn record_measurement_diagnostics(
             };
         }
     }
-    let sinv = inverse_submatrix(p_zz, width).ok_or("innovation covariance is singular")?;
-    let mut nis = 0.0;
-    for a in 0..width {
-        for b in 0..width {
-            nis += residual[a] * sinv[a][b] * residual[b];
-        }
-    }
-    out[55] = nis;
+    out[55] = innovation_nis(p_zz, width, residual).ok_or("innovation covariance is singular")?;
     for a in 0..6 {
         for b in 0..3 {
             out[60 + a * 3 + b] = if b < width { gain[a][b] } else { f64::NAN };
@@ -674,7 +682,8 @@ fn step_impl(
             let mut z_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
-                let (_, z_k) = direction_prediction(config, i, q_pts[k])?;
+                // No field-of-view test on sigma points: the finite reading is the gate.
+                let (_, z_k) = direction_prediction_ungated(config, i, q_pts[k])?;
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -723,7 +732,7 @@ fn step_impl(
                 }
             };
             if let Some(out) = diagnostics.as_deref_mut() {
-                let (_, post_pred) = direction_prediction(config, i, corr.q)?;
+                let (_, post_pred) = direction_prediction_ungated(config, i, corr.q)?;
                 let mut post_res = [f64::NAN; 3];
                 if post_pred[..meas_width].iter().all(|x| x.is_finite()) {
                     for a in 0..meas_width {

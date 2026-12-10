@@ -71,3 +71,57 @@ fn coupled_dop853_attempt_and_short_integration_succeed() {
     assert!((states.last().unwrap()[0] - 0.05_f64.cos()).abs() < 1e-10);
     assert!(states.last().unwrap()[8] > 0.0);
 }
+
+// Stop k must be k * record_every * dt, never a running sum of step sizes, and the
+// last stop exactly tf. With record_every = 1 the stop is exactly k * dt; otherwise
+// it may differ by the rounding of that product (1e-15 relative). 1200 s is past the
+// ~741 s where an accumulated clock drifts more than 1e-9 * dt off a dt = 0.1 s grid.
+// A max_step that divides dt ends steps within round-off of a stop (0.2 + 0.1 rounds
+// onto 3 * 0.1), which must still be flagged as the stop, and at dt = 0.2 the last
+// step onto tf. The torque-free spin about z at 0.1 rad/s has q0(t) = cos(0.05 t).
+#[test]
+fn coupled_dop853_stops_stay_on_the_dt_grid() {
+    let runtime = torque_free_runtime();
+    let tf = 1200.0;
+    for (dt, record_every, max_step) in [
+        (0.1, 1usize, 10.0),
+        (0.3, 1, 10.0),
+        (0.25, 1, 10.0),
+        (0.1, 3, 10.0),
+        (0.1, 1, 0.1),
+        (0.1, 1, 0.05),
+        (0.1, 1, 0.1 / 3.0),
+        (0.3, 1, 0.3),
+        (0.2, 1, 0.2),
+        (0.1, 3, 0.1),
+    ] {
+        let initial = vec![
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0,
+        ];
+        let (times, states) = integrate_dop853_native(
+            initial,
+            2_451_545.0,
+            dt,
+            tf,
+            &runtime,
+            1e-9,
+            vec![1e-12; 13],
+            max_step,
+            1e-6,
+            false,
+            500,
+            record_every,
+            || Ok::<(), ()>(()),
+        )
+        .unwrap();
+        let steps = (tf / dt).round() as usize;
+        assert_eq!(times.len(), steps / record_every + 1, "dt {dt}");
+        for (k, t) in times[..times.len() - 1].iter().enumerate() {
+            let stop = (k * record_every) as f64 * dt;
+            let tol = if record_every == 1 { 0.0 } else { 1e-15 * stop };
+            assert!((t - stop).abs() <= tol, "dt {dt} stop {k}: {t} vs {stop}");
+        }
+        assert_eq!(*times.last().unwrap(), tf, "dt {dt} max_step {max_step}");
+        assert!((states.last().unwrap()[0] - (0.05 * tf).cos()).abs() < 1e-7);
+    }
+}

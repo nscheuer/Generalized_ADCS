@@ -2,9 +2,11 @@
 
 import numpy as np
 
+from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import gnss_measurement
+from .sensor import advance_sensor_bias
 
 
 class GNSS:
@@ -15,15 +17,32 @@ class GNSS:
     """
 
     def __init__(
-        self, noise: np.ndarray, bias: np.ndarray, estimate_bias: bool = False
+        self, noise: np.ndarray, bias: np.ndarray | Bias, estimate_bias: bool = False
     ) -> None:
-        if noise.shape != (6, 6) or bias.shape != (6,):
+        if noise.shape != (6, 6) or (not isinstance(bias, Bias) and bias.shape != (6,)):
             raise ValueError("noise must be 6x6 and bias must have 6 components")
         self.noise = noise
         self.noise_cholesky = np.linalg.cholesky(noise)
-        self.bias = bias
+        self.bias_model, self.bias = as_bias_model(bias, 6, "GNSS")
         self.estimate_bias = bool(estimate_bias)
         self.enabled = True
+
+    def advance_bias(
+        self, elapsed_seconds: float, standard_normal_draw: np.ndarray | None = None
+    ) -> None:
+        """Advance the bias by its model: drift plus a random-walk step."""
+        advance_sensor_bias(self, elapsed_seconds, standard_normal_draw)
+
+    def _effective_bias(
+        self, position_inertial: np.ndarray, velocity_inertial: np.ndarray
+    ) -> np.ndarray:
+        """Current bias plus the scale-factor error of the ideal position and velocity."""
+        scale = self.bias_model.scale_factor_error
+        if not np.any(scale != 0.0):
+            return self.bias
+        return self.bias + scale * np.concatenate(
+            (position_inertial, velocity_inertial)
+        )
 
     def noiseless_biasfree_measurement(
         self, position_inertial: np.ndarray, velocity_inertial: np.ndarray
@@ -43,7 +62,7 @@ class GNSS:
         return gnss_measurement(
             position_inertial,
             velocity_inertial,
-            self.bias,
+            self._effective_bias(position_inertial, velocity_inertial),
             self.noise_cholesky,
             True,
             False,
@@ -68,7 +87,7 @@ class GNSS:
         return gnss_measurement(
             position_inertial,
             velocity_inertial,
-            self.bias,
+            self._effective_bias(position_inertial, velocity_inertial),
             self.noise_cholesky,
             True,
             True,

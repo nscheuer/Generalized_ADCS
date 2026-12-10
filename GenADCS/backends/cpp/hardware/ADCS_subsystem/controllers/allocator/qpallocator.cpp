@@ -11,6 +11,11 @@ namespace {
 using RowMatrixXd =
     Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
+// Weight of the effort term mu * ||u||^2 in normalized units (torques divided
+// by the largest actuator torque). A^T A is singular when there are more
+// actuators than torque axes, so without it the optimum is not unique.
+constexpr double kEffortWeight = 1e-12;
+
 Eigen::VectorXd solve_spd(const RowMatrixXd &mat, const Eigen::VectorXd &rhs,
                           int n) {
   RowMatrixXd aug(n, n + 1);
@@ -62,6 +67,32 @@ Eigen::VectorXd solve_spd(const RowMatrixXd &mat, const Eigen::VectorXd &rhs,
     sol[i] = s / aug(i, i);
   }
   return sol;
+}
+
+// s = fl(a + b) and s + e = a + b exactly (Knuth's TwoSum).
+void two_sum(double a, double b, double &s, double &e) {
+  s = a + b;
+  const double z = s - a;
+  e = (a - (s - z)) + (b - z);
+}
+
+// x0*y0 + x1*y1 + x2*y2 + x3*y3 as if in twice the working precision.
+// Compensated dot product (Ogita, Rump and Oishi's Dot2): the rounding error of
+// every product (exact via std::fma) and sum is carried along and added back.
+double dot4(double x0, double y0, double x1, double y1, double x2, double y2,
+            double x3, double y3) {
+  double s = x0 * y0;
+  double c = std::fma(x0, y0, -s);
+  const double xs[3] = {x1, x2, x3};
+  const double ys[3] = {y1, y2, y3};
+  for (int k = 0; k < 3; ++k) {
+    const double p = xs[k] * ys[k];
+    const double q = std::fma(xs[k], ys[k], -p);
+    double e = 0.0;
+    two_sum(s, p, s, e);
+    c += q + e;
+  }
+  return s + c;
 }
 
 } // namespace
@@ -155,22 +186,21 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qp(
     return {u_rw, u_mtq};
   }
 
-  // Dimensionless A (3 x n_a) and b (3,)
+  // Dimensionless A (3 x n_a) and b (3,), in units of the largest actuator
+  // torque so that the effort weight, and the torque bias it causes, do not
+  // depend on how large tau_ref is.
   Eigen::MatrixXd a_mat(3, n_a);
   for (int k = 0; k < n_a; ++k) {
     const int orig = active_idx[k];
-    a_mat(0, k) = m_scaled(0, orig) / scale;
-    a_mat(1, k) = m_scaled(1, orig) / scale;
-    a_mat(2, k) = m_scaled(2, orig) / scale;
+    a_mat(0, k) = m_scaled(0, orig) / max_m_abs;
+    a_mat(1, k) = m_scaled(1, orig) / max_m_abs;
+    a_mat(2, k) = m_scaled(2, orig) / max_m_abs;
   }
-  const Eigen::Vector3d b_vec = tau_ref / scale;
+  const Eigen::Vector3d b_vec = tau_ref / max_m_abs;
 
-  // H = A^T A (n_a x n_a), g = A^T b (n_a,)
+  // H = A^T A + mu I (n_a x n_a)
   RowMatrixXd h_mat = RowMatrixXd::Zero(n_a, n_a);
-  Eigen::VectorXd g_vec = Eigen::VectorXd::Zero(n_a);
   for (int i = 0; i < n_a; ++i) {
-    g_vec[i] = a_mat(0, i) * b_vec[0] + a_mat(1, i) * b_vec[1] +
-               a_mat(2, i) * b_vec[2];
     for (int j = i; j < n_a; ++j) {
       const double dot_ij = a_mat(0, i) * a_mat(0, j) +
                             a_mat(1, i) * a_mat(1, j) +
@@ -178,23 +208,51 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qp(
       h_mat(i, j) = dot_ij;
       h_mat(j, i) = dot_ij;
     }
+    h_mat(i, i) += kEffortWeight;
   }
 
-  // Primal Active-Set QP on [-1, 1]^n_a: min 0.5 u^T H u - g^T u
+  // Primal Active-Set QP on [-1, 1]^n_a: min 0.5 ||A u - b||^2 + 0.5 mu ||u||^2
   Eigen::VectorXd u = Eigen::VectorXd::Zero(n_a);
   std::vector<int> state(n_a, 0); // 0: free, +1: at +1, -1: at -1
   std::vector<int> free_idx(n_a);
   Eigen::VectorXd grad(n_a);
   Eigen::VectorXd p_full = Eigen::VectorXd::Zero(n_a);
 
+  // Unit vector along B. Magnetorquer columns are normal to B, but only up to
+  // rounding (~1e-16), and mu would amplify that by |r| / mu when torque along
+  // B cannot be met. Their gradient therefore uses the residual normal to B,
+  // which is exact for the physical problem.
+  const double b_norm = std::sqrt(bx * bx + by * by + bz * bz);
+  const double bh0 = b_norm > 0.0 ? bx / b_norm : 0.0;
+  const double bh1 = b_norm > 0.0 ? by / b_norm : 0.0;
+  const double bh2 = b_norm > 0.0 ? bz / b_norm : 0.0;
+
   const int max_iter = 6 * n_a + 12;
   for (int iter = 0; iter < max_iter; ++iter) {
+    // Gradient A^T (A u - b) + mu u, formed from the residual r = A u - b with
+    // a compensated dot product. Rounding of A^T r (~1e-16 |A| |r|) lands in
+    // the null space of A, where only mu acts; r stays large when the torque
+    // cannot be met, so plain rounding would move the torque-free part of u.
+    double r0 = -b_vec[0];
+    double r1 = -b_vec[1];
+    double r2 = -b_vec[2];
+    for (int j = 0; j < n_a; ++j) {
+      r0 += a_mat(0, j) * u[j];
+      r1 += a_mat(1, j) * u[j];
+      r2 += a_mat(2, j) * u[j];
+    }
+    const double r_b = bh0 * r0 + bh1 * r1 + bh2 * r2;
+    const double q0 = r0 - bh0 * r_b;
+    const double q1 = r1 - bh1 * r_b;
+    const double q2 = r2 - bh2 * r_b;
     for (int i = 0; i < n_a; ++i) {
-      double s = -g_vec[i];
-      for (int j = 0; j < n_a; ++j) {
-        s += h_mat(i, j) * u[j];
+      if (active_idx[i] < n_rw) {
+        grad[i] = dot4(a_mat(0, i), r0, a_mat(1, i), r1, a_mat(2, i), r2,
+                       kEffortWeight, u[i]);
+      } else {
+        grad[i] = dot4(a_mat(0, i), q0, a_mat(1, i), q1, a_mat(2, i), q2,
+                       kEffortWeight, u[i]);
       }
-      grad[i] = s;
     }
 
     int n_f = 0;
@@ -220,7 +278,6 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qp(
           const int ib = free_idx[b];
           h_ff(a, b) = h_mat(ia, ib);
         }
-        h_ff(a, a) += 1e-14;
       }
       const Eigen::VectorXd p_f = solve_spd(h_ff, rhs_f, n_f);
       for (int a = 0; a < n_f; ++a) {

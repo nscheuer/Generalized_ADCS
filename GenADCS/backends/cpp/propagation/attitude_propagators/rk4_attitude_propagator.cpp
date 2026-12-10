@@ -32,6 +32,20 @@ Vector normalized(Vector state, const Runtime &runtime) {
 
 Vector rk4_attitude_step(const Vector &input, double jd, double dt,
                          const Runtime &runtime) {
+  if (input.size() < 13) {
+    throw std::invalid_argument("state has incompatible wheel momentum size");
+  }
+  return rk4_attitude_step_on_orbit(
+      input, jd, dt, runtime, input.segment<3>(7), input.segment<3>(10),
+      input.segment<3>(7), input.segment<3>(10));
+}
+
+Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt,
+                                  const Runtime &runtime,
+                                  const Eigen::Vector3d &mid_position,
+                                  const Eigen::Vector3d &mid_velocity,
+                                  const Eigen::Vector3d &end_position,
+                                  const Eigen::Vector3d &end_velocity) {
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
@@ -40,12 +54,21 @@ Vector rk4_attitude_step(const Vector &input, double jd, double dt,
   }
   const Vector state = normalized(input, runtime);
   const Vector k1 = attitude_derivative(state, jd, runtime);
-  const Vector k2 = attitude_derivative(state + 0.5 * dt * k1,
-                                        jd + 0.5 * dt / seconds_per_day, runtime);
-  const Vector k3 = attitude_derivative(state + 0.5 * dt * k2,
-                                        jd + 0.5 * dt / seconds_per_day, runtime);
-  const Vector k4 = attitude_derivative(state + dt * k3,
-                                        jd + dt / seconds_per_day, runtime);
+  Vector stage = state + 0.5 * dt * k1;
+  stage.segment<3>(7) = mid_position;
+  stage.segment<3>(10) = mid_velocity;
+  const Vector k2 =
+      attitude_derivative(stage, jd + 0.5 * dt / seconds_per_day, runtime);
+  stage = state + 0.5 * dt * k2;
+  stage.segment<3>(7) = mid_position;
+  stage.segment<3>(10) = mid_velocity;
+  const Vector k3 =
+      attitude_derivative(stage, jd + 0.5 * dt / seconds_per_day, runtime);
+  stage = state + dt * k3;
+  stage.segment<3>(7) = end_position;
+  stage.segment<3>(10) = end_velocity;
+  const Vector k4 =
+      attitude_derivative(stage, jd + dt / seconds_per_day, runtime);
   Vector result = state + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
   return normalized(std::move(result), runtime);
 }

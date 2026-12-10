@@ -84,6 +84,105 @@ void run_simplex(RowMatrixXd &tableau, std::vector<int> &basis, int m,
   }
 }
 
+// Minimizes sum |y_k| subject to m_norm * y = b and |y_k| <= 1, using
+// y = p - q with p, q >= 0 and p_k + q_k <= 1. Returns false if Phase I
+// finds no feasible point.
+bool min_effort(const Eigen::MatrixXd &m_norm, const Eigen::Vector3d &b,
+                int n_a, Eigen::VectorXd &y) {
+  y = Eigen::VectorXd::Zero(n_a);
+
+  // rows: 3 torque eqs + n_a bound eqs + 1 obj row
+  // cols: p (n_a), q (n_a), bound slacks (n_a), 3 artificials, rhs
+  const int m = n_a + 3;
+  const int n_non_art = 3 * n_a;
+  const int n_all_vars = n_non_art + 3;
+  const int rhs_col = n_all_vars;
+  RowMatrixXd tableau = RowMatrixXd::Zero(m + 1, rhs_col + 1);
+  std::vector<int> basis(m);
+
+  for (int i = 0; i < 3; ++i) {
+    const double sgn = (b[i] >= 0.0) ? 1.0 : -1.0;
+    for (int k = 0; k < n_a; ++k) {
+      tableau(i, k) = sgn * m_norm(i, k);
+      tableau(i, n_a + k) = -sgn * m_norm(i, k);
+    }
+    tableau(i, rhs_col) = sgn * b[i];
+    const int art_col = n_non_art + i;
+    tableau(i, art_col) = 1.0;
+    basis[i] = art_col;
+  }
+
+  for (int k = 0; k < n_a; ++k) {
+    const int r = 3 + k;
+    tableau(r, k) = 1.0;
+    tableau(r, n_a + k) = 1.0;
+    const int slack_col = 2 * n_a + k;
+    tableau(r, slack_col) = 1.0;
+    tableau(r, rhs_col) = 1.0;
+    basis[r] = slack_col;
+  }
+
+  // Phase I objective: minimize sum of artificial variables
+  for (int c = 0; c < n_non_art; ++c) {
+    tableau(m, c) = -(tableau(0, c) + tableau(1, c) + tableau(2, c));
+  }
+  tableau(m, rhs_col) =
+      -(tableau(0, rhs_col) + tableau(1, rhs_col) + tableau(2, rhs_col));
+
+  run_simplex(tableau, basis, m, n_all_vars, rhs_col, -1);
+
+  if (tableau(m, rhs_col) < -1e-9) {
+    return false;
+  }
+
+  // Drive any zero-valued artificial variables out of the basis
+  for (int r = 0; r < m; ++r) {
+    if (basis[r] >= n_non_art) {
+      int piv_c = -1;
+      for (int c = 0; c < n_non_art; ++c) {
+        if (std::abs(tableau(r, c)) > 1e-11) {
+          piv_c = c;
+          break;
+        }
+      }
+      if (piv_c >= 0) {
+        pivot(tableau, basis, m, n_non_art, rhs_col, r, piv_c);
+      }
+    }
+  }
+
+  // Phase II objective: minimize sum(p + q)
+  for (int c = 0; c <= rhs_col; ++c) {
+    tableau(m, c) = 0.0;
+  }
+  for (int c = 0; c < 2 * n_a; ++c) {
+    tableau(m, c) = 1.0;
+  }
+  for (int r = 0; r < m; ++r) {
+    if (basis[r] < 2 * n_a) {
+      for (int c = 0; c < n_non_art; ++c) {
+        tableau(m, c) -= tableau(r, c);
+      }
+      tableau(m, rhs_col) -= tableau(r, rhs_col);
+    }
+  }
+
+  run_simplex(tableau, basis, m, n_non_art, rhs_col, n_non_art);
+
+  for (int r = 0; r < m; ++r) {
+    const int j = basis[r];
+    if (j < n_a) {
+      y[j] += tableau(r, rhs_col);
+    } else if (j < 2 * n_a) {
+      y[j - n_a] -= tableau(r, rhs_col);
+    }
+  }
+  for (int k = 0; k < n_a; ++k) {
+    y[k] = std::clamp(y[k], -1.0, 1.0);
+  }
+  return true;
+}
+
 } // namespace
 
 std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_lp(
@@ -281,17 +380,36 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_lp(
     return {u_rw, u_mtq};
   }
 
+  // Secondary objective at the optimal T: minimum normalized effort
+  Eigen::MatrixXd m_norm(3, n_a);
   for (int k = 0; k < n_a; ++k) {
-    double x_k = 0.0;
-    for (int r = 0; r < m; ++r) {
-      if (basis[r] == k) {
-        x_k = tableau(r, rhs_col);
-        break;
-      }
+    for (int i = 0; i < 3; ++i) {
+      m_norm(i, k) = m_scaled(i, active_idx[k]) / scale;
     }
-    x_k = std::clamp(x_k, 0.0, 2.0);
+  }
+  Eigen::Vector3d b_eff;
+  for (int i = 0; i < 3; ++i) {
+    b_eff[i] = t_norm_val * tau_ref[i] / scale;
+  }
+  Eigen::VectorXd y_eff;
+  const bool ok_eff = min_effort(m_norm, b_eff, n_a, y_eff);
+
+  for (int k = 0; k < n_a; ++k) {
+    double y_k = 0.0;
+    if (ok_eff) {
+      y_k = y_eff[k];
+    } else {
+      double x_k = 0.0;
+      for (int r = 0; r < m; ++r) {
+        if (basis[r] == k) {
+          x_k = tableau(r, rhs_col);
+          break;
+        }
+      }
+      y_k = std::clamp(x_k, 0.0, 2.0) - 1.0;
+    }
     const int orig = active_idx[k];
-    const double u_val = u_max[orig] * (x_k - 1.0);
+    const double u_val = u_max[orig] * y_k;
     if (orig < n_rw) {
       u_rw[orig] = u_val;
     } else {

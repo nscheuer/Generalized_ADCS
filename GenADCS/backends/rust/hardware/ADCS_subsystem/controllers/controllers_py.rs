@@ -26,9 +26,10 @@ use super::desaturation::{
     DESAT_HOGAN_SCHAUB, DESAT_NONE,
 };
 use super::feedback::{
-    mrp_feedback_linearized_step as native_mrp_feedback_linearized_step, to_gain_matrix,
+    mrp_feedback_linearized_step as native_mrp_feedback_linearized_step,
+    quaternion_pd_step as native_quaternion_pd_step, to_gain_matrix,
     Feedback as NativeFeedbackTrait, GainInput, MRPFeedbackLinearized as NativeMRPFeedbackLinearized,
-    Mat3, FB_MRP_FEEDBACK_LINEARIZED,
+    Mat3, QuaternionPD as NativeQuaternionPD, FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
 };
 use super::feedforward::{
     passthrough_step as native_passthrough_step, Feedforward as NativeFeedforwardTrait,
@@ -184,6 +185,54 @@ impl PyMRPFeedbackLinearized {
     #[getter]
     fn kind(&self) -> i32 {
         FB_MRP_FEEDBACK_LINEARIZED
+    }
+
+    #[getter]
+    fn kp<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.kp)
+    }
+
+    #[getter]
+    fn kd<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+        mat3_to_py(py, &self.inner.kd)
+    }
+
+    fn to_matrices<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> (&'py PyArray2<f64>, &'py PyArray2<f64>) {
+        (mat3_to_py(py, &self.inner.kp), mat3_to_py(py, &self.inner.kd))
+    }
+}
+
+#[pyclass(name = "QuaternionPD", extends = PyFeedback)]
+#[derive(Clone)]
+pub struct PyQuaternionPD {
+    inner: NativeQuaternionPD,
+}
+
+#[pymethods]
+impl PyQuaternionPD {
+    #[new]
+    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyFeedback)> {
+        let kp_in = extract_gain_input(py, kp, "kp")?;
+        let kd_in = extract_gain_input(py, kd, "kd")?;
+        let kp_mat = to_gain_matrix(kp_in, "kp", true).map_err(PyValueError::new_err)?;
+        let kd_mat = to_gain_matrix(kd_in, "kd", false).map_err(PyValueError::new_err)?;
+        Ok((
+            Self {
+                inner: NativeQuaternionPD {
+                    kp: kp_mat,
+                    kd: kd_mat,
+                },
+            },
+            PyFeedback,
+        ))
+    }
+
+    #[getter]
+    fn kind(&self) -> i32 {
+        FB_QUATERNION_PD
     }
 
     #[getter]
@@ -655,6 +704,8 @@ impl PyAttitudeController {
         let fb_arc: Arc<dyn NativeFeedbackTrait> =
             if let Ok(mrp) = feedback.extract::<PyRef<PyMRPFeedbackLinearized>>(py) {
                 Arc::new(mrp.inner.clone())
+            } else if let Ok(qpd) = feedback.extract::<PyRef<PyQuaternionPD>>(py) {
+                Arc::new(qpd.inner.clone())
             } else {
                 return Err(PyTypeError::new_err("feedback must be a Feedback instance"));
             };
@@ -840,6 +891,57 @@ fn mrp_feedback_linearized_step<'py>(
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn quaternion_pd_step<'py>(
+    py: Python<'py>,
+    q: &PyAny,
+    omega: &PyAny,
+    q_d: &PyAny,
+    omega_d: &PyAny,
+    ff_torque: &PyAny,
+    wheel_momenta: &PyAny,
+    total_inertia: &PyAny,
+    wheel_axes: &PyAny,
+    kp: &PyAny,
+    kd: &PyAny,
+) -> PyResult<&'py PyArray1<f64>> {
+    let q_v = extract_vec4(py, q)?;
+    let w_v = extract_vec3(py, omega)?;
+    let qd_v = extract_vec4(py, q_d)?;
+    let wd_v = extract_vec3(py, omega_d)?;
+    let fft_v = extract_vec3(py, ff_torque)?;
+    let hm_arr = py
+        .import("numpy")?
+        .call_method1("asarray", (wheel_momenta, "float64"))?
+        .extract::<PyReadonlyArray1<f64>>()?;
+    let ti = extract_mat3(py, total_inertia)?;
+    let wa_ro = py
+        .import("numpy")?
+        .call_method1("asarray", (wheel_axes, "float64"))?
+        .extract::<PyReadonlyArray2<f64>>()?;
+    let wa_arr = wa_ro.as_array();
+    let mut wa = Vec::with_capacity(wa_ro.shape()[0]);
+    for r in 0..wa_ro.shape()[0] {
+        wa.push([wa_arr[(r, 0)], wa_arr[(r, 1)], wa_arr[(r, 2)]]);
+    }
+    let kp_m = extract_mat3(py, kp)?;
+    let kd_m = extract_mat3(py, kd)?;
+    let out = native_quaternion_pd_step(
+        q_v,
+        w_v,
+        qd_v,
+        wd_v,
+        fft_v,
+        hm_arr.as_slice()?,
+        &ti,
+        &wa,
+        &kp_m,
+        &kd_m,
+    );
+    Ok(out.to_pyarray(py))
+}
+
+#[pyfunction]
 fn hogan_schaub_u0<'py>(
     py: Python<'py>,
     wheel_momenta: &PyAny,
@@ -983,6 +1085,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyPassthrough>()?;
     module.add_class::<PyFeedback>()?;
     module.add_class::<PyMRPFeedbackLinearized>()?;
+    module.add_class::<PyQuaternionPD>()?;
     module.add_class::<PyDesaturation>()?;
     module.add_class::<PyNoDesaturation>()?;
     module.add_class::<PyHoganSchaubManagement>()?;
@@ -1001,6 +1104,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeController>()?;
     module.add_function(wrap_pyfunction!(passthrough_step, module)?)?;
     module.add_function(wrap_pyfunction!(mrp_feedback_linearized_step, module)?)?;
+    module.add_function(wrap_pyfunction!(quaternion_pd_step, module)?)?;
     module.add_function(wrap_pyfunction!(hogan_schaub_u0, module)?)?;
     module.add_function(wrap_pyfunction!(allocate_l2, module)?)?;
     module.add_function(wrap_pyfunction!(allocate_linfinity, module)?)?;
