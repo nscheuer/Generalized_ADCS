@@ -247,8 +247,10 @@ def simulate(
             cov_start = 96 + n_aug
             cov_stop = cov_start + satellite.adcs.estimator.covariance.size
         else:
-            cov_start = 7
-            cov_stop = 7 + satellite.adcs.estimator.covariance.size
+            # The 7x7 EKF covariance does not fit before the diagnostics at
+            # column 43, so the propagators store it after them.
+            cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
+            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),

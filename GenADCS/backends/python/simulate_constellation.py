@@ -374,7 +374,7 @@ def simulate_constellation(
             sat.adcs.estimator, sat.adcs.sensors, rt.inertia
         )
         ukf_params = prepare_ukf_params(sat.adcs.estimator)
-        cov_extra = est_p.size if est_kind in (6, 7, 8) else 0
+        cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
         estimates = np.full((s_rows, 96 + aug_state.size + cov_extra), np.nan)
 
         wheel_torque_limits = np.asarray(
@@ -488,7 +488,7 @@ def simulate_constellation(
                     estimates[0, 4:7] = est_w
                 if estimator_flags & 1024:
                     if est_kind == 2:
-                        estimates[0, 7:56] = est_p.ravel()
+                        estimates[0, 96:145] = est_p.ravel()
                     else:
                         estimates[0, 7:43] = est_p.ravel()
             if ctrl_rt.enabled:
