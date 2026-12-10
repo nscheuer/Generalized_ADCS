@@ -90,8 +90,8 @@ disturbances = [
     StaticResidualDipoleModel((0.01, 0.005, -0.007)),  # A m^2
 ]
 
-# Three orthogonal wheels: rotor inertia 5e-6 kg m^2, 1 mN m, 20 mN m s.
-wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=5e-6,
+# Three orthogonal wheels: rotor inertia 3e-5 kg m^2, 1 mN m, 20 mN m s (about 6400 rpm when full).
+wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=3e-5,
                         max_torque=1e-3, max_momentum=0.02) for axis in np.eye(3)]
 controller = AttitudeController(feedback=MRPFeedbackLinearized(kp=0.004, kd=0.12),
                                 feedforward=Passthrough(), allocator=L2Allocator())
@@ -155,6 +155,18 @@ for field in ("aerodynamic_torque", "solar_radiation_torque", "gravity_gradient_
     torque = np.asarray(getattr(run, field))
     print(f"{field}: peak {np.linalg.norm(torque, axis=1).max() * 1e9:.1f} nN m, "
           f"mean over the run {np.round(torque.mean(axis=0) * 1e9, 2)} nN m")
+# What builds up is the inertial integral of the torque, H_I(t) - H_I(0) = int R_IB tau_B dt.
+# A constant body-frame torque on a nadir-pointing body turns with it, so most of it cancels.
+total = sum(np.asarray(getattr(run, f)) for f in ("aerodynamic_torque", "solar_radiation_torque",
+                                                  "gravity_gradient_torque", "magnetic_torque"))
+total_inertial = np.array([Quaternion(q).body_to_inertial(tau) for q, tau in zip(run.satellite_attitude, total)])
+print(f"total disturbance torque: body-frame mean {np.round(total.mean(axis=0) * 1e9, 1)} nN m, "
+      f"inertial mean {np.round(total_inertial.mean(axis=0) * 1e9, 1)} nN m")
+gained = np.concatenate([np.zeros((1, 3)), np.cumsum(0.5 * (total_inertial[1:] + total_inertial[:-1])
+                                                     * np.diff(t)[:, None], axis=0)])
+for orbits in (1, 2):
+    i = np.argmin(np.abs(t - orbits * period))
+    print(f"inertial momentum added after {orbits} orbit(s): {np.linalg.norm(gained[i]) * 1e3:.3f} mN m s")
 _, error = AbsolutePointingErrorPlot(option="vector")._series(result)
 print(f"boresight error after the first orbit: {error[t > period].min():.2f} to {error[t > period].max():.2f} deg")
 

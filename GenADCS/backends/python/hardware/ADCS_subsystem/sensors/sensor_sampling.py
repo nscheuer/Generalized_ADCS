@@ -23,6 +23,9 @@ from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 impo
 from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
     igrf14_field_inertial_tesla,
 )
+from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
+    wmm_field_inertial_tesla,
+)
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.python.helpers.math.vector import skew
 from GenADCS.backends.python.helpers.random.philox import standard_normals
@@ -322,6 +325,10 @@ def sample_sensors(
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
+            )
+        elif p.magnetic_kind == 3:
+            field = wmm_field_inertial_tesla(
+                pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
         else:
             field = chaos8_field_inertial_tesla(
@@ -624,6 +631,10 @@ def attitude_references(pos, jd, p, config):
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
+            )
+        elif p.magnetic_kind == 3:
+            field = wmm_field_inertial_tesla(
+                pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
         else:
             field = chaos8_field_inertial_tesla(

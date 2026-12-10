@@ -1,0 +1,113 @@
+use super::*;
+
+/// Native WMM2025 magnetic field model.
+pub struct Wmm2025 {
+    epoch: f64,
+    g: Vec<f64>,
+    h: Vec<f64>,
+    g_dot: Vec<f64>,
+    h_dot: Vec<f64>,
+}
+
+/// Calendar year plus the elapsed fraction of that UTC year.
+fn decimal_year(epoch_jd: f64) -> f64 {
+    let mut year = (2000.0 + (epoch_jd - 2451544.5) / 365.25).floor() as i32;
+    let mut start = calendar_jd(year, 1, 1);
+    if epoch_jd < start {
+        year -= 1;
+        start = calendar_jd(year, 1, 1);
+    }
+    let mut end = calendar_jd(year + 1, 1, 1);
+    if epoch_jd >= end {
+        year += 1;
+        start = end;
+        end = calendar_jd(year + 1, 1, 1);
+    }
+    year as f64 + (epoch_jd - start) / (end - start)
+}
+
+impl Wmm2025 {
+    /// Load the NOAA WMM2025 main-field and secular-variation coefficients.
+    pub fn new() -> Result<Self, String> {
+        let text = include_str!(
+            "../../../../../kernels/environment/magnetic_field_model/wmm/WMM2025.COF"
+        );
+        let mut lines = text.lines();
+        let header: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+        if header.len() < 2 || header[1] != "WMM-2025" {
+            return Err("not a WMM-2025 coefficient file".to_owned());
+        }
+        let epoch: f64 = header[0]
+            .parse()
+            .map_err(|_| "invalid WMM-2025 epoch".to_owned())?;
+        let side = 13;
+        let mut values = vec![vec![0.0; side * side]; 4];
+        let mut seen = vec![false; side * side];
+        let mut count = 0;
+        for line in lines {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.is_empty() || parts[0].starts_with("999") {
+                break;
+            }
+            if parts.len() < 6 {
+                return Err("malformed WMM coefficient row".to_owned());
+            }
+            let n: usize = parts[0]
+                .parse()
+                .map_err(|_| "invalid WMM coefficient row".to_owned())?;
+            let m: usize = parts[1]
+                .parse()
+                .map_err(|_| "invalid WMM coefficient row".to_owned())?;
+            if !(1..=12).contains(&n) || m > n || seen[n * side + m] {
+                return Err("invalid WMM coefficient row".to_owned());
+            }
+            seen[n * side + m] = true;
+            count += 1;
+            for (k, column) in values.iter_mut().enumerate() {
+                column[n * side + m] = parts[2 + k]
+                    .parse()
+                    .map_err(|_| "invalid WMM coefficient row".to_owned())?;
+            }
+        }
+        if epoch != 2025.0 || count != 90 {
+            return Err("incomplete WMM-2025 coefficient file".to_owned());
+        }
+        let scale = schmidt_table(12);
+        for column in values.iter_mut() {
+            for n in 0..side {
+                for m in 0..=n {
+                    column[n * side + m] *= scale[n][m];
+                }
+            }
+        }
+        let h_dot = values.pop().unwrap_or_default();
+        let g_dot = values.pop().unwrap_or_default();
+        let h = values.pop().unwrap_or_default();
+        let g = values.pop().unwrap_or_default();
+        Ok(Self {
+            epoch,
+            g,
+            h,
+            g_dot,
+            h_dot,
+        })
+    }
+
+    /// Evaluate the field at an inertial position in metres and Julian date.
+    pub fn field_inertial_tesla(
+        &self,
+        position_inertial_m: [f64; 3],
+        epoch_jd: f64,
+    ) -> Result<[f64; 3], String> {
+        if position_inertial_m.iter().any(|value| !value.is_finite()) || !epoch_jd.is_finite() {
+            return Err("position and epoch must be finite".to_owned());
+        }
+        let dt = decimal_year(epoch_jd) - self.epoch;
+        if !(0.0..5.0).contains(&dt) {
+            return Err("WMM2025 is valid from 2025-01-01 through 2029-12-31".to_owned());
+        }
+        let g: Vec<f64> = self.g.iter().zip(&self.g_dot).map(|(a, b)| a + dt * b).collect();
+        let h: Vec<f64> = self.h.iter().zip(&self.h_dot).map(|(a, b)| a + dt * b).collect();
+        evaluate(position_inertial_m, epoch_jd, &g, &h, 12).map_err(|error| error.to_string())
+    }
+}

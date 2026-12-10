@@ -2,7 +2,7 @@
 
 ADCS sensors model noisy, biased, and misaligned measurements. For a vector sensor, a common model is
 
-$$\tilde{\mathbf{y}} = \mathbf{C}_{s \leftarrow b} \, \mathbf{y}_{\text{true}} + \mathbf{b} + \boldsymbol{\eta}, \quad \boldsymbol{\eta} \sim \mathcal{N}(\mathbf{0}, \mathbf{R}).$$
+$$\tilde{\mathbf{y}} = \mathbf{R}_{\mathcal S \leftarrow \mathcal B} \, \mathbf{y}_{\text{true}} + \mathbf{b} + \boldsymbol{\eta}, \quad \boldsymbol{\eta} \sim \mathcal{N}(\mathbf{0}, \boldsymbol{\Sigma}).$$
 
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.
@@ -13,7 +13,7 @@ The `bias` argument of a sensor is a constant vector or a
 [bias model](../bias/index.md): `Bias`, `FixedBias`, `LinearDrift`,
 `RandomWalkBias` or `ScaleFactorError`. With a model the reading is
 
-$$\tilde{\mathbf{y}} = \operatorname{sat}\!\left((\mathbf{1} + \mathbf{f}) \odot \mathbf{C}_{s \leftarrow b} \, \mathbf{y}_{\text{true}} + \mathbf{b}(t) + \boldsymbol{\eta}\right),$$
+$$\tilde{\mathbf{y}} = \operatorname{sat}\!\left((\mathbf{1} + \mathbf{f}) \odot \mathbf{R}_{\mathcal S \leftarrow \mathcal B} \, \mathbf{y}_{\text{true}} + \mathbf{b}(t) + \boldsymbol{\eta}\right),$$
 
 where $\mathbf{f}$ is the scale-factor error and $\mathbf{b}(t)$ drifts and
 random-walks as the model says. This works the same on the Python, C++ and
@@ -37,10 +37,6 @@ Rust backends.
 
 ```{eval-rst}
 .. cpp:namespace:: omni::hardware::sensors
-
-.. cpp:class:: Sensor
-
-   Base sensor interface with sampling rate, misalignment, bias, and noise parameters.
 
 .. cpp:class:: Accelerometer
 
@@ -81,9 +77,9 @@ Rust backends.
 :sync: rust
 
 ```{eval-rst}
-.. describe:: trait Sensor
+.. describe:: struct Sensor
 
-   Base sensor interface with sampling rate, misalignment, bias, and noise parameters.
+   Common three-axis sensor configuration: mounting position and orientation, misalignment, saturation limit, noise covariance, bias and bias model.
 
 .. describe:: struct Accelerometer
 

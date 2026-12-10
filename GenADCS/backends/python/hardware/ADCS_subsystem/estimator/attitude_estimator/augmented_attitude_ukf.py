@@ -35,7 +35,73 @@ from .base import AttitudeEstimator
 
 
 class _AugmentedUKFBase(AttitudeEstimator):
-    """Shared configuration and validation for augmented UKF and SRUKF estimators."""
+    """Shared configuration and validation for augmented UKF and SRUKF estimators.
+
+    The state layout and the meaning of each argument match
+    ``AugmentedAttitudeMEKF``; ``alpha``, ``beta`` and ``kappa`` set the
+    sigma points.
+
+    Args:
+        quaternion: Initial attitude estimate, a Hamilton quaternion (scalar
+            first) that maps inertial vectors into the body frame, q_B←I.
+            It is normalized on input.
+        rate: Initial body angular rate estimate [rad/s], body frame.
+        covariance: Initial ``N x N`` error covariance. The first six rows and
+            columns are the body-frame attitude error [rad^2] and the rate
+            error [(rad/s)^2]; the augmented blocks follow in the order listed
+            above, each in the squared units of its state. At simulation time
+            ``N`` must equal 6 plus the size of every enabled block.
+        acceleration_psd: Spectral density of the white angular acceleration
+            that drives the rate between samples [rad^2/s^3]. A scalar or a
+            symmetric 3x3 matrix; a scalar ``s`` means ``s * I``.
+        sensor_bias_psd: Random-walk spectral density of the sensor-bias
+            states, in (bias unit)^2/s, where each bias has the unit of its
+            sensor's reading (for example rad/s for a gyroscope). A scalar,
+            a vector with one entry per bias state, or a matrix whose diagonal
+            is used. Default 0.
+        initial_sensor_bias: Initial bias estimates for every sensor built
+            with ``estimate_bias=True``, in the order of the subsystem's
+            sensor list: 3 values for a gyroscope or magnetometer, 1 for a
+            coarse Sun sensor, 2 for a fine Sun or Earth sensor. Default:
+            zeros.
+        estimate_inertia: Add the six inertia parameters
+            ``[Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]`` to the state. Default False.
+        initial_inertia: Initial inertia estimate [kg m^2], a symmetric 3x3
+            matrix or the 6-vector above. Required when
+            ``estimate_inertia=True`` (a ``ValueError`` is raised otherwise).
+        inertia_psd: Random-walk spectral density of the inertia parameters
+            [(kg m^2)^2/s]: a scalar, a 6-vector, or a 6x6 matrix whose
+            diagonal is used. Default 0.
+        estimate_residual_dipole: Add a body-frame residual magnetic dipole to
+            the state. Default False.
+        initial_residual_dipole: Initial dipole estimate [A m^2], body frame.
+            Default: zeros.
+        residual_dipole_psd: Random-walk spectral density of the dipole
+            [(A m^2)^2/s]: a scalar, a 3-vector, or a 3x3 matrix whose
+            diagonal is used. Default 0.
+        estimate_external_torque: Add a body-frame external disturbance torque
+            to the state. Default False.
+        initial_external_torque: Initial torque estimate [N m], body frame.
+            Default: zeros.
+        external_torque_psd: Random-walk spectral density of the torque
+            [(N m)^2/s]: a scalar, a 3-vector, or a 3x3 matrix whose diagonal
+            is used. Default 0.
+        inertia: Known inertia matrix [kg m^2], a symmetric 3x3 matrix, used
+            in Euler's equations when an inertia, dipole or torque block is
+            enabled and the inertia itself is not estimated. Default None:
+            the simulation passes the spacecraft's own inertia (the identity
+            if none is given). Unused when no dynamics block is enabled,
+            because the rate is then propagated as constant.
+        alpha: Spread of the sigma points in the scaled unscented
+            transform; must be positive. Default 1.0.
+        beta: Prior-distribution parameter of the scaled unscented transform
+            (2 is optimal for a Gaussian prior). Default 2.0.
+        kappa: Secondary scaling parameter of the scaled unscented transform.
+            Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
+            ``n`` is the size of the error state.
+        record: Names of extra diagnostic fields to record (see
+            ``DIAGNOSTIC_FIELDS``). Default: none.
+    """
 
     COVARIANCE_SIZE = None
     DIAGNOSTIC_FIELDS = AttitudeEstimator.DIAGNOSTIC_FIELDS | frozenset(
@@ -263,6 +329,18 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     2. Symmetric inertia parameters ``[Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]``
     3. Residual magnetic dipole ``[mx, my, mz]`` in body frame [A m^2]
     4. External disturbance torque ``[tx, ty, tz]`` in body frame [N m]
+
+    The constructor takes the same arguments as ``AugmentedAttitudeMEKF``
+    (see its Args), plus the sigma-point parameters below.
+
+    Args:
+        alpha: Spread of the sigma points in the scaled unscented
+            transform; must be positive. Default 1.0.
+        beta: Prior-distribution parameter of the scaled unscented transform
+            (2 is optimal for a Gaussian prior). Default 2.0.
+        kappa: Secondary scaling parameter of the scaled unscented transform.
+            Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
+            ``n`` is the size of the error state.
     """
 
 

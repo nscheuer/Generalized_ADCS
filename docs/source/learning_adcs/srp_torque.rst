@@ -6,11 +6,12 @@ SRP Torque
    <img class="adcs-video" src="../_static/learning_adcs/disturbance_torques/srp_eclipse.gif" alt="A 3U CubeSat flies from sunlight into Earth&#x27;s shadow in the GenADCS 3-D viewer." style="width:80%;">
 
 Solar radiation pressure (SRP) is the push from sunlight on a spacecraft's
-surfaces. This example follows a 3U spacecraft at 500 km from sunlight into
-eclipse. The torque is small, a few nN m, and it switches off in Earth's
+surfaces. This example follows a 3U spacecraft on a circular, equatorial
+(:math:`i = 0°`) 500 km orbit from sunlight into eclipse. The torque is
+small, a few nN·m, and it switches off in Earth's
 shadow.
 
-For each sunlit face, GenADCS applies the force
+For each sunlit face, GenADCS applies the force [1]_
 
 .. math::
 
@@ -18,16 +19,20 @@ For each sunlit face, GenADCS applies the force
    \left[ (\eta_a + \eta_d)\,\hat{\mathbf s}
         + \left(2\eta_s\cos\theta + \tfrac23 \eta_d\right) \hat{\mathbf n} \right]
 
-at the face center, where :math:`P \approx 4.5\ \mu\mathrm{Pa}` is the solar
-pressure at 1 AU scaled by distance and by the illuminated fraction of the
-Sun's disk, :math:`\hat{\mathbf s}` points toward the Sun,
+at the face center, where
+:math:`P = P_0\,(1\ \mathrm{AU}/d)^2 f` is the solar pressure, with
+:math:`P_0 = \Phi/c \approx 4.54\ \mu\mathrm{Pa}`
+(:math:`\Phi = 1361\ \mathrm{W\,m^{-2}}`), :math:`d` the Sun distance and
+:math:`f \in [0, 1]` the illuminated fraction of the solar disk,
+:math:`\hat{\mathbf s}` points toward the Sun,
 :math:`\hat{\mathbf n}` is the face normal, :math:`\cos\theta =
 \hat{\mathbf n}\cdot\hat{\mathbf s}`, and :math:`\eta_s`, :math:`\eta_d`, and
 :math:`\eta_a` are the specular, diffuse, and absorbed fractions of the light.
 The torque sums each moment arm crossed with its face force. See
 :doc:`../backends/dynamics/srp_model`.
 
-The 10 × 10 × 30 cm body holds a fixed inertial attitude at the start, with
+The spacecraft is an idealized 3U, modeled as a 10 × 10 × 30 cm, 4 kg
+uniform box. It holds a fixed inertial attitude at the start, with
 its center of mass 2 cm from the geometric center along the long axis. SRP is
 its only torque. The DE421 ephemeris gives the Sun's position, and the same
 model gives the eclipse state.
@@ -70,9 +75,10 @@ External torque
 
 The script records the SRP torque and the illuminated fraction
 (``ResultsFormat(solar_radiation_torque=True, eclipse_state=True)``). In
-sunlight, the torque magnitude stays between 4.24 and 4.37 nN m. The
+sunlight, the torque magnitude stays between 4.24 and 4.37 nN·m. The
 spacecraft leaves full sunlight after 1010 s, crosses the penumbra (the
-partial shadow) in less than 20 s, and is in full shadow by 1030 s
+partial shadow) in about 10 s, between the samples at 1010 s and 1030 s, and
+is in full shadow by 1030 s
 (17.2 min), where the torque is zero.
 
 .. code-block:: python
@@ -97,3 +103,9 @@ partial shadow) in less than 20 s, and is in full shadow by 1030 s
       run = result.satellites["sat_000"]
       sunlit = run.eclipse_state[:, 0] == 1.0
       srp_torque = run.solar_radiation_torque   # N m, body frame
+
+In a polar or sun-synchronous orbit the fraction of each orbit spent in
+eclipse differs, and changes with the season.
+
+.. [1] F. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft
+   Attitude Determination and Control*, Springer, 2014, Ch. 3.

@@ -135,9 +135,25 @@ void test_vector_and_two_vector_goals() {
 
   const Eigen::Vector3d inertial_vec(0.0, 1.0, 0.0);
   const Eigen::Vector3d body_axis(0.0, 0.0, 1.0);
+  // Default: unconstrained roll (2-DOF shortest-arc).
+  goals::VectorGoal vgoal_free(inertial_vec, body_axis);
+  const auto [q_free, w_free] = vgoal_free.reference(state, 2460000.5);
+  CHECK(q_free.has_value() && w_free.has_value());
+  CHECK(std::abs(q_free->norm() - 1.0) < 1e-12);
+  CHECK(w_free->norm() < 1e-12);
+  const Eigen::Matrix3d dcm_free = rot::quaternion_to_dcm(*q_free);
+  CHECK((dcm_free * inertial_vec - body_axis).norm() < 1e-12);
+  // Parallel-to-X inertial vector succeeds when roll is unconstrained.
+  goals::VectorGoal vgoal_x(Eigen::Vector3d(1.0, 0.0, 0.0));
+  const auto [qx, wx] = vgoal_x.reference(state, 2460000.5);
+  CHECK((rot::quaternion_to_dcm(*qx) * Eigen::Vector3d(1.0, 0.0, 0.0) -
+         Eigen::Vector3d(0.0, 0.0, 1.0))
+            .norm() < 1e-12);
+
+  // Constrained roll (3-DOF triad).
   goals::VectorGoal vgoal(inertial_vec, body_axis,
                           Eigen::Vector3d(1.0, 0.0, 0.0),
-                          Eigen::Vector3d(1.0, 0.0, 0.0));
+                          Eigen::Vector3d(1.0, 0.0, 0.0), true);
   const auto [q, w] = vgoal.reference(state, 2460000.5);
   CHECK(q.has_value());
   CHECK(w.has_value());
@@ -150,13 +166,13 @@ void test_vector_and_two_vector_goals() {
     goals::VectorGoal(Eigen::Vector3d(1.0, 0.0, 0.0),
                       Eigen::Vector3d(0.0, 0.0, 1.0),
                       Eigen::Vector3d(-2.0, 0.0, 0.0),
-                      Eigen::Vector3d(1.0, 0.0, 0.0));
+                      Eigen::Vector3d(1.0, 0.0, 0.0), true);
   });
   expect_invalid_argument([]() {
     goals::VectorGoal(Eigen::Vector3d(0.0, 1.0, 0.0),
                       Eigen::Vector3d(0.0, 0.0, 1.0),
                       Eigen::Vector3d(1.0, 0.0, 0.0),
-                      Eigen::Vector3d(0.0, 0.0, 5.0));
+                      Eigen::Vector3d(0.0, 0.0, 5.0), true);
   });
 
   Eigen::Matrix<double, 2, 3> inertial_pair;
@@ -197,12 +213,20 @@ void test_orbit_goals() {
     CHECK(std::abs(q->norm() - 1.0) < 1e-12);
     const Eigen::Matrix3d dcm = rot::quaternion_to_dcm(*q);
     CHECK((dcm.row(2).transpose() + r_hat).norm() < 1e-12);
-    CHECK((dcm.row(0).transpose() - v_hat).norm() < 1e-12);
     const double r = state.segment<3>(7).norm();
     const double omega_orbit = std::sqrt(runtime.mu / (r * r * r));
     CHECK(std::abs(w->norm() - omega_orbit) < 1e-9);
+    CHECK(std::abs((*w)[2]) < 1e-12);
+
+    goals::NadirGoal nadir_roll(std::nullopt, true);
+    const auto [qr, wr] = nadir_roll.reference(state, epoch_jd, runtime);
+    CHECK(qr.has_value() && wr.has_value());
+    const Eigen::Matrix3d dcm_r = rot::quaternion_to_dcm(*qr);
+    CHECK((dcm_r.row(2).transpose() + r_hat).norm() < 1e-12);
+    CHECK((dcm_r.row(0).transpose() - v_hat).norm() < 1e-12);
+    CHECK(std::abs(wr->norm() - omega_orbit) < 1e-9);
     // Body +Y is (-radial) x tangent = -orbit_normal, so orbit rotation is -Y.
-    CHECK(std::abs((*w)[1] + omega_orbit) < 1e-9);
+    CHECK(std::abs((*wr)[1] + omega_orbit) < 1e-9);
   }
   {
     goals::ZenithGoal zenith;

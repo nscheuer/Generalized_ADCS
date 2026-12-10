@@ -10,4 +10,4 @@ This document lists the Maintainers of the Project. Maintainers may be added onc
 
 ---
 
-Community Release: 1.0.0
+Community Release: 0.3.0

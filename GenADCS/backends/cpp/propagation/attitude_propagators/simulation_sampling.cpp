@@ -125,12 +125,14 @@ SimulationSampler::SimulationSampler(
       aug_estimate_ = {estimate_.quaternion, estimate_.rate,
                        aug_config_.aug_state, estimate_.covariance};
       if (aug_config_.aug_meta[3] == 1 && runtime_.magnetic_kind != 0 &&
-          !runtime_.igrf && !runtime_.chaos) {
+          !runtime_.igrf && !runtime_.chaos && !runtime_.wmm) {
         if (runtime_.magnetic_kind == 1) {
           runtime_.igrf = std::make_unique<omni::environment::IGRF14>();
         } else if (runtime_.magnetic_kind == 2) {
           runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(
               runtime_.magnetic_include_static);
+        } else if (runtime_.magnetic_kind == 3) {
+          runtime_.wmm = std::make_unique<omni::environment::WMM>();
         }
       }
     }
@@ -252,6 +254,8 @@ void SimulationSampler::sample(const Vector &state, double time,
     field = runtime_.igrf->field_inertial_tesla(pos, jd);
   else if (runtime_.chaos)
     field = runtime_.chaos->field_inertial_tesla(pos, jd);
+  else if (runtime_.wmm)
+    field = runtime_.wmm->field_inertial_tesla(pos, jd);
   if (runtime_.ephemeris)
     sun = 1000.0 * runtime_.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(jd)) -

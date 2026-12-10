@@ -1,8 +1,9 @@
 """Coarse Sun sensor: a photodiode reading as the spacecraft turns and passes through eclipse.
 
-A 4 kg 3U CubeSat in a 500 km equatorial-plane orbit carries one coarse Sun
-sensor looking along body +z. The spacecraft starts with the sensor pointed
-straight at the Sun and turns about body x once every 40 minutes, so the
+A 4 kg 3U CubeSat in a 500 km orbit whose plane contains the Sun direction
+(inclination 160 deg, beta = 0) carries one coarse Sun sensor looking along
+body +z. The spacecraft starts with the sensor pointed straight at the Sun
+and turns about body x once every 40 minutes, so the
 angle between the sensor and the Sun sweeps from 0 to 180 deg and back. The
 orbit passes through Earth's shadow, where the sensor has no reading.
 
@@ -63,14 +64,7 @@ sensor_settings = dict(
     bias=0.0,
     fov_half_angle=np.deg2rad(90.0),
 )
-if lesson.backend == "C":
-    # 0.3.0's automatic conversion of a Python CoarseSunSensor for the C backend
-    # passes its arguments in the wrong order, so build the C++ sensor directly.
-    from GenADCS.backends.cpp.hardware.ADCS_subsystem.sensors import CoarseSunSensor as CppCoarseSunSensor
-
-    sun_sensor = CppCoarseSunSensor(*sensor_settings.values())
-else:
-    sun_sensor = CoarseSunSensor(**sensor_settings)
+sun_sensor = CoarseSunSensor(**sensor_settings)
 satellite = Satellite(
     geometry=SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=[]),
     adcs=ADCSSubsystem(sensors=[sun_sensor], N=1),
@@ -116,6 +110,9 @@ facing = lit & (angle < 90.0)
 print(f"sunlit samples with the Sun in front of the sensor: {np.count_nonzero(facing)}, "
       f"behind it (reading 0): {np.count_nonzero(lit & (angle >= 90.0))}")
 print(f"reading - clean std (Sun in front): {np.std(reading[facing] - clean[facing]):.4f}")
+behind = lit & (angle >= 90.0)
+if behind.any():
+    print(f"mean reading with the Sun behind (noise clipped at 0): {np.mean(reading[behind]):.4f}")
 
 fig, axes = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
 axes[0].plot(t_min, reading, color="#e6a700", linewidth=1, label="sensor reading")
@@ -139,7 +136,7 @@ yaw = np.degrees(np.arctan2(-sun_direction[1], -sun_direction[0])) + 12.0
 pitch = np.degrees(np.arcsin(-sun_direction[2]))
 lesson.replay(result, "coarse_sun_sensor", ephem=environment.ephemeris, duration_s=5.0,
               overlays={"hardware_sensor_coarsesunsensor0": True,
-                        "vector_@boresight:boresight": False}, model="icecube", supersample=1,
+                        "vector_@boresight:boresight": False}, model="icecube", night_vision=False, supersample=1,
               fps=10.0, width=960, height=540, quality="balanced",
               keys=[CameraKey(at=0.0, mode="orbit", frame="inertial", dist_m=1.5, yaw_deg=yaw, pitch_deg=pitch)])
 

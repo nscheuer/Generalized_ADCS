@@ -68,8 +68,8 @@ def simulate(
     subsystem tick and position in ``satellite.adcs.sensors``; adaptive solver
     substeps and result recording frequency do not advance its random stream.
 
-    ``backend`` is ``"Python"``, ``"C"`` (also ``"cpp"`` or ``"C++"``) or
-    ``"Rust"``, in any letter case.
+    ``backend`` is ``"Python"``, ``"C"`` (or ``"cpp"``) or ``"Rust"`` (or
+    ``"rust"``); names are case-sensitive.
     """
     backend = normalize_backend(backend)
     validate_simulation_config(satellite, backend)

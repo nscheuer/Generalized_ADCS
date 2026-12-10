@@ -1,4 +1,4 @@
-"""Magnetorquers: a 3U CubeSat detumbles with B-dot control in one orbit.
+"""Magnetorquers: a 3U CubeSat detumbles with B-dot control over 90 minutes.
 
 A 4 kg 3U CubeSat spinning at 0.08 rad/s (4.6 deg/s) has three magnetorquers
 and a magnetometer. A B-dot controller commands a dipole that opposes the
@@ -114,7 +114,8 @@ fig, _ = plot(
     figure_kwargs={"figsize": (9, 6)},
 )
 lesson.figure(fig, "magnetorquer_rates")
-lesson.replay(result, "magnetorquer", ephem=environment.ephemeris, duration_s=5.0, t_end=1_800.0,
+# 10 s of simulated time per frame (about 46 deg of the initial spin), so the spin does not alias.
+lesson.replay(result, "magnetorquer", ephem=environment.ephemeris, duration_s=18.0, t_end=1_800.0,
               overlays={"hardware_actuators_mtq": True,
                         "vector_@boresight:boresight": False}, model="icecube", supersample=1,
               fps=10.0, width=960, height=540, quality="balanced",

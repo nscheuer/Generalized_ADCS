@@ -1,14 +1,18 @@
-"""Backend names accepted by ``simulate(..., backend=...)``, in any letter case."""
+"""Backend names accepted by ``simulate(..., backend=...)``.
+
+Names are case-sensitive: ``"Python"``, ``"C"`` (or ``"cpp"``) and ``"Rust"``
+(or ``"rust"``), the same set ``simulate()`` has always accepted.
+"""
 
 from __future__ import annotations
 
 BACKENDS = ("Python", "C", "Rust")
 
-_ALIASES = {
-    "python": "Python",
-    "c": "C",
+_ACCEPTED = {
+    "Python": "Python",
+    "C": "C",
     "cpp": "C",
-    "c++": "C",
+    "Rust": "Rust",
     "rust": "Rust",
 }
 
@@ -16,12 +20,13 @@ _ALIASES = {
 def normalize_backend(name: str) -> str:
     """Return the canonical backend name (``"Python"``, ``"C"`` or ``"Rust"``).
 
-    Letter case is ignored, and ``"cpp"`` and ``"C++"`` mean the C++ backend::
+    Only the exact names are accepted; ``"cpp"`` maps to ``"C"`` and
+    ``"rust"`` to ``"Rust"``::
 
-        normalize_backend("python")  # "Python"
-        normalize_backend("CPP")     # "C"
+        normalize_backend("cpp")     # "C"
+        normalize_backend("python")  # ValueError
     """
-    canonical = _ALIASES.get(str(name).strip().lower())
+    canonical = _ACCEPTED.get(name) if isinstance(name, str) else None
     if canonical is None:
-        raise ValueError(f"unknown backend {name!r}; choose Python, C (also cpp or C++) or Rust, in any letter case")
+        raise ValueError(f"unknown backend {name!r}; choose 'Python', 'C' (or 'cpp') or 'Rust' (or 'rust')")
     return canonical
