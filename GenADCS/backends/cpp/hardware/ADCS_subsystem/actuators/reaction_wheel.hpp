@@ -24,6 +24,10 @@ struct ReactionWheel {
   double bias;
   bool enabled;
 };
+
+/// Unit spin axis of a wheel orientation; throws if it is zero or not finite.
+ReactionWheel::Vector3
+reaction_wheel_axis(const ReactionWheel::Vector3 &orientation);
 } // namespace omni::hardware
 
 #endif

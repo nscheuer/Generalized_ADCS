@@ -103,10 +103,24 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 .. cpp:class:: AttitudeSequentialUKF
 
    Sequential Unscented Kalman Filter for attitude estimation.
+   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   sensor update adds to its noise covariance ``R`` the covariance of the
+   angle curvature that the sigma points cannot see, computed from the prior
+   (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
+   power of the prior width and has no tuning parameter. It never reaches
+   exactly zero: with a 1 mrad sensor it is below 1% of ``R`` for a prior
+   under about 0.01 rad.
 
 .. cpp:class:: AttitudeSequentialSRUKF
 
    Sequential Square-Root Unscented Kalman Filter for attitude estimation.
+   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   sensor update adds to its noise covariance ``R`` the covariance of the
+   angle curvature that the sigma points cannot see, computed from the prior
+   (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
+   power of the prior width and has no tuning parameter. It never reaches
+   exactly zero: with a 1 mrad sensor it is below 1% of ``R`` for a prior
+   under about 0.01 rad.
 
 .. cpp:class:: AugmentedAttitudeMEKF
 
@@ -154,10 +168,24 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 .. describe:: struct AttitudeSequentialUKF
 
    Sequential Unscented Kalman Filter for attitude estimation.
+   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   sensor update adds to its noise covariance ``R`` the covariance of the
+   angle curvature that the sigma points cannot see, computed from the prior
+   (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
+   power of the prior width and has no tuning parameter. It never reaches
+   exactly zero: with a 1 mrad sensor it is below 1% of ``R`` for a prior
+   under about 0.01 rad.
 
 .. describe:: struct AttitudeSequentialSRUKF
 
    Sequential Square-Root Unscented Kalman Filter for attitude estimation.
+   With ``fine_sensor_underweighting`` on (default off), a fine Sun or Earth
+   sensor update adds to its noise covariance ``R`` the covariance of the
+   angle curvature that the sigma points cannot see, computed from the prior
+   (the cross terms of ``(1/2) tr(H_a P H_b P)``). It scales with the fourth
+   power of the prior width and has no tuning parameter. It never reaches
+   exactly zero: with a 1 mrad sensor it is below 1% of ``R`` for a prior
+   under about 0.01 rad.
 
 .. describe:: struct AugmentedAttitudeMEKF
 

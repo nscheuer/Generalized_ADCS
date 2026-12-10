@@ -85,20 +85,38 @@ def _reduce_estimator(value):
     return (_restore_estimator, (type(value), *value.prepare(), value.record))
 
 
-def _restore_ukf(q, w, p, a, alpha, beta, kappa, record):
-    return AttitudeSequentialUKF(q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record)
+def _restore_ukf(q, w, p, a, alpha, beta, kappa, record, fine_sensor_underweighting):
+    return AttitudeSequentialUKF(
+        q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record,
+        fine_sensor_underweighting=fine_sensor_underweighting,
+    )
 
 
 def _reduce_ukf(value):
-    return (_restore_ukf, (*value.prepare(), value.alpha, value.beta, value.kappa, value.record))
+    return (
+        _restore_ukf,
+        (
+            *value.prepare(), value.alpha, value.beta, value.kappa, value.record,
+            value.fine_sensor_underweighting,
+        ),
+    )
 
 
-def _restore_srukf(q, w, p, a, alpha, beta, kappa, record):
-    return AttitudeSequentialSRUKF(q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record)
+def _restore_srukf(q, w, p, a, alpha, beta, kappa, record, fine_sensor_underweighting):
+    return AttitudeSequentialSRUKF(
+        q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record,
+        fine_sensor_underweighting=fine_sensor_underweighting,
+    )
 
 
 def _reduce_srukf(value):
-    return (_restore_srukf, (*value.prepare(), value.alpha, value.beta, value.kappa, value.record))
+    return (
+        _restore_srukf,
+        (
+            *value.prepare(), value.alpha, value.beta, value.kappa, value.record,
+            value.fine_sensor_underweighting,
+        ),
+    )
 
 
 def _restore_batched_ukf(q, w, p, a, alpha, beta, kappa, record):

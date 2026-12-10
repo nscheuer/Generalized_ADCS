@@ -172,6 +172,8 @@ dependencies = [
 name = "adcs-omni-rust-state"
 version = "0.1.0"
 dependencies = [
+ "adcs-omni-rust-ephemeris",
+ "adcs-omni-rust-math",
  "pyo3",
 ]
 

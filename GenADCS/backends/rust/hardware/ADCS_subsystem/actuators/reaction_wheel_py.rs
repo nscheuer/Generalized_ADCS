@@ -91,7 +91,8 @@ impl ReactionWheel {
 
     #[setter]
     fn set_rotational_inertia(&mut self, value: f64) -> PyResult<()> {
-        validate_wheel_scalar(value)?;
+        validate_wheel_limit(value, "rotational_inertia must be finite and positive")
+            .map_err(PyValueError::new_err)?;
         self.rotational_inertia = value;
         self.native.rotational_inertia = value;
         Ok(())
@@ -104,7 +105,8 @@ impl ReactionWheel {
 
     #[setter]
     fn set_max_torque(&mut self, value: f64) -> PyResult<()> {
-        validate_wheel_scalar(value)?;
+        validate_wheel_limit(value, "max_torque must be finite and positive")
+            .map_err(PyValueError::new_err)?;
         self.max_torque = value;
         self.native.max_torque = value;
         Ok(())
@@ -117,7 +119,8 @@ impl ReactionWheel {
 
     #[setter]
     fn set_max_momentum(&mut self, value: f64) -> PyResult<()> {
-        validate_wheel_scalar(value)?;
+        validate_wheel_limit(value, "max_momentum must be finite and positive")
+            .map_err(PyValueError::new_err)?;
         self.max_momentum = value;
         self.native.max_momentum = value;
         Ok(())
@@ -202,4 +205,20 @@ fn python_vector(py: Python<'_>, value: &PyObject) -> PyResult<Vec<f64>> {
         ));
     }
     Ok(values)
+}
+
+/// Python entry point for [`reaction_wheel_axis`].
+#[pyfunction]
+#[pyo3(name = "reaction_wheel_axis")]
+fn reaction_wheel_axis_py(py: Python<'_>, orientation: PyObject) -> PyResult<[f64; 3]> {
+    let message = "reaction wheel orientation must be a nonzero finite vector";
+    let values: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (orientation,))?
+        .call_method1("astype", ("float64",))?
+        .call_method0("ravel")?
+        .call_method0("tolist")?
+        .extract()?;
+    let axis: [f64; 3] = values.try_into().map_err(|_| PyValueError::new_err(message))?;
+    reaction_wheel_axis(axis).map_err(PyValueError::new_err)
 }

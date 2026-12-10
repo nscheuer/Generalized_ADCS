@@ -274,3 +274,20 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
         p = reset @ p @ reset.T
         p = 0.5 * (p + p.T)
     return q, w, p
+
+
+@njit(cache=True)
+def update_one(q, w, p, readings, config, references, full, index, flags=0, diagnostics=None):
+    """Apply direction sensor ``index`` alone (if enabled, finite and a direction sensor).
+
+    The MEKF and EKF call this from their single sensor loop, so magnetometer,
+    Sun and Earth updates interleave with gyro and tracker updates in
+    sensor-list order, as on C++ and Rust.
+    """
+    enabled = np.zeros_like(config[8])
+    enabled[index] = config[8][index]
+    single = (
+        config[0], config[1], config[2], config[3], config[4], config[5],
+        config[6], config[7], enabled, config[9], config[10], config[11],
+    )
+    return update(q, w, p, readings, single, references, full, flags, diagnostics)

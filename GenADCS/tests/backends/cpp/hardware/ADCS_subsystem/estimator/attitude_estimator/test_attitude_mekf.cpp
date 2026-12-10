@@ -4,8 +4,74 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 using namespace omni::hardware::estimator;
+
+namespace {
+// One tick with sensors listed gyro, star tracker, magnetometer and a prior
+// 0.1 rad off. Expected values come from an independent numpy MEKF/EKF built
+// from the textbook equations (analytic Jacobians, one Joseph update per
+// sensor in list order). Applying the magnetometer first instead moves the
+// estimate by 1.28e-3 rad, so the tolerances below separate the two orders.
+// Readings are packed by sensor kind: gyro [0:3], magnetometer [3:6],
+// tracker [6:10].
+std::vector<Sensor> list_order_sensors() {
+  Sensor gyro;
+  gyro.code = 0;
+  gyro.orientation = Eigen::Vector4d(std::cos(0.05), std::sin(0.05), 0, 0);
+  gyro.bias = Eigen::Vector3d(0.001, -0.002, 0.0005);
+  gyro.noise_cholesky = Eigen::Vector3d(1e-3, 1.5e-3, 2e-3).asDiagonal();
+  gyro.offset = 0;
+  Sensor tracker;
+  tracker.code = 2;
+  tracker.orientation = Eigen::Vector4d(std::cos(0.1), 0, std::sin(0.1), 0);
+  tracker.noise_cholesky = Eigen::Vector3d(2e-3, 2e-3, 3e-3).asDiagonal();
+  tracker.offset = 6;
+  Sensor mag;
+  mag.code = 1;
+  mag.orientation = Eigen::Vector4d(std::cos(0.15), 0, 0, std::sin(0.15));
+  mag.noise_cholesky = Eigen::Matrix3d::Identity() * 1e-3;
+  mag.reference = Eigen::Vector3d(0.6, -0.3, 0.74);
+  mag.saturation = 10.0;
+  mag.offset = 3;
+  return {gyro, tracker, mag};
+}
+Eigen::VectorXd list_order_readings() {
+  Eigen::VectorXd readings(10);
+  readings << 0.021, -0.03684179579068218, 0.04725520576449645,
+      0.6238788249633964, -0.04992839233550095, 0.7783844598918224,
+      0.9587113820413231, 0.17038712646171833, -0.00141304951309995,
+      0.2276811726331547;
+  return readings;
+}
+const Eigen::Vector4d kListOrderQ0(0.9376994914431197, 0.1815042670839172,
+                                   -0.12176030238400204, 0.2700931201289684);
+const Eigen::Vector3d kListOrderW0(0.022, -0.028, 0.052);
+void check_list_order_first_tick() {
+  Matrix6 p0 = Matrix6::Zero();
+  p0.diagonal() << 0.01, 0.01, 0.01, 1e-4, 1e-4, 1e-4;
+  const State state =
+      AttitudeMEKF::step({kListOrderQ0, kListOrderW0, p0},
+                         Eigen::Matrix3d::Identity() * 1e-6, 0.1,
+                         list_order_readings(), list_order_sensors());
+  const Eigen::Vector4d q(0.9537733885593509, 0.14681964920061444,
+                          -0.09712381102807098, 0.24357191795444239);
+  const Eigen::Vector3d w(0.020020532167276114, -0.02995319537412414,
+                          0.05008175236837428);
+  Eigen::Matrix<double, 6, 1> p_diag;
+  p_diag << 2.1109162445422693e-06, 1.0145536881124518e-06,
+      3.897561440027142e-06, 9.901078240346767e-07, 2.216935292532653e-06,
+      3.829884101670028e-06;
+  CHECK((state.quaternion - q).cwiseAbs().maxCoeff() < 1e-8);
+  CHECK((state.rate - w).cwiseAbs().maxCoeff() < 1e-10);
+  CHECK(((state.covariance.diagonal() - p_diag).array() / p_diag.array())
+            .abs()
+            .maxCoeff() < 1e-6);
+}
+} // namespace
+
 int main() {
+  check_list_order_first_tick();
   State state{Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d::Zero(),
               Matrix6::Identity()};
   auto predicted =

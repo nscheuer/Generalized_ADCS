@@ -9,6 +9,9 @@ from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
     EphemerisModel,
 )
+from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+
+KM_TO_M = 1000.0
 
 
 @dataclass(slots=True)
@@ -19,9 +22,10 @@ class OrbitalState:
     :type _position: np.ndarray | None
     :param _velocity: Cartesian velocity vector in m/s with shape ``(3,)``, or ``None``.
     :type _velocity: np.ndarray | None
-    :param julian_date: Epoch Julian date.
+    :param julian_date: Epoch Julian date (UTC).
     :type julian_date: float
-    :param ephemeris: Optional ephemeris model for celestial body queries.
+    :param ephemeris: Optional ephemeris model for celestial body queries. Its
+        ``position(body_id, epoch_jd)`` takes a TDB Julian date and returns km.
     :type ephemeris: EphemerisModel | None
     :param _keplerian_elements: Optional 6-tuple of Keplerian orbital elements.
     :type _keplerian_elements: tuple[float, float, float, float, float, float] | None
@@ -36,6 +40,9 @@ class OrbitalState:
         default_factory=lambda: cast(dict[str | int, np.ndarray], {}),
         init=False,
         repr=False,
+    )
+    _body_positions_source: tuple[float, EphemerisModel | None] | None = field(
+        default=None, init=False, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
@@ -153,32 +160,48 @@ class OrbitalState:
         return self._velocity
 
     def body_position(self, body: str | int) -> np.ndarray:
-        r"""Return the cached or ephemeris-computed position of a celestial body.
+        r"""Return the Earth-centered position of a celestial body at the state epoch.
 
-        :param body: Body name (``"sun"``, ``"earth"``, ``"moon"``) or integer NAIF ID.
+        The UTC ``julian_date`` is converted to TDB for the ephemeris query and
+        the ephemeris result is converted from km to meters. Results are cached
+        until ``julian_date`` or ``ephemeris`` changes.
+
+        :param body: Body name (``"sun"``, ``"earth"``, ``"moon"``) or integer body ID.
         :type body: str | int
         :return: Body position vector in meters with shape ``(3,)``.
         :rtype: np.ndarray
 
         """
+        source = self._body_positions_source
+        if (
+            source is None
+            or source[0] != self.julian_date
+            or source[1] is not self.ephemeris
+        ):
+            self._body_positions.clear()
+            self._body_positions_source = (self.julian_date, self.ephemeris)
         if body not in self._body_positions:
             if self.ephemeris is None:
                 raise ValueError("an ephemeris must be configured")
             body_ids = {"sun": BODY_SUN, "earth": BODY_EARTH, "moon": BODY_MOON}
             body_id = body_ids[body.lower()] if isinstance(body, str) else int(body)
-            self._body_positions[body] = self.ephemeris.position(
-                body_id, self.julian_date
+            self._body_positions[body] = KM_TO_M * np.asarray(
+                self.ephemeris.position(body_id, utc_jd_to_tdb_jd(self.julian_date)),
+                dtype=np.float64,
             )
         return self._body_positions[body]
 
     @property
     def sun_position(self) -> np.ndarray:
+        r"""Return the Earth-centered Sun position in meters."""
         return self.body_position("sun")
 
     @property
     def earth_position(self) -> np.ndarray:
+        r"""Return the Earth-centered Earth position in meters (zero)."""
         return self.body_position("earth")
 
     @property
     def moon_position(self) -> np.ndarray:
+        r"""Return the Earth-centered Moon position in meters."""
         return self.body_position("moon")

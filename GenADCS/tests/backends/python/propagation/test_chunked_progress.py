@@ -7,7 +7,13 @@ from GenADCS.backends.python import simulate
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.dynamics import ZonalForceModel
 from GenADCS.backends.python.environment import Environment
-from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    NoController,
+    Satellite,
+    SatelliteGeometry,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators import ReactionWheel
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
@@ -15,6 +21,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
     MRPFeedbackLinearized,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NoGoal, QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.helpers.input_output.resultsformat import ResultsFormat
 from GenADCS.backends.python.propagation import (
@@ -347,6 +354,82 @@ def test_coupled_dop853_progress_bar_output(capfd: pytest.CaptureFixture[str]) -
     assert "Compiling Numba kernels" in err
     assert "Running Python (Numba)" in err
     assert "8/8" in err
+
+
+_CONTROL_LOGS = (
+    "adcs_mode",
+    "adcs_goal",
+    "goal_attitude",
+    "feedforward_torque",
+    "feedforward_attitude",
+    "feedforward_rate",
+    "reference_torque",
+    "commanded_wheel_torque",
+)
+
+
+@pytest.mark.parametrize("solver_kind", ["split", "rk4", "dop853"])
+def test_progress_chunks_keep_held_control_logs(solver_kind: str) -> None:
+    """Control logs between ADCS ticks do not depend on progress_chunk_steps."""
+    env = Environment()
+    mu = env.planetary_body.gravitational_parameter
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.02, -0.01, 0.03])),
+        OrbitalState.from_cartesian(
+            [7_000_000.0, 0.0, 0.0], [0.0, np.sqrt(mu / 7e6), 0.0], 2461000.5
+        ),
+        internal=WheelMomentumState(wheel_momentum=np.zeros(3)),
+    )
+    wheels = [
+        ReactionWheel(
+            position=(0.0, 0.0, 0.0),
+            orientation=tuple(axis),
+            rotational_inertia=1e-4,
+            max_torque=0.05,
+            max_momentum=0.5,
+        )
+        for axis in np.eye(3)
+    ]
+    idle = ADCSMode(name="idle", goal=NoGoal(), controller=NoController())
+    point = ADCSMode(
+        name="point",
+        goal=QuaternionGoal(np.array([np.cos(0.3), 0.0, np.sin(0.3), 0.0])),
+        controller=AttitudeController(feedback=MRPFeedbackLinearized(0.5, 0.2)),
+    )
+    adcs = ADCSSubsystem(
+        reaction_wheels=wheels,
+        state_machine=ADCSStateMachine(
+            initial="idle", modes=[idle, point], timeline=[(1.0, "point")]
+        ),
+        N=4,
+    )
+    geom = SatelliteGeometry(mass=12.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
+    sat = Satellite(geom, adcs=adcs)
+    rf = ResultsFormat(N=1, **{name: True for name in _CONTROL_LOGS})
+
+    def run(**progress):
+        if solver_kind == "split":
+            solver = Solver(
+                orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.25)),
+                attitude=AttitudeSolver(RK4AttitudePropagator(0.25)),
+                tf=4.0,
+                **progress,
+            )
+        else:
+            propagator = (
+                CoupledRK4Propagator(0.25)
+                if solver_kind == "rk4"
+                else CoupledDOP853Propagator(0.25)
+            )
+            solver = CoupledSolver(propagator, tf=4.0, **progress)
+        return simulate(sat, env, DynamicsConfig(), state, solver, resultsformat=rf, seed=0)
+
+    base = run(progress=False)
+    logs = base.satellites["sat_000"].fields
+    assert np.isfinite(logs["reference_torque"][4:]).all()
+    for chunk_steps in (1, 7, 500):
+        chunked = run(progress=True, progress_chunk_steps=chunk_steps)
+        _assert_results_equal(base, chunked, _CONTROL_LOGS)
 
 
 @pytest.mark.parametrize("bad_chunk", [0, -5, True, False, 1.5])

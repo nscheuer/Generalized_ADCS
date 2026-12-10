@@ -64,7 +64,7 @@ GNSS::V6 GNSS::measure(const V &p, const V &v, bool with_bias,
   }
   if (with_noise) {
     const auto draw = omni::helpers::random::standard_normals(
-        seed, random_tick++, 0x40000000U, 6);
+        seed, random_tick++, random_stream, 6);
     for (std::size_t i = 0; i < 6; ++i) {
       for (std::size_t j = 0; j <= i; ++j) {
         result[i] += noise_cholesky[i][j] * draw[j];

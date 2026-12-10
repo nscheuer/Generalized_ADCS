@@ -8,6 +8,6 @@ build:
     python -m pip install --no-deps -e .
 
 test:
-    python -m pytest -n auto GenADCS/tests
+    NUMBA_DISABLE_JIT=1 python -m pytest -n auto GenADCS/tests
 
 all: build test

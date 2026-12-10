@@ -127,6 +127,14 @@ fn apply_adcs_mode_masks(
     apply_hw_mask(&adcs_sm_rt.mode_thruster_mask[idx], thruster_enabled);
 }
 
+/// Attitude and rate handed to the controller: the estimate when an estimator
+/// runs, the true state otherwise. A non-finite estimate is passed through as
+/// is, never replaced by the truth (as in the Python and C++ backends).
+pub(crate) fn controller_attitude(y: &[f64], estimate: Option<&[f64]>) -> ([f64; 4], [f64; 3]) {
+    let x = estimate.unwrap_or(y);
+    ([x[0], x[1], x[2], x[3]], [x[4], x[5], x[6]])
+}
+
 pub struct ControlLoopContext {
     pub has_obc: bool,
     pub obc_rt: OBCRuntime,
@@ -538,23 +546,7 @@ impl ControlLoopContext {
 
         self.scratch_ctrl.fill(f64::NAN);
 
-        let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
-            evaluate_goal(
-                self.active_adcs_goal as usize,
-                &self.adcs_sm_rt,
-                y,
-                jd,
-                self.mu,
-            )
-        } else {
-            ([f64::NAN; 4], [f64::NAN; 3])
-        };
-        if (self.ctrl_log_flags & 1) != 0 {
-            self.scratch_ctrl[0..4].copy_from_slice(&q_goal);
-        }
-        if (self.ctrl_log_flags & 2) != 0 {
-            self.scratch_ctrl[4..7].copy_from_slice(&w_goal);
-        }
+        let (q_goal, w_goal) = self.log_goal(y, jd);
 
         if self.has_ctrl {
             let ctrl_idx = if self.has_adcs_sm && self.active_adcs_mode >= 0 {
@@ -588,26 +580,10 @@ impl ControlLoopContext {
                 );
             }
 
-            let mut q_est = [y[0], y[1], y[2], y[3]];
-            let mut w_est = [y[4], y[5], y[6]];
-            if sampler.has_estimator() {
-                let est = sampler.estimate_slice();
-                if est.len() >= 7
-                    && est[0].is_finite()
-                    && est[1].is_finite()
-                    && est[2].is_finite()
-                    && est[3].is_finite()
-                {
-                    q_est = [est[0], est[1], est[2], est[3]];
-                }
-                if est.len() >= 7
-                    && est[4].is_finite()
-                    && est[5].is_finite()
-                    && est[6].is_finite()
-                {
-                    w_est = [est[4], est[5], est[6]];
-                }
-            }
+            let (q_est, w_est) = controller_attitude(
+                y,
+                sampler.has_estimator().then_some(sampler.estimate_slice()),
+            );
 
             let wheel_momenta = if y.len() > 13 { &y[13..] } else { &[] };
             let (tau_ff, q_ff, w_ff, tau_ref) = step_controller(
@@ -647,37 +623,49 @@ impl ControlLoopContext {
         Ok(())
     }
 
-    pub fn record(&mut self, sampled_this_step: bool) {
+    /// Goal of the active ADCS goal at the state `y`, written to the goal
+    /// log fields. NaN without a state machine or with no goal.
+    fn log_goal(&mut self, y: &[f64], jd: f64) -> ([f64; 4], [f64; 3]) {
+        let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
+            evaluate_goal(
+                self.active_adcs_goal as usize,
+                &self.adcs_sm_rt,
+                y,
+                jd,
+                self.mu,
+            )
+        } else {
+            ([f64::NAN; 4], [f64::NAN; 3])
+        };
+        if (self.ctrl_log_flags & 1) != 0 {
+            self.scratch_ctrl[0..4].copy_from_slice(&q_goal);
+        }
+        if (self.ctrl_log_flags & 2) != 0 {
+            self.scratch_ctrl[4..7].copy_from_slice(&w_goal);
+        }
+        (q_goal, w_goal)
+    }
+
+    /// Append one recorded row at time `t` and state `y`. Rows between ADCS
+    /// ticks hold the latest modes, feedforward, reference and commands
+    /// (zero-order hold), and the goal is evaluated at the row's state, as in
+    /// the Python and C++ backends.
+    pub fn record(&mut self, t: f64, y: &[f64]) {
         self.recorded_rows += 1;
         if self.has_obc || self.has_adcs_sm {
-            if sampled_this_step {
-                self.sm_trace.extend_from_slice(&self.scratch_sm);
-            } else {
-                self.sm_trace.extend_from_slice(&[-1, -1, -1]);
-            }
+            self.sm_trace.extend_from_slice(&self.scratch_sm);
+        }
+        if (self.ctrl_log_flags & 3) != 0 {
+            self.log_goal(y, self.epoch_jd + t / 86400.0);
         }
         if (self.ctrl_log_flags & 63) != 0 {
-            if sampled_this_step {
-                self.ctrl_log.extend_from_slice(&self.scratch_ctrl);
-            } else {
-                self.ctrl_log.extend_from_slice(&[f64::NAN; 20]);
-            }
+            self.ctrl_log.extend_from_slice(&self.scratch_ctrl);
         }
         if (self.ctrl_log_flags & 64) != 0 {
-            if sampled_this_step {
-                self.cmd_rw_log.extend_from_slice(&self.wheel_commands);
-            } else {
-                self.cmd_rw_log
-                    .resize(self.cmd_rw_log.len() + self.n_wheels, f64::NAN);
-            }
+            self.cmd_rw_log.extend_from_slice(&self.wheel_commands);
         }
         if (self.ctrl_log_flags & 128) != 0 {
-            if sampled_this_step {
-                self.cmd_mtq_log.extend_from_slice(&self.dipole_commands);
-            } else {
-                self.cmd_mtq_log
-                    .resize(self.cmd_mtq_log.len() + self.n_mtqs, f64::NAN);
-            }
+            self.cmd_mtq_log.extend_from_slice(&self.dipole_commands);
         }
     }
 }

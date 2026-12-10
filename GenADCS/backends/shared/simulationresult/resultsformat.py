@@ -63,6 +63,7 @@ class ResultsFormat:
     normalized_estimation_error_squared: bool = False
     measurement_residual: bool = False
     kalman_gain: bool = False
+    expected_reading_missing: bool = False
     obc_mode: bool = False
     adcs_mode: bool = False
     adcs_goal: bool = False

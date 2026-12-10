@@ -48,7 +48,7 @@ FineSunSensor::V2 FineSunSensor::measure(const V &sun, const Q &attitude,
   V2 draw{};
   if (with_noise) {
     const auto values = omni::helpers::random::standard_normals(
-        seed, random_tick++, 0x40000000U, 2);
+        seed, random_tick++, random_stream, 2);
     draw = {{values[0], values[1]}};
   }
   V2 applied = bias;

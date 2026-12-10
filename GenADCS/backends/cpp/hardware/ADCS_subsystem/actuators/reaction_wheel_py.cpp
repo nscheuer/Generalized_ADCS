@@ -23,6 +23,12 @@ struct BoundReactionWheel {
         name(std::move(n)) {}
 };
 
+void require_positive(double value, const char *name) {
+  if (!std::isfinite(value) || value <= 0.0) {
+    throw py::value_error(std::string(name) + " must be finite and positive");
+  }
+}
+
 bool same(const py::object &left, const py::object &right) {
   return py::module_::import("numpy")
       .attr("array_equal")(left, right)
@@ -63,12 +69,14 @@ void bind_reaction_wheel(py::module_ &module) {
             return self.native.rotational_inertia;
           },
           [](BoundReactionWheel &self, double value) {
+            require_positive(value, "rotational_inertia");
             self.native.rotational_inertia = value;
           })
       .def_property(
           "max_torque",
           [](const BoundReactionWheel &self) { return self.native.max_torque; },
           [](BoundReactionWheel &self, double value) {
+            require_positive(value, "max_torque");
             self.native.max_torque = value;
           })
       .def_property(
@@ -77,6 +85,7 @@ void bind_reaction_wheel(py::module_ &module) {
             return self.native.max_momentum;
           },
           [](BoundReactionWheel &self, double value) {
+            require_positive(value, "max_momentum");
             self.native.max_momentum = value;
           })
       .def_readwrite("misalignment", &BoundReactionWheel::misalignment)
@@ -117,4 +126,19 @@ void bind_reaction_wheel(py::module_ &module) {
                     (left.native.bias == right.native.bias) &&
                     (left.native.enabled == right.native.enabled);
            });
+  module.def(
+      "reaction_wheel_axis",
+      [](py::handle orientation) {
+        auto array = py::array_t<double, py::array::c_style |
+                                             py::array::forcecast>::ensure(
+            orientation);
+        if (!array || array.size() != 3) {
+          throw py::value_error(
+              "reaction wheel orientation must be a nonzero finite vector");
+        }
+        const double *values = array.data();
+        return hardware::reaction_wheel_axis(
+            {{values[0], values[1], values[2]}});
+      },
+      py::arg("orientation"));
 }

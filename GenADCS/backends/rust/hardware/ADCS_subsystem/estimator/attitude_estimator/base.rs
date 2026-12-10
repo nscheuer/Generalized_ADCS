@@ -3,7 +3,7 @@
 pub type Mat6 = [[f64; 6]; 6];
 pub type Mat3 = [[f64; 3]; 3];
 
-pub const DIAGNOSTIC_FIELDS: [&str; 10] = [
+pub const DIAGNOSTIC_FIELDS: [&str; 11] = [
     "estimated_attitude",
     "estimated_rate",
     "estimated_attitude_covariance",
@@ -14,6 +14,7 @@ pub const DIAGNOSTIC_FIELDS: [&str; 10] = [
     "normalized_estimation_error_squared",
     "measurement_residual",
     "kalman_gain",
+    "expected_reading_missing",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

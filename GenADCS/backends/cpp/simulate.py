@@ -87,11 +87,12 @@ def _to_cpp_estimator(estimator, est_mod):
             estimator.acceleration_psd, record=record,
         )
     if name in ("AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF"):
+        kwargs = dict(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
+        if name != "AttitudeBatchedUKF":
+            kwargs["fine_sensor_underweighting"] = estimator.fine_sensor_underweighting
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
-            estimator.acceleration_psd,
-            alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa,
-            record=record,
+            estimator.acceleration_psd, record=record, **kwargs,
         )
     if name in ("AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"):
         kwargs = dict(
@@ -190,7 +191,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             "estimated_residual_dipole", "estimated_external_torque",
             "measurement_innovation", "measurement_innovation_covariance",
             "normalized_innovation_squared", "normalized_estimation_error_squared",
-            "measurement_residual", "kalman_gain",
+            "measurement_residual", "kalman_gain", "expected_reading_missing",
             "obc_mode", "adcs_mode", "adcs_goal",
             "goal_attitude", "goal_rate",
             "feedforward_torque", "feedforward_attitude", "feedforward_rate",
