@@ -282,8 +282,10 @@ void AttitudeMEKF::update_sample(State &current,
         Eigen::Matrix<double, 6, 3> gain =
             Eigen::Matrix<double, 6, 3>::Constant(nan);
         const int m = width;
-        innovation.head(m) = correction.innovation;
-        residual.head(m) = correction.residual;
+        for (int i = 0; i < m && i < 3; ++i) {
+          innovation[i] = correction.innovation[i];
+          residual[i] = correction.residual[i];
+        }
         covariance.topLeftCorner(m, m) = correction.innovation_covariance;
         gain.leftCols(m) = correction.gain;
         store("measurement_innovation", innovation);

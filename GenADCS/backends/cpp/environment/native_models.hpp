@@ -92,8 +92,13 @@ private:
 };
 class WMM final : public MagneticFieldModel {
 public:
+  WMM();
   Eigen::Vector3d field_inertial_tesla(const Eigen::Vector3d &,
                                        double) const override;
+
+private:
+  double epoch_ = 0.0;
+  Eigen::MatrixXd g_, h_, g_dot_, h_dot_;
 };
 
 std::tuple<double, bool, bool>

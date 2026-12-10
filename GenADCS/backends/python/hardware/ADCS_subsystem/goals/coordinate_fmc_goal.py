@@ -17,7 +17,7 @@ class CoordinateFMCGoal(CoordinateGoal):
     tilt azimuth follows the ground track. The coordinate sets tilt azimuth;
     FMC level sets tilt magnitude.
 
-    Parameters are latitude and longitude in degrees, altitude in kilometres,
+    Parameters are latitude and longitude in degrees, altitude in kilometers,
     and an integer FMC level from 1 through 10.
     """
 

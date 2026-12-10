@@ -1,12 +1,18 @@
-"""Underactuated control (3+1): three magnetorquers and one reaction wheel track a ground coordinate.
+"""Underactuated control (3+1): three magnetorquers and one reaction wheel try to track a ground coordinate.
 
 The 4 kg 3U CubeSat carries three orthogonal magnetorquers, one reaction wheel
-along body +z, and a magnetometer. It flies in a circular orbit at about 620 km
-altitude and tracks a ground location (``CoordinateGoal``) 3 deg north of the
-ground track, which the spacecraft passes 240 s into the run. The
+along body +x, and a magnetometer. It flies in a circular equatorial orbit at
+about 620 km altitude and tracks a ground location (``CoordinateGoal``) 3 deg
+north of the ground track, which the spacecraft passes 400 s into the run. The
+run ends at 800 s, while the target is still above the horizon. The
 ``LPAllocator`` splits the desired control torque between the single wheel and
-the three magnetorquers via linear programming, with wheel unloading turned off
-(``Passthrough``).
+the three magnetorquers via linear programming. Wheel unloading is off: the
+``AttitudeController`` keeps its default ``NoDesaturation`` stage.
+
+With these low gains (natural frequency 0.01 rad/s) and 0.2 A m^2 magnetorquers,
+the 3+1 does not hold the target through the overhead pass: the error drops to
+about 6.5 deg near 250 s, then grows as the line of sight to the target turns
+fastest, peaks near 108 deg about 560 s in, and is about 9 deg at 800 s.
 
 Run from the repository root:
     python GenADCS/examples/learning_adcs/attitude_control/underactuated_control.py [--save DIR] [--video]
@@ -51,7 +57,10 @@ from GenADCS.backends.python.hardware import (  # noqa: E402
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.allocator import LPAllocator  # noqa: E402
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal  # noqa: E402
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer  # noqa: E402
-from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix  # noqa: E402
+from GenADCS.backends.python.helpers.math.frames.conversions import (  # noqa: E402
+    ecef_to_gcrf_matrix,
+    gcrf_to_ecef_matrix,
+)
 from GenADCS.backends.shared.plotting import (  # noqa: E402
     AbsolutePointingErrorPlot,
     CommandedMagneticDipolePlot,
@@ -78,7 +87,7 @@ for name, orientation in normals.items():
                                  dimensions=tuple(np.delete(size, axis))))
 geometry = SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=panels)
 
-# 3+1 actuators: three orthogonal magnetorquers (0.2 A m^2) and one CubeWheel Small+ reaction wheel.
+# 3+1 actuators: three orthogonal magnetorquers (0.2 A m^2) and one 3.6 mN m s-class CubeSat wheel.
 magnetorquers = [Magnetorquer(position=(0.0, 0.0, 0.0), orientation=tuple(axis), max_dipole=0.2)
                  for axis in np.eye(3)]
 wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=(1.0, 0.0, 0.0),
@@ -88,8 +97,8 @@ magnetometer = Magnetometer(position=np.zeros(3), orientation=np.array([1.0, 0.0
                             noise=1e-18 * np.eye(3), bias=np.zeros(3))
 
 # LPAllocator splits the desired torque between the single wheel and three magnetorquers.
-# Wheel unloading is turned off (Passthrough) because a single wheel cannot be unloaded
-# while preserving 3-axis pointing.
+# No desaturation stage is given, so the default NoDesaturation leaves the wheel unloading off.
+# Low gains: natural frequency sqrt(kp) = 0.01 rad/s, damping ratio kd / (2 sqrt(kp)) = 0.5.
 controller = AttitudeController(
     feedback=MRPFeedbackLinearized(kp=0.0001, kd=0.01),
     feedforward=Passthrough(),
@@ -124,13 +133,16 @@ adcs = ADCSSubsystem(
 )
 satellite = Satellite(geometry=geometry, adcs=adcs)
 
-# Start near nadir-pointing with a ~17 deg offset, at rest.
+# Start 17 deg from zenith-pointing (boresight 163 deg from nadir), at rest; the whole-attitude
+# error to the goal is about 116 deg.
 initial = State(
     attitude=AttitudeState(orientation=(np.cos(-np.pi / 4 + 0.15), 0.0, np.sin(-np.pi / 4 + 0.15), 0.0), rates=(0.0, 0.0, 0.0)),
     orbit=orbit,
     internal=WheelMomentumState(wheel_momentum=np.zeros(1)),
 )
-solver = CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=3600.0, progress=False)
+# The target rises before the run starts and sets about 820 s in; CoordinateGoal ignores Earth
+# occlusion, so the run stops at 800 s, while the target is still visible.
+solver = CoupledSolver(CoupledRK4Propagator(dt=0.5), tf=800.0, progress=False)
 result = simulate(
     satellite,
     environment,
@@ -159,8 +171,23 @@ err_deg = np.rad2deg(2.0 * np.arccos(np.clip(np.abs(q_err[:, 0]), 0.0, 1.0)))
 wheel_torque = np.abs(np.asarray(run.commanded_wheel_torque))
 dipole = np.abs(np.asarray(run.commanded_magnetic_dipole))
 print(f"initial attitude error {err_deg[0]:.2f} deg, final {err_deg[-1]:.2f} deg, min {err_deg.min():.2f} deg")
+settled = np.argmax(err_deg < 10.0)
+print(f"error below 10 deg after {t[settled]:.0f} s")
+later = slice(settled, None)
+print(f"after that: largest error {err_deg[later].max():.1f} deg at {t[later][err_deg[later].argmax()]:.0f} s")
+for ti in (300.0, 350.0, 400.0, 450.0, 500.0, 600.0, 700.0):
+    print(f"error at {ti:.0f} s: {err_deg[np.argmin(np.abs(t - ti))]:.1f} deg")
+# Target elevation above the local horizon (spherical up direction is close enough here).
+up = goal.target_ecef_m / np.linalg.norm(goal.target_ecef_m)
+sat_ecef = np.array([gcrf_to_ecef_matrix(epoch + ti / 86_400.0, epoch + ti / 86_400.0) @ r
+                     for ti, r in zip(t, run.satellite_position)])
+line_of_sight = sat_ecef - goal.target_ecef_m
+elevation = np.rad2deg(np.arcsin(line_of_sight @ up / np.linalg.norm(line_of_sight, axis=1)))
+print(f"target elevation {elevation[0]:.1f} deg at the start, {elevation.max():.1f} deg at most "
+      f"({t[elevation.argmax()]:.0f} s), {elevation[-1]:.1f} deg at the end")
 print(f"peak wheel torque {wheel_torque.max() * 1e3:.3f} mN m (limit 2.3 mN m)")
-print(f"peak commanded dipole {dipole.max() * 1e3:.2f} mA m^2 (limit 200 mA m^2)")
+print(f"peak commanded dipole {dipole.max() * 1e3:.2f} mA m^2 (limit 200 mA m^2), "
+      f"one axis at the limit {np.mean(dipole.max(axis=1) > 0.199) * 100:.0f}% of the time")
 
 fig, _ = plot(
     result,
@@ -177,6 +204,9 @@ lesson.replay(
     "underactuated_control",
     ephem=environment.ephemeris,
     duration_s=12.0,
+    fps=15.0,
+    width=960,
+    height=540,  # a smaller GIF than the 1280 x 720, 30 fps default
     night_vision=True,
     model="mirata",
     overlays={"hardware_actuators_mtq": True, "hardware_actuators_rw": True},
