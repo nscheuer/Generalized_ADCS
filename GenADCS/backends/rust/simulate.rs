@@ -1,5 +1,30 @@
 use std::ops::Range;
 
+/// Whole step count `k` of a time that ends step `k` of size `dt`.
+///
+/// The time must be `k * dt` within the relative `1e-12` that decides a `tf`
+/// remainder step, so only a final row off the step grid has no step.
+fn whole_step(time: f64, dt: f64) -> Option<i64> {
+    let step = (time / dt).round();
+    ((time - step * dt).abs() <= 1e-12 * time.abs().max(1.0)).then_some(step as i64)
+}
+
+/// Indices of the rows that end a whole step `k` with `k % every == 0`.
+///
+/// `k = round(t / dt)` is an integer, so the selection keeps its resolution on
+/// long runs.
+pub fn recorded_rows(times: &[f64], dt: f64, every: usize) -> Result<Vec<usize>, &'static str> {
+    if !dt.is_finite() || dt <= 0.0 || every == 0 {
+        return Err("dt must be positive and every a positive integer");
+    }
+    Ok(times
+        .iter()
+        .enumerate()
+        .filter(|(_, &time)| whole_step(time, dt).is_some_and(|step| step % every as i64 == 0))
+        .map(|(row, _)| row)
+        .collect())
+}
+
 /// A validated sampled trajectory in seconds and state-vector rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimulationTrajectory {
@@ -34,8 +59,7 @@ impl SimulationTrajectory {
             return Err("sampling interval must be finite and positive");
         }
         let last_time = *self.times.last().expect("validated non-empty times");
-        let on_grid = (last_time / interval - (last_time / interval).round()).abs() < 1e-9;
-        let end = if on_grid {
+        let end = if whole_step(last_time, interval).is_some() {
             self.times.len()
         } else {
             self.times.len() - 1
@@ -46,7 +70,7 @@ impl SimulationTrajectory {
 
 #[cfg(test)]
 mod tests {
-    use super::SimulationTrajectory;
+    use super::{recorded_rows, SimulationTrajectory};
 
     fn state() -> Vec<f64> {
         vec![0.0; 13]
@@ -72,5 +96,68 @@ mod tests {
         assert!(SimulationTrajectory::new(vec![0.0], vec![vec![0.0; 12]]).is_err());
         assert!(SimulationTrajectory::new(vec![0.0, 1.0], vec![state()]).is_err());
         assert!(trajectory.sampled_range(0.0).is_err());
+    }
+
+    // Expected rows below come from integer arithmetic on the step index:
+    // a run of `steps` steps recorded every `every` steps has rows at steps
+    // 0, every, 2 * every, ... and so `steps / every + 1` of them.
+
+    #[test]
+    fn keeps_every_row_of_a_twelve_day_run() {
+        // 1,060,000 s at dt = 0.1 s. RK4 rows end at step * dt.
+        let (dt, steps) = (0.1, 10_600_000_usize);
+        let times: Vec<f64> = (0..=steps).map(|step| step as f64 * dt).collect();
+
+        let rows = recorded_rows(&times, dt, 1).unwrap();
+        assert_eq!(rows.len(), steps + 1);
+        assert!(rows.iter().enumerate().all(|(i, &row)| row == i));
+
+        let rows = recorded_rows(&times, dt, 4).unwrap();
+        assert_eq!(rows.len(), steps / 4 + 1);
+        assert!(rows.iter().enumerate().all(|(i, &row)| row == 4 * i));
+    }
+
+    #[test]
+    fn keeps_adaptive_stops_that_are_an_ulp_off_the_step_time() {
+        // DOP853 stops every 3 steps at stop * (3 * dt), not (3 * stop) * dt.
+        let (dt, stops) = (0.1, 3_540_000_usize);
+        let interval = 3.0 * dt;
+        let times: Vec<f64> = (0..=stops).map(|stop| stop as f64 * interval).collect();
+        assert!(times
+            .iter()
+            .enumerate()
+            .any(|(stop, &time)| time != (3 * stop) as f64 * dt));
+
+        assert_eq!(recorded_rows(&times, dt, 3).unwrap().len(), stops + 1);
+        let rows = recorded_rows(&times, dt, 6).unwrap();
+        assert_eq!(rows.len(), stops / 2 + 1);
+        assert!(rows.iter().enumerate().all(|(i, &row)| row == 2 * i));
+    }
+
+    #[test]
+    fn drops_only_a_final_row_off_the_recording_grid() {
+        // tf = 1.1 s is not a whole step of dt = 0.25 s.
+        let times = [0.0, 0.25, 0.5, 0.75, 1.0, 1.1];
+        assert_eq!(recorded_rows(&times, 0.25, 1).unwrap(), [0, 1, 2, 3, 4]);
+        assert_eq!(recorded_rows(&times, 0.25, 2).unwrap(), [0, 2, 4]);
+        // tf = 1.0 s is step 10 of dt = 0.1 s, which is not a multiple of 3.
+        assert_eq!(
+            recorded_rows(&[0.0, 0.3, 0.6, 0.9, 1.0], 0.1, 3).unwrap(),
+            [0, 1, 2, 3]
+        );
+        // The final row holds tf itself: 0.3 is step 3 although 3 * 0.1 != 0.3.
+        assert_ne!(3.0 * 0.1, 0.3);
+        assert_eq!(
+            recorded_rows(&[0.0, 0.1, 0.2, 0.3], 0.1, 1).unwrap(),
+            [0, 1, 2, 3]
+        );
+        assert_eq!(recorded_rows(&[], 0.1, 1).unwrap(), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn rejects_an_invalid_step_or_interval() {
+        assert!(recorded_rows(&[0.0], 0.0, 1).is_err());
+        assert!(recorded_rows(&[0.0], f64::NAN, 1).is_err());
+        assert!(recorded_rows(&[0.0], 0.1, 0).is_err());
     }
 }

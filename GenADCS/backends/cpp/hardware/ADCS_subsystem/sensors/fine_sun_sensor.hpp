@@ -1,8 +1,11 @@
 #ifndef GENADCS_HARDWARE_SENSORS_FINE_SUN_SENSOR_HPP
 #define GENADCS_HARDWARE_SENSORS_FINE_SUN_SENSOR_HPP
 
+#include "bias_model.hpp"
+
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace omni::hardware::sensors {
 struct FineSunSensor {
@@ -19,6 +22,15 @@ struct FineSunSensor {
   V2 noiseless_biased_measurement(const V &sun, const Q &attitude) const;
   V2 noisy_biasfree_measurement(const V &sun, const Q &attitude);
   V2 noisy_biased_measurement(const V &sun, const Q &attitude);
+  /// Replace the constant bias by a model (drift, random walk, bounds, scale
+  /// factor). A scalar model is repeated per axis; `bias` becomes its value.
+  /// @p owner names the sensor in a size-mismatch error.
+  void set_bias_model(const omni::bias::Bias &model,
+                      const char *owner = "FineSunSensor");
+  /// Advance `bias` by the model over @p elapsed_seconds. A null draw uses
+  /// the model's own Philox stream.
+  void advance_bias(double elapsed_seconds,
+                    const std::vector<double> *standard_normal_draw = nullptr);
   M2 jacobian_bias() const;
   M23 jacobian_relative_quaternion(const V &sun, const Q &attitude,
                                    const Q &delta) const;
@@ -40,6 +52,7 @@ struct FineSunSensor {
   // sensor's list position.
   std::uint32_t random_stream = 0x40000000U;
   std::uint64_t seed = 0, random_tick = 0;
+  omni::bias::Bias bias_model;
 
 private:
   V2 measure(const V &sun, const Q &attitude, bool with_bias, bool with_noise);

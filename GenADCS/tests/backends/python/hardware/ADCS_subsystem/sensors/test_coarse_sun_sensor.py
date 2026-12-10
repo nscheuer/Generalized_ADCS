@@ -150,3 +150,25 @@ def test_unnormalized_sun_vector_in_meters_does_not_saturate() -> None:
         sensor.fisher_information_matrix(au * unit_in_fov, q),
         sensor.fisher_information_matrix(unit_in_fov, q),
     )
+
+
+def test_metre_scale_jacobians_match_hand_values() -> None:
+    # Angle-vector Jacobian at zero error is k (s_hat x n) = 2 (0, 0.8, 0) for a
+    # Sun along (0.6, 0, 0.8); the quaternion and MRP forms are 2x and 4x that.
+    au = 1.495978707e11  # IAU 2012 Resolution B2, metres
+    sun_m = au * np.array([0.6, 0.0, 0.8])
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    sensor = make_sensor()
+    np.testing.assert_allclose(
+        sensor.jacobian_relative_angle_vector(sun_m, q, np.zeros(3)),
+        [0.0, 1.6, 0.0],
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        sensor.jacobian_relative_quaternion(sun_m, q, q), [0.0, 3.2, 0.0], atol=1e-12
+    )
+    np.testing.assert_allclose(
+        sensor.jacobian_relative_mrp(sun_m, q, np.zeros(3)),
+        [0.0, 6.4, 0.0],
+        atol=1e-12,
+    )

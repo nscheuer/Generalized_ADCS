@@ -4,6 +4,7 @@
 #include "goal.hpp"
 
 #include <Eigen/Core>
+#include <optional>
 
 namespace omni::hardware::goals {
 
@@ -13,10 +14,9 @@ public:
       const Eigen::Ref<const Eigen::Vector3d> &inertial_vector,
       const Eigen::Ref<const Eigen::Vector3d> &body_axis =
           Vector3(0.0, 0.0, 1.0),
-      const Eigen::Ref<const Eigen::Vector3d> &inertial_roll =
-          Vector3(1.0, 0.0, 0.0),
-      const Eigen::Ref<const Eigen::Vector3d> &body_roll =
-          Vector3(1.0, 0.0, 0.0));
+      std::optional<Vector3> inertial_roll = std::nullopt,
+      std::optional<Vector3> body_roll = std::nullopt,
+      bool constrain_roll = false);
 
   GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                           double epoch_jd,
@@ -24,14 +24,16 @@ public:
 
   const Vector3 &inertial_vector() const { return inertial_vector_; }
   const Vector3 &body_axis() const { return body_axis_; }
-  const Vector3 &inertial_roll() const { return inertial_roll_; }
-  const Vector3 &body_roll() const { return body_roll_; }
+  const std::optional<Vector3> &inertial_roll() const { return inertial_roll_; }
+  const std::optional<Vector3> &body_roll() const { return body_roll_; }
+  bool constrain_roll() const { return constrain_roll_; }
 
 private:
   Vector3 inertial_vector_;
   Vector3 body_axis_;
-  Vector3 inertial_roll_;
-  Vector3 body_roll_;
+  std::optional<Vector3> inertial_roll_;
+  std::optional<Vector3> body_roll_;
+  bool constrain_roll_;
 };
 
 } // namespace omni::hardware::goals

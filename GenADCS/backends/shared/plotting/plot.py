@@ -166,7 +166,11 @@ class SatelliteAttitudeQZPlot(_QuaternionComponentPlot):
 
 
 class EulerAnglePlot(SatelliteAttitudeQuaternionPlot):
-    """Plot 3-2-1 Euler angles in radians, converted from scalar-first quaternions."""
+    """Plot 3-2-1 Euler angles in radians of the body attitude relative to GCRF.
+
+    The recorded quaternion is q_body_from_gcrf, so the angles satisfy
+    C_body<-GCRF = R1(roll) R2(pitch) R3(yaw).
+    """
 
     def __init__(self, **kwargs):
         kwargs.setdefault("title", "Euler Angles (3-2-1)")
@@ -178,15 +182,23 @@ class EulerAnglePlot(SatelliteAttitudeQuaternionPlot):
         times, q = super()._series(run)
         w, x, y, z = q.T
         angles = np.column_stack((
-            np.arctan2(2 * (w*x + y*z), 1 - 2 * (x*x + y*y)),
-            np.arcsin(np.clip(2 * (w*y - z*x), -1.0, 1.0)),
-            np.arctan2(2 * (w*z + x*y), 1 - 2 * (y*y + z*z)),
+            np.arctan2(2 * (y*z - w*x), 1 - 2 * (x*x + y*y)),
+            np.arcsin(np.clip(-2 * (w*y + z*x), -1.0, 1.0)),
+            np.arctan2(2 * (x*y - w*z), 1 - 2 * (y*y + z*z)),
         ))
         return times, angles
 
 
 class MRPPlot(SatelliteAttitudeQuaternionPlot):
-    """Plot modified Rodrigues parameters with the shadow set for bounded values."""
+    """Plot modified Rodrigues parameters of the body attitude relative to GCRF.
+
+    sigma = e tan(phi/4), where e and phi are the principal axis and angle of
+    the body frame relative to GCRF. For the recorded q_body_from_gcrf this is
+    sigma = -MRP(q), the MRP that satisfies sigma_dot = B(sigma) omega / 4 (as
+    in MRPFeedbackLinearized). It is opposite in sign to
+    Modified_Rodriguez_Parameters.from_quaternion(q). The shadow set keeps
+    ``||sigma|| <= 1``.
+    """
 
     def __init__(self, **kwargs):
         kwargs.setdefault("title", "Modified Rodrigues Parameters")
@@ -200,14 +212,22 @@ class MRPPlot(SatelliteAttitudeQuaternionPlot):
         q = q / norm
         q = np.where(q[:, :1] < 0, -q, q)
         denom = 1.0 + q[:, :1]
-        mrp = q[:, 1:] / denom
+        mrp = -q[:, 1:] / denom
         shadow = np.linalg.norm(mrp, axis=1) > 1.0
         mrp[shadow] = -mrp[shadow] / np.sum(mrp[shadow] ** 2, axis=1, keepdims=True)
         return times, mrp
 
 
 class RodriguezPlot(SatelliteAttitudeQuaternionPlot):
-    """Plot Rodrigues parameters in the principal quaternion hemisphere."""
+    """Plot Rodrigues parameters of the body attitude relative to GCRF.
+
+    rho = e tan(phi/2), where e and phi are the principal axis and angle of
+    the body frame relative to GCRF. For the recorded q_body_from_gcrf this is
+    rho = -q_vec / q_w, the sign that satisfies
+    rho_dot = (I + [rho x] + rho rho^T) omega / 2. It is opposite in sign to
+    Rodriguez_Parameters.from_quaternion(q). q is taken in the principal
+    hemisphere (q_w >= 0).
+    """
 
     def __init__(self, **kwargs):
         kwargs.setdefault("title", "Rodrigues Parameters")
@@ -222,7 +242,7 @@ class RodriguezPlot(SatelliteAttitudeQuaternionPlot):
         q = np.where(q[:, :1] < 0, -q, q)
         if np.any(np.abs(q[:, 0]) < 1e-12):
             raise ValueError("Rodrigues parameters are singular at a 180-degree rotation")
-        return times, q[:, 1:] / q[:, :1]
+        return times, -q[:, 1:] / q[:, :1]
 
 
 class BodyAngularRatePlot(Subplot):

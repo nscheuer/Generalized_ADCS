@@ -5,9 +5,20 @@
 
 namespace omni::propagation {
 
-/// Advance attitude and wheel states by one fixed RK4 step.
+/// Advance attitude and wheel states by one fixed RK4 step with the orbit
+/// frozen at the input state.
 Vector rk4_attitude_step(const Vector &state, double julian_date,
                          double step_seconds, const Runtime &runtime);
+/// Advance attitude and wheel states by one fixed RK4 step with the orbit
+/// given at the stage times: stage 1 uses the orbit in ``state``, stages 2
+/// and 3 the orbit at half the step and stage 4 the orbit at the full step.
+/// The result keeps the orbit of ``state``.
+Vector rk4_attitude_step_on_orbit(const Vector &state, double julian_date,
+                                  double step_seconds, const Runtime &runtime,
+                                  const Eigen::Vector3d &mid_position,
+                                  const Eigen::Vector3d &mid_velocity,
+                                  const Eigen::Vector3d &end_position,
+                                  const Eigen::Vector3d &end_velocity);
 /// Integrate attitude-only dynamics with fixed-step RK4.
 Trajectory integrate_attitude_rk4(Vector state, double julian_date,
                                   double step_seconds, double final_seconds,

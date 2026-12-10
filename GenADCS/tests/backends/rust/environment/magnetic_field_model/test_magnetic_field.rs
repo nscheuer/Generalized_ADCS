@@ -63,14 +63,78 @@ fn shc_parser_accepts_bundled_data_and_rejects_malformed_rows() {
 }
 
 #[test]
-fn wmm_placeholder_reports_unimplemented_model() {
+fn base_model_reports_unimplemented_model() {
     Python::with_gil(|py| {
         let module = PyModule::new(py, "_magnetic_field_model").unwrap();
         _magnetic_field_model(py, module).unwrap();
-        let model = module.getattr("WMM").unwrap().call0().unwrap();
+        let model = module.getattr("MagneticFieldModel").unwrap().call0().unwrap();
         let error = model
             .call_method1("field", (vec![6_778_137.0, 0.0, 0.0], 2_458_849.5))
             .unwrap_err();
         assert!(error.to_string().contains("Choose a magnetic field model"));
     });
+}
+
+#[test]
+fn gcrf_to_earth_fixed_rotation_matches_skyfield_reference() {
+    // (jd_ut1, jd_tt, row-major GCRF->ITRS) from skyfield 1.55, computed
+    // offline with its built-in timescale: t = ts.tt_jd(jd_tt), jd_ut1 = t.ut1,
+    // skyfield.framelib.itrs.rotation_at(t) (no polar-motion table). Epochs:
+    // 2000-01-01T12 and 2026-12-02T06 TT. skyfield uses IAU 2000A/2006 and this
+    // copy uses IAU-76/80 with four nutation terms; the two differ by at most
+    // 0.17 arcsec over 1990-2031.
+    let references: [(f64, f64, [[f64; 3]; 3]); 2] = [
+        (
+            2451544.999261239,
+            2451545.0,
+            [
+                [0.176980589721, -0.984214341667, -0.000022793665],
+                [0.984214341562, 0.176980588974, 0.000031477293],
+                [-0.000026946367, -0.000028004722, 0.999999999245],
+            ],
+        ),
+        (
+            2461376.7492002402,
+            2461376.75,
+            [
+                [-0.942437252261, 0.334373911254, 0.002472453014],
+                [-0.334372686583, -0.942440495081, 0.000905372172],
+                [0.002632872677, 0.000026535705, 0.999996533633],
+            ],
+        ),
+    ];
+    for (jd_ut1, jd_tt, expected) in references {
+        let actual = gcrf_ecef(jd_ut1, jd_tt);
+        let mut error = [[0.; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                error[i][j] = (0..3).map(|k| actual[i][k] * expected[j][k]).sum();
+            }
+        }
+        let axial = (error[2][1] - error[1][2])
+            .hypot(error[0][2] - error[2][0])
+            .hypot(error[1][0] - error[0][1]);
+        let trace = error[0][0] + error[1][1] + error[2][2];
+        let angle = (0.5 * axial).atan2(0.5 * (trace - 1.)).to_degrees() * 3600.;
+        assert!(angle < 0.5, "angle={angle} arcsec");
+    }
+}
+
+#[test]
+fn igrf14_inertial_field_matches_outside_reference() {
+    // Computed offline: skyfield 1.55 itrs.rotation_at(ts.ut1_jd(utc_jd))
+    // rotates the position to ITRS (the models use the UTC date as UT1),
+    // ppigrf 2.1.0 igrf_gc (IGRF-14) evaluates the field there, and the same
+    // rotation takes it back to GCRF [nT]. Epoch 2026-12-02T06 UTC.
+    let expected = [18992.435161, -29922.189906, -13493.188221];
+    let field = NativeMagneticField::igrf14()
+        .unwrap()
+        .field_inertial_tesla([-2_100_000.0, 4_300_000.0, 5_000_000.0], 2461376.75)
+        .unwrap();
+    for i in 0..3 {
+        assert!(
+            (field[i] * 1e9 - expected[i]).abs() < 1.0,
+            "field={field:?}"
+        );
+    }
 }

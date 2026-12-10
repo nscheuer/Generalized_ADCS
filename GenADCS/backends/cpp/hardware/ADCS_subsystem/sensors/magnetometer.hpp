@@ -1,8 +1,11 @@
 #ifndef GENADCS_HARDWARE_SENSORS_MAGNETOMETER_HPP
 #define GENADCS_HARDWARE_SENSORS_MAGNETOMETER_HPP
 
+#include "bias_model.hpp"
+
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace omni::hardware::sensors {
 struct Magnetometer {
@@ -17,6 +20,13 @@ struct Magnetometer {
   V noiseless_biased_measurement(const V &field, const Q &attitude) const;
   V noisy_biasfree_measurement(const V &field, const Q &attitude);
   V noisy_biased_measurement(const V &field, const Q &attitude);
+  /// Replace the constant bias by a model (drift, random walk, bounds, scale
+  /// factor). A scalar model is repeated per axis; `bias` becomes its value.
+  void set_bias_model(const omni::bias::Bias &model);
+  /// Advance `bias` by the model over @p elapsed_seconds. A null draw uses
+  /// the model's own Philox stream.
+  void advance_bias(double elapsed_seconds,
+                    const std::vector<double> *standard_normal_draw = nullptr);
   M jacobian_bias() const;
   M jacobian_relative_quaternion(const V &field, const Q &attitude,
                                  const Q &delta) const;
@@ -39,6 +49,7 @@ struct Magnetometer {
   // sensor's list position.
   std::uint32_t random_stream = 0x40000000U;
   std::uint64_t seed = 0, random_tick = 0;
+  omni::bias::Bias bias_model;
 
 private:
   V measure(const V &field, const Q &attitude, bool with_bias, bool with_noise);

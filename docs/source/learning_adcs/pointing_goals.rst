@@ -11,8 +11,9 @@ single-axis goal must still say something about the rotation around its axis.
 ``VectorGoal(inertial_vector, body_axis, inertial_roll=..., body_roll=...)``
 aligns ``body_axis`` with ``inertial_vector`` and uses the two roll references
 to settle that last rotation: ``body_roll`` is turned as close as possible to
-``inertial_roll``. The defaults (body +x toward inertial +x) give the same
-attitude as the identity ``QuaternionGoal``. Choosing the roll references from
+``inertial_roll``. With ``body_axis`` = ``inertial_vector`` = +z and the
+default roll references (+x to +x), the goal equals the identity
+``QuaternionGoal``. Choosing the roll references from
 the current attitude gives a goal that keeps the twist the spacecraft already
 has. See :doc:`../backends/hardware/goals`.
 
@@ -63,14 +64,6 @@ also twisted 60° around the boresight.
    :caption: GenADCS/examples/learning_adcs/attitude_control/pointing_goals.py
    :start-at: # Three-axis goal
    :end-before: solver = CoupledSolver
-
-.. admonition:: VectorGoal and the ADCS state machine
-   :class: tutorial-tip
-
-   The ADCS state machine does not accept ``VectorGoal`` yet. A fixed
-   inertial direction with fixed roll references is a fixed attitude, so the
-   script evaluates the goal once with ``vector_goal.reference(...)`` and
-   flies the resulting quaternion with ``QuaternionGoal``.
 
 Results
 -------

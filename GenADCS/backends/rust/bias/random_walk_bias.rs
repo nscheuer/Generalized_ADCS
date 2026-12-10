@@ -22,6 +22,14 @@ impl RandomWalkBias {
         })
     }
 
+    /// The model record a `length`-output sensor owns: a random walk from
+    /// `initial_value` on every axis.
+    pub fn to_bias(&self, length: usize) -> super::bias::Bias {
+        super::bias::Bias::scalar(self.initial_value, self.standard_deviation)
+            .broadcast_to(length, "sensor")
+            .expect("a scalar model broadcasts to any length")
+    }
+
     /// Apply the initial bias and scaled random-walk increments to `values`.
     pub fn apply(
         &self,

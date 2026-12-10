@@ -22,6 +22,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
+    SensorErrors,
+    prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     attitude_references,
@@ -114,6 +116,51 @@ def _dop853_attempt(
 
 
 @njit(cache=True)
+def _wheel_saturation_step(
+    y: np.ndarray,
+    f: np.ndarray,
+    epoch_jd: float,
+    p: _Runtime,
+    rtol: float,
+    atol: np.ndarray,
+) -> tuple[np.ndarray, float]:
+    """Treat a wheel reaching its momentum limit as an event.
+
+    The held-wheel switch in ``_derivative`` is a discontinuity, so no step may
+    straddle it. A wheel driven outward and within its error scale
+    ``atol + rtol * limit`` of the limit is set onto the limit, its momentum
+    goes to the body rate so ``J w + sum a h`` is unchanged, and ``f`` is
+    recomputed so the next step starts with the wheel held. Otherwise the
+    step is limited to end just short of the predicted crossing. Returns the
+    derivative and that step limit (``inf`` if no wheel is near its limit).
+    """
+    changed = True
+    while changed:
+        changed = False
+        for wheel in range(p.wheel_commands.size):
+            limit = p.wheel_max_momentum[wheel]
+            rate = f[13 + wheel]
+            gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
+            if rate != 0.0 and 0.0 < gap <= atol[13 + wheel] + rtol * limit:
+                held = limit if rate > 0.0 else -limit
+                moved = p.wheel_axes[wheel] * (y[13 + wheel] - held)
+                y[4:7] += p.inverse_inertia @ moved
+                y[13 + wheel] = held
+                changed = True
+        if changed:
+            f = _derivative(y, epoch_jd, p)
+    step = np.inf
+    for wheel in range(p.wheel_commands.size):
+        limit = p.wheel_max_momentum[wheel]
+        rate = f[13 + wheel]
+        gap = limit - y[13 + wheel] if rate > 0.0 else limit + y[13 + wheel]
+        if rate != 0.0 and gap > 0.0:
+            band = atol[13 + wheel] + rtol * limit
+            step = min(step, (gap - 0.5 * band) / abs(rate))
+    return f, step
+
+
+@njit(cache=True)
 def _integrate_adaptive_chunk(
     y: np.ndarray,
     f: np.ndarray,
@@ -166,6 +213,8 @@ def _integrate_adaptive_chunk(
     sensor_bias_map: np.ndarray | None = None,
     nom_inertia: np.ndarray | None = None,
     ukf_params: np.ndarray | None = None,
+    sensor_errors: SensorErrors | None = None,
+    sample_idx: int = 0,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -177,8 +226,13 @@ def _integrate_adaptive_chunk(
     np.ndarray,
     np.ndarray,
     np.ndarray,
+    int,
 ]:
-    """Store accepted states while all adaptive trial steps stay inside Numba."""
+    """Store accepted states while all adaptive trial steps stay inside Numba.
+
+    ``sample_idx`` is the index of the next stop (0 derives it from ``t``); the
+    updated index is returned so a chunked run carries it to the next chunk.
+    """
     capacity = min(max_accepted_steps + 1, 1024)
     capacity = max(capacity, 1)
     times = np.empty(capacity, dtype=np.float64)
@@ -208,11 +262,11 @@ def _integrate_adaptive_chunk(
     states[0, :] = y
     count = 1
     accepted = 0
-    sample_idx = (
-        int(np.floor(t / sample_interval + 1e-10)) + 1
-        if sample_interval > 0.0
-        else 0
-    )
+    # A chunk that ends on stop k passes k + 1 on. Past 2^20 stops,
+    # t / sample_interval can round to the float below k, more than 1e-10 under
+    # it, and this floor would then repeat stop k with a zero step.
+    if sample_idx == 0 and sample_interval > 0.0:
+        sample_idx = int(np.floor(t / sample_interval + 1e-10)) + 1
     next_sample = sample_idx * sample_interval if sample_interval > 0.0 else 0.0
 
     while t < tf and accepted < max_accepted_steps:
@@ -220,12 +274,23 @@ def _integrate_adaptive_chunk(
         step = min(h, max_step, remaining)
         if sample_interval > 0.0 and next_sample < tf:
             step = min(step, next_sample - t)
+        f, event_step = _wheel_saturation_step(
+            y, f, initial_jd + t / SECONDS_PER_DAY, p, rtol, atol
+        )
+        event_limited = event_step < step
+        step = min(step, event_step)
+        cut_short = step < h
         if step <= 0.0 or t + step == t:
             raise ValueError("DOP853 step is too small to advance simulation time")
         boundary_limited = (
             sample_interval > 0.0 and next_sample < tf and next_sample - t <= min_step
         )
-        if step < min_step and remaining > min_step and not boundary_limited:
+        if (
+            step < min_step
+            and remaining > min_step
+            and not boundary_limited
+            and not event_limited
+        ):
             raise ValueError("DOP853 reached min_step before satisfying tolerances")
 
         candidate, next_f, error = _dop853_attempt(
@@ -293,6 +358,7 @@ def _integrate_adaptive_chunk(
                             reading[sensor_index],
                             seed,
                             sensor_index,
+                            sensor_errors,
                         )
                         if estimator_kind in (6, 7, 8):
                             assert estimate_q is not None and estimate_w is not None
@@ -362,6 +428,7 @@ def _integrate_adaptive_chunk(
                                 y[4:7],
                                 estimates[sensor_index, 43:],
                                 references=attitude_references(y[7:10], initial_jd + t / SECONDS_PER_DAY, p, sensor_config),
+                                ukf_params=ukf_params,
                             )
                             if estimator_flags & 1:
                                 estimates[sensor_index, :4] = estimate_q
@@ -475,7 +542,10 @@ def _integrate_adaptive_chunk(
             factor = (
                 10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))
             )
-            h = min(max_step, step * factor)
+            # A step cut short by a sample time or a saturation event does not
+            # shrink the proposed step size.
+            proposed = min(max_step, step * factor)
+            h = max(h, proposed) if cut_short else proposed
         else:
             h = step * max(0.2, 0.9 * error ** (-0.125))
             if h < min_step and not boundary_limited:
@@ -491,6 +561,7 @@ def _integrate_adaptive_chunk(
         ctrl_log[:count, :],
         cmd_wheel_log[:count, :],
         cmd_dipole_log[:count, :],
+        sample_idx,
     )
 
 
@@ -585,6 +656,9 @@ class CoupledDOP853Propagator:
         sensor_config = prepare_sensors(
             satellite.adcs.sensors if sensor_every else [], environment
         )
+        sensor_errors = prepare_sensor_errors(
+            satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every
+        )
         width = max(1, int(np.sum(sensor_config[-2])))
         sensor_rows = (
             int(np.floor(tf / (self.dt * sensor_every) + 1e-10)) + 1
@@ -614,6 +688,7 @@ class CoupledDOP853Propagator:
                 reading[0],
                 seed,
                 0,
+                sensor_errors,
             )
             if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(
@@ -668,6 +743,7 @@ class CoupledDOP853Propagator:
                     y[4:7],
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, p, sensor_config),
+                    ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -918,6 +994,8 @@ class CoupledDOP853Propagator:
                     sensor_bias_map,
                     nom_inertia,
                     ukf_params,
+                    sensor_errors,
+                    0,
                 )
                 bar.update(1)
             time_parts = [np.array([0.0])]
@@ -928,6 +1006,7 @@ class CoupledDOP853Propagator:
             dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
             main_step_count = int(np.ceil(tf / self.dt))
             completed_main_steps = 0
+            sample_idx = 0
             with tqdm(
                 total=main_step_count,
                 desc="Running Python (Numba)",
@@ -948,6 +1027,7 @@ class CoupledDOP853Propagator:
                         ctrl_chunk,
                         wheel_chunk,
                         dipole_chunk,
+                        sample_idx,
                     ) = _integrate_adaptive_chunk(
                         y,
                         f,
@@ -1000,6 +1080,8 @@ class CoupledDOP853Propagator:
                         sensor_bias_map,
                         nom_inertia,
                         ukf_params,
+                        sensor_errors,
+                        sample_idx,
                     )
                     time_parts.append(times[1:])
                     state_parts.append(states[1:, :])
@@ -1058,6 +1140,7 @@ class CoupledDOP853Propagator:
             ctrl_log,
             cmd_wheel_log,
             cmd_dipole_log,
+            _,
         ) = _integrate_adaptive_chunk(
             y,
             f,
@@ -1110,6 +1193,8 @@ class CoupledDOP853Propagator:
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            sensor_errors,
+            0,
         )
         if has_sm:
             sm_trace[0] = init_sm_trace[0]

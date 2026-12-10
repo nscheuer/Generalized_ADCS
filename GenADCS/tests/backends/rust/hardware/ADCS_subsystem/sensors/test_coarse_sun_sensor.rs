@@ -150,3 +150,37 @@ fn unnormalized_sun_vector_in_meters_does_not_saturate() {
         }
     }
 }
+
+#[test]
+fn metre_scale_information_and_jacobians_match_hand_values() {
+    let au = 1.495978707e11; // IAU 2012 Resolution B2, metres
+
+    // (k^2 / var) d d^T with d = n x s_hat = (-sin 0.2, 0, 0).
+    let f = sensor([0., 0., 1.], 2., 10., 0.5, 0., PI / 3., id(), id());
+    let info =
+        f.fisher_information_matrix([0., 0.2_f64.sin() * au, 0.2_f64.cos() * au], id(), true);
+    for i in 0..3 {
+        for j in 0..3 {
+            let expected = if i == 0 && j == 0 {
+                8. * 0.2_f64.sin().powi(2)
+            } else {
+                0.
+            };
+            close(info[i][j], expected);
+        }
+    }
+
+    // Angle-vector Jacobian at zero error is k (s_hat x n) = 2 (0, .8, 0) for a
+    // Sun along (.6, 0, .8); the quaternion and MRP forms are 2x and 4x that.
+    let sun_m = [0.6 * au, 0., 0.8 * au];
+    let s = sensor([1., 0., 0.], 2., 10., 0.01, 0., PI / 3., id(), id());
+    let ja = s.jacobian_relative_angle_vector(sun_m, id(), [0.; 3]);
+    let jq = s.jacobian_relative_quaternion(sun_m, id(), id());
+    let jm = s.jacobian_relative_mrp(sun_m, id(), [0.; 3]);
+    let expected = [0., 1.6, 0.];
+    for i in 0..3 {
+        close(ja[i], expected[i]);
+        close(jq[i], 2. * expected[i]);
+        close(jm[i], 4. * expected[i]);
+    }
+}

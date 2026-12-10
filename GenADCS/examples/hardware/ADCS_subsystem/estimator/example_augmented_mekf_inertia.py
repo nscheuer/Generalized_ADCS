@@ -6,7 +6,7 @@ backend = "python"
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 
 import numpy as np
 
@@ -20,29 +20,37 @@ from GenADCS.backends.shared.plotting import (
 def run_example(*, show: bool = True, backend: str = backend):
     if backend not in ("rust", "cpp", "python"):
         raise ValueError("backend must be rust, cpp, or python")
-    from GenADCS import CoupledRK4Propagator, CoupledSolver, DynamicsConfig
+    from GenADCS import (
+        ADCSSubsystem,
+        AttitudeState,
+        CoupledRK4Propagator,
+        CoupledSolver,
+        DE421,
+        DynamicsConfig,
+        Earth,
+        Environment,
+        InternalState,
+        OrbitalState,
+        ReactionWheel,
+        ResultsFormat,
+        Satellite,
+        SatelliteGeometry,
+        State,
+        simulate,
+    )
+    from GenADCS.backends.python.hardware import (
+        ADCSMode,
+        ADCSStateMachine,
+        AttitudeController,
+        L2Allocator,
+        MRPFeedbackLinearized,
+        Passthrough,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AugmentedAttitudeMEKF
     from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
-    DE421, Earth, Environment = _environment.DE421, _environment.Earth, _environment.Environment
-    Satellite, SatelliteGeometry = _hardware.Satellite, _hardware.SatelliteGeometry
-    ADCSMode, ADCSStateMachine, ADCSSubsystem = (
-        _adcs.ADCSMode,
-        _adcs.ADCSStateMachine,
-        _adcs.ADCSSubsystem,
-    )
-    AttitudeController, AugmentedAttitudeMEKF = _adcs.AttitudeController, _adcs.AugmentedAttitudeMEKF
-    L2Allocator, MRPFeedbackLinearized, Passthrough, ReactionWheel = (
-        _adcs.L2Allocator,
-        _adcs.MRPFeedbackLinearized,
-        _adcs.Passthrough,
-        _adcs.ReactionWheel,
-    )
-    AutonomousStarTracker, Gyroscope = _sensors.AutonomousStarTracker, _sensors.Gyroscope
-    ResultsFormat, simulate = _simulate.ResultsFormat, _simulate.simulate
-    AttitudeState, InternalState, OrbitalState, State = (
-        _state.AttitudeState,
-        _state.InternalState,
-        _state.OrbitalState,
-        _state.State,
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+        AutonomousStarTracker,
+        Gyroscope,
     )
 
     identity = np.array([1.0, 0.0, 0.0, 0.0])
@@ -116,6 +124,7 @@ def run_example(*, show: bool = True, backend: str = backend):
         DynamicsConfig(),
         state,
         CoupledSolver(CoupledRK4Propagator(0.5), tf=180.0, progress=False),
+        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
         resultsformat=ResultsFormat(
             estimated_attitude=True,
             estimated_rate=True,

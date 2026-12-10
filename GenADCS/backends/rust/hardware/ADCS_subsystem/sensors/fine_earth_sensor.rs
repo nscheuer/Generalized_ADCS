@@ -1,6 +1,8 @@
 //! Rust-native two-axis fine Earth sensor.
 
+use super::bias_model;
 use super::kernels::{self, Mat2, Mat3, Vec2, Vec3};
+use bias_native::bias::Bias;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FineEarthSensor {
@@ -10,6 +12,7 @@ pub struct FineEarthSensor {
     pub noise: Mat2,
     pub noise_cholesky: Mat2,
     pub bias: Vec2,
+    pub bias_model: Bias,
     pub fov_half_angles: Vec2,
     pub enabled: bool,
     pub estimate_bias: bool,
@@ -31,10 +34,37 @@ impl FineEarthSensor {
             noise,
             noise_cholesky: l,
             bias,
+            bias_model: bias_model::constant(bias),
             fov_half_angles,
             enabled: true,
             estimate_bias: false,
         })
+    }
+    /// Replace the constant bias by a model (drift, random walk, bounds, scale
+    /// factor). A scalar model is repeated per axis; `bias` becomes its value.
+    /// `owner` names the sensor in a size-mismatch error.
+    pub fn set_bias_model(&mut self, model: &Bias, owner: &str) -> Result<(), String> {
+        let (owned, bias) = bias_model::adopt::<2>(model, owner)?;
+        self.bias_model = owned;
+        self.bias = bias;
+        Ok(())
+    }
+    /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
+    /// model's own Philox stream is used.
+    pub fn advance_bias(
+        &mut self,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&[f64]>,
+    ) -> Result<(), String> {
+        let mut bias = self.bias;
+        bias_model::advance(
+            &mut self.bias_model,
+            &mut bias,
+            elapsed_seconds,
+            standard_normal_draw,
+        )?;
+        self.bias = bias;
+        Ok(())
     }
     pub fn noiseless_biasfree_measurement(&self, earth: Vec3, attitude: [f64; 4]) -> Vec2 {
         self.measure(earth, attitude, false, false, None)
@@ -56,12 +86,29 @@ impl FineEarthSensor {
         noise: bool,
         draw: Option<Vec2>,
     ) -> Vec2 {
+        let applied = if bias {
+            bias_model::effective(&self.bias_model, self.bias, || {
+                kernels::fine_direction_measurement(
+                    earth,
+                    attitude,
+                    self.orientation,
+                    self.misalignment,
+                    self.bias,
+                    self.noise_cholesky,
+                    false,
+                    false,
+                    None,
+                )
+            })
+        } else {
+            self.bias
+        };
         kernels::fine_direction_measurement(
             earth,
             attitude,
             self.orientation,
             self.misalignment,
-            self.bias,
+            applied,
             self.noise_cholesky,
             bias,
             noise,

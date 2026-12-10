@@ -14,6 +14,7 @@ from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
 from .goals._orbital_kernels import _reference as _orbital_goal_ref
 from .goals.coordinate_goal import _coordinate_fmc_rate, _coordinate_reference
+from .goals.vector_goal import _vector_boresight_reference
 from .goals import (
     AlongTrackGoal,
     AngularRateGoal,
@@ -46,7 +47,7 @@ GOAL_ANGULAR_RATE = 10
 GOAL_VECTOR = 11
 GOAL_TWO_VECTOR = 12
 
-_GOAL_PARAM_WIDTH = 4
+_GOAL_PARAM_WIDTH = 7
 _DUMMY_GOAL_STATE = np.array(
     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7e6, 0.0, 0.0, 0.0, 7500.0, 0.0],
     dtype=np.float64,
@@ -68,26 +69,32 @@ class GoalTable:
         if isinstance(goal, NadirGoal):
             kind = GOAL_NADIR
             p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
             label = "NadirGoal"
         elif isinstance(goal, ZenithGoal):
             kind = GOAL_ZENITH
             p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
             label = "ZenithGoal"
         elif isinstance(goal, AlongTrackGoal):
             kind = GOAL_ALONG_TRACK
             p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
             label = "AlongTrackGoal"
         elif isinstance(goal, CrossTrackGoal):
             kind = GOAL_CROSS_TRACK
             p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
             label = "CrossTrackGoal"
         elif isinstance(goal, VelocityGoal):
             kind = GOAL_VELOCITY
             p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
             label = "VelocityGoal"
         elif isinstance(goal, SunGoal):
             kind = GOAL_SUN
             p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
             label = "SunGoal"
         elif isinstance(goal, CoordinateFMCGoal):
             kind = GOAL_COORDINATE_FMC
@@ -108,8 +115,14 @@ class GoalTable:
             label = "AngularRateGoal"
         elif isinstance(goal, VectorGoal):
             kind = GOAL_VECTOR
-            q, _ = goal.reference(_DUMMY_GOAL_STATE, 0.0, None)
-            p[0:4] = q
+            if goal.constrain_roll:
+                q, _ = goal.reference(_DUMMY_GOAL_STATE, 0.0, None)
+                p[0:4] = q
+                p[6] = 1.0
+            else:
+                p[0:3] = goal.inertial_vector
+                p[3:6] = goal.body_axis
+                p[6] = 0.0
             label = "VectorGoal"
         elif isinstance(goal, TwoVectorGoal):
             kind = GOAL_TWO_VECTOR
@@ -482,7 +495,14 @@ def evaluate_goal(
     if kind == GOAL_NONE:
         return nan_q, nan_w
     if kind >= GOAL_NADIR and kind <= GOAL_SUN:
-        return _orbital_goal_ref(state, epoch_jd, runtime, kind - 1, goal_params[goal_idx, :3])
+        return _orbital_goal_ref(
+            state,
+            epoch_jd,
+            runtime,
+            kind - 1,
+            goal_params[goal_idx, :3],
+            goal_params[goal_idx, 3] != 0.0,
+        )
     if kind == GOAL_COORDINATE:
         return _coordinate_reference(
             state, epoch_jd, goal_params[goal_idx, :3], runtime.mu
@@ -499,6 +519,14 @@ def evaluate_goal(
         return goal_params[goal_idx, :4].copy(), nan_w
     if kind == GOAL_ANGULAR_RATE:
         return nan_q, goal_params[goal_idx, :3].copy()
-    if kind == GOAL_VECTOR or kind == GOAL_TWO_VECTOR:
+    if kind == GOAL_VECTOR:
+        if goal_params[goal_idx, 6] != 0.0:
+            return goal_params[goal_idx, :4].copy(), np.zeros(3, dtype=np.float64)
+        return _vector_boresight_reference(
+            state,
+            goal_params[goal_idx, :3],
+            goal_params[goal_idx, 3:6],
+        )
+    if kind == GOAL_TWO_VECTOR:
         return goal_params[goal_idx, :4].copy(), np.zeros(3, dtype=np.float64)
     return nan_q, nan_w

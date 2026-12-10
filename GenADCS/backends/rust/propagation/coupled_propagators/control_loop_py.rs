@@ -9,7 +9,9 @@ use adcs_subsystem::controllers::bcross::BCross;
 use adcs_subsystem::controllers::bdot::BDot;
 use adcs_subsystem::controllers::controller::{Controller, NoController};
 use adcs_subsystem::controllers::desaturation::{Desaturation, HoganSchaubManagement, NoDesaturation};
-use adcs_subsystem::controllers::feedback::{Feedback, GainInput, MRPFeedbackLinearized, Mat3};
+use adcs_subsystem::controllers::feedback::{
+    Feedback, GainInput, MRPFeedbackLinearized, Mat3, QuaternionPD,
+};
 use adcs_subsystem::controllers::feedforward::{Feedforward, Passthrough};
 use adcs_subsystem::controllers::lovera::Lovera;
 use adcs_subsystem::controllers::magspin::MagSpin;
@@ -93,6 +95,16 @@ fn extract_boresight(obj: &PyAny) -> PyResult<Option<[f64; 3]>> {
     Ok(None)
 }
 
+fn extract_constrain_roll(obj: &PyAny) -> PyResult<bool> {
+    if obj.hasattr("constrain_roll")? {
+        let attr = obj.getattr("constrain_roll")?;
+        if !attr.is_none() {
+            return attr.extract();
+        }
+    }
+    Ok(false)
+}
+
 fn extract_goal(
     obj: &PyAny,
 ) -> PyResult<(Arc<dyn Goal + Send + Sync>, i32, [f64; GOAL_PARAM_WIDTH], String)> {
@@ -103,15 +115,21 @@ fn extract_goal(
     match name {
         "NoGoal" => Ok((Arc::new(NoGoal), GOAL_NONE, [0.0; 4], "NoGoal".to_string())),
         "NadirGoal" => {
-            let g = NadirGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            let g = NadirGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+                .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_NADIR, [0.0; 4], "NadirGoal".to_string()))
         }
         "ZenithGoal" => {
-            let g = ZenithGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            let g = ZenithGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+                .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_ZENITH, [0.0; 4], "ZenithGoal".to_string()))
         }
         "AlongTrackGoal" => {
-            let g = AlongTrackGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            let g = AlongTrackGoal::with_options(
+                extract_boresight(obj)?,
+                extract_constrain_roll(obj)?,
+            )
+            .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_ALONG_TRACK,
@@ -120,7 +138,11 @@ fn extract_goal(
             ))
         }
         "CrossTrackGoal" => {
-            let g = CrossTrackGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            let g = CrossTrackGoal::with_options(
+                extract_boresight(obj)?,
+                extract_constrain_roll(obj)?,
+            )
+            .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_CROSS_TRACK,
@@ -129,7 +151,11 @@ fn extract_goal(
             ))
         }
         "VelocityGoal" => {
-            let g = VelocityGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            let g = VelocityGoal::with_options(
+                extract_boresight(obj)?,
+                extract_constrain_roll(obj)?,
+            )
+            .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_VELOCITY,
@@ -138,7 +164,8 @@ fn extract_goal(
             ))
         }
         "SunGoal" => {
-            let g = SunGoal::with_boresight(extract_boresight(obj)?).map_err(PyValueError::new_err)?;
+            let g = SunGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+                .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
         }
         "CoordinateGoal" => {
@@ -195,9 +222,20 @@ fn extract_goal(
         "VectorGoal" => {
             let iv = vec3_from_py(obj.getattr("inertial_vector")?)?;
             let ba = vec3_from_py(obj.getattr("body_axis")?)?;
-            let ir = vec3_from_py(obj.getattr("inertial_roll")?)?;
-            let br = vec3_from_py(obj.getattr("body_roll")?)?;
-            let g = VectorGoal::new(iv, Some(ba), Some(ir), Some(br)).map_err(PyValueError::new_err)?;
+            let ir_attr = obj.getattr("inertial_roll")?;
+            let ir = if ir_attr.is_none() {
+                None
+            } else {
+                Some(vec3_from_py(ir_attr)?)
+            };
+            let br_attr = obj.getattr("body_roll")?;
+            let br = if br_attr.is_none() {
+                None
+            } else {
+                Some(vec3_from_py(br_attr)?)
+            };
+            let cr = extract_constrain_roll(obj)?;
+            let g = VectorGoal::new(iv, Some(ba), ir, br, cr).map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_VECTOR, [0.0; GOAL_PARAM_WIDTH], "VectorGoal".to_string()))
         }
         "TwoVectorGoal" => {
@@ -292,6 +330,11 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
                     let kp = gain_input_from_py(fb_obj.getattr("kp")?)?;
                     let kd = gain_input_from_py(fb_obj.getattr("kd")?)?;
                     Arc::new(MRPFeedbackLinearized::new(kp, kd).map_err(PyValueError::new_err)?)
+                }
+                "QuaternionPD" => {
+                    let kp = gain_input_from_py(fb_obj.getattr("kp")?)?;
+                    let kd = gain_input_from_py(fb_obj.getattr("kd")?)?;
+                    Arc::new(QuaternionPD::new(kp, kd).map_err(PyValueError::new_err)?)
                 }
                 _ => {
                     return Err(PyValueError::new_err(format!(
@@ -641,6 +684,14 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
     OBCSubsystem::new(sm, fdir, n_val, tl).map_err(PyValueError::new_err)
 }
 
+/// The OBC takes part in the loop only when it has a state machine.
+pub(super) fn active_obc(obc: Option<&PyAny>) -> PyResult<Option<&PyAny>> {
+    match obc.filter(|o| !o.is_none()) {
+        Some(o) if !o.getattr("state_machine")?.is_none() => Ok(Some(o)),
+        _ => Ok(None),
+    }
+}
+
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &SimulationSampler,
@@ -766,7 +817,7 @@ pub(super) fn build_control_loop_context(
     let has_adcs_sm = !sm_obj.is_none();
     let ctrl_obj = adcs.getattr("controller")?;
     let mut has_ctrl = !ctrl_obj.is_none();
-    let obc_obj = obc_opt.filter(|o| !o.is_none());
+    let obc_obj = active_obc(obc_opt)?;
     let has_obc = obc_obj.is_some();
 
     if !has_adcs_sm && !has_ctrl && !has_obc {

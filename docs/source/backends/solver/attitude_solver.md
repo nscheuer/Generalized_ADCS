@@ -4,10 +4,10 @@ The attitude solver wraps an attitude propagator (e.g., RK4, adaptive RK45, or r
 
 ## Mathematical Model
 
-Let $\mathbf{q} = [q_w, q_x, q_y, q_z]^T$ be the body-from-inertial attitude quaternion and $\boldsymbol{\omega} \in \mathbb{R}^3$ be the body angular velocity. The rotational state evolves under quaternion kinematics and Euler's rotational equation for a rigid spacecraft with inertia tensor $\mathbf{J}$, external torque $\boldsymbol{\tau}_{\text{ext}}$, control torque $\boldsymbol{\tau}_{\text{ctrl}}$, and reaction wheel angular momentum $\mathbf{h}_w$:
+Let $\mathbf{q} = [q_w, q_x, q_y, q_z]^T$ be the body-from-inertial attitude quaternion $\mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ (scalar-first Hamilton) and $\boldsymbol{\omega} \in \mathbb{R}^3$ be the body angular velocity. The rotational state evolves under quaternion kinematics and Euler's rotational equation for a rigid spacecraft with inertia tensor $\mathbf{J}$, external torque $\boldsymbol{\tau}_{\text{ext}}$, control torque $\boldsymbol{\tau}_{\text{ctrl}}$, and reaction wheel angular momentum $\mathbf{h}_w$:
 
 $$
-\dot{\mathbf{q}} = \frac{1}{2}\,\mathbf{q} \otimes \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{bmatrix}, \qquad
+\dot{\mathbf{q}} = -\frac{1}{2}\begin{bmatrix}0 \\ \boldsymbol{\omega}\end{bmatrix} \otimes \mathbf{q}, \qquad
 \mathbf{J}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + \boldsymbol{\tau}_{\text{ctrl}} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \mathbf{h}_w)
 $$
 
@@ -24,6 +24,8 @@ $$
 $$
 
 followed by quaternion renormalization $\mathbf{q}_{n+1} \leftarrow \mathbf{q}_{n+1} / \|\mathbf{q}_{n+1}\|_2$.
+
+In split mode the orbit enters $\mathbf{f}$ through the torques. Each stage uses the Keplerian position and velocity at its own stage time: $t_n$ for $\mathbf{k}_1$, $t_n + \Delta t/2$ for $\mathbf{k}_2$ and $\mathbf{k}_3$, and $t_n + \Delta t$ for $\mathbf{k}_4$.
 
 ## API Reference
 

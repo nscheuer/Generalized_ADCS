@@ -15,8 +15,13 @@ def _to_py_goal(goal):
         return None
     from GenADCS.backends.python.hardware.ADCS_subsystem import goals as py_goals
     name = type(goal).__name__
-    if name in ("NoGoal", "NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal"):
-        return getattr(py_goals, name)()
+    if name in ("NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal"):
+        return getattr(py_goals, name)(
+            boresight=getattr(goal, "_boresight", None),
+            constrain_roll=getattr(goal, "constrain_roll", False),
+        )
+    if name == "NoGoal":
+        return py_goals.NoGoal()
     if name == "CoordinateGoal":
         return py_goals.CoordinateGoal(goal.lat_deg, goal.lon_deg, goal.alt_km)
     if name == "CoordinateFMCGoal":
@@ -29,6 +34,7 @@ def _to_py_goal(goal):
             goal.body_axis,
             inertial_roll=goal.inertial_roll,
             body_roll=goal.body_roll,
+            constrain_roll=getattr(goal, "constrain_roll", False),
         )
     if name == "TwoVectorGoal":
         return py_goals.TwoVectorGoal(
