@@ -27,6 +27,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     step_controller,
     sync_actuator_enable,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EstimatorTable,
+    prepare_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
 )
@@ -57,9 +61,15 @@ def prepare_control_loop(
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
 ):
-    """Prepare ADCS state machine, controllers, and OBC runtime for integration."""
+    """Prepare ADCS state machine, controllers, estimators, and OBC runtime."""
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
+    # The runtime table shares one covariance size with the live estimator
+    # state, so mode-selected estimators must match the subsystem's.
+    est_table = EstimatorTable(
+        covariance_size=prepare_estimator(satellite.adcs.estimator)[3].shape[0]
+    )
+    est_inherit = est_table.register(satellite.adcs.estimator)
     adcs_sm_runtime = prepare_adcs_sm(
         satellite.adcs.state_machine,
         goal_table,
@@ -68,6 +78,8 @@ def prepare_control_loop(
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
         thrusters=satellite.adcs.thrusters,
+        estimator_table=est_table,
+        estimator_inherit=est_inherit,
     )
     default_ctrl_idx = (
         ctrl_table.register(satellite.adcs.controller)
@@ -123,6 +135,8 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
+        est_table.to_runtime(),
+        est_inherit,
     )
 
 

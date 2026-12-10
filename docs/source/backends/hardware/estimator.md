@@ -26,6 +26,18 @@ All filters skip readings that are unavailable: a NaN reading (for example a Sun
 
 References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
 
+## Non-recursive determination
+
+`AttitudeQUEST` and `AttitudeTRIAD` resolve attitude from a single frame of vector observations instead of propagating a filter state. They keep no covariance, do not propagate between measurements, and cost a fraction of one filter step, which makes them cheap enough for compute-constrained operation such as a safe mode. Attached to an `ADCSSubsystem` — or selected per mode with `ADCSMode(estimator=...)` — they run at every subsystem tick: enabled magnetometer, coarse Sun, fine Sun and fine Earth sensors contribute (body, reference) direction pairs with equal weights, a mounted gyroscope sets the rate directly, and the attitude is replaced only when the determination succeeds (otherwise the previous estimate is held). The coarse Sun pair treats the Sun as lying along the sensor normal, gated to readings above half the sensitivity.
+
+`AttitudeQUEST` implements the QUEST algorithm (Shuster–Oh): the maximum-likelihood attitude minimizing the weighted Wahba loss $\sum_i w_i \lVert \mathbf{b}_i - A(\mathbf{q})\,\mathbf{r}_i \rVert^2$ over unit directions, found from the largest root of the 4×4 characteristic equation by Newton's method with the eigenvector assembled in closed form. `weights` optionally downweights noisy directions. `AttitudeTRIAD` builds orthonormal frames from two direction pairs and maps one onto the other: exact for consistent pairs and cheaper, but it trusts the first pair completely and the second only partially.
+
+Both also serve offline as warm starts: `AttitudeQUEST.resolve(bodies, references)` and `AttitudeTRIAD.resolve(b1, b2, r1, r2)` return a scalar-first quaternion that initializes a recursive filter such as `AttitudeMEKF`.
+
+Estimators selected per state machine mode hot-swap like controllers: when the active mode changes, the next sensor tick preserves the live attitude and rate (warm-starting the new estimator) while loading the new estimator's covariance and process noise; pass `ADCSMode(..., reset_estimator=True)` to cold-reset the state instead. All estimators in one runtime table must share a covariance size, so the 7×7 EKF and the augmented states cannot mix with the six-state filters and the determinations.
+
+References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control* 4(1):70–77, 1981; G. Wahba, "A Least Squares Estimate of Spacecraft Attitude," *SIAM Review* 7(3):409, 1965.
+
 ## API Reference
 
 ::::{tab-set}
@@ -75,6 +87,11 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
    :show-inheritance:
 
 .. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.augmented_attitude_srukf
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_determination
    :members:
    :undoc-members: false
    :show-inheritance:
@@ -200,6 +217,7 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 :maxdepth: 1
 
 Attitude Batched UKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_batched_ukf>
+Attitude Determination <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination>
 Attitude EKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf>
 Attitude Mekf <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf>
 Attitude Sequential SRUKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_srukf>

@@ -73,7 +73,9 @@ def _integrate_constellation_chunk(
     cleans,
     readings,
     seeds: np.ndarray,
-    estimator_kinds: np.ndarray,
+    est_rts,
+    est_inherits: np.ndarray,
+    est_works,
     estimate_qs,
     estimate_ws,
     estimate_ps,
@@ -108,7 +110,6 @@ def _integrate_constellation_chunk(
     aug_metas,
     sensor_bias_maps,
     nom_inertias,
-    ukf_paramss,
     sensor_errorss,
 ) -> None:
     """Advance all satellites synchronously inside a single Numba loop."""
@@ -131,7 +132,9 @@ def _integrate_constellation_chunk(
                 cleans[i],
                 readings[i],
                 int(seeds[i]),
-                int(estimator_kinds[i]),
+                est_rts[i],
+                int(est_inherits[i]),
+                est_works[i],
                 estimate_qs[i],
                 estimate_ws[i],
                 estimate_ps[i],
@@ -166,7 +169,6 @@ def _integrate_constellation_chunk(
                 aug_metas[i],
                 sensor_bias_maps[i],
                 nom_inertias[i],
-                ukf_paramss[i],
                 sensor_errorss[i],
             )
             ys[i][:] = y_next
@@ -329,7 +331,7 @@ def simulate_constellation(
     sensor_everys = np.zeros(n_sats, dtype=np.int64)
     sensor_configs, cleans, readings = [], [], []
     seeds = np.zeros(n_sats, dtype=np.int64)
-    estimator_kinds = np.zeros(n_sats, dtype=np.int64)
+    est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
     estimate_qs, estimate_ws, estimate_ps, acceleration_psds, estimates_all = [], [], [], [], []
     ctrl_rts, adcs_sm_runtimes, obc_runtimes = [], [], []
     obc_works, adcs_works, ctrl_works = [], [], []
@@ -340,7 +342,7 @@ def simulate_constellation(
     sm_scalars_all = []
     last_ff_torques, last_ff_qs, last_ff_ws, last_ref_torques = [], [], [], []
     sm_traces, ctrl_logs, cmd_wheel_logs, cmd_dipole_logs = [], [], [], []
-    aug_states, aug_psds, aug_metas, sensor_bias_maps, nom_inertias, ukf_paramss = [], [], [], [], [], []
+    aug_states, aug_psds, aug_metas, sensor_bias_maps, nom_inertias = [], [], [], [], []
     sensor_errorss = []
 
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
@@ -395,7 +397,21 @@ def simulate_constellation(
             mtq_en,
             base_w_max,
             base_m_max,
+            est_rt,
+            est_inherit,
         ) = prepare_control_loop(sat, rt, wheel_torque_limits, bus_inertia)
+        if sat.adcs.state_machine is not None and any(
+            m.estimator is not None for m in sat.adcs.state_machine.modes
+        ):
+            raise NotImplementedError(
+                "per-mode estimator switching is not supported in constellation "
+                "simulations; give each satellite one subsystem estimator"
+            )
+        # The t=0 update above already ran the subsystem estimator, so the
+        # chunk kernel must not reload the table row over it.
+        est_rts.append(est_rt)
+        est_inherits[i] = est_inherit
+        est_works.append(np.array([est_inherit], dtype=np.int64))
 
         (
             obc_work,
@@ -526,7 +542,6 @@ def simulate_constellation(
         sensor_configs.append(s_cfg)
         cleans.append(clean)
         readings.append(reading)
-        estimator_kinds[i] = est_kind
         estimate_qs.append(est_q)
         estimate_ws.append(est_w)
         estimate_ps.append(est_p)
@@ -559,7 +574,6 @@ def simulate_constellation(
         aug_metas.append(aug_meta)
         sensor_bias_maps.append(s_bias_map)
         nom_inertias.append(nom_inertia)
-        ukf_paramss.append(ukf_params)
         sensor_errorss.append(s_err)
 
     chunk_args = (
@@ -567,7 +581,8 @@ def simulate_constellation(
     )
     tail_args = (
         record_every, sensor_everys, tuple(sensor_configs), tuple(cleans), tuple(readings),
-        seeds, estimator_kinds, tuple(estimate_qs), tuple(estimate_ws), tuple(estimate_ps),
+        seeds, tuple(est_rts), est_inherits, tuple(est_works),
+        tuple(estimate_qs), tuple(estimate_ws), tuple(estimate_ps),
         tuple(acceleration_psds), tuple(estimates_all), estimator_flags,
         tuple(ctrl_rts), tuple(adcs_sm_runtimes), tuple(obc_runtimes),
         tuple(obc_works), tuple(adcs_works), tuple(ctrl_works),
@@ -577,7 +592,7 @@ def simulate_constellation(
         tuple(last_ref_torques), ctrl_log_flags,
         tuple(sm_traces), tuple(ctrl_logs), tuple(cmd_wheel_logs), tuple(cmd_dipole_logs),
         tuple(aug_states), tuple(aug_psds), tuple(aug_metas),
-        tuple(sensor_bias_maps), tuple(nom_inertias), tuple(ukf_paramss),
+        tuple(sensor_bias_maps), tuple(nom_inertias),
         tuple(sensor_errorss),
     )
 

@@ -227,7 +227,13 @@ def simulate(
                     if 0 <= tick < source.shape[0]:
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
-    if satellite.adcs.estimator is not None:
+    _adcs_sm = satellite.adcs.state_machine
+    _mode_estimators = (
+        [m.estimator for m in _adcs_sm.modes if m.estimator is not None]
+        if _adcs_sm is not None
+        else []
+    )
+    if satellite.adcs.estimator is not None or _mode_estimators:
         from .hardware.ADCS_subsystem.estimator.attitude_estimator import (
             AugmentedAttitudeMEKF,
             AugmentedAttitudeSRUKF,
@@ -240,7 +246,14 @@ def simulate(
             AugmentedAttitudeSRUKF,
         )
         estimates = integration[4]
-        is_augmented = isinstance(satellite.adcs.estimator, augmented_types)
+        # Augmented states need the subsystem estimator's own metadata; a
+        # mode-selected estimator shares one covariance size with the whole
+        # runtime table, which excludes augmented kinds whenever the
+        # subsystem estimator is absent.
+        is_augmented = (
+            satellite.adcs.estimator is not None
+            and isinstance(satellite.adcs.estimator, augmented_types)
+        )
         if is_augmented:
             _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
                 satellite.adcs.sensors, satellite.geometry.inertia
@@ -250,9 +263,15 @@ def simulate(
             cov_stop = cov_start + satellite.adcs.estimator.covariance.size
         else:
             # The 7x7 EKF covariance does not fit before the diagnostics at
-            # column 43, so the propagators store it after them.
-            cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
-            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
+            # column 43, so the propagators store it after them. Mode-selected
+            # estimators without a subsystem estimator share one 6x6 layout.
+            cov_size = (
+                satellite.adcs.estimator.covariance.size
+                if satellite.adcs.estimator is not None
+                else 36
+            )
+            cov_start = 96 if cov_size > 36 else 7
+            cov_stop = cov_start + cov_size
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
