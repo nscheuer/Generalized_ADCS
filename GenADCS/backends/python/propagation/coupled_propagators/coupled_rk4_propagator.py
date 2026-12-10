@@ -17,7 +17,7 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_estimator,
-    prepare_ukf_params,
+    switch_estimator,
     update_augmented_estimator,
     update_estimator,
 )
@@ -145,7 +145,9 @@ def _integrate_chunk(
     clean: np.ndarray,
     reading: np.ndarray,
     seed: int,
-    estimator_kind: int,
+    est_rt,
+    est_inherit: int,
+    est_work: np.ndarray,
     estimate_q: np.ndarray,
     estimate_w: np.ndarray,
     estimate_p: np.ndarray,
@@ -180,7 +182,6 @@ def _integrate_chunk(
     aug_meta: np.ndarray,
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
-    ukf_params: np.ndarray,
     sensor_errors: SensorErrors,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
@@ -189,6 +190,12 @@ def _integrate_chunk(
         step_dt = remainder if row == full_steps else dt
         y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
         completed = row + 1
+        est_idx = (
+            adcs_sm_runtime.mode_default_estimator[int(sm_scalars[2])]
+            if adcs_sm_runtime.enabled
+            else est_inherit
+        )
+        kind = est_rt.kinds[est_idx]
         if (
             sensor_every > 0
             and completed <= full_steps
@@ -206,7 +213,22 @@ def _integrate_chunk(
                 index,
                 sensor_errors,
             )
-            if estimator_kind in (6, 7, 8):
+            reset_est = (
+                bool(adcs_sm_runtime.mode_reset_estimator[int(sm_scalars[2])])
+                if adcs_sm_runtime.enabled
+                else False
+            )
+            kind = switch_estimator(
+                est_idx,
+                est_work,
+                est_rt,
+                estimate_q,
+                estimate_w,
+                estimate_p,
+                acceleration_psd,
+                reset_est,
+            )
+            if kind in (6, 7, 8):
                 refs = _estimator_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, p, refs)
                 update_augmented_estimator(
@@ -225,8 +247,8 @@ def _integrate_chunk(
                     reading[index],
                     sensor_config,
                     references=refs,
-                    estimator_kind=estimator_kind,
-                    ukf_params=ukf_params,
+                    estimator_kind=kind,
+                    ukf_params=est_rt.ukf_params[est_idx],
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -242,9 +264,9 @@ def _integrate_chunk(
                     estimates[index, 87:96] = estimate_p[3:6, 3:6].ravel()
                 if aug_state.size > 0:
                     estimates[index, 96 : 96 + aug_state.size] = aug_state
-            elif estimator_kind:
+            elif kind:
                 update_estimator(
-                    estimator_kind,
+                    kind,
                     estimate_q,
                     estimate_w,
                     estimate_p,
@@ -257,20 +279,20 @@ def _integrate_chunk(
                     y[4:7],
                     estimates[index, 43:],
                     references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config),
-                    ukf_params=ukf_params,
+                    ukf_params=est_rt.ukf_params[est_idx],
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
                 if estimator_flags & 2:
                     estimates[index, 4:7] = estimate_w
                 if estimator_flags & 1024:
-                    if estimator_kind == 2:
+                    if kind == 2:
                         estimates[index, 96:145] = estimate_p.ravel()
                     else:
                         estimates[index, 7:43] = estimate_p.ravel()
-            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+            if kind and estimator_flags & EXPECTED_READING_FLAG:
                 count_missing_expected_readings(
-                    estimator_kind,
+                    kind,
                     estimate_q,
                     estimate_p,
                     reading[index],
@@ -292,7 +314,7 @@ def _integrate_chunk(
             r_idx = completed // sensor_every if sensor_every > 0 else 0
             dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
             dt_obc = dt * obc_every if obc_every > 0 else dt
-            cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
+            cov_tr = np.trace(estimate_p) if kind else np.nan
             (
                 sm_scalars[0],
                 sm_scalars[1],
@@ -316,7 +338,7 @@ def _integrate_chunk(
                 p,
                 sensor_config,
                 reading[r_idx],
-                estimator_kind,
+                kind,
                 estimate_q,
                 estimate_w,
                 ctrl_rt,
@@ -491,7 +513,6 @@ class CoupledRK4Propagator:
                 satellite.adcs.estimator, satellite.adcs.sensors, runtime.inertia
             )
         )
-        ukf_params = prepare_ukf_params(satellite.adcs.estimator)
         cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
         estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
         if estimator_flags & EXPECTED_READING_FLAG:
@@ -519,7 +540,13 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            est_rt,
+            est_inherit,
         ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
+        # Remembers the loaded estimator table entry so a state machine mode
+        # change hot-swaps the estimator state exactly once.
+        est_work = np.zeros(1, dtype=np.int64)
+        est_work[0] = -1
         (
             obc_work,
             adcs_work,
@@ -592,7 +619,27 @@ class CoupledRK4Propagator:
                 0,
                 sensor_errors,
             )
-            if estimator_kind in (6, 7, 8):
+            est_idx = (
+                adcs_sm_runtime.mode_default_estimator[active_adcs_mode]
+                if adcs_sm_runtime.enabled
+                else est_inherit
+            )
+            reset_est = (
+                bool(adcs_sm_runtime.mode_reset_estimator[active_adcs_mode])
+                if adcs_sm_runtime.enabled
+                else False
+            )
+            kind = switch_estimator(
+                est_idx,
+                est_work,
+                est_rt,
+                estimate_q,
+                estimate_w,
+                estimate_p,
+                acceleration_psd,
+                reset_est,
+            )
+            if kind in (6, 7, 8):
                 refs = _estimator_references(y[7:10], state.orbit.julian_date, runtime, sensor_config, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
                 update_augmented_estimator(
@@ -611,8 +658,8 @@ class CoupledRK4Propagator:
                     reading[0],
                     sensor_config,
                     references=refs,
-                    estimator_kind=estimator_kind,
-                    ukf_params=ukf_params,
+                    estimator_kind=kind,
+                    ukf_params=est_rt.ukf_params[est_idx],
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -628,9 +675,9 @@ class CoupledRK4Propagator:
                     estimates[0, 87:96] = estimate_p[3:6, 3:6].ravel()
                 if aug_state.size > 0:
                     estimates[0, 96 : 96 + aug_state.size] = aug_state
-            elif estimator_kind:
+            elif kind:
                 update_estimator(
-                    estimator_kind,
+                    kind,
                     estimate_q,
                     estimate_w,
                     estimate_p,
@@ -643,20 +690,20 @@ class CoupledRK4Propagator:
                     y[4:7],
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, runtime, sensor_config),
-                    ukf_params=ukf_params,
+                    ukf_params=est_rt.ukf_params[est_idx],
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
                 if estimator_flags & 2:
                     estimates[0, 4:7] = estimate_w
                 if estimator_flags & 1024:
-                    if estimator_kind == 2:
+                    if kind == 2:
                         estimates[0, 96:145] = estimate_p.ravel()
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
-            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+            if kind and estimator_flags & EXPECTED_READING_FLAG:
                 count_missing_expected_readings(
-                    estimator_kind,
+                    kind,
                     estimate_q,
                     estimate_p,
                     reading[0],
@@ -668,7 +715,7 @@ class CoupledRK4Propagator:
                     0,
                 )
             if ctrl_rt.enabled:
-                cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
+                cov_tr = np.trace(estimate_p) if kind else np.nan
                 (
                     sm_scalars[0],
                     sm_scalars[1],
@@ -692,7 +739,7 @@ class CoupledRK4Propagator:
                     runtime,
                     sensor_config,
                     reading[0],
-                    estimator_kind,
+                    kind,
                     estimate_q,
                     estimate_w,
                     ctrl_rt,
@@ -764,7 +811,9 @@ class CoupledRK4Propagator:
                     clean,
                     reading,
                     seed,
-                    estimator_kind,
+                    est_rt,
+                    est_inherit,
+                    est_work,
                     estimate_q,
                     estimate_w,
                     estimate_p,
@@ -799,7 +848,6 @@ class CoupledRK4Propagator:
                     aug_meta,
                     sensor_bias_map,
                     nom_inertia,
-                    ukf_params,
                     sensor_errors,
                 )
                 bar.update(1)
@@ -822,7 +870,9 @@ class CoupledRK4Propagator:
                         clean,
                         reading,
                         seed,
-                        estimator_kind,
+                        est_rt,
+                        est_inherit,
+                        est_work,
                         estimate_q,
                         estimate_w,
                         estimate_p,
@@ -857,7 +907,6 @@ class CoupledRK4Propagator:
                         aug_meta,
                         sensor_bias_map,
                         nom_inertia,
-                        ukf_params,
                         sensor_errors,
                     )
                     bar.update(count)
@@ -878,7 +927,9 @@ class CoupledRK4Propagator:
                 clean,
                 reading,
                 seed,
-                estimator_kind,
+                est_rt,
+                est_inherit,
+                est_work,
                 estimate_q,
                 estimate_w,
                 estimate_p,
@@ -913,12 +964,11 @@ class CoupledRK4Propagator:
                 aug_meta,
                 sensor_bias_map,
                 nom_inertia,
-                ukf_params,
                 sensor_errors,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)
-            if estimator_kind
+            if np.any(est_rt.kinds != 0)
             else (elapsed, output, clean, reading)
             if sensor_every
             else (elapsed, output)

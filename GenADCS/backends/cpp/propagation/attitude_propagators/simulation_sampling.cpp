@@ -16,18 +16,8 @@ SimulationSampler::SimulationSampler(
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
       estimator_(estimator), scratch_(sensors_.allocate(1)) {
   if (estimator_) {
-  ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
-  ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);
-  batched_ukf_ = dynamic_cast<const est::AttitudeBatchedUKF *>(estimator_);
-  srukf_ = dynamic_cast<const est::AttitudeSequentialSRUKF *>(estimator_);
-  aug_mekf_ = dynamic_cast<const est::AugmentedAttitudeMEKF *>(estimator_);
-  aug_ukf_ = dynamic_cast<const est::AugmentedAttitudeUKF *>(estimator_);
-  aug_srukf_ = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(estimator_);
-  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ && !aug_ukf_ &&
-      !aug_srukf_ && !dynamic_cast<const est::AttitudeMEKF *>(estimator_))
-    throw std::invalid_argument("unsupported native attitude estimator");
-  estimate_ = estimator_->prepare();
-  fields.insert(estimator_->record.begin(), estimator_->record.end());
+    switch_estimator(estimator_, true);
+    fields.insert(estimator_->record.begin(), estimator_->record.end());
   }
   std::map<std::string, int> offsets;
   int total = 0;
@@ -112,7 +102,12 @@ SimulationSampler::SimulationSampler(
         sensor);
   }
   readings_.resize(total);
-  if (estimator_) {
+  const bool has_est_fields =
+      fields.count("estimated_attitude") || fields.count("estimated_rate") ||
+      fields.count("estimated_covariance") ||
+      fields.count("estimated_attitude_covariance") ||
+      fields.count("estimated_rate_covariance");
+  if (estimator_ || has_est_fields) {
     const bool is_augmented =
         (aug_mekf_ != nullptr || aug_ukf_ != nullptr || aug_srukf_ != nullptr);
     if (is_augmented) {
@@ -333,7 +328,29 @@ void SimulationSampler::sample(const Vector &state, double time,
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
           srukf_->kappa, srukf_->fine_sensor_underweighting);
-    else
+    else if (quest_ || triad_) {
+      est::step_determination(quest_ ? 9 : 10, estimate_.quaternion,
+                              estimate_.rate, readings_, devices_, field, sun,
+                              -pos);
+      if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
+        it->second.row(0) = estimate_.quaternion.transpose();
+      if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
+        it->second.row(0) = estimate_.rate.transpose();
+      if (auto it = scratch_.find("estimated_covariance"); it != scratch_.end())
+        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(
+            estimate_.covariance.data(), estimate_.covariance.size());
+      if (auto it = scratch_.find("estimated_attitude_covariance");
+          it != scratch_.end()) {
+        const Eigen::Matrix3d p_att = estimate_.covariance.topLeftCorner<3, 3>();
+        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(p_att.data(), 9);
+      }
+      if (auto it = scratch_.find("estimated_rate_covariance");
+          it != scratch_.end()) {
+        const Eigen::Matrix3d p_rate = estimate_.covariance.block<3, 3>(3, 3);
+        it->second.row(0) =
+            Eigen::Map<const Eigen::RowVectorXd>(p_rate.data(), 9);
+      }
+    } else
       est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                        time - previous_time_, state, readings_,
                                        devices_, scratch_, 0);
@@ -348,6 +365,49 @@ void SimulationSampler::record(Eigen::Index row) {
   for (const auto &[name, values] : scratch_)
     output.at(name).row(row) = values.row(0);
 }
+void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estimator,
+                                         bool reset) {
+  const bool first_load = (estimator_ == nullptr);
+  estimator_ = new_estimator;
+  if (!estimator_) {
+    ekf_ = false;
+    ukf_ = nullptr;
+    batched_ukf_ = nullptr;
+    srukf_ = nullptr;
+    aug_mekf_ = nullptr;
+    aug_ukf_ = nullptr;
+    aug_srukf_ = nullptr;
+    quest_ = nullptr;
+    triad_ = nullptr;
+    return;
+  }
+  ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
+  ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);
+  batched_ukf_ = dynamic_cast<const est::AttitudeBatchedUKF *>(estimator_);
+  srukf_ = dynamic_cast<const est::AttitudeSequentialSRUKF *>(estimator_);
+  aug_mekf_ = dynamic_cast<const est::AugmentedAttitudeMEKF *>(estimator_);
+  aug_ukf_ = dynamic_cast<const est::AugmentedAttitudeUKF *>(estimator_);
+  aug_srukf_ = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(estimator_);
+  quest_ = dynamic_cast<const est::AttitudeQUEST *>(estimator_);
+  triad_ = dynamic_cast<const est::AttitudeTRIAD *>(estimator_);
+  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ && !aug_ukf_ &&
+      !aug_srukf_ && !quest_ && !triad_ &&
+      !dynamic_cast<const est::AttitudeMEKF *>(estimator_)) {
+    throw std::invalid_argument("unsupported native attitude estimator");
+  }
+  est::State next_state = estimator_->prepare();
+  if (first_load || reset) {
+    estimate_ = std::move(next_state);
+  } else {
+    if (estimate_.covariance.rows() != next_state.covariance.rows() ||
+        estimate_.covariance.cols() != next_state.covariance.cols()) {
+      throw std::invalid_argument(
+          "estimators switched at runtime must all share one covariance size");
+    }
+    estimate_.covariance = std::move(next_state.covariance);
+  }
+}
+
 void SimulationSampler::set_sensor_enabled(const std::vector<bool> &enabled) {
   sensors_.set_enabled(enabled);
   for (auto &device : devices_) {

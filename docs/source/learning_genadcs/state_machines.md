@@ -46,7 +46,10 @@ still stop cleanly on every `adcs.N`, `obc.N`, and `ResultsFormat.N` boundary.
 1. **ADCS state machine (`ADCSStateMachine`)**: define a list of `ADCSMode`
    entries, each with a `name`, a `Goal` (`NoGoal`, `SunGoal`, `NadirGoal`,
    `CoordinateGoal`, ...), a `Controller` (`BDot`, `AttitudeController`, ...),
-   and optional hardware masks (`sensors={...}`, `actuators={...}`). For a
+   an optional per-mode `estimator` (for example a cheap `AttitudeQUEST` in
+   safe mode and an `AttitudeMEKF` in nominal; a mode change hot-swaps the
+   estimator at the next tick), and optional hardware masks
+   (`sensors={...}`, `actuators={...}`). For a
    spacecraft without an OBC, pass a standalone `timeline=[(t, "mode_name"), ...]`.
 2. **OBC state machine (`OBCStateMachine`)**: define mission `Mode`s (including
    nested `submodes`, `duration`, `auto_target`, and `bindings={"adcs": ...,

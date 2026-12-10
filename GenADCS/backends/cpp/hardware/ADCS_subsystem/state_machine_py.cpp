@@ -54,7 +54,8 @@ std::vector<hw::ADCSTimelineEntry> parse_adcs_timeline(const py::object &obj) {
 void bind_adcs_state_machine(py::module_ &module) {
   py::class_<hw::ADCSMode>(module, "ADCSMode")
       .def(py::init([](std::string name, std::shared_ptr<hw::goals::Goal> goal,
-                       const py::object &controller, const py::object &sensors,
+                       const py::object &controller, const py::object &estimator,
+                       bool reset_estimator, const py::object &sensors,
                        const py::object &actuators) {
              std::shared_ptr<hw::controllers::Controller> ctrl;
              if (controller.is_none()) {
@@ -67,16 +68,32 @@ void bind_adcs_state_machine(py::module_ &module) {
                throw py::type_error("ADCSMode controller must be a Controller "
                                     "instance");
              }
+             std::shared_ptr<hw::estimator::AttitudeEstimator> est;
+             if (!estimator.is_none()) {
+               if (!py::isinstance<hw::estimator::AttitudeEstimator>(
+                       estimator)) {
+                 throw py::type_error(
+                     "ADCSMode estimator must be an AttitudeEstimator instance");
+               }
+               auto *ptr =
+                   estimator.cast<hw::estimator::AttitudeEstimator *>();
+               est = std::shared_ptr<hw::estimator::AttitudeEstimator>(
+                   ptr, [](hw::estimator::AttitudeEstimator *) {});
+             }
              return hw::ADCSMode(std::move(name), std::move(goal),
                                  std::move(ctrl), parse_device_mask(sensors),
-                                 parse_device_mask(actuators));
+                                 parse_device_mask(actuators), std::move(est),
+                                 reset_estimator);
            }),
            py::arg("name"), py::arg("goal") = nullptr,
-           py::arg("controller") = nullptr, py::arg("sensors") = py::none(),
+           py::arg("controller") = nullptr, py::arg("estimator") = py::none(),
+           py::arg("reset_estimator") = false, py::arg("sensors") = py::none(),
            py::arg("actuators") = py::none())
       .def_readwrite("name", &hw::ADCSMode::name)
       .def_readwrite("goal", &hw::ADCSMode::goal)
       .def_readwrite("controller", &hw::ADCSMode::controller)
+      .def_readwrite("estimator", &hw::ADCSMode::estimator)
+      .def_readwrite("reset_estimator", &hw::ADCSMode::reset_estimator)
       .def_readonly("sensors", &hw::ADCSMode::sensors)
       .def_readonly("actuators", &hw::ADCSMode::actuators);
 

@@ -38,3 +38,16 @@ bias; the augmented filters estimate it for sensors built with
 `estimate_bias=True`. Without a dynamics block, propagation assumes constant
 body rate with white angular acceleration. The initial attitude and rate must be supplied by the caller; there is no
 measurement-based initializer.
+
+`AttitudeQUEST` and `AttitudeTRIAD` are the non-recursive determinations: they
+re-resolve attitude from one frame of vector observations at every tick instead
+of propagating a state, keep no covariance, and are cheap enough for
+compute-constrained operation such as safe mode. Attach them like any other
+estimator, or select them per state machine mode with
+`ADCSMode(name=..., estimator=AttitudeQUEST())` — a mode change hot-swaps the
+estimator at the next tick, preserving the live attitude and rate to warm-start
+the new estimator (unless `reset_estimator=True` is set on the mode). Every estimator in
+one runtime table must share a covariance size (6×6 for the six-state filters
+and the determinations), so augmented states and the 7×7 EKF cannot mix with
+them. Offline, `AttitudeQUEST.resolve` and `AttitudeTRIAD.resolve` return a
+quaternion that warm-starts a recursive filter.

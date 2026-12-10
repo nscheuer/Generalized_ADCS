@@ -178,6 +178,8 @@ pub enum EstimateState {
     Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
     BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
     Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
+    Quest(super::base::AttitudeEstimator),
+    Triad(super::base::AttitudeEstimator),
     AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
     AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
     AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
@@ -199,6 +201,70 @@ impl EstimateState {
             EstimateState::AugmentedUkf(aug) => Some(aug.base.aug_state.len()),
             EstimateState::AugmentedSrukf(aug) => Some(aug.base.aug_state.len()),
             _ => None,
+        }
+    }
+
+    pub fn covariance_size(&self) -> usize {
+        match self {
+            EstimateState::Ekf(_) => 7,
+            EstimateState::AugmentedMekf(aug) => aug.covariance.len(),
+            EstimateState::AugmentedUkf(aug) => aug.base.covariance.len(),
+            EstimateState::AugmentedSrukf(aug) => aug.base.covariance.len(),
+            _ => 6,
+        }
+    }
+
+    pub fn quaternion_and_rate(&self) -> ([f64; 4], [f64; 3]) {
+        match self {
+            EstimateState::Mekf(b)
+            | EstimateState::Quest(b)
+            | EstimateState::Triad(b) => (b.quaternion, b.rate),
+            EstimateState::Ekf(e) => (e.quaternion, e.rate),
+            EstimateState::Ukf(u) => (u.base.quaternion, u.base.rate),
+            EstimateState::BatchedUkf(u) => (u.base.quaternion, u.base.rate),
+            EstimateState::Srukf(u) => (u.base.quaternion, u.base.rate),
+            EstimateState::AugmentedMekf(a) => (a.quaternion, a.rate),
+            EstimateState::AugmentedUkf(a) => (a.base.quaternion, a.base.rate),
+            EstimateState::AugmentedSrukf(a) => (a.base.quaternion, a.base.rate),
+        }
+    }
+
+    pub fn set_quaternion_and_rate(&mut self, q: [f64; 4], w: [f64; 3]) {
+        match self {
+            EstimateState::Mekf(b)
+            | EstimateState::Quest(b)
+            | EstimateState::Triad(b) => {
+                b.quaternion = q;
+                b.rate = w;
+            }
+            EstimateState::Ekf(e) => {
+                e.quaternion = q;
+                e.rate = w;
+            }
+            EstimateState::Ukf(u) => {
+                u.base.quaternion = q;
+                u.base.rate = w;
+            }
+            EstimateState::BatchedUkf(u) => {
+                u.base.quaternion = q;
+                u.base.rate = w;
+            }
+            EstimateState::Srukf(u) => {
+                u.base.quaternion = q;
+                u.base.rate = w;
+            }
+            EstimateState::AugmentedMekf(a) => {
+                a.quaternion = q;
+                a.rate = w;
+            }
+            EstimateState::AugmentedUkf(a) => {
+                a.base.quaternion = q;
+                a.base.rate = w;
+            }
+            EstimateState::AugmentedSrukf(a) => {
+                a.base.quaternion = q;
+                a.base.rate = w;
+            }
         }
     }
 }
@@ -639,6 +705,38 @@ impl SimulationSampler {
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
                 }
+                EstimateState::Quest(base) => {
+                    super::attitude_determination::step_determination(
+                        true,
+                        &mut base.quaternion,
+                        &mut base.rate,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        field,
+                        sun,
+                        earth,
+                    );
+                    self.scratch_estimate.fill(f64::NAN);
+                    self.scratch_estimate[0..4].copy_from_slice(&base.quaternion);
+                    self.scratch_estimate[4..7].copy_from_slice(&base.rate);
+                    self.scratch_estimate[7..43].fill(0.0);
+                }
+                EstimateState::Triad(base) => {
+                    super::attitude_determination::step_determination(
+                        false,
+                        &mut base.quaternion,
+                        &mut base.rate,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        field,
+                        sun,
+                        earth,
+                    );
+                    self.scratch_estimate.fill(f64::NAN);
+                    self.scratch_estimate[0..4].copy_from_slice(&base.quaternion);
+                    self.scratch_estimate[4..7].copy_from_slice(&base.rate);
+                    self.scratch_estimate[7..43].fill(0.0);
+                }
                 EstimateState::AugmentedMekf(aug) => {
                     let (applied_torque, wheel_momentum) =
                         compute_augmented_torques(r, y, aug.quaternion, field);
@@ -736,6 +834,37 @@ impl SimulationSampler {
 
     pub fn readings_flat(&self) -> &[f64] {
         &self.scratch_readings_flat
+    }
+
+    pub fn switch_estimator(
+        &mut self,
+        next: Option<EstimateState>,
+        reset: bool,
+    ) -> Result<(), String> {
+        let Some(mut next_est) = next else {
+            self.estimate = None;
+            return Ok(());
+        };
+        let next_is_ekf = matches!(next_est, EstimateState::Ekf(_));
+        let next_width = if next_is_ekf { 109 } else { 96 };
+        if let Some(ref prev) = self.estimate {
+            if !reset {
+                if prev.covariance_size() != next_est.covariance_size() {
+                    return Err(
+                        "estimators switched at runtime must all share one covariance size".into(),
+                    );
+                }
+                let (q, w) = prev.quaternion_and_rate();
+                next_est.set_quaternion_and_rate(q, w);
+            }
+        }
+        if self.est_width == 0 {
+            self.est_width = next_width;
+            self.scratch_estimate = vec![f64::NAN; next_width];
+        }
+        self.is_ekf = next_is_ekf;
+        self.estimate = Some(next_est);
+        Ok(())
     }
 
     pub fn has_estimator(&self) -> bool {

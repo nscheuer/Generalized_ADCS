@@ -23,10 +23,11 @@ use adcs_subsystem::goals::{
     ZenithGoal,
 };
 use adcs_subsystem::state_machine::{
-    prepare_adcs_sm, ADCSMode, ADCSStateMachine, ADCSTimelineTarget, DeviceMaskSpec, GoalTable as AdcsGoalTable,
-    GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE, GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK,
-    GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR,
-    GOAL_VECTOR, GOAL_VELOCITY, GOAL_ZENITH,
+    prepare_adcs_sm, ADCSMode, ADCSStateMachine, ADCSTimelineTarget, DeviceMaskSpec,
+    GoalTable as AdcsGoalTable, ModeEstimator, GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE,
+    GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK, GOAL_NADIR, GOAL_NONE,
+    GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR, GOAL_VECTOR, GOAL_VELOCITY,
+    GOAL_ZENITH,
 };
 use numpy::IntoPyArray;
 use obc_subsystem::fdir::{AngularRateMonitor, FDIR};
@@ -419,6 +420,117 @@ fn parse_opt_mask(obj: &PyAny) -> PyResult<Option<HardwareMaskSpec>> {
     Ok(Some(parse_device_mask(obj)?))
 }
 
+fn extract_f64_vec(py: Python<'_>, obj: &PyAny, attr: &str) -> PyResult<Vec<f64>> {
+    let val = obj.getattr(attr)?;
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?
+        .call_method0("ravel")?;
+    arr.call_method0("tolist")?.extract()
+}
+
+fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEstimator>> {
+    if obj.is_none() {
+        return Ok(None);
+    }
+    let name = obj.get_type().name()?;
+    let est = match name {
+        "AttitudeQUEST" => ModeEstimator::Quest(
+            adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeQUEST::new(
+                None,
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?,
+        ),
+        "AttitudeTRIAD" => ModeEstimator::Triad(
+            adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeTRIAD::new(
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?,
+        ),
+        "AttitudeMEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF" | "AttitudeSequentialSRUKF" => {
+            let qv = extract_f64_vec(py, obj, "quaternion")?;
+            let wv = extract_f64_vec(py, obj, "rate")?;
+            let pv = extract_f64_vec(py, obj, "covariance")?;
+            let av = extract_f64_vec(py, obj, "acceleration_psd")?;
+            let q: [f64; 4] = qv.try_into().map_err(|_| PyValueError::new_err("invalid quaternion"))?;
+            let w: [f64; 3] = wv.try_into().map_err(|_| PyValueError::new_err("invalid rate"))?;
+            let p = std::array::from_fn(|i| std::array::from_fn(|j| pv[6 * i + j]));
+            let a = std::array::from_fn(|i| std::array::from_fn(|j| av[3 * i + j]));
+            let base = adcs_subsystem::estimator::attitude_estimator::base::AttitudeEstimator::new(
+                q,
+                w,
+                p,
+                a,
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?;
+            match name {
+                "AttitudeMEKF" => ModeEstimator::Mekf(base),
+                "AttitudeSequentialUKF" => ModeEstimator::Ukf(
+                    adcs_subsystem::estimator::attitude_estimator::attitude_sequential_ukf::AttitudeSequentialUKF::new(
+                        base,
+                        obj.getattr("alpha")?.extract()?,
+                        obj.getattr("beta")?.extract()?,
+                        obj.getattr("kappa")?.extract()?,
+                    )
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(
+                        obj.getattr("fine_sensor_underweighting")?.extract()?,
+                    ),
+                ),
+                "AttitudeBatchedUKF" => ModeEstimator::BatchedUkf(
+                    adcs_subsystem::estimator::attitude_estimator::attitude_batched_ukf::AttitudeBatchedUKF::new(
+                        base,
+                        obj.getattr("alpha")?.extract()?,
+                        obj.getattr("beta")?.extract()?,
+                        obj.getattr("kappa")?.extract()?,
+                    )
+                    .map_err(PyValueError::new_err)?,
+                ),
+                _ => ModeEstimator::Srukf(
+                    adcs_subsystem::estimator::attitude_estimator::attitude_sequential_srukf::AttitudeSequentialSRUKF::new(
+                        base,
+                        obj.getattr("alpha")?.extract()?,
+                        obj.getattr("beta")?.extract()?,
+                        obj.getattr("kappa")?.extract()?,
+                    )
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(
+                        obj.getattr("fine_sensor_underweighting")?.extract()?,
+                    ),
+                ),
+            }
+        }
+        "AttitudeEKF" => {
+            let qv = extract_f64_vec(py, obj, "quaternion")?;
+            let wv = extract_f64_vec(py, obj, "rate")?;
+            let pv = extract_f64_vec(py, obj, "covariance")?;
+            let av = extract_f64_vec(py, obj, "acceleration_psd")?;
+            let q: [f64; 4] = qv.try_into().map_err(|_| PyValueError::new_err("invalid quaternion"))?;
+            let w: [f64; 3] = wv.try_into().map_err(|_| PyValueError::new_err("invalid rate"))?;
+            let p = std::array::from_fn(|i| std::array::from_fn(|j| pv[7 * i + j]));
+            let a = std::array::from_fn(|i| std::array::from_fn(|j| av[3 * i + j]));
+            ModeEstimator::Ekf(
+                adcs_subsystem::estimator::attitude_estimator::attitude_ekf::AttitudeEKF::new(
+                    q,
+                    w,
+                    p,
+                    a,
+                    Vec::new(),
+                )
+                .map_err(PyValueError::new_err)?,
+            )
+        }
+        _ => {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "unsupported ADCSMode estimator: {name}"
+            )))
+        }
+    };
+    Ok(Some(est))
+}
+
 fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
     let initial: String = obj.getattr("initial")?.extract()?;
     let mut modes = Vec::new();
@@ -429,6 +541,16 @@ fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
         let ctrl_arc = extract_controller(m.getattr("controller")?)?;
         let sensors = parse_device_mask(m.getattr("sensors")?)?;
         let actuators = parse_device_mask(m.getattr("actuators")?)?;
+        let mode_est = if m.hasattr("estimator")? {
+            extract_mode_estimator(obj.py(), m.getattr("estimator")?)?
+        } else {
+            None
+        };
+        let reset_est = if m.hasattr("reset_estimator")? {
+            m.getattr("reset_estimator")?.extract::<bool>()?
+        } else {
+            false
+        };
         modes.push(
             ADCSMode::new(
                 name,
@@ -440,7 +562,8 @@ fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
                 sensors,
                 actuators,
             )
-            .map_err(PyValueError::new_err)?,
+            .map_err(PyValueError::new_err)?
+            .with_estimator(mode_est, reset_est),
         );
     }
     let mut timeline = Vec::new();

@@ -990,6 +990,7 @@ add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf.cpp)
@@ -1004,13 +1005,14 @@ pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf_py.cpp)
 target_link_libraries(_attitude_estimator PRIVATE attitude_estimator_native)
 set_target_properties(_attitude_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ATTITUDE_ESTIMATOR_DIR}")
 if(BUILD_TESTING)
-    foreach(component base attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf augmented_validation)
+    foreach(component base attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)
