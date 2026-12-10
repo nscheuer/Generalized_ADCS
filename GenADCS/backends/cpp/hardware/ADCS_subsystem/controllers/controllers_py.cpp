@@ -84,6 +84,17 @@ void bind_controllers(py::module_ &module) {
       .def_property_readonly("kp", &ctrl::MRPFeedbackLinearized::kp)
       .def_property_readonly("kd", &ctrl::MRPFeedbackLinearized::kd);
 
+  py::class_<ctrl::QuaternionPD, ctrl::Feedback,
+             std::shared_ptr<ctrl::QuaternionPD>>(module, "QuaternionPD")
+      .def(py::init([](const py::handle &kp, const py::handle &kd) {
+             auto kp_mat = parse_gain_matrix(kp, "kp", true);
+             auto kd_mat = parse_gain_matrix(kd, "kd", false);
+             return std::make_shared<ctrl::QuaternionPD>(kp_mat, kd_mat);
+           }),
+           py::arg("kp"), py::arg("kd"))
+      .def_property_readonly("kp", &ctrl::QuaternionPD::kp)
+      .def_property_readonly("kd", &ctrl::QuaternionPD::kd);
+
   py::class_<ctrl::Desaturation, std::shared_ptr<ctrl::Desaturation>>(
       module, "Desaturation")
       .def_property_readonly("kind", &ctrl::Desaturation::kind)
@@ -220,6 +231,11 @@ void bind_controllers(py::module_ &module) {
              py::arg("omega_d_dot"), py::arg("ff_torque"),
              py::arg("wheel_momenta"), py::arg("total_inertia"),
              py::arg("bus_inertia"), py::arg("wheel_axes"), py::arg("kp"),
+             py::arg("kd"));
+  module.def("quaternion_pd_step", &ctrl::quaternion_pd_step, py::arg("q"),
+             py::arg("omega"), py::arg("q_d"), py::arg("omega_d"),
+             py::arg("ff_torque"), py::arg("wheel_momenta"),
+             py::arg("total_inertia"), py::arg("wheel_axes"), py::arg("kp"),
              py::arg("kd"));
   module.def("hogan_schaub_u0", &ctrl::hogan_schaub_u0,
              py::arg("wheel_momenta"), py::arg("gain"),
