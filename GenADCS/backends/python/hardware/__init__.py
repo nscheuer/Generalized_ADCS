@@ -16,6 +16,7 @@ from .ADCS_subsystem import (
     Lovera as Lovera,
     MagSpin as MagSpin,
     MRPFeedbackLinearized as MRPFeedbackLinearized,
+    QuaternionPD as QuaternionPD,
     NoController as NoController,
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
