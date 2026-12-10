@@ -426,7 +426,11 @@ fn step_augmented_ukf(
         .call_method0("ravel")?
         .extract()?;
     let cfg = parse_sensor_config(py, sensor_config, references)?;
-    let mag_i = cfg.reference.first().copied().unwrap_or([f64::NAN; 3]);
+    // Row 0 of `references` is the inertial magnetic field, as in the Python kernel.
+    let mag_i = match references {
+        Some(refs) if !refs.is_none() => matrix::<3, 3>(py, refs, "references")?[0],
+        _ => [f64::NAN; 3],
+    };
 
     let (qn, wn, an, pn) = augmented_attitude_ukf::step_augmented_ukf(
         q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h,

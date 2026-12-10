@@ -285,6 +285,12 @@ impl AugmentedAttitudeMEKF {
                     "CoarseSunSensor" => 1,
                     "FineSunSensor" => 2,
                     "FineEarthSensor" => 2,
+                    "AutonomousStarTracker" => {
+                        return Err(
+                            "AutonomousStarTracker has no bias states; set estimate_bias=False"
+                                .to_string(),
+                        )
+                    }
                     _ => 0,
                 };
                 if w > 0 {

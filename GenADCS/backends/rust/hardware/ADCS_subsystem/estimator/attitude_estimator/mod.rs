@@ -46,6 +46,9 @@ mod test_attitude_sequential_srukf;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_attitude_sequential_ukf.rs"]
 mod test_attitude_sequential_ukf;
 #[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_augmented_attitude_mekf.rs"]
+mod test_augmented_attitude_mekf;
+#[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_base.rs"]
 mod test_base;
 #[cfg(test)]

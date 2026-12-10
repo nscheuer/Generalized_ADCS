@@ -115,7 +115,15 @@ class AttitudeSequentialUKF(AttitudeEstimator):
 def _ukf_weights(
     alpha: float, beta: float, kappa: float, dimension: int = 6
 ) -> tuple[float, np.ndarray, np.ndarray]:
+    if not np.isfinite(alpha) or alpha <= 0.0:
+        raise ValueError("alpha must be finite and positive")
+    if not np.isfinite(beta):
+        raise ValueError("beta must be finite")
+    if not np.isfinite(kappa):
+        raise ValueError("kappa must be finite")
     scale = alpha * alpha * (dimension + kappa)
+    if scale <= 0.0:
+        raise ValueError("alpha and kappa must give a positive UKF scale")
     lam = scale - dimension
     gamma = np.sqrt(scale)
     count = 2 * dimension + 1
@@ -504,7 +512,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF star tracker update failed (singular innovation); skipping measurement")
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -552,7 +560,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF direction update failed (singular innovation); skipping measurement")
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
