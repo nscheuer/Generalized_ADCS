@@ -20,6 +20,10 @@ struct Magnetorquer {
   double bias;
   bool enabled;
 };
+
+/// Unit dipole axis of a magnetorquer orientation; throws if it is zero or not
+/// finite.
+Magnetorquer::V magnetorquer_axis(const Magnetorquer::V &orientation);
 } // namespace omni::hardware
 
 #endif

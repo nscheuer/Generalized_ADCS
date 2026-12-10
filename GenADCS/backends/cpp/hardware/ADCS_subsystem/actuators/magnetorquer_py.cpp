@@ -83,6 +83,9 @@ void bind_magnetorquer(py::module_ &module) {
           "max_dipole",
           [](const BoundMagnetorquer &self) { return self.native.max_dipole; },
           [](BoundMagnetorquer &self, double value) {
+            if (!std::isfinite(value) || value <= 0.0) {
+              throw py::value_error("max_dipole must be finite and positive");
+            }
             self.native.max_dipole = value;
           })
       .def_property(
@@ -129,4 +132,18 @@ void bind_magnetorquer(py::module_ &module) {
                     (left.native.bias == right.native.bias) &&
                     (left.native.enabled == right.native.enabled);
            });
+  module.def(
+      "magnetorquer_axis",
+      [](py::handle orientation) {
+        auto array = py::array_t<double, py::array::c_style |
+                                             py::array::forcecast>::ensure(
+            orientation);
+        if (!array || array.size() != 3) {
+          throw py::value_error(
+              "magnetorquer orientation must be a nonzero finite vector");
+        }
+        const double *values = array.data();
+        return hardware::magnetorquer_axis({{values[0], values[1], values[2]}});
+      },
+      py::arg("orientation"));
 }

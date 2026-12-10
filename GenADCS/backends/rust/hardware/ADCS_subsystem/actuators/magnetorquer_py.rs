@@ -4,7 +4,6 @@ pub struct Magnetorquer {
     position: PyObject,
     #[pyo3(get, set)]
     orientation: PyObject,
-    #[pyo3(get, set)]
     max_dipole: f64,
     #[pyo3(get, set)]
     misalignment: PyObject,
@@ -32,6 +31,7 @@ impl Magnetorquer {
         enabled: bool,
         name: Option<String>,
     ) -> PyResult<Self> {
+        validate_max_dipole(max_dipole).map_err(PyValueError::new_err)?;
         if !noise.is_finite() || noise < 0.0 {
             return Err(PyValueError::new_err("noise must be finite and nonnegative"));
         }
@@ -48,6 +48,18 @@ impl Magnetorquer {
             enabled,
             name,
         })
+    }
+
+    #[getter]
+    fn max_dipole(&self) -> f64 {
+        self.max_dipole
+    }
+
+    #[setter]
+    fn set_max_dipole(&mut self, value: f64) -> PyResult<()> {
+        validate_max_dipole(value).map_err(PyValueError::new_err)?;
+        self.max_dipole = value;
+        Ok(())
     }
 
     #[getter]
@@ -77,4 +89,20 @@ impl Magnetorquer {
         self.bias = value;
         Ok(())
     }
+}
+
+/// Python entry point for [`magnetorquer_axis`].
+#[pyfunction]
+#[pyo3(name = "magnetorquer_axis")]
+fn magnetorquer_axis_py(py: Python<'_>, orientation: PyObject) -> PyResult<[f64; 3]> {
+    let message = "magnetorquer orientation must be a nonzero finite vector";
+    let values: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (orientation,))?
+        .call_method1("astype", ("float64",))?
+        .call_method0("ravel")?
+        .call_method0("tolist")?
+        .extract()?;
+    let axis: [f64; 3] = values.try_into().map_err(|_| PyValueError::new_err(message))?;
+    magnetorquer_axis(axis).map_err(PyValueError::new_err)
 }
