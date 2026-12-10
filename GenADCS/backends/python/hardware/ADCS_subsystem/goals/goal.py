@@ -18,7 +18,12 @@ from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
 import numpy as np
+from numba import njit
 from numba.core.registry import CPUDispatcher
+
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
+)
 
 
 class Goal(ABC):
@@ -68,4 +73,46 @@ def validate_vector(vector: np.ndarray, name: str = "vector") -> np.ndarray:
     if norm == 0.0:
         raise ValueError(f"{name} must be nonzero")
     return np.ascontiguousarray(value / norm)
+
+
+@njit(cache=True, inline="always")
+def shortest_arc_goal_quaternion(
+    q_cur: np.ndarray,
+    inertial_dir: np.ndarray,
+    body_dir: np.ndarray,
+) -> np.ndarray:
+    """Return shortest-arc inertial-to-body quaternion aligning ``body_dir`` to ``inertial_dir``."""
+    q_norm = np.linalg.norm(q_cur)
+    q = q_cur / q_norm
+    dcm_cur = quaternion_to_dcm(q)
+    u_b = dcm_cur @ inertial_dir
+    u_b_norm = np.linalg.norm(u_b)
+    if u_b_norm > 0.0:
+        u_b = u_b / u_b_norm
+
+    c = np.dot(u_b, body_dir)
+    if c < -1.0 + 1e-12:
+        if abs(body_dir[0]) < 0.9:
+            e = np.array([1.0, 0.0, 0.0])
+        else:
+            e = np.array([0.0, 1.0, 0.0])
+        k = np.cross(body_dir, e)
+        k /= np.linalg.norm(k)
+        dq = np.array([0.0, k[0], k[1], k[2]])
+    else:
+        v = np.cross(u_b, body_dir)
+        dq = np.array([1.0 + c, v[0], v[1], v[2]])
+        dq /= np.linalg.norm(dq)
+
+    w0, x0, y0, z0 = dq[0], dq[1], dq[2], dq[3]
+    w1, x1, y1, z1 = q[0], q[1], q[2], q[3]
+    q_goal = np.array(
+        [
+            w0 * w1 - x0 * x1 - y0 * y1 - z0 * z1,
+            w0 * x1 + x0 * w1 + y0 * z1 - z0 * y1,
+            w0 * y1 - x0 * z1 + y0 * w1 + z0 * x1,
+            w0 * z1 + x0 * y1 - y0 * x1 + z0 * w1,
+        ]
+    )
+    return q_goal / np.linalg.norm(q_goal)
 

@@ -123,6 +123,14 @@ def _make_vector_goal():
         body_axis=[0.0, 0.0, 1.0],
         inertial_roll=[0.0, 0.0, 1.0],
         body_roll=[1.0, 0.0, 0.0],
+        constrain_roll=True,
+    )
+
+
+def _make_vector_goal_unconstrained():
+    return VectorGoal(
+        inertial_vector=[0.0, 1.0, 0.0],
+        body_axis=[0.0, 0.0, 1.0],
     )
 
 
@@ -135,8 +143,8 @@ def _make_two_vector_goal():
 
 @pytest.mark.parametrize(
     "goal_factory",
-    [_make_vector_goal, _make_two_vector_goal],
-    ids=["VectorGoal", "TwoVectorGoal"],
+    [_make_vector_goal, _make_vector_goal_unconstrained, _make_two_vector_goal],
+    ids=["VectorGoal_roll", "VectorGoal_boresight_only", "TwoVectorGoal"],
 )
 def test_vector_goals_simulate_differential(goal_factory):
     """VectorGoal and TwoVectorGoal match across Python, C++, and Rust in simulate()."""
@@ -232,7 +240,13 @@ def test_native_backend_vector_goal_objects_in_simulate(backend, mod_name):
         [0.0, 0.0, 1.0],
         inertial_roll=[0.0, 0.0, 1.0],
         body_roll=[1.0, 0.0, 0.0],
+        constrain_roll=True,
     )
+    vg_free = goals_mod.VectorGoal([0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
+    assert vg_free.constrain_roll is False
+    assert vg_free.inertial_roll is None
+    assert vg_free.body_roll is None
+    assert vg.constrain_roll is True
     tvg = goals_mod.TwoVectorGoal(
         [[1.0, 0.0, 0.0], [0.0, 1.0, 1.0]],
         [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],

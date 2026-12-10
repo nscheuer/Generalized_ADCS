@@ -308,8 +308,8 @@ int main() {
   };
   for (const auto &c : css_cases) {
     css_m.normal = c.normal;
-    const Eigen::VectorXd predicted = direction_prediction(css_m, c.q);
-    CHECK(predicted.size() == 1);
-    CHECK(std::abs(predicted[0] - c.expected) < 1e-12);
+    const Eigen::VectorXd css_predicted = direction_prediction(css_m, c.q);
+    CHECK(css_predicted.size() == 1);
+    CHECK(std::abs(css_predicted[0] - c.expected) < 1e-12);
   }
 }
