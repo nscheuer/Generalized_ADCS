@@ -250,7 +250,7 @@ def compile_thruster_mask(
     return mask
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def apply_hw_mask(mask: np.ndarray, enabled: np.ndarray) -> None:
     """Apply an ``int8`` tri-state mask (``-1`` unchanged, ``0`` off, ``1`` on) in-place."""
     for i in range(enabled.size):
@@ -442,7 +442,7 @@ def init_adcs_work(runtime: ADCSSMRuntime) -> np.ndarray:
     return work
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_adcs_sm(
     elapsed_s: float,
     adcs_sm: ADCSSMRuntime,
@@ -477,7 +477,7 @@ def step_adcs_sm(
     return mode, goal
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def evaluate_goal(
     goal_idx: int,
     goal_kinds: np.ndarray,

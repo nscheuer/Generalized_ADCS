@@ -231,7 +231,7 @@ def prepare_sensor_errors(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def advance_sensor_errors(
     sensor_errors: SensorErrors, seed: int | np.uint64, tick: int
 ) -> None:
@@ -258,7 +258,7 @@ def advance_sensor_errors(
     last_tick[0] = tick
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _scaled_bias(bias: np.ndarray, scale: np.ndarray, ideal: np.ndarray) -> np.ndarray:
     """Bias plus the scale-factor error of the unsaturated ideal value."""
     result = bias.copy()
@@ -266,7 +266,7 @@ def _scaled_bias(bias: np.ndarray, scale: np.ndarray, ideal: np.ndarray) -> np.n
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sample_sensors(
     y: np.ndarray,
     jd: float,
@@ -529,7 +529,7 @@ def expected_reading_width(config: SensorConfig) -> int:
     return int(np.sum((config[0] == 4) | (config[0] == 5)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def count_missing_expected_readings(
     estimator_kind: int,
     q: np.ndarray,
@@ -605,7 +605,7 @@ def count_missing_expected_readings(
         column += 1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def attitude_references(pos, jd, p, config):
     """Inertial magnetic, Sun and Earth references at a measurement epoch."""
     code = config[0]
@@ -650,7 +650,7 @@ def attitude_references(pos, jd, p, config):
     return np.vstack((field, sun, -pos))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sensor_ticks(times_s, dt, every):
     """Sensor tick held by each recorded row, or -1 for a row between ticks.
 

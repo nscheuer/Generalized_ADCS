@@ -20,12 +20,12 @@ class AttitudeEKF(AttitudeEstimator):
     COVARIANCE_SIZE = 7
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _propagate(q, w, dt):
     return normalize_quaternion(multiply(rotation_vector_to_quaternion(-w * dt), q))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict(q, w, p, acceleration_psd, dt):
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
@@ -67,12 +67,12 @@ def predict(q, w, p, acceleration_psd, dt):
     return xp[:4], xp[4:], 0.5 * (result + result.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _skew(v):
     return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tangent_covariance(q, p):
     projection = np.eye(7)
     projection[:4, :4] -= np.outer(q, q)
@@ -80,7 +80,7 @@ def _tangent_covariance(q, p):
     return 0.5 * (result + result.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct(q, w, p, residual, h, covariance):
     s = h @ p @ h.T + covariance
     k = np.linalg.solve(s, h @ p).T
@@ -93,7 +93,7 @@ def correct(q, w, p, residual, h, covariance):
     return qn, wn, 0.5 * (pn + pn.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tracker_residual(q, measured, mount_q):
     predicted = multiply(mount_q, q)
     observation = measured.copy()
@@ -102,7 +102,7 @@ def _tracker_residual(q, measured, mount_q):
     return quaternion_to_rotation_vector(multiply(observation, conjugate(predicted)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _state_error_jacobian(q):
     jacobian = np.zeros((6, 7))
     jacobian[:3, 0] = -2.0 * q[1:]
@@ -111,7 +111,7 @@ def _state_error_jacobian(q):
     return jacobian
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
          flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None):
     """Predict, then apply valid sensor readings one at a time in sensor-list order."""

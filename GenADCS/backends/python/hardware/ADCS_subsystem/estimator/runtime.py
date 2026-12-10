@@ -98,7 +98,7 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     return np.array([1.0, 2.0, 0.0], dtype=np.float64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update_estimator(
     kind: int,
     q: np.ndarray,
@@ -227,7 +227,7 @@ def update_estimator(
         raise ValueError("unsupported estimator kind")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update_augmented_estimator(
     q: np.ndarray,
     w: np.ndarray,

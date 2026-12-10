@@ -16,7 +16,7 @@ from .kernels import magnetometer_information, vector_measurement
 from .sensor import Sensor, advance_sensor_bias
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _saturate(value: np.ndarray, limit: float) -> np.ndarray:
     return np.minimum(np.maximum(value, -limit), limit)
 

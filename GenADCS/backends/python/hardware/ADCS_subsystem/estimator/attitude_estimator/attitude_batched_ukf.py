@@ -98,7 +98,7 @@ class AttitudeBatchedUKF(AttitudeEstimator):
         self.ukf_params = np.array([alpha_f, beta_f, kappa_f], dtype=np.float64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     w: np.ndarray,

@@ -11,7 +11,7 @@ from GenADCS.backends.python.environment.gravity.j_gravity_model import (
 from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def zonal_gravity_force(
     position_i: np.ndarray,
     mass: float,

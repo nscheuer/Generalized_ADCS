@@ -17,7 +17,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from .feedback import FB_QUATERNION_PD, Feedback, to_gain_matrix
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_pd_step(
     q: np.ndarray,
     omega: np.ndarray,

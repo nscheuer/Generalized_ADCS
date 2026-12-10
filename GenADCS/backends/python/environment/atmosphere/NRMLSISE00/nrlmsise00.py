@@ -20,7 +20,7 @@ from ..atmospheric_model import AtmosphericModel
 from ._nrlmsise00_core import msis_gtd7
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def nrlmsise00_density_geodetic(
     day_of_year_utc: int,
     seconds_utc: float,
@@ -74,7 +74,7 @@ def nrlmsise00_density_geodetic(
     ).d[5]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def nrlmsise00_density(
     position_inertial_m: NDArray[np.float64],
     epoch_jd: float,

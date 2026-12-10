@@ -14,7 +14,7 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_
 _MODES = {"nadir": 0, "nadir-pointing": 0, "along-track": 1, "sun": 2, "sun-pointing": 2}
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _unit_and_rate(vector, derivative):
     length = np.linalg.norm(vector)
     if length == 0.0:
@@ -23,7 +23,7 @@ def _unit_and_rate(vector, derivative):
     return unit, (derivative - np.dot(unit, derivative) * unit) / length
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def set_reference_attitude(y, epoch_jd, mode, runtime):
     """Set body-from-inertial quaternion and body rate from moving frame axes."""
     position = y[7:10]

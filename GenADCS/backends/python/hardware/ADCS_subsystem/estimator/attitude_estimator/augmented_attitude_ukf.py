@@ -346,7 +346,7 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     """
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> None:
     if aug_meta[1] == 1:
         idx_j = aug_meta[2]
@@ -355,7 +355,7 @@ def _clamp_inertia_augmented(aug_state: np.ndarray, aug_meta: np.ndarray) -> Non
                 aug_state[idx_j + k] = 1.0e-5
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sigma_points_from_factor_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -393,7 +393,7 @@ def _sigma_points_from_factor_augmented(
     return q_pts, w_pts, aug_pts, w_m, w_c
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _state_deviations_augmented(
     q_pts: np.ndarray,
     w_pts: np.ndarray,
@@ -416,7 +416,7 @@ def _state_deviations_augmented(
     return deviations
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _propagate_sigma_points_augmented(
     q_pts: np.ndarray,
     w_pts: np.ndarray,
@@ -469,7 +469,7 @@ def _propagate_sigma_points_augmented(
     return q_mean, w_mean, aug_mean, deviations
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _build_process_noise_augmented(
     acceleration_psd: np.ndarray, aug_psd: np.ndarray, dt: float
 ) -> np.ndarray:
@@ -485,7 +485,7 @@ def _build_process_noise_augmented(
     return noise
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict_augmented_ukf(
     q: np.ndarray,
     w: np.ndarray,
@@ -529,7 +529,7 @@ def predict_augmented_ukf(
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _correct_unscented_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -559,7 +559,7 @@ def _correct_unscented_augmented(
     return q_next, w_next, aug_next, 0.5 * (p_next + p_next.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_augmented_ukf(
     q: np.ndarray,
     w: np.ndarray,

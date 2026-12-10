@@ -124,7 +124,7 @@ class _Runtime(NamedTuple):
     thruster_enabled: np.ndarray
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _environment_conditions(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, p: _Runtime
 ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
@@ -184,7 +184,7 @@ def _environment_conditions(
     return density, relative_velocity, sun, moon, illumination, field
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _force_acceleration(
     position: np.ndarray,
     q: np.ndarray,
@@ -217,7 +217,7 @@ def _force_acceleration(
     return acceleration + force / p.mass
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _body_torque(
     position: np.ndarray,
     q: np.ndarray,
@@ -267,7 +267,7 @@ def _body_torque(
     return torque
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _internal_derivative(
     dy: np.ndarray,
     y: np.ndarray,
@@ -291,7 +291,7 @@ def _internal_derivative(
         )
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     """Keep wheel momentum states within their ADCS-defined limits.
 
@@ -310,7 +310,7 @@ def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     y[4:7] += p.inverse_inertia @ clipped
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _wheel_derivative(
     dy: np.ndarray,
     y: np.ndarray,
@@ -390,7 +390,7 @@ def _wheel_derivative(
         )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))

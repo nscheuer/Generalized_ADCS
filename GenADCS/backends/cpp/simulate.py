@@ -8,7 +8,7 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
-from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
+from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.validation import validate_simulation_config
@@ -305,4 +305,4 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     return record_samples(*record_args, sensor_rows)
 
 
-__all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
+__all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]

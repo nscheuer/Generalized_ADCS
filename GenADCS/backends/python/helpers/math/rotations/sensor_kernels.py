@@ -14,12 +14,12 @@ from .quaternion.interpolation import rotation_vector_to_quaternion
 DEFAULT_SEED = np.uint64(0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mounting_dcm(orientation: np.ndarray, misalignment: np.ndarray) -> np.ndarray:
     return quaternion_to_dcm(multiply(misalignment, orientation))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rotate_inertial_to_sensor(vector_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray) -> np.ndarray:
     q = attitude / np.sqrt(np.dot(attitude, attitude))
     return mounting_dcm(orientation, misalignment) @ (
@@ -27,12 +27,12 @@ def rotate_inertial_to_sensor(vector_inertial: np.ndarray, attitude: np.ndarray,
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rotate_body_to_sensor(vector_body: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray) -> np.ndarray:
     return mounting_dcm(orientation, misalignment) @ vector_body
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def attitude_vector_jacobian_quaternion(vector: np.ndarray, delta_q: np.ndarray) -> np.ndarray:
     q = delta_q / np.sqrt(np.dot(delta_q, delta_q))
     rotated = quaternion_to_dcm(q) @ vector
@@ -40,7 +40,7 @@ def attitude_vector_jacobian_quaternion(vector: np.ndarray, delta_q: np.ndarray)
     return -2.0 * skew(rotated) @ (q[0] * np.eye(3) + skew(v) + np.outer(v, v) / q[0])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def attitude_vector_jacobian_mrp(vector: np.ndarray, delta_mrp: np.ndarray) -> np.ndarray:
     square = np.dot(delta_mrp, delta_mrp)
     rotated = quaternion_to_dcm(mrp_to_quaternion(delta_mrp)) @ vector
@@ -52,7 +52,7 @@ def attitude_vector_jacobian_mrp(vector: np.ndarray, delta_mrp: np.ndarray) -> n
     return -4.0 / (1.0 + square) ** 2 * skew(rotated) @ matrix
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def so3_left_jacobian(vector: np.ndarray) -> np.ndarray:
     angle = np.sqrt(np.dot(vector, vector))
     cross = skew(vector)
@@ -65,13 +65,13 @@ def so3_left_jacobian(vector: np.ndarray) -> np.ndarray:
     return np.eye(3) + a * cross + b * (cross @ cross)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def attitude_vector_jacobian_angle(vector: np.ndarray, delta_angle: np.ndarray) -> np.ndarray:
     rotated = quaternion_to_dcm(rotation_vector_to_quaternion(delta_angle)) @ vector
     return -skew(rotated) @ so3_left_jacobian(delta_angle)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def star_tracker_angle_jacobian(delta_angle: np.ndarray) -> np.ndarray:
     angle = np.sqrt(np.dot(delta_angle, delta_angle))
     if angle < 1e-7:
@@ -83,14 +83,14 @@ def star_tracker_angle_jacobian(delta_angle: np.ndarray) -> np.ndarray:
     return a * np.eye(3) + b * np.outer(delta_angle, delta_angle)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def small_rotation_noise_quaternion(covariance: np.ndarray, seed: int = 0, tick: int = 0) -> np.ndarray:
     """Sample a small rotation vector from covariance and return its quaternion."""
     eta = np.linalg.cholesky(covariance) @ standard_normals(seed, tick, 0, 3)
     return normalize_quaternion(np.concatenate((np.ones(1), 0.5 * eta)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def coarse_sun_measurement(
     sun_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray, normal: np.ndarray, sensitivity: float
 ) -> float:
@@ -102,14 +102,14 @@ def coarse_sun_measurement(
     return sensitivity * max(0.0, np.dot(normal_body, sun_body) / sun_norm)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sun_in_body(sun_inertial: np.ndarray, attitude: np.ndarray) -> np.ndarray:
     """Rotate an inertial Sun vector into body coordinates."""
     q = attitude / np.sqrt(np.dot(attitude, attitude))
     return quaternion_to_dcm(q) @ sun_inertial
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def scalar_measurement_angle_jacobian(angle: np.ndarray) -> np.ndarray:
     """SO(3) angle-vector Jacobian used for scalar attitude measurements."""
     magnitude = np.sqrt(np.dot(angle, angle))
@@ -123,7 +123,7 @@ def scalar_measurement_angle_jacobian(angle: np.ndarray) -> np.ndarray:
     return np.eye(3) + a * cross + b * (cross @ cross)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def coarse_sun_attitude_jacobian(
     sun_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -163,13 +163,13 @@ def coarse_sun_attitude_jacobian(
     return sensitivity * normal_body @ right
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_sun_angles(sun_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray) -> np.ndarray:
     s = rotate_inertial_to_sensor(sun_inertial, attitude, orientation, misalignment)
     return np.array((np.arctan2(s[0], s[2]), np.arctan2(s[1], s[2])))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_sun_direction_jacobian(sensor_vector: np.ndarray) -> np.ndarray:
     x, y, z = sensor_vector
     xden = x * x + z * z
@@ -180,7 +180,7 @@ def fine_sun_direction_jacobian(sensor_vector: np.ndarray) -> np.ndarray:
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_sun_attitude_jacobian(
     sun_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray, parameter: np.ndarray, kind: int
 ) -> np.ndarray:
@@ -205,7 +205,7 @@ def fine_sun_attitude_jacobian(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_sun_fisher_information(angles: np.ndarray, covariance: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray) -> np.ndarray:
     alpha, beta = angles
     u, v = np.tan(alpha), np.tan(beta)

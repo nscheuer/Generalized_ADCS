@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rotate_vector(q: np.ndarray, vector: np.ndarray) -> np.ndarray:
     qv = q[1:4]
     return vector + 2.0 * (
@@ -10,7 +10,7 @@ def rotate_vector(q: np.ndarray, vector: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_to_dcm(q: np.ndarray) -> np.ndarray:
     w, x, y, z = q
     return np.array(
@@ -34,7 +34,7 @@ def quaternion_to_dcm(q: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def dcm_to_quaternion(matrix: np.ndarray) -> np.ndarray:
     q = np.empty(4, dtype=np.float64)
     trace = matrix[0, 0] + matrix[1, 1] + matrix[2, 2]
@@ -65,7 +65,7 @@ def dcm_to_quaternion(matrix: np.ndarray) -> np.ndarray:
     return q / np.sqrt(np.dot(q, q))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def axis_angle_to_quaternion(axis: np.ndarray, angle: float) -> np.ndarray:
     axis_norm = np.sqrt(np.dot(axis, axis))
     if axis_norm == 0.0:

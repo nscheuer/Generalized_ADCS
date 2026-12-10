@@ -14,7 +14,7 @@ from GenADCS.backends.python.helpers.random.philox import (
 DEFAULT_SEED = np.uint64(0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def add_bias(value: np.ndarray, bias: np.ndarray) -> np.ndarray:
     r"""Add a prepared bias vector within a compiled measurement kernel.
 
@@ -29,7 +29,7 @@ def add_bias(value: np.ndarray, bias: np.ndarray) -> np.ndarray:
     return value + bias
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def advance_random_walk_bias(
     current: np.ndarray,
     standard_deviation: np.ndarray,
@@ -70,7 +70,7 @@ def advance_random_walk_bias(
     return np.minimum(np.maximum(candidate, lower), upper)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def advance_bias(
     current: np.ndarray,
     drift_rate: np.ndarray,

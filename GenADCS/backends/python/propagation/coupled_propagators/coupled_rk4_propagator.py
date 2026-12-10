@@ -64,7 +64,7 @@ from ._state_layout import pack_state, unpack_state
 # Keep the _Runtime re-export so existing Numba disk caches can be unpickled.
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
@@ -80,7 +80,7 @@ def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndar
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig, aug_meta: np.ndarray) -> np.ndarray:
     refs = attitude_references(pos, jd, p, config)
     if aug_meta[3] == 1 and p.magnetic_kind != 0 and not np.any(config[0] == 1):
@@ -106,7 +106,7 @@ def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: Senso
     return refs
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _estimator_actuator_state(
     y: np.ndarray,
     q_est: np.ndarray,
@@ -128,7 +128,7 @@ def _estimator_actuator_state(
     return applied_torque, wheel_momentum
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_chunk(
     y: np.ndarray,
     initial_jd: float,

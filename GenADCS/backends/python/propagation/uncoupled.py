@@ -83,7 +83,7 @@ from GenADCS.backends.python.state import State
 from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _init_uncoupled_step0(
     y: np.ndarray,
     initial_jd: float,
@@ -372,7 +372,7 @@ def _init_uncoupled_step0(
     sm_scalars[5] = pending_cmd_goal
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,

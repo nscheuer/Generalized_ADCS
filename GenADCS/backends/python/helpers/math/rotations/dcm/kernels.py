@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def axis_angle_to_dcm(axis: np.ndarray, angle: float) -> np.ndarray:
     axis_norm = np.sqrt(np.dot(axis, axis))
     if axis_norm == 0.0:
@@ -32,33 +32,33 @@ def axis_angle_to_dcm(axis: np.ndarray, angle: float) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rotate_vector(dcm_b_from_i: np.ndarray, vector_i: np.ndarray) -> np.ndarray:
     return dcm_b_from_i @ vector_i
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def inverse_dcm(dcm_b_from_i: np.ndarray) -> np.ndarray:
     return dcm_b_from_i.T
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def compose_dcm(left: np.ndarray, right: np.ndarray) -> np.ndarray:
     return left @ right
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def relative_dcm(target: np.ndarray, reference: np.ndarray) -> np.ndarray:
     return target @ reference.T
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def dcm_orthogonality_error(matrix: np.ndarray) -> float:
     residual = matrix.T @ matrix - np.eye(3)
     return np.sqrt(np.sum(residual * residual))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def normalize_dcm(matrix: np.ndarray) -> np.ndarray:
     first = np.array((matrix[0, 0], matrix[1, 0], matrix[2, 0]))
     first_norm = np.sqrt(np.dot(first, first))
