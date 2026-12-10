@@ -10,7 +10,7 @@ from .sensor import Sensor, advance_sensor_bias
 
 
 class Gyroscope:
-    """Three-axis rate sensor with additive body-frame bias and covariance."""
+    """Three-axis rate sensor with additive sensor-frame bias and covariance."""
 
     def __init__(
         self,

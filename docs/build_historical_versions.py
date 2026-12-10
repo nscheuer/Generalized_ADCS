@@ -7,9 +7,17 @@ Usage, from the repository root, after the latest docs are built into SITE::
 For every tag ``vX.Y.Z`` that has ``docs/source/conf.py``, this checks the tag
 out into a temporary worktree, builds that release's own documentation source
 with its own ``conf.py`` into ``SITE/vX.Y.Z/``, and post-processes the pages so
-they load the current ``_static/version-switcher.js``. It then writes
-``SITE/versions.json``, which the switcher reads. The latest documentation
-stays at the root of SITE, so existing URLs keep working.
+they load the current ``_static/version-switcher.js``, are kept out of search
+indexes, and carry a canonical link that exists (see ``add_switcher``). It then
+writes ``SITE/versions.json``, which the switcher reads. The latest
+documentation stays at the root of SITE, so existing URLs keep working.
+
+A page that an archived release has at the root (for example
+``release_notes/index.html``, which the 0.2.2 PyPI Changelog link points at, or
+``tutorials/index.html``) but the latest documentation no longer builds gets a
+small redirect page at the root that opens the newest archived copy (see
+``add_root_redirects``). GitHub Pages has no server-side redirects, so these
+are HTML pages with a meta refresh.
 
 Pass ``--tags v0.2.1 v0.2.2`` to build only some releases (for a quick local
 check). A release that fails to build is reported and left out of the list.
@@ -29,6 +37,26 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+
+
+def site_baseurl() -> str:
+    """The deployed site root, read from the latest conf.py's html_baseurl."""
+    conf = (REPO / "docs" / "source" / "conf.py").read_text(encoding="utf-8")
+    match = re.search(r"""^html_baseurl\s*=\s*['"]([^'"]+)['"]""", conf, re.MULTILINE)
+    base = match.group(1) if match else "https://nscheuer.github.io/Generalized_ADCS/"
+    return base if base.endswith("/") else base + "/"
+
+
+BASEURL = site_baseurl()
+CANONICAL = re.compile(r'<link rel="canonical" href="[^"]*"\s*/?>')
+SWITCHER_SRC = re.compile(r'src="[^"]*_static/version-switcher\.js[^"]*"')
+REDIRECT_MARK = "<!-- archived-page redirect -->"
+
+
+def in_latest(site: Path, rel: str) -> bool:
+    """Whether the latest build has the page (a redirect from an earlier run does not count)."""
+    page = site / rel
+    return page.is_file() and REDIRECT_MARK not in page.read_text(encoding="utf-8", errors="ignore")
 
 # Inline copy of the switcher rules in custom.css, for archived builds whose
 # own custom.css predates them.
@@ -79,16 +107,82 @@ def build_release(tag: str, site: Path) -> bool:
 
 
 def add_switcher(site: Path, tag: str) -> None:
-    """Load the root's version-switcher.js from every page of an archived build."""
+    """Post-process every page of an archived build.
+
+    Each page loads the root's version-switcher.js (a 0.3.0 or later archive
+    ships its own copy, whose versions.json lookup would miss, so its script
+    tag is repointed), gets ``noindex``, and gets a canonical link that
+    exists. The archived conf.py set html_baseurl to the site root, so its
+    pages claimed root URLs such as /tutorials/index.html that the latest
+    build no longer has. The canonical link now points at the same page in the
+    latest documentation when that page exists, and at the archived page
+    itself otherwise.
+    """
     for page in (site / tag).rglob("*.html"):
+        rel = page.relative_to(site / tag).as_posix()
         root = os.path.relpath(site, page.parent).replace(os.sep, "/")
-        head = ('<meta name="robots" content="noindex">' + STYLE)
-        tail = f'<script src="{root}/_static/version-switcher.js"></script>'
+        switcher = f"{root}/_static/version-switcher.js"
+        canonical_url = BASEURL + (rel if in_latest(site, rel) else f"{tag}/{rel}")
+        canonical = f'<link rel="canonical" href="{canonical_url}" />'
         html = page.read_text(encoding="utf-8")
+        original = html
+        if CANONICAL.search(html):
+            html = CANONICAL.sub(canonical, html, count=1)
+        else:
+            html = html.replace("</head>", canonical + "</head>", 1)
+        if 'name="robots"' not in html:
+            html = html.replace("</head>", '<meta name="robots" content="noindex">' + STYLE + "</head>", 1)
         if "version-switcher.js" in html:
-            continue
-        html = html.replace("</head>", head + "</head>", 1).replace("</body>", tail + "</body>", 1)
-        page.write_text(html, encoding="utf-8")
+            html = SWITCHER_SRC.sub(f'src="{switcher}"', html)
+        else:
+            html = html.replace("</body>", f'<script src="{switcher}"></script></body>', 1)
+        if html != original:
+            page.write_text(html, encoding="utf-8")
+    # The archived sitemap lists root URLs for noindex pages; only the latest
+    # build's sitemap should be published.
+    (site / tag / "sitemap.xml").unlink(missing_ok=True)
+
+
+REDIRECT = """<!DOCTYPE html>
+<!-- archived-page redirect -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Moved to the {label} documentation</title>
+<meta name="robots" content="noindex">
+<link rel="canonical" href="{canonical}" />
+<meta http-equiv="refresh" content="0; url={target}">
+<script>window.location.replace("{target}" + window.location.hash);</script>
+</head>
+<body>
+<p>This page is not part of the latest documentation. It is in the
+<a href="{target}">documentation for release {label}</a>.</p>
+</body>
+</html>
+"""
+
+
+def add_root_redirects(site: Path, tags: list[str]) -> list[str]:
+    """Write a root redirect page for every archived page the latest build lacks.
+
+    ``tags`` must be newest first, so each redirect opens the newest release
+    that has the page. Returns the root-relative paths written.
+    """
+    written: list[str] = []
+    seen: set[str] = set()
+    for tag in tags:
+        for page in sorted((site / tag).rglob("*.html")):
+            rel = page.relative_to(site / tag).as_posix()
+            stub = site / rel
+            if rel in seen or in_latest(site, rel):
+                continue
+            seen.add(rel)
+            stub.parent.mkdir(parents=True, exist_ok=True)
+            target = os.path.relpath(page, stub.parent).replace(os.sep, "/")
+            stub.write_text(REDIRECT.format(label=tag[1:], target=target,
+                                            canonical=f"{BASEURL}{tag}/{rel}"), encoding="utf-8")
+            written.append(rel)
+    return written
 
 
 def main() -> None:
@@ -108,8 +202,12 @@ def main() -> None:
             add_switcher(site, tag)
             built.append(tag)
 
+    ordered = [t for t in release_tags() if t in built]
+    redirects = add_root_redirects(site, ordered)
+    print(f"wrote {len(redirects)} root redirects to archived pages")
+
     versions = [{"label": "latest", "path": ""}]
-    versions += [{"label": t[1:], "path": f"{t}/"} for t in release_tags() if t in built]
+    versions += [{"label": t[1:], "path": f"{t}/"} for t in ordered]
     (site / "versions.json").write_text(json.dumps({"versions": versions}, indent=2) + "\n")
     print(f"wrote versions.json: latest + {', '.join(t for t in built) or 'no releases'}")
 

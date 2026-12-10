@@ -58,14 +58,7 @@ tracker_settings = dict(
     bias=np.zeros(3),
     fov_half_angle=exclusion,          # Sun/Earth exclusion half-angle about the boresight
 )
-if lesson.backend == "C":
-    # 0.3.0's automatic conversion of a Python AutonomousStarTracker for the C
-    # backend passes the wrong arguments, so build the C++ sensor directly.
-    from GenADCS.backends.cpp.hardware.ADCS_subsystem.sensors import AutonomousStarTracker as CppStarTracker
-
-    tracker = CppStarTracker(**tracker_settings)
-else:
-    tracker = AutonomousStarTracker(**tracker_settings)
+tracker = AutonomousStarTracker(**tracker_settings)
 satellite = Satellite(
     geometry=SatelliteGeometry(mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=[]),
     adcs=ADCSSubsystem(sensors=[tracker], N=1),
@@ -130,7 +123,8 @@ expected_gap = (sun_angle < limit) | (earth_angle < limit)
 print(f"solutions: {valid.sum()} of {valid.size} samples ({100 * valid.mean():.0f}%)")
 print(f"no solution exactly when the Sun or Earth's center is within {limit:.0f} deg of the boresight: "
       f"{np.array_equal(~valid, expected_gap)}")
-print(f"gaps from the Sun: {np.count_nonzero(sun_angle < limit)}, from Earth: {np.count_nonzero(earth_angle < limit)} samples")
+print(f"gaps from the Sun: {np.count_nonzero(sun_angle < limit)}, from Earth: {np.count_nonzero(earth_angle < limit)}, "
+      f"both: {np.count_nonzero((sun_angle < limit) & (earth_angle < limit))} samples")
 rms = np.sqrt(np.nanmean(error**2, axis=0))
 print(f"RMS error about x, y, z (boresight): {rms[0]:.1f}, {rms[1]:.1f}, {rms[2]:.1f} arcsec")
 

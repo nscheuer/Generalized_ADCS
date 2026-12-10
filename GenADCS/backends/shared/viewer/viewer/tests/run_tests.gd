@@ -46,7 +46,7 @@ func _init() -> void:
 	for i in argv.size():
 		if argv[i] == "--fixture" and i + 1 < argv.size():
 			args["fixture"] = argv[i + 1]
-	for t: Callable in [test_rot_mat, test_look_rot, test_slerp, test_rate_interp, test_hermite, test_frame_store, test_clock,
+	for t: Callable in [test_rot_mat, test_look_rot, test_slerp, test_rate_interp, test_wheel_step, test_hermite, test_frame_store, test_clock,
 			test_origin, test_protocol_frames, test_moon_frame, test_arrow_lengths, test_tracks,
 			test_time_format, test_ticks, test_eclipse_lane, test_pass_lane, test_bookmarks, test_attitude,
 			test_timeline_mapping]:
@@ -119,6 +119,15 @@ func unit4(q: PackedFloat64Array) -> PackedFloat64Array:
 
 func z_turn(deg: float) -> PackedFloat64Array:
 	return PackedFloat64Array([cos(deg_to_rad(deg) / 2), 0, 0, sin(deg_to_rad(deg) / 2)])
+
+
+func test_wheel_step() -> void:
+	# 100 rad/s with frames 0.9 s of simulated time apart is 90 rad per frame;
+	# the displayed step is clamped to a quarter of the glyph period (PI), sign kept.
+	near(D.wheel_step(100.0, 0.9), PI / 4.0, 1e-12, "fast wheel steps +PI/4")
+	near(D.wheel_step(-100.0, 0.9), -PI / 4.0, 1e-12, "fast reverse wheel steps -PI/4")
+	near(D.wheel_step(10.0, 0.05), 0.5, 1e-12, "slow wheel steps omega * dt")
+	near(D.wheel_step(100.0, 0.0), 0.0, 0.0, "no step without time")
 
 
 func test_rate_interp() -> void:
