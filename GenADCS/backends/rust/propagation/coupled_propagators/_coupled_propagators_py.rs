@@ -9,7 +9,7 @@ use super::dynamics_py::{numbers, py_array};
 use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
 use super::{
     dop853_vec, integrate_dop853_native, integrate_dop853_observed, integrate_rk4_native,
-    integrate_rk4_observed, rk4_vec, IntegrationError, Runtime,
+    integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
 };
 
 fn integration_error(error: IntegrationError<PyErr>) -> PyErr {
@@ -208,11 +208,16 @@ pub(super) fn simulate_coupled(
     let result = py.allow_threads(move || {
         let mut poll = || Python::with_gil(|py| py.check_signals());
         let mut observe =
-            |t: f64, state: &[f64], recorded: bool, rt: &mut Runtime| -> Result<bool, String> {
-                let on_obc = obc_every > 0
-                    && (t / obc_interval - (t / obc_interval).round()).abs() < 1e-9;
-                let on_sensor = sensor_every > 0
-                    && (t / sensor_interval - (t / sensor_interval).round()).abs() < 1e-9;
+            |t: f64,
+             state: &[f64],
+             recorded: bool,
+             step: Option<usize>,
+             rt: &mut Runtime|
+             -> Result<bool, String> {
+                // Ticks follow the whole step count, never t over the tick interval.
+                let on_obc = tick_index(step, obc_every).is_some();
+                let sensor_tick = tick_index(step, sensor_every);
+                let on_sensor = sensor_tick.is_some();
                 let mut mutated = false;
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
@@ -220,8 +225,7 @@ pub(super) fn simulate_coupled(
                         mutated = true;
                     }
                 }
-                if on_sensor {
-                    let tick = (t / sensor_interval).round() as u64;
+                if let Some(tick) = sensor_tick {
                     sampler.sample(state, t, tick, rt)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
@@ -428,25 +432,22 @@ pub(super) fn simulate_constellation_coupled(
             let jd_step = jd + elapsed / 86_400.0;
             let t = ((step + 1) as f64 * dt).min(tf);
             let recorded = (step + 1) % record_every == 0 || step + 1 == total_steps;
+            // Ticks follow the whole step count, never t over the tick interval.
+            // The tf remainder step ends off the dt grid.
+            let completed = (step < full).then_some(step + 1);
 
             for s in 0..n_sats {
                 state_vecs[s] = rk4_vec(&state_vecs[s], jd_step, h, &rt_vec[s])
                     .map_err(IntegrationError::Native)?;
-                let sensor_every = sensor_everys[s];
-                let obc_every = obc_everys[s];
-                let sensor_interval = dt * sensor_every as f64;
-                let obc_interval = dt * obc_every as f64;
-                let on_obc = obc_every > 0
-                    && (t / obc_interval - (t / obc_interval).round()).abs() < 1e-9;
-                let on_sensor = sensor_every > 0
-                    && (t / sensor_interval - (t / sensor_interval).round()).abs() < 1e-9;
+                let on_obc = tick_index(completed, obc_everys[s]).is_some();
+                let sensor_tick = tick_index(completed, sensor_everys[s]);
+                let on_sensor = sensor_tick.is_some();
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                     if on_obc || on_sensor {
                         ctx.step_state_machines(t, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor);
                     }
                 }
-                if on_sensor {
-                    let tick = (t / sensor_interval).round() as u64;
+                if let Some(tick) = sensor_tick {
                     samplers[s]
                         .sample(&state_vecs[s], t, tick, &mut rt_vec[s])
                         .map_err(IntegrationError::Native)?;

@@ -8,7 +8,7 @@ use super::control_loop_py::{
 use super::dynamics_py::numbers;
 use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
 use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_observed};
-use super::Runtime;
+use super::{tick_index, Runtime};
 
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,reference_mode=-1,progress=false,progress_chunk_steps=500,record_every=1))]
@@ -143,18 +143,22 @@ pub(super) fn simulate_uncoupled(
     let (result, signal_error) = py.allow_threads(move || {
         let mut signal_error = None;
         let mut observe =
-            |t: f64, state: &[f64], recorded: bool, rt: &mut Runtime| -> Result<(), String> {
-                let on_obc = obc_every > 0
-                    && (t / obc_interval - (t / obc_interval).round()).abs() < 1e-9;
-                let on_sensor = sensor_every > 0
-                    && (t / sensor_interval - (t / sensor_interval).round()).abs() < 1e-9;
+            |t: f64,
+             state: &[f64],
+             recorded: bool,
+             step: Option<usize>,
+             rt: &mut Runtime|
+             -> Result<(), String> {
+                // Ticks follow the whole step count, never t over the tick interval.
+                let on_obc = tick_index(step, obc_every).is_some();
+                let sensor_tick = tick_index(step, sensor_every);
+                let on_sensor = sensor_tick.is_some();
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
                         ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor);
                     }
                 }
-                if on_sensor {
-                    let tick = (t / sensor_interval).round() as u64;
+                if let Some(tick) = sensor_tick {
                     sampler.sample(state, t, tick, rt)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;

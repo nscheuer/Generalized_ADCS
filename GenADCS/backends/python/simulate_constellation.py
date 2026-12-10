@@ -36,6 +36,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
+    sensor_ticks,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
@@ -603,6 +604,7 @@ def simulate_constellation(
         s_every = int(sensor_everys[i])
         counts, starts = sensor_configs[i][-2:]
         sensor_rows: dict[str, np.ndarray] = {}
+        ticks = sensor_ticks(times_out, dt, s_every)
         for kind, name in enumerate(SENSOR_NAMES):
             width = counts[kind]
             for suffix, source in (
@@ -611,9 +613,8 @@ def simulate_constellation(
             ):
                 values = np.full((len(times_out), width), np.nan)
                 if source is not None:
-                    for row_idx, time in enumerate(times_out):
-                        tick = round(time / (dt * s_every))
-                        if tick < source.shape[0] and abs(time - tick * dt * s_every) < 1e-9:
+                    for row_idx, tick in enumerate(ticks):
+                        if 0 <= tick < source.shape[0]:
                             values[row_idx] = source[tick, starts[kind] : starts[kind] + width]
                 sensor_rows[name + suffix] = values
 

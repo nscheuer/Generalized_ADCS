@@ -560,3 +560,26 @@ def attitude_references(pos, jd, p, config):
                 p.magnetic_include_static,
             )
     return np.vstack((field, sun, -pos))
+
+
+@njit(cache=True)
+def sensor_ticks(times_s, dt, every):
+    """Sensor tick held by each recorded row, or -1 for a row between ticks.
+
+    A row ends whole step ``k = round(t / dt)`` when ``t`` is ``k * dt`` within
+    the relative ``1e-12`` that decides a ``tf`` remainder step, and holds tick
+    ``k // every`` when ``k % every == 0``. Matching the integer step keeps every
+    tick on long runs. Matching seconds within ``1e-9`` misses ticks once float
+    times are spaced more than ``1e-9`` s apart, past ``2**23`` s (97 days).
+    """
+    ticks = np.full(times_s.size, -1, dtype=np.int64)
+    if every <= 0:
+        return ticks
+    for row in range(times_s.size):
+        time = times_s[row]
+        step = np.rint(time / dt)
+        if abs(time - step * dt) <= 1e-12 * max(1.0, abs(time)):
+            whole = np.int64(step)
+            if whole % every == 0:
+                ticks[row] = whole // every
+    return ticks
