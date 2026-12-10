@@ -70,7 +70,15 @@ pub struct CensoredTerms {
 }
 
 /// Complementary error function, by W. J. Cody's rational Chebyshev
-/// approximations (Math. Comp. 23, 1969). Relative error near 1e-16.
+/// approximations (Math. Comp. 23, 1969).
+///
+/// Against 50-digit mpmath on 360 000 points in [-27.5, 27.5] the relative
+/// error is at most 8.3e-16 (the macOS C library `erfc` has the same maximum).
+/// Below the smallest normal double (x > 26.543) the result is a subnormal
+/// within 3 units of 2^-1074 of the exact value, and correctly rounded from
+/// x = 26.7; it is 0 from x = 27.3 (the exact value rounds to 0 beyond
+/// 27.226). The table test in tests/backends/rust/.../test_censored_measurement.rs
+/// checks this; its generator is next to it.
 pub fn erfc(x: f64) -> f64 {
     const A: [f64; 5] = [
         3.16112374387056560e00,
@@ -145,7 +153,7 @@ pub fn erfc(x: f64) -> f64 {
             den = (den + D[i]) * y;
         }
         (num + C[7]) / (den + D[7])
-    } else if y >= 26.543 {
+    } else if y >= 27.3 {
         0.0
     } else {
         let ysq = 1.0 / (y * y);
@@ -161,7 +169,17 @@ pub fn erfc(x: f64) -> f64 {
         // exp(-y^2) in two factors, so the rounding of y^2 does not matter.
         let head = (y * 16.0).trunc() / 16.0;
         let tail = (y - head) * (y + head);
-        result *= (-head * head).exp() * (-tail).exp();
+        if y < 26.543 {
+            result *= (-head * head).exp() * (-tail).exp();
+        } else {
+            // Subnormal result (Cody stops here and returns 0). exp(-head^2)
+            // would itself be subnormal and lose digits, so multiply by
+            // exp(-head^2 / 2) twice: both factors stay normal and only the
+            // last product is rounded to the subnormal grid. head^2 / 2 is
+            // exact (head is a multiple of 1/16).
+            let half = (-0.5 * head * head).exp();
+            result = result * (-tail).exp() * half * half;
+        }
     }
     if x < 0.0 {
         2.0 - result

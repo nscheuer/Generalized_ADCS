@@ -1,16 +1,43 @@
-"""The three backends' censored-measurement kernels agree to rounding.
+"""The three backends' censored-measurement kernels agree with the exact values.
 
-Python and C++ use the C library ``erfc``; Rust uses its own rational
-approximation, so this is also a check of that function.
+The expected values are the kernels' formulas evaluated exactly (60-digit
+mpmath, by generate_censored_measurement_reference.py next to this file), not
+one backend's output. The backends round differently: the C library ``exp``
+and ``erfc`` used by Python and C++ differ between platforms, and Rust has its
+own ``erfc``. Where a formula cancels, those differences grow. The variance of
+a Gaussian clipped 11.5 standard deviations into its tail, for example, is
+1e-32 from terms of 1e-28, and Rust and Python on Windows differ in it by
+1.2e-12 relative. A fixed tolerance between two backends is therefore either
+too loose for most outputs or too tight for a few.
+
+Each output is instead allowed ``OP_ERROR * kappa`` relative error, where
+``kappa`` (from the generator) is its condition number with respect to a
+relative error in each rounded operation: to first order, the bound for a
+backend whose every operation is accurate to ``OP_ERROR``.
 """
 
 from importlib import import_module
-from math import inf
 
 import numpy as np
 import pytest
 
+from GenADCS.tests.differential.hardware.ADCS_subsystem.estimators.censored_measurement_reference import (
+    MOMENTS,
+    TERMS,
+    UPDATES,
+)
+
 BASE = "GenADCS.backends.{}.hardware.ADCS_subsystem.estimator.attitude_estimator"
+EPS = 2.0**-52
+# Basic arithmetic is within EPS / 2; the Rust erfc and the macOS C library
+# erfc are within 3.75 EPS of mpmath (360 000 points, see the Rust erfc). 8 EPS
+# leaves room for C libraries that were not measured.
+OP_ERROR = 8.0 * EPS
+TABLES = {
+    "censored_gaussian_moments": MOMENTS,
+    "censored_measurement_terms": TERMS,
+    "censored_measurement_update": UPDATES,
+}
 
 
 def _kernels(backend: str):
@@ -19,64 +46,18 @@ def _kernels(backend: str):
     return import_module(BASE.format(backend))
 
 
-MOMENT_CASES = [
-    (0.0, 1.0, 0.0, inf),
-    (0.4, 0.25, 0.0, 0.9),
-    (-3.0, 1.0, 0.0, 2.5),
-    (0.7, 0.04, 0.1, 0.9),
-    (14.0, 1.0, 0.0, 2.5),
-    (-12.0, 1.0, 0.0, 2.5),
-    (0.3, 0.04, -inf, inf),
-    (1.0, 0.0, 0.0, 2.0),
-]
-
-# (mean, variance, noise variance, lower, floor, ceiling)
-TERM_CASES = [
-    (0.5, 1e-4, 6.25e-10, 0.0, 0.0, 2.5),
-    (0.0, 2.5e-3, 4e-6, 0.0, 0.0, 2.5),
-    (-0.03, 2.5e-3, 4e-6, 2e-3, 0.0, 2.5),
-    (0.01, 4e-6, 2.5e-3, -1e-3, 0.0, 2.5),
-    (2.49, 1e-4, 1e-6, 0.0, 0.0, 2.5),
-    (0.88, 0.04, 1e-4, 0.0, 0.0, 0.9),
-    (-2.0, 2.5e-3, 4e-6, 0.0, 0.0, 2.5),
-    (0.1, 1e-4, 1e-6, -inf, -0.2, 0.2),
-    (1e-5, 1e-10, 6.25e-10, 0.0, 0.0, 2.5),
-]
-
-# (reading, mean, variance, noise variance, lower, floor, ceiling, least, greatest)
-UPDATE_CASES = [
-    (0.52, 0.5, 1e-4, 6.25e-10, 0.0, 0.0, 2.5, -1.0, 1.0),
-    (0.005, -0.0025, 2.5e-5, 6.25e-8, 0.0, 0.0, 2.5, -1.0, 1.0),
-    (0.3, -0.05, 2.5e-3, 2.5e-5, 0.0, 0.0, 2.5, -1.0, 1.0),
-    (0.8, 0.92, 4e-4, 2.5e-5, 0.0, 0.0, 0.9, -1.0, 1.0),
-    (0.899, 0.95, 2.5e-3, 1e-6, 0.0, 0.0, 0.9, -1.0, 1.0),
-    (0.0, 0.4, 100.0, 0.01, -inf, 0.0, 0.9, -0.6, 1.1),
-    (0.02, 0.7, 3.0, 2.5e-5, 2e-3, 0.0, 1.0, -0.998, 1.002),
-    (0.4, -0.3, 0.5, 4e-6, 0.0, 0.0, 2.5, -inf, inf),
-]
-
-
-@pytest.mark.parametrize("backend", ["cpp", "rust"])
-def test_censored_kernels_match_the_python_reference(backend: str) -> None:
-    reference, native = _kernels("python"), _kernels(backend)
-    for case in MOMENT_CASES:
-        np.testing.assert_allclose(
-            native.censored_gaussian_moments(*case),
-            reference.censored_gaussian_moments(*case),
-            rtol=1e-12,
-            atol=1e-300,
-        )
-    for case in TERM_CASES:
-        np.testing.assert_allclose(
-            native.censored_measurement_terms(*case),
-            reference.censored_measurement_terms(*case),
-            rtol=1e-12,
-            atol=1e-300,
-        )
-    for case in UPDATE_CASES:
-        np.testing.assert_allclose(
-            native.censored_measurement_update(*case),
-            reference.censored_measurement_update(*case),
-            rtol=1e-12,
-            atol=1e-300,
+@pytest.mark.parametrize("kernel", sorted(TABLES))
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+def test_censored_kernels_match_the_exact_values(backend: str, kernel: str) -> None:
+    function = getattr(_kernels(backend), kernel)
+    for case, expected, kappa in TABLES[kernel]:
+        value = np.asarray(function(*case), dtype=float)
+        expected = np.asarray(expected)
+        # EPS for the rounding of the expected value itself.
+        tolerance = (OP_ERROR * np.asarray(kappa) + EPS) * np.abs(expected)
+        ok = (value == expected) | (np.abs(value - expected) <= tolerance)
+        assert ok.all(), (
+            f"{kernel}{case}: {value.tolist()} != {list(expected)}, "
+            f"relative error {(np.abs(value - expected) / np.abs(expected)).tolist()}, "
+            f"kappa {list(kappa)}"
         )
