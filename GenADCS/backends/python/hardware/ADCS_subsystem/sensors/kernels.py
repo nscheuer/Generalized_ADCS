@@ -338,7 +338,7 @@ def fine_direction_expected(
     sigma = fine_direction_angle_sigma(
         direction_inertial, attitude, orientation, misalignment, attitude_covariance
     )
-    return (
+    return bool(
         abs(angles[0]) + margin_sigma * sigma[0] <= fov_half_angles[0]
         and abs(angles[1]) + margin_sigma * sigma[1] <= fov_half_angles[1]
     )
