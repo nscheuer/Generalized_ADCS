@@ -126,36 +126,54 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     apply_obc_state_masks(init_state, obc_rt, sensor_enabled, rw_enabled,
                           mtq_enabled, thruster_enabled);
     double init_ace = std::numeric_limits<double>::quiet_NaN();
-    if (obc_rt.has_ace_cond && pending_cmd_goal > 0) {
+    double init_rate_err = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
+        pending_cmd_goal > 0) {
       const auto [gq, gw] = omni::hardware::evaluate_goal(
           pending_cmd_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
-      (void)gw;
-      if (std::isfinite(gq[0])) {
+      if (obc_rt.has_ace_cond && std::isfinite(gq[0])) {
         const Eigen::Vector4d cq =
             sampler.has_estimator() ? sampler.estimate().quaternion
                                     : Eigen::Vector4d(y.head<4>());
         const double dq = std::min(1.0, std::abs(cq.dot(gq)));
         init_ace = 2.0 * std::acos(dq);
       }
+      if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
+        init_rate_err = (y.segment<3>(4) - gw).norm();
+      }
     }
     const double init_cov =
         sampler.has_estimator() ? sampler.estimate().covariance.trace()
                                 : std::numeric_limits<double>::quiet_NaN();
     bool init_ecl = false;
-    if (obc_rt.has_eclipse_cond && goal_runtime.ephemeris != nullptr) {
+    double init_sx = std::numeric_limits<double>::quiet_NaN();
+    double init_sy = std::numeric_limits<double>::quiet_NaN();
+    double init_sz = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
+        goal_runtime.ephemeris != nullptr) {
       const Eigen::Vector3d sun_pos =
           1000.0 * goal_runtime.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(initial_jd));
-      const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
-          Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-          696340000.0);
-      (void)sf;
-      init_ecl = in_u || in_p;
+      init_sx = sun_pos[0];
+      init_sy = sun_pos[1];
+      init_sz = sun_pos[2];
+      if (obc_rt.has_eclipse_cond) {
+        const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
+            Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
+            696340000.0);
+        (void)sf;
+        init_ecl = in_u || in_p;
+      }
     }
+    const bool init_ev =
+        sampler.has_estimator()
+            ? std::isfinite(sampler.estimate().quaternion[0])
+            : true;
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
                                            obc_rt, obc_work, init_ace, init_cov,
-                                           init_ecl);
+                                           init_ecl, init_rate_err, init_sx,
+                                           init_sy, init_sz, init_ev);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
@@ -249,36 +267,54 @@ bool ControlLoopContext::on_step_pre_record(
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
-    if (obc_rt.has_ace_cond && active_adcs_goal > 0) {
+    double rate_err = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
+        active_adcs_goal > 0) {
       const auto [gq, gw] = omni::hardware::evaluate_goal(
           active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
-      (void)gw;
-      if (std::isfinite(gq[0])) {
+      if (obc_rt.has_ace_cond && std::isfinite(gq[0])) {
         const Eigen::Vector4d cq =
             sampler.has_estimator() ? sampler.estimate().quaternion
                                     : Eigen::Vector4d(y.head<4>());
         const double dq = std::min(1.0, std::abs(cq.dot(gq)));
         ace_rad = 2.0 * std::acos(dq);
       }
+      if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
+        rate_err = (y.segment<3>(4) - gw).norm();
+      }
     }
     const double cov_trace =
         sampler.has_estimator() ? sampler.estimate().covariance.trace()
                                 : std::numeric_limits<double>::quiet_NaN();
     bool in_eclipse = false;
-    if (obc_rt.has_eclipse_cond && goal_runtime.ephemeris != nullptr) {
+    double sun_x = std::numeric_limits<double>::quiet_NaN();
+    double sun_y = std::numeric_limits<double>::quiet_NaN();
+    double sun_z = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
+        goal_runtime.ephemeris != nullptr) {
       const Eigen::Vector3d sun_pos =
           1000.0 * goal_runtime.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(epoch_now));
-      const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
-          Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-          696340000.0);
-      (void)sf;
-      in_eclipse = in_u || in_p;
+      sun_x = sun_pos[0];
+      sun_y = sun_pos[1];
+      sun_z = sun_pos[2];
+      if (obc_rt.has_eclipse_cond) {
+        const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
+            Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
+            696340000.0);
+        (void)sf;
+        in_eclipse = in_u || in_p;
+      }
     }
+    const bool est_valid =
+        sampler.has_estimator()
+            ? std::isfinite(sampler.estimate().quaternion[0])
+            : true;
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(
             y, elapsed_now, epoch_now, dt * obc_every, obc_rt, obc_work,
-            ace_rad, cov_trace, in_eclipse);
+            ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
+            est_valid);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,

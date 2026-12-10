@@ -136,7 +136,7 @@ OBCRuntime disabled_runtime() {
 
 std::tuple<int, int, int> enter_state(int target, double elapsed_s,
                                       const OBCRuntime &obc,
-                                      std::array<double, 6> &work,
+                                      std::vector<double> &work,
                                       int goal_override) {
   work[0] = static_cast<double>(target);
   const double dur = obc.state_duration[static_cast<std::size_t>(target)];
@@ -144,6 +144,9 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
       (dur > 0.0) ? (elapsed_s + dur) : std::numeric_limits<double>::infinity();
   work[4] = elapsed_s;
   work[5] = elapsed_s;
+  for (std::size_t i = OBC_WORK_BASE; i < work.size(); ++i) {
+    work[i] = -1.0;
+  }
   const int adcs_m = obc.state_adcs_mode[static_cast<std::size_t>(target)];
   const int adcs_g =
       (goal_override >= 0)
@@ -201,7 +204,8 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
                        const std::vector<std::string> &sensor_names,
                        const std::vector<std::string> &rw_names,
                        const std::vector<std::string> &mtq_names,
-                       const std::vector<std::string> &thruster_names) {
+                       const std::vector<std::string> &thruster_names,
+                       const std::vector<double> &rw_max_momentum) {
   if (obc == nullptr || !obc->state_machine) {
     return disabled_runtime();
   }
@@ -252,6 +256,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
 
   OBCRuntime rt;
   rt.enabled = true;
+  rt.rw_max_momentum = rw_max_momentum;
   rt.initial_state = initial_state;
   rt.n_states = n_states;
   rt.mode_names = leaf_names;
@@ -474,6 +479,16 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.cond_op_kind.push_back(COND_AFTER);
       rt.cond_op_param.push_back(af->duration());
       rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *hf = dynamic_cast<const HoldFor *>(trig)) {
+      compile_cond(hf->trigger().get());
+      const int hold_idx = rt.n_hold_timers++;
+      rt.cond_op_kind.push_back(COND_HOLD_FOR);
+      rt.cond_op_param.push_back(hf->duration());
+      rt.cond_op_fov_idx.push_back(hold_idx);
+    } else if (const auto *mt = dynamic_cast<const MissionTimeAfter *>(trig)) {
+      rt.cond_op_kind.push_back(COND_MISSION_TIME_AFTER);
+      rt.cond_op_param.push_back(mt->time_s());
+      rt.cond_op_fov_idx.push_back(-1);
     } else if (const auto *fv = dynamic_cast<const InFOV *>(trig)) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
           fv->lat(), fv->lon(), fv->alt());
@@ -485,6 +500,79 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.cond_op_kind.push_back(COND_IN_FOV);
       rt.cond_op_param.push_back(0.0);
       rt.cond_op_fov_idx.push_back(fidx);
+    } else if (const auto *gs =
+                   dynamic_cast<const GroundStationElevationAbove *>(trig)) {
+      auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
+          gs->lat(), gs->lon(), gs->alt());
+      const int gs_idx = static_cast<int>(rt.cond_fov_ecef.size());
+      rt.cond_fov_ecef.push_back(coord->target_ecef_m());
+      const double pi = std::acos(-1.0);
+      rt.cond_fov_cos.push_back(std::sin(gs->min_el_deg() * pi / 180.0));
+      rt.cond_fov_negate.push_back(gs->negate());
+      rt.cond_op_kind.push_back(COND_GS_ELEV_ABOVE);
+      rt.cond_op_param.push_back(0.0);
+      rt.cond_op_fov_idx.push_back(gs_idx);
+    } else if (const auto *sb = dynamic_cast<const SunAngleBelow *>(trig)) {
+      rt.has_sun_cond = true;
+      Eigen::Vector3d b(sb->boresight()[0], sb->boresight()[1],
+                        sb->boresight()[2]);
+      b.normalize();
+      const int sidx = static_cast<int>(rt.cond_sun_boresights.size());
+      rt.cond_sun_boresights.push_back(b);
+      const double pi = std::acos(-1.0);
+      rt.cond_sun_cos.push_back(std::cos(sb->max_deg() * pi / 180.0));
+      rt.cond_op_kind.push_back(COND_SUN_ANGLE_BELOW);
+      rt.cond_op_param.push_back(0.0);
+      rt.cond_op_fov_idx.push_back(sidx);
+    } else if (const auto *sa = dynamic_cast<const SunAngleAbove *>(trig)) {
+      rt.has_sun_cond = true;
+      Eigen::Vector3d b(sa->boresight()[0], sa->boresight()[1],
+                        sa->boresight()[2]);
+      b.normalize();
+      const int sidx = static_cast<int>(rt.cond_sun_boresights.size());
+      rt.cond_sun_boresights.push_back(b);
+      const double pi = std::acos(-1.0);
+      rt.cond_sun_cos.push_back(std::cos(sa->min_deg() * pi / 180.0));
+      rt.cond_op_kind.push_back(COND_SUN_ANGLE_ABOVE);
+      rt.cond_op_param.push_back(0.0);
+      rt.cond_op_fov_idx.push_back(sidx);
+    } else if (const auto *alb = dynamic_cast<const AltitudeBelow *>(trig)) {
+      rt.cond_op_kind.push_back(COND_ALT_BELOW);
+      rt.cond_op_param.push_back(alb->alt_m());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *ala = dynamic_cast<const AltitudeAbove *>(trig)) {
+      rt.cond_op_kind.push_back(COND_ALT_ABOVE);
+      rt.cond_op_param.push_back(ala->alt_m());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *wsb =
+                   dynamic_cast<const WheelSaturationBelow *>(trig)) {
+      rt.cond_op_kind.push_back(COND_WHEEL_SAT_BELOW);
+      rt.cond_op_param.push_back(wsb->fraction());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *wsa =
+                   dynamic_cast<const WheelSaturationAbove *>(trig)) {
+      rt.cond_op_kind.push_back(COND_WHEEL_SAT_ABOVE);
+      rt.cond_op_param.push_back(wsa->fraction());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *reb = dynamic_cast<const RateErrorBelow *>(trig)) {
+      rt.has_rate_err_cond = true;
+      rt.cond_op_kind.push_back(COND_RATE_ERR_BELOW);
+      rt.cond_op_param.push_back(reb->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *rea = dynamic_cast<const RateErrorAbove *>(trig)) {
+      rt.has_rate_err_cond = true;
+      rt.cond_op_kind.push_back(COND_RATE_ERR_ABOVE);
+      rt.cond_op_param.push_back(rea->threshold());
+      rt.cond_op_fov_idx.push_back(-1);
+    } else if (const auto *ev = dynamic_cast<const EstimatorValid *>(trig)) {
+      rt.cond_op_kind.push_back(COND_EST_VALID);
+      rt.cond_op_param.push_back(0.0);
+      rt.cond_op_fov_idx.push_back(-1);
+      if (ev->negate()) {
+        rt.cond_op_kind.push_back(COND_NOT);
+        rt.cond_op_param.push_back(0.0);
+        rt.cond_op_fov_idx.push_back(-1);
+      }
     } else {
       throw std::invalid_argument("unsupported condition trigger");
     }
@@ -679,23 +767,43 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     rt.fdir_safe_state =
         resolve_target(obc->fdir->safe_mode(), modes_by_name, leaf_ids);
     for (const auto &mon : obc->fdir->monitors()) {
-      const auto *arm = dynamic_cast<const AngularRateMonitor *>(mon.get());
-      if (arm == nullptr) {
+      int mkind = 0;
+      double mthresh = 0.0;
+      std::optional<std::string> tm;
+      if (const auto *arm = dynamic_cast<const AngularRateMonitor *>(mon.get())) {
+        mkind = FDIR_ANGULAR_RATE;
+        mthresh = arm->max_rate();
+        tm = arm->target_mode();
+      } else if (const auto *wsm =
+                     dynamic_cast<const WheelSaturationMonitor *>(mon.get())) {
+        mkind = FDIR_WHEEL_SAT;
+        mthresh = wsm->max_fraction();
+        tm = wsm->target_mode();
+      } else if (const auto *acm = dynamic_cast<const ACEMonitor *>(mon.get())) {
+        rt.has_ace_cond = true;
+        mkind = FDIR_ACE;
+        mthresh = acm->max_ace();
+        tm = acm->target_mode();
+      } else if (const auto *cvm =
+                     dynamic_cast<const CovarianceMonitor *>(mon.get())) {
+        mkind = FDIR_COV;
+        mthresh = cvm->max_trace();
+        tm = cvm->target_mode();
+      } else {
         throw std::invalid_argument("unsupported FDIR monitor");
       }
-      rt.fdir_monitor_kinds.push_back(FDIR_ANGULAR_RATE);
-      rt.fdir_monitor_thresholds.push_back(arm->max_rate());
+      rt.fdir_monitor_kinds.push_back(mkind);
+      rt.fdir_monitor_thresholds.push_back(mthresh);
       rt.fdir_monitor_targets.push_back(
-          arm->target_mode().has_value()
-              ? resolve_target(*arm->target_mode(), modes_by_name, leaf_ids)
-              : rt.fdir_safe_state);
+          tm.has_value() ? resolve_target(*tm, modes_by_name, leaf_ids)
+                         : rt.fdir_safe_state);
     }
   }
 
   return rt;
 }
 
-std::array<double, 6> init_obc_work(const OBCRuntime &runtime) {
+std::vector<double> init_obc_work(const OBCRuntime &runtime) {
   double auto_t = std::numeric_limits<double>::infinity();
   if (runtime.enabled &&
       runtime.state_duration[static_cast<std::size_t>(runtime.initial_state)] >
@@ -703,14 +811,24 @@ std::array<double, 6> init_obc_work(const OBCRuntime &runtime) {
     auto_t =
         runtime.state_duration[static_cast<std::size_t>(runtime.initial_state)];
   }
-  return {static_cast<double>(runtime.initial_state), 0.0, auto_t, 0.0, 0.0, 0.0};
+  std::vector<double> work(
+      OBC_WORK_BASE + static_cast<std::size_t>(runtime.n_hold_timers), -1.0);
+  work[0] = static_cast<double>(runtime.initial_state);
+  work[1] = 0.0;
+  work[2] = auto_t;
+  work[3] = 0.0;
+  work[4] = 0.0;
+  work[5] = 0.0;
+  return work;
 }
 
 static bool eval_cond_rpn(int op_start, int op_end,
                           const Eigen::Ref<const Eigen::VectorXd> &y,
                           double elapsed_s, double epoch_jd,
-                          const OBCRuntime &obc, double enter_t,
-                          double ace_rad, double cov_trace, bool in_eclipse) {
+                          const OBCRuntime &obc, std::vector<double> &work,
+                          double enter_t, double ace_rad, double cov_trace,
+                          bool in_eclipse, double rate_err, double sun_x,
+                          double sun_y, double sun_z, bool est_valid) {
   bool stack[32] = {};
   int sp = 0;
   const double rate_norm = std::sqrt(y[4] * y[4] + y[5] * y[5] + y[6] * y[6]);
@@ -719,6 +837,28 @@ static bool eval_cond_rpn(int op_start, int op_end,
     w_sq += y[j] * y[j];
   }
   const double wheel_norm = std::sqrt(w_sq);
+  double max_sat = 0.0;
+  bool has_sat = (y.size() > 13) && (!obc.rw_max_momentum.empty());
+  if (has_sat) {
+    const std::size_t n_check = std::min(
+        static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
+    for (std::size_t j = 0; j < n_check; ++j) {
+      const double h_max = obc.rw_max_momentum[j];
+      if (h_max > 0.0) {
+        const double sat =
+            std::abs(y[13 + static_cast<Eigen::Index>(j)]) / h_max;
+        if (sat > max_sat) {
+          max_sat = sat;
+        }
+      } else {
+        has_sat = false;
+        break;
+      }
+    }
+  }
+  const Eigen::Vector3d r_sat = y.segment<3>(7);
+  const double r_norm = r_sat.norm();
+  const double alt_m = r_norm - R_EARTH_M;
   for (int op_i = op_start; op_i < op_end; ++op_i) {
     const auto idx = static_cast<std::size_t>(op_i);
     const int kind = obc.cond_op_kind[idx];
@@ -765,14 +905,29 @@ static bool eval_cond_rpn(int op_start, int op_end,
     case COND_AFTER:
       stack[sp++] = (elapsed_s - enter_t) >= param;
       break;
+    case COND_HOLD_FOR: {
+      const std::size_t slot =
+          OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
+      if (stack[sp - 1]) {
+        if (work[slot] < 0.0) {
+          work[slot] = elapsed_s;
+        }
+        stack[sp - 1] = (elapsed_s - work[slot]) >= param;
+      } else {
+        work[slot] = -1.0;
+        stack[sp - 1] = false;
+      }
+      break;
+    }
+    case COND_MISSION_TIME_AFTER:
+      stack[sp++] = elapsed_s >= param;
+      break;
     case COND_IN_FOV: {
       const auto fidx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
       const Eigen::Vector3d &t_ecef = obc.cond_fov_ecef[fidx];
       const Eigen::Matrix3d rot =
           omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
       const Eigen::Vector3d t_eci = rot * t_ecef;
-      const Eigen::Vector3d r_sat = y.segment<3>(7);
-      const double r_norm = r_sat.norm();
       const Eigen::Vector3d rel = t_eci - r_sat;
       const double dist = rel.norm();
       const double rt_sq = t_ecef.squaredNorm();
@@ -785,6 +940,76 @@ static bool eval_cond_rpn(int op_start, int op_end,
       stack[sp++] = obc.cond_fov_negate[fidx] ? (!in_cone) : in_cone;
       break;
     }
+    case COND_GS_ELEV_ABOVE: {
+      const auto gs_idx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
+      const Eigen::Vector3d &gs_ecef = obc.cond_fov_ecef[gs_idx];
+      const Eigen::Matrix3d rot =
+          omni::frames::ecef_to_gcrf_matrix(epoch_jd, epoch_jd);
+      const Eigen::Vector3d gs_eci = rot * gs_ecef;
+      const Eigen::Vector3d rel = r_sat - gs_eci;
+      const double dist = rel.norm();
+      const double gs_norm = gs_eci.norm();
+      bool in_el = false;
+      if (dist > 0.0 && gs_norm > 0.0) {
+        const double sin_el = rel.dot(gs_eci) / (dist * gs_norm);
+        in_el = sin_el >= obc.cond_fov_cos[gs_idx];
+      }
+      stack[sp++] = obc.cond_fov_negate[gs_idx] ? (!in_el) : in_el;
+      break;
+    }
+    case COND_SUN_ANGLE_BELOW:
+    case COND_SUN_ANGLE_ABOVE: {
+      bool ok = false;
+      if (std::isfinite(sun_x) && std::isfinite(sun_y) &&
+          std::isfinite(sun_z)) {
+        const Eigen::Vector3d sun_rel(sun_x - r_sat[0], sun_y - r_sat[1],
+                                      sun_z - r_sat[2]);
+        const double s_norm = sun_rel.norm();
+        if (s_norm > 0.0) {
+          const Eigen::Vector3d u_sun_eci = sun_rel / s_norm;
+          const double qw = y[0], qx = y[1], qy = y[2], qz = y[3];
+          Eigen::Matrix3d dcm;
+          dcm(0, 0) = qw * qw + qx * qx - qy * qy - qz * qz;
+          dcm(0, 1) = 2.0 * (qx * qy - qw * qz);
+          dcm(0, 2) = 2.0 * (qx * qz + qw * qy);
+          dcm(1, 0) = 2.0 * (qx * qy + qw * qz);
+          dcm(1, 1) = qw * qw - qx * qx + qy * qy - qz * qz;
+          dcm(1, 2) = 2.0 * (qy * qz - qw * qx);
+          dcm(2, 0) = 2.0 * (qx * qz - qw * qy);
+          dcm(2, 1) = 2.0 * (qy * qz + qw * qx);
+          dcm(2, 2) = qw * qw - qx * qx - qy * qy + qz * qz;
+          const Eigen::Vector3d u_sun_body = dcm * u_sun_eci;
+          const auto sidx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
+          const double cos_ang = obc.cond_sun_boresights[sidx].dot(u_sun_body);
+          ok = (kind == COND_SUN_ANGLE_BELOW)
+                   ? (cos_ang > obc.cond_sun_cos[sidx])
+                   : (cos_ang < obc.cond_sun_cos[sidx]);
+        }
+      }
+      stack[sp++] = ok;
+      break;
+    }
+    case COND_ALT_BELOW:
+      stack[sp++] = alt_m < param;
+      break;
+    case COND_ALT_ABOVE:
+      stack[sp++] = alt_m > param;
+      break;
+    case COND_WHEEL_SAT_BELOW:
+      stack[sp++] = has_sat && (max_sat < param);
+      break;
+    case COND_WHEEL_SAT_ABOVE:
+      stack[sp++] = has_sat && (max_sat > param);
+      break;
+    case COND_RATE_ERR_BELOW:
+      stack[sp++] = std::isfinite(rate_err) && (rate_err < param);
+      break;
+    case COND_RATE_ERR_ABOVE:
+      stack[sp++] = std::isfinite(rate_err) && (rate_err > param);
+      break;
+    case COND_EST_VALID:
+      stack[sp++] = est_valid;
+      break;
     default:
       break;
     }
@@ -795,8 +1020,9 @@ static bool eval_cond_rpn(int op_start, int op_end,
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,
-              std::array<double, 6> &work, double ace_rad, double cov_trace,
-              bool in_eclipse) {
+              std::vector<double> &work, double ace_rad, double cov_trace,
+              bool in_eclipse, double rate_err, double sun_x, double sun_y,
+              double sun_z, bool est_valid) {
   int state = static_cast<int>(work[0]);
   int cmd_mode = -1;
   int cmd_goal = -1;
@@ -806,12 +1032,33 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
   // 1. Fast FDIR check.
   if (obc.fdir_enabled && work[3] == 0.0) {
     for (std::size_t i = 0; i < obc.fdir_monitor_kinds.size(); ++i) {
-      if (obc.fdir_monitor_kinds[i] == FDIR_ANGULAR_RATE) {
+      const int mkind = obc.fdir_monitor_kinds[i];
+      const double limit = obc.fdir_monitor_thresholds[i];
+      bool tripped = false;
+      if (mkind == FDIR_ANGULAR_RATE) {
         const double wx = y[4];
         const double wy = y[5];
         const double wz = y[6];
-        const double limit = obc.fdir_monitor_thresholds[i];
-        if (wx * wx + wy * wy + wz * wz > limit * limit) {
+        tripped = (wx * wx + wy * wy + wz * wz > limit * limit);
+      } else if (mkind == FDIR_WHEEL_SAT) {
+        if (y.size() > 13 && !obc.rw_max_momentum.empty()) {
+          const std::size_t n_check = std::min(
+              static_cast<std::size_t>(y.size() - 13), obc.rw_max_momentum.size());
+          for (std::size_t j = 0; j < n_check; ++j) {
+            const double h_max = obc.rw_max_momentum[j];
+            if (h_max > 0.0 &&
+                std::abs(y[13 + static_cast<Eigen::Index>(j)]) / h_max > limit) {
+              tripped = true;
+              break;
+            }
+          }
+        }
+      } else if (mkind == FDIR_ACE) {
+        tripped = std::isfinite(ace_rad) && (ace_rad > limit);
+      } else if (mkind == FDIR_COV) {
+        tripped = std::isfinite(cov_trace) && (cov_trace > limit);
+      }
+      if (tripped) {
           work[3] = 1.0;
           int fdir_target = obc.fdir_monitor_targets[i];
           const int f_start =
@@ -829,7 +1076,6 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           const auto [st, cm, cg] =
               enter_state(fdir_target, elapsed_s, obc, work, -1);
           return {st, cm, cg, st, -1};
-        }
       }
     }
   }
@@ -961,8 +1207,9 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     for (int k = c_start; k < c_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
       if (eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
-                        y, elapsed_s, epoch_jd, obc, work[5], ace_rad, cov_trace,
-                        in_eclipse)) {
+                        y, elapsed_s, epoch_jd, obc, work, work[5], ace_rad,
+                        cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
+                        est_valid)) {
         const int c_target = obc.cond_trans_target[ku];
         if (c_target != state) {
           work[3] = 0.0;
@@ -988,7 +1235,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
 std::tuple<int, int, int> step_obc(const Eigen::Ref<const Eigen::VectorXd> &y,
                                    double elapsed_s, double epoch_jd,
                                    double dt_obc, const OBCRuntime &obc,
-                                   std::array<double, 6> &work) {
+                                   std::vector<double> &work) {
   const auto [state, cmd_mode, cmd_goal, entered, tc_idx] =
       step_obc_core(y, elapsed_s, epoch_jd, dt_obc, obc, work);
   (void)entered;

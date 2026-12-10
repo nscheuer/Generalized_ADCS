@@ -1,0 +1,720 @@
+use std::collections::BTreeMap;
+
+use adcs_subsystem::goals::CoordinateGoal;
+use frames_native::ecef_to_gcrf_matrix_native;
+use nalgebra::Vector3;
+
+use crate::fdir::{
+    ACEMonitor, CovarianceMonitor, FdirMonitorSpec, WheelSaturationMonitor, FDIR,
+};
+use crate::obc_subsystem::OBCSubsystem;
+use crate::runtime::{
+    init_obc_work, prepare_obc, prepare_obc_with_rw_limits, step_obc, step_obc_core, GoalTable,
+};
+use crate::state_machine::{
+    And, EstimatorValid, FDIRTriggered, GroundStationElevationAbove, HoldFor, MissionTimeAfter, Mode,
+    ModeBindings, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand, ThresholdTrigger,
+    Transition, Trigger,
+};
+
+const EPOCH_JD: f64 = 2461000.5;
+const R_EARTH_M: f64 = 6378137.0;
+
+fn make_state(
+    q: [f64; 4],
+    rates: [f64; 3],
+    pos: [f64; 3],
+    vel: [f64; 3],
+    wheels: &[f64],
+) -> Vec<f64> {
+    let mut y = Vec::with_capacity(13 + wheels.len());
+    y.extend_from_slice(&q);
+    y.extend_from_slice(&rates);
+    y.extend_from_slice(&pos);
+    y.extend_from_slice(&vel);
+    y.extend_from_slice(wheels);
+    y
+}
+
+fn default_state() -> Vec<f64> {
+    make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    )
+}
+
+#[test]
+fn test_validation_errors() {
+    assert!(HoldFor::new(
+        Trigger::Telecommand(Telecommand::new("GO".into(), None, None, None).unwrap()),
+        1.0,
+    )
+    .is_err());
+    assert!(HoldFor::new(
+        Trigger::RateBelow(ThresholdTrigger::new(0.1, "RateBelow").unwrap()),
+        0.0,
+    )
+    .is_err());
+    assert!(MissionTimeAfter::new(-1.0).is_err());
+    assert!(GroundStationElevationAbove::new(95.0, 0.0, 0.0, 5.0, false).is_err());
+    assert!(GroundStationElevationAbove::new(0.0, 0.0, 0.0, 90.0, false).is_err());
+    assert!(SunAngleBelow::new([0.0, 0.0, 0.0], 10.0).is_err());
+    assert!(SunAngleAbove::new([0.0, 0.0, 1.0], 181.0).is_err());
+    assert!(ThresholdTrigger::new(-10.0, "AltitudeBelow").is_err());
+    assert!(ThresholdTrigger::new(-0.1, "WheelSaturationAbove").is_err());
+    assert!(ThresholdTrigger::new(f64::NAN, "RateErrorBelow").is_err());
+    assert!(WheelSaturationMonitor::new(0.0, None, None).is_err());
+    assert!(ACEMonitor::new(-0.5, None, None).is_err());
+    assert!(CovarianceMonitor::new(f64::INFINITY, None, None).is_err());
+}
+
+#[test]
+fn test_hold_for_resets_on_dip_and_fires_after_duration() {
+    let sm = StateMachine::new(
+        "detumble".into(),
+        vec![
+            Mode::new("detumble".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("nominal".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+        ],
+        vec![Transition::new(
+            "detumble".into(),
+            "nominal".into(),
+            Trigger::HoldFor(
+                HoldFor::new(
+                    Trigger::RateBelow(ThresholdTrigger::new(0.05, "RateBelow").unwrap()),
+                    5.0,
+                )
+                .unwrap(),
+            ),
+            0,
+        )
+        .unwrap()],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+
+    let low_rate = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.01, 0.0, 0.0],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+    let high_rate = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.10, 0.0, 0.0],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+
+    let (st, _, _) = step_obc(&low_rate, 0.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "detumble");
+    let (st, _, _) = step_obc(&low_rate, 4.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "detumble");
+
+    let (st, _, _) = step_obc(&high_rate, 4.5, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "detumble");
+
+    let (st, _, _) = step_obc(&low_rate, 5.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "detumble");
+    let (st, _, _) = step_obc(&low_rate, 9.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "detumble");
+
+    let (st, _, _) = step_obc(&low_rate, 10.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "nominal");
+}
+
+#[test]
+fn test_mission_time_after() {
+    let sm = StateMachine::new(
+        "boot".into(),
+        vec![
+            Mode::new("boot".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("ops".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+        ],
+        vec![Transition::new(
+            "boot".into(),
+            "ops".into(),
+            Trigger::MissionTimeAfter(MissionTimeAfter::new(12.0).unwrap()),
+            0,
+        )
+        .unwrap()],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+    let y = default_state();
+
+    let (st, _, _) = step_obc(&y, 11.5, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "boot");
+    let (st, _, _) = step_obc(&y, 12.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "ops");
+}
+
+#[test]
+fn test_ground_station_elevation_above_and_invert() {
+    let gs_goal = CoordinateGoal::new(0.0, 0.0, Some(0.0)).unwrap();
+    let rot = ecef_to_gcrf_matrix_native(EPOCH_JD, EPOCH_JD, 0.0, 0.0);
+    let gs_eci = rot * Vector3::new(
+        gs_goal.target_ecef_m[0],
+        gs_goal.target_ecef_m[1],
+        gs_goal.target_ecef_m[2],
+    );
+    let gs_dir = gs_eci.normalize();
+    let overhead = [
+        (R_EARTH_M + 500_000.0) * gs_dir[0],
+        (R_EARTH_M + 500_000.0) * gs_dir[1],
+        (R_EARTH_M + 500_000.0) * gs_dir[2],
+    ];
+    let opposite = [-overhead[0], -overhead[1], -overhead[2]];
+
+    let gs_cond = GroundStationElevationAbove::new(0.0, 0.0, 0.0, 10.0, false).unwrap();
+    let sm = StateMachine::new(
+        "wait".into(),
+        vec![
+            Mode::new("wait".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("pass".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+        ],
+        vec![
+            Transition::new(
+                "wait".into(),
+                "pass".into(),
+                Trigger::GroundStationElevationAbove(gs_cond),
+                0,
+            )
+            .unwrap(),
+            Transition::new(
+                "pass".into(),
+                "wait".into(),
+                Trigger::GroundStationElevationAbove(gs_cond.inverted()),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+
+    let y_opp = make_state([1.0, 0.0, 0.0, 0.0], [0.0; 3], opposite, [0.0, 7_612.6, 0.0], &[]);
+    let y_ovh = make_state([1.0, 0.0, 0.0, 0.0], [0.0; 3], overhead, [0.0, 7_612.6, 0.0], &[]);
+
+    let (st, _, _) = step_obc(&y_opp, 0.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "wait");
+    let (st, _, _) = step_obc(&y_ovh, 1.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "pass");
+    let (st, _, _) = step_obc(&y_opp, 2.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "wait");
+}
+
+#[test]
+fn test_sun_angle_below_and_above() {
+    let sm = StateMachine::new(
+        "acquire".into(),
+        vec![
+            Mode::new("acquire".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("sun_locked".into(), vec![], None, None, None, ModeBindings::default())
+                .unwrap(),
+            Mode::new("lost_sun".into(), vec![], None, None, None, ModeBindings::default())
+                .unwrap(),
+        ],
+        vec![
+            Transition::new(
+                "acquire".into(),
+                "sun_locked".into(),
+                Trigger::SunAngleBelow(SunAngleBelow::new([0.0, 0.0, 1.0], 15.0).unwrap()),
+                0,
+            )
+            .unwrap(),
+            Transition::new(
+                "sun_locked".into(),
+                "lost_sun".into(),
+                Trigger::SunAngleAbove(SunAngleAbove::new([0.0, 0.0, 1.0], 45.0).unwrap()),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+
+    let y_aligned = default_state();
+    let (st, _, _, _, _) = step_obc_core(
+        &y_aligned,
+        0.0,
+        EPOCH_JD,
+        1.0,
+        &rt,
+        &mut work,
+        f64::NAN,
+        f64::NAN,
+        false,
+        f64::NAN,
+        [0.0, 0.0, 1.5e11],
+        true,
+    );
+    assert_eq!(rt.mode_names[st], "sun_locked");
+
+    let s = 0.5_f64.sqrt();
+    let y_rot90 = make_state(
+        [s, s, 0.0, 0.0],
+        [0.0; 3],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+    let (st, _, _, _, _) = step_obc_core(
+        &y_rot90,
+        1.0,
+        EPOCH_JD,
+        1.0,
+        &rt,
+        &mut work,
+        f64::NAN,
+        f64::NAN,
+        false,
+        f64::NAN,
+        [0.0, 0.0, 1.5e11],
+        true,
+    );
+    assert_eq!(rt.mode_names[st], "lost_sun");
+}
+
+#[test]
+fn test_altitude_below_and_above() {
+    let sm = StateMachine::new(
+        "cruise".into(),
+        vec![
+            Mode::new("cruise".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("perigee".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("apogee".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+        ],
+        vec![
+            Transition::new(
+                "cruise".into(),
+                "perigee".into(),
+                Trigger::AltitudeBelow(ThresholdTrigger::new(400_000.0, "AltitudeBelow").unwrap()),
+                0,
+            )
+            .unwrap(),
+            Transition::new(
+                "perigee".into(),
+                "apogee".into(),
+                Trigger::AltitudeAbove(ThresholdTrigger::new(600_000.0, "AltitudeAbove").unwrap()),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+
+    let y_low = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        [R_EARTH_M + 350_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+    let y_high = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        [R_EARTH_M + 650_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+
+    let (st, _, _) = step_obc(&y_low, 0.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "perigee");
+    let (st, _, _) = step_obc(&y_high, 1.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "apogee");
+}
+
+#[test]
+fn test_wheel_saturation_below_and_above() {
+    let sm = StateMachine::new(
+        "nominal".into(),
+        vec![
+            Mode::new("nominal".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("desat".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+        ],
+        vec![
+            Transition::new(
+                "nominal".into(),
+                "desat".into(),
+                Trigger::WheelSaturationAbove(
+                    ThresholdTrigger::new(0.8, "WheelSaturationAbove").unwrap(),
+                ),
+                0,
+            )
+            .unwrap(),
+            Transition::new(
+                "desat".into(),
+                "nominal".into(),
+                Trigger::WheelSaturationBelow(
+                    ThresholdTrigger::new(0.3, "WheelSaturationBelow").unwrap(),
+                ),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc_with_rw_limits(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+        &[0.10, 0.10],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+
+    let y_hi = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[0.09, 0.0],
+    );
+    let y_lo = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0; 3],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[0.02, -0.02],
+    );
+
+    let (st, _, _) = step_obc(&y_hi, 0.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "desat");
+    let (st, _, _) = step_obc(&y_lo, 1.0, EPOCH_JD, 1.0, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "nominal");
+}
+
+#[test]
+fn test_rate_error_and_estimator_valid() {
+    let sm = StateMachine::new(
+        "slew".into(),
+        vec![
+            Mode::new("slew".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("settled".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("fallback".into(), vec![], None, None, None, ModeBindings::default())
+                .unwrap(),
+        ],
+        vec![
+            Transition::new(
+                "slew".into(),
+                "settled".into(),
+                Trigger::And(
+                    And::new(vec![
+                        Trigger::RateErrorBelow(
+                            ThresholdTrigger::new(0.01, "RateErrorBelow").unwrap(),
+                        ),
+                        Trigger::EstimatorValid(EstimatorValid::new(false)),
+                    ])
+                    .unwrap(),
+                ),
+                0,
+            )
+            .unwrap(),
+            Transition::new(
+                "settled".into(),
+                "fallback".into(),
+                Trigger::Or(
+                    Or::new(vec![
+                        Trigger::RateErrorAbove(
+                            ThresholdTrigger::new(0.05, "RateErrorAbove").unwrap(),
+                        ),
+                        Trigger::EstimatorValid(EstimatorValid::new(true)),
+                    ])
+                    .unwrap(),
+                ),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+    let y = default_state();
+
+    let (st, _, _, _, _) = step_obc_core(
+        &y,
+        0.0,
+        EPOCH_JD,
+        1.0,
+        &rt,
+        &mut work,
+        f64::NAN,
+        f64::NAN,
+        false,
+        0.001,
+        [f64::NAN; 3],
+        false,
+    );
+    assert_eq!(rt.mode_names[st], "slew");
+
+    let (st, _, _, _, _) = step_obc_core(
+        &y,
+        1.0,
+        EPOCH_JD,
+        1.0,
+        &rt,
+        &mut work,
+        f64::NAN,
+        f64::NAN,
+        false,
+        0.005,
+        [f64::NAN; 3],
+        true,
+    );
+    assert_eq!(rt.mode_names[st], "settled");
+
+    let (st, _, _, _, _) = step_obc_core(
+        &y,
+        2.0,
+        EPOCH_JD,
+        1.0,
+        &rt,
+        &mut work,
+        f64::NAN,
+        f64::NAN,
+        false,
+        0.005,
+        [f64::NAN; 3],
+        false,
+    );
+    assert_eq!(rt.mode_names[st], "fallback");
+}
+
+#[test]
+fn test_new_fdir_monitors() {
+    let make_obc = || {
+        let sm = StateMachine::new(
+            "nominal".into(),
+            vec![
+                Mode::new("nominal".into(), vec![], None, None, None, ModeBindings::default())
+                    .unwrap(),
+                Mode::new("safe_mode".into(), vec![], None, None, None, ModeBindings::default())
+                    .unwrap(),
+                Mode::new("cov_safe".into(), vec![], None, None, None, ModeBindings::default())
+                    .unwrap(),
+            ],
+            vec![Transition::new(
+                "nominal".into(),
+                "cov_safe".into(),
+                Trigger::FDIRTriggered(FDIRTriggered {
+                    monitor: Some("covariance".into()),
+                }),
+                0,
+            )
+            .unwrap()],
+            vec![],
+        )
+        .unwrap();
+        let fdir = FDIR::from_specs(
+            vec![
+                FdirMonitorSpec::WheelSaturation(
+                    WheelSaturationMonitor::new(0.85, None, None).unwrap(),
+                ),
+                FdirMonitorSpec::ACE(ACEMonitor::new(0.1, None, None).unwrap()),
+                FdirMonitorSpec::Covariance(CovarianceMonitor::new(1.0, None, None).unwrap()),
+            ],
+            Some("safe_mode".into()),
+        )
+        .unwrap();
+        OBCSubsystem::new(Some(sm), Some(fdir), 1, vec![]).unwrap()
+    };
+
+    // 1. Wheel saturation monitor
+    {
+        let obc = make_obc();
+        let mut gt = GoalTable::new();
+        let rt = prepare_obc_with_rw_limits(
+            Some(&obc),
+            &BTreeMap::new(),
+            Some(&mut gt),
+            &[],
+            &[],
+            &[],
+            &[],
+            &[0.10, 0.10],
+        )
+        .unwrap();
+        let mut work = init_obc_work(&rt);
+        let y = make_state(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            [R_EARTH_M + 500_000.0, 0.0, 0.0],
+            [0.0, 7_612.6, 0.0],
+            &[0.09, 0.0],
+        );
+        let (st, _, _, _, _) = step_obc_core(
+            &y,
+            0.0,
+            EPOCH_JD,
+            1.0,
+            &rt,
+            &mut work,
+            f64::NAN,
+            f64::NAN,
+            false,
+            f64::NAN,
+            [f64::NAN; 3],
+            true,
+        );
+        assert_eq!(rt.mode_names[st], "safe_mode");
+    }
+
+    // 2. ACE monitor
+    {
+        let obc = make_obc();
+        let mut gt = GoalTable::new();
+        let rt = prepare_obc(
+            Some(&obc),
+            &BTreeMap::new(),
+            Some(&mut gt),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut work = init_obc_work(&rt);
+        let y = default_state();
+        let (st, _, _, _, _) = step_obc_core(
+            &y,
+            0.0,
+            EPOCH_JD,
+            1.0,
+            &rt,
+            &mut work,
+            0.2,
+            f64::NAN,
+            false,
+            f64::NAN,
+            [f64::NAN; 3],
+            true,
+        );
+        assert_eq!(rt.mode_names[st], "safe_mode");
+    }
+
+    // 3. Covariance monitor -> custom FDIRTriggered target
+    {
+        let obc = make_obc();
+        let mut gt = GoalTable::new();
+        let rt = prepare_obc(
+            Some(&obc),
+            &BTreeMap::new(),
+            Some(&mut gt),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut work = init_obc_work(&rt);
+        let y = default_state();
+        let (st, _, _, _, _) = step_obc_core(
+            &y,
+            0.0,
+            EPOCH_JD,
+            1.0,
+            &rt,
+            &mut work,
+            f64::NAN,
+            2.5,
+            false,
+            f64::NAN,
+            [f64::NAN; 3],
+            true,
+        );
+        assert_eq!(rt.mode_names[st], "cov_safe");
+    }
+}

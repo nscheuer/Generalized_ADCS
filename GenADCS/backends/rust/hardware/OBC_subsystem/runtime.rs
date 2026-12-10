@@ -5,11 +5,17 @@ use adcs_subsystem::goals::{CoordinateGoal, Goal, NoGoal};
 use frames_native::ecef_to_gcrf_matrix_native;
 use nalgebra::Vector3;
 
+use super::fdir::FdirMonitorSpec;
 use super::obc_subsystem::OBCSubsystem;
 use super::state_machine::{ADCSBinding, HardwareMaskSpec, Mode, Trigger};
 
 pub const FDIR_ANGULAR_RATE: i64 = 1;
+pub const FDIR_WHEEL_SAT: i64 = 2;
+pub const FDIR_ACE: i64 = 3;
+pub const FDIR_COV: i64 = 4;
 pub const OMEGA_EARTH: f64 = 7.2921159e-5;
+pub const R_EARTH_M: f64 = 6378137.0;
+pub const OBC_WORK_BASE: usize = 6;
 
 pub const COND_AND: i64 = 1;
 pub const COND_OR: i64 = 2;
@@ -25,6 +31,18 @@ pub const COND_COV_BELOW: i64 = 11;
 pub const COND_IN_ECLIPSE: i64 = 12;
 pub const COND_AFTER: i64 = 13;
 pub const COND_IN_FOV: i64 = 14;
+pub const COND_HOLD_FOR: i64 = 15;
+pub const COND_MISSION_TIME_AFTER: i64 = 16;
+pub const COND_GS_ELEV_ABOVE: i64 = 17;
+pub const COND_SUN_ANGLE_BELOW: i64 = 18;
+pub const COND_SUN_ANGLE_ABOVE: i64 = 19;
+pub const COND_ALT_BELOW: i64 = 20;
+pub const COND_ALT_ABOVE: i64 = 21;
+pub const COND_WHEEL_SAT_BELOW: i64 = 22;
+pub const COND_WHEEL_SAT_ABOVE: i64 = 23;
+pub const COND_RATE_ERR_BELOW: i64 = 24;
+pub const COND_RATE_ERR_ABOVE: i64 = 25;
+pub const COND_EST_VALID: i64 = 26;
 
 #[derive(Clone, Default)]
 pub struct GoalTable {
@@ -111,8 +129,14 @@ pub struct OBCRuntime {
     pub cond_fov_ecef: Vec<[f64; 3]>,
     pub cond_fov_cos: Vec<f64>,
     pub cond_fov_negate: Vec<bool>,
+    pub cond_sun_boresights: Vec<[f64; 3]>,
+    pub cond_sun_cos: Vec<f64>,
+    pub rw_max_momentum: Vec<f64>,
+    pub n_hold_timers: usize,
     pub has_ace_cond: bool,
     pub has_eclipse_cond: bool,
+    pub has_sun_cond: bool,
+    pub has_rate_err_cond: bool,
     pub mode_names: Vec<String>,
 }
 
@@ -169,8 +193,14 @@ fn disabled_runtime() -> OBCRuntime {
         cond_fov_ecef: Vec::new(),
         cond_fov_cos: Vec::new(),
         cond_fov_negate: Vec::new(),
+        cond_sun_boresights: Vec::new(),
+        cond_sun_cos: Vec::new(),
+        rw_max_momentum: Vec::new(),
+        n_hold_timers: 0,
         has_ace_cond: false,
         has_eclipse_cond: false,
+        has_sun_cond: false,
+        has_rate_err_cond: false,
         mode_names: Vec::new(),
     }
 }
@@ -274,6 +304,29 @@ pub fn prepare_obc(
     rw_names: &[&str],
     mtq_names: &[&str],
     thruster_names: &[&str],
+) -> Result<OBCRuntime, String> {
+    prepare_obc_with_rw_limits(
+        obc,
+        adcs_mode_to_id,
+        goal_table,
+        sensor_names,
+        rw_names,
+        mtq_names,
+        thruster_names,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_obc_with_rw_limits(
+    obc: Option<&OBCSubsystem>,
+    adcs_mode_to_id: &BTreeMap<String, usize>,
+    goal_table: Option<&mut GoalTable>,
+    sensor_names: &[&str],
+    rw_names: &[&str],
+    mtq_names: &[&str],
+    thruster_names: &[&str],
+    rw_max_momentum: &[f64],
 ) -> Result<OBCRuntime, String> {
     let Some(obc) = obc else {
         return Ok(disabled_runtime());
@@ -468,181 +521,229 @@ pub fn prepare_obc(
         goal: i64,
     }
     let mut per_state_cond: Vec<Vec<CondRec>> = (0..n_states).map(|_| Vec::new()).collect();
-    let mut cond_op_kind = Vec::new();
-    let mut cond_op_param = Vec::new();
-    let mut cond_op_fov_idx = Vec::new();
-    let mut cond_fov_ecef = Vec::new();
-    let mut cond_fov_cos = Vec::new();
-    let mut cond_fov_negate = Vec::new();
-    let mut has_ace_cond = false;
-    let mut has_eclipse_cond = false;
+    #[derive(Default)]
+    struct CondCompileCtx {
+        op_kind: Vec<i64>,
+        op_param: Vec<f64>,
+        op_fov_idx: Vec<i64>,
+        fov_ecef: Vec<[f64; 3]>,
+        fov_cos: Vec<f64>,
+        fov_negate: Vec<bool>,
+        sun_boresights: Vec<[f64; 3]>,
+        sun_cos: Vec<f64>,
+        n_hold_timers: usize,
+        has_ace_cond: bool,
+        has_eclipse_cond: bool,
+        has_sun_cond: bool,
+        has_rate_err_cond: bool,
+    }
+    let mut cctx = CondCompileCtx::default();
 
-    fn compile_cond(
-        trig: &Trigger,
-        cond_op_kind: &mut Vec<i64>,
-        cond_op_param: &mut Vec<f64>,
-        cond_op_fov_idx: &mut Vec<i64>,
-        cond_fov_ecef: &mut Vec<[f64; 3]>,
-        cond_fov_cos: &mut Vec<f64>,
-        cond_fov_negate: &mut Vec<bool>,
-        has_ace_cond: &mut bool,
-        has_eclipse_cond: &mut bool,
-    ) -> Result<(), String> {
+    fn compile_cond(trig: &Trigger, c: &mut CondCompileCtx) -> Result<(), String> {
         match trig {
             Trigger::And(a) => {
-                compile_cond(
-                    &a.triggers[0],
-                    cond_op_kind,
-                    cond_op_param,
-                    cond_op_fov_idx,
-                    cond_fov_ecef,
-                    cond_fov_cos,
-                    cond_fov_negate,
-                    has_ace_cond,
-                    has_eclipse_cond,
-                )?;
+                compile_cond(&a.triggers[0], c)?;
                 for sub in &a.triggers[1..] {
-                    compile_cond(
-                        sub,
-                        cond_op_kind,
-                        cond_op_param,
-                        cond_op_fov_idx,
-                        cond_fov_ecef,
-                        cond_fov_cos,
-                        cond_fov_negate,
-                        has_ace_cond,
-                        has_eclipse_cond,
-                    )?;
-                    cond_op_kind.push(COND_AND);
-                    cond_op_param.push(0.0);
-                    cond_op_fov_idx.push(-1);
+                    compile_cond(sub, c)?;
+                    c.op_kind.push(COND_AND);
+                    c.op_param.push(0.0);
+                    c.op_fov_idx.push(-1);
                 }
                 Ok(())
             }
             Trigger::Or(o) => {
-                compile_cond(
-                    &o.triggers[0],
-                    cond_op_kind,
-                    cond_op_param,
-                    cond_op_fov_idx,
-                    cond_fov_ecef,
-                    cond_fov_cos,
-                    cond_fov_negate,
-                    has_ace_cond,
-                    has_eclipse_cond,
-                )?;
+                compile_cond(&o.triggers[0], c)?;
                 for sub in &o.triggers[1..] {
-                    compile_cond(
-                        sub,
-                        cond_op_kind,
-                        cond_op_param,
-                        cond_op_fov_idx,
-                        cond_fov_ecef,
-                        cond_fov_cos,
-                        cond_fov_negate,
-                        has_ace_cond,
-                        has_eclipse_cond,
-                    )?;
-                    cond_op_kind.push(COND_OR);
-                    cond_op_param.push(0.0);
-                    cond_op_fov_idx.push(-1);
+                    compile_cond(sub, c)?;
+                    c.op_kind.push(COND_OR);
+                    c.op_param.push(0.0);
+                    c.op_fov_idx.push(-1);
                 }
                 Ok(())
             }
             Trigger::Not(n) => {
-                compile_cond(
-                    &n.trigger,
-                    cond_op_kind,
-                    cond_op_param,
-                    cond_op_fov_idx,
-                    cond_fov_ecef,
-                    cond_fov_cos,
-                    cond_fov_negate,
-                    has_ace_cond,
-                    has_eclipse_cond,
-                )?;
-                cond_op_kind.push(COND_NOT);
-                cond_op_param.push(0.0);
-                cond_op_fov_idx.push(-1);
+                compile_cond(&n.trigger, c)?;
+                c.op_kind.push(COND_NOT);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::RateBelow(t) => {
-                cond_op_kind.push(COND_RATE_BELOW);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.op_kind.push(COND_RATE_BELOW);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::RateAbove(t) => {
-                cond_op_kind.push(COND_RATE_ABOVE);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.op_kind.push(COND_RATE_ABOVE);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::ACEBelow(t) => {
-                *has_ace_cond = true;
-                cond_op_kind.push(COND_ACE_BELOW);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.has_ace_cond = true;
+                c.op_kind.push(COND_ACE_BELOW);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::ACEAbove(t) => {
-                *has_ace_cond = true;
-                cond_op_kind.push(COND_ACE_ABOVE);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.has_ace_cond = true;
+                c.op_kind.push(COND_ACE_ABOVE);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::WheelAbove(t) => {
-                cond_op_kind.push(COND_WHEEL_ABOVE);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.op_kind.push(COND_WHEEL_ABOVE);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::WheelBelow(t) => {
-                cond_op_kind.push(COND_WHEEL_BELOW);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.op_kind.push(COND_WHEEL_BELOW);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::CovarianceAbove(t) => {
-                cond_op_kind.push(COND_COV_ABOVE);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.op_kind.push(COND_COV_ABOVE);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::CovarianceBelow(t) => {
-                cond_op_kind.push(COND_COV_BELOW);
-                cond_op_param.push(t.threshold);
-                cond_op_fov_idx.push(-1);
+                c.op_kind.push(COND_COV_BELOW);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::InEclipse(e) => {
-                *has_eclipse_cond = true;
-                cond_op_kind.push(COND_IN_ECLIPSE);
-                cond_op_param.push(0.0);
-                cond_op_fov_idx.push(-1);
+                c.has_eclipse_cond = true;
+                c.op_kind.push(COND_IN_ECLIPSE);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(-1);
                 if e.negate {
-                    cond_op_kind.push(COND_NOT);
-                    cond_op_param.push(0.0);
-                    cond_op_fov_idx.push(-1);
+                    c.op_kind.push(COND_NOT);
+                    c.op_param.push(0.0);
+                    c.op_fov_idx.push(-1);
                 }
                 Ok(())
             }
             Trigger::After(a) => {
-                cond_op_kind.push(COND_AFTER);
-                cond_op_param.push(a.duration);
-                cond_op_fov_idx.push(-1);
+                c.op_kind.push(COND_AFTER);
+                c.op_param.push(a.duration);
+                c.op_fov_idx.push(-1);
+                Ok(())
+            }
+            Trigger::HoldFor(hf) => {
+                compile_cond(&hf.trigger, c)?;
+                let hidx = c.n_hold_timers as i64;
+                c.n_hold_timers += 1;
+                c.op_kind.push(COND_HOLD_FOR);
+                c.op_param.push(hf.duration);
+                c.op_fov_idx.push(hidx);
+                Ok(())
+            }
+            Trigger::MissionTimeAfter(mt) => {
+                c.op_kind.push(COND_MISSION_TIME_AFTER);
+                c.op_param.push(mt.time_s);
+                c.op_fov_idx.push(-1);
                 Ok(())
             }
             Trigger::InFOV(fv) => {
                 let coord = CoordinateGoal::new(fv.lat, fv.lon, Some(fv.alt))?;
-                let fidx = cond_fov_ecef.len() as i64;
-                cond_fov_ecef.push(coord.target_ecef_m);
-                cond_fov_cos.push(fv.max_off_nadir_deg.to_radians().cos());
-                cond_fov_negate.push(fv.negate);
-                cond_op_kind.push(COND_IN_FOV);
-                cond_op_param.push(0.0);
-                cond_op_fov_idx.push(fidx);
+                let fidx = c.fov_ecef.len() as i64;
+                c.fov_ecef.push(coord.target_ecef_m);
+                c.fov_cos.push(fv.max_off_nadir_deg.to_radians().cos());
+                c.fov_negate.push(fv.negate);
+                c.op_kind.push(COND_IN_FOV);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(fidx);
+                Ok(())
+            }
+            Trigger::GroundStationElevationAbove(gs) => {
+                let coord = CoordinateGoal::new(gs.lat, gs.lon, Some(gs.alt))?;
+                let gs_idx = c.fov_ecef.len() as i64;
+                c.fov_ecef.push(coord.target_ecef_m);
+                c.fov_cos.push(gs.min_el_deg.to_radians().sin());
+                c.fov_negate.push(gs.negate);
+                c.op_kind.push(COND_GS_ELEV_ABOVE);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(gs_idx);
+                Ok(())
+            }
+            Trigger::SunAngleBelow(sb) => {
+                c.has_sun_cond = true;
+                let b = sb.boresight;
+                let n = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+                let sidx = c.sun_boresights.len() as i64;
+                c.sun_boresights.push([b[0] / n, b[1] / n, b[2] / n]);
+                c.sun_cos.push(sb.max_deg.to_radians().cos());
+                c.op_kind.push(COND_SUN_ANGLE_BELOW);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(sidx);
+                Ok(())
+            }
+            Trigger::SunAngleAbove(sa) => {
+                c.has_sun_cond = true;
+                let b = sa.boresight;
+                let n = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+                let sidx = c.sun_boresights.len() as i64;
+                c.sun_boresights.push([b[0] / n, b[1] / n, b[2] / n]);
+                c.sun_cos.push(sa.min_deg.to_radians().cos());
+                c.op_kind.push(COND_SUN_ANGLE_ABOVE);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(sidx);
+                Ok(())
+            }
+            Trigger::AltitudeBelow(t) => {
+                c.op_kind.push(COND_ALT_BELOW);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
+                Ok(())
+            }
+            Trigger::AltitudeAbove(t) => {
+                c.op_kind.push(COND_ALT_ABOVE);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
+                Ok(())
+            }
+            Trigger::WheelSaturationBelow(t) => {
+                c.op_kind.push(COND_WHEEL_SAT_BELOW);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
+                Ok(())
+            }
+            Trigger::WheelSaturationAbove(t) => {
+                c.op_kind.push(COND_WHEEL_SAT_ABOVE);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
+                Ok(())
+            }
+            Trigger::RateErrorBelow(t) => {
+                c.has_rate_err_cond = true;
+                c.op_kind.push(COND_RATE_ERR_BELOW);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
+                Ok(())
+            }
+            Trigger::RateErrorAbove(t) => {
+                c.has_rate_err_cond = true;
+                c.op_kind.push(COND_RATE_ERR_ABOVE);
+                c.op_param.push(t.threshold);
+                c.op_fov_idx.push(-1);
+                Ok(())
+            }
+            Trigger::EstimatorValid(ev) => {
+                c.op_kind.push(COND_EST_VALID);
+                c.op_param.push(0.0);
+                c.op_fov_idx.push(-1);
+                if ev.negate {
+                    c.op_kind.push(COND_NOT);
+                    c.op_param.push(0.0);
+                    c.op_fov_idx.push(-1);
+                }
                 Ok(())
             }
             _ => Err("unsupported condition trigger".into()),
@@ -764,19 +865,9 @@ pub fn prepare_obc(
                 }
             }
             other => {
-                let op_start = cond_op_kind.len();
-                compile_cond(
-                    other,
-                    &mut cond_op_kind,
-                    &mut cond_op_param,
-                    &mut cond_op_fov_idx,
-                    &mut cond_fov_ecef,
-                    &mut cond_fov_cos,
-                    &mut cond_fov_negate,
-                    &mut has_ace_cond,
-                    &mut has_eclipse_cond,
-                )?;
-                let op_end = cond_op_kind.len();
+                let op_start = cctx.op_kind.len();
+                compile_cond(other, &mut cctx)?;
+                let op_end = cctx.op_kind.len();
                 for src in sources {
                     per_state_cond[src].push(CondRec {
                         priority: tr.priority,
@@ -901,15 +992,30 @@ pub fn prepare_obc(
         fdir_monitor_thresholds,
         fdir_monitor_targets,
     ) = if let Some(ref fdir) = obc.fdir {
-        if !fdir.angular_rate_monitors.is_empty() {
+        if !fdir.monitor_specs.is_empty() {
             let safe_s = resolve_target(&fdir.safe_mode, &modes_by_name, &leaf_ids)?;
-            let mut kinds = Vec::with_capacity(fdir.angular_rate_monitors.len());
-            let mut thresholds = Vec::with_capacity(fdir.angular_rate_monitors.len());
-            let mut targets = Vec::with_capacity(fdir.angular_rate_monitors.len());
-            for mon in &fdir.angular_rate_monitors {
-                kinds.push(FDIR_ANGULAR_RATE);
-                thresholds.push(mon.max_rate);
-                let tgt = match &mon.target_mode {
+            let mut kinds = Vec::with_capacity(fdir.monitor_specs.len());
+            let mut thresholds = Vec::with_capacity(fdir.monitor_specs.len());
+            let mut targets = Vec::with_capacity(fdir.monitor_specs.len());
+            for spec in &fdir.monitor_specs {
+                let (kind, thresh, tm) = match spec {
+                    FdirMonitorSpec::AngularRate(m) => {
+                        (FDIR_ANGULAR_RATE, m.max_rate, m.target_mode.as_ref())
+                    }
+                    FdirMonitorSpec::WheelSaturation(m) => {
+                        (FDIR_WHEEL_SAT, m.max_fraction, m.target_mode.as_ref())
+                    }
+                    FdirMonitorSpec::ACE(m) => {
+                        cctx.has_ace_cond = true;
+                        (FDIR_ACE, m.max_ace, m.target_mode.as_ref())
+                    }
+                    FdirMonitorSpec::Covariance(m) => {
+                        (FDIR_COV, m.max_trace, m.target_mode.as_ref())
+                    }
+                };
+                kinds.push(kind);
+                thresholds.push(thresh);
+                let tgt = match tm {
                     Some(m) => resolve_target(m, &modes_by_name, &leaf_ids)?,
                     None => safe_s,
                 };
@@ -969,25 +1075,38 @@ pub fn prepare_obc(
         cond_trans_op_end,
         cond_trans_target,
         cond_trans_goal,
-        cond_op_kind,
-        cond_op_param,
-        cond_op_fov_idx,
-        cond_fov_ecef,
-        cond_fov_cos,
-        cond_fov_negate,
-        has_ace_cond,
-        has_eclipse_cond,
+        cond_op_kind: cctx.op_kind,
+        cond_op_param: cctx.op_param,
+        cond_op_fov_idx: cctx.op_fov_idx,
+        cond_fov_ecef: cctx.fov_ecef,
+        cond_fov_cos: cctx.fov_cos,
+        cond_fov_negate: cctx.fov_negate,
+        cond_sun_boresights: cctx.sun_boresights,
+        cond_sun_cos: cctx.sun_cos,
+        rw_max_momentum: rw_max_momentum.to_vec(),
+        n_hold_timers: cctx.n_hold_timers,
+        has_ace_cond: cctx.has_ace_cond,
+        has_eclipse_cond: cctx.has_eclipse_cond,
+        has_sun_cond: cctx.has_sun_cond,
+        has_rate_err_cond: cctx.has_rate_err_cond,
         mode_names: leaf_names,
     })
 }
 
-pub fn init_obc_work(runtime: &OBCRuntime) -> [f64; 6] {
+pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     let auto_t = if runtime.enabled && runtime.state_duration[runtime.initial_state] > 0.0 {
         runtime.state_duration[runtime.initial_state]
     } else {
         f64::INFINITY
     };
-    [runtime.initial_state as f64, 0.0, auto_t, 0.0, 0.0, 0.0]
+    let mut work = vec![-1.0; OBC_WORK_BASE + runtime.n_hold_timers];
+    work[0] = runtime.initial_state as f64;
+    work[1] = 0.0;
+    work[2] = auto_t;
+    work[3] = 0.0;
+    work[4] = 0.0;
+    work[5] = 0.0;
+    work
 }
 
 #[inline]
@@ -995,7 +1114,7 @@ fn enter_state(
     target: usize,
     elapsed_s: f64,
     obc: &OBCRuntime,
-    work: &mut [f64; 6],
+    work: &mut [f64],
     goal_override: i64,
 ) -> (usize, i64, i64) {
     work[0] = target as f64;
@@ -1007,6 +1126,9 @@ fn enter_state(
     };
     work[4] = elapsed_s;
     work[5] = elapsed_s;
+    for slot in work.iter_mut().skip(OBC_WORK_BASE) {
+        *slot = -1.0;
+    }
     let adcs_m = obc.state_adcs_mode[target];
     let adcs_g = if goal_override >= 0 {
         goal_override
@@ -1024,10 +1146,14 @@ fn eval_cond_rpn(
     elapsed_s: f64,
     epoch_jd: f64,
     obc: &OBCRuntime,
+    work: &mut [f64],
     enter_t: f64,
     ace_rad: f64,
     cov_trace: f64,
     in_eclipse: bool,
+    rate_err: f64,
+    sun_pos: [f64; 3],
+    est_valid: bool,
 ) -> bool {
     let mut stack = [false; 32];
     let mut sp = 0_usize;
@@ -1040,6 +1166,25 @@ fn eval_cond_rpn(
         }
         wheel_norm = h_sq.sqrt();
     }
+    let mut max_sat = 0.0;
+    let mut has_sat = y.len() > 13 && !obc.rw_max_momentum.is_empty();
+    if has_sat {
+        let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
+        for j in 0..n_check {
+            let h_max = obc.rw_max_momentum[j];
+            if h_max > 0.0 {
+                let sat = y[13 + j].abs() / h_max;
+                if sat > max_sat {
+                    max_sat = sat;
+                }
+            } else {
+                has_sat = false;
+                break;
+            }
+        }
+    }
+    let r_norm = (y[7] * y[7] + y[8] * y[8] + y[9] * y[9]).sqrt();
+    let alt_m = r_norm - R_EARTH_M;
     for idx in op_start..op_end {
         let kind = obc.cond_op_kind[idx];
         let param = obc.cond_op_param[idx];
@@ -1074,11 +1219,11 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_WHEEL_ABOVE => {
-                stack[sp] = wheel_norm > param;
+                stack[sp] = y.len() > 13 && wheel_norm > param;
                 sp += 1;
             }
             COND_WHEEL_BELOW => {
-                stack[sp] = wheel_norm < param;
+                stack[sp] = y.len() > 13 && wheel_norm < param;
                 sp += 1;
             }
             COND_COV_ABOVE => {
@@ -1097,6 +1242,22 @@ fn eval_cond_rpn(
                 stack[sp] = (elapsed_s - enter_t) >= param;
                 sp += 1;
             }
+            COND_HOLD_FOR => {
+                let slot = OBC_WORK_BASE + obc.cond_op_fov_idx[idx] as usize;
+                if stack[sp - 1] {
+                    if work[slot] < 0.0 {
+                        work[slot] = elapsed_s;
+                    }
+                    stack[sp - 1] = (elapsed_s - work[slot]) >= param;
+                } else {
+                    work[slot] = -1.0;
+                    stack[sp - 1] = false;
+                }
+            }
+            COND_MISSION_TIME_AFTER => {
+                stack[sp] = elapsed_s >= param;
+                sp += 1;
+            }
             COND_IN_FOV => {
                 let fidx = obc.cond_op_fov_idx[idx] as usize;
                 let t_ecef = obc.cond_fov_ecef[fidx];
@@ -1105,7 +1266,6 @@ fn eval_cond_rpn(
                 let dx = t_eci[0] - y[7];
                 let dy = t_eci[1] - y[8];
                 let dz = t_eci[2] - y[9];
-                let r_norm = (y[7] * y[7] + y[8] * y[8] + y[9] * y[9]).sqrt();
                 let dist = (dx * dx + dy * dy + dz * dz).sqrt();
                 let rt_sq = t_ecef[0] * t_ecef[0] + t_ecef[1] * t_ecef[1] + t_ecef[2] * t_ecef[2];
                 let r_horizon = (r_norm * r_norm - rt_sq).max(0.0).sqrt();
@@ -1120,6 +1280,94 @@ fn eval_cond_rpn(
                 } else {
                     in_cone
                 };
+                sp += 1;
+            }
+            COND_GS_ELEV_ABOVE => {
+                let gs_idx = obc.cond_op_fov_idx[idx] as usize;
+                let gs_ecef = obc.cond_fov_ecef[gs_idx];
+                let rot = ecef_to_gcrf_matrix_native(epoch_jd, epoch_jd, 0.0, 0.0);
+                let gs_eci = rot * Vector3::new(gs_ecef[0], gs_ecef[1], gs_ecef[2]);
+                let rx = y[7] - gs_eci[0];
+                let ry = y[8] - gs_eci[1];
+                let rz = y[9] - gs_eci[2];
+                let dist = (rx * rx + ry * ry + rz * rz).sqrt();
+                let gs_norm =
+                    (gs_eci[0] * gs_eci[0] + gs_eci[1] * gs_eci[1] + gs_eci[2] * gs_eci[2])
+                        .sqrt();
+                let in_el = if dist > 0.0 && gs_norm > 0.0 {
+                    let sin_el =
+                        (rx * gs_eci[0] + ry * gs_eci[1] + rz * gs_eci[2]) / (dist * gs_norm);
+                    sin_el >= obc.cond_fov_cos[gs_idx]
+                } else {
+                    false
+                };
+                stack[sp] = if obc.cond_fov_negate[gs_idx] {
+                    !in_el
+                } else {
+                    in_el
+                };
+                sp += 1;
+            }
+            COND_SUN_ANGLE_BELOW | COND_SUN_ANGLE_ABOVE => {
+                let mut ok = false;
+                if sun_pos[0].is_finite() && sun_pos[1].is_finite() && sun_pos[2].is_finite() {
+                    let sx = sun_pos[0] - y[7];
+                    let sy = sun_pos[1] - y[8];
+                    let sz = sun_pos[2] - y[9];
+                    let s_norm = (sx * sx + sy * sy + sz * sz).sqrt();
+                    if s_norm > 0.0 {
+                        let ux = sx / s_norm;
+                        let uy = sy / s_norm;
+                        let uz = sz / s_norm;
+                        let (qw, qx, qy, qz) = (y[0], y[1], y[2], y[3]);
+                        let bx = (qw * qw + qx * qx - qy * qy - qz * qz) * ux
+                            + 2.0 * (qx * qy - qw * qz) * uy
+                            + 2.0 * (qx * qz + qw * qy) * uz;
+                        let by = 2.0 * (qx * qy + qw * qz) * ux
+                            + (qw * qw - qx * qx + qy * qy - qz * qz) * uy
+                            + 2.0 * (qy * qz - qw * qx) * uz;
+                        let bz = 2.0 * (qx * qz - qw * qy) * ux
+                            + 2.0 * (qy * qz + qw * qx) * uy
+                            + (qw * qw - qx * qx - qy * qy + qz * qz) * uz;
+                        let sidx = obc.cond_op_fov_idx[idx] as usize;
+                        let bore = obc.cond_sun_boresights[sidx];
+                        let cos_ang = bore[0] * bx + bore[1] * by + bore[2] * bz;
+                        ok = if kind == COND_SUN_ANGLE_BELOW {
+                            cos_ang > obc.cond_sun_cos[sidx]
+                        } else {
+                            cos_ang < obc.cond_sun_cos[sidx]
+                        };
+                    }
+                }
+                stack[sp] = ok;
+                sp += 1;
+            }
+            COND_ALT_BELOW => {
+                stack[sp] = alt_m < param;
+                sp += 1;
+            }
+            COND_ALT_ABOVE => {
+                stack[sp] = alt_m > param;
+                sp += 1;
+            }
+            COND_WHEEL_SAT_BELOW => {
+                stack[sp] = has_sat && max_sat < param;
+                sp += 1;
+            }
+            COND_WHEEL_SAT_ABOVE => {
+                stack[sp] = has_sat && max_sat > param;
+                sp += 1;
+            }
+            COND_RATE_ERR_BELOW => {
+                stack[sp] = rate_err.is_finite() && rate_err < param;
+                sp += 1;
+            }
+            COND_RATE_ERR_ABOVE => {
+                stack[sp] = rate_err.is_finite() && rate_err > param;
+                sp += 1;
+            }
+            COND_EST_VALID => {
+                stack[sp] = est_valid;
                 sp += 1;
             }
             _ => {
@@ -1138,10 +1386,13 @@ pub fn step_obc_core(
     epoch_jd: f64,
     dt_obc: f64,
     obc: &OBCRuntime,
-    work: &mut [f64; 6],
+    work: &mut [f64],
     ace_rad: f64,
     cov_trace: f64,
     in_eclipse: bool,
+    rate_err: f64,
+    sun_pos: [f64; 3],
+    est_valid: bool,
 ) -> (usize, i64, i64, i64, i64) {
     let mut state = work[0] as usize;
     let mut cmd_mode = -1_i64;
@@ -1151,10 +1402,32 @@ pub fn step_obc_core(
 
     if obc.fdir_enabled && work[3] == 0.0 {
         for i in 0..obc.fdir_monitor_kinds.len() {
-            if obc.fdir_monitor_kinds[i] == FDIR_ANGULAR_RATE {
-                let (wx, wy, wz) = (y[4], y[5], y[6]);
-                let limit = obc.fdir_monitor_thresholds[i];
-                if wx * wx + wy * wy + wz * wz > limit * limit {
+            let mkind = obc.fdir_monitor_kinds[i];
+            let limit = obc.fdir_monitor_thresholds[i];
+            let tripped = match mkind {
+                FDIR_ANGULAR_RATE => {
+                    let (wx, wy, wz) = (y[4], y[5], y[6]);
+                    wx * wx + wy * wy + wz * wz > limit * limit
+                }
+                FDIR_WHEEL_SAT => {
+                    let mut hit = false;
+                    if y.len() > 13 && !obc.rw_max_momentum.is_empty() {
+                        let n_check = (y.len() - 13).min(obc.rw_max_momentum.len());
+                        for j in 0..n_check {
+                            let h_max = obc.rw_max_momentum[j];
+                            if h_max > 0.0 && (y[13 + j].abs() / h_max) > limit {
+                                hit = true;
+                                break;
+                            }
+                        }
+                    }
+                    hit
+                }
+                FDIR_ACE => ace_rad.is_finite() && ace_rad > limit,
+                FDIR_COV => cov_trace.is_finite() && cov_trace > limit,
+                _ => false,
+            };
+            if tripped {
                     work[3] = 1.0;
                     let mut fdir_target = obc.fdir_monitor_targets[i];
                     let f_start = obc.fdir_trans_start[state];
@@ -1169,7 +1442,6 @@ pub fn step_obc_core(
                     let (st, cm, cg) = enter_state(fdir_target, elapsed_s, obc, work, -1);
                     return (st, cm, cg, st as i64, -1);
                 }
-            }
         }
     }
 
@@ -1299,10 +1571,14 @@ pub fn step_obc_core(
                 elapsed_s,
                 epoch_jd,
                 obc,
+                work,
                 enter_t,
                 ace_rad,
                 cov_trace,
                 in_eclipse,
+                rate_err,
+                sun_pos,
+                est_valid,
             ) {
                 let cond_target = obc.cond_trans_target[k];
                 if cond_target != state {
@@ -1333,7 +1609,7 @@ pub fn step_obc(
     epoch_jd: f64,
     dt_obc: f64,
     obc: &OBCRuntime,
-    work: &mut [f64; 6],
+    work: &mut [f64],
 ) -> (usize, i64, i64) {
     let (state, cmd_mode, cmd_goal, _, _) = step_obc_core(
         y,
@@ -1345,6 +1621,9 @@ pub fn step_obc(
         f64::NAN,
         f64::NAN,
         false,
+        f64::NAN,
+        [f64::NAN; 3],
+        true,
     );
     (state, cmd_mode, cmd_goal)
 }
