@@ -350,6 +350,7 @@ if(BUILD_TESTING)
         state/internal_state.cpp
         state/orbital_state.cpp
         state/state.cpp
+        helpers/math/time/conversions.cpp
     )
     target_compile_features(state_native_core PUBLIC cxx_std_17)
     target_include_directories(state_native_core PUBLIC state)
@@ -362,6 +363,9 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/state/test_${component}.cpp
         )
         target_link_libraries(cpp_test_${component} PRIVATE state_native_core)
+        if(component STREQUAL "orbital_state")
+            target_link_libraries(cpp_test_${component} PRIVATE environment_native_test_core)
+        endif()
         set_target_properties(cpp_test_${component} PROPERTIES
             CXX_VISIBILITY_PRESET hidden
             VISIBILITY_INLINES_HIDDEN ON)
@@ -441,6 +445,7 @@ pybind11_add_module(_state ${GENADCS_PYBIND_OPTIONS}
     state/attitude_state.cpp
     state/internal_state.cpp
     state/orbital_state.cpp
+    helpers/math/time/conversions.cpp
 )
 target_compile_features(_state PRIVATE cxx_std_17)
 target_link_libraries(_state PRIVATE Eigen3::Eigen)
