@@ -2,9 +2,9 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::PyTuple;
 
-use crate::bias::Bias as CoreBias;
+use crate::bias::{Bias as CoreBias, BIAS_STREAM};
 
 pub(super) fn numpy_array(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<PyObject> {
     let numpy = py.import("numpy")?;
@@ -54,24 +54,28 @@ fn core_error(error: String) -> PyErr {
     PyValueError::new_err(error)
 }
 
-#[pyclass(name = "Bias")]
+#[pyclass(name = "Bias", subclass)]
 pub struct PyBias {
-    inner: CoreBias,
+    pub(super) inner: CoreBias,
 }
 
 #[pymethods]
 impl PyBias {
     #[new]
-    #[pyo3(signature = (bias=None, std_bias=None, bounds=None))]
+    #[pyo3(signature = (bias=None, std_bias=None, bounds=None, *, drift_rate=None, scale_factor_error=None))]
     fn new(
         py: Python<'_>,
         bias: Option<PyObject>,
         std_bias: Option<PyObject>,
         bounds: Option<PyObject>,
+        drift_rate: Option<PyObject>,
+        scale_factor_error: Option<PyObject>,
     ) -> PyResult<Self> {
         let zero = 0.0_f64.into_py(py);
         let bias = bias.unwrap_or_else(|| zero.clone_ref(py));
         let std_bias = std_bias.unwrap_or_else(|| zero.clone_ref(py));
+        let drift_rate = drift_rate.unwrap_or_else(|| zero.clone_ref(py));
+        let scale_factor_error = scale_factor_error.unwrap_or_else(|| zero.clone_ref(py));
         let (lower, upper) = match bounds {
             Some(bounds) => bounds.as_ref(py).extract::<(PyObject, PyObject)>()?,
             None => (f64::NEG_INFINITY.into_py(py), f64::INFINITY.into_py(py)),
@@ -83,6 +87,8 @@ impl PyBias {
                 std_bias.as_ref(py),
                 lower.as_ref(py),
                 upper.as_ref(py),
+                drift_rate.as_ref(py),
+                scale_factor_error.as_ref(py),
             ],
         )?;
         let mut arrays = arrays.into_iter();
@@ -93,11 +99,13 @@ impl PyBias {
             arrays.next().unwrap(),
             shape,
         )
+        .and_then(|model| model.with_drift_rate(arrays.next().unwrap()))
+        .and_then(|model| model.with_scale_factor_error(arrays.next().unwrap()))
         .map_err(core_error)?;
         Ok(Self { inner })
     }
 
-    #[getter]
+    #[getter(bias)]
     fn bias_value(&self, py: Python<'_>) -> PyResult<PyObject> {
         numpy_array(py, &self.inner.bias, &self.inner.shape)
     }
@@ -148,6 +156,38 @@ impl PyBias {
         }
         self.inner.estimated_std_bias = values;
         self.inner.shape = shape;
+        Ok(())
+    }
+
+    #[getter]
+    fn drift_rate(&self, py: Python<'_>) -> PyResult<PyObject> {
+        numpy_array(py, &self.inner.drift_rate, &self.inner.shape)
+    }
+
+    #[setter]
+    fn set_drift_rate(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+        let (values, _) = array_values(py, value)?;
+        self.inner = self
+            .inner
+            .clone()
+            .with_drift_rate(values)
+            .map_err(core_error)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn scale_factor_error(&self, py: Python<'_>) -> PyResult<PyObject> {
+        numpy_array(py, &self.inner.scale_factor_error, &self.inner.shape)
+    }
+
+    #[setter]
+    fn set_scale_factor_error(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+        let (values, _) = array_values(py, value)?;
+        self.inner = self
+            .inner
+            .clone()
+            .with_scale_factor_error(values)
+            .map_err(core_error)?;
         Ok(())
     }
 
@@ -205,38 +245,60 @@ impl PyBias {
         })
     }
 
-    #[pyo3(signature = (dt=1.0, *, form="full"))]
-    fn process_covariance(&self, py: Python<'_>, dt: f64, form: &str) -> PyResult<PyObject> {
-        self.covariance(
-            py,
-            self.inner.process_covariance(dt).map_err(core_error)?,
-            form,
-            "bias",
-        )
+    #[pyo3(signature = (dt=1.0))]
+    fn process_covariance(&self, py: Python<'_>, dt: f64) -> PyResult<PyObject> {
+        matrix_array(py, self.inner.process_covariance(dt).map_err(core_error)?)
     }
 
-    #[pyo3(signature = (*, form="full"))]
-    fn process_psd(&self, py: Python<'_>, form: &str) -> PyResult<PyObject> {
-        self.covariance(py, self.inner.process_psd(), form, "bias_rate")
+    fn process_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+        matrix_array(py, self.inner.process_psd())
     }
 
-    #[pyo3(signature = (j2000, rng=None))]
-    fn _update_bias(&mut self, py: Python<'_>, j2000: f64, rng: Option<PyObject>) -> PyResult<()> {
+    /// Advance the bias by `elapsed_seconds` of drift and random walk.
+    #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None, seed=0, stream=BIAS_STREAM))]
+    fn advance(
+        &mut self,
+        py: Python<'_>,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&PyAny>,
+        seed: u64,
+        stream: u32,
+    ) -> PyResult<()> {
+        match standard_normal_draw {
+            Some(draw) => {
+                let (normals, _) = array_values(py, draw)?;
+                self.inner.advance(elapsed_seconds, &normals)
+            }
+            None => self.inner.advance_seeded(elapsed_seconds, seed, stream),
+        }
+        .map_err(core_error)
+    }
+
+    #[pyo3(signature = (j2000, rng=None, seed=0, stream=BIAS_STREAM))]
+    fn _update_bias(
+        &mut self,
+        py: Python<'_>,
+        j2000: f64,
+        rng: Option<PyObject>,
+        seed: u64,
+        stream: u32,
+    ) -> PyResult<()> {
         if rng.is_none() {
-            return self.inner.update_bias_default(j2000).map_err(core_error);
+            return self
+                .inner
+                .update_bias(j2000, seed, stream)
+                .map_err(core_error);
         }
         if self.inner.last_bias_time.is_nan() || j2000 <= self.inner.last_bias_time {
             return self
                 .inner
-                .update_bias_with_normals(j2000, &[])
+                .update_bias_with_normals(j2000, &vec![0.0; self.inner.bias.len()])
                 .map_err(core_error);
         }
         let rng = rng.unwrap();
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("size", self.inner.bias.len())?;
         let draws = rng
             .as_ref(py)
-            .call_method("normal", (0.0, 1.0), Some(kwargs))?;
+            .call_method1("standard_normal", (self.inner.bias.len(),))?;
         let (normals, _) = array_values(py, draws)?;
         self.inner
             .update_bias_with_normals(j2000, &normals)
@@ -268,20 +330,9 @@ impl PyBias {
     }
 }
 
-impl PyBias {
-    fn covariance(
-        &self,
-        py: Python<'_>,
-        matrix: Vec<Vec<f64>>,
-        form: &str,
-        coordinates: &str,
-    ) -> PyResult<PyObject> {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("form", form)?;
-        kwargs.set_item("coordinates", coordinates)?;
-        py.import("ADCS.covariance")?
-            .getattr("Covariance")?
-            .call((matrix,), Some(kwargs))
-            .map(Into::into)
-    }
+fn matrix_array(py: Python<'_>, matrix: Vec<Vec<f64>>) -> PyResult<PyObject> {
+    Ok(py
+        .import("numpy")?
+        .call_method1("asarray", (matrix,))?
+        .into())
 }

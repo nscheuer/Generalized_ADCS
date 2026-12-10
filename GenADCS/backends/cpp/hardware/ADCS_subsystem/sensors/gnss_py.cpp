@@ -1,4 +1,5 @@
 #include "gnss.hpp"
+#include "bias_model_py.hpp"
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -71,7 +72,13 @@ void bind_sensors_gnss(py::module_ &module) {
                  covariance[i][j] = values(i, j);
                }
              }
-             return S(covariance, read_vector<6>(bias, "bias"), estimate_bias);
+             namespace sensor_bias = omni::hardware::sensors::sensor_bias;
+             return sensor_bias::with_model(
+                 S(covariance,
+                   sensor_bias::is_model(bias) ? S::V6{}
+                                               : read_vector<6>(bias, "bias"),
+                   estimate_bias),
+                 bias);
            }),
            py::arg("noise"), py::arg("bias"), py::arg("estimate_bias") = false)
       .def_readonly("noise", &S::noise)
@@ -120,4 +127,6 @@ void bind_sensors_gnss(py::module_ &module) {
       .def("jacobian_bias",
            [](const S &s) { return array6(s.jacobian_bias()); })
       .def("availability", &S::availability);
+  py::class_<S> sensor(module.attr("GNSS"));
+  omni::hardware::sensors::sensor_bias::bind(sensor);
 }

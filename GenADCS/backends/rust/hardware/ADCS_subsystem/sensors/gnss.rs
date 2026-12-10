@@ -1,11 +1,14 @@
 //! Rust-native six-channel inertial GNSS model.
+use super::bias_model;
 use super::kernels;
+use bias_native::bias::Bias;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct GNSS {
     pub noise: Vec<Vec<f64>>,
     pub noise_cholesky: Vec<Vec<f64>>,
     pub bias: [f64; 6],
+    pub bias_model: Bias,
     pub enabled: bool,
     pub estimate_bias: bool,
     tick: AtomicU64,
@@ -33,14 +36,48 @@ impl GNSS {
                 }
             }
         }
+        let bias: [f64; 6] = std::array::from_fn(|i| bias[i]);
         Ok(Self {
             noise: noise.to_vec(),
             noise_cholesky: l,
-            bias: std::array::from_fn(|i| bias[i]),
+            bias,
+            bias_model: bias_model::constant(bias),
             enabled: true,
             estimate_bias: false,
             tick: AtomicU64::new(0),
         })
+    }
+    /// Replace the constant bias by a model (drift, random walk, bounds, scale
+    /// factor). A scalar model is repeated per axis; `bias` becomes its value.
+    pub fn set_bias_model(&mut self, model: &Bias) -> Result<(), String> {
+        let (owned, bias) = bias_model::adopt::<6>(model, "GNSS")?;
+        self.bias_model = owned;
+        self.bias = bias;
+        Ok(())
+    }
+    /// Advance `bias` by the model over `elapsed_seconds`. Without a draw the
+    /// model's own Philox stream is used.
+    pub fn advance_bias(
+        &mut self,
+        elapsed_seconds: f64,
+        standard_normal_draw: Option<&[f64]>,
+    ) -> Result<(), String> {
+        let mut bias = self.bias;
+        bias_model::advance(
+            &mut self.bias_model,
+            &mut bias,
+            elapsed_seconds,
+            standard_normal_draw,
+        )?;
+        self.bias = bias;
+        Ok(())
+    }
+    /// Current bias plus the scale-factor error of the ideal position and velocity.
+    fn effective_bias(&self, p: [f64; 3], v: [f64; 3]) -> Vec<f64> {
+        bias_model::effective(&self.bias_model, self.bias, || {
+            [p[0], p[1], p[2], v[0], v[1], v[2]]
+        })
+        .to_vec()
     }
     pub fn noiseless_biasfree_measurement(&self, p: [f64; 3], v: [f64; 3]) -> [f64; 6] {
         self.measure(p, v, false, false)
@@ -58,7 +95,7 @@ impl GNSS {
         let out = kernels::gnss_measurement(
             p,
             v,
-            self.bias.to_vec(),
+            self.effective_bias(p, v),
             self.noise_cholesky.clone(),
             bias,
             noise,
@@ -72,7 +109,7 @@ impl GNSS {
         let out = kernels::gnss_measurement(
             p,
             v,
-            self.bias.to_vec(),
+            self.effective_bias(p, v),
             self.noise_cholesky.clone(),
             bias,
             true,

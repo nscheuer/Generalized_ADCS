@@ -2,7 +2,9 @@ use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::control_loop_py::{attach_control_logs_to_pydict, build_control_loop_context};
+use super::control_loop_py::{
+    active_obc, attach_control_logs_to_pydict, build_control_loop_context,
+};
 use super::dynamics_py::{numbers, py_array};
 use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
 use super::{
@@ -186,8 +188,7 @@ pub(super) fn simulate_coupled(
         false,
     )?;
     let sensor_interval = dt * sensor_every as f64;
-    let obc_every: usize = obc
-        .filter(|o| !o.is_none())
+    let obc_every: usize = active_obc(obc)?
         .and_then(|o| o.getattr("N").ok())
         .and_then(|v| v.extract::<usize>().ok())
         .unwrap_or(0);
@@ -359,8 +360,7 @@ pub(super) fn simulate_constellation_coupled(
             )));
         }
         let sensor_interval = dt * sensor_everys[i] as f64;
-        let obc_every: usize = obc_list[i]
-            .filter(|o| !o.is_none())
+        let obc_every: usize = active_obc(obc_list[i])?
             .and_then(|o| o.getattr("N").ok())
             .and_then(|v| v.extract::<usize>().ok())
             .unwrap_or(0);

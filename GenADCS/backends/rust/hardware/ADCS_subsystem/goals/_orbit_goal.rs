@@ -1,9 +1,9 @@
 use ephemeris_native::NativeEphemeris;
-use math_native::{dcm_to_quaternion_native, utc_jd_to_tdb_jd_native};
+use math_native::{dcm_to_quaternion_native, quaternion_to_dcm_native, utc_jd_to_tdb_jd_native};
 
 use super::goal::{
-    dcm_from_rows, validate_reference_state, vec_add, vec_cross, vec_dot, vec_norm, vec_scale,
-    vec_sub, GoalReference,
+    dcm_from_rows, shortest_arc_goal_quaternion, validate_reference_state, vec_add, vec_cross,
+    vec_dot, vec_norm, vec_scale, vec_sub, GoalReference,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -96,6 +96,7 @@ pub(super) fn orbit_reference(
     mode: OrbitMode,
     ephemeris: Option<&NativeEphemeris>,
     boresight: [f64; 3],
+    constrain_roll: bool,
 ) -> Result<GoalReference, String> {
     if !epoch_jd.is_finite() {
         return Err("epoch_jd must be finite".into());
@@ -159,6 +160,25 @@ pub(super) fn orbit_reference(
         }
     };
 
+    if !constrain_roll {
+        let quaternion =
+            shortest_arc_goal_quaternion([state[0], state[1], state[2], state[3]], z, boresight);
+        let w_inertial = vec_cross(z, z_dot);
+        let dcm = quaternion_to_dcm_native(quaternion);
+        let rate = [
+            dcm[(0, 0)] * w_inertial[0]
+                + dcm[(0, 1)] * w_inertial[1]
+                + dcm[(0, 2)] * w_inertial[2],
+            dcm[(1, 0)] * w_inertial[0]
+                + dcm[(1, 1)] * w_inertial[1]
+                + dcm[(1, 2)] * w_inertial[2],
+            dcm[(2, 0)] * w_inertial[0]
+                + dcm[(2, 1)] * w_inertial[1]
+                + dcm[(2, 2)] * w_inertial[2],
+        ];
+        return Ok((Some(quaternion), Some(rate)));
+    }
+
     // Project the secondary axis into the plane normal to body +Z and include
     // the derivative of the projection so the reference rate tracks the frame.
     let scalar = vec_dot(x_raw, z);
@@ -198,6 +218,7 @@ macro_rules! define_orbit_goal {
         #[derive(Debug, Clone, Copy)]
         pub struct $name {
             boresight: [f64; 3],
+            constrain_roll: bool,
         }
 
         impl Default for $name {
@@ -210,17 +231,30 @@ macro_rules! define_orbit_goal {
             pub fn new() -> Self {
                 Self {
                     boresight: [0.0, 0.0, 1.0],
+                    constrain_roll: false,
                 }
             }
 
             pub fn with_boresight(boresight: Option<[f64; 3]>) -> Result<Self, String> {
+                Self::with_options(boresight, false)
+            }
+
+            pub fn with_options(
+                boresight: Option<[f64; 3]>,
+                constrain_roll: bool,
+            ) -> Result<Self, String> {
                 Ok(Self {
                     boresight: super::orbit_goal_base::validate_boresight(boresight)?,
+                    constrain_roll,
                 })
             }
 
             pub fn boresight(&self) -> [f64; 3] {
                 self.boresight
+            }
+
+            pub fn constrain_roll(&self) -> bool {
+                self.constrain_roll
             }
         }
 
@@ -238,6 +272,7 @@ macro_rules! define_orbit_goal {
                     $mode,
                     None,
                     self.boresight,
+                    self.constrain_roll,
                 )
             }
         }

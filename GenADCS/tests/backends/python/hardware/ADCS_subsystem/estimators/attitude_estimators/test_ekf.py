@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from GenADCS.backends.python.config import DynamicsConfig
-from GenADCS.backends.python.environment import Earth, Environment
+from GenADCS.backends.python.environment import IGRF14, Earth, Environment
 from GenADCS.backends.python.environment.ephemeris import EphemerisModel
 from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
@@ -17,6 +17,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
     Gyroscope,
+    Magnetometer,
     Sensor,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
@@ -37,6 +38,18 @@ def _tangent_eye7(q: np.ndarray, scale: float) -> np.ndarray:
     p = np.eye(7) * scale
     p[:4, :4] -= scale * np.outer(q, q)
     return p
+
+
+def _hamilton(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return np.concatenate((
+        [a[0] * b[0] - a[1:] @ b[1:]],
+        a[0] * b[1:] + b[0] * a[1:] + np.cross(a[1:], b[1:]),
+    ))
+
+
+def _axis_angle(v: np.ndarray) -> np.ndarray:
+    angle = np.linalg.norm(v)
+    return np.concatenate(([np.cos(angle / 2.0)], np.sin(angle / 2.0) * v / angle))
 
 
 def test_ekf_constructor_validates_and_normalizes_state() -> None:
@@ -104,6 +117,40 @@ def test_ekf_prediction_propagates_quaternion_and_projects_tangent_covariance() 
 
     with pytest.raises(ValueError):
         predict(IDENTITY, w, p0, psd, -0.1)
+
+
+def test_ekf_process_noise_matches_finite_difference_lift_off_identity() -> None:
+    # Reference: white angular acceleration integrated over dt in rotation-vector
+    # and rate coordinates, lifted to the quaternion by central differences of
+    # exp(dtheta / 2) * q with a plain Hamilton product. Away from identity:
+    # at q = identity the tangent projection removes the scalar row, so an
+    # error there is invisible; it grows with the vector part of q.
+    q = _axis_angle(np.array([0.9, -1.4, 0.6]))
+    w = np.array([0.02, -0.03, 0.01])
+    dt = 1.0
+    s = np.eye(3) * 1e-6
+    q1, _, p1 = predict(q, w, np.zeros((7, 7)), s, dt)
+    assert abs(q1[0]) < 0.9
+
+    q6 = np.block([[s * dt**3 / 3.0, -s * dt**2 / 2.0], [-s * dt**2 / 2.0, s * dt]])
+    lift = np.zeros((7, 6))
+    eps = 1e-6
+    for j in range(3):
+        e = np.zeros(3)
+        e[j] = eps
+        plus = _hamilton(_axis_angle(e), q1)
+        minus = _hamilton(_axis_angle(-e), q1)
+        lift[:4, j] = (plus - minus) / (2.0 * eps)
+    lift[4:, 3:] = np.eye(3)
+    np.testing.assert_allclose(p1, lift @ q6 @ lift.T, rtol=0.0, atol=1e-15)
+
+    # Mapped back to rotation-vector coordinates the attitude variance is s dt^3 / 3.
+    conj = q1 * np.array([1.0, -1.0, -1.0, -1.0])
+    back = np.zeros((6, 7))
+    for i in range(4):
+        back[:3, i] = 2.0 * _hamilton(np.eye(4)[i], conj)[1:]
+    back[3:, 4:] = np.eye(3)
+    np.testing.assert_allclose(back @ p1 @ back.T, q6, rtol=0.0, atol=1e-15)
 
 
 def test_ekf_correct_reduces_error_and_projects_tangent_covariance() -> None:
@@ -240,3 +287,54 @@ def test_ekf_simulation_loop_and_record_selection() -> None:
     ).satellites["sat_000"]
     assert filtered_rows.fields["normalized_innovation_squared"].shape == (1, 1)
     assert filtered_rows.fields.get("estimated_attitude") is None
+
+
+def test_ekf_tracks_tumbling_truth_with_magnetometer_and_gyro() -> None:
+    # Reference: the simulated true attitude. Two hours of a tumbling satellite
+    # with a magnetometer and a gyro; the error must stay small and consistent
+    # with the reported covariance.
+    magnetometer = Magnetometer(
+        np.zeros(3), IDENTITY, IDENTITY, 1e-3, np.eye(3) * (5e-8) ** 2, np.zeros(3)
+    )
+    gyro = Gyroscope(
+        np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * (1e-4) ** 2, np.zeros(3)
+    )
+    p0 = np.zeros((7, 7))
+    p0[:4, :4] = 1e-2 * (np.eye(4) - np.outer(IDENTITY, IDENTITY))
+    p0[4:, 4:] = 1e-2 * np.eye(3)
+    estimator = AttitudeEKF(IDENTITY, np.zeros(3), p0, 1e-6)
+    satellite = Satellite(
+        SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
+        ADCSSubsystem(
+            sensors=cast(list[Sensor], [magnetometer, gyro]), estimator=estimator, N=1
+        ),
+    )
+    state = State(
+        AttitudeState(IDENTITY, (0.08, -0.06, 0.05)),
+        OrbitalState.from_cartesian(
+            (6878137.0, 0.0, 0.0), (0.0, 5382.9, 5382.9), 2461000.5
+        ),
+    )
+    rows = simulate(
+        satellite,
+        Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        CoupledSolver(CoupledRK4Propagator(1.0), tf=7200.0),
+        seed=3,
+        resultsformat=ResultsFormat(
+            N=10,
+            satellite_attitude=True,
+            estimated_attitude=True,
+            estimated_attitude_covariance=True,
+        ),
+    ).satellites["sat_000"]
+
+    truth = rows.fields["satellite_attitude"]
+    estimate = rows.fields["estimated_attitude"]
+    error = 2.0 * np.arccos(np.clip(np.abs(np.sum(truth * estimate, axis=1)), 0.0, 1.0))
+    covariance = rows.fields["estimated_attitude_covariance"].reshape(-1, 3, 3)
+    sigma = np.sqrt(np.trace(covariance, axis1=1, axis2=2))
+    settled = slice(len(error) // 2, None)
+    assert np.median(np.degrees(error[settled])) < 1.0
+    assert np.median(error[settled] / sigma[settled]) < 2.0

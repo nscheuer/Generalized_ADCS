@@ -1,6 +1,7 @@
 use nalgebra::{Matrix3, SymmetricEigen};
 
 pub const FB_MRP_FEEDBACK_LINEARIZED: i32 = 1;
+pub const FB_QUATERNION_PD: i32 = 2;
 
 pub type Mat3 = [[f64; 3]; 3];
 

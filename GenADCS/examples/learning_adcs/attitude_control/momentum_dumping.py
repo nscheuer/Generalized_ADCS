@@ -95,8 +95,8 @@ disturbances = [
     StaticResidualDipoleModel((0.01, 0.005, -0.007)),  # A m^2
 ]
 
-# Three orthogonal wheels: rotor inertia 5e-6 kg m^2, 1 mN m, 20 mN m s.
-wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=5e-6,
+# Three orthogonal wheels: rotor inertia 3e-5 kg m^2, 1 mN m, 20 mN m s (about 6400 rpm when full).
+wheels = [ReactionWheel(position=(0.0, 0.0, 0.0), orientation=tuple(axis), rotational_inertia=3e-5,
                         max_torque=1e-3, max_momentum=0.02) for axis in np.eye(3)]
 # Three magnetorquers (0.2 A m^2 each) and a nearly ideal magnetometer for momentum dumping.
 magnetorquers = [Magnetorquer(position=(0.0, 0.0, 0.0), orientation=tuple(axis), max_dipole=0.2)

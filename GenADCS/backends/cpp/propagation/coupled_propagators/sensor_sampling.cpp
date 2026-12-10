@@ -1,6 +1,7 @@
 #include "sensor_sampling.hpp"
 #include "../../environment/gravity/j_gravity_model.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include "../../helpers/random/philox.hpp"
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -32,12 +33,14 @@ SensorSampler::SensorSampler(Runtime &runtime,
   if (need_sun && !r.ephemeris) {
     r.ephemeris = std::make_unique<omni::environment::DE421>();
   }
-  if (counts[1] && !r.igrf && !r.chaos) {
+  if (counts[1] && !r.igrf && !r.chaos && !r.wmm) {
     if (r.magnetic_kind == 1) {
       r.igrf = std::make_unique<omni::environment::IGRF14>();
     } else if (r.magnetic_kind == 2) {
       r.chaos = std::make_unique<omni::environment::CHAOS8>(
           r.magnetic_include_static);
+    } else if (r.magnetic_kind == 3) {
+      r.wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("magnetometer requires a magnetic model");
     }
@@ -55,6 +58,31 @@ SampleRows SensorSampler::allocate(Eigen::Index rows) const {
 }
 void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                            SampleRows &result, Eigen::Index row) {
+  // Truth bias models advance once per sample, also while a sensor is
+  // disabled or occulted. The first sample keeps the initial bias. The draw
+  // for sensor i is keyed (seed, tick, BIAS_STREAM + i), as in Python and Rust.
+  if (!sampled) {
+    sampled = true;
+    previous_time = time;
+  } else if (time > previous_time) {
+    for (std::size_t i = 0; i < sensors.size(); ++i) {
+      std::visit(
+          [&](auto &s) {
+            using T = std::decay_t<decltype(s)>;
+            if constexpr (!std::is_same_v<T, AutonomousStarTracker>) {
+              if (s.bias_model.varies()) {
+                const auto draw = omni::helpers::random::standard_normals(
+                    seed, tick,
+                    omni::bias::BIAS_STREAM + static_cast<std::uint32_t>(i),
+                    static_cast<std::uint32_t>(s.bias_model.bias().size()));
+                s.advance_bias(time - previous_time, &draw);
+              }
+            }
+          },
+          sensors[i]);
+    }
+    previous_time = time;
+  }
   double jd = epoch + time / 86400.;
   std::array<double, 4> q{y[0], y[1], y[2], y[3]};
   V w = array(y.segment<3>(4)), pos = array(y.segment<3>(7)),
@@ -76,8 +104,9 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   }
   if (counts[1]) {
     field =
-        array(r.igrf ? r.igrf->field_inertial_tesla(y.segment<3>(7), jd)
-                     : r.chaos->field_inertial_tesla(y.segment<3>(7), jd));
+        array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(7), jd)
+              : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(7), jd)
+                        : r.wmm->field_inertial_tesla(y.segment<3>(7), jd));
   }
   if (counts[2]) {
     acceleration = array(derivative(y, jd, r).segment<3>(10));

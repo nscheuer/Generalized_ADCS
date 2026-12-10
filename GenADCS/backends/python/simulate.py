@@ -36,6 +36,22 @@ from .state import State
 __all__ = ["SimulationResult", "simulate"]
 
 
+def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
+    """Indices of the rows that end a whole step ``k`` with ``k % every == 0``.
+
+    ``k = round(t / dt)`` is an integer, so the selection keeps its resolution
+    on long runs. A row ends step ``k`` when its time is ``k * dt`` within the
+    relative ``1e-12`` that decides a ``tf`` remainder step, so only a final
+    row off the step grid is left out.
+    """
+    if not math.isfinite(dt) or dt <= 0.0 or isinstance(every, bool) or every < 1:
+        raise ValueError("dt must be positive and every a positive integer")
+    times_s = np.asarray(times_s, dtype=np.float64)
+    steps = np.rint(times_s / dt).astype(np.int64)
+    whole = np.abs(times_s - steps * dt) <= 1e-12 * np.maximum(1.0, np.abs(times_s))
+    return np.flatnonzero(whole & (steps % every == 0))
+
+
 def simulate(
     satellite: Satellite,
     environment: Environment,
@@ -52,8 +68,8 @@ def simulate(
     subsystem tick and position in ``satellite.adcs.sensors``; adaptive solver
     substeps and result recording frequency do not advance its random stream.
 
-    ``backend`` is ``"Python"``, ``"C"`` (also ``"cpp"`` or ``"C++"``) or
-    ``"Rust"``, in any letter case.
+    ``backend`` is ``"Python"``, ``"C"`` (or ``"cpp"``) or ``"Rust"`` (or
+    ``"rust"``); names are case-sensitive.
     """
     backend = normalize_backend(backend)
     validate_simulation_config(satellite, backend)
@@ -180,8 +196,7 @@ def simulate(
             ctrl_log_flags=ctrl_log_flags,
         )
     times_s, state_vectors = integration[:2]
-    interval = dt * resultsformat.N
-    on_grid = np.abs(times_s / interval - np.round(times_s / interval)) < 1e-9
+    on_grid = recorded_rows(times_s, dt, resultsformat.N)
     times_s = times_s[on_grid]
     state_vectors = state_vectors[on_grid]
 

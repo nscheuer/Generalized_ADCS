@@ -191,17 +191,30 @@ impl Runtime {
     }
 }
 
+/// Keep wheel momentum states within their ADCS-defined limits.
+///
+/// Momentum clipped from a wheel goes to the body rate, so `J w + sum a h` is
+/// unchanged.
 pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> {
     let expected = p.state_len();
     if y.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
     }
+    let mut clipped = [0.; 3];
     for (wheel, &limit) in p.wheel_max_momentum.iter().enumerate() {
-        if y[13 + wheel] > limit {
+        let momentum = y[13 + wheel];
+        if momentum > limit {
             y[13 + wheel] = limit;
-        } else if y[13 + wheel] < -limit {
+        } else if momentum < -limit {
             y[13 + wheel] = -limit;
         }
+        clipped = add3(
+            clipped,
+            scale3(p.wheel_axes[wheel], momentum - y[13 + wheel]),
+        );
+    }
+    for (rate, delta) in y[4..7].iter_mut().zip(mv3(p.inverse_inertia, clipped)) {
+        *rate += delta;
     }
     Ok(())
 }

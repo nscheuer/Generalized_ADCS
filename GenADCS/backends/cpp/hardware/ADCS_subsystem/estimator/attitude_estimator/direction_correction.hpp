@@ -31,11 +31,13 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
         .cwiseMin(sensor.saturation);
   }
   if (sensor.code == 3) {
+    // The cosine law needs the Sun direction, not the vector in metres.
     Eigen::VectorXd result(1);
-    result[0] = std::clamp(sensor.sensitivity *
-                                   std::max(0.0, sensor.normal.dot(direction)) +
-                               sensor.bias[0],
-                           0.0, sensor.saturation);
+    result[0] = std::clamp(
+        sensor.sensitivity *
+                std::max(0.0, sensor.normal.dot(direction.normalized())) +
+            sensor.bias[0],
+        0.0, sensor.saturation);
     return result;
   }
   const double angle_x = std::atan2(direction[0], direction[2]);
@@ -55,7 +57,8 @@ inline DirectionCorrection correct_direction(const State &prior,
                                              const Sensor &sensor,
                                              const Eigen::VectorXd &observed) {
   const bool full = prior.covariance.rows() == 7;
-  const int n = full ? 7 : 6, width = observed.size();
+  const int n = full ? 7 : 6;
+  const Eigen::Index width = observed.size();
   const double epsilon = 1e-7;
   Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n);
   for (int j = 0; j < (full ? 4 : 3); ++j) {
@@ -88,7 +91,7 @@ inline DirectionCorrection correct_direction(const State &prior,
     throw std::invalid_argument("direction prediction or observation is non-finite");
   Eigen::VectorXd residual = observed - expected;
   if (sensor.code == 4 || sensor.code == 5)
-    for (int i = 0; i < width; ++i)
+    for (Eigen::Index i = 0; i < width; ++i)
       residual[i] = std::remainder(residual[i], 2 * 3.14159265358979323846);
   Eigen::MatrixXd r =
       sensor.noise_cholesky.topLeftCorner(width, width) *
