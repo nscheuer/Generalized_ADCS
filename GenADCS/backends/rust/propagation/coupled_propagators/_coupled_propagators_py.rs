@@ -235,7 +235,7 @@ pub(super) fn simulate_coupled(
                 if recorded {
                     sampler.record(on_sensor);
                     if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.record(on_sensor);
+                        ctx.record(t, state);
                     }
                 }
                 Ok(mutated)
@@ -418,7 +418,7 @@ pub(super) fn simulate_constellation_coupled(
             }
             samplers[s].record(on_sensor);
             if let Some(ctx) = ctrl_ctxs[s].as_mut() {
-                ctx.record(on_sensor);
+                ctx.record(0.0, &state_vecs[s]);
             }
             recorded_states[s].push(state_vecs[s].clone());
             let _ = (sensor_interval, obc_interval);
@@ -459,7 +459,7 @@ pub(super) fn simulate_constellation_coupled(
                 if recorded {
                     samplers[s].record(on_sensor);
                     if let Some(ctx) = ctrl_ctxs[s].as_mut() {
-                        ctx.record(on_sensor);
+                        ctx.record(t, &state_vecs[s]);
                     }
                     recorded_states[s].push(state_vecs[s].clone());
                 }

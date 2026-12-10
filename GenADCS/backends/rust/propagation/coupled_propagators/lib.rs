@@ -92,6 +92,9 @@ mod test_obc_without_state_machine;
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
+mod test_control_loop_hold;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_rk4_attitude_propagator.rs"]
 mod test_rk4_attitude_propagator;
 #[cfg(test)]

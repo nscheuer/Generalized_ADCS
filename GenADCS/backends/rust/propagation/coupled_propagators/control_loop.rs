@@ -546,23 +546,7 @@ impl ControlLoopContext {
 
         self.scratch_ctrl.fill(f64::NAN);
 
-        let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
-            evaluate_goal(
-                self.active_adcs_goal as usize,
-                &self.adcs_sm_rt,
-                y,
-                jd,
-                self.mu,
-            )
-        } else {
-            ([f64::NAN; 4], [f64::NAN; 3])
-        };
-        if (self.ctrl_log_flags & 1) != 0 {
-            self.scratch_ctrl[0..4].copy_from_slice(&q_goal);
-        }
-        if (self.ctrl_log_flags & 2) != 0 {
-            self.scratch_ctrl[4..7].copy_from_slice(&w_goal);
-        }
+        let (q_goal, w_goal) = self.log_goal(y, jd);
 
         if self.has_ctrl {
             let ctrl_idx = if self.has_adcs_sm && self.active_adcs_mode >= 0 {
@@ -639,37 +623,49 @@ impl ControlLoopContext {
         Ok(())
     }
 
-    pub fn record(&mut self, sampled_this_step: bool) {
+    /// Goal of the active ADCS goal at the state `y`, written to the goal
+    /// log fields. NaN without a state machine or with no goal.
+    fn log_goal(&mut self, y: &[f64], jd: f64) -> ([f64; 4], [f64; 3]) {
+        let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
+            evaluate_goal(
+                self.active_adcs_goal as usize,
+                &self.adcs_sm_rt,
+                y,
+                jd,
+                self.mu,
+            )
+        } else {
+            ([f64::NAN; 4], [f64::NAN; 3])
+        };
+        if (self.ctrl_log_flags & 1) != 0 {
+            self.scratch_ctrl[0..4].copy_from_slice(&q_goal);
+        }
+        if (self.ctrl_log_flags & 2) != 0 {
+            self.scratch_ctrl[4..7].copy_from_slice(&w_goal);
+        }
+        (q_goal, w_goal)
+    }
+
+    /// Append one recorded row at time `t` and state `y`. Rows between ADCS
+    /// ticks hold the latest modes, feedforward, reference and commands
+    /// (zero-order hold), and the goal is evaluated at the row's state, as in
+    /// the Python and C++ backends.
+    pub fn record(&mut self, t: f64, y: &[f64]) {
         self.recorded_rows += 1;
         if self.has_obc || self.has_adcs_sm {
-            if sampled_this_step {
-                self.sm_trace.extend_from_slice(&self.scratch_sm);
-            } else {
-                self.sm_trace.extend_from_slice(&[-1, -1, -1]);
-            }
+            self.sm_trace.extend_from_slice(&self.scratch_sm);
+        }
+        if (self.ctrl_log_flags & 3) != 0 {
+            self.log_goal(y, self.epoch_jd + t / 86400.0);
         }
         if (self.ctrl_log_flags & 63) != 0 {
-            if sampled_this_step {
-                self.ctrl_log.extend_from_slice(&self.scratch_ctrl);
-            } else {
-                self.ctrl_log.extend_from_slice(&[f64::NAN; 20]);
-            }
+            self.ctrl_log.extend_from_slice(&self.scratch_ctrl);
         }
         if (self.ctrl_log_flags & 64) != 0 {
-            if sampled_this_step {
-                self.cmd_rw_log.extend_from_slice(&self.wheel_commands);
-            } else {
-                self.cmd_rw_log
-                    .resize(self.cmd_rw_log.len() + self.n_wheels, f64::NAN);
-            }
+            self.cmd_rw_log.extend_from_slice(&self.wheel_commands);
         }
         if (self.ctrl_log_flags & 128) != 0 {
-            if sampled_this_step {
-                self.cmd_mtq_log.extend_from_slice(&self.dipole_commands);
-            } else {
-                self.cmd_mtq_log
-                    .resize(self.cmd_mtq_log.len() + self.n_mtqs, f64::NAN);
-            }
+            self.cmd_mtq_log.extend_from_slice(&self.dipole_commands);
         }
     }
 }

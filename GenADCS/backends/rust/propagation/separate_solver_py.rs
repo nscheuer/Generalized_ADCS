@@ -167,7 +167,7 @@ pub(super) fn simulate_uncoupled(
                 if recorded {
                     sampler.record(on_sensor);
                     if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.record(on_sensor);
+                        ctx.record(t, state);
                     }
                 }
                 Ok(())

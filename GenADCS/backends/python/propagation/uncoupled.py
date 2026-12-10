@@ -631,7 +631,7 @@ def _simulate_uncoupled_loop(
                     w_g = np.full(3, np.nan, dtype=np.float64)
                 ctrl_q = estimate_q if estimator_kind else y[0:4]
                 ctrl_w = estimate_w if estimator_kind else y[4:7]
-                last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
+                ff_t, ff_q, ff_w, ref_t = step_controller(
                     ctrl_idx,
                     dt * sensor_every,
                     ctrl_q,
@@ -646,6 +646,10 @@ def _simulate_uncoupled_loop(
                     runtime.wheel_commands,
                     runtime.dipole_commands,
                 )
+                last_ff_torque[:] = ff_t
+                last_ff_q[:] = ff_q
+                last_ff_w[:] = ff_w
+                last_ref_torque[:] = ref_t
         if completed % record_every == 0:
             rec_idx = completed // record_every
             output[rec_idx] = y
