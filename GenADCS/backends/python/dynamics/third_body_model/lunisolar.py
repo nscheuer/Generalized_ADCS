@@ -17,7 +17,7 @@ MOON_MU_M3_S2 = 4.9048695e12
 KM_TO_M = 1000.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def lunisolar_acceleration(
     position_i: np.ndarray,
     sun_position_i: np.ndarray,
@@ -57,7 +57,7 @@ def lunisolar_acceleration(
     return acceleration
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _lunisolar_force_from_ephemeris(
     position_i: np.ndarray,
     epoch_utc_jd: float,

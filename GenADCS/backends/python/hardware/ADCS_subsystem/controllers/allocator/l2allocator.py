@@ -16,7 +16,7 @@ from .allocator import (
 )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def allocate_l2(
     tau_c: np.ndarray,
     a_pinv: np.ndarray,

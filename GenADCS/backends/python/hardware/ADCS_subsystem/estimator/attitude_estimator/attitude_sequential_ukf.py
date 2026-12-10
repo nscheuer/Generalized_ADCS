@@ -111,7 +111,7 @@ class AttitudeSequentialUKF(AttitudeEstimator):
         self.fine_sensor_underweighting = bool(fine_sensor_underweighting)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ukf_weights(
     alpha: float, beta: float, kappa: float, dimension: int = 6
 ) -> tuple[float, np.ndarray, np.ndarray]:
@@ -134,7 +134,7 @@ def _ukf_weights(
     return gamma, w_m, w_c
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _chart_limited_alpha(alpha: float, kappa: float, factor: np.ndarray) -> float:
     """Return the alpha that keeps every sigma point below the chart limit.
 
@@ -154,7 +154,7 @@ def _chart_limited_alpha(alpha: float, kappa: float, factor: np.ndarray) -> floa
     return alpha
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _cholesky_psd(p: np.ndarray) -> np.ndarray:
     p_sym = 0.5 * (p + p.T)
     n = p_sym.shape[0]
@@ -195,7 +195,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
         return np.diag(d)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sigma_points(
     q: np.ndarray,
     w: np.ndarray,
@@ -223,7 +223,7 @@ def _sigma_points(
     return q_pts, w_pts, w_m, w_c
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _state_deviations(
     q_pts: np.ndarray, w_pts: np.ndarray, q_ref: np.ndarray, w_ref: np.ndarray
 ) -> np.ndarray:
@@ -238,7 +238,7 @@ def _state_deviations(
     return deviations
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict(
     q: np.ndarray,
     w: np.ndarray,
@@ -272,7 +272,7 @@ def predict(
     return q_mean, w_mean, 0.5 * (p_pred + p_pred.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _correct_unscented(
     q: np.ndarray,
     w: np.ndarray,
@@ -299,7 +299,7 @@ def _correct_unscented(
     return q_next, w_next, 0.5 * (p_next + p_next.T), gain, p_zz, delta
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sensor_noise_matrix(
     kind: int, width: int, chol_i: np.ndarray, scalars_i: np.ndarray
 ) -> np.ndarray:
@@ -314,12 +314,12 @@ def _sensor_noise_matrix(
     return r
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wrap_angles(values: np.ndarray) -> np.ndarray:
     return (values + np.pi) % (2.0 * np.pi) - np.pi
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _second_order_noise(
     q: np.ndarray,
     i: int,
@@ -388,7 +388,7 @@ def _second_order_noise(
     return extra
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _record_measurement_diagnostics(
     diagnostics: np.ndarray,
     flags: int,
@@ -419,7 +419,7 @@ def _record_measurement_diagnostics(
         diagnostics[17:35] = block.ravel()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     w: np.ndarray,

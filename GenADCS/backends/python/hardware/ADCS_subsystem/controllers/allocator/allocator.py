@@ -14,7 +14,7 @@ ALLOC_LP = 2
 ALLOC_QP = 3
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def check_nullspace_sizes(
     n_w: int,
     null_proj: np.ndarray,
@@ -30,7 +30,7 @@ def check_nullspace_sizes(
         raise ValueError("max_torque must have one entry per wheel")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def check_combined_sizes(
     tau_ref: np.ndarray,
     a_rw: np.ndarray,
@@ -58,7 +58,7 @@ def check_combined_sizes(
         )
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def saturate_wheels(u_rw: np.ndarray, max_torque: np.ndarray) -> np.ndarray:
     """Clamp wheel torque commands to per-wheel limits."""
     for i in range(u_rw.size):
@@ -70,7 +70,7 @@ def saturate_wheels(u_rw: np.ndarray, max_torque: np.ndarray) -> np.ndarray:
     return u_rw
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def apply_nullspace_desaturation(
     u_ctrl: np.ndarray,
     u_null: np.ndarray,
@@ -105,7 +105,7 @@ def apply_nullspace_desaturation(
     return saturate_wheels(u_rw, max_torque)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def desaturate_nullspace(
     u_rw: np.ndarray,
     null_basis: np.ndarray,

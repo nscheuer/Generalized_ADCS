@@ -9,7 +9,7 @@ from GenADCS.backends.python.helpers.random.philox import next_draw, standard_no
 DEFAULT_SEED = np.uint64(0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gaussian_sample(
     cholesky_factor: np.ndarray, seed: int | np.integer = DEFAULT_SEED, tick: int = 0
 ) -> np.ndarray:
@@ -28,7 +28,7 @@ def gaussian_sample(
     return cholesky_factor @ standard_normals(seed, tick, 0, cholesky_factor.shape[0])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def add_gaussian_noise(
     value: np.ndarray,
     cholesky_factor: np.ndarray,

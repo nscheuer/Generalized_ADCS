@@ -24,7 +24,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.state import AttitudeState, State, WheelMomentumState
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _attitude_derivative(
     y: np.ndarray, epoch_jd: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -63,7 +63,7 @@ def _attitude_derivative(
     return dy
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_attitude_step_on_orbit(
     y: np.ndarray,
     epoch_jd: float,
@@ -99,7 +99,7 @@ def _rk4_attitude_step_on_orbit(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_attitude_step(
     y: np.ndarray, epoch_jd: float, dt: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -109,7 +109,7 @@ def _rk4_attitude_step(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_attitude(
     y: np.ndarray,
     initial_jd: float,

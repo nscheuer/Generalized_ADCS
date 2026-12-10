@@ -7,7 +7,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from .goal import Goal, validate_reference_state, validate_vector
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _two_vector_reference(state, epoch_jd, runtime, inertial_first, inertial_second,
                           body_first, body_second):
     i0 = inertial_first

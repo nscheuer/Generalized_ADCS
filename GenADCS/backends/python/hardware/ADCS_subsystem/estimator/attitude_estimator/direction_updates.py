@@ -17,7 +17,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def measurement(q, i, config, references):
     (
         code,
@@ -72,7 +72,7 @@ def measurement(q, i, config, references):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def ungated_measurement(q, i, config, references):
     """Like ``measurement``, but fine Sun/Earth angles carry no field-of-view test.
 
@@ -96,7 +96,7 @@ def ungated_measurement(q, i, config, references):
     return measurement(q, i, config, references)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
     for i in range(config[0].size):
         kind = config[0][i]
@@ -201,7 +201,7 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
     return q, w, p
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update_one(q, w, p, readings, config, references, full, index, flags=0, diagnostics=None):
     """Apply direction sensor ``index`` alone (if enabled, finite and a direction sensor).
 

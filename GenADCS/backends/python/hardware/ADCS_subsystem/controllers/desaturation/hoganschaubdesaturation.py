@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     )
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def hogan_schaub_u0(
     wheel_momenta: np.ndarray,
     gain: float,
@@ -28,7 +28,7 @@ def hogan_schaub_u0(
     return gain * (wheel_momenta - target_momentum)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def hogan_schaub_mtq_dump(
     wheel_momenta: np.ndarray,
     wheel_axes: np.ndarray,

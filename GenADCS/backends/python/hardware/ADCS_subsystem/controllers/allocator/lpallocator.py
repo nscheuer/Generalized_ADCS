@@ -11,7 +11,7 @@ from numba import njit
 from .allocator import ALLOC_LP, Allocator, check_combined_sizes
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _pivot(
     tableau: np.ndarray,
     basis: np.ndarray,
@@ -41,7 +41,7 @@ def _pivot(
     basis[piv_r] = piv_c
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _run_simplex(
     tableau: np.ndarray,
     basis: np.ndarray,
@@ -85,7 +85,7 @@ def _run_simplex(
         _pivot(tableau, basis, m, n_active_cols, rhs_col, leave_r, enter_c)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _min_effort(
     m_norm: np.ndarray,
     b: np.ndarray,
@@ -176,7 +176,7 @@ def _min_effort(
     return True, y
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def allocate_lp(
     tau_ref: np.ndarray,
     a_rw: np.ndarray,

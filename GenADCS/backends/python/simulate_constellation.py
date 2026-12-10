@@ -56,7 +56,7 @@ from .state import State
 __all__ = ["simulate_constellation"]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_constellation_chunk(
     ys,
     initial_jd: float,

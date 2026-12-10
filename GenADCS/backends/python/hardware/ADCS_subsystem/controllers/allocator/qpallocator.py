@@ -16,7 +16,7 @@ from .allocator import ALLOC_QP, Allocator, check_combined_sizes
 _EFFORT_WEIGHT = 1e-12
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _solve_spd(mat: np.ndarray, rhs: np.ndarray, n: int) -> np.ndarray:
     """Solve n x n symmetric linear system via Gaussian elimination with partial pivoting."""
     aug = np.empty((n, n + 1), dtype=np.float64)
@@ -59,7 +59,7 @@ def _solve_spd(mat: np.ndarray, rhs: np.ndarray, n: int) -> np.ndarray:
     return sol
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _two_prod(a: float, b: float) -> tuple[float, float]:
     """Return ``(p, e)`` with ``p = fl(a * b)`` and ``p + e = a * b`` exactly.
 
@@ -76,7 +76,7 @@ def _two_prod(a: float, b: float) -> tuple[float, float]:
     return p, e
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _two_sum(a: float, b: float) -> tuple[float, float]:
     """Return ``(s, e)`` with ``s = fl(a + b)`` and ``s + e = a + b`` exactly."""
     s = a + b
@@ -85,7 +85,7 @@ def _two_sum(a: float, b: float) -> tuple[float, float]:
     return s, e
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dot4(
     x0: float,
     y0: float,
@@ -114,7 +114,7 @@ def _dot4(
     return s + c
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def allocate_qp(
     tau_ref: np.ndarray,
     a_rw: np.ndarray,

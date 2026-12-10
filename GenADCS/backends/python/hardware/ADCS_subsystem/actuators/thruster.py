@@ -34,7 +34,7 @@ def thruster_direction_with_misalignment(
     return np.ascontiguousarray(direction / np.linalg.norm(direction))
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def thruster_body_force_and_torque(
     axes: np.ndarray,
     arms: np.ndarray,
@@ -66,7 +66,7 @@ def thruster_body_force_and_torque(
     return force_body, torque_body
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def thruster_inertial_force(
     q: np.ndarray,
     axes: np.ndarray,
@@ -80,7 +80,7 @@ def thruster_inertial_force(
     return body_to_inertial(force_body, q)
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def thruster_body_torque(
     axes: np.ndarray,
     arms: np.ndarray,

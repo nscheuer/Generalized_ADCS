@@ -58,7 +58,7 @@ from ._state_layout import pack_state, unpack_state
 DEFAULT_SEED = 0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dop853_attempt(
     y: np.ndarray,
     f: np.ndarray,
@@ -118,7 +118,7 @@ def _dop853_attempt(
     return candidate, stages[12, :].copy(), error_norm
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wheel_saturation_step(
     y: np.ndarray,
     f: np.ndarray,
@@ -163,7 +163,7 @@ def _wheel_saturation_step(
     return f, step
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_adaptive_chunk(
     y: np.ndarray,
     f: np.ndarray,

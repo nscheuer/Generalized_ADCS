@@ -13,7 +13,7 @@ from GenADCS.backends.python.helpers.math.frames.frames import (
 from .._geometry import prepare_panels
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def projected_area_drag_force(
     velocity_relative_i: np.ndarray,
     q_b_from_i: np.ndarray,
@@ -61,7 +61,7 @@ def projected_area_drag_force(
     return body_to_inertial(force_b, q_b_from_i)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def projected_area_drag_torque(
     velocity_relative_i: np.ndarray,
     q_b_from_i: np.ndarray,

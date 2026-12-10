@@ -33,7 +33,7 @@ class AttitudeMEKF(AttitudeEstimator):
     """
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict(
     q: np.ndarray, w: np.ndarray, p: np.ndarray, acceleration_psd: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -55,7 +55,7 @@ def predict(
     return q_next, w.copy(), 0.5 * (result + result.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct(
     q: np.ndarray,
     w: np.ndarray,
@@ -81,7 +81,7 @@ def correct(
     return q_next, w_next, 0.5 * (updated + updated.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct_gyro(
     q: np.ndarray,
     w: np.ndarray,
@@ -96,7 +96,7 @@ def correct_gyro(
     return correct(q, w, p, measured_rate - mounting @ w, h, covariance)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct_star_tracker(
     q: np.ndarray,
     w: np.ndarray,
@@ -114,7 +114,7 @@ def correct_star_tracker(
     return correct(q, w, p, residual, h, covariance)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     w: np.ndarray,
@@ -185,7 +185,7 @@ def step(
     return q, w, p
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_with_diagnostics(
     q: np.ndarray,
     w: np.ndarray,

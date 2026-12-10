@@ -13,7 +13,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.state import OrbitalState, State
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _stumpff(z: float) -> tuple[float, float]:
     if z > 1e-8:
         root = math.sqrt(z)
@@ -24,7 +24,7 @@ def _stumpff(z: float) -> tuple[float, float]:
     return 0.5 - z / 24.0 + z * z / 720.0, 1.0 / 6.0 - z / 120.0 + z * z / 5040.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def keplerian_step(
     position: np.ndarray, velocity: np.ndarray, mu: float, dt: float
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -68,7 +68,7 @@ def keplerian_step(
     return next_position, f_dot * position + g_dot * velocity
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_keplerian(
     y: np.ndarray,
     mu: float,

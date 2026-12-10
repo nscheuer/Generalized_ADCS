@@ -6,7 +6,7 @@ from numba import njit
 from .goal import Goal, validate_reference_state
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _angular_rate_reference(state, epoch_jd, runtime, rate):
     return None, rate
 

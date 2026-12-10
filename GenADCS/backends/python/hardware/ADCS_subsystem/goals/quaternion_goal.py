@@ -6,7 +6,7 @@ from numba import njit
 from .goal import Goal, validate_quaternion, validate_reference_state
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _quaternion_reference(state, epoch_jd, runtime, quaternion, rate):
     return quaternion, rate
 

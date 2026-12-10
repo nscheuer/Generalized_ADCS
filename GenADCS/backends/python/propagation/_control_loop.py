@@ -126,7 +126,7 @@ def prepare_control_loop(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def compute_obc_cond_inputs(
     obc_runtime,
     adcs_sm_runtime,
@@ -271,7 +271,7 @@ def init_control_loop_state(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_control_and_sm(
     y: np.ndarray,
     elapsed_s: float,
@@ -434,7 +434,7 @@ def step_control_and_sm(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def record_control_row(
     rec_idx: int,
     y: np.ndarray,

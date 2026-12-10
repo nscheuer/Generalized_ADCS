@@ -12,7 +12,7 @@ _EARTH_TARGET = 399
 _TABLE_TARGETS = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 301, 10, 399], dtype=np.int64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _segment_state(
     target: int,
     et: float,
@@ -89,7 +89,7 @@ def _segment_state(
     return position, velocity, segments[selected, 1]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _barycentric_state(
     target: int, et: float, segments: np.ndarray, times: np.ndarray, data: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -106,7 +106,7 @@ def _barycentric_state(
     raise ValueError("SPK center chain is too deep")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def planetary_position(
     body_index: int,
     epoch_jd: float,
@@ -126,7 +126,7 @@ def planetary_position(
     return target_pos - earth_pos
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def planetary_velocity(
     body_index: int,
     epoch_jd: float,
@@ -146,7 +146,7 @@ def planetary_velocity(
     return target_vel - earth_vel
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def planetary_state(
     body_index: int,
     epoch_jd: float,
@@ -166,7 +166,7 @@ def planetary_state(
     return target_pos - earth_pos, target_vel - earth_vel
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def ephemeris_position(
     body_id: int,
     epoch_jd: float,
@@ -186,7 +186,7 @@ def ephemeris_position(
     return planetary_position(index, epoch_jd, segments, times, data)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def ephemeris_velocity(
     body_id: int,
     epoch_jd: float,
@@ -206,7 +206,7 @@ def ephemeris_velocity(
     return planetary_velocity(index, epoch_jd, segments, times, data)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def eclipse_state(
     spacecraft_position_m: np.ndarray,
     sun_position_m: np.ndarray,
