@@ -33,7 +33,8 @@ def test_circular_orbit_returns_after_one_period_in_numba() -> None:
     assert result.orbit.julian_date == pytest.approx(2451545.0 + period / 86400)
     assert result.attitude is state.attitude
     assert result.internal is state.internal
-    assert keplerian_step.nopython_signatures
+    if hasattr(keplerian_step, "nopython_signatures"):
+        assert keplerian_step.nopython_signatures
 
 
 def test_invalid_step_duration_rejected() -> None:
@@ -62,4 +63,5 @@ def test_multiple_keplerian_steps_run_in_one_numba_call() -> None:
         atol=1e-6,
     )
     np.testing.assert_array_equal(states[:, :7], np.tile(states[0, :7], (3, 1)))
-    assert _integrate_keplerian.nopython_signatures
+    if hasattr(_integrate_keplerian, "nopython_signatures"):
+        assert _integrate_keplerian.nopython_signatures

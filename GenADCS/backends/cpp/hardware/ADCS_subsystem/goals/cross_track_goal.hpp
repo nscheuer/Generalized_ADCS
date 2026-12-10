@@ -7,8 +7,9 @@ namespace omni::hardware::goals {
 
 class CrossTrackGoal final : public OrbitGoal {
 public:
-  explicit CrossTrackGoal(std::optional<Vector3> boresight = std::nullopt)
-      : OrbitGoal(OrbitGoalMode::CrossTrack, boresight) {}
+  explicit CrossTrackGoal(std::optional<Vector3> boresight = std::nullopt,
+                          bool constrain_roll = false)
+      : OrbitGoal(OrbitGoalMode::CrossTrack, boresight, constrain_roll) {}
 };
 
 } // namespace omni::hardware::goals

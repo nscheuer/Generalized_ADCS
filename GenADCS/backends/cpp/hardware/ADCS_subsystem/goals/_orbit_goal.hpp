@@ -22,13 +22,18 @@ public:
                           double epoch_jd,
                           const GoalRuntime &runtime = {}) const override;
 
+  const Vector3 &boresight() const { return boresight_; }
+  bool constrain_roll() const { return constrain_roll_; }
+
 protected:
   explicit OrbitGoal(OrbitGoalMode mode,
-                     std::optional<Vector3> boresight = std::nullopt);
+                     std::optional<Vector3> boresight = std::nullopt,
+                     bool constrain_roll = false);
 
 private:
   OrbitGoalMode mode_;
   Vector3 boresight_;
+  bool constrain_roll_;
 };
 
 } // namespace omni::hardware::goals

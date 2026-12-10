@@ -4,7 +4,7 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import dcm_to_quaternion
-from .goal import Goal, validate_reference_state, validate_vector
+from .goal import Goal, shortest_arc_goal_quaternion, validate_reference_state, validate_vector
 
 
 @njit(cache=True)
@@ -23,31 +23,61 @@ def _vector_reference(state, epoch_jd, runtime, inertial_axis, body_axis, inerti
     return dcm_to_quaternion(body_basis @ inertial_basis.T), np.zeros(3)
 
 
-class VectorGoal(Goal):
-    """Align ``body_axis`` to ``inertial_vector`` and resolve roll with references.
+@njit(cache=True)
+def _vector_boresight_reference(state, inertial_axis, body_axis):
+    """Align ``body_axis`` to ``inertial_axis`` via shortest-arc rotation (2-DOF)."""
+    return shortest_arc_goal_quaternion(state[:4], inertial_axis, body_axis), np.zeros(3)
 
-    The default body axis is +Z and the default roll references are +X in their
-    respective frames. Choose nonparallel roll reference vectors.
+
+class VectorGoal(Goal):
+    """Align ``body_axis`` to ``inertial_vector``, optionally constraining roll.
+
+    By default ``constrain_roll=False``, which aligns ``body_axis`` to
+    ``inertial_vector`` via the shortest-arc rotation from the current
+    attitude without generating a 3rd-axis roll torque. When
+    ``constrain_roll=True``, ``inertial_roll`` and ``body_roll`` resolve roll
+    (defaulting to +X in each frame).
     """
 
     kernel = staticmethod(_vector_reference)
 
     def __init__(self, inertial_vector, body_axis=(0.0, 0.0, 1.0), *,
-                 inertial_roll=(1.0, 0.0, 0.0), body_roll=(1.0, 0.0, 0.0)):
+                 inertial_roll=None, body_roll=None, constrain_roll: bool = False):
+        if not isinstance(constrain_roll, bool):
+            raise TypeError("constrain_roll must be a bool")
+        self.constrain_roll = constrain_roll
         self.inertial_vector = validate_vector(inertial_vector, "inertial_vector")
         self.body_axis = validate_vector(body_axis, "body_axis")
-        self.inertial_roll = validate_vector(inertial_roll, "inertial_roll")
-        self.body_roll = validate_vector(body_roll, "body_roll")
-        if abs(np.dot(self.inertial_vector, self.inertial_roll)) > 1.0 - 1e-10:
-            raise ValueError("inertial_roll must not be parallel to inertial_vector")
-        if abs(np.dot(self.body_axis, self.body_roll)) > 1.0 - 1e-10:
-            raise ValueError("body_roll must not be parallel to body_axis")
+
+        if inertial_roll is not None:
+            self.inertial_roll = validate_vector(inertial_roll, "inertial_roll")
+            if abs(np.dot(self.inertial_vector, self.inertial_roll)) > 1.0 - 1e-10:
+                raise ValueError("inertial_roll must not be parallel to inertial_vector")
+        elif constrain_roll:
+            self.inertial_roll = validate_vector((1.0, 0.0, 0.0), "inertial_roll")
+            if abs(np.dot(self.inertial_vector, self.inertial_roll)) > 1.0 - 1e-10:
+                raise ValueError("inertial_roll must not be parallel to inertial_vector")
+        else:
+            self.inertial_roll = None
+
+        if body_roll is not None:
+            self.body_roll = validate_vector(body_roll, "body_roll")
+            if abs(np.dot(self.body_axis, self.body_roll)) > 1.0 - 1e-10:
+                raise ValueError("body_roll must not be parallel to body_axis")
+        elif constrain_roll:
+            self.body_roll = validate_vector((1.0, 0.0, 0.0), "body_roll")
+            if abs(np.dot(self.body_axis, self.body_roll)) > 1.0 - 1e-10:
+                raise ValueError("body_roll must not be parallel to body_axis")
+        else:
+            self.body_roll = None
 
     def reference(self, state, epoch_jd, runtime):
         value = validate_reference_state(state)
-        q, _ = self.kernel(value, float(epoch_jd), runtime, self.inertial_vector,
-                           self.body_axis, self.inertial_roll, self.body_roll)
-        # A fixed inertial direction defines a fixed attitude reference here.
+        if self.constrain_roll:
+            q, _ = self.kernel(value, float(epoch_jd), runtime, self.inertial_vector,
+                               self.body_axis, self.inertial_roll, self.body_roll)
+            return q, np.zeros(3)
+        q, _ = _vector_boresight_reference(value, self.inertial_vector, self.body_axis)
         return q, np.zeros(3)
 
 

@@ -8,14 +8,33 @@ sample gets an independent random error
 .. math::
 
    \tilde{\mathbf y}_k = \mathbf y_k + \boldsymbol\eta_k,
-   \qquad \boldsymbol\eta_k \sim \mathcal N(\mathbf 0, \mathbf R).
+   \qquad \boldsymbol\eta_k \sim \mathcal N(\mathbf 0, \boldsymbol\Sigma).
 
-:math:`\mathbf R` is the noise covariance. For three axes with the same
+:math:`\boldsymbol\Sigma` is the noise covariance (written :math:`\boldsymbol\Sigma` so that
+:math:`\mathbf R` stays the rotation matrix of Unit 1). For three axes with the same
 standard deviation :math:`\sigma` and no correlation,
-:math:`\mathbf R = \sigma^2\mathbf I`. Every GenADCS sensor takes its noise as
+:math:`\boldsymbol\Sigma = \sigma^2\mathbf I`. Every GenADCS sensor takes its noise as
 this covariance matrix (``noise=``; a scalar ``noise_variance`` for the
-one-output coarse Sun sensor), in the units of the reading squared. See
+one-output coarse Sun sensor), in the units of the reading squared (for the
+star tracker, rad² of small rotation angles about the tracker axes). See
 :doc:`../backends/hardware/sensors`.
+
+Gyro datasheets give white rate noise as an angle random walk (ARW)
+coefficient :math:`N` instead of a per-sample :math:`\sigma`. A gyro that
+averages its rate over each sample interval :math:`\Delta t` has
+
+.. math::
+
+   \sigma = \frac{N}{\sqrt{\Delta t}},
+
+with :math:`N` in rad/√s. For example, 0.01 °/s per sample at 1 Hz is
+:math:`N` = 0.01 °/√s = 0.6 °/√h, and the 0.05 °/s at 1 Hz in the
+:doc:`gyroscopes` lesson is 3 °/√h. Typical values are about 0.1–0.5 °/√h
+for MEMS gyros and about 0.01 °/√h for fiber-optic gyros. On an Allan
+deviation plot, ARW is the slope −1/2 line and rate random walk (the
+bias random walk of :doc:`sensor_bias`) the slope +1/2 line [1]_ [2]_.
+GenADCS takes the per-sample :math:`\sigma`, so changing the sample interval
+at a fixed :math:`\sigma` changes the effective ARW.
 
 Three noise levels
 ------------------
@@ -58,7 +77,7 @@ reproduces its :math:`\sigma`. About two readings in three fall within
 Correlated noise
 ----------------
 
-Off-diagonal terms of :math:`\mathbf R` make the errors on different axes
+Off-diagonal terms of :math:`\boldsymbol\Sigma` make the errors on different axes
 move together. The ``Noise`` class (:doc:`../backends/noise/noise`) draws
 samples from any covariance matrix:
 
@@ -82,8 +101,10 @@ one physical error source affects two of its outputs.
 
    - Pass a different ``seed`` to ``simulate(..., seed=k)`` for a new noise
      sequence. The same seed repeats a run exactly. Python and Rust draw the
-     same sequence; the C backend draws a different, statistically equivalent
-     one.
+     same sequence; the C backend draws a different one. On C, sensor
+     :math:`i` uses ``seed + i``, so runs with consecutive seeds share noise
+     between sensors; space seeds far apart when you compare runs with
+     several sensors.
    - Several sensors of one kind are recorded side by side:
      ``run.gyroscope_reading`` has three columns per gyroscope, in the order
      they were given to ``ADCSSubsystem``. ``run.gyroscope_clean`` holds the
@@ -93,3 +114,9 @@ one physical error source affects two of its outputs.
      only hold noise parameters in GenADCS 0.3.0: sensors take a covariance
      matrix. A nonzero reaction wheel ``noise`` is not yet supported in
      simulation.
+
+.. [1] IEEE Std 952-1997, *IEEE Standard Specification Format Guide and Test
+   Procedure for Single-Axis Interferometric Fiber Optic Gyros*, 1997.
+.. [2] R. L. Farrenkopf, "Analytic Steady-State Accuracy Solutions for Two
+   Common Spacecraft Attitude Estimators," *Journal of Guidance and Control*,
+   1(4), 282–284, 1978.
