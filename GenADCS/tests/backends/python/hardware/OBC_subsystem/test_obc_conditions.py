@@ -1,0 +1,375 @@
+"""Fast unit tests for extended OBC state-machine conditions and FDIR monitors."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from GenADCS.backends.python.hardware import (
+    ACEMonitor,
+    AltitudeAbove,
+    AltitudeBelow,
+    CovarianceMonitor,
+    EstimatorValid,
+    FDIR,
+    FDIRTriggered,
+    GroundStationElevationAbove,
+    HoldFor,
+    MissionTimeAfter,
+    Mode,
+    OBCStateMachine,
+    OBCSubsystem,
+    RateBelow,
+    RateErrorAbove,
+    RateErrorBelow,
+    ReactionWheel,
+    SunAngleAbove,
+    SunAngleBelow,
+    Telecommand,
+    Transition,
+    WheelSaturationAbove,
+    WheelSaturationBelow,
+    WheelSaturationMonitor,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal
+from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
+    _step_obc_core,
+    init_obc_work,
+    prepare_obc,
+    step_obc,
+)
+from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix
+
+_EPOCH_JD = 2_461_000.5
+_R_EARTH_M = 6_378_137.0
+
+
+def _make_state(
+    q: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+    rates: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    pos: tuple[float, float, float] = (_R_EARTH_M + 500_000.0, 0.0, 0.0),
+    vel: tuple[float, float, float] = (0.0, 7_612.6, 0.0),
+    wheels: tuple[float, ...] = (),
+) -> np.ndarray:
+    y = np.zeros(13 + len(wheels), dtype=np.float64)
+    y[0:4] = q
+    y[4:7] = rates
+    y[7:10] = pos
+    y[10:13] = vel
+    if wheels:
+        y[13:] = wheels
+    return y
+
+
+def test_validation_errors() -> None:
+    with pytest.raises(TypeError):
+        HoldFor(Telecommand("GO"), 1.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        HoldFor(RateBelow(0.1), 0.0)
+    with pytest.raises(ValueError):
+        MissionTimeAfter(-1.0)
+    with pytest.raises(ValueError):
+        GroundStationElevationAbove(95.0, 0.0)
+    with pytest.raises(ValueError):
+        GroundStationElevationAbove(0.0, 0.0, min_el_deg=90.0)
+    with pytest.raises(ValueError):
+        SunAngleBelow((0.0, 0.0, 0.0), 10.0)
+    with pytest.raises(ValueError):
+        SunAngleAbove((0.0, 0.0, 1.0), 181.0)
+    with pytest.raises(ValueError):
+        AltitudeBelow(-10.0)
+    with pytest.raises(ValueError):
+        WheelSaturationAbove(-0.1)
+    with pytest.raises(ValueError):
+        RateErrorBelow(math.nan)
+    with pytest.raises(ValueError):
+        WheelSaturationMonitor(0.0)
+    with pytest.raises(ValueError):
+        ACEMonitor(-0.5)
+    with pytest.raises(ValueError):
+        CovarianceMonitor(math.inf)
+
+
+def test_hold_for_resets_on_dip_and_fires_after_duration() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="detumble",
+            modes=[Mode("detumble"), Mode("nominal")],
+            transitions=[
+                Transition("detumble", "nominal", HoldFor(RateBelow(0.05), 5.0)),
+            ],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+
+    low_rate = _make_state(rates=(0.01, 0.0, 0.0))
+    high_rate = _make_state(rates=(0.10, 0.0, 0.0))
+
+    # True at t=0 -> t=4 (not enough)
+    st, _, _ = step_obc(low_rate, 0.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "detumble"
+    st, _, _ = step_obc(low_rate, 4.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "detumble"
+
+    # Dip false at t=4.5 -> resets timer
+    st, _, _ = step_obc(high_rate, 4.5, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "detumble"
+
+    # True again at t=5.0 -> t=9.0 (4s elapsed < 5s)
+    st, _, _ = step_obc(low_rate, 5.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "detumble"
+    st, _, _ = step_obc(low_rate, 9.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "detumble"
+
+    # Reaches 5s continuous at t=10.0 -> fires
+    st, _, _ = step_obc(low_rate, 10.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "nominal"
+
+
+def test_mission_time_after() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="boot",
+            modes=[Mode("boot"), Mode("ops")],
+            transitions=[Transition("boot", "ops", MissionTimeAfter(12.0))],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+    y = _make_state()
+
+    st, _, _ = step_obc(y, 11.5, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "boot"
+    st, _, _ = step_obc(y, 12.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "ops"
+
+
+def test_ground_station_elevation_above_and_invert() -> None:
+    lat, lon = 0.0, 0.0
+    gs_ecef = CoordinateGoal(lat, lon, 0.0).target_ecef_m
+    rot = ecef_to_gcrf_matrix(_EPOCH_JD, _EPOCH_JD)
+    gs_eci = rot @ gs_ecef
+    gs_dir = gs_eci / np.linalg.norm(gs_eci)
+
+    overhead_pos = tuple((_R_EARTH_M + 500_000.0) * gs_dir)
+    opposite_pos = tuple(-(_R_EARTH_M + 500_000.0) * gs_dir)
+
+    gs_cond = GroundStationElevationAbove(lat, lon, min_el_deg=10.0)
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="wait",
+            modes=[Mode("wait"), Mode("pass")],
+            transitions=[
+                Transition("wait", "pass", gs_cond),
+                Transition("pass", "wait", ~gs_cond),
+            ],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+
+    # Below horizon -> stays in wait
+    st, _, _ = step_obc(_make_state(pos=opposite_pos), 0.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "wait"
+
+    # Overhead -> enters pass
+    st, _, _ = step_obc(_make_state(pos=overhead_pos), 1.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "pass"
+
+    # Back below horizon -> ~gs_cond returns to wait
+    st, _, _ = step_obc(_make_state(pos=opposite_pos), 2.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "wait"
+
+
+def test_sun_angle_below_and_above() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="acquire",
+            modes=[Mode("acquire"), Mode("sun_locked"), Mode("lost_sun")],
+            transitions=[
+                Transition("acquire", "sun_locked", SunAngleBelow((0.0, 0.0, 1.0), 15.0)),
+                Transition("sun_locked", "lost_sun", SunAngleAbove((0.0, 0.0, 1.0), 45.0)),
+            ],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+
+    # Sun along +Z in ECI, identity attitude -> body +Z aligns with Sun (0 deg < 15 deg)
+    y_aligned = _make_state(q=(1.0, 0.0, 0.0, 0.0))
+    st, _, _, _, _ = _step_obc_core(
+        y_aligned, 0.0, _EPOCH_JD, 1.0, rt, work, sun_x=0.0, sun_y=0.0, sun_z=1.5e11
+    )
+    assert rt.mode_names[st] == "sun_locked"
+
+    # Rotate 90 deg about X -> body +Z no longer points at +Z ECI (90 deg > 45 deg)
+    s = math.sqrt(0.5)
+    y_rot90 = _make_state(q=(s, s, 0.0, 0.0))
+    st, _, _, _, _ = _step_obc_core(
+        y_rot90, 1.0, _EPOCH_JD, 1.0, rt, work, sun_x=0.0, sun_y=0.0, sun_z=1.5e11
+    )
+    assert rt.mode_names[st] == "lost_sun"
+
+
+def test_altitude_below_and_above() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="cruise",
+            modes=[Mode("cruise"), Mode("perigee"), Mode("apogee")],
+            transitions=[
+                Transition("cruise", "perigee", AltitudeBelow(400_000.0)),
+                Transition("perigee", "apogee", AltitudeAbove(600_000.0)),
+            ],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+
+    st, _, _ = step_obc(_make_state(pos=(_R_EARTH_M + 350_000.0, 0.0, 0.0)), 0.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "perigee"
+    st, _, _ = step_obc(_make_state(pos=(_R_EARTH_M + 650_000.0, 0.0, 0.0)), 1.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "apogee"
+
+
+def test_wheel_saturation_below_and_above() -> None:
+    rws = [
+        ReactionWheel((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1e-4, 0.01, 0.10),
+        ReactionWheel((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 1e-4, 0.01, 0.10),
+    ]
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="nominal",
+            modes=[Mode("nominal"), Mode("desat")],
+            transitions=[
+                Transition("nominal", "desat", WheelSaturationAbove(0.8)),
+                Transition("desat", "nominal", WheelSaturationBelow(0.3)),
+            ],
+        )
+    )
+    rt = prepare_obc(obc, reaction_wheels=rws)
+    work = init_obc_work(rt)
+
+    # Single wheel at 0.09 / 0.10 = 0.9 > 0.8 -> triggers desat
+    st, _, _ = step_obc(_make_state(wheels=(0.09, 0.0)), 0.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "desat"
+
+    # Both wheels at 0.02 / 0.10 = 0.2 < 0.3 -> returns to nominal
+    st, _, _ = step_obc(_make_state(wheels=(0.02, -0.02)), 1.0, _EPOCH_JD, 1.0, rt, work)
+    assert rt.mode_names[st] == "nominal"
+
+
+def test_rate_error_and_estimator_valid() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="slew",
+            modes=[Mode("slew"), Mode("settled"), Mode("fallback")],
+            transitions=[
+                Transition(
+                    "slew",
+                    "settled",
+                    RateErrorBelow(0.01) & EstimatorValid(),
+                ),
+                Transition(
+                    "settled",
+                    "fallback",
+                    RateErrorAbove(0.05) | ~EstimatorValid(),
+                ),
+            ],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+    y = _make_state()
+
+    # Estimator invalid -> stays in slew even with small rate error
+    st, _, _, _, _ = _step_obc_core(
+        y, 0.0, _EPOCH_JD, 1.0, rt, work, rate_err=0.001, est_valid=False
+    )
+    assert rt.mode_names[st] == "slew"
+
+    # Estimator valid & rate_err < 0.01 -> transitions to settled
+    st, _, _, _, _ = _step_obc_core(
+        y, 1.0, _EPOCH_JD, 1.0, rt, work, rate_err=0.005, est_valid=True
+    )
+    assert rt.mode_names[st] == "settled"
+
+    # Estimator becomes invalid -> ~EstimatorValid() triggers fallback
+    st, _, _, _, _ = _step_obc_core(
+        y, 2.0, _EPOCH_JD, 1.0, rt, work, rate_err=0.005, est_valid=False
+    )
+    assert rt.mode_names[st] == "fallback"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "wheels", "expected_target"),
+    [
+        ({}, (0.09, 0.0), "safe_mode"),
+        ({"ace_rad": 0.2}, (), "safe_mode"),
+        ({"cov_trace": 2.5}, (), "cov_safe"),
+    ],
+)
+def test_new_fdir_monitors(
+    kwargs: dict[str, float],
+    wheels: tuple[float, ...],
+    expected_target: str,
+) -> None:
+    rws = [
+        ReactionWheel((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1e-4, 0.01, 0.10),
+        ReactionWheel((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 1e-4, 0.01, 0.10),
+    ]
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="nominal",
+            modes=[Mode("nominal"), Mode("safe_mode"), Mode("cov_safe")],
+            transitions=[
+                Transition("nominal", "cov_safe", FDIRTriggered("covariance")),
+            ],
+        ),
+        fdir=FDIR(
+            monitors=[
+                WheelSaturationMonitor(0.85),
+                ACEMonitor(0.1),
+                CovarianceMonitor(1.0),
+            ],
+            safe_mode="safe_mode",
+        ),
+    )
+    rt = prepare_obc(obc, reaction_wheels=rws)
+    work = init_obc_work(rt)
+    y = _make_state(wheels=wheels)
+
+    st, _, _, _, _ = _step_obc_core(y, 0.0, _EPOCH_JD, 1.0, rt, work, **kwargs)
+    assert rt.mode_names[st] == expected_target
+
+
+def test_puml_export_includes_new_triggers() -> None:
+    sm = OBCStateMachine(
+        initial="a",
+        modes=[Mode("a"), Mode("b")],
+        transitions=[
+            Transition(
+                "a",
+                "b",
+                HoldFor(RateBelow(0.01), 5.0)
+                & MissionTimeAfter(10.0)
+                & GroundStationElevationAbove(0.0, 0.0)
+                & SunAngleBelow((0.0, 0.0, 1.0), 15.0)
+                & AltitudeAbove(300_000.0)
+                & WheelSaturationBelow(0.8)
+                & RateErrorBelow(0.02)
+                & EstimatorValid(),
+            )
+        ],
+    )
+    puml = sm.to_puml()
+    assert "hold(RateBelow(0.01), 5s)" in puml
+    assert "t >= 10s" in puml
+    assert "GSElev(0.00, 0.00, >= 5deg)" in puml
+    assert "SunAngle < 15deg" in puml
+    assert "Alt > 300000m" in puml
+    assert "WheelSat < 0.8" in puml
+    assert "RateErrorBelow(0.02)" in puml
+    assert "EstimatorValid" in puml

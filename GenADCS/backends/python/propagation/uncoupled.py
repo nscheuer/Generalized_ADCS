@@ -144,7 +144,7 @@ def _init_uncoupled_step0(
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
         pending_cmd_goal = obc_runtime.state_adcs_goal[init_state]
-        init_ace, init_cov, init_ecl = compute_obc_cond_inputs(
+        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = compute_obc_cond_inputs(
             obc_runtime,
             adcs_sm_runtime,
             pending_cmd_goal,
@@ -157,7 +157,7 @@ def _init_uncoupled_step0(
         )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
-            init_ace, init_cov, init_ecl,
+            init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
         )
         if entered_obc_0 < 0:
             entered_obc_0 = init_state
@@ -469,7 +469,7 @@ def _simulate_uncoupled_loop(
         if obc_every > 0 and completed <= full_steps and completed % obc_every == 0:
             elapsed_now = completed * dt
             cur_jd_obc = initial_jd + elapsed_now / SECONDS_PER_DAY
-            ace_rad, cov_tr, in_ecl = compute_obc_cond_inputs(
+            ace_rad, cov_tr, in_ecl, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
                 obc_runtime,
                 adcs_sm_runtime,
                 active_adcs_goal,
@@ -490,6 +490,11 @@ def _simulate_uncoupled_loop(
                 ace_rad,
                 cov_tr,
                 in_ecl,
+                rate_err,
+                sun_x,
+                sun_y,
+                sun_z,
+                est_valid,
             )
             if cm >= 0:
                 pending_cmd_mode = cm

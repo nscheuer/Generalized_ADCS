@@ -23,11 +23,31 @@ def format_trigger(trigger: Any) -> str:
         return f"{prefix}InFOV({trigger.lat:.2f}, {trigger.lon:.2f}, {trigger.max_off_nadir_deg:g}deg)"
     if name == "InEclipse":
         return "~InEclipse" if getattr(trigger, "negate", False) else "InEclipse"
+    if name == "EstimatorValid":
+        return "~EstimatorValid" if getattr(trigger, "negate", False) else "EstimatorValid"
+    if name == "GroundStationElevationAbove":
+        prefix = "~" if getattr(trigger, "negate", False) else ""
+        return f"{prefix}GSElev({trigger.lat:.2f}, {trigger.lon:.2f}, >= {trigger.min_el_deg:g}deg)"
+    if name == "HoldFor":
+        return f"hold({format_trigger(trigger.trigger)}, {trigger.duration:g}s)"
+    if name == "MissionTimeAfter":
+        return f"t >= {trigger.time_s:g}s"
+    if name in ("SunAngleBelow", "SunAngleAbove"):
+        deg = trigger.max_deg if name == "SunAngleBelow" else trigger.min_deg
+        op = "<" if name == "SunAngleBelow" else ">"
+        return f"SunAngle {op} {deg:g}deg"
+    if name in ("AltitudeBelow", "AltitudeAbove"):
+        op = "<" if name == "AltitudeBelow" else ">"
+        return f"Alt {op} {trigger.alt_m:g}m"
+    if name in ("WheelSaturationBelow", "WheelSaturationAbove"):
+        op = "<" if name == "WheelSaturationBelow" else ">"
+        return f"WheelSat {op} {trigger.fraction:g}"
     if name in (
         "RateBelow", "RateAbove",
         "ACEBelow", "ACEAbove",
         "WheelAbove", "WheelBelow",
         "CovarianceAbove", "CovarianceBelow",
+        "RateErrorBelow", "RateErrorAbove",
     ):
         return f"{name}({trigger.threshold:g})"
     if name == "Not":
