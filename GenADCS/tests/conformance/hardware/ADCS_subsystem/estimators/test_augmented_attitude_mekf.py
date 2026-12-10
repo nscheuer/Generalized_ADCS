@@ -184,3 +184,24 @@ def test_augmented_mekf_validation(adcs_api: Any) -> None:
             q, w, aug_state, p, accel_psd, aug_psd, aug_meta, nom_inertia,
             np.zeros(3), np.zeros(3), np.full(3, np.nan), -0.1,
         )
+
+
+@pytest.mark.parametrize(
+    "estimator_name",
+    ["AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"],
+)
+def test_augmented_estimators_reject_star_tracker_bias(adcs_api: Any, estimator_name: str) -> None:
+    """A star tracker has no bias states, so estimate_bias=True on it is an error, not a no-op."""
+    if _backend_name(adcs_api) == "cpp":
+        tracker = import_module(
+            "GenADCS.backends.cpp.hardware.ADCS_subsystem.estimator.attitude_estimator._attitude_estimator"
+        ).Sensor()
+        tracker.code = 2
+        tracker.estimate_bias = True
+    else:
+        tracker = AutonomousStarTracker(
+            np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-6, np.zeros(3), estimate_bias=True
+        )
+    est = getattr(adcs_api, estimator_name)(IDENTITY, np.zeros(3), np.eye(6) * 0.1, 1e-5)
+    with pytest.raises(ValueError, match="AutonomousStarTracker has no bias states"):
+        est.build_augmented_config(sensors=[tracker])

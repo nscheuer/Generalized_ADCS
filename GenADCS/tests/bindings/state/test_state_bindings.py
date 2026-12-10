@@ -66,7 +66,13 @@ def test_ephemeris_reference_survives_original_owner_destruction(backend: Any) -
     )
     del ephemeris
     gc.collect()
-    np.testing.assert_array_equal(orbit.sun_position, [0, 2451545.0, 0])
+    # Queried at TDB (UTC + 64.184 s at this epoch) in km, returned in meters.
+    np.testing.assert_allclose(
+        orbit.sun_position,
+        [0, 1000 * (2451545.0 + 64.18390426 / 86400.0), 0],
+        rtol=0,
+        atol=1e-6,
+    )
     cached = orbit.sun_position
     gc.collect()
     assert orbit.sun_position is cached

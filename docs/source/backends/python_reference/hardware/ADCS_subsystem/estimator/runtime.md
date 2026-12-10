@@ -21,17 +21,4 @@ The API below is generated from the module and function docstrings, including an
 
 :::
 
-:::{tab-item} C++
-:sync: cpp
-
-```{eval-rst}
-.. automodule:: GenADCS.backends.cpp.hardware.ADCS_subsystem.estimator.runtime
-   :members:
-   :undoc-members: false
-   :show-inheritance:
-   :no-index:
-```
-
-:::
-
 ::::

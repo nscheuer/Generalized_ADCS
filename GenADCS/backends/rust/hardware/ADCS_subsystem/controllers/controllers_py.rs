@@ -7,10 +7,11 @@ use pyo3::prelude::*;
 
 use super::allocator::{
     allocate_l2 as native_allocate_l2, allocate_linfinity as native_allocate_linfinity,
-    allocate_lp as native_allocate_lp, allocate_qp as native_allocate_qp,
-    Allocator as NativeAllocatorTrait, L2Allocator as NativeL2Allocator,
-    LInfinityAllocator as NativeLInfinityAllocator, LPAllocator as NativeLPAllocator,
-    QPAllocator as NativeQPAllocator, ALLOC_L2, ALLOC_LINFINITY, ALLOC_LP, ALLOC_QP,
+    allocate_lp as native_allocate_lp, allocate_qp as native_allocate_qp, check_combined_sizes,
+    check_l2_sizes, check_linfinity_sizes, Allocator as NativeAllocatorTrait,
+    L2Allocator as NativeL2Allocator, LInfinityAllocator as NativeLInfinityAllocator,
+    LPAllocator as NativeLPAllocator, QPAllocator as NativeQPAllocator, ALLOC_L2, ALLOC_LINFINITY,
+    ALLOC_LP, ALLOC_QP,
 };
 use super::attitude_controller::AttitudeController as NativeAttitudeController;
 use super::bcross::BCross as NativeBCross;
@@ -974,6 +975,8 @@ fn allocate_l2<'py>(
         .import("numpy")?
         .call_method1("asarray", (max_torque, "float64"))?
         .extract::<PyReadonlyArray1<f64>>()?;
+    check_l2_sizes(&ap, &np_m, u0_ro.as_slice()?, mt_ro.as_slice()?)
+        .map_err(PyValueError::new_err)?;
     Ok(native_allocate_l2(tc, &ap, &np_m, u0_ro.as_slice()?, mt_ro.as_slice()?).to_pyarray(py))
 }
 
@@ -999,6 +1002,8 @@ fn allocate_linfinity<'py>(
         .import("numpy")?
         .call_method1("asarray", (max_torque, "float64"))?
         .extract::<PyReadonlyArray1<f64>>()?;
+    check_linfinity_sizes(&ap, &nb, &np_m, u0_ro.as_slice()?, mt_ro.as_slice()?)
+        .map_err(PyValueError::new_err)?;
     Ok(
         native_allocate_linfinity(tc, &ap, &nb, &np_m, u0_ro.as_slice()?, mt_ro.as_slice()?)
             .to_pyarray(py),
@@ -1027,6 +1032,8 @@ fn allocate_lp<'py>(
         .import("numpy")?
         .call_method1("asarray", (mtq_max_dipole, "float64"))?
         .extract::<PyReadonlyArray1<f64>>()?;
+    check_combined_sizes(&arw, &amtq, rw_max_ro.as_slice()?, mtq_max_ro.as_slice()?)
+        .map_err(PyValueError::new_err)?;
     let (u_rw, u_mtq) = native_allocate_lp(
         tr,
         &arw,
@@ -1060,6 +1067,8 @@ fn allocate_qp<'py>(
         .import("numpy")?
         .call_method1("asarray", (mtq_max_dipole, "float64"))?
         .extract::<PyReadonlyArray1<f64>>()?;
+    check_combined_sizes(&arw, &amtq, rw_max_ro.as_slice()?, mtq_max_ro.as_slice()?)
+        .map_err(PyValueError::new_err)?;
     let (u_rw, u_mtq) = native_allocate_qp(
         tr,
         &arw,

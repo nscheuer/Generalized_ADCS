@@ -1,5 +1,6 @@
 #include "simulation_sampling.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
+#include "../../hardware/ADCS_subsystem/sensors/kernels.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include <iostream>
 #include <limits>
@@ -141,7 +142,8 @@ SimulationSampler::SimulationSampler(
           f != "goal_attitude" && f != "goal_rate" &&
           f != "feedforward_torque" && f != "feedforward_attitude" &&
           f != "feedforward_rate" && f != "reference_torque" &&
-          f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole") {
+          f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole" &&
+          f != "expected_reading_missing") {
         est_fields.insert(f);
       }
     }
@@ -158,6 +160,68 @@ SimulationSampler::SimulationSampler(
             ? est::AttitudeSequentialSRUKF::allocate_samples(1, est_fields)
             : est::AttitudeMEKF::allocate_samples(1, est_fields);
     scratch_.insert(diagnostics.begin(), diagnostics.end());
+    if (fields.count("expected_reading_missing")) {
+      for (const auto &device : devices_) {
+        if (device.code == 4 || device.code == 5)
+          expected_missing_.push_back(0.0);
+      }
+      scratch_["expected_reading_missing"] = Eigen::MatrixXd::Constant(
+          1, static_cast<Eigen::Index>(expected_missing_.size()),
+          std::numeric_limits<double>::quiet_NaN());
+    }
+  }
+}
+void SimulationSampler::count_missing_expected_readings(
+    const Eigen::Vector3d &pos, const Eigen::Vector3d &sun) {
+  namespace kernels = omni::hardware::sensors::kernels;
+  const Eigen::Vector4d &q = estimate_.quaternion;
+  Eigen::Matrix3d covariance;
+  if (ekf_) {
+    // The EKF carries a quaternion covariance; map it to the rotation error.
+    const Eigen::Vector3d v = q.tail<3>();
+    Eigen::Matrix3d cross;
+    cross << 0, -v[2], v[1], v[2], 0, -v[0], -v[1], v[0], 0;
+    Eigen::Matrix<double, 3, 4> jacobian;
+    jacobian.col(0) = -2.0 * v;
+    jacobian.rightCols<3>() =
+        2.0 * (q[0] * Eigen::Matrix3d::Identity() + cross);
+    covariance = jacobian * estimate_.covariance.topLeftCorner<4, 4>() *
+                 jacobian.transpose();
+  } else {
+    covariance = estimate_.covariance.topLeftCorner<3, 3>();
+  }
+  kernels::M attitude_covariance;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      attitude_covariance[i][j] = covariance(i, j);
+  bool sunlit = false;
+  bool sun_checked = false;
+  Eigen::MatrixXd &row = scratch_.at("expected_reading_missing");
+  Eigen::Index column = 0;
+  for (const auto &device : devices_) {
+    if (device.code != 4 && device.code != 5)
+      continue;
+    if (device.code == 4 && !sun_checked) {
+      sun_checked = true;
+      sunlit = runtime_.ephemeris &&
+               std::get<0>(omni::environment::eclipse_state(
+                   pos, sun + pos, runtime_.radius, 696340000.)) > 0;
+    }
+    const Eigen::Vector3d direction = device.code == 4 ? sun : -pos;
+    const bool expected = kernels::fine_direction_expected(
+        {direction[0], direction[1], direction[2]}, {q[0], q[1], q[2], q[3]},
+        {device.orientation[0], device.orientation[1], device.orientation[2],
+         device.orientation[3]},
+        {device.misalignment[0], device.misalignment[1],
+         device.misalignment[2], device.misalignment[3]},
+        {device.fov[0], device.fov[1]}, attitude_covariance,
+        EXPECTED_READING_MARGIN_SIGMA, device.enabled,
+        device.code == 5 || sunlit);
+    const bool arrived = readings_.segment<2>(device.offset).allFinite();
+    double &count = expected_missing_[static_cast<std::size_t>(column)];
+    count = expected && !arrived ? count + 1.0 : 0.0;
+    row(0, column) = count;
+    ++column;
   }
 }
 void SimulationSampler::allocate(Eigen::Index rows) {
@@ -258,7 +322,7 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
-          ukf_->kappa);
+          ukf_->kappa, ukf_->fine_sensor_underweighting);
     else if (batched_ukf_)
       est::AttitudeBatchedUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
@@ -268,7 +332,7 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialSRUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
-          srukf_->kappa);
+          srukf_->kappa, srukf_->fine_sensor_underweighting);
     else
       est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                        time - previous_time_, state, readings_,
@@ -276,6 +340,8 @@ void SimulationSampler::sample(const Vector &state, double time,
   } catch (const std::invalid_argument &e) {
     std::cerr << "WARNING: estimator update skipped (" << e.what() << ")\n";
   }
+  if (!expected_missing_.empty())
+    count_missing_expected_readings(pos, sun);
   previous_time_ = time;
 }
 void SimulationSampler::record(Eigen::Index row) {

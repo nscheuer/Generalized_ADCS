@@ -38,3 +38,26 @@ fn defaults_mutability_and_noise_bias_validation() {
         assert!(torquer.set_noise(-1.0).is_err());
     });
 }
+
+#[test]
+fn axis_is_the_unit_vector_and_zero_or_non_finite_is_rejected() {
+    // (0, -3, 4) has length 5; (2, 0, 0) points along +x.
+    let unit = magnetorquer_axis([0.0, -3.0, 4.0]).unwrap();
+    assert!(unit[0] == 0.0 && (unit[1] + 0.6).abs() <= 1e-16 && (unit[2] - 0.8).abs() <= 1e-16);
+    assert_eq!(magnetorquer_axis([2.0, 0.0, 0.0]), Ok([1.0, 0.0, 0.0]));
+    let message = Err("magnetorquer orientation must be a nonzero finite vector");
+    assert_eq!(magnetorquer_axis([0.0, 0.0, 0.0]), message);
+    assert_eq!(magnetorquer_axis([0.0, f64::NAN, 1.0]), message);
+    assert_eq!(magnetorquer_axis([f64::INFINITY, 0.0, 0.0]), message);
+}
+
+#[test]
+fn max_dipole_must_be_finite_and_positive() {
+    let torquer = |max_dipole: f64| {
+        MagnetorquerConfig::new([0.0; 3], [0.0, 0.0, 1.0], max_dipole, [0.0; 3], 0.0, 0.0, true)
+    };
+    assert_eq!(torquer(0.2).unwrap().max_dipole, 0.2);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(torquer(bad).unwrap_err(), "max_dipole must be finite and positive");
+    }
+}

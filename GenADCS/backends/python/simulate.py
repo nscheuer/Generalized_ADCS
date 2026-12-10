@@ -16,7 +16,9 @@ from .environment import Environment
 from .hardware import Satellite
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
+    expected_reading_width,
     prepare_sensors,
+    sensor_ticks,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
@@ -134,6 +136,15 @@ def simulate(
         and not isinstance(solver.propagator, CoupledRK4Propagator)
         else resultsformat.N
     )
+    # The OBC state machine ticks every obc.N steps, which DOP853 only reaches
+    # if they are stops too. The ADCS state machine ticks with the sensors.
+    if (
+        not separate
+        and not isinstance(solver.propagator, CoupledRK4Propagator)
+        and satellite.obc is not None
+        and satellite.obc.state_machine is not None
+    ):
+        record_every = math.gcd(record_every, satellite.obc.N)
     diagnostic_names = (
         "estimated_attitude",
         "estimated_rate",
@@ -146,6 +157,7 @@ def simulate(
         "measurement_residual",
         "kalman_gain",
         "estimated_covariance",
+        "expected_reading_missing",
     )
     estimator_flags = sum(
         1 << i
@@ -202,6 +214,7 @@ def simulate(
     config = prepare_sensors(satellite.adcs.sensors, environment)
     counts, starts = config[-2:]
     sensor_rows: dict[str, np.ndarray] = {}
+    ticks = sensor_ticks(times_s, dt, sensor_every)
     for kind, name in enumerate(SENSOR_NAMES):
         width = counts[kind]
         for suffix, source in (
@@ -210,12 +223,8 @@ def simulate(
         ):
             values = np.full((len(times_s), width), np.nan)
             if source is not None:
-                for row, time in enumerate(times_s):
-                    tick = round(time / (dt * sensor_every))
-                    if (
-                        tick < source.shape[0]
-                        and abs(time - tick * dt * sensor_every) < 1e-9
-                    ):
+                for row, tick in enumerate(ticks):
+                    if 0 <= tick < source.shape[0]:
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
     if satellite.adcs.estimator is not None:
@@ -240,8 +249,10 @@ def simulate(
             cov_start = 96 + n_aug
             cov_stop = cov_start + satellite.adcs.estimator.covariance.size
         else:
-            cov_start = 7
-            cov_stop = 7 + satellite.adcs.estimator.covariance.size
+            # The 7x7 EKF covariance does not fit before the diagnostics at
+            # column 43, so the propagators store it after them.
+            cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
+            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
@@ -254,6 +265,12 @@ def simulate(
             ("normalized_estimation_error_squared", 56, 57),
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
+            # One column per fine Sun or Earth sensor, after everything else.
+            (
+                "expected_reading_missing",
+                estimates.shape[1] - expected_reading_width(config),
+                estimates.shape[1],
+            ),
         ]
         if is_augmented:
             n_bias = int(aug_meta[0])
@@ -271,12 +288,8 @@ def simulate(
             if not getattr(resultsformat, name, False):
                 continue
             values = np.full((len(times_s), stop - start), np.nan)
-            for row, time in enumerate(times_s):
-                tick = round(time / (dt * sensor_every))
-                if (
-                    tick < estimates.shape[0]
-                    and abs(time - tick * dt * sensor_every) < 1e-9
-                ):
+            for row, tick in enumerate(ticks):
+                if 0 <= tick < estimates.shape[0]:
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
     sm_idx = -4 if ctrl_log_flags else -1

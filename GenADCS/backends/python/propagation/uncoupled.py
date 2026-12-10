@@ -34,12 +34,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     sync_actuator_enable,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     attitude_references,
+    count_missing_expected_readings,
+    expected_reading_width,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
@@ -267,9 +270,22 @@ def _init_uncoupled_step0(
                 estimates[0, 4:7] = estimate_w
             if estimator_flags & 1024:
                 if estimator_kind == 2:
-                    estimates[0, 7:56] = estimate_p.ravel()
+                    estimates[0, 96:145] = estimate_p.ravel()
                 else:
                     estimates[0, 7:43] = estimate_p.ravel()
+        if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+            count_missing_expected_readings(
+                estimator_kind,
+                estimate_q,
+                estimate_p,
+                reading[0],
+                y[7:10],
+                initial_jd,
+                runtime,
+                sensor_config,
+                estimates,
+                0,
+            )
         if ctrl_rt.enabled:
             # Command the first ADCS period from the t=0 state, as the
             # coupled propagators do; the loop only re-runs control on ticks.
@@ -597,9 +613,22 @@ def _simulate_uncoupled_loop(
                     estimates[index, 4:7] = estimate_w
                 if estimator_flags & 1024:
                     if estimator_kind == 2:
-                        estimates[index, 7:56] = estimate_p.ravel()
+                        estimates[index, 96:145] = estimate_p.ravel()
                     else:
                         estimates[index, 7:43] = estimate_p.ravel()
+            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                count_missing_expected_readings(
+                    estimator_kind,
+                    estimate_q,
+                    estimate_p,
+                    reading[index],
+                    y[7:10],
+                    initial_jd + completed * dt / SECONDS_PER_DAY,
+                    runtime,
+                    sensor_config,
+                    estimates,
+                    index,
+                )
             if ctrl_rt.enabled:
                 ctrl_idx = (
                     adcs_sm_runtime.mode_default_controller[active_adcs_mode]
@@ -631,7 +660,7 @@ def _simulate_uncoupled_loop(
                     w_g = np.full(3, np.nan, dtype=np.float64)
                 ctrl_q = estimate_q if estimator_kind else y[0:4]
                 ctrl_w = estimate_w if estimator_kind else y[4:7]
-                last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
+                ff_t, ff_q, ff_w, ref_t = step_controller(
                     ctrl_idx,
                     dt * sensor_every,
                     ctrl_q,
@@ -646,6 +675,10 @@ def _simulate_uncoupled_loop(
                     runtime.wheel_commands,
                     runtime.dipole_commands,
                 )
+                last_ff_torque[:] = ff_t
+                last_ff_q[:] = ff_q
+                last_ff_w[:] = ff_w
+                last_ref_torque[:] = ref_t
         if completed % record_every == 0:
             rec_idx = completed // record_every
             output[rec_idx] = y
@@ -847,8 +880,14 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
-    cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
+    cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
     estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
+    if estimator_flags & EXPECTED_READING_FLAG:
+        # One more column per fine Sun or Earth sensor, after everything else.
+        expected_columns = np.full(
+            (sensor_rows, expected_reading_width(sensor_config)), np.nan
+        )
+        estimates = np.hstack((estimates, expected_columns))
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
     default_ctrl_idx = ctrl_table.register(satellite.adcs.controller)

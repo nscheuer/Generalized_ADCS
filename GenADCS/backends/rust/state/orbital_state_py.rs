@@ -1,4 +1,5 @@
 use crate::attitude_state_py::{array, vector3};
+use crate::orbital_state::BodyPositionError;
 use crate::state_types::{KeplerianElements, Vector3};
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
@@ -12,6 +13,7 @@ pub struct OrbitalState {
     pub ephemeris: Option<Py<PyAny>>,
     pub keplerian_elements: Option<KeplerianElements>,
     body_positions: HashMap<String, Py<PyAny>>,
+    body_positions_source: Option<(f64, Option<Py<PyAny>>)>,
 }
 
 #[pymethods]
@@ -129,6 +131,17 @@ impl OrbitalState {
             body.get_type().str()?.to_str()?,
             body.str()?.to_str()?
         );
+        let current = self.body_positions_source.as_ref().map_or(false, |(jd, source)| {
+            *jd == self.julian_date
+                && source.as_ref().map(|v| v.as_ptr()) == self.ephemeris.as_ref().map(|v| v.as_ptr())
+        });
+        if !current {
+            self.body_positions.clear();
+            self.body_positions_source = Some((
+                self.julian_date,
+                self.ephemeris.as_ref().map(|v| v.clone_ref(py)),
+            ));
+        }
         if let Some(value) = self.body_positions.get(&key) {
             return Ok(value.clone_ref(py).into_py(py));
         }
@@ -146,10 +159,17 @@ impl OrbitalState {
         } else {
             body.extract::<i32>()?
         };
-        let result = ephemeris
-            .as_ref(py)
-            .call_method1("position", (body_id, self.julian_date))?
-            .into_py(py);
+        let position = self
+            .core()
+            .body_position(body_id, |id, tdb_jd| {
+                let value = ephemeris.as_ref(py).call_method1("position", (id, tdb_jd))?;
+                vector3(py, value, "body position")
+            })
+            .map_err(|error| match error {
+                BodyPositionError::Epoch(message) => PyValueError::new_err(message),
+                BodyPositionError::Ephemeris(error) => error,
+            })?;
+        let result = array(py, position)?;
         self.body_positions.insert(key, result.clone_ref(py));
         Ok(result)
     }
@@ -221,14 +241,17 @@ impl OrbitalState {
 }
 
 impl OrbitalState {
-    fn cartesian_vectors(&self) -> PyResult<(Vector3, Vector3)> {
-        let core = crate::orbital_state::OrbitalState {
+    fn core(&self) -> crate::orbital_state::OrbitalState {
+        crate::orbital_state::OrbitalState {
             position: self.position,
             velocity: self.velocity,
             julian_date: self.julian_date,
             keplerian_elements: self.keplerian_elements,
-        };
-        core.cartesian().map_err(PyValueError::new_err)
+        }
+    }
+
+    fn cartesian_vectors(&self) -> PyResult<(Vector3, Vector3)> {
+        self.core().cartesian().map_err(PyValueError::new_err)
     }
 
     fn build(
@@ -253,6 +276,7 @@ impl OrbitalState {
             ephemeris,
             keplerian_elements: core.keplerian_elements,
             body_positions: HashMap::new(),
+            body_positions_source: None,
         })
     }
 }

@@ -46,10 +46,13 @@ pub(super) fn integrate_uncoupled_native(
         progress_chunk_steps,
         record_every,
         poll,
-        |_, _, _, _| Ok(()),
+        |_, _, _, _, _| Ok(()),
     )
 }
 
+/// The observer gets the elapsed time, the state, whether the row is recorded,
+/// and the whole number of `dt` steps completed (`None` on a `tf` remainder
+/// step that ends off the step grid).
 pub(super) fn integrate_uncoupled_observed(
     mut y: Vec<f64>,
     jd: f64,
@@ -61,7 +64,7 @@ pub(super) fn integrate_uncoupled_observed(
     progress_chunk_steps: usize,
     record_every: usize,
     mut poll: impl FnMut() -> bool,
-    mut observe: impl FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+    mut observe: impl FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<(), String>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     require_two_body_orbit(runtime)?;
     runtime.validate()?;
@@ -99,7 +102,7 @@ pub(super) fn integrate_uncoupled_observed(
         remainder = 0.0;
     }
     let total = full + usize::from(remainder > 0.0);
-    observe(0.0, &y, true, runtime)?;
+    observe(0.0, &y, true, Some(0), runtime)?;
     let mut times = vec![0.0];
     let mut states = vec![y.clone()];
     let mut bar = if progress {
@@ -164,7 +167,8 @@ pub(super) fn integrate_uncoupled_observed(
         } else {
             (completed as f64 * dt).min(tf)
         };
-        observe(t_now, &y, recorded, runtime)?;
+        let step = (row < full).then_some(completed);
+        observe(t_now, &y, recorded, step, runtime)?;
         if recorded {
             times.push(t_now);
             states.push(y.clone());

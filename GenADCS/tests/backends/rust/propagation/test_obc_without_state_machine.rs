@@ -114,7 +114,7 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
     for t in [0.0, dt_obc] {
         ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true);
         ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
-        ctx.record(true);
+        ctx.record(t, &y);
     }
 
     assert!(!ctx.has_obc);

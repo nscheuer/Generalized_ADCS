@@ -48,6 +48,22 @@ bool fine_direction_available(const V &sun, const Q &attitude,
                               const Q &orientation, const Q &misalignment,
                               const std::array<double, 2> &fov, bool enabled,
                               bool visible);
+// One-sigma spread of the two predicted angles, to first order.
+// attitude_covariance is the 3x3 covariance of the body-frame rotation vector
+// error of attitude in rad^2.
+std::array<double, 2> fine_direction_angle_sigma(const V &direction,
+                                                 const Q &attitude,
+                                                 const Q &orientation,
+                                                 const Q &misalignment,
+                                                 const M &attitude_covariance);
+// Whether the estimate puts the target inside the FOV by margin_sigma sigma.
+// When this is true and the sensor returns no reading, the silence
+// contradicts the estimate.
+bool fine_direction_expected(const V &direction, const Q &attitude,
+                             const Q &orientation, const Q &misalignment,
+                             const std::array<double, 2> &fov,
+                             const M &attitude_covariance, double margin_sigma,
+                             bool enabled, bool visible);
 std::array<std::array<double, 3>, 2>
 fine_sun_attitude_jacobian(const V &sun, const Q &attitude,
                            const Q &orientation, const Q &misalignment,

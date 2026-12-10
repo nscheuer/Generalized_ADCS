@@ -28,6 +28,7 @@ std::set<std::string> validate_record(std::set<std::string> record) {
       "normalized_estimation_error_squared",
       "measurement_residual",
       "kalman_gain",
+      "expected_reading_missing",
       "estimated_sensor_biases",
       "estimated_inertia",
       "estimated_residual_dipole",

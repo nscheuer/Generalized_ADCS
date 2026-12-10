@@ -47,3 +47,43 @@ fn constructor_fields_defaults_and_noise_bias_validation() {
         assert_eq!(wheel.max_torque, 0.3);
     });
 }
+
+#[test]
+fn axis_is_the_unit_vector_and_zero_or_non_finite_is_rejected() {
+    // (3, 0, 4) has length 5; (0, 0, 2) and (0, -0.25, 0) lie on body axes.
+    let unit = reaction_wheel_axis([3.0, 0.0, 4.0]).unwrap();
+    assert!((unit[0] - 0.6).abs() <= 1e-16 && unit[1] == 0.0 && (unit[2] - 0.8).abs() <= 1e-16);
+    assert_eq!(reaction_wheel_axis([0.0, 0.0, 2.0]), Ok([0.0, 0.0, 1.0]));
+    assert_eq!(reaction_wheel_axis([0.0, -0.25, 0.0]), Ok([0.0, -1.0, 0.0]));
+    let message = Err("reaction wheel orientation must be a nonzero finite vector");
+    assert_eq!(reaction_wheel_axis([0.0, 0.0, 0.0]), message);
+    assert_eq!(reaction_wheel_axis([0.0, f64::NAN, 1.0]), message);
+    assert_eq!(reaction_wheel_axis([f64::INFINITY, 0.0, 0.0]), message);
+}
+
+#[test]
+fn rotor_inertia_and_limits_must_be_finite_and_positive() {
+    let wheel = |inertia: f64, torque: f64, momentum: f64| {
+        ReactionWheelData::new(
+            vec![0.0; 3],
+            vec![0.0, 0.0, 2.0],
+            inertia,
+            torque,
+            momentum,
+            vec![0.0; 3],
+            0.0,
+            0.0,
+            true,
+        )
+    };
+    // The stored orientation is the vector the caller gave.
+    assert_eq!(wheel(0.04, 0.2, 5.0).unwrap().orientation, vec![0.0, 0.0, 2.0]);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            wheel(bad, 0.2, 5.0).unwrap_err(),
+            "rotational_inertia must be finite and positive"
+        );
+        assert_eq!(wheel(0.04, bad, 5.0).unwrap_err(), "max_torque must be finite and positive");
+        assert_eq!(wheel(0.04, 0.2, bad).unwrap_err(), "max_momentum must be finite and positive");
+    }
+}
