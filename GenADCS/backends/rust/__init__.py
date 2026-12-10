@@ -1,9 +1,22 @@
 """Rust-backed ADCS Omni components."""
 
-__all__ = ["MonteCarloResult", "ResultsFormat", "SimulationResult", "simulate", "simulate_constellation"]
+__all__ = [
+    "MCConfig",
+    "MonteCarloConfig",
+    "MonteCarloResult",
+    "ResultsFormat",
+    "SimulationResult",
+    "simulate",
+    "simulate_constellation",
+    "simulate_mc",
+]
 
 
 def __getattr__(name):
+    if name in ("MCConfig", "MonteCarloConfig", "simulate_mc"):
+        from importlib import import_module
+        mod = import_module("GenADCS.backends.shared.montecarlo")
+        return getattr(mod, name)
     if name == "simulate_constellation":
         from importlib import import_module
         mod = import_module(".simulate_constellation", __name__)
