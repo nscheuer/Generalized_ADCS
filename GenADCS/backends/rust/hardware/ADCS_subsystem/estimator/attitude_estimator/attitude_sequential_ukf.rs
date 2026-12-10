@@ -20,6 +20,10 @@ pub struct AttitudeSequentialUKF {
     pub alpha: f64,
     pub beta: f64,
     pub kappa: f64,
+    /// `true`: a fine Sun/Earth update adds to its noise covariance `R` the
+    /// covariance of the angle curvature the sigma points miss, computed from
+    /// the prior by `second_order_noise`. No tuning parameter. Default `false`.
+    pub fine_sensor_underweighting: bool,
 }
 
 impl AttitudeSequentialUKF {
@@ -37,7 +41,14 @@ impl AttitudeSequentialUKF {
             alpha,
             beta,
             kappa,
+            fine_sensor_underweighting: false,
         })
+    }
+
+    /// Same estimator with the fine-sensor underweighting switched on or off.
+    pub fn with_fine_sensor_underweighting(mut self, enabled: bool) -> Self {
+        self.fine_sensor_underweighting = enabled;
+        self
     }
 
     pub fn ukf_params(&self) -> [f64; 3] {
@@ -60,6 +71,84 @@ pub(crate) fn validate_ukf_params(alpha: f64, beta: f64, kappa: f64) -> Result<f
         return Err("alpha and kappa must give a positive UKF scale");
     }
     Ok(scale)
+}
+
+/// Covariance of the fine-sensor angle curvature the sigma points miss
+/// (measurement underweighting by the second-order term; Zanetti, DeMars and
+/// Bishop, "Underweighting Nonlinear Measurements", JGCD 33(5), 2010).
+///
+/// To second order in the attitude error `e` the angles are
+/// `h + H e + (1/2) e^T H_a e`, and for a Gaussian prior `P = C C^T` the last
+/// term has covariance `B_ab = (1/2) tr(H_a P H_b P) = (1/2) sum_ij M_a,ij M_b,ij`
+/// with `M_a = C^T H_a C`. The sigma points `+-gamma c_i` move along one column
+/// of `C` at a time, so the second-order part of their spread `P_zz` is
+/// `(gamma^2 / 4) sum_i M_a,ii M_b,ii + ((beta - alpha^2) / 4) t_a t_b` with
+/// `t_a = tr(M_a)`: the `i = j` terms and a trace term, and none of the
+/// `i != j` terms. Only those are added: `sum_{i<j} M_a,ij M_b,ij`.
+///
+/// With the defaults (`gamma^2 = 6`, `beta - alpha^2 = 1`) the sigma points
+/// hold `1.5 sum_i M_ii^2 + 0.25 t^2` where a Gaussian prior gives
+/// `0.5 sum_i M_ii^2`, so the total is conservative (above the Gaussian
+/// value). For a small `alpha`, which includes a wide prior whose spread the
+/// chart limit shrinks, the `i = j` weight goes to zero and only the trace
+/// term `(beta / 4) t_a t_b` is left: covering the `i = j` terms then relies
+/// on `beta = 2`.
+///
+/// `gamma^2 M_ij` is the four-point second difference of the angles at
+/// `(+-gamma c_i +- gamma c_j) / 2`, half-way between sigma points. The sigma
+/// offsets `gamma c_i` are the attitude part of `dx_pts` and `gamma^2` is
+/// `0.5 / w_m[1]`. The term scales with the fourth power of the prior width and
+/// never reaches exactly zero: for a 1 mrad sensor it is about as large as `R`
+/// at a 0.05 rad prior and below 1% of `R` under about 0.01 rad (a few percent
+/// for a target near the edge of the field of view).
+/// Returns `None` if an angle is not finite. A reference error from
+/// `direction_prediction_ungated` cannot occur first here: the caller's sigma
+/// point loop has already evaluated the same sensor and returned it.
+pub(crate) fn second_order_noise(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    dx_pts: &[[f64; 6]; SIGMA_COUNT],
+    w_m: &[f64; SIGMA_COUNT],
+    z_center: [f64; 3],
+) -> Result<Option<[[f64; 2]; 2]>, &'static str> {
+    let mut extra = [[0.0; 2]; 2];
+    for a in 0..COVARIANCE_SIZE {
+        let u = [dx_pts[1 + a][0], dx_pts[1 + a][1], dx_pts[1 + a][2]];
+        if u == [0.0; 3] {
+            continue;
+        }
+        for b in (a + 1)..COVARIANCE_SIZE {
+            let v = [dx_pts[1 + b][0], dx_pts[1 + b][1], dx_pts[1 + b][2]];
+            if v == [0.0; 3] {
+                continue;
+            }
+            let mut diff = [0.0; 2];
+            for corner in 0..4 {
+                let su = if corner < 2 { 0.5 } else { -0.5 };
+                let sv = if corner % 2 == 0 { 0.5 } else { -0.5 };
+                let offset = [su * u[0] + sv * v[0], su * u[1] + sv * v[1], su * u[2] + sv * v[2]];
+                let (_, z) =
+                    direction_prediction_ungated(config, index, normalize(mul(rotation_to_q(offset), q)))?;
+                for j in 0..2 {
+                    diff[j] += 4.0 * su * sv * wrap_angle(z[j] - z_center[j]);
+                }
+            }
+            for j in 0..2 {
+                diff[j] *= 2.0 * w_m[1];
+            }
+            for j in 0..2 {
+                for k in 0..2 {
+                    extra[j][k] += diff[j] * diff[k];
+                }
+            }
+        }
+    }
+    if extra.iter().flatten().all(|x| x.is_finite()) {
+        Ok(Some(extra))
+    } else {
+        Ok(None)
+    }
 }
 
 fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_COUNT], [f64; SIGMA_COUNT]), &'static str> {
@@ -568,6 +657,7 @@ fn step_impl(
     alpha: f64,
     beta: f64,
     kappa: f64,
+    fine_sensor_underweighting: bool,
     mut diagnostics: Option<&mut [f64; 96]>,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let (mut q, mut w, mut p) = predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?;
@@ -595,7 +685,7 @@ fn step_impl(
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
         let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
-        let r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
+        let mut r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
 
         if kind == 0 {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
@@ -709,6 +799,16 @@ fn step_impl(
                     }
                     residual[a] = wrap_angle(observed[a] - z_mean[a]);
                 }
+                if fine_sensor_underweighting {
+                    let Some(extra) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {
+                        continue;
+                    };
+                    for j in 0..2 {
+                        for k in 0..2 {
+                            r[j][k] += extra[j][k];
+                        }
+                    }
+                }
             } else {
                 let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
@@ -765,6 +865,7 @@ fn step_impl(
 }
 
 /// Predict and process valid attitude sensor readings from prepared sensor rows.
+/// The fine-sensor underweighting is off.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
@@ -778,6 +879,36 @@ pub fn step(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    step_with_underweighting(
+        q,
+        w,
+        p,
+        acceleration_psd,
+        dt,
+        readings,
+        config,
+        alpha,
+        beta,
+        kappa,
+        false,
+    )
+}
+
+/// `step` with the fine-sensor underweighting switched on or off.
+#[allow(clippy::too_many_arguments)]
+pub fn step_with_underweighting(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    fine_sensor_underweighting: bool,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     step_impl(
         q,
         w,
@@ -789,6 +920,7 @@ pub fn step(
         alpha,
         beta,
         kappa,
+        fine_sensor_underweighting,
         None,
     )
 }
@@ -815,6 +947,7 @@ pub fn step_diagnostics(
         state.alpha,
         state.beta,
         state.kappa,
+        state.fine_sensor_underweighting,
         Some(&mut out),
     )?;
 

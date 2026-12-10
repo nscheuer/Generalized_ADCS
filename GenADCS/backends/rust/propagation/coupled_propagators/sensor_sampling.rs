@@ -228,7 +228,8 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -270,7 +271,8 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
@@ -600,7 +602,8 @@ pub fn sample_sensors(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -642,7 +645,8 @@ pub fn sample_sensors(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(

@@ -322,7 +322,7 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
-          ukf_->kappa);
+          ukf_->kappa, ukf_->fine_sensor_underweighting);
     else if (batched_ukf_)
       est::AttitudeBatchedUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
@@ -332,7 +332,7 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialSRUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
-          srukf_->kappa);
+          srukf_->kappa, srukf_->fine_sensor_underweighting);
     else
       est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                        time - previous_time_, state, readings_,
