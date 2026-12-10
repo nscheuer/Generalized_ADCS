@@ -24,7 +24,7 @@ _DIAGNOSTIC_FIELDS = (
     "estimated_residual_dipole", "estimated_external_torque",
     "measurement_innovation", "measurement_innovation_covariance",
     "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain",
+    "measurement_residual", "kalman_gain", "expected_reading_missing",
     "obc_mode", "adcs_mode", "adcs_goal",
     "goal_attitude", "goal_rate",
     "feedforward_torque", "feedforward_attitude", "feedforward_rate",

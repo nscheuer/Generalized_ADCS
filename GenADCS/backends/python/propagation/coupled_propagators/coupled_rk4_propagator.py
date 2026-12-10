@@ -25,12 +25,15 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     quaternion_to_dcm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     attitude_references,
+    count_missing_expected_readings,
+    expected_reading_width,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.propagation._control_loop import (
@@ -265,6 +268,19 @@ def _integrate_chunk(
                         estimates[index, 96:145] = estimate_p.ravel()
                     else:
                         estimates[index, 7:43] = estimate_p.ravel()
+            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                count_missing_expected_readings(
+                    estimator_kind,
+                    estimate_q,
+                    estimate_p,
+                    reading[index],
+                    y[7:10],
+                    initial_jd + completed * dt / SECONDS_PER_DAY,
+                    p,
+                    sensor_config,
+                    estimates,
+                    index,
+                )
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = (
             adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
@@ -478,6 +494,12 @@ class CoupledRK4Propagator:
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
         cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
         estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
+        if estimator_flags & EXPECTED_READING_FLAG:
+            # One more column per fine Sun or Earth sensor, after everything else.
+            expected_columns = np.full(
+                (sensor_rows, expected_reading_width(sensor_config)), np.nan
+            )
+            estimates = np.hstack((estimates, expected_columns))
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -632,6 +654,19 @@ class CoupledRK4Propagator:
                         estimates[0, 96:145] = estimate_p.ravel()
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
+            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                count_missing_expected_readings(
+                    estimator_kind,
+                    estimate_q,
+                    estimate_p,
+                    reading[0],
+                    y[7:10],
+                    state.orbit.julian_date,
+                    runtime,
+                    sensor_config,
+                    estimates,
+                    0,
+                )
             if ctrl_rt.enabled:
                 cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
                 (

@@ -21,12 +21,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     update_estimator,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     attitude_references,
+    count_missing_expected_readings,
+    expected_reading_width,
 )
 from GenADCS.backends.python.state import State
 
@@ -439,6 +442,21 @@ def _integrate_adaptive_chunk(
                                     estimates[sensor_index, 96:145] = estimate_p.ravel()
                                 else:
                                     estimates[sensor_index, 7:43] = estimate_p.ravel()
+                        if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                            assert estimate_q is not None and estimate_p is not None
+                            assert estimates is not None
+                            count_missing_expected_readings(
+                                estimator_kind,
+                                estimate_q,
+                                estimate_p,
+                                reading[sensor_index],
+                                y[7:10],
+                                initial_jd + t / SECONDS_PER_DAY,
+                                p,
+                                sensor_config,
+                                estimates,
+                                sensor_index,
+                            )
                 obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
                 adcs_sm_interval = (
                     dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
@@ -682,6 +700,12 @@ class CoupledDOP853Propagator:
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
         cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
         estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
+        if estimator_flags & EXPECTED_READING_FLAG:
+            # One more column per fine Sun or Earth sensor, after everything else.
+            expected_columns = np.full(
+                (sensor_rows, expected_reading_width(sensor_config)), np.nan
+            )
+            estimates = np.hstack((estimates, expected_columns))
         if sensor_every:
             sample_sensors(
                 y,
@@ -759,6 +783,19 @@ class CoupledDOP853Propagator:
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
 
+            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                count_missing_expected_readings(
+                    estimator_kind,
+                    estimate_q,
+                    estimate_p,
+                    reading[0],
+                    y[7:10],
+                    state.orbit.julian_date,
+                    p,
+                    sensor_config,
+                    estimates,
+                    0,
+                )
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )

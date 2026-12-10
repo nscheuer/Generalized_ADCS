@@ -2,6 +2,8 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 namespace omni::hardware::sensors::kernels {
 namespace {
 V finish(V value, const V &bias, const M &noise_cholesky, double saturation,
@@ -225,6 +227,57 @@ bool fine_direction_available(const V &sun, const Q &attitude,
       sun, attitude, orientation, misalignment, {{0, 0}},
       {{{{0, 0}}, {{0, 0}}}}, false, false, nullptr);
   return std::abs(angles[0]) <= fov[0] && std::abs(angles[1]) <= fov[1];
+}
+std::array<double, 2> fine_direction_angle_sigma(const V &direction,
+                                                 const Q &attitude,
+                                                 const Q &orientation,
+                                                 const Q &misalignment,
+                                                 const M &attitude_covariance) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  V s = rotate_inertial_to_sensor(direction, attitude, orientation,
+                                  misalignment);
+  const double norm = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+  if (norm == 0.0) {
+    return {{nan, nan}};
+  }
+  for (double &component : s) {
+    component /= norm;
+  }
+  // A body-frame rotation error e moves the sensor-frame direction by
+  // s x (C e).
+  const M moved = multiply(
+      skew(s), quaternion_matrix(multiply(misalignment, orientation)));
+  const double xden = s[0] * s[0] + s[2] * s[2];
+  const double yden = s[1] * s[1] + s[2] * s[2];
+  std::array<double, 2> sigma{};
+  for (int axis = 0; axis < 2; ++axis) {
+    const double den = axis == 0 ? xden : yden;
+    V row{};
+    for (int j = 0; j < 3; ++j) {
+      row[j] = (s[2] * moved[axis][j] - s[axis] * moved[2][j]) / den;
+    }
+    const V weighted = multiply(attitude_covariance, row);
+    const double variance =
+        row[0] * weighted[0] + row[1] * weighted[1] + row[2] * weighted[2];
+    sigma[axis] = std::sqrt(std::max(variance, 0.0));
+  }
+  return sigma;
+}
+bool fine_direction_expected(const V &direction, const Q &attitude,
+                             const Q &orientation, const Q &misalignment,
+                             const std::array<double, 2> &fov,
+                             const M &attitude_covariance, double margin_sigma,
+                             bool enabled, bool visible) {
+  if (!enabled || !visible) {
+    return false;
+  }
+  const auto angles = fine_direction_measurement(
+      direction, attitude, orientation, misalignment, {{0, 0}},
+      {{{{0, 0}}, {{0, 0}}}}, false, false, nullptr);
+  const auto sigma = fine_direction_angle_sigma(
+      direction, attitude, orientation, misalignment, attitude_covariance);
+  return std::abs(angles[0]) + margin_sigma * sigma[0] <= fov[0] &&
+         std::abs(angles[1]) + margin_sigma * sigma[1] <= fov[1];
 }
 namespace {
 using J = std::array<std::array<double, 3>, 2>;

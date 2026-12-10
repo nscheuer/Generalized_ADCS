@@ -119,6 +119,9 @@ mod test_uncoupled;
 #[path = "../../../../tests/backends/rust/propagation/test_sensor_sampling_bias.rs"]
 mod test_sensor_sampling_bias;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_expected_reading_missing.rs"]
+mod test_expected_reading_missing;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
 mod test_control_loop;
 #[cfg(test)]
