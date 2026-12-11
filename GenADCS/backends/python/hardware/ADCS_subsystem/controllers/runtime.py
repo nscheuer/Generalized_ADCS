@@ -10,12 +10,15 @@ from numba import njit
 
 from .attitude_controller import AttitudeController
 from .attitude_controller import step as attitude_step
+from .bcross import BCross
 from .bcross import step as bcross_step
+from .bdot import BDot
 from .bdot import step as bdot_step
 from .controller import (
     CTRL_ATTITUDE,
     CTRL_BCROSS,
     CTRL_BDOT,
+    CTRL_CUSTOM,
     CTRL_LOVERA,
     CTRL_MAGSPIN,
     CTRL_NONE,
@@ -23,6 +26,7 @@ from .controller import (
     Controller,
     NoController,
 )
+from .custom import CustomController, CustomRuntime, prepare_custom, step_custom
 from .lovera import Lovera
 from .lovera import step as lovera_step
 from .magspin import MagSpin
@@ -36,6 +40,9 @@ if TYPE_CHECKING:
     )
 
 _CTRL_PARAM_WIDTH = 8
+_BUILTINS = {
+    cls.kind: cls for cls in (NoController, BDot, BCross, Lovera, Wisniewski, MagSpin, AttitudeController)
+}
 
 
 class ControllerTable:
@@ -49,13 +56,24 @@ class ControllerTable:
         self.objects: list[Controller] = [NoController()]
 
     def register(self, controller: Controller | None) -> int:
-        if controller is None or isinstance(controller, NoController):
+        if controller is None:
             return 0
         if not isinstance(controller, Controller):
             raise TypeError(f"unsupported controller: {type(controller).__name__}")
-        p = np.zeros(_CTRL_PARAM_WIDTH, dtype=np.float64)
-        raw = controller.to_params()
-        p[: raw.size] = raw
+        if isinstance(controller, CustomController):
+            if controller.kind != CTRL_CUSTOM:
+                raise TypeError("CustomController subclasses must keep the custom controller kind")
+        else:
+            builtin = _BUILTINS.get(getattr(controller, "kind", None))
+            if (
+                builtin is None
+                or not isinstance(controller, builtin)
+                or getattr(controller, "kernel", None) is not getattr(builtin, "kernel", None)
+            ):
+                raise TypeError("Use CustomController(kernel) to supply a custom control law")
+            if isinstance(controller, NoController):
+                return 0
+        p = controller.to_params()
         if isinstance(controller, AttitudeController):
             kp_mat, kd_mat = controller.feedback.to_matrices()
         elif isinstance(controller, (Lovera, Wisniewski)):
@@ -92,6 +110,7 @@ class ControllerRuntime(NamedTuple):
     null_proj: np.ndarray
     total_inertia: np.ndarray
     bus_inertia: np.ndarray
+    custom: CustomRuntime
 
 
 @njit(cache=True)
@@ -199,10 +218,15 @@ def prepare_controllers(
         else t_iner
     )
 
+    width = max(p.size for p in table.params)
+    params = np.zeros((len(table.params), width), dtype=np.float64)
+    for i, values in enumerate(table.params):
+        params[i, :values.size] = values
+
     return ControllerRuntime(
         enabled=enabled,
         kinds=np.asarray(table.kinds, dtype=np.int64),
-        params=np.vstack(table.params),
+        params=params,
         kp=np.stack(table.kp),
         kd=np.stack(table.kd),
         mtq_axes=m_axes,
@@ -216,12 +240,14 @@ def prepare_controllers(
         null_proj=null_proj,
         total_inertia=t_iner,
         bus_inertia=b_iner,
+        custom=prepare_custom(table.objects),
     )
 
 
-def init_controller_work() -> np.ndarray:
-    """Allocate mutable controller state ``[prev_b(3), has_prev_b]``."""
-    return np.zeros(4, dtype=np.float64)
+def init_controller_work(runtime: ControllerRuntime | None = None) -> np.ndarray:
+    """Reserve B-dot's four entries or enough space for the largest custom law."""
+    size = 4 if runtime is None else max(4, int(runtime.custom.state_sizes.max()))
+    return np.zeros(size, dtype=np.float64)
 
 
 @njit(cache=True)
@@ -314,11 +340,19 @@ def step_controller(
     ctrl_work: np.ndarray,
     wheel_commands: np.ndarray,
     dipole_commands: np.ndarray,
+    time_s: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Dispatch to the compiled control law for ``ctrl_idx``."""
     kind = ctrl_rt.kinds[ctrl_idx]
     nan_q = np.full(4, np.nan, dtype=np.float64)
     nan_3 = np.full(3, np.nan, dtype=np.float64)
+
+    if kind == CTRL_CUSTOM:
+        step_custom(
+            ctrl_idx, time_s, dt_ctrl, q, omega, q_goal, w_goal, wheel_momenta,
+            readings, sensor_config[9], ctrl_rt, ctrl_work, wheel_commands, dipole_commands,
+        )
+        return nan_3, nan_q, nan_3, nan_3
 
     if kind == CTRL_NONE:
         for i in range(dipole_commands.size):
