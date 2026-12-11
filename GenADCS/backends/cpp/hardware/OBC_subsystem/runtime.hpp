@@ -16,7 +16,12 @@
 namespace omni::hardware::obc {
 
 inline constexpr int FDIR_ANGULAR_RATE = 1;
+inline constexpr int FDIR_WHEEL_SAT = 2;
+inline constexpr int FDIR_ACE = 3;
+inline constexpr int FDIR_COV = 4;
 inline constexpr double OMEGA_EARTH = 7.2921159e-5;
+inline constexpr double R_EARTH_M = 6378137.0;
+inline constexpr std::size_t OBC_WORK_BASE = 6;
 
 inline constexpr int COND_AND = 1;
 inline constexpr int COND_OR = 2;
@@ -32,6 +37,18 @@ inline constexpr int COND_COV_BELOW = 11;
 inline constexpr int COND_IN_ECLIPSE = 12;
 inline constexpr int COND_IN_FOV = 13;
 inline constexpr int COND_AFTER = 14;
+inline constexpr int COND_HOLD_FOR = 15;
+inline constexpr int COND_MISSION_TIME_AFTER = 16;
+inline constexpr int COND_GS_ELEV_ABOVE = 17;
+inline constexpr int COND_SUN_ANGLE_BELOW = 18;
+inline constexpr int COND_SUN_ANGLE_ABOVE = 19;
+inline constexpr int COND_ALT_BELOW = 20;
+inline constexpr int COND_ALT_ABOVE = 21;
+inline constexpr int COND_WHEEL_SAT_BELOW = 22;
+inline constexpr int COND_WHEEL_SAT_ABOVE = 23;
+inline constexpr int COND_RATE_ERR_BELOW = 24;
+inline constexpr int COND_RATE_ERR_ABOVE = 25;
+inline constexpr int COND_EST_VALID = 26;
 
 class GoalTable {
 public:
@@ -111,8 +128,14 @@ struct OBCRuntime {
   std::vector<Eigen::Vector3d> cond_fov_ecef;
   std::vector<double> cond_fov_cos;
   std::vector<bool> cond_fov_negate;
+  std::vector<Eigen::Vector3d> cond_sun_boresights;
+  std::vector<double> cond_sun_cos;
+  std::vector<double> rw_max_momentum;
+  int n_hold_timers = 0;
   bool has_ace_cond = false;
   bool has_eclipse_cond = false;
+  bool has_sun_cond = false;
+  bool has_rate_err_cond = false;
 
   // Human-readable state names:
   std::vector<std::string> mode_names;
@@ -125,22 +148,28 @@ OBCRuntime prepare_obc(
     const std::vector<std::string> &sensor_names = {},
     const std::vector<std::string> &rw_names = {},
     const std::vector<std::string> &mtq_names = {},
-    const std::vector<std::string> &thruster_names = {});
+    const std::vector<std::string> &thruster_names = {},
+    const std::vector<double> &rw_max_momentum = {});
 
-std::array<double, 6> init_obc_work(const OBCRuntime &runtime);
+std::vector<double> init_obc_work(const OBCRuntime &runtime);
 
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,
-              std::array<double, 6> &work,
+              std::vector<double> &work,
               double ace_rad = std::numeric_limits<double>::quiet_NaN(),
               double cov_trace = std::numeric_limits<double>::quiet_NaN(),
-              bool in_eclipse = false);
+              bool in_eclipse = false,
+              double rate_err = std::numeric_limits<double>::quiet_NaN(),
+              double sun_x = std::numeric_limits<double>::quiet_NaN(),
+              double sun_y = std::numeric_limits<double>::quiet_NaN(),
+              double sun_z = std::numeric_limits<double>::quiet_NaN(),
+              bool est_valid = true);
 
 std::tuple<int, int, int>
 step_obc(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
          double epoch_jd, double dt_obc, const OBCRuntime &obc,
-         std::array<double, 6> &work);
+         std::vector<double> &work);
 
 } // namespace omni::hardware::obc
 

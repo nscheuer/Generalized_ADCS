@@ -6,15 +6,22 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyTuple};
 
-use super::fdir::{AngularRateMonitor as NativeAngularRateMonitor, FDIR as NativeFDIR};
+use super::fdir::{
+    ACEMonitor as NativeACEMonitor, AngularRateMonitor as NativeAngularRateMonitor,
+    CovarianceMonitor as NativeCovarianceMonitor, FdirMonitorSpec,
+    WheelSaturationMonitor as NativeWheelSaturationMonitor, FDIR as NativeFDIR,
+};
 use super::obc_subsystem::OBCSubsystem as NativeOBCSubsystem;
 use super::state_machine::{
     ADCSBinding, After as NativeAfter, And as NativeAnd, Completion as NativeCompletion,
-    FDIRTriggered as NativeFDIRTriggered, HardwareMaskSpec, InEclipse as NativeInEclipse,
-    InFOV as NativeInFOV, Mode as NativeMode, ModeBindings, Not as NativeNot, Or as NativeOr,
-    StateMachine as NativeStateMachine, Telecommand as NativeTelecommand,
-    ThresholdTrigger as NativeThresholdTrigger, TimelineEntry, Transition as NativeTransition,
-    Trigger as NativeTrigger,
+    EstimatorValid as NativeEstimatorValid, FDIRTriggered as NativeFDIRTriggered,
+    GroundStationElevationAbove as NativeGroundStationElevationAbove, HardwareMaskSpec,
+    HoldFor as NativeHoldFor, InEclipse as NativeInEclipse, InFOV as NativeInFOV,
+    MissionTimeAfter as NativeMissionTimeAfter, Mode as NativeMode, ModeBindings,
+    Not as NativeNot, Or as NativeOr, StateMachine as NativeStateMachine,
+    SunAngleAbove as NativeSunAngleAbove, SunAngleBelow as NativeSunAngleBelow,
+    Telecommand as NativeTelecommand, ThresholdTrigger as NativeThresholdTrigger, TimelineEntry,
+    Transition as NativeTransition, Trigger as NativeTrigger,
 };
 
 fn parse_mask(obj: Option<&PyAny>) -> PyResult<Option<HardwareMaskSpec>> {
@@ -103,6 +110,114 @@ impl PyAngularRateMonitor {
     }
 }
 
+#[pyclass(name = "WheelSaturationMonitor", extends = PyFDIRMonitor)]
+#[derive(Clone)]
+pub struct PyWheelSaturationMonitor {
+    pub(crate) inner: NativeWheelSaturationMonitor,
+}
+
+#[pymethods]
+impl PyWheelSaturationMonitor {
+    #[new]
+    #[pyo3(signature = (max_fraction, name="wheel_saturation".to_string(), target_mode=None))]
+    fn new(
+        max_fraction: f64,
+        name: String,
+        target_mode: Option<String>,
+    ) -> PyResult<(Self, PyFDIRMonitor)> {
+        let inner = NativeWheelSaturationMonitor::new(max_fraction, Some(name), target_mode)
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyFDIRMonitor))
+    }
+
+    #[getter]
+    fn max_fraction(&self) -> f64 {
+        self.inner.max_fraction
+    }
+
+    #[getter]
+    fn name(&self) -> String {
+        self.inner.name.clone()
+    }
+
+    #[getter]
+    fn target_mode(&self) -> Option<String> {
+        self.inner.target_mode.clone()
+    }
+}
+
+#[pyclass(name = "ACEMonitor", extends = PyFDIRMonitor)]
+#[derive(Clone)]
+pub struct PyACEMonitor {
+    pub(crate) inner: NativeACEMonitor,
+}
+
+#[pymethods]
+impl PyACEMonitor {
+    #[new]
+    #[pyo3(signature = (max_ace, name="ace".to_string(), target_mode=None))]
+    fn new(
+        max_ace: f64,
+        name: String,
+        target_mode: Option<String>,
+    ) -> PyResult<(Self, PyFDIRMonitor)> {
+        let inner = NativeACEMonitor::new(max_ace, Some(name), target_mode)
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyFDIRMonitor))
+    }
+
+    #[getter]
+    fn max_ace(&self) -> f64 {
+        self.inner.max_ace
+    }
+
+    #[getter]
+    fn name(&self) -> String {
+        self.inner.name.clone()
+    }
+
+    #[getter]
+    fn target_mode(&self) -> Option<String> {
+        self.inner.target_mode.clone()
+    }
+}
+
+#[pyclass(name = "CovarianceMonitor", extends = PyFDIRMonitor)]
+#[derive(Clone)]
+pub struct PyCovarianceMonitor {
+    pub(crate) inner: NativeCovarianceMonitor,
+}
+
+#[pymethods]
+impl PyCovarianceMonitor {
+    #[new]
+    #[pyo3(signature = (max_trace, name="covariance".to_string(), target_mode=None))]
+    fn new(
+        max_trace: f64,
+        name: String,
+        target_mode: Option<String>,
+    ) -> PyResult<(Self, PyFDIRMonitor)> {
+        let inner = NativeCovarianceMonitor::new(max_trace, Some(name), target_mode)
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyFDIRMonitor))
+    }
+
+    #[getter]
+    fn max_trace(&self) -> f64 {
+        self.inner.max_trace
+    }
+
+    #[getter]
+    fn name(&self) -> String {
+        self.inner.name.clone()
+    }
+
+    #[getter]
+    fn target_mode(&self) -> Option<String> {
+        self.inner.target_mode.clone()
+    }
+}
+
 #[pyclass(name = "FDIR")]
 #[derive(Clone)]
 pub struct PyFDIR {
@@ -119,15 +234,21 @@ impl PyFDIR {
         monitors: Vec<Py<PyAny>>,
         safe_mode: String,
     ) -> PyResult<Self> {
-        let mut native_mons = Vec::with_capacity(monitors.len());
+        let mut specs = Vec::with_capacity(monitors.len());
         for m in &monitors {
             if let Ok(arm) = m.extract::<PyRef<PyAngularRateMonitor>>(py) {
-                native_mons.push(arm.inner.clone());
+                specs.push(FdirMonitorSpec::AngularRate(arm.inner.clone()));
+            } else if let Ok(wsm) = m.extract::<PyRef<PyWheelSaturationMonitor>>(py) {
+                specs.push(FdirMonitorSpec::WheelSaturation(wsm.inner.clone()));
+            } else if let Ok(acm) = m.extract::<PyRef<PyACEMonitor>>(py) {
+                specs.push(FdirMonitorSpec::ACE(acm.inner.clone()));
+            } else if let Ok(cvm) = m.extract::<PyRef<PyCovarianceMonitor>>(py) {
+                specs.push(FdirMonitorSpec::Covariance(cvm.inner.clone()));
             } else {
                 return Err(PyTypeError::new_err("unsupported FDIR monitor"));
             }
         }
-        let inner = NativeFDIR::new(native_mons, Some(safe_mode)).map_err(PyValueError::new_err)?;
+        let inner = NativeFDIR::from_specs(specs, Some(safe_mode)).map_err(PyValueError::new_err)?;
         Ok(Self {
             inner,
             monitors_py: monitors,
@@ -183,6 +304,30 @@ fn extract_trigger(t_ref: &PyAny) -> PyResult<NativeTrigger> {
         Ok(NativeTrigger::CovarianceBelow(tr.inner))
     } else if let Ok(tr) = t_ref.extract::<PyRef<PyInEclipse>>() {
         Ok(NativeTrigger::InEclipse(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyHoldFor>>() {
+        Ok(NativeTrigger::HoldFor(tr.inner.clone()))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyMissionTimeAfter>>() {
+        Ok(NativeTrigger::MissionTimeAfter(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyGroundStationElevationAbove>>() {
+        Ok(NativeTrigger::GroundStationElevationAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PySunAngleBelow>>() {
+        Ok(NativeTrigger::SunAngleBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PySunAngleAbove>>() {
+        Ok(NativeTrigger::SunAngleAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyAltitudeBelow>>() {
+        Ok(NativeTrigger::AltitudeBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyAltitudeAbove>>() {
+        Ok(NativeTrigger::AltitudeAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyWheelSaturationBelow>>() {
+        Ok(NativeTrigger::WheelSaturationBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyWheelSaturationAbove>>() {
+        Ok(NativeTrigger::WheelSaturationAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyRateErrorBelow>>() {
+        Ok(NativeTrigger::RateErrorBelow(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyRateErrorAbove>>() {
+        Ok(NativeTrigger::RateErrorAbove(tr.inner))
+    } else if let Ok(tr) = t_ref.extract::<PyRef<PyEstimatorValid>>() {
+        Ok(NativeTrigger::EstimatorValid(tr.inner))
     } else {
         Err(PyTypeError::new_err("invalid trigger"))
     }
@@ -690,6 +835,332 @@ impl PyInEclipse {
     }
 }
 
+#[pyclass(name = "HoldFor", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyHoldFor {
+    pub(crate) inner: NativeHoldFor,
+    trigger_py: Py<PyAny>,
+}
+
+#[pymethods]
+impl PyHoldFor {
+    #[new]
+    fn new(py: Python<'_>, trigger: Py<PyAny>, duration: f64) -> PyResult<(Self, PyTrigger)> {
+        let native_tr = extract_trigger(trigger.as_ref(py))?;
+        let inner = NativeHoldFor::new(native_tr, duration).map_err(PyValueError::new_err)?;
+        Ok((
+            Self {
+                inner,
+                trigger_py: trigger,
+            },
+            PyTrigger,
+        ))
+    }
+
+    #[getter]
+    fn trigger(&self, py: Python<'_>) -> Py<PyAny> {
+        self.trigger_py.clone_ref(py)
+    }
+
+    #[getter]
+    fn duration(&self) -> f64 {
+        self.inner.duration
+    }
+}
+
+#[pyclass(name = "MissionTimeAfter", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyMissionTimeAfter {
+    pub(crate) inner: NativeMissionTimeAfter,
+}
+
+#[pymethods]
+impl PyMissionTimeAfter {
+    #[new]
+    fn new(time_s: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeMissionTimeAfter::new(time_s).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn time_s(&self) -> f64 {
+        self.inner.time_s
+    }
+}
+
+#[pyclass(name = "GroundStationElevationAbove", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyGroundStationElevationAbove {
+    pub(crate) inner: NativeGroundStationElevationAbove,
+}
+
+#[pymethods]
+impl PyGroundStationElevationAbove {
+    #[new]
+    #[pyo3(signature = (lat, lon, alt=0.0, min_el_deg=5.0, negate=false))]
+    fn new(
+        lat: f64,
+        lon: f64,
+        alt: f64,
+        min_el_deg: f64,
+        negate: bool,
+    ) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeGroundStationElevationAbove::new(lat, lon, alt, min_el_deg, negate)
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    fn __invert__(&self, py: Python<'_>) -> PyResult<Py<PyGroundStationElevationAbove>> {
+        Py::new(
+            py,
+            (
+                Self {
+                    inner: self.inner.inverted(),
+                },
+                PyTrigger,
+            ),
+        )
+    }
+
+    #[getter]
+    fn lat(&self) -> f64 {
+        self.inner.lat
+    }
+
+    #[getter]
+    fn lon(&self) -> f64 {
+        self.inner.lon
+    }
+
+    #[getter]
+    fn alt(&self) -> f64 {
+        self.inner.alt
+    }
+
+    #[getter]
+    fn min_el_deg(&self) -> f64 {
+        self.inner.min_el_deg
+    }
+
+    #[getter]
+    fn negate(&self) -> bool {
+        self.inner.negate
+    }
+}
+
+#[pyclass(name = "SunAngleBelow", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PySunAngleBelow {
+    pub(crate) inner: NativeSunAngleBelow,
+}
+
+#[pymethods]
+impl PySunAngleBelow {
+    #[new]
+    fn new(boresight: [f64; 3], max_deg: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeSunAngleBelow::new(boresight, max_deg).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn boresight(&self) -> [f64; 3] {
+        self.inner.boresight
+    }
+
+    #[getter]
+    fn max_deg(&self) -> f64 {
+        self.inner.max_deg
+    }
+}
+
+#[pyclass(name = "SunAngleAbove", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PySunAngleAbove {
+    pub(crate) inner: NativeSunAngleAbove,
+}
+
+#[pymethods]
+impl PySunAngleAbove {
+    #[new]
+    fn new(boresight: [f64; 3], min_deg: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeSunAngleAbove::new(boresight, min_deg).map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn boresight(&self) -> [f64; 3] {
+        self.inner.boresight
+    }
+
+    #[getter]
+    fn min_deg(&self) -> f64 {
+        self.inner.min_deg
+    }
+}
+
+#[pyclass(name = "AltitudeBelow", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyAltitudeBelow {
+    pub(crate) inner: NativeThresholdTrigger,
+}
+
+#[pymethods]
+impl PyAltitudeBelow {
+    #[new]
+    fn new(alt_m: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeThresholdTrigger::new(alt_m, "AltitudeBelow")
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn alt_m(&self) -> f64 {
+        self.inner.threshold
+    }
+}
+
+#[pyclass(name = "AltitudeAbove", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyAltitudeAbove {
+    pub(crate) inner: NativeThresholdTrigger,
+}
+
+#[pymethods]
+impl PyAltitudeAbove {
+    #[new]
+    fn new(alt_m: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeThresholdTrigger::new(alt_m, "AltitudeAbove")
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn alt_m(&self) -> f64 {
+        self.inner.threshold
+    }
+}
+
+#[pyclass(name = "WheelSaturationBelow", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyWheelSaturationBelow {
+    pub(crate) inner: NativeThresholdTrigger,
+}
+
+#[pymethods]
+impl PyWheelSaturationBelow {
+    #[new]
+    fn new(fraction: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeThresholdTrigger::new(fraction, "WheelSaturationBelow")
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn fraction(&self) -> f64 {
+        self.inner.threshold
+    }
+}
+
+#[pyclass(name = "WheelSaturationAbove", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyWheelSaturationAbove {
+    pub(crate) inner: NativeThresholdTrigger,
+}
+
+#[pymethods]
+impl PyWheelSaturationAbove {
+    #[new]
+    fn new(fraction: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeThresholdTrigger::new(fraction, "WheelSaturationAbove")
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn fraction(&self) -> f64 {
+        self.inner.threshold
+    }
+}
+
+#[pyclass(name = "RateErrorBelow", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyRateErrorBelow {
+    pub(crate) inner: NativeThresholdTrigger,
+}
+
+#[pymethods]
+impl PyRateErrorBelow {
+    #[new]
+    fn new(threshold: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeThresholdTrigger::new(threshold, "RateErrorBelow")
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn threshold(&self) -> f64 {
+        self.inner.threshold
+    }
+}
+
+#[pyclass(name = "RateErrorAbove", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyRateErrorAbove {
+    pub(crate) inner: NativeThresholdTrigger,
+}
+
+#[pymethods]
+impl PyRateErrorAbove {
+    #[new]
+    fn new(threshold: f64) -> PyResult<(Self, PyTrigger)> {
+        let inner = NativeThresholdTrigger::new(threshold, "RateErrorAbove")
+            .map_err(PyValueError::new_err)?;
+        Ok((Self { inner }, PyTrigger))
+    }
+
+    #[getter]
+    fn threshold(&self) -> f64 {
+        self.inner.threshold
+    }
+}
+
+#[pyclass(name = "EstimatorValid", extends = PyTrigger)]
+#[derive(Clone)]
+pub struct PyEstimatorValid {
+    pub(crate) inner: NativeEstimatorValid,
+}
+
+#[pymethods]
+impl PyEstimatorValid {
+    #[new]
+    #[pyo3(signature = (negate=false))]
+    fn new(negate: bool) -> (Self, PyTrigger) {
+        (
+            Self {
+                inner: NativeEstimatorValid::new(negate),
+            },
+            PyTrigger,
+        )
+    }
+
+    fn __invert__(&self, py: Python<'_>) -> PyResult<Py<PyEstimatorValid>> {
+        Py::new(
+            py,
+            (
+                Self {
+                    inner: self.inner.inverted(),
+                },
+                PyTrigger,
+            ),
+        )
+    }
+
+    #[getter]
+    fn negate(&self) -> bool {
+        self.inner.negate
+    }
+}
+
 #[pyclass(name = "Mode")]
 #[derive(Clone)]
 pub struct PyMode {
@@ -1042,6 +1513,9 @@ impl PyOBCSubsystem {
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyFDIRMonitor>()?;
     module.add_class::<PyAngularRateMonitor>()?;
+    module.add_class::<PyWheelSaturationMonitor>()?;
+    module.add_class::<PyACEMonitor>()?;
+    module.add_class::<PyCovarianceMonitor>()?;
     module.add_class::<PyFDIR>()?;
     module.add_class::<PyTrigger>()?;
     module.add_class::<PyTelecommand>()?;
@@ -1061,6 +1535,18 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyCovarianceAbove>()?;
     module.add_class::<PyCovarianceBelow>()?;
     module.add_class::<PyInEclipse>()?;
+    module.add_class::<PyHoldFor>()?;
+    module.add_class::<PyMissionTimeAfter>()?;
+    module.add_class::<PyGroundStationElevationAbove>()?;
+    module.add_class::<PySunAngleBelow>()?;
+    module.add_class::<PySunAngleAbove>()?;
+    module.add_class::<PyAltitudeBelow>()?;
+    module.add_class::<PyAltitudeAbove>()?;
+    module.add_class::<PyWheelSaturationBelow>()?;
+    module.add_class::<PyWheelSaturationAbove>()?;
+    module.add_class::<PyRateErrorBelow>()?;
+    module.add_class::<PyRateErrorAbove>()?;
+    module.add_class::<PyEstimatorValid>()?;
     module.add_class::<PyMode>()?;
     module.add_class::<PyTransition>()?;
     module.add_class::<PyStateMachine>()?;

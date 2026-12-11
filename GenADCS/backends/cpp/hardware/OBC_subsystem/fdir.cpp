@@ -19,6 +19,43 @@ AngularRateMonitor::AngularRateMonitor(double max_rate, std::string name,
   }
 }
 
+WheelSaturationMonitor::WheelSaturationMonitor(
+    double max_fraction, std::string name,
+    std::optional<std::string> target_mode)
+    : max_fraction_(max_fraction), name_(std::move(name)),
+      target_mode_(std::move(target_mode)) {
+  if (!std::isfinite(max_fraction_) || max_fraction_ <= 0.0) {
+    throw std::invalid_argument("max_fraction must be finite and positive");
+  }
+  if (name_.empty()) {
+    throw std::invalid_argument("monitor name must be nonempty");
+  }
+}
+
+ACEMonitor::ACEMonitor(double max_ace, std::string name,
+                       std::optional<std::string> target_mode)
+    : max_ace_(max_ace), name_(std::move(name)),
+      target_mode_(std::move(target_mode)) {
+  if (!std::isfinite(max_ace_) || max_ace_ <= 0.0) {
+    throw std::invalid_argument("max_ace must be finite and positive rad");
+  }
+  if (name_.empty()) {
+    throw std::invalid_argument("monitor name must be nonempty");
+  }
+}
+
+CovarianceMonitor::CovarianceMonitor(double max_trace, std::string name,
+                                     std::optional<std::string> target_mode)
+    : max_trace_(max_trace), name_(std::move(name)),
+      target_mode_(std::move(target_mode)) {
+  if (!std::isfinite(max_trace_) || max_trace_ <= 0.0) {
+    throw std::invalid_argument("max_trace must be finite and positive");
+  }
+  if (name_.empty()) {
+    throw std::invalid_argument("monitor name must be nonempty");
+  }
+}
+
 FDIR::FDIR(std::vector<std::shared_ptr<FDIRMonitor>> monitors,
            std::string safe_mode)
     : monitors_(std::move(monitors)), safe_mode_(std::move(safe_mode)) {

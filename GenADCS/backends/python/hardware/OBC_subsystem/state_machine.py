@@ -253,6 +253,167 @@ class InEclipse(Trigger):
         return InEclipse(negate=not self.negate)
 
 
+@dataclass(frozen=True, slots=True)
+class HoldFor(Trigger):
+    """Transition when ``trigger`` remains continuously true for ``duration`` seconds."""
+
+    trigger: Trigger
+    duration: float
+
+    def __post_init__(self) -> None:
+        _check_condition_trigger(self.trigger)
+        if not math.isfinite(self.duration) or self.duration <= 0.0:
+            raise ValueError("duration must be finite and positive seconds")
+
+
+@dataclass(frozen=True, slots=True)
+class MissionTimeAfter(Trigger):
+    """Transition when simulation elapsed time >= ``time_s`` seconds."""
+
+    time_s: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.time_s) or self.time_s < 0.0:
+            raise ValueError("time_s must be finite and nonnegative seconds")
+
+
+@dataclass(frozen=True, slots=True)
+class GroundStationElevationAbove(Trigger):
+    """Transition when spacecraft elevation from a ground station >= ``min_el_deg``."""
+
+    lat: float
+    lon: float
+    alt: float = 0.0
+    min_el_deg: float = 5.0
+    negate: bool = False
+
+    def __post_init__(self) -> None:
+        if not all(map(math.isfinite, (self.lat, self.lon, self.alt, self.min_el_deg))):
+            raise ValueError("GroundStationElevationAbove parameters must be finite")
+        if not -90.0 <= self.lat <= 90.0:
+            raise ValueError("latitude must be between -90 and 90 degrees")
+        if not -180.0 <= self.lon <= 180.0:
+            raise ValueError("longitude must be between -180 and 180 degrees")
+        if not 0.0 <= self.min_el_deg < 90.0:
+            raise ValueError("min_el_deg must be in [0, 90)")
+
+    def __invert__(self) -> GroundStationElevationAbove:
+        return GroundStationElevationAbove(
+            lat=self.lat,
+            lon=self.lon,
+            alt=self.alt,
+            min_el_deg=self.min_el_deg,
+            negate=not self.negate,
+        )
+
+
+def _validate_unit_boresight(boresight: tuple[float, float, float], name: str) -> None:
+    if len(boresight) != 3 or not all(map(math.isfinite, boresight)):
+        raise ValueError(f"{name} boresight must be 3 finite numbers")
+    norm_sq = boresight[0] ** 2 + boresight[1] ** 2 + boresight[2] ** 2
+    if norm_sq <= 0.0:
+        raise ValueError(f"{name} boresight must be nonzero")
+
+
+def _validate_angle_deg(angle_deg: float, name: str) -> None:
+    if not math.isfinite(angle_deg) or not 0.0 <= angle_deg <= 180.0:
+        raise ValueError(f"{name} angle must be in [0, 180] degrees")
+
+
+@dataclass(frozen=True, slots=True)
+class SunAngleBelow(Trigger):
+    """Transition when angle between body ``boresight`` and Sun vector < ``max_deg``."""
+
+    boresight: tuple[float, float, float]
+    max_deg: float
+
+    def __post_init__(self) -> None:
+        _validate_unit_boresight(self.boresight, "SunAngleBelow")
+        _validate_angle_deg(self.max_deg, "SunAngleBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class SunAngleAbove(Trigger):
+    """Transition when angle between body ``boresight`` and Sun vector > ``min_deg``."""
+
+    boresight: tuple[float, float, float]
+    min_deg: float
+
+    def __post_init__(self) -> None:
+        _validate_unit_boresight(self.boresight, "SunAngleAbove")
+        _validate_angle_deg(self.min_deg, "SunAngleAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class AltitudeBelow(Trigger):
+    """Transition when spherical orbital altitude (||r|| - R_earth) < ``alt_m`` (m)."""
+
+    alt_m: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.alt_m, "AltitudeBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class AltitudeAbove(Trigger):
+    """Transition when spherical orbital altitude (||r|| - R_earth) > ``alt_m`` (m)."""
+
+    alt_m: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.alt_m, "AltitudeAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class WheelSaturationBelow(Trigger):
+    """Transition when max_i(||h_i|| / h_max_i) < ``fraction``."""
+
+    fraction: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.fraction, "WheelSaturationBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class WheelSaturationAbove(Trigger):
+    """Transition when max_i(||h_i|| / h_max_i) > ``fraction``."""
+
+    fraction: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.fraction, "WheelSaturationAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class RateErrorBelow(Trigger):
+    """Transition when angular rate tracking error ||w - w_ref|| < ``threshold`` (rad/s)."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "RateErrorBelow")
+
+
+@dataclass(frozen=True, slots=True)
+class RateErrorAbove(Trigger):
+    """Transition when angular rate tracking error ||w - w_ref|| > ``threshold`` (rad/s)."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        _validate_nonneg_threshold(self.threshold, "RateErrorAbove")
+
+
+@dataclass(frozen=True, slots=True)
+class EstimatorValid(Trigger):
+    """Transition when the active attitude estimator has a valid quaternion estimate."""
+
+    negate: bool = False
+
+    def __invert__(self) -> EstimatorValid:
+        return EstimatorValid(negate=not self.negate)
+
+
 @dataclass(slots=True)
 class Mode:
     """Operating mode (optionally containing nested submodes)."""

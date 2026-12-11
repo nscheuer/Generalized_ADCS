@@ -104,6 +104,35 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_property_readonly("target_mode",
                              &obc::AngularRateMonitor::target_mode);
 
+  py::class_<obc::WheelSaturationMonitor, obc::FDIRMonitor,
+             std::shared_ptr<obc::WheelSaturationMonitor>>(
+      module, "WheelSaturationMonitor")
+      .def(py::init<double, std::string, std::optional<std::string>>(),
+           py::arg("max_fraction"), py::arg("name") = "wheel_saturation",
+           py::arg("target_mode") = std::nullopt)
+      .def_property_readonly("max_fraction",
+                             &obc::WheelSaturationMonitor::max_fraction)
+      .def_property_readonly("target_mode",
+                             &obc::WheelSaturationMonitor::target_mode);
+
+  py::class_<obc::ACEMonitor, obc::FDIRMonitor,
+             std::shared_ptr<obc::ACEMonitor>>(module, "ACEMonitor")
+      .def(py::init<double, std::string, std::optional<std::string>>(),
+           py::arg("max_ace"), py::arg("name") = "ace",
+           py::arg("target_mode") = std::nullopt)
+      .def_property_readonly("max_ace", &obc::ACEMonitor::max_ace)
+      .def_property_readonly("target_mode", &obc::ACEMonitor::target_mode);
+
+  py::class_<obc::CovarianceMonitor, obc::FDIRMonitor,
+             std::shared_ptr<obc::CovarianceMonitor>>(module,
+                                                      "CovarianceMonitor")
+      .def(py::init<double, std::string, std::optional<std::string>>(),
+           py::arg("max_trace"), py::arg("name") = "covariance",
+           py::arg("target_mode") = std::nullopt)
+      .def_property_readonly("max_trace", &obc::CovarianceMonitor::max_trace)
+      .def_property_readonly("target_mode",
+                             &obc::CovarianceMonitor::target_mode);
+
   py::class_<obc::FDIR, std::shared_ptr<obc::FDIR>>(module, "FDIR")
       .def(py::init<std::vector<std::shared_ptr<obc::FDIRMonitor>>,
                     std::string>(),
@@ -259,6 +288,85 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def(py::init<bool>(), py::arg("negate") = false)
       .def("__invert__", &obc::InEclipse::inverted)
       .def_property_readonly("negate", &obc::InEclipse::negate);
+
+  py::class_<obc::HoldFor, obc::Trigger, std::shared_ptr<obc::HoldFor>>(
+      module, "HoldFor")
+      .def(py::init<std::shared_ptr<obc::Trigger>, double>(),
+           py::arg("trigger"), py::arg("duration"))
+      .def_property_readonly("trigger", &obc::HoldFor::trigger)
+      .def_property_readonly("duration", &obc::HoldFor::duration);
+
+  py::class_<obc::MissionTimeAfter, obc::Trigger,
+             std::shared_ptr<obc::MissionTimeAfter>>(module, "MissionTimeAfter")
+      .def(py::init<double>(), py::arg("time_s"))
+      .def_property_readonly("time_s", &obc::MissionTimeAfter::time_s);
+
+  py::class_<obc::GroundStationElevationAbove, obc::Trigger,
+             std::shared_ptr<obc::GroundStationElevationAbove>>(
+      module, "GroundStationElevationAbove")
+      .def(py::init<double, double, double, double, bool>(), py::arg("lat"),
+           py::arg("lon"), py::arg("alt") = 0.0, py::arg("min_el_deg") = 5.0,
+           py::arg("negate") = false)
+      .def("__invert__", &obc::GroundStationElevationAbove::inverted)
+      .def_property_readonly("lat", &obc::GroundStationElevationAbove::lat)
+      .def_property_readonly("lon", &obc::GroundStationElevationAbove::lon)
+      .def_property_readonly("alt", &obc::GroundStationElevationAbove::alt)
+      .def_property_readonly("min_el_deg",
+                             &obc::GroundStationElevationAbove::min_el_deg)
+      .def_property_readonly("negate",
+                             &obc::GroundStationElevationAbove::negate);
+
+  py::class_<obc::SunAngleBelow, obc::Trigger,
+             std::shared_ptr<obc::SunAngleBelow>>(module, "SunAngleBelow")
+      .def(py::init<std::array<double, 3>, double>(), py::arg("boresight"),
+           py::arg("max_deg"))
+      .def_property_readonly("boresight", &obc::SunAngleBelow::boresight)
+      .def_property_readonly("max_deg", &obc::SunAngleBelow::max_deg);
+
+  py::class_<obc::SunAngleAbove, obc::Trigger,
+             std::shared_ptr<obc::SunAngleAbove>>(module, "SunAngleAbove")
+      .def(py::init<std::array<double, 3>, double>(), py::arg("boresight"),
+           py::arg("min_deg"))
+      .def_property_readonly("boresight", &obc::SunAngleAbove::boresight)
+      .def_property_readonly("min_deg", &obc::SunAngleAbove::min_deg);
+
+  py::class_<obc::AltitudeBelow, obc::Trigger,
+             std::shared_ptr<obc::AltitudeBelow>>(module, "AltitudeBelow")
+      .def(py::init<double>(), py::arg("alt_m"))
+      .def_property_readonly("alt_m", &obc::AltitudeBelow::alt_m);
+
+  py::class_<obc::AltitudeAbove, obc::Trigger,
+             std::shared_ptr<obc::AltitudeAbove>>(module, "AltitudeAbove")
+      .def(py::init<double>(), py::arg("alt_m"))
+      .def_property_readonly("alt_m", &obc::AltitudeAbove::alt_m);
+
+  py::class_<obc::WheelSaturationBelow, obc::Trigger,
+             std::shared_ptr<obc::WheelSaturationBelow>>(
+      module, "WheelSaturationBelow")
+      .def(py::init<double>(), py::arg("fraction"))
+      .def_property_readonly("fraction", &obc::WheelSaturationBelow::fraction);
+
+  py::class_<obc::WheelSaturationAbove, obc::Trigger,
+             std::shared_ptr<obc::WheelSaturationAbove>>(
+      module, "WheelSaturationAbove")
+      .def(py::init<double>(), py::arg("fraction"))
+      .def_property_readonly("fraction", &obc::WheelSaturationAbove::fraction);
+
+  py::class_<obc::RateErrorBelow, obc::Trigger,
+             std::shared_ptr<obc::RateErrorBelow>>(module, "RateErrorBelow")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::RateErrorBelow::threshold);
+
+  py::class_<obc::RateErrorAbove, obc::Trigger,
+             std::shared_ptr<obc::RateErrorAbove>>(module, "RateErrorAbove")
+      .def(py::init<double>(), py::arg("threshold"))
+      .def_property_readonly("threshold", &obc::RateErrorAbove::threshold);
+
+  py::class_<obc::EstimatorValid, obc::Trigger,
+             std::shared_ptr<obc::EstimatorValid>>(module, "EstimatorValid")
+      .def(py::init<bool>(), py::arg("negate") = false)
+      .def("__invert__", &obc::EstimatorValid::inverted)
+      .def_property_readonly("negate", &obc::EstimatorValid::negate);
 
   py::class_<obc::Mode>(module, "Mode")
       .def(py::init([](std::string name, std::vector<obc::Mode> submodes,

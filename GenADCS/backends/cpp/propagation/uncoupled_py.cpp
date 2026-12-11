@@ -440,6 +440,7 @@ omni::propagation::ControlLoopContext build_control_context(
   }
 
   std::vector<std::string> rw_names;
+  std::vector<double> rw_max_momentum;
   std::vector<double> rw_max_t;
   for (py::handle rw : adcs.attr("reaction_wheels")) {
     std::string nm = "ReactionWheel";
@@ -447,6 +448,9 @@ omni::propagation::ControlLoopContext build_control_context(
       nm = rw.attr("name").cast<std::string>();
     }
     rw_names.push_back(nm);
+    rw_max_momentum.push_back(py::hasattr(rw, "max_momentum")
+                                  ? rw.attr("max_momentum").cast<double>()
+                                  : 0.0);
     rw_max_t.push_back(rw.attr("max_torque").cast<double>());
     ctx.rw_enabled.push_back(
         py::hasattr(rw, "enabled") ? rw.attr("enabled").cast<bool>() : true);
@@ -608,6 +612,60 @@ omni::propagation::ControlLoopContext build_control_context(
           return std::make_shared<hardware::obc::InEclipse>(
               obj.attr("negate").cast<bool>());
         }
+        if (tname == "HoldFor") {
+          return std::make_shared<hardware::obc::HoldFor>(
+              extract_trigger(obj.attr("trigger")),
+              obj.attr("duration").cast<double>());
+        }
+        if (tname == "MissionTimeAfter") {
+          return std::make_shared<hardware::obc::MissionTimeAfter>(
+              obj.attr("time_s").cast<double>());
+        }
+        if (tname == "GroundStationElevationAbove") {
+          return std::make_shared<hardware::obc::GroundStationElevationAbove>(
+              obj.attr("lat").cast<double>(), obj.attr("lon").cast<double>(),
+              obj.attr("alt").cast<double>(),
+              obj.attr("min_el_deg").cast<double>(),
+              obj.attr("negate").cast<bool>());
+        }
+        if (tname == "SunAngleBelow") {
+          return std::make_shared<hardware::obc::SunAngleBelow>(
+              obj.attr("boresight").cast<std::array<double, 3>>(),
+              obj.attr("max_deg").cast<double>());
+        }
+        if (tname == "SunAngleAbove") {
+          return std::make_shared<hardware::obc::SunAngleAbove>(
+              obj.attr("boresight").cast<std::array<double, 3>>(),
+              obj.attr("min_deg").cast<double>());
+        }
+        if (tname == "AltitudeBelow") {
+          return std::make_shared<hardware::obc::AltitudeBelow>(
+              obj.attr("alt_m").cast<double>());
+        }
+        if (tname == "AltitudeAbove") {
+          return std::make_shared<hardware::obc::AltitudeAbove>(
+              obj.attr("alt_m").cast<double>());
+        }
+        if (tname == "WheelSaturationBelow") {
+          return std::make_shared<hardware::obc::WheelSaturationBelow>(
+              obj.attr("fraction").cast<double>());
+        }
+        if (tname == "WheelSaturationAbove") {
+          return std::make_shared<hardware::obc::WheelSaturationAbove>(
+              obj.attr("fraction").cast<double>());
+        }
+        if (tname == "RateErrorBelow") {
+          return std::make_shared<hardware::obc::RateErrorBelow>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "RateErrorAbove") {
+          return std::make_shared<hardware::obc::RateErrorAbove>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "EstimatorValid") {
+          return std::make_shared<hardware::obc::EstimatorValid>(
+              obj.attr("negate").cast<bool>());
+        }
         throw py::type_error("unsupported Trigger: " + tname);
       };
       std::shared_ptr<hardware::obc::Trigger> trig = extract_trigger(trig_obj);
@@ -625,12 +683,31 @@ omni::propagation::ControlLoopContext build_control_context(
     if (!fdir_obj.is_none()) {
       std::vector<std::shared_ptr<hardware::obc::FDIRMonitor>> mons;
       for (py::handle mon : fdir_obj.attr("monitors")) {
+        const std::string mname =
+            py::str(py::type::of(mon).attr("__name__")).cast<std::string>();
         std::optional<std::string> tm;
         if (!mon.attr("target_mode").is_none())
           tm = mon.attr("target_mode").cast<std::string>();
-        mons.push_back(std::make_shared<hardware::obc::AngularRateMonitor>(
-            mon.attr("max_rate").cast<double>(),
-            mon.attr("name").cast<std::string>(), tm));
+        if (mname == "AngularRateMonitor") {
+          mons.push_back(std::make_shared<hardware::obc::AngularRateMonitor>(
+              mon.attr("max_rate").cast<double>(),
+              mon.attr("name").cast<std::string>(), tm));
+        } else if (mname == "WheelSaturationMonitor") {
+          mons.push_back(
+              std::make_shared<hardware::obc::WheelSaturationMonitor>(
+                  mon.attr("max_fraction").cast<double>(),
+                  mon.attr("name").cast<std::string>(), tm));
+        } else if (mname == "ACEMonitor") {
+          mons.push_back(std::make_shared<hardware::obc::ACEMonitor>(
+              mon.attr("max_ace").cast<double>(),
+              mon.attr("name").cast<std::string>(), tm));
+        } else if (mname == "CovarianceMonitor") {
+          mons.push_back(std::make_shared<hardware::obc::CovarianceMonitor>(
+              mon.attr("max_trace").cast<double>(),
+              mon.attr("name").cast<std::string>(), tm));
+        } else {
+          throw py::type_error("unsupported FDIRMonitor: " + mname);
+        }
       }
       native_fdir = std::make_shared<hardware::obc::FDIR>(
           std::move(mons), fdir_obj.attr("safe_mode").cast<std::string>());
@@ -648,7 +725,7 @@ omni::propagation::ControlLoopContext build_control_context(
     hardware::obc::GoalTable obc_gt;
     ctx.obc_rt = hardware::obc::prepare_obc(
         native_obc.get(), adcs_mode_to_id, &obc_gt, sensor_names, rw_names,
-        mtq_names, thruster_names);
+        mtq_names, thruster_names, rw_max_momentum);
     if (obc_gt.objects.size() > 1) {
       std::vector<int> remap(obc_gt.objects.size(), 0);
       for (std::size_t i = 1; i < obc_gt.objects.size(); ++i) {
@@ -695,7 +772,7 @@ omni::propagation::ControlLoopContext build_control_context(
   if (runtime.ephemeris) {
     ctx.goal_runtime.ephemeris = runtime.ephemeris.get();
   } else {
-    bool need_eph = ctx.obc_rt.has_eclipse_cond;
+    bool need_eph = ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond;
     for (int k : ctx.adcs_sm_rt.goal_kinds) {
       if (k == hardware::GOAL_SUN) {
         need_eph = true;

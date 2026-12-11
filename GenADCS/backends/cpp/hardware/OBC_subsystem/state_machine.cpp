@@ -93,6 +93,81 @@ ThresholdTrigger::ThresholdTrigger(double threshold, const char *name)
   }
 }
 
+HoldFor::HoldFor(std::shared_ptr<Trigger> trigger, double duration)
+    : trigger_(std::move(trigger)), duration_(duration) {
+  check_condition_trigger(trigger_);
+  if (!std::isfinite(duration_) || duration_ <= 0.0) {
+    throw std::invalid_argument(
+        "duration must be finite and positive seconds");
+  }
+}
+
+MissionTimeAfter::MissionTimeAfter(double time_s) : time_s_(time_s) {
+  if (!std::isfinite(time_s_) || time_s_ < 0.0) {
+    throw std::invalid_argument(
+        "time_s must be finite and nonnegative seconds");
+  }
+}
+
+GroundStationElevationAbove::GroundStationElevationAbove(double lat, double lon,
+                                                         double alt,
+                                                         double min_el_deg,
+                                                         bool negate)
+    : lat_(lat), lon_(lon), alt_(alt), min_el_deg_(min_el_deg),
+      negate_(negate) {
+  if (!std::isfinite(lat_) || !std::isfinite(lon_) || !std::isfinite(alt_) ||
+      !std::isfinite(min_el_deg_)) {
+    throw std::invalid_argument(
+        "GroundStationElevationAbove parameters must be finite");
+  }
+  if (lat_ < -90.0 || lat_ > 90.0) {
+    throw std::invalid_argument("latitude must be between -90 and 90 degrees");
+  }
+  if (lon_ < -180.0 || lon_ > 180.0) {
+    throw std::invalid_argument(
+        "longitude must be between -180 and 180 degrees");
+  }
+  if (min_el_deg_ < 0.0 || min_el_deg_ >= 90.0) {
+    throw std::invalid_argument("min_el_deg must be in [0, 90)");
+  }
+}
+
+GroundStationElevationAbove GroundStationElevationAbove::inverted() const {
+  return GroundStationElevationAbove(lat_, lon_, alt_, min_el_deg_, !negate_);
+}
+
+namespace {
+void validate_sun_args(const std::array<double, 3> &boresight, double deg,
+                       const char *name) {
+  for (double v : boresight) {
+    if (!std::isfinite(v)) {
+      throw std::invalid_argument(std::string(name) +
+                                  " boresight must be 3 finite numbers");
+    }
+  }
+  const double n2 = boresight[0] * boresight[0] +
+                    boresight[1] * boresight[1] + boresight[2] * boresight[2];
+  if (n2 <= 0.0) {
+    throw std::invalid_argument(std::string(name) +
+                                " boresight must be nonzero");
+  }
+  if (!std::isfinite(deg) || deg < 0.0 || deg > 180.0) {
+    throw std::invalid_argument(std::string(name) +
+                                " angle must be in [0, 180] degrees");
+  }
+}
+} // namespace
+
+SunAngleBelow::SunAngleBelow(std::array<double, 3> boresight, double max_deg)
+    : boresight_(boresight), max_deg_(max_deg) {
+  validate_sun_args(boresight_, max_deg_, "SunAngleBelow");
+}
+
+SunAngleAbove::SunAngleAbove(std::array<double, 3> boresight, double min_deg)
+    : boresight_(boresight), min_deg_(min_deg) {
+  validate_sun_args(boresight_, min_deg_, "SunAngleAbove");
+}
+
 Mode::Mode(std::string name_val, std::vector<Mode> submodes_val,
            std::optional<std::string> initial_submode_val,
            std::optional<double> duration_val,
