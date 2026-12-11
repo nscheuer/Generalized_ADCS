@@ -64,12 +64,12 @@ void test_validation_errors() {
   expect_throws([]() { AltitudeBelow(-10.0); });
   expect_throws([]() { WheelSaturationAbove(-0.1); });
   expect_throws([]() {
-    RateErrorBelow(std::numeric_limits<double>::quiet_NaN());
+    static_cast<void>(RateErrorBelow(std::numeric_limits<double>::quiet_NaN()));
   });
   expect_throws([]() { WheelSaturationMonitor(0.0); });
   expect_throws([]() { ACEMonitor(-0.5); });
   expect_throws([]() {
-    CovarianceMonitor(std::numeric_limits<double>::infinity());
+    static_cast<void>(CovarianceMonitor(std::numeric_limits<double>::infinity()));
   });
 }
 
