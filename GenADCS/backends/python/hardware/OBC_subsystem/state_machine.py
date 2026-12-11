@@ -366,7 +366,7 @@ class AltitudeAbove(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class WheelSaturationBelow(Trigger):
-    """Transition when max_i(|h_i| / h_max_i) < ``fraction``."""
+    """Transition when max_i(||h_i|| / h_max_i) < ``fraction``."""
 
     fraction: float
 
@@ -376,7 +376,7 @@ class WheelSaturationBelow(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class WheelSaturationAbove(Trigger):
-    """Transition when max_i(|h_i| / h_max_i) > ``fraction``."""
+    """Transition when max_i(||h_i|| / h_max_i) > ``fraction``."""
 
     fraction: float
 
