@@ -25,6 +25,9 @@ mod separate_solver_py;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/base.rs"]
 mod base;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/censored_measurement.rs"]
+mod censored_measurement;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.rs"]
 mod direction_correction;
 #[allow(dead_code)]
@@ -92,6 +95,9 @@ mod test_obc_without_state_machine;
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
+mod test_control_loop_hold;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_rk4_attitude_propagator.rs"]
 mod test_rk4_attitude_propagator;
 #[cfg(test)]
@@ -119,5 +125,11 @@ mod test_uncoupled;
 #[path = "../../../../tests/backends/rust/propagation/test_sensor_sampling_bias.rs"]
 mod test_sensor_sampling_bias;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_expected_reading_missing.rs"]
+mod test_expected_reading_missing;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
 mod test_control_loop;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_control_loop_estimate.rs"]
+mod test_control_loop_estimate;
