@@ -3,8 +3,12 @@
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.hpp"
 #include <array>
+#include <cmath>
 #include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
+#include <string>
 
 using namespace omni::hardware::estimator;
 
@@ -213,6 +217,79 @@ int main() {
         q, w, aug0, p6, accel_psd, aug_psd0, meta0, nom_j, zero3, zero3, nan3,
         0.0, 1.0, 2.0, -6.0);
   });
+
+  // 7. The standalone samplers record the whole augmented covariance. The
+  // t = 0 sample has no time step and no reading, so it must equal P0.
+  {
+    Eigen::MatrixXd p9 = Eigen::MatrixXd::Zero(9, 9);
+    for (int i = 0; i < 9; ++i) {
+      p9(i, i) = 0.01 * (i + 1);
+    }
+    p9(0, 8) = 0.001;
+    p9(8, 0) = 0.001;
+    const Eigen::VectorXd times = Eigen::VectorXd::Zero(1);
+    Eigen::MatrixXd truth = Eigen::MatrixXd::Zero(1, 7);
+    truth(0, 0) = 1.0;
+    const Eigen::MatrixXd no_readings(1, 0);
+    const std::vector<Sensor> no_sensors;
+    const std::set<std::string> fields{"estimated_covariance"};
+    const Eigen::Matrix<double, 6, 1> zero6 =
+        Eigen::Matrix<double, 6, 1>::Zero();
+    const Eigen::Vector3d torque_psd = Eigen::Vector3d::Constant(1e-9);
+    auto check_p0 = [&](const std::map<std::string, Eigen::MatrixXd> &out) {
+      const Eigen::MatrixXd &cov = out.at("estimated_covariance");
+      CHECK(cov.rows() == 1);
+      CHECK(cov.cols() == 81);
+      if (cov.cols() == 81) {
+        for (int i = 0; i < 9; ++i) {
+          for (int j = 0; j < 9; ++j) {
+            CHECK(std::abs(cov(0, 9 * i + j) - p9(i, j)) < 1e-15);
+          }
+        }
+      }
+    };
+    const AugmentedAttitudeMEKF mekf(
+        q, w, p9, accel_psd, true, 0.0, Eigen::VectorXd(), std::nullopt, false,
+        std::nullopt, zero6, false, std::nullopt, zero3, true, std::nullopt,
+        torque_psd, nom_j);
+    check_p0(AugmentedAttitudeMEKF::sample_augmented_mekf(
+        mekf, times, truth, no_readings, no_sensors, 1.0, fields));
+    const AugmentedAttitudeUKF ukf(
+        q, w, p9, accel_psd, true, 0.0, Eigen::VectorXd(), std::nullopt, false,
+        std::nullopt, zero6, false, std::nullopt, zero3, true, std::nullopt,
+        torque_psd, nom_j);
+    check_p0(AugmentedAttitudeUKF::sample_augmented_ukf(
+        ukf, times, truth, no_readings, no_sensors, 1.0, fields));
+    const AugmentedAttitudeSRUKF srukf(
+        q, w, p9, accel_psd, true, 0.0, Eigen::VectorXd(), std::nullopt, false,
+        std::nullopt, zero6, false, std::nullopt, zero3, true, std::nullopt,
+        torque_psd, nom_j);
+    check_p0(AugmentedAttitudeSRUKF::sample_augmented_srukf(
+        srukf, times, truth, no_readings, no_sensors, 1.0, fields));
+  }
+
+  // 8. A star tracker has no bias states, so estimate_bias on it is rejected
+  // instead of being ignored. A gyroscope still gets its three states.
+  {
+    Sensor tracker;
+    tracker.code = 2;
+    tracker.estimate_bias = true;
+    Sensor biased_gyro = gyro;
+    biased_gyro.estimate_bias = true;
+    const AugmentedAttitudeMEKF mekf(q, w, p6, accel_psd);
+    const AugmentedAttitudeUKF ukf(q, w, p6, accel_psd);
+    const AugmentedAttitudeSRUKF srukf(q, w, p6, accel_psd);
+    expect_invalid_arg([&] { (void)mekf.build_augmented_config({tracker}); });
+    expect_invalid_arg([&] { (void)ukf.build_augmented_config({tracker}); });
+    expect_invalid_arg([&] { (void)srukf.build_augmented_config({tracker}); });
+    const Eigen::MatrixXd p9 = Eigen::MatrixXd::Identity(9, 9) * 0.1;
+    const AugmentedAttitudeMEKF mekf9(q, w, p9, accel_psd);
+    const AugmentedAttitudeUKF ukf9(q, w, p9, accel_psd);
+    const AugmentedAttitudeSRUKF srukf9(q, w, p9, accel_psd);
+    CHECK(mekf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
+    CHECK(ukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
+    CHECK(srukf9.build_augmented_config({biased_gyro}).aug_meta[0] == 3);
+  }
 
   return 0;
 }

@@ -6,6 +6,8 @@ pub struct AutonomousStarTracker {
     pub sensor: Sensor,
     pub noise_cholesky: [[f64; 3]; 3],
     pub fov_half_angle: f64,
+    /// Clearance in radians beyond Earth's apparent disk; 0 rejects the disk.
+    pub earth_limb_margin: f64,
     tick: AtomicU64,
 }
 
@@ -38,8 +40,17 @@ impl AutonomousStarTracker {
             sensor,
             noise_cholesky: l,
             fov_half_angle,
+            earth_limb_margin: 0.,
             tick: AtomicU64::new(0),
         })
+    }
+    /// Set the clearance in radians beyond Earth's apparent disk (default 0).
+    pub fn with_earth_limb_margin(mut self, margin: f64) -> Result<Self, &'static str> {
+        if !(0.0..=std::f64::consts::PI).contains(&margin) {
+            return Err("earth_limb_margin must be in [0, pi]");
+        }
+        self.earth_limb_margin = margin;
+        Ok(self)
     }
     pub fn noiseless_biasfree_measurement(&self, attitude: [f64; 4]) -> [f64; 4] {
         kernels::star_tracker_measurement(
@@ -105,13 +116,15 @@ impl AutonomousStarTracker {
             return false;
         }
         let Some(q) = attitude else { return true };
-        [earth, sun].into_iter().flatten().all(|direction| {
-            let v = kernels::rotate(
-                self.sensor.misalignment,
-                kernels::rotate(self.sensor.orientation, kernels::rotate(q, direction)),
-            );
-            !(v[2] > 0. && v[0].hypot(v[1]).atan2(v[2]) < self.fov_half_angle)
-        })
+        kernels::star_tracker_available(
+            earth,
+            sun,
+            q,
+            self.sensor.orientation,
+            self.sensor.misalignment,
+            self.fov_half_angle,
+            self.earth_limb_margin,
+        )
     }
     pub fn fisher_information_matrix(&self) -> [[f64; 3]; 3] {
         if !self.sensor.enabled {
