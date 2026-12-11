@@ -113,8 +113,8 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     </td>
     <td valign="top">
       <b>Try your own controller</b><br>
-      Wrap a Numba-compatible Python function in <code>CustomController</code> to command wheels and magnetorquers on each ADCS tick in the Python backend.<br>
-      <a href="docs/source/backends/hardware/controllers/custom.md">Controller inputs and outputs</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a>
+      Use <code>CustomController.from_python(fn)</code> to call regular Python on active ADCS ticks while the simulator and built-in controllers stay compiled. Use <code>CustomController(fn)</code> to compile the law too.<br>
+      <a href="docs/source/backends/hardware/controllers/custom.md">Quick start and timings</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a>
     </td>
   </tr>
 </table>
@@ -133,6 +133,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 | **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
 | **Noise** | white, Gauss-Markov, flicker, quantization and uniform noise | Rust; Gaussian only in C++ |
 | **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
+| **Custom control** | User-defined Numba laws and ordinary Python callbacks | Python backend only |
 | **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |
 | **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |
 

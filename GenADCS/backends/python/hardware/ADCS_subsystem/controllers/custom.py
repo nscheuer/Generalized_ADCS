@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from typing import ClassVar, NamedTuple
 
 import numpy as np
-from numba import config, njit, typed, types
+from numba import config, njit, objmode, typed, types
 from numba.extending import is_jitted
 
 from .controller import CTRL_CUSTOM, Controller
@@ -58,7 +58,11 @@ _signature = types.void(_inputs, _vector, _vector, _vector)
 
 
 class CustomController(Controller):
-    """Run a Numba-compatible Python function at each active ADCS tick.
+    """Run a user-supplied control law at each active ADCS tick.
+
+    Use ``CustomController(kernel)`` to compile the law with Numba, or
+    ``CustomController.from_python(callback)`` to call ordinary Python while
+    the surrounding simulation stays compiled.
 
     Define ``kernel(inputs, state, wheel_torque, magnetic_dipole)`` to fill the two
     zeroed command vectors in actuator order and return None. The state vector
@@ -88,6 +92,37 @@ class CustomController(Controller):
         if self.params.ndim != 1 or not np.all(np.isfinite(self.params)):
             raise ValueError("params must be a finite one-dimensional vector")
         self.kernel = kernel if is_jitted(kernel) else njit(boundscheck=True)(kernel)
+
+    @classmethod
+    def from_python(
+        cls,
+        callback: Callable[[ControllerInput, np.ndarray, np.ndarray, np.ndarray], None],
+        params: Sequence[float] | np.ndarray = (),
+        state_size: int = 0,
+    ) -> CustomController:
+        """Call a regular Python function, bound method or callable object.
+
+        Only ticks where this controller is active enter the interpreter.
+        The simulator waits for the callback and propagates its exceptions.
+        Keep per-run memory in ``state``. The callback object itself is reused.
+        """
+        if not callable(callback):
+            raise TypeError("CustomController.from_python requires a callable")
+
+        def invoke(inputs, state, wheel_torque, magnetic_dipole):
+            if callback(inputs, state, wheel_torque, magnetic_dipole) is not None:
+                raise TypeError(
+                    "CustomController callbacks must write commands in place and return None"
+                )
+
+        # Each wrapper captures one callable. Do not cache or share it across laws.
+        # The compiled dispatcher and built-ins never enter this block themselves.
+        @njit
+        def bridge(inputs, state, wheel_torque, magnetic_dipole):
+            with objmode():
+                invoke(inputs, state, wheel_torque, magnetic_dipole)
+
+        return cls(bridge, params=params, state_size=state_size)
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
         """Override to enforce sensor requirements before propagation."""

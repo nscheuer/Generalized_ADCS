@@ -1,4 +1,4 @@
-"""Damp spin about the body z axis with one reaction wheel and a custom law."""
+"""Run an ordinary Python controller every 0.1 s inside a compiled RK4 simulation."""
 
 import sys
 from pathlib import Path
@@ -32,6 +32,18 @@ def damp_spin(inputs, state, wheel_torque, magnetic_dipole):
 
 
 def main():
+    # This ordinary Python callback can call your own library or keep a log.
+    # Only the callback runs in Python. Leave NUMBA_DISABLE_JIT unset.
+    tick_times = []
+
+    def record_and_damp(inputs, state, wheel_torque, magnetic_dipole):
+        tick_times.append(inputs.time_s)
+        damp_spin(inputs, state, wheel_torque, magnetic_dipole)
+
+    controller = CustomController.from_python(record_and_damp, params=(0.05,))
+    # For a fully compiled law without the Python log, use this instead.
+    # controller = CustomController(damp_spin, params=(0.05,))
+
     wheel = ReactionWheel(
         position=(0.0, 0.0, 0.0),
         orientation=(0.0, 0.0, 1.0),
@@ -39,7 +51,6 @@ def main():
         max_torque=0.01,
         max_momentum=0.02,
     )
-    controller = CustomController(damp_spin, params=(0.05,))
     satellite = Satellite(
         SatelliteGeometry(mass=10.0, inertia=0.1 * np.eye(3)),
         ADCSSubsystem(reaction_wheels=[wheel], controller=controller, N=2),
@@ -62,6 +73,10 @@ def main():
     )
     run = result.satellites["sat_000"]
     rate = run.satellite_rate[:, 2]
+    if tick_times:
+        print(
+            f"Python calls = {len(tick_times)} from {tick_times[0]:.1f} to {tick_times[-1]:.1f} s"
+        )
     print(f"Initial wheel command = {run.commanded_wheel_torque[0, 0]:.4f} N m")
     print(f"Body z rate = {rate[0]:.4f} -> {rate[-1]:.4f} rad/s")
 

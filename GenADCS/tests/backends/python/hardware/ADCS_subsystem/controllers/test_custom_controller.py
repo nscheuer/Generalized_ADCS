@@ -1,10 +1,11 @@
 """User-defined control laws through the public simulation entry point."""
 
 from dataclasses import replace
+from threading import Lock
 
 import numpy as np
 import pytest
-from numba import config, njit
+from numba import njit
 
 from GenADCS import (
     IGRF14,
@@ -31,13 +32,22 @@ from GenADCS import (
     WheelMomentumState,
     simulate,
 )
-from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, BDot
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    BDot,
+    NoController,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
     AngularRateGoal,
     QuaternionGoal,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Gyroscope,
+    Magnetometer,
+)
+from GenADCS.backends.shared.simulationresult.satellite_configuration import _unpacked
 
 DT = 0.25
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
@@ -70,7 +80,7 @@ def _run(adcs, solver=None, backend="Python"):
             commanded_wheel_torque=True,
             commanded_magnetic_dipole=True,
             estimated_rate=adcs.estimator is not None,
-            gyroscope_reading=bool(adcs.sensors),
+            gyroscope_reading=any(isinstance(s, Gyroscope) for s in adcs.sensors),
         ),
     )
     return result.satellites["sat_000"]
@@ -99,9 +109,10 @@ def _ramp(inputs, state, wheel_torque, magnetic_dipole):
     ],
     ids=["rk4", "dop853", "split"],
 )
-def test_commands_are_computed_on_adcs_ticks_and_held_between_them(solver):
+@pytest.mark.parametrize("build", [CustomController, CustomController.from_python])
+def test_commands_are_computed_on_adcs_ticks_and_held_between_them(solver, build):
     # Exercise parameters and state beyond the built-in controller table widths.
-    controller = CustomController(_ramp, params=[0.0] * 8 + [0.02], state_size=5)
+    controller = build(_ramp, params=[0.0] * 8 + [0.02], state_size=5)
     adcs = ADCSSubsystem(N=2, controller=controller)
     for _ in range(2):  # The same configuration starts each run with fresh memory.
         result = _run(adcs, solver)
@@ -211,8 +222,9 @@ def test_invalid_controller_configuration_is_rejected(kwargs):
 
 @pytest.mark.parametrize("backend", ["cpp", "Rust"])
 @pytest.mark.parametrize("in_mode", [False, True])
-def test_native_backends_reject_custom_laws_before_import(backend, in_mode):
-    controller = CustomController(_feedback)
+@pytest.mark.parametrize("build", [CustomController, CustomController.from_python])
+def test_native_backends_reject_custom_laws_before_import(backend, in_mode, build):
+    controller = build(_feedback)
     if in_mode:
         machine = ADCSStateMachine(
             initial="track", modes=[ADCSMode("track", controller=controller)]
@@ -240,25 +252,73 @@ def test_custom_kind_cannot_redirect_dispatch():
         _run(ADCSSubsystem(controller=WrongKind(_ramp)))
 
 
-def test_returned_commands_are_not_silently_ignored():
+@pytest.mark.parametrize("build", [CustomController, CustomController.from_python])
+def test_returned_commands_are_not_silently_ignored(build):
     def returns_command(inputs, state, wheel_torque, magnetic_dipole):
         return 0.01
 
     with pytest.raises(TypeError, match="return None"):
-        _run(ADCSSubsystem(controller=CustomController(returns_command)))
+        _run(ADCSSubsystem(controller=build(returns_command)))
 
 
-@pytest.mark.skipif(not config.DISABLE_JIT, reason="ordinary Python prototyping mode")
-def test_python_prototype_can_record_ticks_in_a_closure():
+def test_only_the_active_python_callback_runs_and_state_resets_after_bdot():
+    mag = Magnetometer(
+        np.zeros(3), IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-18, np.zeros(3)
+    )
     ticks = []
+    lock = Lock()  # A callback can hold resources that cannot be pickled.
 
-    def prototype(inputs, state, wheel_torque, magnetic_dipole):
-        ticks.append(inputs.time_s)
-        wheel_torque[0] = 0.001 * len(ticks)
+    def make_mode(name, sign):
+        def callback(inputs, state, wheel_torque, magnetic_dipole):
+            with lock:
+                ticks.append((name, inputs.time_s))
+            state[0] += 1.0
+            wheel_torque[0] = sign * 0.02 * state[0]
 
-    result = _run(ADCSSubsystem(N=2, controller=CustomController(prototype)))
-    assert ticks == [0.0, 0.5, 1.0, 1.5]
+        return ADCSMode(
+            name, controller=CustomController.from_python(callback, state_size=1)
+        )
+
+    machine = ADCSStateMachine(
+        initial="forward",
+        modes=[
+            make_mode("forward", 1),
+            ADCSMode("bdot", controller=BDot(5e4)),
+            make_mode("reverse", -1),
+        ],
+        timeline=[(0.5, "bdot"), (1.0, "forward"), (1.25, "reverse")],
+    )
+    result = _run(ADCSSubsystem(sensors=[mag], state_machine=machine))
+    assert ticks == [
+        ("forward", 0.0),
+        ("forward", 0.25),
+        ("forward", 1.0),
+        ("reverse", 1.25),
+        ("reverse", 1.5),
+    ]
     np.testing.assert_allclose(
         result.commanded_wheel_torque[:, 0],
-        [0.001, 0.001, 0.002, 0.002, 0.003, 0.003, 0.004],
+        [0.02, 0.025, 0.0, 0.0, 0.02, -0.02, -0.025],
     )
+    assert result.commanded_magnetic_dipole[3, 0] != 0.0
+    snapshot = _unpacked(result.satellite_config["adcs_state_machine"])
+    assert [m.name for m in snapshot.modes] == ["forward", "bdot", "reverse"]
+    assert [type(m.controller) for m in snapshot.modes] == [
+        NoController,
+        BDot,
+        NoController,
+    ]
+    assert isinstance(machine.modes[0].controller, CustomController)
+
+
+def test_python_callback_exception_stops_the_simulation():
+    ticks = []
+
+    def fail(inputs, state, wheel_torque, magnetic_dipole):
+        ticks.append(inputs.time_s)
+        if inputs.time_s >= 0.5:
+            raise RuntimeError("controller failed")
+
+    with pytest.raises(RuntimeError, match="controller failed"):
+        _run(ADCSSubsystem(N=2, controller=CustomController.from_python(fail)))
+    assert ticks == [0.0, 0.5]

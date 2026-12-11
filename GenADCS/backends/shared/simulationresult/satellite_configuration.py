@@ -2,6 +2,7 @@
 
 import base64
 import pickle
+from dataclasses import replace
 
 import numpy as np
 
@@ -44,6 +45,29 @@ def _to_py_goal(goal):
     if name == "AngularRateGoal":
         return py_goals.AngularRateGoal(goal.rate)
     return py_goals.NoGoal()
+
+
+def _adcs_mode_metadata(adcs_sm, backend):
+    """Retain modes for plots and the viewer without serializing user code."""
+    if backend != "Python":
+        return _to_py_adcs_sm(adcs_sm)
+
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
+        CustomController,
+        NoController,
+    )
+
+    # Local functions and their captured resources need not be pickleable.
+    # Only change the metadata copy, never the user's live controllers.
+    if not any(isinstance(m.controller, CustomController) for m in adcs_sm.modes):
+        return adcs_sm
+    modes = [
+        replace(mode, controller=NoController())
+        if isinstance(mode.controller, CustomController)
+        else mode
+        for mode in adcs_sm.modes
+    ]
+    return replace(adcs_sm, modes=modes)
 
 
 def _to_py_adcs_sm(adcs_sm):
@@ -235,7 +259,7 @@ def from_satellite(satellite, backend=None):
                        else _packed(adcs.estimator)) if getattr(adcs, "estimator", None) is not None else None,
         "state_machine": _packed(satellite.state_machine) if satellite.state_machine is not None else None,
         "adcs_state_machine": (
-            _packed(adcs.state_machine if backend == "Python" else _to_py_adcs_sm(adcs.state_machine))
+            _packed(_adcs_mode_metadata(adcs.state_machine, backend))
             if getattr(adcs, "state_machine", None) is not None
             else None
         ),
