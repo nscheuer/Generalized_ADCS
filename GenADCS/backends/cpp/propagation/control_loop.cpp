@@ -111,7 +111,8 @@ void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
 void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
                                  int sensor_every, Runtime &runtime,
                                  SimulationSampler &sampler) {
-  active_obc_mode = static_cast<int>(obc_work[0]);
+  active_obc_mode =
+      (obc_every > 0 && !obc_work.empty()) ? static_cast<int>(obc_work[0]) : 0;
   active_adcs_mode = adcs_work[0];
   active_adcs_goal = adcs_work[1];
   prev_ctrl_idx = -1;
@@ -120,7 +121,12 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
 
   bool hw_dirty = true;
   if (obc_every > 0) {
-    const int init_state = static_cast<int>(obc_work[0]);
+    if (obc_work.size() < omni::hardware::obc::OBC_WORK_BASE +
+                              static_cast<std::size_t>(obc_rt.n_hold_timers)) {
+      obc_work = omni::hardware::obc::init_obc_work(obc_rt);
+    }
+    active_obc_mode = static_cast<int>(obc_work[0]);
+    const int init_state = active_obc_mode;
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
     apply_obc_state_masks(init_state, obc_rt, sensor_enabled, rw_enabled,
