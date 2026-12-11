@@ -295,4 +295,6 @@ def to_satellite(config, backend):
         adcs.estimator = _unpacked(config["estimator"]) if config.get("estimator") else None
     state_machine = (_unpacked(config["state_machine"])
                      if config["state_machine"] is not None else None)
-    return hardware.Satellite(geometry, adcs, state_machine)
+    # By keyword: Python's Satellite takes (geometry, adcs, obc, state_machine),
+    # C++ and Rust take (geometry, adcs, state_machine, obc).
+    return hardware.Satellite(geometry=geometry, adcs=adcs, state_machine=state_machine)

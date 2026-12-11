@@ -228,7 +228,8 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -270,7 +271,8 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
@@ -420,6 +422,12 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
                     .into_pyarray(py),
             )?;
         }
+        let expected = Array2::from_shape_vec(
+            (rows, sampler.expected_width),
+            sampler.recorded_expected_missing.clone(),
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
         if let Some(m) = est.aug_meta() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
@@ -594,7 +602,8 @@ pub fn sample_sensors(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -636,7 +645,8 @@ pub fn sample_sensors(
                         e.getattr("beta")?.extract()?,
                         e.getattr("kappa")?.extract()?,
                     )
-                    .map_err(PyValueError::new_err)?,
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(

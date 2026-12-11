@@ -3,6 +3,8 @@ from types import SimpleNamespace
 from pathlib import Path
 import numpy as np
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
+from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
+from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
 SECONDS_PER_DAY=86400.0
 _FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel"})
 _TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel"})
@@ -38,7 +40,7 @@ def _prepare(satellite, environment, dynamics):
     wheels = satellite.adcs.reaction_wheels
     if any(wheel.bias or wheel.noise for wheel in wheels):
         raise NotImplementedError("compiled wheel torque bias and noise are not yet supported")
-    wheel_axes=np.ascontiguousarray(np.array([wheel.orientation for wheel in wheels],dtype=np.float64).reshape((-1,3)))
+    wheel_axes=np.ascontiguousarray(np.array([reaction_wheel_axis(wheel.orientation) for wheel in wheels],dtype=np.float64).reshape((-1,3)))
     wheel_inertias=np.ascontiguousarray(np.array([wheel.rotational_inertia for wheel in wheels],dtype=np.float64))
     wheel_torque_limits=np.asarray([wheel.max_torque for wheel in wheels],dtype=np.float64)
     wheel_max_momentum=np.asarray([wheel.max_momentum for wheel in wheels],dtype=np.float64)
@@ -83,8 +85,10 @@ def _prepare(satellite, environment, dynamics):
     normals,arms,areas,coefficients=prepare_panels(geometry)
     magnetic=environment.magnetic_field
     mtqs = satellite.adcs.magnetorquers
-    mtq_axes = np.ascontiguousarray(np.array([m.orientation for m in mtqs], dtype=np.float64).reshape((-1, 3)))
+    mtq_axes = np.ascontiguousarray(np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape((-1, 3)))
     mtq_max_dipole = np.ascontiguousarray(np.array([m.max_dipole for m in mtqs], dtype=np.float64))
+    if not np.all(np.isfinite(mtq_max_dipole)) or np.any(mtq_max_dipole <= 0.0):
+        raise ValueError("max_dipole must be finite and positive")
     dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
     thrusters = getattr(satellite.adcs, "thrusters", None) or ()
     com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)

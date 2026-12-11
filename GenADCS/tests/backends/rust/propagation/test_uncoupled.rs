@@ -1,4 +1,4 @@
-use crate::separate_solver::integrate_uncoupled_native;
+use crate::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_observed};
 use crate::Runtime;
 
 fn torque_free_runtime() -> Runtime {
@@ -37,6 +37,34 @@ fn torque_free_runtime() -> Runtime {
         wheel_commands: Vec::new(),
         wheel_max_momentum: Vec::new(),
     }
+}
+
+#[test]
+fn uncoupled_observer_gets_the_whole_step_count() {
+    let mut runtime = torque_free_runtime();
+    let initial = vec![
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0,
+    ];
+    let mut seen = Vec::new();
+    integrate_uncoupled_observed(
+        initial,
+        2_451_545.0,
+        0.25,
+        1.1,
+        &mut runtime,
+        -1,
+        false,
+        500,
+        3,
+        || true,
+        |_, _, _, step, _| {
+            seen.push(step);
+            Ok(())
+        },
+    )
+    .unwrap();
+    // Four whole 0.25 s steps, then a 0.1 s remainder step to tf off the grid.
+    assert_eq!(seen, [Some(0), Some(1), Some(2), Some(3), Some(4), None]);
 }
 
 #[test]

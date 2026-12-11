@@ -412,13 +412,79 @@ void record_measurement_diagnostics(
   }
 }
 
+// Covariance of the fine-sensor angle curvature the sigma points miss
+// (measurement underweighting by the second-order term; Zanetti, DeMars and
+// Bishop, "Underweighting Nonlinear Measurements", JGCD 33(5), 2010).
+//
+// To second order in the attitude error e the angles are
+// h + H e + (1/2) e^T H_a e, and for a Gaussian prior P = C C^T the last term
+// has covariance B_ab = (1/2) tr(H_a P H_b P) = (1/2) sum_ij M_a,ij M_b,ij
+// with M_a = C^T H_a C. The sigma points +-gamma c_i move along one column of
+// C at a time, so the second-order part of their spread P_zz is
+// (gamma^2 / 4) sum_i M_a,ii M_b,ii + ((beta - alpha^2) / 4) t_a t_b with
+// t_a = tr(M_a): the i = j terms and a trace term, and none of the i != j
+// terms. Only those are added: sum_{i<j} M_a,ij M_b,ij.
+//
+// With the defaults (gamma^2 = 6, beta - alpha^2 = 1) the sigma points hold
+// 1.5 sum_i M_ii^2 + 0.25 t^2 where a Gaussian prior gives 0.5 sum_i M_ii^2,
+// so the total is conservative (above the Gaussian value). For a small alpha,
+// which includes a wide prior whose spread the chart limit shrinks, the i = j
+// weight goes to zero and only the trace term (beta / 4) t_a t_b is left:
+// covering the i = j terms then relies on beta = 2.
+//
+// gamma^2 M_ij is the four-point second difference of the angles at
+// (+-gamma c_i +- gamma c_j) / 2, half-way between sigma points. The sigma
+// offsets gamma c_i are the attitude part of dx_pts and gamma^2 is
+// 0.5 / w_m[1]. The term scales with the fourth power of the prior width and
+// never reaches exactly zero: for a 1 mrad sensor it is about as large as R
+// at a 0.05 rad prior and below 1% of R under about 0.01 rad (a few percent
+// for a target near the edge of the field of view).
+// Returns false if an angle is not finite.
+inline bool second_order_noise(const Sensor &sensor,
+                               const Eigen::Matrix3d &mount_rot, const Q &q,
+                               const SigmaDeviations &dx_pts,
+                               const SigmaWeights &w_m,
+                               const Eigen::Vector2d &z_center,
+                               Eigen::Matrix2d &extra) {
+  extra.setZero();
+  for (int a = 0; a < kDim; ++a) {
+    const Eigen::Vector3d u = dx_pts.row(1 + a).head<3>().transpose();
+    if (u.isZero(0.0)) {
+      continue;
+    }
+    for (int b = a + 1; b < kDim; ++b) {
+      const Eigen::Vector3d v = dx_pts.row(1 + b).head<3>().transpose();
+      if (v.isZero(0.0)) {
+        continue;
+      }
+      Eigen::Vector2d diff = Eigen::Vector2d::Zero();
+      for (int corner = 0; corner < 4; ++corner) {
+        const double su = corner < 2 ? 0.5 : -0.5;
+        const double sv = corner % 2 == 0 ? 0.5 : -0.5;
+        Eigen::Vector2d z;
+        if (!direction_measurement_fixed<2>(
+                sensor, mount_rot, (expmap(su * u + sv * v) * q).normalized(),
+                z)) {
+          return false;
+        }
+        for (int j = 0; j < 2; ++j) {
+          diff[j] += 4.0 * su * sv * wrap_angle(z[j] - z_center[j]);
+        }
+      }
+      diff *= 2.0 * w_m[1];
+      extra += diff * diff.transpose();
+    }
+  }
+  return extra.allFinite();
+}
+
 template <int M>
 void process_direction_sensor(
     Q &q, Eigen::Vector3d &w, Matrix6 &p, const Sensor &sensor,
     const Eigen::Matrix<double, M, 1> &observed, const SigmaQuats &q_pts,
     const SigmaDeviations &dx_pts, const SigmaWeights &w_m,
-    const SigmaWeights &w_c, std::map<std::string, Eigen::MatrixXd> *output,
-    Eigen::Index row) {
+    const SigmaWeights &w_c, bool fine_sensor_underweighting,
+    std::map<std::string, Eigen::MatrixXd> *output, Eigen::Index row) {
   const Q mount_q =
       (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
   const Eigen::Matrix3d mount_rot = mount_q.toRotationMatrix();
@@ -459,7 +525,17 @@ void process_direction_sensor(
     residual = observed - z_mean;
   }
 
-  const Eigen::Matrix<double, M, M> r = sensor_noise_matrix<M>(sensor);
+  Eigen::Matrix<double, M, M> r = sensor_noise_matrix<M>(sensor);
+  if constexpr (M == 2) {
+    if (fine_sensor_underweighting) {
+      Eigen::Matrix2d extra;
+      if (!second_order_noise(sensor, mount_rot, q, dx_pts, w_m,
+                              z_pts.row(0).transpose(), extra)) {
+        return;
+      }
+      r += extra;
+    }
+  }
   Eigen::Matrix<double, M, M> innovation;
   Eigen::Matrix<double, kDim, M> gain;
   correct_unscented<M>(q, w, p, dx_pts, dz_pts, w_c, r, residual, innovation,
@@ -487,7 +563,8 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                const Eigen::Matrix3d &acceleration_psd, double dt,
                const Eigen::VectorXd &readings,
                const std::vector<Sensor> &sensors, double alpha, double beta,
-               double kappa, std::map<std::string, Eigen::MatrixXd> *output,
+               double kappa, bool fine_sensor_underweighting,
+               std::map<std::string, Eigen::MatrixXd> *output,
                Eigen::Index row) {
   predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa);
 
@@ -575,15 +652,15 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       } else if (sensor.code == 1) {
         const Eigen::Vector3d observed = observed_seg;
         process_direction_sensor<3>(q, w, p, sensor, observed, q_pts, dx_pts, w_m,
-                                    w_c, output, row);
+                                    w_c, fine_sensor_underweighting, output, row);
       } else if (sensor.code == 3) {
         const Eigen::Matrix<double, 1, 1> observed = observed_seg;
         process_direction_sensor<1>(q, w, p, sensor, observed, q_pts, dx_pts, w_m,
-                                    w_c, output, row);
+                                    w_c, fine_sensor_underweighting, output, row);
       } else {
         const Eigen::Vector2d observed = observed_seg;
         process_direction_sensor<2>(q, w, p, sensor, observed, q_pts, dx_pts, w_m,
-                                    w_c, output, row);
+                                    w_c, fine_sensor_underweighting, output, row);
       }
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: sequential UKF measurement update skipped ("
@@ -600,12 +677,14 @@ AttitudeSequentialUKF::AttitudeSequentialUKF(Eigen::Vector4d quaternion_in,
                                              Eigen::Matrix3d acceleration_psd_in,
                                              double alpha_in, double beta_in,
                                              double kappa_in,
-                                             std::set<std::string> record_in)
+                                             std::set<std::string> record_in,
+                                             bool fine_sensor_underweighting_in)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
                         std::move(acceleration_psd_in), std::move(record_in)),
       alpha(alpha_in), beta(beta_in), kappa(kappa_in),
-      ukf_params(alpha_in, beta_in, kappa_in) {
+      ukf_params(alpha_in, beta_in, kappa_in),
+      fine_sensor_underweighting(fine_sensor_underweighting_in) {
   if (covariance.rows() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
   }
@@ -631,7 +710,8 @@ State AttitudeSequentialUKF::step(const State &state,
                                   const Eigen::Matrix3d &acceleration_psd,
                                   double dt, const Eigen::VectorXd &readings,
                                   const std::vector<Sensor> &sensors,
-                                  double alpha, double beta, double kappa) {
+                                  double alpha, double beta, double kappa,
+                                  bool fine_sensor_underweighting) {
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -640,7 +720,7 @@ State AttitudeSequentialUKF::step(const State &state,
   Eigen::Vector3d w = state.rate;
   Matrix6 p = state.covariance;
   step_impl(q, w, p, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa, nullptr, 0);
+            kappa, fine_sensor_underweighting, nullptr, 0);
   return {vec(q), w, p};
 }
 
@@ -655,7 +735,7 @@ void AttitudeSequentialUKF::update_sample(
     const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
     const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    double alpha, double beta, double kappa) {
+    double alpha, double beta, double kappa, bool fine_sensor_underweighting) {
   if (current.covariance.rows() != COVARIANCE_SIZE ||
       current.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -664,7 +744,7 @@ void AttitudeSequentialUKF::update_sample(
   Eigen::Vector3d w = current.rate;
   Matrix6 p = current.covariance;
   step_impl(q, w, p, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa, &output, row);
+            kappa, fine_sensor_underweighting, &output, row);
 
   current.quaternion = vec(q);
   current.rate = w;
@@ -742,7 +822,7 @@ std::map<std::string, Eigen::MatrixXd> AttitudeSequentialUKF::sample(
     update_sample(current, estimator.acceleration_psd, time - previous,
                   truth.row(row).transpose(), readings.row(row).transpose(),
                   sensors, output, row, estimator.alpha, estimator.beta,
-                  estimator.kappa);
+                  estimator.kappa, estimator.fine_sensor_underweighting);
     previous = time;
   }
   return output;
