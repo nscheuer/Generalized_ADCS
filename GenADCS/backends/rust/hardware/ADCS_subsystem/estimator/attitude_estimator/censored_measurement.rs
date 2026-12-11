@@ -10,6 +10,11 @@
 //!
 //! The limits are arguments, so any saturating scalar channel can use them.
 //! The attitude filters use them for the coarse Sun sensor only.
+//!
+//! `non_detection_moments` covers the fully censored case, where the sensor
+//! returned no reading at all: the quantity is known only to lie at or beyond
+//! a limit. The sequential UKF and SRUKF can use it for a silent fine Sun or
+//! fine Earth sensor (a negative-information, or non-detection, update).
 
 /// Outside this many standard deviations a limit has probability below 1e-16,
 /// so the clipped and unclipped moments are equal in double precision.
@@ -22,6 +27,15 @@ pub const NOISE_FLOOR: f64 = 1e-6;
 /// A reading more than this many noise standard deviations above the cut-off
 /// and the floor is taken to be unclipped there.
 pub const UNCLIPPED_SIGMAS: f64 = 5.0;
+
+/// A missing reading that the prediction put more than this many standard
+/// deviations away is taken as evidence against the prediction.
+pub const SURPRISE_SIGMAS: f64 = 3.0;
+
+/// Above this many standard deviations the hazard of the normal distribution
+/// is taken from its continued fraction, which does not cancel.
+const HAZARD_SERIES_SIGMAS: f64 = 3.0;
+const HAZARD_SERIES_TERMS: usize = 80;
 
 const INV_SQRT_2: f64 = 0.7071067811865476;
 const INV_SQRT_2PI: f64 = 0.3989422804014327;
@@ -446,4 +460,82 @@ pub fn censored_measurement_update(
         terms.noise = gained * (reading - terms.expected) / kalman - terms.slope * gained;
     }
     terms
+}
+
+/// Mean and variance of a truncated Gaussian.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TruncatedMoments {
+    pub expected: f64,
+    pub variance: f64,
+}
+
+/// `(h - a, 1 - h * (h - a))` for the standard normal hazard
+/// `h = pdf(a) / P(u > a)`: the mean (above `a`) and the variance of a
+/// standard normal variable known to exceed `a`.
+fn hazard_excess(a: f64) -> (f64, f64) {
+    if a > HAZARD_SERIES_SIGMAS {
+        // h = a + 1 / (a + 2 / (a + 3 / (a + ...))), evaluated from the tail.
+        let mut tail = 0.0;
+        for k in (2..=HAZARD_SERIES_TERMS).rev() {
+            tail = k as f64 / (a + tail);
+        }
+        let excess = 1.0 / (a + tail);
+        return (excess, excess * (tail - excess));
+    }
+    let upper = 0.5 * erfc(a * INV_SQRT_2);
+    let hazard = INV_SQRT_2PI * (-0.5 * a * a).exp() / upper;
+    let excess = hazard - a;
+    (excess, 1.0 - hazard * excess)
+}
+
+/// Mean and variance of `u` given `u >= lower`, for `u ~ N(mean, variance)`.
+/// For a limit from above, negate `mean` and the limit, then the returned mean.
+pub fn truncated_gaussian_moments(mean: f64, variance: f64, lower: f64) -> TruncatedMoments {
+    if !(variance > 0.0) {
+        return TruncatedMoments {
+            expected: mean.max(lower),
+            variance: 0.0,
+        };
+    }
+    let s = variance.sqrt();
+    let a = (lower - mean) / s;
+    if a < -EXACT_SIGMAS {
+        return TruncatedMoments {
+            expected: mean,
+            variance,
+        };
+    }
+    let (excess, spread) = hazard_excess(a);
+    TruncatedMoments {
+        expected: lower + s * excess,
+        variance: variance * spread.max(0.0),
+    }
+}
+
+/// Mean and variance of `u` after a reading that did not arrive.
+///
+/// The sensor reports only while `u < lower`; its silence says `u >= lower`
+/// and nothing else. `u ~ N(mean, variance)` is the prediction. The result is
+/// `truncated_gaussian_moments`, the fully censored case of the Tobit model
+/// (Allik et al., 2016), with one bound: a limit more than `SURPRISE_SIGMAS`
+/// standard deviations above the mean says that the prediction was wrong, not
+/// that `u` sits exactly at the limit, so the standard deviation is first
+/// widened to `(lower - mean) / SURPRISE_SIGMAS`. The returned variance can
+/// then exceed `variance`.
+///
+/// Returns `(mean, variance)` unchanged when there is nothing to use: the
+/// limit is more than `EXACT_SIGMAS` standard deviations below the mean
+/// (silence was certain) or the variance is not positive.
+pub fn non_detection_moments(mean: f64, variance: f64, lower: f64) -> TruncatedMoments {
+    if !(variance > 0.0) {
+        return TruncatedMoments {
+            expected: mean,
+            variance,
+        };
+    }
+    let mut variance = variance;
+    if lower - mean > SURPRISE_SIGMAS * variance.sqrt() {
+        variance = ((lower - mean) / SURPRISE_SIGMAS).powi(2);
+    }
+    truncated_gaussian_moments(mean, variance, lower)
 }

@@ -62,6 +62,9 @@ mod test_coarse_sun_censoring;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_direction_correction.rs"]
 mod test_direction_correction;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_fine_sensor_no_reading.rs"]
+mod test_fine_sensor_no_reading;
 
 pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_mekf_py::register(module)?;

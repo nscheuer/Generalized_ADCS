@@ -145,6 +145,14 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 .. cpp:function:: CensoredTerms censored_measurement_update(double reading, double mean, double variance, double noise_variance, double lower, double floor, double ceiling, double least, double greatest)
 
    The same terms for one reading, with the step of the prediction bounded.
+
+.. cpp:function:: TruncatedMoments truncated_gaussian_moments(double mean, double variance, double lower)
+
+   Mean and variance of a Gaussian known to be at or above a limit.
+
+.. cpp:function:: TruncatedMoments non_detection_moments(double mean, double variance, double lower)
+
+   The same after a reading that did not arrive, with a surprising silence bounded.
 ```
 
 :::
@@ -210,6 +218,14 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 .. describe:: fn censored_measurement_update(reading, mean, variance, noise_variance, lower, floor, ceiling, least, greatest) -> CensoredTerms
 
    The same terms for one reading, with the step of the prediction bounded.
+
+.. describe:: fn truncated_gaussian_moments(mean, variance, lower) -> TruncatedMoments
+
+   Mean and variance of a Gaussian known to be at or above a limit.
+
+.. describe:: fn non_detection_moments(mean, variance, lower) -> TruncatedMoments
+
+   The same after a reading that did not arrive, with a surprising silence bounded.
 ```
 
 :::
@@ -244,6 +260,37 @@ These terms give the best *linear* update over all readings, under a Gaussian $u
 The cap is inactive for a prior below 0.57 rad.
 
 The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` and `censored_measurement_update` take their limits as arguments, so other saturating channels can use them; only the coarse Sun sensor does.
+
+## Fine sensor that returns no reading
+
+A fine Sun or fine Earth sensor returns a reading only while its target is inside the field of view: both angles $\operatorname{atan2}(x, z)$ and $\operatorname{atan2}(y, z)$ of the target in the sensor frame must be within the two half-angles. By default the filters skip a sensor that returns nothing.
+
+`AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` take `fine_sensor_no_reading_update` (default `False`). When it is set, a missing reading is used as "the target is outside the field of view": a negative-information, or non-detection, update.
+
+The field of view is a rectangular pyramid bounded by four planes through the sensor. Let $d$ be the largest of the angles from those planes to the target, positive outside. The sensor reads exactly while $d \le 0$, so silence says $d > 0$ and nothing else. The filter passes its sigma points through $d$, giving a mean $\bar d$, a variance $S_d$ and a cross-covariance $\mathbf{P}_{xd}$ with the state, and conditions on $d > 0$ with the moments of the truncated normal distribution, the fully censored case of the Tobit Kalman filter:
+
+$$\hat{\mathbf{x}}^+ = \hat{\mathbf{x}} + \mathbf{P}_{xd}\,\frac{\mathrm{E}[d \mid d > 0] - \bar d}{S_d}, \qquad \mathbf{P}^+ = \mathbf{P} + \mathbf{P}_{xd}\,\frac{\mathrm{Var}[d \mid d > 0] - S_d}{S_d^2}\,\mathbf{P}_{xd}^\mathsf{T}.$$
+
+What this means in use:
+
+- **Off by default.** With the switch off nothing changes.
+- **Nothing happens when the silence is expected.** With the target predicted more than 8.5 standard deviations outside the field of view the update is skipped exactly.
+- **Near the edge** the estimate is pushed outwards and the covariance shrinks along that direction, by the truncated normal moments.
+- **A surprising silence is bounded.** If the filter had the target more than 3 standard deviations inside, its prediction was wrong. The standard deviation of $d$ is first widened to a third of the distance to the edge (`non_detection_moments`). The estimate then moves to just outside the edge, and its spread along that direction is set by the distance it had to move (about 9 % of it) instead of collapsing; beyond about 11 standard deviations that is more than the prior spread.
+
+The silence is used only when it can have no other cause:
+
+- the sensor is enabled, and both half-angles are below 90 degrees;
+- for the Sun sensor, the Sun is not eclipsed. The simulation passes the same eclipse test that decides whether the Sun sensors are sampled; in eclipse the update is skipped;
+- the Earth sensor has no such condition: it is silent only when the Earth is out of view;
+- the reading is entirely NaN. A partly finite reading is skipped as before.
+
+Limits:
+
+- **It does not find the attitude.** It moves the estimate until the silence is no longer surprising. In a 36-seed test of a confident estimate that was 70 to 180 degrees wrong (gyro, fine Sun and fine Earth sensors, tumbling body) it did not raise the number of runs that recovered, and with a magnetometer it lowered it from 35 to 32, because the filters ignore a later reading that the estimate has out of view.
+- **Crude for a wide prior.** From about 0.5 rad the sigma points span the whole field of view; the correction is then several times too small. It is not worse than no update.
+- **Blind on the sensor axis.** With the target predicted exactly on the axis every direction out is equally likely and the estimate does not move.
+- The batched UKF, the EKF, the MEKF and the augmented estimators do not have this update. The offline C++ `sample` replay has no eclipse information and never applies it.
 
 <!-- Python module pages: generated start -->
 

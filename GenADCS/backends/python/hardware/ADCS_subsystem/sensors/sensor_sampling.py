@@ -607,7 +607,11 @@ def count_missing_expected_readings(
 
 @njit(cache=True)
 def attitude_references(pos, jd, p, config):
-    """Inertial magnetic, Sun and Earth references at a measurement epoch."""
+    """Inertial magnetic, Sun and Earth references at a measurement epoch.
+
+    Row 3 holds the Sun illumination fraction in its first element: zero in
+    eclipse, when the Sun sensors are not sampled.
+    """
     code = config[0]
     sun = np.zeros(3)
     sun_dir = np.zeros(3)
@@ -647,7 +651,7 @@ def attitude_references(pos, jd, p, config):
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
-    return np.vstack((field, sun, -pos))
+    return np.vstack((field, sun, -pos, np.array((illumination, 0.0, 0.0))))
 
 
 @njit(cache=True)

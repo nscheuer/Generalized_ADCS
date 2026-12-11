@@ -14,6 +14,11 @@ namespace omni::hardware::estimator {
 //
 // The limits are arguments, so any saturating scalar channel can use them.
 // The attitude filters use them for the coarse Sun sensor only.
+//
+// non_detection_moments covers the fully censored case, where the sensor
+// returned no reading at all: the quantity is known only to lie at or beyond
+// a limit. The sequential UKF and SRUKF can use it for a silent fine Sun or
+// fine Earth sensor (a negative-information, or non-detection, update).
 
 // Outside this many standard deviations a limit has probability below 1e-16,
 // so the clipped and unclipped moments are equal in double precision.
@@ -26,6 +31,10 @@ inline constexpr double kCensoredNoiseFloor = 1e-6;
 // A reading more than this many noise standard deviations above the cut-off
 // and the floor is taken to be unclipped there.
 inline constexpr double kCensoredUnclippedSigmas = 5.0;
+
+// A missing reading that the prediction put more than this many standard
+// deviations away is taken as evidence against the prediction.
+inline constexpr double kCensoredSurpriseSigmas = 3.0;
 
 struct CensoredMoments {
   double expected;
@@ -93,5 +102,32 @@ CensoredTerms censored_measurement_update(double reading, double mean,
                                           double noise_variance, double lower,
                                           double floor, double ceiling,
                                           double least, double greatest);
+
+struct TruncatedMoments {
+  double expected;
+  double variance;
+};
+
+// Mean and variance of u given u >= lower, for u ~ N(mean, variance). For a
+// limit from above, negate mean and the limit, then the returned mean.
+TruncatedMoments truncated_gaussian_moments(double mean, double variance,
+                                            double lower);
+
+// Mean and variance of u after a reading that did not arrive.
+//
+// The sensor reports only while u < lower; its silence says u >= lower and
+// nothing else. u ~ N(mean, variance) is the prediction. The result is
+// truncated_gaussian_moments, the fully censored case of the Tobit model
+// (Allik et al., 2016), with one bound: a limit more than
+// kCensoredSurpriseSigmas standard deviations above the mean says that the
+// prediction was wrong, not that u sits exactly at the limit, so the standard
+// deviation is first widened to (lower - mean) / kCensoredSurpriseSigmas. The
+// returned variance can then exceed the given one.
+//
+// Returns {mean, variance} unchanged when there is nothing to use: the limit
+// is more than kCensoredExactSigmas standard deviations below the mean
+// (silence was certain) or the variance is not positive.
+TruncatedMoments non_detection_moments(double mean, double variance,
+                                       double lower);
 
 } // namespace omni::hardware::estimator

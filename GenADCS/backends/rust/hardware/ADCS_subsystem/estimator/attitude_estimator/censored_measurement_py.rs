@@ -60,8 +60,22 @@ fn censored_measurement_update(
     (t.expected, t.slope, t.noise)
 }
 
+#[pyfunction]
+fn truncated_gaussian_moments(mean: f64, variance: f64, lower: f64) -> (f64, f64) {
+    let m = censored_measurement::truncated_gaussian_moments(mean, variance, lower);
+    (m.expected, m.variance)
+}
+
+#[pyfunction]
+fn non_detection_moments(mean: f64, variance: f64, lower: f64) -> (f64, f64) {
+    let m = censored_measurement::non_detection_moments(mean, variance, lower);
+    (m.expected, m.variance)
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(censored_gaussian_moments, module)?)?;
     module.add_function(wrap_pyfunction!(censored_measurement_terms, module)?)?;
-    module.add_function(wrap_pyfunction!(censored_measurement_update, module)?)
+    module.add_function(wrap_pyfunction!(censored_measurement_update, module)?)?;
+    module.add_function(wrap_pyfunction!(truncated_gaussian_moments, module)?)?;
+    module.add_function(wrap_pyfunction!(non_detection_moments, module)?)
 }

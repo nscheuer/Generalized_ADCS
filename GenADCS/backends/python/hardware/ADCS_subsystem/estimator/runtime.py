@@ -78,17 +78,20 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     """Return ``[alpha, beta, kappa]`` for the compiled loops.
 
     The sequential UKF and SRUKF append a fourth entry, 1.0 when
-    ``fine_sensor_underweighting`` is on and 0.0 when it is off.
+    ``fine_sensor_underweighting`` is on and 0.0 when it is off, and a fifth,
+    1.0 when ``fine_sensor_no_reading_update`` is on and 0.0 when it is off.
     """
     if isinstance(estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF)):
         return np.append(
-            estimator.ukf_params, 1.0 if estimator.fine_sensor_underweighting else 0.0
+            estimator.ukf_params,
+            [
+                1.0 if estimator.fine_sensor_underweighting else 0.0,
+                1.0 if estimator.fine_sensor_no_reading_update else 0.0,
+            ],
         )
     if isinstance(
         estimator,
         (
-            AttitudeSequentialUKF,
-            AttitudeSequentialSRUKF,
             AttitudeBatchedUKF,
             AugmentedAttitudeUKF,
             AugmentedAttitudeSRUKF,
@@ -162,19 +165,30 @@ def update_estimator(
         if ukf_params is not None:
             if ukf_params.size > 3:
                 underweighting = ukf_params[3] != 0.0
+        # The no-reading update needs the estimator switch and a lit Sun
+        # (row 3 of the references from attitude_references()).
+        no_reading = (
+            ukf_params is not None and ukf_params.size > 4 and ukf_params[4] != 0.0
+        )
+        sun_lit = (
+            references is not None
+            and references.shape[0] > 3
+            and references[3, 0] > 0.0
+        )
         if flags & 1020:
             if truth_q is None or truth_w is None or diagnostics is None:
                 raise ValueError("diagnostic updates require truth state and storage")
             q_new, w_new, p_new = ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                underweighting,
+                underweighting, no_reading, sun_lit,
             )
         else:
             q_new, w_new, p_new = ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 references=references, alpha=alpha, beta=beta, kappa=kappa,
                 fine_sensor_underweighting=underweighting,
+                no_reading_update=no_reading, sun_lit=sun_lit,
             )
         q[:] = q_new
         w[:] = w_new
@@ -187,19 +201,30 @@ def update_estimator(
         if ukf_params is not None:
             if ukf_params.size > 3:
                 underweighting = ukf_params[3] != 0.0
+        # The no-reading update needs the estimator switch and a lit Sun
+        # (row 3 of the references from attitude_references()).
+        no_reading = (
+            ukf_params is not None and ukf_params.size > 4 and ukf_params[4] != 0.0
+        )
+        sun_lit = (
+            references is not None
+            and references.shape[0] > 3
+            and references[3, 0] > 0.0
+        )
         if flags & 1020:
             if truth_q is None or truth_w is None or diagnostics is None:
                 raise ValueError("diagnostic updates require truth state and storage")
             q_new, w_new, p_new = srukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                underweighting,
+                underweighting, no_reading, sun_lit,
             )
         else:
             q_new, w_new, p_new = srukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 references=references, alpha=alpha, beta=beta, kappa=kappa,
                 fine_sensor_underweighting=underweighting,
+                no_reading_update=no_reading, sun_lit=sun_lit,
             )
         q[:] = q_new
         w[:] = w_new

@@ -76,6 +76,70 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   result << angle_x + sensor.bias[0], angle_y + sensor.bias[1];
   return result;
 }
+// Angle by which the target of a fine Sun or fine Earth sensor is outside its
+// field of view; direction is the target in the sensor frame.
+//
+// The sensor reads while |atan2(x, z)| and |atan2(y, z)| are within its two
+// half-angles: a rectangular pyramid bounded by four planes through the
+// sensor. This is the largest of the angles from those planes to the target,
+// positive outside: the sensor reads exactly while it is not positive. It
+// changes one for one with a rotation towards the nearest side and, unlike the
+// two atan2 angles, has no jump behind the sensor.
+inline double outside_fov_angle(const Sensor &sensor,
+                                const Eigen::Vector3d &direction) {
+  const Eigen::Vector3d s = direction.normalized();
+  const double side_x = std::abs(s[0]) * std::cos(sensor.fov[0]) -
+                        s[2] * std::sin(sensor.fov[0]);
+  const double side_y = std::abs(s[1]) * std::cos(sensor.fov[1]) -
+                        s[2] * std::sin(sensor.fov[1]);
+  return std::asin(std::clamp(std::max(side_x, side_y), -1.0, 1.0));
+}
+// Whether a missing reading from this sensor can only mean "target out of
+// view": an enabled fine Sun or fine Earth sensor with a finite, non-zero
+// target reference and both half-angles in (0, 90) degrees. The Sun sensor
+// also needs sun_lit: the caller states that the Sun is not eclipsed, the
+// condition under which the Sun sensors are sampled. The Earth sensor has no
+// such condition: it is silent only when the Earth is out of view.
+inline bool non_detection_valid(const Sensor &sensor, bool sun_lit) {
+  if ((sensor.code != 4 && sensor.code != 5) || !sensor.enabled)
+    return false;
+  if (sensor.code == 4 && !sun_lit)
+    return false;
+  if (!sensor.reference.allFinite() || !(sensor.reference.squaredNorm() > 0.0))
+    return false;
+  for (int axis = 0; axis < 2; ++axis)
+    if (!(sensor.fov[axis] > 0.0 && sensor.fov[axis] < 0.5 * 3.14159265358979323846))
+      return false;
+  return true;
+}
+struct NonDetectionTerms {
+  double shift;  // change of the mean of the angle, over its variance
+  double spread; // change of its variance, over its variance squared
+};
+// Unscented terms for a silent fine sensor: a negative-information
+// (non-detection) update. outside_fov_angle is treated as a scalar
+// measurement known only to be positive. On entry dz_pts holds that angle at
+// each sigma point; on return its deviations, with variance
+// v = sum(w_c * dz_pts^2). non_detection_moments gives the mean and variance
+// after the silence (the moments of the truncated normal distribution: the
+// fully censored case of the Tobit Kalman filter, Allik et al., IEEE Trans.
+// Control Systems Technology 24(1), 2016). With p_xz the cross-covariance
+// with the state, the state moves by p_xz * shift and its covariance changes
+// by p_xz * p_xz^T * spread. Both are zero when the filter already has the
+// target out of view.
+template <typename Angles, typename Weights>
+inline NonDetectionTerms non_detection_sigma_terms(Angles &dz_pts,
+                                                   const Weights &w_m,
+                                                   const Weights &w_c) {
+  const double mean = w_m.dot(dz_pts);
+  dz_pts.array() -= mean;
+  const double variance = (w_c.array() * dz_pts.array().square()).sum();
+  if (!(variance > 0.0))
+    return {0.0, 0.0};
+  const TruncatedMoments after = non_detection_moments(mean, variance, 0.0);
+  return {(after.expected - mean) / variance,
+          (after.variance - variance) / (variance * variance)};
+}
 inline DirectionCorrection correct_direction(const State &prior,
                                              const Sensor &sensor,
                                              const Eigen::VectorXd &observed) {

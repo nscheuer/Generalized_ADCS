@@ -16,6 +16,8 @@ from ._attitude_estimator import (
     censored_gaussian_moments,
     censored_measurement_terms,
     censored_measurement_update,
+    non_detection_moments,
+    truncated_gaussian_moments,
 )
 from ._attitude_estimator import batched_ukf_predict, batched_ukf_step, sample_batched_ukf, sample_ekf, sample_srukf, sample_ukf, srukf_predict, srukf_step, ukf_predict, ukf_step
 from ._attitude_estimator import (
@@ -71,6 +73,8 @@ __all__ = [
     "censored_gaussian_moments",
     "censored_measurement_terms",
     "censored_measurement_update",
+    "non_detection_moments",
+    "truncated_gaussian_moments",
 ]
 
 # Native objects retain the same simulation configuration round-trip as Python.
@@ -85,10 +89,14 @@ def _reduce_estimator(value):
     return (_restore_estimator, (type(value), *value.prepare(), value.record))
 
 
-def _restore_ukf(q, w, p, a, alpha, beta, kappa, record, fine_sensor_underweighting):
+def _restore_ukf(
+    q, w, p, a, alpha, beta, kappa, record,
+    fine_sensor_underweighting=False, fine_sensor_no_reading_update=False,
+):
     return AttitudeSequentialUKF(
         q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record,
         fine_sensor_underweighting=fine_sensor_underweighting,
+        fine_sensor_no_reading_update=fine_sensor_no_reading_update,
     )
 
 
@@ -98,14 +106,19 @@ def _reduce_ukf(value):
         (
             *value.prepare(), value.alpha, value.beta, value.kappa, value.record,
             value.fine_sensor_underweighting,
+            value.fine_sensor_no_reading_update,
         ),
     )
 
 
-def _restore_srukf(q, w, p, a, alpha, beta, kappa, record, fine_sensor_underweighting):
+def _restore_srukf(
+    q, w, p, a, alpha, beta, kappa, record,
+    fine_sensor_underweighting=False, fine_sensor_no_reading_update=False,
+):
     return AttitudeSequentialSRUKF(
         q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record,
         fine_sensor_underweighting=fine_sensor_underweighting,
+        fine_sensor_no_reading_update=fine_sensor_no_reading_update,
     )
 
 
@@ -115,6 +128,7 @@ def _reduce_srukf(value):
         (
             *value.prepare(), value.alpha, value.beta, value.kappa, value.record,
             value.fine_sensor_underweighting,
+            value.fine_sensor_no_reading_update,
         ),
     )
 
