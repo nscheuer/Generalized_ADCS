@@ -16,6 +16,8 @@ pub mod augmented_attitude_ukf;
 mod augmented_attitude_ukf_py;
 pub mod base;
 mod base_py;
+pub mod censored_measurement;
+mod censored_measurement_py;
 pub mod direction_correction;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
@@ -52,6 +54,12 @@ mod test_augmented_attitude_mekf;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_base.rs"]
 mod test_base;
 #[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_censored_measurement.rs"]
+mod test_censored_measurement;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_coarse_sun_censoring.rs"]
+mod test_coarse_sun_censoring;
+#[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_direction_correction.rs"]
 mod test_direction_correction;
 
@@ -63,5 +71,6 @@ pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_sequential_srukf_py::register(module)?;
     augmented_attitude_mekf_py::register(module)?;
     augmented_attitude_ukf_py::register(module)?;
-    augmented_attitude_srukf_py::register(module)
+    augmented_attitude_srukf_py::register(module)?;
+    censored_measurement_py::register(module)
 }

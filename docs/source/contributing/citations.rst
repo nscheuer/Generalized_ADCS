@@ -150,6 +150,10 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - All UKF and SRUKF classes
      - J\. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 4, 2003, pp. 536-542.
      - `doi:10.2514/2.5102 <https://doi.org/10.2514/2.5102>`__
+   * - Censored (clipped) coarse Sun sensor update
+     - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF``, ``AttitudeBatchedUKF``
+     - B\. Allik, C. Miller, M. J. Piovoso and R. Zurakowski, "The Tobit Kalman Filter: An Estimator for Censored Measurements," *IEEE Transactions on Control Systems Technology*, Vol. 24, No. 1, 2016, pp. 365-371. GenADCS clips the noise-free reading and adds the noise afterwards, as its sensor does, and bounds the step for wide priors; see the estimator page.
+     - `doi:10.1109/TCST.2015.2432155 <https://doi.org/10.1109/TCST.2015.2432155>`__
    * - Second-order measurement underweighting (``fine_sensor_underweighting``)
      - ``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF``
      - R\. Zanetti, K. J. DeMars, and R. H. Bishop, "Underweighting Nonlinear Measurements," *Journal of Guidance, Control, and Dynamics*, Vol. 33, No. 5, 2010, pp. 1670-1675. GenADCS adds only the part of the second-order covariance that the sigma points do not already contain.

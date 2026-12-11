@@ -12,6 +12,11 @@ from ._attitude_estimator import (
     State,
 )
 from ._attitude_estimator import predict, correct, correct_gyro, correct_star_tracker, step
+from ._attitude_estimator import (
+    censored_gaussian_moments,
+    censored_measurement_terms,
+    censored_measurement_update,
+)
 from ._attitude_estimator import batched_ukf_predict, batched_ukf_step, sample_batched_ukf, sample_ekf, sample_srukf, sample_ukf, srukf_predict, srukf_step, ukf_predict, ukf_step
 from ._attitude_estimator import (
     predict_augmented,
@@ -63,6 +68,9 @@ __all__ = [
     "batched_ukf_step",
     "srukf_predict",
     "srukf_step",
+    "censored_gaussian_moments",
+    "censored_measurement_terms",
+    "censored_measurement_update",
 ]
 
 # Native objects retain the same simulation configuration round-trip as Python.

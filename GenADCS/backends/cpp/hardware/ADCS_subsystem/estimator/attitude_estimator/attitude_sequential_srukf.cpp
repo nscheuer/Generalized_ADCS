@@ -1,4 +1,5 @@
 #include "attitude_sequential_srukf.hpp"
+#include "direction_correction.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -366,11 +367,14 @@ inline Eigen::Matrix<double, M, M> sensor_noise_sqrt(const Sensor &sensor) {
   }
 }
 
+// With clipped = false the coarse Sun sensor prediction is left before the
+// cosine cut-off and the output clip.
 template <int M>
 inline bool direction_measurement_fixed(const Sensor &sensor,
                                         const Eigen::Matrix3d &mount_rot,
                                         const Q &attitude,
-                                        Eigen::Matrix<double, M, 1> &out) {
+                                        Eigen::Matrix<double, M, 1> &out,
+                                        bool clipped = true) {
   const Eigen::Vector3d direction =
       mount_rot * (attitude.normalized().toRotationMatrix() * sensor.reference);
   if constexpr (M == 3) {
@@ -380,6 +384,11 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
     return out.allFinite();
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
+    if (!clipped) {
+      out[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
+               sensor.bias[0];
+      return std::isfinite(out[0]);
+    }
     out[0] = std::clamp(
         sensor.sensitivity *
                 std::max(0.0, sensor.normal.dot(direction.normalized())) +
@@ -555,7 +564,8 @@ void process_direction_sensor(
   Eigen::Matrix<double, kSigmaCount, M> z_pts;
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
-    if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k)) {
+    if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
+                                        sensor.code != 3)) {
       return;
     }
     z_pts.row(k) = z_k.transpose();
@@ -589,6 +599,15 @@ void process_direction_sensor(
   }
 
   Eigen::Matrix<double, M, M> s_r = sensor_noise_sqrt<M>(sensor);
+  if constexpr (M == 1) {
+    // Coarse Sun sensor: moments of the clipped reading. Far from the limits
+    // this changes nothing.
+    const CensoredTerms terms = coarse_sun_censoring(
+        sensor, z_mean[0], w_c.dot(dz_pts.col(0).cwiseAbs2()), observed[0]);
+    dz_pts *= terms.slope;
+    residual[0] = observed[0] - terms.expected;
+    s_r(0, 0) = std::sqrt(terms.noise);
+  }
   if constexpr (M == 2) {
     if (fine_sensor_underweighting) {
       Eigen::Matrix2d extra;

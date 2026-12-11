@@ -4,7 +4,10 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction_ungated, innovation_nis, ldlt_solve};
+use super::direction_correction::{
+    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
+    ldlt_solve,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -773,7 +776,7 @@ fn step_impl(
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
                 // No field-of-view test on sigma points: the finite reading is the gate.
-                let (_, z_k) = direction_prediction_ungated(config, i, q_pts[k])?;
+                let (_, z_k) = latent_prediction_ungated(config, i, q_pts[k])?;
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -821,6 +824,20 @@ fn step_impl(
                         dz_pts[k][a] = z_pts[k][a] - z_mean[a];
                     }
                     residual[a] = observed[a] - z_mean[a];
+                }
+                if kind == 3 {
+                    // Coarse Sun sensor: moments of the clipped reading. Far
+                    // from the limits this changes nothing.
+                    let variance: f64 = (0..SIGMA_COUNT)
+                        .map(|k| w_c[k] * dz_pts[k][0] * dz_pts[k][0])
+                        .sum();
+                    let terms =
+                        coarse_sun_censoring(config, i, z_mean[0], variance, observed[0]);
+                    for k in 0..SIGMA_COUNT {
+                        dz_pts[k][0] *= terms.slope;
+                    }
+                    residual[0] = observed[0] - terms.expected;
+                    r[0][0] = terms.noise;
                 }
             }
 

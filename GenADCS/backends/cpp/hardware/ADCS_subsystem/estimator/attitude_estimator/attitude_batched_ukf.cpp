@@ -1,4 +1,5 @@
 #include "attitude_batched_ukf.hpp"
+#include "direction_correction.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -292,11 +293,14 @@ inline Eigen::Matrix<double, M, M> sensor_noise_matrix(const Sensor &sensor) {
   }
 }
 
+// With clipped = false the coarse Sun sensor prediction is left before the
+// cosine cut-off and the output clip.
 template <int M>
 inline bool direction_measurement_fixed(const Sensor &sensor,
                                         const Eigen::Matrix3d &mount_rot,
                                         const Q &attitude,
-                                        Eigen::Matrix<double, M, 1> &out) {
+                                        Eigen::Matrix<double, M, 1> &out,
+                                        bool clipped = true) {
   const Eigen::Vector3d direction =
       mount_rot * (attitude.normalized().toRotationMatrix() * sensor.reference);
   if constexpr (M == 3) {
@@ -306,6 +310,11 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
     return out.allFinite();
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
+    if (!clipped) {
+      out[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
+               sensor.bias[0];
+      return std::isfinite(out[0]);
+    }
     out[0] = std::clamp(
         sensor.sensitivity *
                 std::max(0.0, sensor.normal.dot(direction.normalized())) +
@@ -329,7 +338,8 @@ template <int M, typename DzBuf, typename ResBuf, typename RBuf>
 bool append_direction_sensor(const Sensor &sensor,
                              const Eigen::Matrix<double, M, 1> &observed,
                              const SigmaQuats &q_pts, const SigmaWeights &w_m,
-                             DzBuf &dz_buf, ResBuf &res_buf, RBuf &r_buf,
+                             const SigmaWeights &w_c, DzBuf &dz_buf,
+                             ResBuf &res_buf, RBuf &r_buf,
                              Eigen::Index &m_total) {
   const Q mount_q =
       (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -338,12 +348,14 @@ bool append_direction_sensor(const Sensor &sensor,
   Eigen::Matrix<double, kSigmaCount, M> z_pts;
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
-    if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k)) {
+    if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
+                                        sensor.code != 3)) {
       return false;
     }
     z_pts.row(k) = z_k.transpose();
   }
 
+  r_buf.template block<M, M>(m_total, m_total) = sensor_noise_matrix<M>(sensor);
   if (sensor.code == 4 || sensor.code == 5) {
     Eigen::Matrix<double, kSigmaCount, M> wrapped_deltas;
     for (int k = 0; k < kSigmaCount; ++k) {
@@ -369,9 +381,18 @@ bool append_direction_sensor(const Sensor &sensor,
     dz_buf.template middleRows<M>(m_total) =
         (z_pts.rowwise() - z_mean.transpose()).transpose();
     res_buf.template segment<M>(m_total) = observed - z_mean;
+    if constexpr (M == 1) {
+      // Coarse Sun sensor: moments of the clipped reading. Far from the
+      // limits this changes nothing.
+      const CensoredTerms terms = coarse_sun_censoring(
+          sensor, z_mean[0],
+          w_c.dot(dz_buf.row(m_total).transpose().cwiseAbs2()), observed[0]);
+      dz_buf.row(m_total) *= terms.slope;
+      res_buf(m_total) = observed[0] - terms.expected;
+      r_buf(m_total, m_total) = terms.noise;
+    }
   }
 
-  r_buf.template block<M, M>(m_total, m_total) = sensor_noise_matrix<M>(sensor);
   m_total += M;
   return true;
 }
@@ -468,16 +489,16 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       m_total += 3;
     } else if (sensor.code == 1) {
       const Eigen::Vector3d observed = observed_seg;
-      append_direction_sensor<3>(sensor, observed, q_pts, w_m, dz_buf, res_buf,
-                                 r_buf, m_total);
+      append_direction_sensor<3>(sensor, observed, q_pts, w_m, w_c, dz_buf,
+                                 res_buf, r_buf, m_total);
     } else if (sensor.code == 3) {
       const Eigen::Matrix<double, 1, 1> observed = observed_seg;
-      append_direction_sensor<1>(sensor, observed, q_pts, w_m, dz_buf, res_buf,
-                                 r_buf, m_total);
+      append_direction_sensor<1>(sensor, observed, q_pts, w_m, w_c, dz_buf,
+                                 res_buf, r_buf, m_total);
     } else {
       const Eigen::Vector2d observed = observed_seg;
-      append_direction_sensor<2>(sensor, observed, q_pts, w_m, dz_buf, res_buf,
-                                 r_buf, m_total);
+      append_direction_sensor<2>(sensor, observed, q_pts, w_m, w_c, dz_buf,
+                                 res_buf, r_buf, m_total);
     }
   }
 
