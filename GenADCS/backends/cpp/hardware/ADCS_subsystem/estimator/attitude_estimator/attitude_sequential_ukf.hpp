@@ -12,12 +12,22 @@ public:
                         Eigen::MatrixXd covariance,
                         Eigen::Matrix3d acceleration_psd, double alpha = 1.0,
                         double beta = 2.0, double kappa = 0.0,
-                        std::set<std::string> record = {});
+                        std::set<std::string> record = {},
+                        bool fine_sensor_underweighting = false,
+                        bool fine_sensor_no_reading_update = false);
 
   const double alpha;
   const double beta;
   const double kappa;
   const Eigen::Vector3d ukf_params;
+  // true: a fine Sun/Earth update adds to its noise covariance R the
+  // covariance of the angle curvature the sigma points miss, computed from
+  // the prior (second_order_noise in the .cpp). No tuning parameter.
+  const bool fine_sensor_underweighting;
+
+  // Off by default. When set, a fine Sun or fine Earth sensor that returns no
+  // reading is used as "target outside the field of view".
+  const bool fine_sensor_no_reading_update;
 
   static std::map<std::string, Eigen::MatrixXd>
   allocate_samples(Eigen::Index rows, const std::set<std::string> &fields);
@@ -29,17 +39,28 @@ public:
                             const std::vector<Sensor> &sensors,
                             std::map<std::string, Eigen::MatrixXd> &output,
                             Eigen::Index row, double alpha = 1.0,
-                            double beta = 2.0, double kappa = 0.0);
+                            double beta = 2.0, double kappa = 0.0,
+                            bool fine_sensor_underweighting = false,
+                            bool no_reading_update = false,
+                            bool sun_lit = false);
 
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt,
                        double alpha = 1.0, double beta = 2.0,
                        double kappa = 0.0);
 
+  // With no_reading_update, a fine Sun or fine Earth sensor whose reading is
+  // NaN is used as "target outside the field of view" (see
+  // direction_correction.hpp); the Sun sensor only while sun_lit says that the
+  // Sun is not eclipsed. sun_lit defaults to false: a caller that leaves it out
+  // turns off the update of the fine Sun sensor only; the fine Earth sensor
+  // still gets it.
   static State step(const State &state, const Eigen::Matrix3d &acceleration_psd,
                     double dt, const Eigen::VectorXd &readings,
                     const std::vector<Sensor> &sensors, double alpha = 1.0,
-                    double beta = 2.0, double kappa = 0.0);
+                    double beta = 2.0, double kappa = 0.0,
+                    bool fine_sensor_underweighting = false,
+                    bool no_reading_update = false, bool sun_lit = false);
 
   static std::map<std::string, Eigen::MatrixXd>
   sample(const AttitudeSequentialUKF &estimator, const Eigen::VectorXd &times,
