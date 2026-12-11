@@ -44,4 +44,16 @@ int main() {
     check(false);
   } catch (const std::invalid_argument &) {
   }
+
+  // The thruster opt-in is off by default and belongs to the split solver.
+  check(!split.ignore_thruster_force);
+  const TestSolver opted("dynamics", 1, 2, std::nullopt, 10.0, false, 500,
+                         true);
+  check(opted.ignore_thruster_force);
+  try {
+    TestSolver("dynamics", std::nullopt, std::nullopt, 3, std::nullopt, true,
+               500, true);
+    check(false);
+  } catch (const std::invalid_argument &) {
+  }
 }

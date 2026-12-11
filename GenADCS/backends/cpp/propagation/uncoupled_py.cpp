@@ -718,7 +718,8 @@ void bind_uncoupled(py::module_ &module) {
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
-         bool progress, std::size_t chunk_steps, py::object obc) {
+         bool progress, std::size_t chunk_steps, py::object obc,
+         bool ignore_thruster_force) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
@@ -736,13 +737,13 @@ void bind_uncoupled(py::module_ &module) {
         return omni::propagation::simulate_uncoupled(initial, mu, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
-            progress, chunk_steps, &ctrl_ctx);
+            progress, chunk_steps, &ctrl_ctx, ignore_thruster_force);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
       py::arg("attitude_mode"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
-      py::arg("obc") = py::none());
+      py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false);
   module.def("simulate_coupled",
       [](const Eigen::VectorXd &initial, double epoch,
          double dt, double tf, int record_every, py::object runtime,

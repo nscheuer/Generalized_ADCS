@@ -3,7 +3,10 @@ import pytest
 
 from GenADCS.backends.python import simulate
 from GenADCS.backends.python.config import DynamicsConfig
-from GenADCS.backends.python.dynamics import StaticGravityGradientModel
+from GenADCS.backends.python.dynamics import (
+    StaticGravityGradientModel,
+    ZonalForceModel,
+)
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import (
     ADCSMode,
@@ -16,6 +19,7 @@ from GenADCS.backends.python.hardware import (
     ReactionWheel,
     Satellite,
     SatelliteGeometry,
+    Thruster,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
@@ -346,3 +350,99 @@ def test_split_rk4_attitude_is_fourth_order_under_gravity_gradient() -> None:
     assert fine < 1e-6, (coarse, fine)
     assert 3.8 <= np.log2(coarse / fine) <= 4.2, (coarse, fine)
     assert np.linalg.norm(rate_fine - _SPLIT_RATE_REF) < 1e-9
+
+
+def _circular_split_case(forces=(), torques=(), thrusters=()):
+    environment = Environment()
+    mu = environment.planetary_body.gravitational_parameter
+    radius, inclination = 6_878_137.0, 0.9
+    speed = np.sqrt(mu / radius)
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.array([0.001, -0.002, 0.003])),
+        OrbitalState.from_cartesian(
+            [radius, 0.0, 0.0],
+            [0.0, speed * np.cos(inclination), speed * np.sin(inclination)],
+            2461000.5,
+        ),
+    )
+    geometry = SatelliteGeometry(12.0, np.diag((0.13, 0.10, 0.05)))
+    satellite = Satellite(geometry, adcs=ADCSSubsystem(thrusters=list(thrusters)))
+    dynamics = DynamicsConfig(
+        forces=[make(geometry, environment) for make in forces],
+        torques=[make(geometry) for make in torques],
+    )
+    solver = Solver(
+        orbital=OrbitalSolver(KeplerianOrbitalPropagator(1.0)),
+        attitude=AttitudeSolver(RK4AttitudePropagator(1.0)),
+        tf=600.0,
+        progress=False,
+    )
+    angle = np.sqrt(mu / radius**3) * 600.0
+    expected = radius * np.array(
+        [
+            np.cos(angle),
+            np.sin(angle) * np.cos(inclination),
+            np.sin(angle) * np.sin(inclination),
+        ]
+    )
+
+    def run():
+        return simulate(
+            satellite,
+            environment,
+            dynamics,
+            state,
+            solver,
+            resultsformat=ResultsFormat(satellite_position=True),
+        ).satellites["sat_000"]
+
+    return run, expected
+
+
+def _burn(thrust: float, enabled: bool) -> Thruster:
+    return Thruster(
+        position=(0.0, 0.0, 0.0),
+        orientation=(1.0, 0.0, 0.0),
+        thrust=thrust,
+        isp=220.0,
+        enabled=enabled,
+    )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "dropped"),
+    [
+        (
+            {"forces": [lambda g, e: ZonalForceModel(g, e, degrees=(2,))]},
+            "zonal gravity terms",
+        ),
+        ({"thrusters": [_burn(0.5, True)]}, "thruster thrust"),
+        ({"thrusters": [_burn(0.5, False)]}, "thruster thrust"),
+    ],
+)
+def test_split_solver_rejects_orbit_forces_and_thrust(kwargs, dropped) -> None:
+    # The split solver steps a two-body Keplerian orbit and cannot apply a
+    # force, so it must refuse instead of dropping the force silently.
+    run, _expected = _circular_split_case(**kwargs)
+    with pytest.raises(ValueError, match=f"cannot apply {dropped}"):
+        run()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"torques": [StaticGravityGradientModel]},
+        {"forces": [lambda g, e: ZonalForceModel(g, e, degrees=())]},
+        {"thrusters": [_burn(0.0, True)]},
+    ],
+)
+def test_split_solver_without_orbit_forces_flies_the_two_body_orbit(kwargs) -> None:
+    # Closed-form circular two-body orbit:
+    # r(t) = r0 (cos nt, sin nt cos i, sin nt sin i), n = sqrt(mu / r0^3).
+    run, expected = _circular_split_case(**kwargs)
+    result = run()
+    assert result.times_s[-1] == 600.0
+    np.testing.assert_allclose(
+        result.satellite_position[-1], expected, rtol=0.0, atol=1e-4
+    )

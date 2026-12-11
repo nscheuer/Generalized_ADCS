@@ -82,7 +82,7 @@ pub(super) fn integrate_uncoupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14,ignore_thruster_force=false))]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
     y: &PyAny,
@@ -104,6 +104,7 @@ pub(super) fn simulate_uncoupled(
     obc: Option<&PyAny>,
     ctrl_log_flags: u32,
     mu: f64,
+    ignore_thruster_force: bool,
 ) -> PyResult<PyObject> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
@@ -182,6 +183,7 @@ pub(super) fn simulate_uncoupled(
             progress,
             progress_chunk_steps,
             record_every,
+            ignore_thruster_force,
             || {
                 Python::with_gil(|py| match py.check_signals() {
                     Ok(()) => true,

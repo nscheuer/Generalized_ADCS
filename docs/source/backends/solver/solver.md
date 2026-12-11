@@ -6,6 +6,16 @@ $$\text{mode} = \begin{cases} \text{Coupled} & \text{if } \texttt{coupled} \neq 
 
 In split mode, both propagators must share the same time step $\Delta t_{\text{orb}} = \Delta t_{\text{att}}$ and the final time must satisfy $0 \le t_f < \infty$.
 
+## Thrusters on the split solver
+
+The split orbit is two-body only (see {doc}`/backends/solver/orbital_solver`), so by default `simulate()` raises a `ValueError` when a split solver meets a thruster with non-zero thrust. Thrusters used for attitude control can be run anyway with the opt-in `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`, which has the same name and default (`False`) in the Python, C++ and Rust backends:
+
+- each thruster's torque $\boldsymbol{\tau} = \sum_i \mathbf{r}_i \times F_i \hat{\mathbf{a}}_i$ about the centre of mass acts on the attitude, exactly as on the coupled solver;
+- the net thruster force $\sum_i F_i \hat{\mathbf{a}}_i$ is not applied to the orbit, which stays the thruster-free two-body orbit;
+- `simulate()` emits one `ThrusterForceIgnoredWarning` (a `UserWarning`, importable from `GenADCS.backends.shared.split_solver`) before the run.
+
+The opt-in covers thrusters only. Zonal gravity terms and drag, SRP and third-body force models are still rejected whenever they are configured, because whether they act depends on the run (the atmosphere, the trajectory), so nothing confirms in advance that they stay zero. Their attitude effects come from the separate torque models, which the split solver applies. Setting `ignore_thruster_force=True` together with `coupled=` raises `ValueError`; the coupled solver applies the thruster force.
+
 ## API Reference
 
 ::::{tab-set}
@@ -32,9 +42,13 @@ In split mode, both propagators must share the same time step $\Delta t_{\text{o
 
    Top-level simulation solver configuration supporting coupled or split propagation.
 
-   .. cpp:function:: BasicSolver(Dynamics dynamics_value, std::optional<Orbital> orbital_value, std::optional<Attitude> attitude_value, std::optional<Coupled> coupled_value, std::optional<double> final_time = std::nullopt, bool show_progress = true, int chunk_steps = 500)
+   .. cpp:function:: BasicSolver(Dynamics dynamics_value, std::optional<Orbital> orbital_value, std::optional<Attitude> attitude_value, std::optional<Coupled> coupled_value, std::optional<double> final_time = std::nullopt, bool show_progress = true, int chunk_steps = 500, bool ignore_thruster_force_value = false)
 
       Construct and validate a BasicSolver in either coupled or split mode.
+
+   .. cpp:member:: bool ignore_thruster_force
+
+      Split mode only: apply thruster torque to the attitude and leave the thruster force out of the two-body orbit instead of rejecting thrusters.
 ```
 
 :::
@@ -56,6 +70,10 @@ In split mode, both propagators must share the same time step $\Delta t_{\text{o
 .. describe:: fn SolverConfig::new(has_coupled: bool, has_orbital: bool, has_attitude: bool) -> Result<Self, String>
 
    Validate and construct a solver composition from the selected components.
+
+.. describe:: class Solver(dynamics=None, orbital=None, attitude=None, coupled=None, tf=None, progress=True, progress_chunk_steps=500, ignore_thruster_force=False)
+
+   PyO3 solver configuration. ``ignore_thruster_force`` is passed to the native split loop.
 ```
 
 :::

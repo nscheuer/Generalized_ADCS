@@ -29,6 +29,12 @@ class Solver:
     :type progress: bool
     :param progress_chunk_steps: Number of steps between progress updates.
     :type progress_chunk_steps: int
+    :param ignore_thruster_force: Split mode only. Run thrusters of non-zero
+        thrust on the split solver: their torque acts on the attitude, their
+        net force is not applied to the two-body orbit, and ``simulate()``
+        emits a ``ThrusterForceIgnoredWarning``. When ``False`` (default) such
+        thrusters raise ``ValueError``.
+    :type ignore_thruster_force: bool
 
     """
     dynamics: DynamicsConfig = field(default_factory=DynamicsConfig)
@@ -38,8 +44,11 @@ class Solver:
     tf: float | None = None
     progress: bool = True
     progress_chunk_steps: int = 500
+    ignore_thruster_force: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.ignore_thruster_force, bool):
+            raise TypeError("ignore_thruster_force must be a bool")
         if (
             self.coupled is None and (self.orbital is None or self.attitude is None)
         ) or (
@@ -48,6 +57,11 @@ class Solver:
         ):
             raise ValueError(
                 "provide a coupled solver or both orbital and attitude solvers"
+            )
+        if self.coupled is not None and self.ignore_thruster_force:
+            raise ValueError(
+                "ignore_thruster_force applies to the split solver only; "
+                "a CoupledSolver applies the thruster force"
             )
         if self.coupled is None:
             if self.tf is None or not math.isfinite(float(self.tf)) or self.tf < 0:

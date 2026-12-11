@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 // Rotation angle between two unit quaternions of the same convention.
@@ -55,9 +57,194 @@ void dop853_control_ticks_follow_the_step_count(const Eigen::VectorXd &initial) 
   }
 }
 
+// The split solver advances the orbit with the two-body Keplerian step, so it
+// cannot apply a force. Every entry point must refuse a runtime that holds an
+// orbit force or thruster thrust, and must still run torque-only runtimes. The
+// accepted run is checked against the closed-form circular two-body orbit
+// r(t) = r0 (cos nt, sin nt cos i, sin nt sin i), n = sqrt(mu / r0^3).
+void split_solver_rejects_orbit_forces() {
+  constexpr double mu = 3.986004418e14, r0 = 6878137.0, dt = 1.0, tf = 600.0;
+  const double inclination = 0.9;
+  const double speed = std::sqrt(mu / r0);
+  Eigen::VectorXd initial = Eigen::VectorXd::Zero(13);
+  initial[0] = 1.0;
+  initial.segment<3>(4) << 0.001, -0.002, 0.003;
+  initial[7] = r0;
+  initial[11] = speed * std::cos(inclination);
+  initial[12] = speed * std::sin(inclination);
+  const auto make_runtime = [&] {
+    Runtime runtime;
+    runtime.mu = mu;
+    runtime.radius = 6378137.0;
+    runtime.mass = 12.0;
+    runtime.inertia = Eigen::Vector3d(0.13, 0.10, 0.05).asDiagonal();
+    runtime.inverse_inertia = runtime.inertia.inverse();
+    runtime.inverse_bus_inertia = runtime.inverse_inertia;
+    runtime.wheel_commands.resize(0);
+    return runtime;
+  };
+  const auto add_thruster = [](Runtime &runtime, double thrust, bool enabled) {
+    runtime.thruster_axes = Eigen::MatrixXd::Zero(1, 3);
+    runtime.thruster_axes(0, 0) = 1.0;
+    runtime.thruster_arms = Eigen::MatrixXd::Zero(1, 3);
+    runtime.thruster_thrust = Eigen::VectorXd::Constant(1, thrust);
+    runtime.thruster_enabled = {enabled};
+  };
+  struct Case {
+    std::string dropped;
+    std::function<void(Runtime &)> configure;
+  };
+  const std::vector<Case> rejected = {
+      {"zonal gravity terms", [](Runtime &r) {
+         r.zonals = Eigen::VectorXd::Zero(5);
+         r.zonals[0] = 1.0826e-3;
+       }},
+      {"a drag force", [](Runtime &r) { r.drag_force = true; }},
+      {"an SRP force", [](Runtime &r) { r.srp_force = true; }},
+      {"a third-body force", [](Runtime &r) { r.third_body = true; }},
+      {"thruster thrust", [&](Runtime &r) { add_thruster(r, 0.5, true); }},
+      {"thruster thrust", [&](Runtime &r) { add_thruster(r, 0.5, false); }},
+  };
+  for (const auto &test : rejected) {
+    for (int entry = 0; entry < 4; ++entry) {
+      Runtime runtime = make_runtime();
+      test.configure(runtime);
+      bool refused = false;
+      try {
+        if (entry == 0) {
+          integrate_separate_rk4(initial, mu, 2461000.5, dt, tf, 1, runtime);
+        } else if (entry == 1) {
+          integrate_uncoupled(initial, mu, 2461000.5, dt, tf, 1, "rk4", {},
+                              &runtime);
+        } else if (entry == 2) {
+          integrate_uncoupled(initial, mu, 2461000.5, dt, tf, 1, "nadir", {},
+                              &runtime);
+        } else {
+          simulate_uncoupled(initial, mu, 2461000.5, dt, tf, 1, runtime, {},
+                             nullptr, 1, 0, {}, "rk4");
+        }
+      } catch (const std::invalid_argument &error) {
+        refused = std::string(error.what()).find(
+                      "cannot apply " + test.dropped) != std::string::npos;
+      }
+      if (!refused) {
+        throw std::runtime_error("split solver entry " + std::to_string(entry) +
+                                 " did not refuse " + test.dropped);
+      }
+    }
+  }
+
+  const std::vector<std::function<void(Runtime &)>> accepted = {
+      [](Runtime &) {},
+      [](Runtime &r) { r.gravity_gradient = true; },
+      [](Runtime &r) { r.zonals = Eigen::VectorXd::Zero(5); },
+      [&](Runtime &r) { add_thruster(r, 0.0, true); },
+  };
+  const double angle = std::sqrt(mu / (r0 * r0 * r0)) * tf;
+  const Eigen::Vector3d expected =
+      r0 * Eigen::Vector3d(std::cos(angle), std::sin(angle) * std::cos(inclination),
+                           std::sin(angle) * std::sin(inclination));
+  for (const auto &configure : accepted) {
+    for (int entry = 0; entry < 3; ++entry) {
+      Runtime runtime = make_runtime();
+      configure(runtime);
+      const auto run = entry == 0
+          ? integrate_separate_rk4(initial, mu, 2461000.5, dt, tf, 1, runtime)
+          : integrate_uncoupled(initial, mu, 2461000.5, dt, tf, 1,
+                                entry == 1 ? "rk4" : "nadir", {}, &runtime);
+      const Eigen::Vector3d last =
+          run.second.row(run.second.rows() - 1).segment<3>(7);
+      // 4.5e6 m of arc; the universal-variable step is good to about 1e-9 of it.
+      if (run.first.back() != tf || !((last - expected).norm() < 1e-4)) {
+        throw std::runtime_error(
+            "split solver left the two-body orbit by " +
+            std::to_string((last - expected).norm()) + " m");
+      }
+    }
+  }
+}
+
+// With ignore_thruster_force the split solver accepts thrusters: the default
+// refusal names the opt-in, the thruster torque r x F acts on the attitude and
+// the orbit stays the thruster-free two-body orbit. From rest, a torque along a
+// principal axis gives omega(dt) = I^-1 tau dt exactly.
+void split_solver_thruster_opt_in() {
+  constexpr double mu = 3.986004418e14, r0 = 6878137.0, dt = 1.0;
+  constexpr double thrust = 0.01, arm = 0.1, izz = 0.05;
+  Eigen::VectorXd initial = Eigen::VectorXd::Zero(13);
+  initial[0] = 1.0;
+  initial[7] = r0;
+  initial[11] = std::sqrt(mu / r0) * std::cos(0.9);
+  initial[12] = std::sqrt(mu / r0) * std::sin(0.9);
+  // couple == false: +x thrust at +y arm, tau = (0, arm, 0) x (F, 0, 0)
+  // = (0, 0, -arm F). couple == true adds -x thrust at -y arm, the same torque
+  // again and the opposite force.
+  const auto make_runtime = [&](int thrusters) {
+    Runtime runtime;
+    runtime.mu = mu;
+    runtime.radius = 6378137.0;
+    runtime.mass = 12.0;
+    runtime.inertia = Eigen::Vector3d(0.13, 0.10, izz).asDiagonal();
+    runtime.inverse_inertia = runtime.inertia.inverse();
+    runtime.inverse_bus_inertia = runtime.inverse_inertia;
+    runtime.wheel_commands.resize(0);
+    runtime.thruster_axes = Eigen::MatrixXd::Zero(thrusters, 3);
+    runtime.thruster_arms = Eigen::MatrixXd::Zero(thrusters, 3);
+    runtime.thruster_thrust = Eigen::VectorXd::Constant(thrusters, thrust);
+    runtime.thruster_enabled.assign(static_cast<std::size_t>(thrusters), true);
+    for (int i = 0; i < thrusters; ++i) {
+      const double sign = i == 0 ? 1.0 : -1.0;
+      runtime.thruster_axes(i, 0) = sign;
+      runtime.thruster_arms(i, 1) = sign * arm;
+    }
+    return runtime;
+  };
+
+  Runtime refused = make_runtime(1);
+  try {
+    integrate_uncoupled(initial, mu, 2461000.5, dt, dt, 1, "rk4", {},
+                        &refused);
+    throw std::runtime_error("split solver accepted thrust without the opt-in");
+  } catch (const std::invalid_argument &error) {
+    const std::string message = error.what();
+    if (message.find("use a CoupledSolver") == std::string::npos ||
+        message.find("Solver(ignore_thruster_force=True)") == std::string::npos)
+      throw std::runtime_error("thrust refusal must name both remedies: " +
+                               message);
+  }
+  Runtime drag = make_runtime(1);
+  drag.drag_force = true;
+  try {
+    integrate_uncoupled(initial, mu, 2461000.5, dt, dt, 1, "rk4", {}, &drag,
+                        nullptr, 1, nullptr, true);
+    throw std::runtime_error("the thruster opt-in let a drag force through");
+  } catch (const std::invalid_argument &) {
+  }
+
+  Runtime free_runtime = make_runtime(0);
+  const auto free_run = integrate_uncoupled(initial, mu, 2461000.5, dt, dt, 1,
+                                            "rk4", {}, &free_runtime);
+  for (int thrusters = 1; thrusters <= 2; ++thrusters) {
+    Runtime runtime = make_runtime(thrusters);
+    const auto run = integrate_uncoupled(initial, mu, 2461000.5, dt, dt, 1,
+                                         "rk4", {}, &runtime, nullptr, 1,
+                                         nullptr, true);
+    const Eigen::Index last = run.second.rows() - 1;
+    const Eigen::Vector3d rate = run.second.row(last).segment<3>(4);
+    const Eigen::Vector3d expected(0.0, 0.0, -thrusters * arm * thrust / izz * dt);
+    if (!((rate - expected).norm() < 1e-15))
+      throw std::runtime_error("split thruster torque gave rate error " +
+                               std::to_string((rate - expected).norm()));
+    if (run.second.row(last).segment<6>(7) !=
+        free_run.second.row(free_run.second.rows() - 1).segment<6>(7))
+      throw std::runtime_error("split thruster opt-in changed the orbit");
+  }
+}
 } // namespace
 
 int main() {
+  split_solver_rejects_orbit_forces();
+  split_solver_thruster_opt_in();
   using namespace omni::propagation;
   constexpr double mu = 3.986004418e14;
   Eigen::VectorXd initial = Eigen::VectorXd::Zero(13);
