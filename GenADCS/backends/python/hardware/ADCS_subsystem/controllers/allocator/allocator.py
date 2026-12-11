@@ -14,6 +14,50 @@ ALLOC_LP = 2
 ALLOC_QP = 3
 
 
+@njit(cache=True)
+def check_nullspace_sizes(
+    n_w: int,
+    null_proj: np.ndarray,
+    u_0: np.ndarray,
+    max_torque: np.ndarray,
+) -> None:
+    """Raise ``ValueError`` unless the null-space inputs match ``n_w`` wheels."""
+    if null_proj.shape[0] != n_w:
+        raise ValueError("null_proj must have one row per wheel")
+    if null_proj.shape[1] != u_0.size:
+        raise ValueError("null_proj must have one column per entry of u_0")
+    if max_torque.size != n_w:
+        raise ValueError("max_torque must have one entry per wheel")
+
+
+@njit(cache=True)
+def check_combined_sizes(
+    tau_ref: np.ndarray,
+    a_rw: np.ndarray,
+    a_mtq: np.ndarray,
+    b_body: np.ndarray,
+    rw_max_torque: np.ndarray,
+    mtq_max_dipole: np.ndarray,
+) -> None:
+    """Raise ``ValueError`` unless the LP/QP allocator inputs have matching sizes."""
+    if tau_ref.size != 3:
+        raise ValueError("tau_ref must have 3 entries")
+    if b_body.size != 3:
+        raise ValueError("b_body must have 3 entries")
+    if a_rw.shape[0] != 3:
+        raise ValueError("a_rw must have 3 rows")
+    if a_mtq.shape[0] != 3:
+        raise ValueError("a_mtq must have 3 rows")
+    if rw_max_torque.size != a_rw.shape[1]:
+        raise ValueError(
+            "rw_max_torque must have one entry per column of a_rw"
+        )
+    if mtq_max_dipole.size != a_mtq.shape[1]:
+        raise ValueError(
+            "mtq_max_dipole must have one entry per column of a_mtq"
+        )
+
+
 @njit(cache=True, inline="always")
 def saturate_wheels(u_rw: np.ndarray, max_torque: np.ndarray) -> np.ndarray:
     """Clamp wheel torque commands to per-wheel limits."""
@@ -71,6 +115,9 @@ def desaturate_nullspace(
 ) -> np.ndarray:
     """Apply constraint-aware null-space desaturation while preserving net torque."""
     n_rw = u_rw.size
+    if null_basis.shape[0] != n_rw:
+        raise ValueError("null_basis must have one row per wheel")
+    check_nullspace_sizes(n_rw, null_proj, u_0, max_torque)
     r = null_basis.shape[1]
     if n_rw == 0 or r == 0 or u_0.size == 0:
         return u_rw

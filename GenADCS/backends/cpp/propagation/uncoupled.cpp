@@ -15,19 +15,47 @@
 #include <iostream>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace omni::propagation {
+void require_two_body_orbit(const Runtime &runtime,
+                            bool ignore_thruster_force) {
+  const char *dropped = nullptr;
+  const char *hint = "";
+  if ((runtime.zonals.array() != 0.0).any()) {
+    dropped = "zonal gravity terms";
+  } else if (runtime.drag_force) {
+    dropped = "a drag force";
+  } else if (runtime.srp_force) {
+    dropped = "an SRP force";
+  } else if (runtime.third_body) {
+    dropped = "a third-body force";
+  } else if (!ignore_thruster_force &&
+             (runtime.thruster_thrust.array() != 0.0).any()) {
+    dropped = "thruster thrust";
+    hint = ", or set Solver(ignore_thruster_force=True) to apply thruster "
+           "torque only";
+  }
+  if (dropped) {
+    throw std::invalid_argument(
+        std::string("the split (Keplerian) solver flies a two-body orbit and "
+                    "cannot apply ") + dropped + "; use a CoupledSolver" +
+        hint);
+  }
+}
+
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler, int sensor_every,
-    ControlLoopContext *ctrl_ctx) {
+    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   const bool rk4 = mode == "rk4";
   if (rk4 && !runtime)
     throw std::invalid_argument("RK4 requires a prepared runtime");
+  if (runtime) require_two_body_orbit(*runtime, ignore_thruster_force);
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
@@ -167,6 +195,7 @@ SeparateTrajectory integrate_separate_rk4(
     int sensor_every, ControlLoopContext *ctrl_ctx) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
+  require_two_body_orbit(runtime);
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
@@ -269,7 +298,7 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx) {
+    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid separate simulation time or sampling interval");
@@ -304,7 +333,7 @@ SeparateSimulation simulate_uncoupled(
   };
   auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf,
       record_every, attitude_mode, update, &runtime, &sampler, sensor_every,
-      ctrl_ctx);
+      ctrl_ctx, ignore_thruster_force);
   if (progress) std::cerr << '\n';
   if (ctrl_ctx && ctrl_ctx->active) {
     for (auto &[k, v] : ctrl_ctx->output) {

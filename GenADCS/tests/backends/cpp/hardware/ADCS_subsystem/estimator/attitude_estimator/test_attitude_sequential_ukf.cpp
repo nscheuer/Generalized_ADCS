@@ -290,6 +290,80 @@ int main() {
   CHECK((wide_fused.rate - wide_w_ref).norm() < 1e-9);
   CHECK((wide_fused.covariance - wide_p_ref).norm() < 1e-9);
 
+  // Underweighting on (last argument): the computed second-order covariance
+  // is added to R. A numpy filter adds to each fine sensor's R the cross terms
+  // of (1/2) tr(H_a P H_b P), from second differences of the atan2 angles
+  // half-way between its own sigma points; here tr(R + B) / tr(R) is 2.2e4
+  // (Sun) and 1.8e3 (Earth).
+  const State wide_under = AttitudeSequentialUKF::step(
+      wide_fov_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes}, 1.0,
+      2.0, 0.0, true);
+  Matrix6 wide_under_p_ref;
+  wide_under_p_ref <<
+      0.0829654281769, 0.00362838357346, 0.0181479985635,
+      -3.3426004112e-05, 6.01572025247e-07, -4.27623179814e-06,
+      0.00362838357346, 0.0263708259686, -0.00545757965282,
+      -1.89294929135e-06, -1.0148968232e-05, 3.15554791831e-06,
+      0.0181479985635, -0.00545757965282, 0.0187825198172,
+      -7.6890841341e-06, 2.14460459047e-06, -6.96862654845e-06,
+      -3.3426004112e-05, -1.89294929135e-06, -7.6890841341e-06,
+      9.99835048418e-05, -5.94386292593e-11, 1.85646599423e-09,
+      6.01572025247e-07, -1.0148968232e-05, 2.14460459047e-06,
+      -5.94386292593e-11, 9.99739795535e-05, -1.16563682754e-09,
+      -4.27623179814e-06, 3.15554791831e-06, -6.96862654845e-06,
+      1.85646599423e-09, -1.16563682754e-09, 9.99727183062e-05;
+  const Eigen::Vector4d wide_under_q_ref(0.999234726716, -0.039066247735,
+                                         -0.00183754247823, -0.000642377930568);
+  const Eigen::Vector3d wide_under_w_ref(0.00992743601526, -0.0199226954475,
+                                         0.00494247236684);
+  CHECK((wide_under.quaternion - wide_under_q_ref).norm() < 1e-9);
+  CHECK((wide_under.rate - wide_under_w_ref).norm() < 1e-9);
+  CHECK((wide_under.covariance - wide_under_p_ref).norm() < 1e-9);
+
+  // Small prior (1 mrad attitude, 10 mrad after the prediction): the added
+  // term equals the Hessian form of the second-order covariance, which the
+  // numpy filter computes from a numerical Hessian of the angles at the
+  // estimate. Without underweighting the quaternion is 9e-6 away.
+  Matrix6 small_p = Matrix6::Zero();
+  small_p.diagonal() << 1e-6, 1e-6, 1e-6, 1e-4, 1e-4, 1e-4;
+  const State small_prior{wide_fov_prior.quaternion, wide_fov_prior.rate,
+                          small_p};
+  const State small_under = AttitudeSequentialUKF::step(
+      small_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes}, 1.0, 2.0,
+      0.0, true);
+  const State small_plain = AttitudeSequentialUKF::step(
+      small_prior, wide_psd, 1.0, wide_readings, {wide_fss, wide_fes});
+  Matrix6 small_under_p_ref;
+  small_under_p_ref <<
+      1.35266557878e-06, 4.29892718834e-07, 1.28692409922e-06,
+      -1.48847757611e-06, -4.43331767114e-07, -1.03480858026e-06,
+      4.29892718834e-07, 9.42469152333e-07, 6.49603335457e-07,
+      -5.57007655524e-07, -9.51123982078e-07, -4.52675799192e-07,
+      1.28692409922e-06, 6.49603335457e-07, 3.43380636806e-06,
+      -1.69445124254e-06, -9.29432964589e-07, -3.06884525276e-06,
+      -1.48847757611e-06, -5.57007655524e-07, -1.69445124254e-06,
+      2.67017620825e-06, 6.03751934286e-07, 1.39416070245e-06,
+      -4.43331767114e-07, -9.51123982078e-07, -9.29432964589e-07,
+      6.03751934286e-07, 1.98644747616e-06, 7.18157124682e-07,
+      -1.03480858026e-06, -4.52675799192e-07, -3.06884525276e-06,
+      1.39416070245e-06, 7.18157124682e-07, 3.76511961565e-06;
+  const Eigen::Vector4d small_under_q_ref(0.999447393788, 0.0154554268253,
+                                          -0.0262183759154, 0.0133653879717);
+  const Eigen::Vector3d small_under_w_ref(-0.275533025003, 0.225254539883,
+                                          -0.160243908346);
+  CHECK((small_under.quaternion - small_under_q_ref).norm() < 2e-8);
+  CHECK((small_under.rate - small_under_w_ref).norm() < 2e-8);
+  CHECK((small_under.covariance - small_under_p_ref).norm() < 1e-11);
+  CHECK((small_plain.quaternion - small_under_q_ref).norm() > 1e-6);
+
+  // The switch is off by default and stored on the estimator.
+  CHECK(!AttitudeSequentialUKF(identity, zero, Matrix6::Identity(),
+               Eigen::Matrix3d::Identity())
+             .fine_sensor_underweighting);
+  CHECK(AttitudeSequentialUKF(identity, zero, Matrix6::Identity(),
+              Eigen::Matrix3d::Identity(), 1.0, 2.0, 0.0, {}, true)
+            .fine_sensor_underweighting);
+
   // The reading is the gate: without fine readings the step is a prediction.
   const State wide_missing = AttitudeSequentialUKF::step(
       wide_fov_prior, wide_psd, 1.0, Eigen::VectorXd::Constant(4, nan),
