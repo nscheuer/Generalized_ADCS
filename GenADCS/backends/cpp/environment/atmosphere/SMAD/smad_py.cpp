@@ -90,7 +90,7 @@ void bind_atmosphere_SMAD_smad(py::module_ &module) {
                                   data[3 * i + 2]),
                   0.0);
             }
-            return std::move(result);
+            return result;
           },
           py::arg("position_inertial_m"), py::arg("epoch_jd") = py::none())
       .def(
@@ -106,7 +106,7 @@ void bind_atmosphere_SMAD_smad(py::module_ &module) {
               result.mutable_data()[i] =
                   self.interpolate(altitude_km.data()[i]);
             }
-            return std::move(result);
+            return result;
           },
           py::arg("altitude_km"))
       .def_property_readonly("altitude_range",
