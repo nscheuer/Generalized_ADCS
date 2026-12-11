@@ -229,7 +229,10 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -272,7 +275,10 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
@@ -603,7 +609,10 @@ pub fn sample_sensors(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -646,7 +655,10 @@ pub fn sample_sensors(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
@@ -997,13 +1009,14 @@ pub fn sample_sensors(
                             }
                         }
                         EstimateState::Ukf(ukf) => {
-                            let values = super::attitude_sequential_ukf::step_diagnostics(
+                            let values = super::attitude_sequential_ukf::step_diagnostics_sun(
                                 ukf,
                                 dt,
                                 &readings,
                                 &estimator_config,
                                 y,
                                 nees,
+                                visible,
                             )
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {
@@ -1025,13 +1038,14 @@ pub fn sample_sensors(
                             }
                         }
                         EstimateState::Srukf(srukf) => {
-                            let values = super::attitude_sequential_srukf::step_diagnostics(
+                            let values = super::attitude_sequential_srukf::step_diagnostics_sun(
                                 srukf,
                                 dt,
                                 &readings,
                                 &estimator_config,
                                 y,
                                 nees,
+                                visible,
                             )
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {

@@ -16,6 +16,33 @@ constexpr double kGaussWeights[8] = {
     0.1894506104550685,  0.18260341504492358, 0.16915651939500254,
     0.14959598881657674, 0.12462897125553388, 0.09515851168249279,
     0.062253523938647894, 0.027152459411754096};
+// Above this many standard deviations the hazard of the normal distribution
+// is taken from its continued fraction, which does not cancel.
+constexpr double kHazardSeriesSigmas = 3.0;
+constexpr int kHazardSeriesTerms = 80;
+
+struct HazardExcess {
+  double excess; // h - a
+  double spread; // 1 - h * (h - a)
+};
+
+// For the standard normal hazard h = pdf(a) / P(u > a): the mean (above a)
+// and the variance of a standard normal variable known to exceed a.
+HazardExcess hazard_excess(double a) {
+  if (a > kHazardSeriesSigmas) {
+    // h = a + 1 / (a + 2 / (a + 3 / (a + ...))), evaluated from the tail.
+    double tail = 0.0;
+    for (int k = kHazardSeriesTerms; k > 1; --k) {
+      tail = k / (a + tail);
+    }
+    const double excess = 1.0 / (a + tail);
+    return {excess, excess * (tail - excess)};
+  }
+  const double upper = 0.5 * std::erfc(a * kInvSqrt2);
+  const double hazard = kInvSqrt2Pi * std::exp(-0.5 * a * a) / upper;
+  const double excess = hazard - a;
+  return {excess, 1.0 - hazard * excess};
+}
 } // namespace
 
 CensoredMoments censored_gaussian_moments(double mean, double variance,
@@ -209,6 +236,32 @@ CensoredTerms censored_measurement_update(double reading, double mean,
         gained * (reading - terms.expected) / kalman - terms.slope * gained;
   }
   return terms;
+}
+
+TruncatedMoments truncated_gaussian_moments(double mean, double variance,
+                                            double lower) {
+  if (!(variance > 0.0)) {
+    return {std::max(mean, lower), 0.0};
+  }
+  const double s = std::sqrt(variance);
+  const double a = (lower - mean) / s;
+  if (a < -kCensoredExactSigmas) {
+    return {mean, variance};
+  }
+  const HazardExcess h = hazard_excess(a);
+  return {lower + s * h.excess, variance * std::max(h.spread, 0.0)};
+}
+
+TruncatedMoments non_detection_moments(double mean, double variance,
+                                       double lower) {
+  if (!(variance > 0.0)) {
+    return {mean, variance};
+  }
+  if (lower - mean > kCensoredSurpriseSigmas * std::sqrt(variance)) {
+    const double widened = (lower - mean) / kCensoredSurpriseSigmas;
+    variance = widened * widened;
+  }
+  return truncated_gaussian_moments(mean, variance, lower);
 }
 
 } // namespace omni::hardware::estimator

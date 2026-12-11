@@ -4,7 +4,9 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
-use super::censored_measurement::{censored_measurement_update, CensoredTerms};
+use super::censored_measurement::{
+    censored_measurement_update, non_detection_moments, CensoredTerms,
+};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -93,6 +95,88 @@ pub fn coarse_sun_censoring(
         bias - reach,
         bias + reach,
     )
+}
+
+/// Angle by which the target of fine sensor `index` is outside its field of view.
+///
+/// A fine Sun or fine Earth sensor reads while `|atan2(x, z)|` and
+/// `|atan2(y, z)|` of the target direction in the sensor frame are within its
+/// two half-angles: a rectangular pyramid bounded by four planes through the
+/// sensor. This is the largest of the angles from those planes to the target,
+/// positive outside: the sensor reads exactly while it is not positive. It
+/// changes one for one with a rotation towards the nearest side and, unlike
+/// the two `atan2` angles, has no jump behind the sensor.
+pub fn outside_fov_angle(config: &SensorConfig, index: usize, q: [f64; 4]) -> f64 {
+    let mount_q = normalize(mul(config.misalignment[index], config.orientation[index]));
+    let reference = config.reference.get(index).copied().unwrap_or([0.0; 3]);
+    let s = unit3(mul3v(dcm(mount_q), mul3v(dcm(normalize(q)), reference)));
+    let fov = config.fov.get(index).copied().unwrap_or([0.0, 0.0]);
+    let side_x = s[0].abs() * fov[0].cos() - s[2] * fov[0].sin();
+    let side_y = s[1].abs() * fov[1].cos() - s[2] * fov[1].sin();
+    side_x.max(side_y).clamp(-1.0, 1.0).asin()
+}
+
+/// Whether a missing reading from sensor `index` can only mean "target out of
+/// view": an enabled fine Sun or fine Earth sensor with a finite, non-zero
+/// target reference and both half-angles in (0, 90) degrees. The Sun sensor
+/// also needs `sun_lit`: the caller states that the Sun is not eclipsed, the
+/// condition under which the Sun sensors are sampled. The Earth sensor has no
+/// such condition: it is silent only when the Earth is out of view.
+pub fn non_detection_valid(config: &SensorConfig, index: usize, sun_lit: bool) -> bool {
+    let kind = config.code[index];
+    if (kind != 4 && kind != 5) || !config.enabled[index] {
+        return false;
+    }
+    if kind == 4 && !sun_lit {
+        return false;
+    }
+    let Some(reference) = config.reference.get(index) else {
+        return false;
+    };
+    if !reference.iter().all(|x| x.is_finite()) || !(dot3(*reference, *reference) > 0.0) {
+        return false;
+    }
+    let fov = config.fov.get(index).copied().unwrap_or([0.0, 0.0]);
+    fov.iter().all(|&half| half > 0.0 && half < 0.5 * PI)
+}
+
+/// Unscented terms for a silent fine sensor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NonDetectionTerms {
+    /// Change of the mean of the angle, over its variance.
+    pub shift: f64,
+    /// Change of its variance, over its variance squared.
+    pub spread: f64,
+}
+
+/// Unscented terms for a silent fine sensor: a negative-information
+/// (non-detection) update. `outside_fov_angle` is treated as a scalar
+/// measurement known only to be positive. On entry `dz_pts` holds that angle
+/// at each sigma point; on return its deviations, with variance
+/// `v = sum(w_c * dz_pts^2)`. `non_detection_moments` gives the mean and
+/// variance after the silence (the moments of the truncated normal
+/// distribution: the fully censored case of the Tobit Kalman filter, Allik et
+/// al., IEEE Trans. Control Systems Technology 24(1), 2016). With `p_xz` the
+/// cross-covariance with the state, the state moves by `p_xz * shift` and its
+/// covariance changes by `p_xz * p_xz^T * spread`. Both are zero when the
+/// filter already has the target out of view.
+pub fn non_detection_sigma_terms(dz_pts: &mut [f64], w_m: &[f64], w_c: &[f64]) -> NonDetectionTerms {
+    let mean: f64 = dz_pts.iter().zip(w_m).map(|(z, w)| w * z).sum();
+    for z in dz_pts.iter_mut() {
+        *z -= mean;
+    }
+    let variance: f64 = dz_pts.iter().zip(w_c).map(|(z, w)| w * z * z).sum();
+    if !(variance > 0.0) {
+        return NonDetectionTerms {
+            shift: 0.0,
+            spread: 0.0,
+        };
+    }
+    let after = non_detection_moments(mean, variance, 0.0);
+    NonDetectionTerms {
+        shift: (after.expected - mean) / variance,
+        spread: (after.variance - variance) / (variance * variance),
+    }
 }
 
 fn predict_direction(

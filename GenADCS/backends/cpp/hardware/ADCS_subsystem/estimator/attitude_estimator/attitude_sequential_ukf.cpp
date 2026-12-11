@@ -578,11 +578,43 @@ void process_direction_sensor(
   }
 }
 
+// Non-detection update for a silent fine sensor; see direction_correction.hpp.
+void correct_non_detection(Q &q, Eigen::Vector3d &w, Matrix6 &p,
+                           const Sensor &sensor, const SigmaQuats &q_pts,
+                           const SigmaDeviations &dx_pts,
+                           const SigmaWeights &w_m, const SigmaWeights &w_c) {
+  const Eigen::Matrix3d mount =
+      (quat(sensor.misalignment) * quat(sensor.orientation))
+          .normalized()
+          .toRotationMatrix();
+  SigmaWeights dz_pts;
+  for (int k = 0; k < kSigmaCount; ++k) {
+    dz_pts[k] = outside_fov_angle(
+        sensor, mount * (q_pts[k].normalized().toRotationMatrix() *
+                         sensor.reference));
+  }
+  const NonDetectionTerms terms = non_detection_sigma_terms(dz_pts, w_m, w_c);
+  if (terms.shift == 0.0 && terms.spread == 0.0) {
+    return;
+  }
+  const Vector6 p_xz = dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
+  const Vector6 delta = p_xz * terms.shift;
+  Matrix6 reset = Matrix6::Identity();
+  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  const Matrix6 p_next =
+      reset * (p + terms.spread * (p_xz * p_xz.transpose())) *
+      reset.transpose();
+  p = 0.5 * (p_next + p_next.transpose());
+  q = (expmap(delta.head<3>()) * q).normalized();
+  w += delta.tail<3>();
+}
+
 void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                const Eigen::Matrix3d &acceleration_psd, double dt,
                const Eigen::VectorXd &readings,
                const std::vector<Sensor> &sensors, double alpha, double beta,
                double kappa, bool fine_sensor_underweighting,
+               bool no_reading_update, bool sun_lit,
                std::map<std::string, Eigen::MatrixXd> *output,
                Eigen::Index row) {
   predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa);
@@ -606,6 +638,14 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
     if (!observed_seg.allFinite()) {
+      if (no_reading_update && observed_seg.array().isNaN().all() &&
+          non_detection_valid(sensor, sun_lit)) {
+        // No reading from a fine sensor: its target is outside the field of
+        // view (non-detection update; see direction_correction.hpp).
+        sigma_points(q, w, p, alpha, beta, kappa, q_pts, w_pts, w_m, w_c);
+        state_deviations(q_pts, w_pts, q, w, dx_pts);
+        correct_non_detection(q, w, p, sensor, q_pts, dx_pts, w_m, w_c);
+      }
       continue;
     }
 
@@ -697,13 +737,15 @@ AttitudeSequentialUKF::AttitudeSequentialUKF(Eigen::Vector4d quaternion_in,
                                              double alpha_in, double beta_in,
                                              double kappa_in,
                                              std::set<std::string> record_in,
-                                             bool fine_sensor_underweighting_in)
+                                             bool fine_sensor_underweighting_in,
+                                             bool fine_sensor_no_reading_update_in)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
                         std::move(acceleration_psd_in), std::move(record_in)),
       alpha(alpha_in), beta(beta_in), kappa(kappa_in),
       ukf_params(alpha_in, beta_in, kappa_in),
-      fine_sensor_underweighting(fine_sensor_underweighting_in) {
+      fine_sensor_underweighting(fine_sensor_underweighting_in),
+      fine_sensor_no_reading_update(fine_sensor_no_reading_update_in) {
   if (covariance.rows() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
   }
@@ -730,7 +772,8 @@ State AttitudeSequentialUKF::step(const State &state,
                                   double dt, const Eigen::VectorXd &readings,
                                   const std::vector<Sensor> &sensors,
                                   double alpha, double beta, double kappa,
-                                  bool fine_sensor_underweighting) {
+                                  bool fine_sensor_underweighting, bool no_reading_update,
+                                  bool sun_lit) {
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -739,7 +782,8 @@ State AttitudeSequentialUKF::step(const State &state,
   Eigen::Vector3d w = state.rate;
   Matrix6 p = state.covariance;
   step_impl(q, w, p, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa, fine_sensor_underweighting, nullptr, 0);
+            kappa, fine_sensor_underweighting, no_reading_update, sun_lit,
+            nullptr, 0);
   return {vec(q), w, p};
 }
 
@@ -754,7 +798,8 @@ void AttitudeSequentialUKF::update_sample(
     const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
     const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    double alpha, double beta, double kappa, bool fine_sensor_underweighting) {
+    double alpha, double beta, double kappa, bool fine_sensor_underweighting,
+    bool no_reading_update, bool sun_lit) {
   if (current.covariance.rows() != COVARIANCE_SIZE ||
       current.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -763,7 +808,8 @@ void AttitudeSequentialUKF::update_sample(
   Eigen::Vector3d w = current.rate;
   Matrix6 p = current.covariance;
   step_impl(q, w, p, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa, fine_sensor_underweighting, &output, row);
+            kappa, fine_sensor_underweighting, no_reading_update, sun_lit,
+            &output, row);
 
   current.quaternion = vec(q);
   current.rate = w;

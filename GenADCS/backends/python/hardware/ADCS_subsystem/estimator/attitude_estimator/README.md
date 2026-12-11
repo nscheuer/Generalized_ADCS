@@ -49,3 +49,13 @@ further than the plain Kalman update on the unclipped cosine would, and the
 spread of the cosine is capped at that of an unknown attitude, which keeps a
 prior near 1 rad from diverging. The augmented estimators do not have this
 step.
+
+A fine Sun or fine Earth sensor returns no reading while its target is outside
+the field of view. `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` skip
+it by default. With `fine_sensor_no_reading_update=True` they use the silence
+as "target outside the field of view" (a non-detection update): the angle from
+the nearest side of the field of view to the target is conditioned on being
+positive, with the moments of the truncated normal distribution
+(`non_detection_moments`). The Sun sensor is used this way only while the Sun
+is not eclipsed. This keeps the estimate consistent with the silence; it does
+not recover a lost filter on its own.

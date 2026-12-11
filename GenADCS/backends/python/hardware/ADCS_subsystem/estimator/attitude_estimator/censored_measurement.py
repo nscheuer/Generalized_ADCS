@@ -10,6 +10,11 @@ acts before the sensor noise.
 
 The limits are arguments, so any saturating scalar channel can use these
 kernels. The attitude filters use them for the coarse Sun sensor only.
+
+``non_detection_moments`` covers the fully censored case, where the sensor
+returned no reading at all: the quantity is known only to lie at or beyond a
+limit. The sequential UKF and SRUKF can use it for a silent fine Sun or fine
+Earth sensor (a negative-information, or non-detection, update).
 """
 
 import math
@@ -28,6 +33,15 @@ NOISE_FLOOR = 1e-6
 # A reading more than this many noise standard deviations above the cut-off
 # and the floor is taken to be unclipped there.
 UNCLIPPED_SIGMAS = 5.0
+
+# A missing reading that the prediction put more than this many standard
+# deviations away is taken as evidence against the prediction.
+SURPRISE_SIGMAS = 3.0
+
+# Above this many standard deviations the hazard of the normal distribution
+# is taken from its continued fraction, which does not cancel.
+_HAZARD_SERIES_SIGMAS = 3.0
+_HAZARD_SERIES_TERMS = 80
 
 _INV_SQRT_2 = 0.7071067811865476
 _INV_SQRT_2PI = 0.3989422804014327
@@ -309,3 +323,65 @@ def censored_measurement_update(
         return expected, slope, noise
     # Innovation variance at which the step equals the Kalman step.
     return expected, slope, gained * (reading - expected) / kalman - slope * gained
+
+
+@njit(cache=True)
+def _hazard_excess(a: float) -> tuple[float, float]:
+    """``(h - a, 1 - h * (h - a))`` for the standard normal hazard ``h = pdf(a) / P(u > a)``.
+
+    These are the mean (above ``a``) and the variance of a standard normal
+    variable known to exceed ``a``.
+    """
+    if a > _HAZARD_SERIES_SIGMAS:
+        # h = a + 1 / (a + 2 / (a + 3 / (a + ...))), evaluated from the tail.
+        tail = 0.0
+        for k in range(_HAZARD_SERIES_TERMS, 1, -1):
+            tail = k / (a + tail)
+        excess = 1.0 / (a + tail)
+        return excess, excess * (tail - excess)
+    upper = 0.5 * math.erfc(a * _INV_SQRT_2)
+    hazard = _INV_SQRT_2PI * math.exp(-0.5 * a * a) / upper
+    excess = hazard - a
+    return excess, 1.0 - hazard * excess
+
+
+@njit(cache=True)
+def truncated_gaussian_moments(
+    mean: float, variance: float, lower: float
+) -> tuple[float, float]:
+    """Mean and variance of ``u`` given ``u >= lower``, for ``u ~ N(mean, variance)``.
+
+    For a limit from above, negate ``mean`` and the limit, then the returned mean.
+    """
+    if not variance > 0.0:
+        return max(mean, lower), 0.0
+    s = math.sqrt(variance)
+    a = (lower - mean) / s
+    if a < -EXACT_SIGMAS:
+        return mean, variance
+    excess, spread = _hazard_excess(a)
+    return lower + s * excess, variance * max(spread, 0.0)
+
+
+@njit(cache=True)
+def non_detection_moments(mean: float, variance: float, lower: float) -> tuple[float, float]:
+    """Mean and variance of ``u`` after a reading that did not arrive.
+
+    The sensor reports only while ``u < lower``; its silence says ``u >= lower``
+    and nothing else. ``u ~ N(mean, variance)`` is the prediction. The result
+    is ``truncated_gaussian_moments``, the fully censored case of the Tobit
+    model (Allik et al., 2016), with one bound: a limit more than
+    ``SURPRISE_SIGMAS`` standard deviations above the mean says that the
+    prediction was wrong, not that ``u`` sits exactly at the limit, so the
+    standard deviation is first widened to ``(lower - mean) / SURPRISE_SIGMAS``.
+    The returned variance can then exceed ``variance``.
+
+    Returns ``(mean, variance)`` unchanged when there is nothing to use: the
+    limit is more than ``EXACT_SIGMAS`` standard deviations below the mean
+    (silence was certain) or the variance is not positive.
+    """
+    if not variance > 0.0:
+        return mean, variance
+    if lower - mean > SURPRISE_SIGMAS * math.sqrt(variance):
+        variance = ((lower - mean) / SURPRISE_SIGMAS) ** 2
+    return truncated_gaussian_moments(mean, variance, lower)

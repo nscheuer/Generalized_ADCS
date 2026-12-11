@@ -35,4 +35,19 @@ void bind_estimator_censored_measurement(py::module_ &m) {
       py::arg("reading"), py::arg("mean"), py::arg("variance"),
       py::arg("noise_variance"), py::arg("lower"), py::arg("floor"),
       py::arg("ceiling"), py::arg("least"), py::arg("greatest"));
+  m.def(
+      "truncated_gaussian_moments",
+      [](double mean, double variance, double lower) {
+        const TruncatedMoments r =
+            truncated_gaussian_moments(mean, variance, lower);
+        return py::make_tuple(r.expected, r.variance);
+      },
+      py::arg("mean"), py::arg("variance"), py::arg("lower"));
+  m.def(
+      "non_detection_moments",
+      [](double mean, double variance, double lower) {
+        const TruncatedMoments r = non_detection_moments(mean, variance, lower);
+        return py::make_tuple(r.expected, r.variance);
+      },
+      py::arg("mean"), py::arg("variance"), py::arg("lower"));
 }

@@ -604,13 +604,14 @@ impl SimulationSampler {
                     self.scratch_estimate.copy_from_slice(&values);
                 }
                 EstimateState::Ukf(ukf) => {
-                    let values = super::attitude_sequential_ukf::step_diagnostics(
+                    let values = super::attitude_sequential_ukf::step_diagnostics_sun(
                         ukf,
                         dt,
                         &self.scratch_readings_flat,
                         &self.estimator_config,
                         y,
                         self.nees,
+                        visible,
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
@@ -628,13 +629,14 @@ impl SimulationSampler {
                     self.scratch_estimate.copy_from_slice(&values);
                 }
                 EstimateState::Srukf(srukf) => {
-                    let values = super::attitude_sequential_srukf::step_diagnostics(
+                    let values = super::attitude_sequential_srukf::step_diagnostics_sun(
                         srukf,
                         dt,
                         &self.scratch_readings_flat,
                         &self.estimator_config,
                         y,
                         self.nees,
+                        visible,
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);

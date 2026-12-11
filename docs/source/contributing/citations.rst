@@ -154,6 +154,10 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF``, ``AttitudeBatchedUKF``
      - B\. Allik, C. Miller, M. J. Piovoso and R. Zurakowski, "The Tobit Kalman Filter: An Estimator for Censored Measurements," *IEEE Transactions on Control Systems Technology*, Vol. 24, No. 1, 2016, pp. 365-371. GenADCS clips the noise-free reading and adds the noise afterwards, as its sensor does, and bounds the step for wide priors; see the estimator page.
      - `doi:10.1109/TCST.2015.2432155 <https://doi.org/10.1109/TCST.2015.2432155>`__
+   * - No-reading (non-detection) update of the fine Sun and fine Earth sensors
+     - ``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF`` (``fine_sensor_no_reading_update``)
+     - B\. Allik, C. Miller, M. J. Piovoso and R. Zurakowski, "The Tobit Kalman Filter: An Estimator for Censored Measurements," *IEEE Transactions on Control Systems Technology*, Vol. 24, No. 1, 2016, pp. 365-371. GenADCS uses the fully censored case (no reading at all): the moments of the truncated normal distribution, applied to the angle from the edge of the field of view, with the spread widened when the silence was unexpected; see the estimator page.
+     - `doi:10.1109/TCST.2015.2432155 <https://doi.org/10.1109/TCST.2015.2432155>`__
    * - Second-order measurement underweighting (``fine_sensor_underweighting``)
      - ``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF``
      - R\. Zanetti, K. J. DeMars, and R. H. Bishop, "Underweighting Nonlinear Measurements," *Journal of Guidance, Control, and Dynamics*, Vol. 33, No. 5, 2010, pp. 1670-1675. GenADCS adds only the part of the second-order covariance that the sigma points do not already contain.
