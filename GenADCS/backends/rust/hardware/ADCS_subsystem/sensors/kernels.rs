@@ -158,6 +158,43 @@ pub fn gnss_measurement(
     out
 }
 
+/// Sun inside the forward cone, or the boresight within `earth_limb_margin`
+/// of Earth's apparent disk, makes the tracker unavailable. `earth` is the
+/// spacecraft-to-Earth-center vector in metres.
+pub fn star_tracker_available(
+    earth: Option<Vec3>,
+    sun: Option<Vec3>,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    fov_half_angle: f64,
+    earth_limb_margin: f64,
+) -> bool {
+    const EARTH_RADIUS_M: f64 = 6_378_137.0;
+    // Include roundoff at tangency in the exclusion.
+    const LIMB_TOLERANCE_RAD: f64 = 1e-14;
+    let angle = |v: Vec3| {
+        let s = rotate_inertial_to_sensor(v, attitude, orientation, misalignment);
+        (s[2], s[0].hypot(s[1]).atan2(s[2]))
+    };
+    if let Some(v) = earth {
+        let r = dot(v, v).sqrt();
+        if !r.is_finite() || r <= EARTH_RADIUS_M {
+            return false;
+        }
+        if angle(v).1 <= (EARTH_RADIUS_M / r).asin() + earth_limb_margin + LIMB_TOLERANCE_RAD {
+            return false;
+        }
+    }
+    if let Some(v) = sun {
+        let (z, a) = angle(v);
+        if z > 0.0 && a < fov_half_angle {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn star_tracker_measurement(
     attitude: [f64; 4],
     orientation: [f64; 4],

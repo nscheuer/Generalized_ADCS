@@ -1,5 +1,6 @@
 #include "autonomous_star_tracker.hpp"
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -58,10 +59,68 @@ void availability() {
   auto s = make();
   s.fov_half_angle = .2;
   CHECK(s.availability());
-  CHECK(s.availability(id, AutonomousStarTracker::V{{1, 0, 0}}));
-  CHECK(!s.availability(id, AutonomousStarTracker::V{{0, 0, 1}}));
+  CHECK(s.availability(id, std::nullopt, AutonomousStarTracker::V{{1, 0, 0}}));
+  CHECK(!s.availability(id, std::nullopt, AutonomousStarTracker::V{{0, 0, 1}}));
+  // Earth's center 10 degrees off the boresight at GEO lies inside the
+  // 11.5 degree cone but outside the 8.7 degree disk: the cone is Sun-only.
+  CHECK(s.availability(id, AutonomousStarTracker::V{{42164000. * std::sin(.1745),
+                                                     0., 42164000. * std::cos(.1745)}}));
   s.enabled = false;
   CHECK(!s.availability());
+}
+void earth_limb_availability() {
+  using V = AutonomousStarTracker::V;
+  using M = AutonomousStarTracker::M;
+  const double pi = std::acos(-1.);
+  const double deg = pi / 180.;
+  const double radius = 6378137., low = radius + 500000.;
+  const auto tracker = [deg](double margin) {
+    const M noise{{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}};
+    return AutonomousStarTracker(V{}, id, id, 1., noise, V{}, 20 * deg, false,
+                                 margin);
+  };
+  const auto direction = [deg](double degrees, double distance = 1.) {
+    return V{{distance * std::sin(degrees * deg), 0.,
+              distance * std::cos(degrees * deg)}};
+  };
+  const auto limb = tracker(0.);
+  const auto near = direction(45, low), far = direction(45, 2 * radius);
+  CHECK(AutonomousStarTracker(V{}, id, id, 1.,
+                              M{{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}},
+                              V{})
+            .earth_limb_margin == 0.);
+  // Outside the 20 degree cone but inside the 68 degree disk at 500 km.
+  CHECK(!limb.availability(id, near));
+  CHECK(limb.availability(AutonomousStarTracker::Q{{0, 1, 0, 0}}, near));
+  CHECK(limb.availability(id, far, direction(21)));
+  CHECK(!limb.availability(id, far, direction(19)));
+
+  // At two Earth radii the limb is exactly 30 degrees from nadir.
+  for (double margin : {0., 5.}) {
+    const auto t = tracker(margin * deg);
+    for (double offset : {-1e-6, 0., 1e-6}) {
+      const auto earth = direction(30 + margin + offset, 2 * radius);
+      CHECK(t.availability(id, earth) == (offset > 0));
+    }
+  }
+  const auto wide = tracker(30 * deg);
+  CHECK(!wide.availability(id, direction(95, low)));
+  CHECK(wide.availability(id, direction(100, low)));
+  CHECK(!tracker(pi).availability(id, direction(180, low)));
+
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  for (double distance : {0., 1., radius, inf, nan})
+    CHECK(!limb.availability(id, V{{0., 0., -distance}}));
+  for (double margin : {-0.01, pi + 0.01, inf, nan}) {
+    bool threw = false;
+    try {
+      tracker(margin);
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
 }
 void mounted_measurement() {
   auto s = make({{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}},
@@ -177,6 +236,7 @@ void information_and_invalid() {
 } // namespace
 int main() {
   availability();
+  earth_limb_availability();
   mounted_measurement();
   noise_residual_jacobians();
   information_and_invalid();
