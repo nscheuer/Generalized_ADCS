@@ -6,7 +6,8 @@ pub struct AutonomousStarTracker {
     pub sensor: Sensor,
     pub noise_cholesky: [[f64; 3]; 3],
     pub fov_half_angle: f64,
-    pub earth_limb_margin: Option<f64>,
+    /// Clearance in radians beyond Earth's apparent disk; 0 rejects the disk.
+    pub earth_limb_margin: f64,
     tick: AtomicU64,
 }
 
@@ -39,17 +40,16 @@ impl AutonomousStarTracker {
             sensor,
             noise_cholesky: l,
             fov_half_angle,
-            earth_limb_margin: None,
+            earth_limb_margin: 0.,
             tick: AtomicU64::new(0),
         })
     }
-    /// Use the apparent Earth disk plus a clearance in radians. The Earth
-    /// vector passed to availability must then be in metres.
+    /// Set the clearance in radians beyond Earth's apparent disk (default 0).
     pub fn with_earth_limb_margin(mut self, margin: f64) -> Result<Self, &'static str> {
         if !(0.0..=std::f64::consts::PI).contains(&margin) {
             return Err("earth_limb_margin must be in [0, pi]");
         }
-        self.earth_limb_margin = Some(margin);
+        self.earth_limb_margin = margin;
         Ok(self)
     }
     pub fn noiseless_biasfree_measurement(&self, attitude: [f64; 4]) -> [f64; 4] {

@@ -41,8 +41,9 @@ from .kernels import (
     gnss_measurement,
     rate_measurement,
     scalar_sun_measurement,
-    star_tracker_excluded,
+    star_tracker_earth_excluded,
     star_tracker_measurement,
+    star_tracker_sun_excluded,
     vector_measurement,
 )
 
@@ -133,9 +134,8 @@ def prepare_sensors(
             bias[i, 0] = sensor.bias
             fov[i, 0] = sensor.fov_half_angle
         elif kind == 2:
-            margin = sensor.earth_limb_margin
             fov[i, 0] = sensor.fov_half_angle
-            fov[i, 1] = -1.0 if margin is None else margin
+            fov[i, 1] = sensor.earth_limb_margin
             noise = sensor.noise_cholesky
             chol[i, :3, :3] = noise
         else:
@@ -392,9 +392,9 @@ def sample_sensors(
                 field, q, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw
             )
         elif kind == 2:
-            if star_tracker_excluded(
-                -pos, q, ori, mis, fov[i, 0], fov[i, 1]
-            ) or star_tracker_excluded(sun, q, ori, mis, fov[i, 0]):
+            if star_tracker_earth_excluded(
+                -pos, q, ori, mis, fov[i, 1]
+            ) or star_tracker_sun_excluded(sun, q, ori, mis, fov[i, 0]):
                 continue
             a = star_tracker_measurement(q, ori, mis, c[:3, :3], False)
             v = star_tracker_measurement(q, ori, mis, c[:3, :3], True, draw)

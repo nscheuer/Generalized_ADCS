@@ -63,7 +63,7 @@ def _to_cpp_sensor(sensor, sensors_mod):
             sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
             fov_half_angle=sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
-            earth_limb_margin=getattr(sensor, "earth_limb_margin", None),
+            earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
         )
     else:
         raise TypeError(f"unsupported sensor {name!r}")

@@ -32,8 +32,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
 @pytest.mark.parametrize(
     "altitude_km, separation_deg, margin_deg, valid",
     [
-        (500, 45, None, True),  # Legacy 20 degree center cone.
-        (500, 45, 0, False),  # Inside the 68 degree disk.
+        (500, 45, None, False),  # Default margin: inside the 68 degree disk.
+        (35_786, 10, None, True),  # Center inside the 20 degree cone, off the disk.
+        (500, 45, 0, False),
         (500, 75, 0, True),
         (500, 75, 10, False),  # Clear of the disk but inside the margin.
         (20_000, 45, 10, True),  # Apparent radius falls to 14 degrees.
@@ -57,7 +58,7 @@ def test_tracker_limb_samples(
         np.eye(3) * 1e-9,
         np.zeros(3),
         fov_half_angle=np.deg2rad(20),
-        earth_limb_margin=None if margin_deg is None else np.deg2rad(margin_deg),
+        **({} if margin_deg is None else {"earth_limb_margin": np.deg2rad(margin_deg)}),
     )
     satellite = Satellite(
         geometry=SatelliteGeometry(mass=4.0, inertia=np.eye(3)),

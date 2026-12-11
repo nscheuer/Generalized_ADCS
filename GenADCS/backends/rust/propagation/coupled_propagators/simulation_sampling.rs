@@ -55,7 +55,7 @@ pub struct SensorSpec {
 
 impl SensorSpec {
     pub(super) fn tracker_available(&self, earth: [f64; 3], sun: [f64; 3], q: [f64; 4]) -> bool {
-        // For trackers fov[1] stores the Earth limb margin, or -1 for the legacy cone.
+        // For trackers fov[0] is the Sun cone and fov[1] the Earth limb margin.
         k::star_tracker_available(
             Some(earth),
             Some(sun),
@@ -63,7 +63,7 @@ impl SensorSpec {
             self.ori,
             self.mis,
             self.fov[0],
-            (self.fov[1] >= 0.0).then_some(self.fov[1]),
+            self.fov[1],
         )
     }
 }

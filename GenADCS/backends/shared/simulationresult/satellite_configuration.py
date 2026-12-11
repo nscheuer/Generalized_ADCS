@@ -181,8 +181,8 @@ def _cpp_sensor_config(sensor):
     if kind not in _CPP_SENSOR_ARGS:
         raise TypeError(f"unsupported C++ sensor: {kind}")
     args = [_values(getattr(sensor, name)) for name in _CPP_SENSOR_ARGS[kind]]
-    if kind == "AutonomousStarTracker" and sensor.earth_limb_margin is not None:
-        args.extend([bool(sensor.estimate_bias), sensor.earth_limb_margin])
+    if kind == "AutonomousStarTracker":
+        args.extend([bool(sensor.estimate_bias), float(sensor.earth_limb_margin)])
     return {"type": kind,
             "args": args,
             "enabled": bool(sensor.enabled),

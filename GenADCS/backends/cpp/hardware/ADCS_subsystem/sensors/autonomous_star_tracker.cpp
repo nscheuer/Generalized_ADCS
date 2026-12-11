@@ -15,7 +15,7 @@ AutonomousStarTracker::Q conjugate(const AutonomousStarTracker::Q &q) {
 
 AutonomousStarTracker::AutonomousStarTracker(
     V p, Q o, Q m, double saturation, M covariance, V b, double fov,
-    bool est_bias, std::optional<double> limb_margin)
+    bool est_bias, double limb_margin)
     : position(p), bias(b), orientation(kernels::normalize(o)),
       misalignment(kernels::normalize(m)), noise(covariance),
       noise_cholesky(kernels::cholesky(covariance)),
@@ -28,8 +28,7 @@ AutonomousStarTracker::AutonomousStarTracker(
       fov_half_angle > std::acos(-1.0)) {
     throw std::invalid_argument("fov_half_angle must be in (0, pi]");
   }
-  if (limb_margin && (!std::isfinite(*limb_margin) || *limb_margin < 0.0 ||
-                      *limb_margin > std::acos(-1.0))) {
+  if (!(earth_limb_margin >= 0.0 && earth_limb_margin <= std::acos(-1.0))) {
     throw std::invalid_argument("earth_limb_margin must be in [0, pi]");
   }
 }
@@ -124,12 +123,7 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
   if (!attitude) {
     return true;
   }
-  const auto inside_cone = [&](const V &direction) {
-    const V v = kernels::rotate_inertial_to_sensor(direction, *attitude,
-                                                   orientation, misalignment);
-    return v[2] > 0 && std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle;
-  };
-  if (earth && earth_limb_margin) {
+  if (earth) {
     constexpr double kEarthRadiusM = 6378137.0;
     const auto &r = *earth;
     const double range = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
@@ -140,14 +134,19 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
                                                    misalignment);
     // The limb plus clearance can extend behind the tracker. Include tangency
     // within the roundoff of the frame rotations.
-    const double limit = std::asin(kEarthRadiusM / range) + *earth_limb_margin;
+    const double limit = std::asin(kEarthRadiusM / range) + earth_limb_margin;
     if (std::atan2(std::hypot(v[0], v[1]), v[2]) <= limit + 1e-14) {
       return false;
     }
-  } else if (earth && inside_cone(*earth)) {
-    return false;
   }
-  return !sun || !inside_cone(*sun);
+  if (sun) {
+    const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation,
+                                                   misalignment);
+    if (v[2] > 0 && std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
+      return false;
+    }
+  }
+  return true;
 }
 AutonomousStarTracker::M
 AutonomousStarTracker::fisher_information_matrix() const {

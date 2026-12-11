@@ -59,8 +59,12 @@ void availability() {
   auto s = make();
   s.fov_half_angle = .2;
   CHECK(s.availability());
-  CHECK(s.availability(id, AutonomousStarTracker::V{{1, 0, 0}}));
-  CHECK(!s.availability(id, AutonomousStarTracker::V{{0, 0, 1}}));
+  CHECK(s.availability(id, std::nullopt, AutonomousStarTracker::V{{1, 0, 0}}));
+  CHECK(!s.availability(id, std::nullopt, AutonomousStarTracker::V{{0, 0, 1}}));
+  // Earth's center 10 degrees off the boresight at GEO lies inside the
+  // 11.5 degree cone but outside the 8.7 degree disk: the cone is Sun-only.
+  CHECK(s.availability(id, AutonomousStarTracker::V{{42164000. * std::sin(.1745),
+                                                     0., 42164000. * std::cos(.1745)}}));
   s.enabled = false;
   CHECK(!s.availability());
 }
@@ -70,7 +74,7 @@ void earth_limb_availability() {
   const double pi = std::acos(-1.);
   const double deg = pi / 180.;
   const double radius = 6378137., low = radius + 500000.;
-  const auto tracker = [deg](std::optional<double> margin) {
+  const auto tracker = [deg](double margin) {
     const M noise{{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}};
     return AutonomousStarTracker(V{}, id, id, 1., noise, V{}, 20 * deg, false,
                                  margin);
@@ -81,7 +85,11 @@ void earth_limb_availability() {
   };
   const auto limb = tracker(0.);
   const auto near = direction(45, low), far = direction(45, 2 * radius);
-  CHECK(tracker(std::nullopt).availability(id, near));
+  CHECK(AutonomousStarTracker(V{}, id, id, 1.,
+                              M{{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}},
+                              V{})
+            .earth_limb_margin == 0.);
+  // Outside the 20 degree cone but inside the 68 degree disk at 500 km.
   CHECK(!limb.availability(id, near));
   CHECK(limb.availability(AutonomousStarTracker::Q{{0, 1, 0, 0}}, near));
   CHECK(limb.availability(id, far, direction(21)));

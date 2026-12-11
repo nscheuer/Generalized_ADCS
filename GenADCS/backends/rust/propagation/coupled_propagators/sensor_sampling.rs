@@ -151,7 +151,7 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         c.fov[0] = s.getattr("fov_half_angle")?.extract()?;
     }
     if kind == 2 {
-        c.fov[1] = s.getattr("earth_limb_margin")?.extract::<Option<f64>>()?.unwrap_or(-1.0);
+        c.fov[1] = s.getattr("earth_limb_margin")?.extract()?;
     }
     if kind == 4 || kind == 5 {
         c.fov = array(py, s, "fov_half_angles")?;

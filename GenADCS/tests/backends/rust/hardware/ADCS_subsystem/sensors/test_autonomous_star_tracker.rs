@@ -37,11 +37,16 @@ fn id() -> [f64; 4] {
     [1., 0., 0., 0.]
 }
 #[test]
-fn fov_excludes_directions_inside_forward_cone() {
-    let t = tracker([[1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]], id(), id());
-    assert!(t.availability(Some(id()), Some([1., 0., 0.]), None));
-    assert!(!t.availability(Some(id()), Some([0., 0., 1.]), None));
-    assert!(t.availability(None, Some([0., 0., 1.]), None));
+fn fov_excludes_sun_inside_forward_cone_only() {
+    let mut t = tracker([[1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]], id(), id());
+    t.fov_half_angle = 0.2;
+    assert!(t.availability(Some(id()), None, Some([1., 0., 0.])));
+    assert!(!t.availability(Some(id()), None, Some([0., 0., 1.])));
+    assert!(t.availability(None, None, Some([0., 0., 1.])));
+    // Earth's center 10 degrees off the boresight at GEO lies inside the
+    // 11.5 degree cone but outside the 8.7 degree disk: the cone is Sun-only.
+    let geo = [42_164_000. * 0.1745_f64.sin(), 0., 42_164_000. * 0.1745_f64.cos()];
+    assert!(t.availability(Some(id()), Some(geo), None));
 }
 fn tracker_with_sun_cone() -> AutonomousStarTracker {
     let mut t = tracker([[1e-8, 0., 0.], [0., 1e-8, 0.], [0., 0., 1e-8]], id(), id());
@@ -57,11 +62,11 @@ fn earth_limb_tracks_range_and_keeps_sun_cone_independent() {
         let angle = degrees.to_radians();
         [distance * angle.sin(), 0., distance * angle.cos()]
     };
-    let legacy = tracker_with_sun_cone();
-    let limb = tracker_with_sun_cone().with_earth_limb_margin(0.).unwrap();
+    let limb = tracker_with_sun_cone();
+    assert_eq!(limb.earth_limb_margin, 0.);
     let near = Some(direction(45., low));
     let far = Some(direction(45., 2. * radius));
-    assert!(legacy.availability(Some(id()), near, None));
+    // Outside the 20 degree cone but inside the 68 degree disk at 500 km.
     assert!(!limb.availability(Some(id()), near, None));
     assert!(limb.availability(Some([0., 1., 0., 0.]), near, None));
     assert!(limb.availability(Some(id()), far, Some(direction(21., 1.))));
@@ -93,7 +98,7 @@ fn earth_limb_rejects_invalid_margin_or_range() {
     for margin in [-0.01, std::f64::consts::PI + 0.01, f64::INFINITY, f64::NAN] {
         assert!(tracker_with_sun_cone().with_earth_limb_margin(margin).is_err());
     }
-    let limb = tracker_with_sun_cone().with_earth_limb_margin(0.).unwrap();
+    let limb = tracker_with_sun_cone();
     for distance in [0., 1., 6_378_137., f64::INFINITY, f64::NAN] {
         assert!(!limb.availability(Some(id()), Some([0., 0., -distance]), None));
     }

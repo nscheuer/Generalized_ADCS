@@ -19,7 +19,7 @@ def make_tracker(
     orientation: Any = None,
     misalignment: Any = None,
     *,
-    earth_limb_margin: float | None = None,
+    earth_limb_margin: float = 0.0,
 ) -> AutonomousStarTracker:
     identity = np.array([1.0, 0.0, 0.0, 0.0])
     return AutonomousStarTracker(
@@ -33,12 +33,17 @@ def make_tracker(
     )
 
 
-def test_fov_limits_tracker_availability() -> None:
+def test_fov_limits_tracker_availability_for_the_sun_only() -> None:
     tracker = make_tracker()
     tracker.fov_half_angle = 0.2
     attitude = np.array([1.0, 0.0, 0.0, 0.0])
-    assert tracker.availability(attitude, earth_inertial=np.array([1.0, 0.0, 0.0]))
-    assert not tracker.availability(attitude, earth_inertial=np.array([0.0, 0.0, 1.0]))
+    assert tracker.availability(attitude, sun_inertial=np.array([1.0, 0.0, 0.0]))
+    assert not tracker.availability(attitude, sun_inertial=np.array([0.0, 0.0, 1.0]))
+    # Earth's center 10 degrees off the boresight at GEO lies inside the
+    # 11.5 degree cone but outside the 8.7 degree disk: the cone no longer
+    # applies to Earth.
+    geo = 42_164_000.0 * np.array([np.sin(0.1745), 0.0, np.cos(0.1745)])
+    assert tracker.availability(attitude, earth_inertial=geo)
 
 
 def test_earth_limb_tracks_range_and_keeps_sun_cone_independent() -> None:
@@ -49,13 +54,13 @@ def test_earth_limb_tracks_range_and_keeps_sun_cone_independent() -> None:
         angle = np.deg2rad(degrees)
         return np.array([np.sin(angle), 0.0, np.cos(angle)])
 
-    legacy = make_tracker()
-    limb = make_tracker(earth_limb_margin=0.0)
-    legacy.fov_half_angle = limb.fov_half_angle = np.deg2rad(20.0)
+    limb = make_tracker()
+    assert limb.earth_limb_margin == 0.0
+    limb.fov_half_angle = np.deg2rad(20.0)
     low = radius + 500_000.0
     near = low * direction(45.0)
     far = 2 * radius * direction(45.0)
-    assert legacy.availability(attitude, near)
+    # Outside the 20 degree cone but inside the 68 degree disk at 500 km.
     assert not limb.availability(attitude, near)
     assert limb.availability(np.array([0.0, 1.0, 0.0, 0.0]), near)
     assert limb.availability(attitude, far, direction(21.0))
@@ -80,7 +85,7 @@ def test_earth_limb_rejects_invalid_margin_or_range() -> None:
     for margin in (-0.01, np.pi + 0.01, np.inf, np.nan):
         with pytest.raises(ValueError):
             make_tracker(earth_limb_margin=margin)
-    tracker = make_tracker(earth_limb_margin=0.0)
+    tracker = make_tracker()
     attitude = np.array([1.0, 0.0, 0.0, 0.0])
     for distance in (0.0, 1.0, 6_378_137.0, np.inf, np.nan):
         assert not tracker.availability(attitude, np.array([0.0, 0.0, -distance]))

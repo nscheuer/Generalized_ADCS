@@ -22,7 +22,7 @@ pub struct PyAutonomousStarTracker {
 #[pymethods]
 impl PyAutonomousStarTracker {
     #[new]
-    #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false,earth_limb_margin=None))]
+    #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false,earth_limb_margin=0.0))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -33,7 +33,7 @@ impl PyAutonomousStarTracker {
         bias: &PyAny,
         fov_half_angle: Option<f64>,
         estimate_bias: bool,
-        earth_limb_margin: Option<f64>,
+        earth_limb_margin: f64,
     ) -> PyResult<Self> {
         let noise: Vec<Vec<f64>> = py
             .import("numpy")?
@@ -61,10 +61,9 @@ impl PyAutonomousStarTracker {
             },
             fov_half_angle.unwrap_or(std::f64::consts::PI),
         )
+        .map_err(PyValueError::new_err)?
+        .with_earth_limb_margin(earth_limb_margin)
         .map_err(PyValueError::new_err)?;
-        if let Some(margin) = earth_limb_margin {
-            inner = inner.with_earth_limb_margin(margin).map_err(PyValueError::new_err)?;
-        }
         inner.sensor.estimate_bias = estimate_bias;
         Ok(Self { inner })
     }
@@ -97,7 +96,7 @@ impl PyAutonomousStarTracker {
         self.inner.sensor.saturation_value
     }
     #[getter]
-    fn earth_limb_margin(&self) -> Option<f64> {
+    fn earth_limb_margin(&self) -> f64 {
         self.inner.earth_limb_margin
     }
     #[getter]

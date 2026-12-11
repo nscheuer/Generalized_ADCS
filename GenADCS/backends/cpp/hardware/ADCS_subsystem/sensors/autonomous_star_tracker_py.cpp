@@ -25,7 +25,7 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
       .def(py::init([](py::handle p, py::handle o, py::handle m,
                        double saturation, py::handle noise, py::handle bias,
                        double fov, bool estimate_bias,
-                       std::optional<double> earth_limb_margin) {
+                       double earth_limb_margin) {
              // The tracker applies no bias: a model it would ignore is an
              // error, a constant vector is stored and ignored as before.
              const bool model = py::hasattr(bias, "std_bias");
@@ -46,7 +46,7 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
            py::arg("fov_half_angle") = 3.14159265358979323846,
            py::arg("estimate_bias") = false,
-           py::arg("earth_limb_margin") = py::none())
+           py::arg("earth_limb_margin") = 0.0)
       .def_property_readonly("position",
                              [](const sensors::AutonomousStarTracker &s) {
                                return vector_array(s.position);
