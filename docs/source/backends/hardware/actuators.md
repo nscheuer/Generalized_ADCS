@@ -28,6 +28,8 @@ $$
 \boldsymbol{\tau}_{\text{mtq}} = \mathbf{m} \times \mathbf{B}_b
 $$
 
+For both, `orientation` gives only the direction. When a simulation is prepared, each backend divides it by its length to get $\hat{\mathbf{a}}$ and raises `ValueError` if it is zero or not finite, so a pyramid wheel can be written as `(1, 1, 1)`. The rotor inertia, `max_torque`, `max_momentum` and `max_dipole` must be finite and positive; the constructors raise `ValueError` otherwise.
+
 For a **Thruster** $t$ at body-frame position $\mathbf{p}_t$ with moment arm $\mathbf{r}_t = \mathbf{p}_t - \mathbf{r}_{\text{cm}}$, nominal unit direction $\hat{\mathbf{a}}_t$, Euler misalignment $(\phi_x, \phi_y, \phi_z)$, and thrust magnitude $F_t = \max(0, F_{\text{nom}, t} + b_t)$ when enabled, the effective unit thrust direction is $\hat{\mathbf{d}}_t = R_z(\phi_z) R_y(\phi_y) R_x(\phi_x) \hat{\mathbf{a}}_t$, yielding body-frame force and torque:
 
 $$
