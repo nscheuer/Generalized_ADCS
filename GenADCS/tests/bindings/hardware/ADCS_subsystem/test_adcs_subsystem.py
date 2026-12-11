@@ -4,6 +4,8 @@ import gc
 import weakref
 from typing import Any
 
+import pytest
+
 
 def make_wheel(api: Any) -> Any:
     return api.ReactionWheel((1, 0, 0), (0, 0, 1), 0.02, 0.1, 2.0)
@@ -61,3 +63,16 @@ def test_device_and_subsystem_keep_references_and_release_on_replacement(
     del system
     gc.collect()
     assert position_ref() is None
+
+
+@pytest.mark.parametrize("bad", (0.0, -1.0, float("nan"), float("inf")))
+def test_wheel_limit_setters_reject_what_the_constructor_rejects(
+    subsystem_backend: Any, bad: float
+) -> None:
+    wheel = subsystem_backend.ReactionWheel((0, 0, 0), (0, 0, 1), 0.04, 0.2, 5.0)
+    for field, value in (("rotational_inertia", 0.04), ("max_torque", 0.2), ("max_momentum", 5.0)):
+        with pytest.raises(ValueError, match=f"^{field} must be finite and positive$"):
+            setattr(wheel, field, bad)
+        assert getattr(wheel, field) == value
+        setattr(wheel, field, 2.0 * value)
+        assert getattr(wheel, field) == 2.0 * value

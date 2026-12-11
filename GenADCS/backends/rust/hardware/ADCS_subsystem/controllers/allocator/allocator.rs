@@ -5,6 +5,47 @@ pub const ALLOC_LINFINITY: i32 = 1;
 pub const ALLOC_LP: i32 = 2;
 pub const ALLOC_QP: i32 = 3;
 
+/// Check that the null-space inputs match `n_w` wheels.
+pub fn check_nullspace_sizes(
+    n_w: usize,
+    null_proj: &DMatrix<f64>,
+    u_0: &[f64],
+    max_torque: &[f64],
+) -> Result<(), String> {
+    if null_proj.nrows() != n_w {
+        return Err("null_proj must have one row per wheel".to_string());
+    }
+    if null_proj.ncols() != u_0.len() {
+        return Err("null_proj must have one column per entry of u_0".to_string());
+    }
+    if max_torque.len() != n_w {
+        return Err("max_torque must have one entry per wheel".to_string());
+    }
+    Ok(())
+}
+
+/// Check that the LP/QP allocator inputs have matching sizes.
+pub fn check_combined_sizes(
+    a_rw: &DMatrix<f64>,
+    a_mtq: &DMatrix<f64>,
+    rw_max_torque: &[f64],
+    mtq_max_dipole: &[f64],
+) -> Result<(), String> {
+    if a_rw.nrows() != 3 {
+        return Err("a_rw must have 3 rows".to_string());
+    }
+    if a_mtq.nrows() != 3 {
+        return Err("a_mtq must have 3 rows".to_string());
+    }
+    if rw_max_torque.len() != a_rw.ncols() {
+        return Err("rw_max_torque must have one entry per column of a_rw".to_string());
+    }
+    if mtq_max_dipole.len() != a_mtq.ncols() {
+        return Err("mtq_max_dipole must have one entry per column of a_mtq".to_string());
+    }
+    Ok(())
+}
+
 pub fn saturate_wheels(mut u_rw: Vec<f64>, max_torque: &[f64]) -> Vec<f64> {
     for (u, &lim) in u_rw.iter_mut().zip(max_torque.iter()) {
         if *u > lim {

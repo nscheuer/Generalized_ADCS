@@ -84,7 +84,9 @@ with those masks, runs the estimator and the controller, and records row `0`.
 7. **SimulationResult (every `ResultsFormat.N` steps)** — On record ticks (and
    at the final step), the propagator writes the state row and calls
    `record_control_row()`. When integration finishes, `simulate()` packages the
-   recorded arrays into a `SimulationResult`.
+   recorded arrays into a `SimulationResult`. A row between ADCS ticks repeats
+   the held commands, feedforward and reference torque and the active modes;
+   the goal is evaluated at that row.
 
 ## Three clocks
 

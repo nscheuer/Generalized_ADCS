@@ -6,11 +6,12 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from GenADCS.backends.python.environment import Environment
+from GenADCS.backends.python.environment import IGRF14, Environment
 from GenADCS.backends.python.environment.ephemeris import EphemerisModel
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
     Gyroscope,
+    Magnetometer,
     Sensor,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
@@ -163,3 +164,61 @@ def test_augmented_srukf_validation(adcs_api: Any) -> None:
             q, w, aug_state, p, accel_psd, aug_psd, aug_meta, nom_inertia,
             np.zeros(3), np.zeros(3), np.full(3, np.nan), -0.1,
         )
+
+
+def _gyro_then_magnetometer(adcs_api: Any, field: np.ndarray) -> tuple[list[Any], Any, dict[str, Any]]:
+    if _backend_name(adcs_api) == "cpp":
+        s_cls = import_module(
+            "GenADCS.backends.cpp.hardware.ADCS_subsystem.estimator.attitude_estimator._attitude_estimator"
+        ).Sensor
+        s_gyro = s_cls()
+        s_gyro.code = 0
+        s_gyro.offset = 0
+        s_gyro.noise_cholesky = np.eye(3) * 1e-3
+        s_mag = s_cls()
+        s_mag.code = 1
+        s_mag.offset = 3
+        s_mag.noise_cholesky = np.eye(3) * 1e-7
+        s_mag.reference = field
+        return [s_gyro, s_mag], [s_gyro, s_mag], {}
+    gyro = Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-6, np.zeros(3))
+    mag = Magnetometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-14, np.zeros(3))
+    step_sensors = prepare_sensors(
+        cast(list[Sensor], [gyro, mag]),
+        Environment(ephemeris=cast(EphemerisModel, object()), magnetic_field=IGRF14()),
+    )
+    references = np.vstack([field, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    return [gyro, mag], step_sensors, {"references": references}
+
+
+def test_augmented_srukf_dipole_torque_with_gyro_listed_first(adcs_api: Any) -> None:
+    """The residual-dipole torque uses the inertial magnetic field, whatever sensor comes first.
+
+    Reference: Euler's equation from rest, dw = J^-1 (m x B) dt to first order in dt.
+    """
+    mod = _estimator_module(adcs_api)
+    inertia = np.diag([0.02, 0.03, 0.04])
+    dipole = np.array([0.05, -0.02, 0.03])
+    field = np.array([2.0e-5, -1.0e-5, 3.0e-5])
+    dt = 1.0
+    expected = np.linalg.solve(inertia, np.cross(dipole, field)) * dt
+    est = adcs_api.AugmentedAttitudeSRUKF(
+        IDENTITY,
+        np.zeros(3),
+        np.eye(9) * 1e-6,
+        1e-12,
+        estimate_residual_dipole=True,
+        initial_residual_dipole=dipole,
+        residual_dipole_psd=1e-12,
+        inertia=inertia,
+    )
+    sensors, step_sensors, kwargs = _gyro_then_magnetometer(adcs_api, field)
+    aug_state, aug_psd, aug_meta, bias_map, nom_inertia = est.build_augmented_config(
+        sensors=sensors
+    )
+    q, w, p, accel_psd = est.prepare()
+    _, w1, _, _ = mod.step_augmented_srukf(
+        q, w, aug_state, p, accel_psd, aug_psd, aug_meta, bias_map, nom_inertia,
+        np.zeros(3), np.zeros(3), dt, np.full(6, np.nan), step_sensors, **kwargs,
+    )
+    np.testing.assert_allclose(w1, expected, rtol=1e-3)
