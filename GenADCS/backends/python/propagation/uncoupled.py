@@ -753,15 +753,21 @@ def _simulate_uncoupled_loop(
     return y
 
 
-def require_two_body_orbit(runtime) -> None:
+def require_two_body_orbit(runtime, ignore_thruster_force: bool = False) -> None:
     """Reject a runtime whose orbit forces or thrust the split solver would drop.
 
     The split solver advances the orbit with the two-body Keplerian step only.
-    Torque models are unaffected.
+    Torque models are unaffected. Force models are rejected by presence:
+    whether they act depends on the run, so nothing confirms in advance that
+    they stay zero.
 
+    :param ignore_thruster_force: Accept thrusters of non-zero thrust; their
+        torque still acts on the attitude, their force is not applied.
     :raises ValueError: If the runtime holds zonal gravity terms, a drag, SRP
-        or third-body force, or a thruster with non-zero thrust.
+        or third-body force, or (unless ``ignore_thruster_force``) a thruster
+        with non-zero thrust.
     """
+    hint = ""
     if np.any(runtime.zonals != 0.0):
         dropped = "zonal gravity terms"
     elif runtime.drag_force:
@@ -770,13 +776,17 @@ def require_two_body_orbit(runtime) -> None:
         dropped = "an SRP force"
     elif runtime.third_body:
         dropped = "a third-body force"
-    elif np.any(runtime.thruster_thrust != 0.0):
+    elif not ignore_thruster_force and np.any(runtime.thruster_thrust != 0.0):
         dropped = "thruster thrust"
+        hint = (
+            ", or set Solver(ignore_thruster_force=True) to apply thruster "
+            "torque only"
+        )
     else:
         return
     raise ValueError(
         "the split (Keplerian) solver flies a two-body orbit and cannot apply "
-        f"{dropped}; use a CoupledSolver"
+        f"{dropped}; use a CoupledSolver{hint}"
     )
 
 
@@ -795,6 +805,7 @@ def simulate_uncoupled(
     progress_chunk_steps: int = 500,
     reference_mode: int = -1,
     ctrl_log_flags: int = 0,
+    ignore_thruster_force: bool = False,
 ) -> tuple[np.ndarray, ...]:
     r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
 
@@ -826,6 +837,9 @@ def simulate_uncoupled(
     :type reference_mode: int
     :param ctrl_log_flags: Bitmask for control-loop logging.
     :type ctrl_log_flags: int
+    :param ignore_thruster_force: Accept thrusters of non-zero thrust and apply
+        only their torque; the two-body orbit ignores their force.
+    :type ignore_thruster_force: bool
     :return: Tuple of elapsed times, state matrix, and optional sensor/control arrays.
     :rtype: tuple[np.ndarray, ...]
 
@@ -842,7 +856,7 @@ def simulate_uncoupled(
     ):
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
-    require_two_body_orbit(runtime)
+    require_two_body_orbit(runtime, ignore_thruster_force)
     y = pack_state(state, runtime.wheel_commands.size)
     if runtime.wheel_commands.size:
         project_wheel_momentum(y, runtime)

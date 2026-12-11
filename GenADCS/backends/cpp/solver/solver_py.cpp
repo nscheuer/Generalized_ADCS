@@ -33,7 +33,8 @@ void bind_solver(py::module_ &m) {
   py::class_<PythonSolver>(m, "Solver")
       .def(py::init([](py::object dynamics, py::object orbital,
                        py::object attitude, py::object coupled, py::object tf,
-                       bool progress, long long progress_chunk_steps) {
+                       bool progress, long long progress_chunk_steps,
+                       bool ignore_thruster_force) {
              if (progress_chunk_steps < 1 ||
                  progress_chunk_steps > std::numeric_limits<int>::max()) {
                throw py::value_error(
@@ -46,15 +47,18 @@ void bind_solver(py::module_ &m) {
              return PythonSolver(std::move(dynamics), optional_object(orbital),
                                  optional_object(attitude), optional_object(coupled),
                                  optional_time(tf), progress,
-                                 static_cast<int>(progress_chunk_steps));
+                                 static_cast<int>(progress_chunk_steps),
+                                 ignore_thruster_force);
            }),
            py::arg("dynamics") = py::none(), py::arg("orbital") = py::none(),
            py::arg("attitude") = py::none(), py::arg("coupled") = py::none(),
            py::arg("tf") = py::none(), py::arg("progress") = true,
-           py::arg("progress_chunk_steps") = 500)
+           py::arg("progress_chunk_steps") = 500,
+           py::arg("ignore_thruster_force") = false)
       .def_readwrite("dynamics", &PythonSolver::dynamics)
       .def_readwrite("progress", &PythonSolver::progress)
       .def_readwrite("progress_chunk_steps", &PythonSolver::progress_chunk_steps)
+      .def_readwrite("ignore_thruster_force", &PythonSolver::ignore_thruster_force)
       .def_property(
           "tf", [](const PythonSolver &self) -> py::object {
             if (self.tf.has_value()) {

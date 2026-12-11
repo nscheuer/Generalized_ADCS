@@ -17,8 +17,11 @@ using SeparateProgress = std::function<void(std::size_t)>;
 
 /// Throw std::invalid_argument if the runtime holds zonal gravity terms, a drag,
 /// SRP or third-body force, or a thruster with non-zero thrust. The split
-/// solver flies a two-body Keplerian orbit and would drop them.
-void require_two_body_orbit(const Runtime &runtime);
+/// solver flies a two-body Keplerian orbit and would drop them. With
+/// ignore_thruster_force, thrusters are accepted: their torque acts on the
+/// attitude and their force is not applied to the orbit.
+void require_two_body_orbit(const Runtime &runtime,
+                            bool ignore_thruster_force = false);
 
 /// Integrate separate Keplerian orbit and reference attitude trajectory.
 SeparateTrajectory integrate_separate_reference(
@@ -32,7 +35,7 @@ SeparateTrajectory integrate_uncoupled(
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler = nullptr, int sensor_every = 1,
-    ControlLoopContext *ctrl_ctx = nullptr);
+    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false);
 
 /// Integrate separate Keplerian orbit and RK4 attitude dynamics.
 SeparateTrajectory integrate_separate_rk4(
@@ -50,7 +53,7 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress = false, std::size_t chunk_steps = 500,
-    ControlLoopContext *ctrl_ctx = nullptr);
+    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false);
 /// Run a coupled 6-DOF simulation (RK4 or adaptive DOP853) with sensors, estimator, and optional control loop.
 SeparateSimulation simulate_coupled(
     const Eigen::VectorXd &initial, double epoch, double dt, double tf,

@@ -12,7 +12,7 @@ $$
 
 Each step of size $\Delta t$ is the analytic universal-variable solution of this equation (see {doc}`/backends/propagation/orbital_propagators`), not a numerical integration, so its error does not depend on $\Delta t$.
 
-There is no perturbing acceleration in split mode. `simulate()` raises a `ValueError` on every backend when a split `Solver` is given zonal gravity terms, a drag, SRP, or third-body force model, or a thruster with non-zero thrust. Torque models are accepted. Use a `CoupledSolver` to apply forces to the orbit.
+There is no perturbing acceleration in split mode. `simulate()` raises a `ValueError` on every backend when a split `Solver` is given zonal gravity terms, a drag, SRP, or third-body force model, or a thruster with non-zero thrust. Force models are rejected whenever they are configured: whether they act depends on the run, so nothing confirms in advance that they stay zero, and their attitude effects come from the separate torque models, which are accepted. Thrusters can be accepted with `Solver(..., ignore_thruster_force=True)`: their torque acts on the attitude, their net force is not applied to the orbit, and `simulate()` warns once (see {doc}`/backends/solver/solver`). Use a `CoupledSolver` to apply forces to the orbit.
 
 ## API Reference
 

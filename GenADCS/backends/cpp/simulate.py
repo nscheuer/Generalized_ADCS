@@ -11,6 +11,7 @@ from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 
@@ -209,6 +210,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             raise ValueError("separate solvers require a finite nonnegative tf")
         if float(attitude_source.dt) != dt:
             raise ValueError("separate propagators require matching dt")
+        ignore_force = ignore_thruster_force(solver)
+        if ignore_force:
+            warn_thruster_force_ignored(satellite)
         from .propagation.orbital_propagators import KeplerianOrbitalPropagator
         from .propagation.attitude_propagators import (
             RK4AttitudePropagator,
@@ -258,7 +262,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             initial, mu, epoch, dt, tf, resultsformat.N, runtime,
             native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
-            getattr(satellite, "obc", None),
+            getattr(satellite, "obc", None), ignore_force,
         )
         dt = orbital.dt
     else:

@@ -3,8 +3,13 @@ use super::{normalize_q, project_wheel_momentum, NativeProgress, Runtime};
 /// Reject a runtime whose orbit forces or thrust the split solver would drop.
 ///
 /// The split solver advances the orbit with the two-body Keplerian step only.
-/// Torque models are unaffected.
-pub(super) fn require_two_body_orbit(runtime: &Runtime) -> Result<(), String> {
+/// Torque models are unaffected. With `ignore_thruster_force`, thrusters are
+/// accepted: their torque acts on the attitude and their force is not applied.
+pub(super) fn require_two_body_orbit(
+    runtime: &Runtime,
+    ignore_thruster_force: bool,
+) -> Result<(), String> {
+    let mut hint = "";
     let dropped = if runtime.zonals.iter().any(|v| *v != 0.0) {
         "zonal gravity terms"
     } else if runtime.drag_force {
@@ -13,13 +18,14 @@ pub(super) fn require_two_body_orbit(runtime: &Runtime) -> Result<(), String> {
         "an SRP force"
     } else if runtime.third_body {
         "a third-body force"
-    } else if runtime.thruster_thrust.iter().any(|v| *v != 0.0) {
+    } else if !ignore_thruster_force && runtime.thruster_thrust.iter().any(|v| *v != 0.0) {
+        hint = ", or set Solver(ignore_thruster_force=True) to apply thruster torque only";
         "thruster thrust"
     } else {
         return Ok(());
     };
     Err(format!(
-        "the split (Keplerian) solver flies a two-body orbit and cannot apply {dropped}; use a CoupledSolver"
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply {dropped}; use a CoupledSolver{hint}"
     ))
 }
 
@@ -45,6 +51,7 @@ pub(super) fn integrate_uncoupled_native(
         progress,
         progress_chunk_steps,
         record_every,
+        false,
         poll,
         |_, _, _, _, _| Ok(()),
     )
@@ -63,10 +70,11 @@ pub(super) fn integrate_uncoupled_observed(
     progress: bool,
     progress_chunk_steps: usize,
     record_every: usize,
+    ignore_thruster_force: bool,
     mut poll: impl FnMut() -> bool,
     mut observe: impl FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<(), String>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
-    require_two_body_orbit(runtime)?;
+    require_two_body_orbit(runtime, ignore_thruster_force)?;
     runtime.validate()?;
     if !dt.is_finite() || dt <= 0.0 {
         return Err("dt must be finite and positive seconds".into());

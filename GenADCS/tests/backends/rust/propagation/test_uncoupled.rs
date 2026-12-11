@@ -56,6 +56,7 @@ fn uncoupled_observer_gets_the_whole_step_count() {
         false,
         500,
         3,
+        false,
         || true,
         |_, _, _, step, _| {
             seen.push(step);
@@ -337,5 +338,81 @@ fn uncoupled_without_orbit_forces_flies_the_two_body_orbit() {
             // 4.5e6 m of arc; the universal-variable step is good to about 1e-9 of it.
             assert!(miss < 1e-4, "mode {reference_mode}: off the two-body orbit by {miss} m");
         }
+    }
+}
+
+/// With `ignore_thruster_force` the split solver accepts thrusters: the default
+/// refusal names the opt-in, the thruster torque r x F acts on the attitude and
+/// the orbit stays the thruster-free two-body orbit. From rest, a torque along a
+/// principal axis gives omega(dt) = I^-1 tau dt exactly.
+#[test]
+fn uncoupled_thruster_opt_in_applies_torque_not_force() {
+    const THRUST: f64 = 0.01;
+    const ARM: f64 = 0.1;
+    const IZZ: f64 = 0.05;
+    // One thruster: +x thrust at +y arm, tau = (0, ARM, 0) x (F, 0, 0)
+    // = (0, 0, -ARM F). Two: add -x thrust at -y arm, the same torque again
+    // and the opposite force.
+    let runtime = |thrusters: usize| {
+        let inertia = [[0.13, 0.0, 0.0], [0.0, 0.10, 0.0], [0.0, 0.0, IZZ]];
+        let inverse = [[1.0 / 0.13, 0.0, 0.0], [0.0, 1.0 / 0.10, 0.0], [0.0, 0.0, 1.0 / IZZ]];
+        let signs = [1.0, -1.0];
+        Runtime {
+            mass: 12.0,
+            inertia,
+            inverse_inertia: inverse,
+            inverse_bus_inertia: inverse,
+            thruster_axes: (0..thrusters).map(|i| [signs[i], 0.0, 0.0]).collect(),
+            thruster_arms: (0..thrusters).map(|i| [0.0, signs[i] * ARM, 0.0]).collect(),
+            thruster_thrust: vec![THRUST; thrusters],
+            thruster_enabled: vec![true; thrusters],
+            ..torque_free_runtime()
+        }
+    };
+    let mut initial = circular_initial_state();
+    initial[4..7].copy_from_slice(&[0.0; 3]);
+    let run = |runtime: &mut Runtime, ignore: bool| {
+        integrate_uncoupled_observed(
+            initial.clone(),
+            2_461_000.5,
+            1.0,
+            1.0,
+            runtime,
+            -1,
+            false,
+            500,
+            1,
+            ignore,
+            || true,
+            |_, _, _, _, _| Ok(()),
+        )
+    };
+    let refusal = run(&mut runtime(1), false).unwrap_err();
+    assert!(
+        refusal.contains("use a CoupledSolver")
+            && refusal.contains("Solver(ignore_thruster_force=True)"),
+        "{refusal}"
+    );
+    let mut drag = Runtime {
+        drag_force: true,
+        ..runtime(1)
+    };
+    assert!(run(&mut drag, true).unwrap_err().contains("cannot apply a drag force"));
+
+    let (_, free) = run(&mut runtime(0), false).unwrap();
+    let free_orbit = &free.last().unwrap()[7..13];
+    for thrusters in [1, 2] {
+        let (times, states) = run(&mut runtime(thrusters), true).unwrap();
+        assert_eq!(*times.last().unwrap(), 1.0);
+        let last = states.last().unwrap();
+        let expected = [0.0, 0.0, -(thrusters as f64) * ARM * THRUST / IZZ];
+        for axis in 0..3 {
+            assert!(
+                (last[4 + axis] - expected[axis]).abs() < 1e-15,
+                "{thrusters} thrusters: rate {:?} vs {expected:?}",
+                &last[4..7]
+            );
+        }
+        assert_eq!(&last[7..13], free_orbit, "{thrusters} thrusters moved the orbit");
     }
 }

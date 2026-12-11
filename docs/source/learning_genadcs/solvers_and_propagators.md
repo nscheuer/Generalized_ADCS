@@ -41,9 +41,9 @@ but raise `NotImplementedError` in 0.3.0.
 - **Use `CoupledSolver`** when anything other than two-body gravity acts on
   the orbit:
   - `DynamicsConfig.forces` holds `J2`–`J6`, drag, SRP, or third-body forces;
-  - the satellite has thrusters (coupled propagation applies thruster forces
-    divided by spacecraft mass to the orbit as well as thruster torques to
-    attitude);
+  - the satellite has thrusters whose force on the orbit matters (coupled
+    propagation applies thruster forces divided by spacecraft mass to the
+    orbit as well as thruster torques to attitude);
   - you want adaptive high-order error control (`CoupledDOP853Propagator`).
 - **Use `Solver(orbital=..., attitude=...)`** when a pure two-body Keplerian
   orbit is sufficient. Every model in `DynamicsConfig.torques` (gravity
@@ -84,6 +84,10 @@ backend: Rust  (Python times include Numba compilation on the first run)
   thruster with non-zero thrust (enabled or not, because a state machine could
   enable it). Models in `DynamicsConfig.torques` are accepted. Use a
   `CoupledSolver` for those cases.
+- Thrusters used for attitude control can run on the split path with
+  `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`:
+  their torque acts on the attitude, their net force is not applied to the
+  orbit, and `simulate()` emits one `ThrusterForceIgnoredWarning`.
 - A `CoupledSolver` can be passed to `simulate()` directly, or wrapped as
   `Solver(coupled=...)`.
 
