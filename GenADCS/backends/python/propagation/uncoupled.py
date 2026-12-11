@@ -21,6 +21,7 @@ from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propaga
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
+    CTRL_CUSTOM,
     CTRL_LOVERA,
     CTRL_MAGSPIN,
     CTRL_WISNIEWSKI,
@@ -639,7 +640,7 @@ def _simulate_uncoupled_loop(
                     ctrl_work[:] = 0.0
                     prev_ctrl_idx = ctrl_idx
                 cur_jd_ctrl = initial_jd + completed * dt / SECONDS_PER_DAY
-                if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN):
+                if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
                     if (
                         ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
                         and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
@@ -674,6 +675,7 @@ def _simulate_uncoupled_loop(
                     ctrl_work,
                     runtime.wheel_commands,
                     runtime.dipole_commands,
+                    completed * dt,
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -928,7 +930,7 @@ def simulate_uncoupled(
         total_inertia=runtime.inertia,
         bus_inertia=bus_inertia,
     )
-    ctrl_work = init_controller_work()
+    ctrl_work = init_controller_work(ctrl_rt)
     obc_runtime = prepare_obc(
         satellite.obc,
         adcs_sm_runtime,

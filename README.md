@@ -112,9 +112,9 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/helpers/index.html">Helpers API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py">Example</a>
     </td>
     <td valign="top">
-      <b>Add your own models</b><br>
-      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests check that the C++ and Rust backends match Python.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
+      <b>Try your own controller</b><br>
+      Wrap a Numba-compatible Python function in <code>CustomController</code> to command wheels and magnetorquers on each ADCS tick in the Python backend.<br>
+      <a href="docs/source/backends/hardware/controllers/custom.md">Controller inputs and outputs</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a>
     </td>
   </tr>
 </table>

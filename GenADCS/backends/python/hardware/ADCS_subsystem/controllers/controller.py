@@ -29,6 +29,7 @@ CTRL_ATTITUDE = 3
 CTRL_LOVERA = 4
 CTRL_WISNIEWSKI = 5
 CTRL_MAGSPIN = 6
+CTRL_CUSTOM = 7
 
 
 @njit(cache=True, inline="always")

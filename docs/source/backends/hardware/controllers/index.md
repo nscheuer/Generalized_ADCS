@@ -4,11 +4,13 @@ ADCS controllers compute actuator commands (reaction wheel torques and/or magnet
 
 - **Detumbling / magnetic controllers**: `BDot`, `BCross`, `MagSpin`, `Lovera`, `Wisniewski`.
 - **Modular attitude controller** (`AttitudeController`): combines a `Feedforward` trajectory generator, `Feedback` law, `Allocator`, and optional `Desaturation` momentum management.
+- **Custom controllers** (`CustomController`) run a user-supplied control law in the Python backend's compiled simulation loop.
 
 ```{toctree}
 :maxdepth: 1
 
 attitude_controller
+custom
 bdot
 bcross
 magspin

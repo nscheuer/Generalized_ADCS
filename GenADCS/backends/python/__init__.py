@@ -75,6 +75,8 @@ from .environment import (
 )
 from .hardware import (
     ADCSSubsystem as ADCSSubsystem,
+    ControllerInput as ControllerInput,
+    CustomController as CustomController,
 )
 from .hardware import (
     Magnetorquer as Magnetorquer,
@@ -198,6 +200,8 @@ __all__ = [
     "NRMLSISE",
     "WMM",
     "ADCSSubsystem",
+    "ControllerInput",
+    "CustomController",
     "AdaptiveRK45AttitudePropagator",
     "AtmosphericModel",
     "AttitudeSolver",
