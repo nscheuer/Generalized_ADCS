@@ -10,6 +10,19 @@ inline constexpr int ALLOC_LINFINITY = 1;
 inline constexpr int ALLOC_LP = 2;
 inline constexpr int ALLOC_QP = 3;
 
+// Throw std::invalid_argument unless the null-space inputs match n_w wheels.
+void check_nullspace_sizes(
+    Eigen::Index n_w, const Eigen::Ref<const Eigen::MatrixXd> &null_proj,
+    const Eigen::Ref<const Eigen::VectorXd> &u_0,
+    const Eigen::Ref<const Eigen::VectorXd> &max_torque);
+
+// Throw std::invalid_argument unless the LP/QP allocator inputs match.
+void check_combined_sizes(
+    const Eigen::Ref<const Eigen::MatrixXd> &a_rw,
+    const Eigen::Ref<const Eigen::MatrixXd> &a_mtq,
+    const Eigen::Ref<const Eigen::VectorXd> &rw_max_torque,
+    const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole);
+
 Eigen::VectorXd saturate_wheels(Eigen::VectorXd u_rw,
                                 const Eigen::Ref<const Eigen::VectorXd> &max_torque);
 
