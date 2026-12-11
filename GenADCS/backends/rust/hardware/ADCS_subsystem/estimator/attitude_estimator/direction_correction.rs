@@ -4,6 +4,9 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
+use super::censored_measurement::{
+    censored_measurement_update, non_detection_moments, CensoredTerms,
+};
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -27,7 +30,18 @@ pub fn direction_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, true)
+    predict_direction(config, index, q, true, true)
+}
+
+/// `direction_prediction` with the coarse Sun sensor (code 3) left before its
+/// cosine cut-off and output clip: `sensitivity * cos(incidence) + bias`,
+/// negative when the Sun is behind the sensor.
+pub fn latent_prediction(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, false, true)
 }
 
 /// Same as [`direction_prediction`], but fine sensors (codes 4 and 5) return their two angles
@@ -40,13 +54,136 @@ pub fn direction_prediction_ungated(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, false)
+    predict_direction(config, index, q, true, false)
+}
+
+/// [`direction_prediction_ungated`] with the coarse Sun sensor left unclipped, as in
+/// [`latent_prediction`]. The sequential UKF and SRUKF use this for sigma points.
+pub fn latent_prediction_ungated(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, false, false)
+}
+
+/// Clipped-reading terms for coarse Sun sensor `index`, whose unclipped
+/// prediction has this `mean` and `variance` under the state uncertainty.
+/// The sensor holds the bias below the cosine cut-off, adds its noise, and
+/// clips the result to `[0, saturation]`. The unclipped value lies within
+/// `bias +/- sensitivity`; the update uses that range to stay stable when the
+/// prior is wide (about 1 rad).
+pub fn coarse_sun_censoring(
+    config: &SensorConfig,
+    index: usize,
+    mean: f64,
+    variance: f64,
+    reading: f64,
+) -> CensoredTerms {
+    let [saturation, sensitivity, noise_std] =
+        config.scalars.get(index).copied().unwrap_or([0.0; 3]);
+    let bias = config.bias[index][0];
+    let reach = sensitivity.abs();
+    censored_measurement_update(
+        reading,
+        mean,
+        variance,
+        noise_std * noise_std,
+        bias,
+        0.0,
+        saturation,
+        bias - reach,
+        bias + reach,
+    )
+}
+
+/// Angle by which the target of fine sensor `index` is outside its field of view.
+///
+/// A fine Sun or fine Earth sensor reads while `|atan2(x, z)|` and
+/// `|atan2(y, z)|` of the target direction in the sensor frame are within its
+/// two half-angles: a rectangular pyramid bounded by four planes through the
+/// sensor. This is the largest of the angles from those planes to the target,
+/// positive outside: the sensor reads exactly while it is not positive. It
+/// changes one for one with a rotation towards the nearest side and, unlike
+/// the two `atan2` angles, has no jump behind the sensor.
+pub fn outside_fov_angle(config: &SensorConfig, index: usize, q: [f64; 4]) -> f64 {
+    let mount_q = normalize(mul(config.misalignment[index], config.orientation[index]));
+    let reference = config.reference.get(index).copied().unwrap_or([0.0; 3]);
+    let s = unit3(mul3v(dcm(mount_q), mul3v(dcm(normalize(q)), reference)));
+    let fov = config.fov.get(index).copied().unwrap_or([0.0, 0.0]);
+    let side_x = s[0].abs() * fov[0].cos() - s[2] * fov[0].sin();
+    let side_y = s[1].abs() * fov[1].cos() - s[2] * fov[1].sin();
+    side_x.max(side_y).clamp(-1.0, 1.0).asin()
+}
+
+/// Whether a missing reading from sensor `index` can only mean "target out of
+/// view": an enabled fine Sun or fine Earth sensor with a finite, non-zero
+/// target reference and both half-angles in (0, 90) degrees. The Sun sensor
+/// also needs `sun_lit`: the caller states that the Sun is not eclipsed, the
+/// condition under which the Sun sensors are sampled. The Earth sensor has no
+/// such condition: it is silent only when the Earth is out of view.
+pub fn non_detection_valid(config: &SensorConfig, index: usize, sun_lit: bool) -> bool {
+    let kind = config.code[index];
+    if (kind != 4 && kind != 5) || !config.enabled[index] {
+        return false;
+    }
+    if kind == 4 && !sun_lit {
+        return false;
+    }
+    let Some(reference) = config.reference.get(index) else {
+        return false;
+    };
+    if !reference.iter().all(|x| x.is_finite()) || !(dot3(*reference, *reference) > 0.0) {
+        return false;
+    }
+    let fov = config.fov.get(index).copied().unwrap_or([0.0, 0.0]);
+    fov.iter().all(|&half| half > 0.0 && half < 0.5 * PI)
+}
+
+/// Unscented terms for a silent fine sensor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NonDetectionTerms {
+    /// Change of the mean of the angle, over its variance.
+    pub shift: f64,
+    /// Change of its variance, over its variance squared.
+    pub spread: f64,
+}
+
+/// Unscented terms for a silent fine sensor: a negative-information
+/// (non-detection) update. `outside_fov_angle` is treated as a scalar
+/// measurement known only to be positive. On entry `dz_pts` holds that angle
+/// at each sigma point; on return its deviations, with variance
+/// `v = sum(w_c * dz_pts^2)`. `non_detection_moments` gives the mean and
+/// variance after the silence (the moments of the truncated normal
+/// distribution: the fully censored case of the Tobit Kalman filter, Allik et
+/// al., IEEE Trans. Control Systems Technology 24(1), 2016). With `p_xz` the
+/// cross-covariance with the state, the state moves by `p_xz * shift` and its
+/// covariance changes by `p_xz * p_xz^T * spread`. Both are zero when the
+/// filter already has the target out of view.
+pub fn non_detection_sigma_terms(dz_pts: &mut [f64], w_m: &[f64], w_c: &[f64]) -> NonDetectionTerms {
+    let mean: f64 = dz_pts.iter().zip(w_m).map(|(z, w)| w * z).sum();
+    for z in dz_pts.iter_mut() {
+        *z -= mean;
+    }
+    let variance: f64 = dz_pts.iter().zip(w_c).map(|(z, w)| w * z * z).sum();
+    if !(variance > 0.0) {
+        return NonDetectionTerms {
+            shift: 0.0,
+            spread: 0.0,
+        };
+    }
+    let after = non_detection_moments(mean, variance, 0.0);
+    NonDetectionTerms {
+        shift: (after.expected - mean) / variance,
+        spread: (after.variance - variance) / (variance * variance),
+    }
 }
 
 fn predict_direction(
     config: &SensorConfig,
     index: usize,
     q: [f64; 4],
+    clipped: bool,
     fov_gate: bool,
 ) -> Result<(usize, [f64; 3]), &'static str> {
     let code = config.code[index];
@@ -90,6 +227,10 @@ fn predict_direction(
                 .copied()
                 .unwrap_or([0.0, 0.0, 1.0]);
             // The cosine law needs the Sun direction, not the vector in metres.
+            if !clipped {
+                let val = sensitivity * dot3(normal, unit3(direction)) + bias[0];
+                return Ok((1, [val, 0.0, 0.0]));
+            }
             let val = (sensitivity * dot3(normal, unit3(direction)).max(0.0) + bias[0])
                 .max(0.0)
                 .min(sat);
@@ -136,7 +277,8 @@ pub fn correct_direction<const N: usize>(
     assert!(N == 6 || N == 7, "state dimension must be 6 or 7");
     let full = N == 7;
     let code = config.code[index];
-    let (width, expected) = direction_prediction(config, index, q)?;
+    // The coarse Sun sensor is linearised before its clip; see below.
+    let (width, mut expected) = latent_prediction(config, index, q)?;
     if expected[..width].iter().any(|x| !x.is_finite()) {
         return Ok(None);
     }
@@ -161,8 +303,8 @@ pub fn correct_direction<const N: usize>(
             let dq_m = rotation_to_q([-d[0], -d[1], -d[2]]);
             (normalize(mul(dq_p, q)), normalize(mul(dq_m, q)))
         };
-        let (_, pred_p) = direction_prediction(config, index, qp)?;
-        let (_, pred_m) = direction_prediction(config, index, qm)?;
+        let (_, pred_p) = latent_prediction(config, index, qp)?;
+        let (_, pred_m) = latent_prediction(config, index, qm)?;
         for row in 0..width {
             let deriv = (pred_p[row] - pred_m[row]) / (2.0 * eps);
             if !deriv.is_finite() {
@@ -170,6 +312,21 @@ pub fn correct_direction<const N: usize>(
             }
             h[row][j] = deriv;
         }
+    }
+
+    let mut coarse_sun_noise = 0.0;
+    if code == 3 {
+        // A clipped reading is not a point on the cosine law: use the moments
+        // of the clipped reading. Far from the limits this changes nothing.
+        let variance: f64 = (0..N)
+            .map(|a| h[0][a] * (0..N).map(|b| p[a][b] * h[0][b]).sum::<f64>())
+            .sum();
+        let terms = coarse_sun_censoring(config, index, expected[0], variance, observed[0]);
+        expected[0] = terms.expected;
+        for value in h[0].iter_mut() {
+            *value *= terms.slope;
+        }
+        coarse_sun_noise = terms.noise;
     }
 
     let mut residual = [f64::NAN; 3];
@@ -182,7 +339,10 @@ pub fn correct_direction<const N: usize>(
     }
 
     let mut r_mat = [[0.0; 3]; 3];
-    if matches!(code, 3 | 8) {
+    if code == 3 {
+        r_mat[0][0] = coarse_sun_noise;
+    } else if code == 8 {
+        // A pair reading is never clipped: plain noise variance.
         let noise_std = config.scalars.get(index).map(|s| s[2]).unwrap_or(0.0);
         r_mat[0][0] = noise_std * noise_std;
     } else {

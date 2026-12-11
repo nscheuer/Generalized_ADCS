@@ -1,6 +1,7 @@
 #include "linftyallocator.hpp"
 
 #include <cmath>
+#include <stdexcept>
 
 namespace omni::hardware::controllers {
 
@@ -11,6 +12,13 @@ Eigen::VectorXd allocate_linfinity(
     const Eigen::Ref<const Eigen::MatrixXd> &null_proj,
     const Eigen::Ref<const Eigen::VectorXd> &u_0,
     const Eigen::Ref<const Eigen::VectorXd> &max_torque) {
+  if (a_pinv.cols() != 3) {
+    throw std::invalid_argument("a_pinv must have 3 columns");
+  }
+  if (null_basis.rows() != a_pinv.rows()) {
+    throw std::invalid_argument("null_basis must have one row per wheel");
+  }
+  check_nullspace_sizes(a_pinv.rows(), null_proj, u_0, max_torque);
   const Eigen::VectorXd u_base = a_pinv * tau_c;
   const Eigen::Index r = null_basis.cols();
   if (r == 0) {

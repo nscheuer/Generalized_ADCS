@@ -32,10 +32,13 @@ inline bool is_attitude_sensor(int code) {
   return (code >= 0 && code <= 5) || code == 8;
 }
 /// Predicted reading of a scalar Sun sensor from the Sun vector in sensor
-/// axes. A coarse Sun sensor is clipped to [0, saturation]; a pair is the
-/// signed cosine with the lit hemisphere's gain and is never clipped.
+/// axes. A coarse Sun sensor is clipped to [0, saturation]; with clipped =
+/// false it is left before the cosine cut-off and the output clip (negative
+/// with the Sun behind the sensor). A pair is the signed cosine with the lit
+/// hemisphere's gain and is never clipped.
 inline double scalar_sun_prediction(const Sensor &sensor,
-                                    const Eigen::Vector3d &sun_sensor) {
+                                    const Eigen::Vector3d &sun_sensor,
+                                    bool clipped = true) {
   // The cosine law needs the Sun direction, not the vector in metres.
   const double projection = sensor.normal.dot(sun_sensor.normalized());
   if (sensor.code == 8) {
@@ -44,6 +47,8 @@ inline double scalar_sun_prediction(const Sensor &sensor,
                projection +
            sensor.bias[0];
   }
+  if (!clipped)
+    return sensor.sensitivity * projection + sensor.bias[0];
   return std::clamp(sensor.sensitivity * std::max(0.0, projection) +
                         sensor.bias[0],
                     0.0, sensor.saturation);

@@ -14,7 +14,9 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
                                                        "AttitudeSequentialUKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
                        py::object acceleration_psd, double alpha, double beta,
-                       double kappa, std::set<std::string> record) {
+                       double kappa, bool fine_sensor_underweighting,
+                       std::set<std::string> record,
+                       bool fine_sensor_no_reading_update) {
              Eigen::Matrix3d psd;
              if (py::isinstance<py::float_>(acceleration_psd) ||
                  py::isinstance<py::int_>(acceleration_psd)) {
@@ -24,19 +26,26 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
                psd = acceleration_psd.cast<Eigen::Matrix3d>();
              }
              return AttitudeSequentialUKF(q, w, p, psd, alpha, beta, kappa,
-                                          record);
+                                          record, fine_sensor_underweighting,
+                                          fine_sensor_no_reading_update);
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(), py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
-           py::arg("record") = std::set<std::string>{})
+           py::arg("fine_sensor_underweighting") = false,
+           py::arg("record") = std::set<std::string>{},
+           py::arg("fine_sensor_no_reading_update") = false)
       .def_property_readonly_static(
           "COVARIANCE_SIZE",
           [](py::object) { return AttitudeSequentialUKF::COVARIANCE_SIZE; })
       .def_readonly("alpha", &AttitudeSequentialUKF::alpha)
       .def_readonly("beta", &AttitudeSequentialUKF::beta)
       .def_readonly("kappa", &AttitudeSequentialUKF::kappa)
-      .def_readonly("ukf_params", &AttitudeSequentialUKF::ukf_params);
+      .def_readonly("ukf_params", &AttitudeSequentialUKF::ukf_params)
+      .def_readonly("fine_sensor_underweighting",
+                    &AttitudeSequentialUKF::fine_sensor_underweighting)
+      .def_readonly("fine_sensor_no_reading_update",
+                    &AttitudeSequentialUKF::fine_sensor_no_reading_update);
   m.def(
       "ukf_predict",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
@@ -54,13 +63,17 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
       [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
          Eigen::Matrix3d acceleration_psd, double dt,
          const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
-         double alpha, double beta, double kappa) {
+         double alpha, double beta, double kappa,
+         bool fine_sensor_underweighting, bool no_reading_update,
+         bool sun_lit) {
         const State result = AttitudeSequentialUKF::step(
             {q, w, p}, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa);
+            kappa, fine_sensor_underweighting, no_reading_update, sun_lit);
         return py::make_tuple(result.quaternion, result.rate, result.covariance);
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"),
       py::arg("dt"), py::arg("readings"), py::arg("sensors"),
-      py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = 0.0);
+      py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
+      py::arg("fine_sensor_underweighting") = false,
+      py::arg("no_reading_update") = false, py::arg("sun_lit") = false);
 }
