@@ -195,6 +195,7 @@ pub enum EstimateState {
     Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
     Quest(super::attitude_determination::AttitudeQUEST),
     Triad(super::base::AttitudeEstimator),
+    Request(super::attitude_determination::AttitudeREQUEST),
     AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
     AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
     AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
@@ -250,6 +251,7 @@ impl EstimateState {
         match self {
             EstimateState::Mekf(b) | EstimateState::Triad(b) => plain(b),
             EstimateState::Quest(q) => plain(&q.base),
+            EstimateState::Request(r) => plain(&r.base),
             EstimateState::Ukf(u) => plain(&u.base),
             EstimateState::BatchedUkf(u) => plain(&u.base),
             EstimateState::Srukf(u) => plain(&u.base),
@@ -284,6 +286,7 @@ impl EstimateState {
         match self {
             EstimateState::Mekf(b) | EstimateState::Triad(b) => set_plain(b),
             EstimateState::Quest(q) => set_plain(&mut q.base),
+            EstimateState::Request(r) => set_plain(&mut r.base),
             EstimateState::Ukf(u) => set_plain(&mut u.base),
             EstimateState::BatchedUkf(u) => set_plain(&mut u.base),
             EstimateState::Srukf(u) => set_plain(&mut u.base),
@@ -951,6 +954,40 @@ impl SimulationSampler {
                         }
                     }
                 }
+                EstimateState::Request(est) => {
+                    // One weight per sensor, validated in switch_estimator;
+                    // none means 1.0 for every sensor.
+                    let det_weights: &[f64] = est.weights.as_deref().unwrap_or(&[]);
+                    super::attitude_determination::step_request(
+                        &mut est.base.quaternion,
+                        &mut est.base.rate,
+                        &mut est.base.covariance,
+                        &mut est.memory,
+                        est.rho,
+                        dt,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        field,
+                        sun,
+                        earth,
+                        det_weights,
+                    );
+                    self.scratch_estimate.fill(f64::NAN);
+                    self.scratch_estimate[0..4].copy_from_slice(&est.base.quaternion);
+                    self.scratch_estimate[4..7].copy_from_slice(&est.base.rate);
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            self.scratch_estimate[7 + 6 * i + j] = est.base.covariance[i][j];
+                        }
+                    }
+                    // The attitude and rate blocks, as the filters record them.
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            self.scratch_estimate[78 + 3 * i + j] = est.base.covariance[i][j];
+                            self.scratch_estimate[87 + 3 * i + j] = est.base.covariance[3 + i][3 + j];
+                        }
+                    }
+                }
                 EstimateState::Triad(base) => {
                     super::attitude_determination::step_determination(
                         false,
@@ -1082,15 +1119,19 @@ impl SimulationSampler {
     /// Check that ``next`` can run in this simulation: an ``AttitudeQUEST``
     /// with weights has one per sensor.
     pub fn validate_estimator(&self, next: &EstimateState) -> Result<(), String> {
-        if let EstimateState::Quest(est) = next {
-            if let Some(ref w) = est.weights {
-                if w.len() != self.specs.len() {
-                    return Err(format!(
-                        "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
-                        self.specs.len(),
-                        w.len()
-                    ));
-                }
+        let (name, weights) = match next {
+            EstimateState::Quest(est) => ("AttitudeQUEST", est.weights.as_ref()),
+            EstimateState::Request(est) => ("AttitudeREQUEST", est.weights.as_ref()),
+            _ => ("", None),
+        };
+        if let Some(w) = weights {
+            if w.len() != self.specs.len() {
+                return Err(format!(
+                    "{} weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                    name,
+                    self.specs.len(),
+                    w.len()
+                ));
             }
         }
         Ok(())
@@ -1116,8 +1157,9 @@ impl SimulationSampler {
     /// (`handoff::carry_estimate`); a block whose covariance is not finite
     /// keeps the prior covariance, and so does the rate block when leaving
     /// QUEST or TRIAD, which know no rate covariance. After a mode without
-    /// an estimator, and into QUEST or TRIAD, only the attitude and rate
-    /// carry.
+    /// an estimator, and into QUEST, TRIAD or REQUEST, only the attitude and
+    /// rate carry; REQUEST counts as QUEST on leaving it, and its memory
+    /// starts empty (the slots hold empty memories).
     pub fn switch_estimator(
         &mut self,
         next: Option<EstimateState>,
@@ -1134,12 +1176,19 @@ impl SimulationSampler {
         };
         self.validate_estimator(&next_est)?;
         if !reset {
-            let to_determination =
-                matches!(next_est, EstimateState::Quest(_) | EstimateState::Triad(_));
+            let to_determination = matches!(
+                next_est,
+                EstimateState::Quest(_) | EstimateState::Triad(_) | EstimateState::Request(_)
+            );
             match self.estimate.as_ref() {
                 Some(prev) if !to_determination => {
                     let mut source = prev.to_carry();
-                    if matches!(prev, EstimateState::Quest(_) | EstimateState::Triad(_)) {
+                    if matches!(
+                        prev,
+                        EstimateState::Quest(_)
+                            | EstimateState::Triad(_)
+                            | EstimateState::Request(_)
+                    ) {
                         for i in 3..6 {
                             for j in 0..6 {
                                 source.covariance[6 * i + j] = f64::NAN;

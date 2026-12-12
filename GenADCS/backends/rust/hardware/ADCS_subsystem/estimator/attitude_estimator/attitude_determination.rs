@@ -471,61 +471,10 @@ fn triad_covariance(b1: [f64; 3], b2: [f64; 3], sigma1: f64, sigma2: f64) -> [[f
     std::array::from_fn(|r| std::array::from_fn(|k| 0.5 * (p[r][k] + p[k][r])))
 }
 
-pub fn quest(
-    bodies: &[[f64; 3]],
-    references: &[[f64; 3]],
-    weights: &[f64],
-) -> Result<[f64; 4], &'static str> {
-    if bodies.len() != references.len() || bodies.len() < 2 {
-        return Err("bodies and references must be matching (n, 3) arrays with n >= 2");
-    }
-    if weights.len() != bodies.len() {
-        return Err("weights must have one entry per direction pair");
-    }
-    let mut b_mat = [[0.0; 3]; 3];
-    let mut z = [0.0; 3];
-    let mut total = 0.0;
-    for i in 0..bodies.len() {
-        let bn = norm3(bodies[i]);
-        let rn = norm3(references[i]);
-        if bn == 0.0 || rn == 0.0 {
-            return Err("directions must be nonzero");
-        }
-        let b = [bodies[i][0] / bn, bodies[i][1] / bn, bodies[i][2] / bn];
-        let r = [
-            references[i][0] / rn,
-            references[i][1] / rn,
-            references[i][2] / rn,
-        ];
-        let w = weights[i];
-        for r_i in 0..3 {
-            for c_i in 0..3 {
-                b_mat[r_i][c_i] += w * b[r_i] * r[c_i];
-            }
-        }
-        let cr = cross3(b, r);
-        z[0] += w * cr[0];
-        z[1] += w * cr[1];
-        z[2] += w * cr[2];
-        total += w;
-    }
-    if total <= 0.0 {
-        return Err("quest weights must sum to a positive value");
-    }
-    // Some pair must span a frame: not parallel in either frame (see
-    // PARALLEL_SINE); a common direction leaves the roll about it
-    // unobservable.
-    let mut any_span = false;
-    for i in 0..bodies.len() {
-        for j in i + 1..bodies.len() {
-            if spans(bodies[i], bodies[j], references[i], references[j]) {
-                any_span = true;
-            }
-        }
-    }
-    if !any_span {
-        return Err("quest found no attitude; observations are degenerate");
-    }
+/// Attitude quaternion of the profile matrix ``B = sum w_i b_i r_i^T``, with
+/// ``z = sum w_i b_i x r_i`` its antisymmetric part: the unit eigenvector of
+/// the largest eigenvalue of Davenport's 4x4 matrix; see [`quest`].
+fn davenport_quaternion(b_mat: [[f64; 3]; 3], z: [f64; 3]) -> Result<[f64; 4], &'static str> {
     let mut s = [[0.0; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
@@ -639,6 +588,64 @@ pub fn quest(
         -vcol[2] / norm,
         -vcol[3] / norm,
     ])
+}
+
+pub fn quest(
+    bodies: &[[f64; 3]],
+    references: &[[f64; 3]],
+    weights: &[f64],
+) -> Result<[f64; 4], &'static str> {
+    if bodies.len() != references.len() || bodies.len() < 2 {
+        return Err("bodies and references must be matching (n, 3) arrays with n >= 2");
+    }
+    if weights.len() != bodies.len() {
+        return Err("weights must have one entry per direction pair");
+    }
+    let mut b_mat = [[0.0; 3]; 3];
+    let mut z = [0.0; 3];
+    let mut total = 0.0;
+    for i in 0..bodies.len() {
+        let bn = norm3(bodies[i]);
+        let rn = norm3(references[i]);
+        if bn == 0.0 || rn == 0.0 {
+            return Err("directions must be nonzero");
+        }
+        let b = [bodies[i][0] / bn, bodies[i][1] / bn, bodies[i][2] / bn];
+        let r = [
+            references[i][0] / rn,
+            references[i][1] / rn,
+            references[i][2] / rn,
+        ];
+        let w = weights[i];
+        for r_i in 0..3 {
+            for c_i in 0..3 {
+                b_mat[r_i][c_i] += w * b[r_i] * r[c_i];
+            }
+        }
+        let cr = cross3(b, r);
+        z[0] += w * cr[0];
+        z[1] += w * cr[1];
+        z[2] += w * cr[2];
+        total += w;
+    }
+    if total <= 0.0 {
+        return Err("quest weights must sum to a positive value");
+    }
+    // Some pair must span a frame: not parallel in either frame (see
+    // PARALLEL_SINE); a common direction leaves the roll about it
+    // unobservable.
+    let mut any_span = false;
+    for i in 0..bodies.len() {
+        for j in i + 1..bodies.len() {
+            if spans(bodies[i], bodies[j], references[i], references[j]) {
+                any_span = true;
+            }
+        }
+    }
+    if !any_span {
+        return Err("quest found no attitude; observations are degenerate");
+    }
+    davenport_quaternion(b_mat, z)
 }
 
 pub fn triad(
@@ -870,5 +877,229 @@ pub fn step_determination(
         for c in 0..3 {
             covariance[r][c] = p_att[r][c];
         }
+    }
+}
+
+/// REQUEST memory: ``[m, n, B (9), F (9), U (9)]``, matrices row-major.
+pub const REQUEST_MEMORY_SIZE: usize = 29;
+/// A REQUEST attitude counts as resolved when ``tr(F^-1) n <= 1 /
+/// REQUEST_MIN_INFORMATION``; see the Python backend.
+const REQUEST_MIN_INFORMATION: f64 = 25.0;
+
+fn transpose3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|r| std::array::from_fn(|c| a[c][r]))
+}
+
+fn symmetric3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|r| std::array::from_fn(|c| 0.5 * (a[r][c] + a[c][r])))
+}
+
+/// Rotation matrix ``exp([rotation]x)`` by Rodrigues' formula.
+fn body_turn(rotation: [f64; 3]) -> [[f64; 3]; 3] {
+    let angle2 = dot3(rotation, rotation);
+    let k = [
+        [0.0, -rotation[2], rotation[1]],
+        [rotation[2], 0.0, -rotation[0]],
+        [-rotation[1], rotation[0], 0.0],
+    ];
+    let kk = mat3_mul(k, k);
+    let (first, second) = if angle2 < 1e-16 {
+        (1.0, 0.5)
+    } else {
+        let angle = angle2.sqrt();
+        (angle.sin() / angle, (1.0 - angle.cos()) / angle2)
+    };
+    std::array::from_fn(|r| {
+        std::array::from_fn(|c| {
+            (if r == c { 1.0 } else { 0.0 }) + first * k[r][c] + second * kk[r][c]
+        })
+    })
+}
+
+/// Body-frame noise covariance of the gyroscope that sets the rate (the last
+/// enabled one with a finite reading); zeros without one.
+fn gyro_noise(readings: &[f64], config: &SensorConfig) -> [[f64; 3]; 3] {
+    let mut covariance = [[0.0; 3]; 3];
+    for i in 0..config.code.len() {
+        let off = config.offsets[i];
+        if !config.enabled[i] || config.code[i] != 0 || off + 3 > readings.len() {
+            continue;
+        }
+        let b = config.bias[i];
+        if !(0..3).all(|k| (readings[off + k] - b[k]).is_finite()) {
+            continue;
+        }
+        let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+        let chol = config.noise_cholesky[i];
+        let columns: [[f64; 3]; 3] = std::array::from_fn(|k| {
+            rotate_vector(back, [chol[0][k], chol[1][k], chol[2][k]])
+        });
+        covariance = std::array::from_fn(|r| {
+            std::array::from_fn(|c| (0..3).map(|k| columns[k][r] * columns[k][c]).sum())
+        });
+    }
+    covariance
+}
+
+/// One REQUEST tick: turn the memory, add this tick's directions, solve.
+///
+/// See the Python ``step_request``: ``memory`` is ``[m, n, B, F, U]`` and is
+/// updated in place; without a solution the attitude is held and the attitude
+/// block of ``covariance`` is NaN; the other blocks are untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn step_request(
+    q: &mut [f64; 4],
+    w: &mut [f64; 3],
+    covariance: &mut super::base::Mat6,
+    memory: &mut [f64; REQUEST_MEMORY_SIZE],
+    rho: f64,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    mag_ref: [f64; 3],
+    sun_ref: [f64; 3],
+    earth_ref: [f64; 3],
+    weights: &[f64],
+) {
+    let (obs, rate) =
+        determination_observations(readings, config, mag_ref, sun_ref, earth_ref, weights);
+    let load = |start: usize| -> [[f64; 3]; 3] {
+        std::array::from_fn(|r| std::array::from_fn(|c| memory[start + 3 * r + c]))
+    };
+    let mut profile = load(2);
+    let mut information = load(11);
+    let mut spread = load(20);
+    if memory[0] > 0.0 && dt > 0.0 {
+        let turn = body_turn([-w[0] * dt, -w[1] * dt, -w[2] * dt]);
+        let back = transpose3(turn);
+        profile = mat3_mul(turn, profile);
+        information = mat3_mul(mat3_mul(turn, information), back);
+        // The gyro error of the step: white rate noise held over dt.
+        let turned = mat3_mul(mat3_mul(turn, gyro_noise(readings, config)), back);
+        let noise: [[f64; 3]; 3] =
+            std::array::from_fn(|r| std::array::from_fn(|c| turned[r][c] * (dt * dt)));
+        let moved = mat3_mul(mat3_mul(turn, spread), back);
+        let added = mat3_mul(mat3_mul(information, noise), information);
+        spread = std::array::from_fn(|r| std::array::from_fn(|c| moved[r][c] + added[r][c]));
+    }
+    if let Some(r) = rate {
+        *w = r;
+    }
+    if !obs.is_empty() {
+        let mut added_weight = 0.0;
+        let mut added_profile = [[0.0; 3]; 3];
+        let mut added_information = [[0.0; 3]; 3];
+        for o in &obs {
+            let weight = 1.0 / (o.sigma * o.sigma);
+            added_weight += weight;
+            for r in 0..3 {
+                for c in 0..3 {
+                    let ident = if r == c { 1.0 } else { 0.0 };
+                    added_profile[r][c] += weight * (o.body[r] * o.reference[c]);
+                    added_information[r][c] += weight * (ident - o.body[r] * o.body[c]);
+                }
+            }
+        }
+        let faded = rho * memory[0];
+        let total = faded + added_weight;
+        for r in 0..3 {
+            for c in 0..3 {
+                profile[r][c] = (faded * profile[r][c] + added_profile[r][c]) / total;
+                information[r][c] = rho * information[r][c] + added_information[r][c];
+                spread[r][c] = rho * rho * spread[r][c] + added_information[r][c];
+            }
+        }
+        memory[0] = total;
+        memory[1] = rho * memory[1] + obs.len() as f64;
+    }
+    information = symmetric3(information);
+    spread = symmetric3(spread);
+    for r in 0..3 {
+        for c in 0..3 {
+            memory[2 + 3 * r + c] = profile[r][c];
+            memory[11 + 3 * r + c] = information[r][c];
+            memory[20 + 3 * r + c] = spread[r][c];
+        }
+    }
+    for row in covariance.iter_mut().take(3) {
+        for v in row.iter_mut().take(3) {
+            *v = f64::NAN;
+        }
+    }
+    if !(memory[0] > 0.0) {
+        return;
+    }
+    let Some(inverse) = inverse3(information) else {
+        return;
+    };
+    // A singular F can still invert to round-off, with either sign: the
+    // variances must be positive.
+    if !(inverse[0][0] > 0.0 && inverse[1][1] > 0.0 && inverse[2][2] > 0.0) {
+        return;
+    }
+    let scatter = trace3(inverse) * memory[1];
+    if !(scatter * REQUEST_MIN_INFORMATION <= 1.0) {
+        return;
+    }
+    let p_att = symmetric3(mat3_mul(mat3_mul(inverse, spread), inverse));
+    let z = [
+        profile[1][2] - profile[2][1],
+        profile[2][0] - profile[0][2],
+        profile[0][1] - profile[1][0],
+    ];
+    let Ok(q_new) = davenport_quaternion(profile, z) else {
+        return;
+    };
+    if !q_new.iter().all(|x| x.is_finite()) || !p_att.iter().flatten().all(|x| x.is_finite()) {
+        return;
+    }
+    *q = q_new;
+    for r in 0..3 {
+        for c in 0..3 {
+            covariance[r][c] = p_att[r][c];
+        }
+    }
+}
+
+/// Recursive QUEST (REQUEST, Bar-Itzhack 1996): QUEST on a memory of the
+/// directions of earlier ticks, turned with the gyroscope rate and faded by
+/// ``rho``; see the Python ``AttitudeREQUEST``. ``weights`` holds one weight
+/// per sensor of the ADCS subsystem. ``memory`` is the running state
+/// ``[m, n, B, F, U]`` and starts empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttitudeREQUEST {
+    pub base: AttitudeEstimator,
+    pub rho: f64,
+    pub weights: Option<Vec<f64>>,
+    pub memory: [f64; REQUEST_MEMORY_SIZE],
+}
+
+impl AttitudeREQUEST {
+    pub fn new(
+        rho: f64,
+        weights: Option<Vec<f64>>,
+        record: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        if !rho.is_finite() || rho <= 0.0 || rho > 1.0 {
+            return Err("rho must be in (0, 1]");
+        }
+        if let Some(ref w) = weights {
+            if w.len() < 2 || !w.iter().all(|x| x.is_finite() && *x > 0.0) {
+                return Err("weights must be a finite 1-D array of at least 2 positive values");
+            }
+        }
+        let base = AttitudeEstimator::new(
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            [[0.0; 6]; 6],
+            [[0.0; 3]; 3],
+            record,
+        )?;
+        Ok(Self {
+            base,
+            rho,
+            weights,
+            memory: [0.0; REQUEST_MEMORY_SIZE],
+        })
     }
 }

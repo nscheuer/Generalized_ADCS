@@ -536,9 +536,8 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
         }
         // The loop builds the runtime state of every mode estimator itself
         // (build_control_loop_context); the native mode keeps none for these.
-        "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF" => {
-            return Ok(None)
-        }
+        "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF"
+        | "AttitudeREQUEST" => return Ok(None),
         _ => {
             return Err(pyo3::exceptions::PyTypeError::new_err(format!(
                 "unsupported ADCSMode estimator: {name}"
