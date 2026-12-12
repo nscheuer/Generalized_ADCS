@@ -45,6 +45,11 @@ JD = 2461000.5
 SUN_DIRECTION = np.array([-0.5215, -0.7829, -0.3394]) / np.linalg.norm([-0.5215, -0.7829, -0.3394])
 RADIUS = 6_878_137.0
 ATTITUDE = np.array([0.9, 0.1, -0.3, 0.2]) / np.linalg.norm([0.9, 0.1, -0.3, 0.2])
+# Presets with a star tracker (BRITE-Austria, boresight body +Z) start here
+# instead: the boresight is then about 122 deg from nadir and 58 deg from the
+# Sun, clear of the Earth's disc (68 deg at this radius) and of the Sun cone.
+# ATTITUDE would put the boresight 50 deg from nadir, inside the Earth's disc.
+TRACKER_ATTITUDE = np.array([0.1, 0.9, 0.2, -0.3]) / np.linalg.norm([0.1, 0.9, 0.2, -0.3])
 RATE = np.array([0.01, -0.02, 0.015])
 FORMAT = GenADCS.ResultsFormat(
     satellite_attitude=True,
@@ -87,8 +92,10 @@ def run_preset(name: str, backend: str) -> tuple[Any, dict[str, np.ndarray]]:
     internal = (
         GenADCS.InternalState(wheel_momentum=np.zeros(wheels)) if wheels else GenADCS.InternalState()
     )
+    has_tracker = any(type(s) is AutonomousStarTracker for s in preset.satellite.adcs.sensors)
+    attitude = TRACKER_ATTITUDE if has_tracker else ATTITUDE
     state = GenADCS.State(
-        GenADCS.AttitudeState(list(ATTITUDE), list(RATE)),
+        GenADCS.AttitudeState(list(attitude), list(RATE)),
         GenADCS.OrbitalState.from_cartesian(list(RADIUS * SUN_DIRECTION), list(velocity), JD),
         internal=internal,
     )
@@ -175,10 +182,22 @@ def test_preset_simulates_with_consistent_readings(name: str, backend: str) -> N
         trackers = [s for s in preset.satellite.adcs.sensors if type(s) is AutonomousStarTracker]
         clean = fields["autonomous_star_tracker_clean"]
         assert clean.shape[1] == 4 * n_tracker
+        earth_half_angle = np.arcsin(6_378_137.0 / RADIUS)
         for k, tracker in enumerate(trackers):
+            # By hand: the boresight (sensor +Z) in inertial axes stays clear
+            # of the Earth's disc and the Sun cone, so every row has a solution.
+            for t in range(rows):
+                boresight = (
+                    quaternion_to_dcm(attitude[t]).T
+                    @ quaternion_to_dcm(tracker.orientation).T
+                    @ np.array([0.0, 0.0, 1.0])
+                )
+                sun_dir = sun[t] / np.linalg.norm(sun[t])
+                assert np.arccos(boresight @ -SUN_DIRECTION) > earth_half_angle + 0.5
+                assert np.arccos(boresight @ sun_dir) > tracker.fov_half_angle + 0.2
             q = clean[:, 4 * k : 4 * k + 4]
             valid = np.flatnonzero(np.all(np.isfinite(q), axis=1))
-            assert valid.size >= 10
+            assert valid.size == rows
             for t in valid:
                 expected = quaternion_to_dcm(tracker.orientation) @ quaternion_to_dcm(attitude[t])
                 np.testing.assert_allclose(quaternion_to_dcm(q[t]), expected, atol=1e-9)
