@@ -179,20 +179,27 @@ class MonteCarloResult:
     run to contain one or multiple satellites (e.g., a constellation). Iterating over
     a ``MonteCarloResult`` yields its :class:`SimulationResult` runs directly so it
     can be passed straight into ensemble plotting functions.
+
+    Runs that raised during the ensemble are collected in ``failures`` instead of
+    aborting the whole run; each entry records the run key, seed, error type,
+    message, traceback, and the randomized parameters that produced it.
     """
 
     runs: dict[str, SimulationResult]
     seeds: dict[str, int] | None = None
     parameters: dict[str, dict[str, Any]] | None = None
+    failures: list[dict[str, Any]] | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.runs, dict) or not self.runs:
-            raise ValueError("runs must be a nonempty dictionary")
+        if not isinstance(self.runs, dict):
+            raise TypeError("runs must be a dictionary")
         for key, value in self.runs.items():
             if not isinstance(key, str) or re.fullmatch(r"run_\d{3,}", key) is None:
                 raise ValueError("run keys must have the form run_000")
             if not isinstance(value, SimulationResult):
                 raise TypeError("run values must be SimulationResult instances")
+        if not self.runs and not self.failures:
+            raise ValueError("runs must be a nonempty dictionary")
         if self.seeds is not None:
             if not isinstance(self.seeds, dict) or set(self.seeds) != set(self.runs):
                 raise ValueError("seeds keys must match runs keys")
@@ -206,46 +213,80 @@ class MonteCarloResult:
             for key, params in self.parameters.items():
                 if not isinstance(params, dict):
                     raise TypeError(f"parameters for {key} must be a dict")
+        if self.failures is not None:
+            if not isinstance(self.failures, list):
+                raise TypeError("failures must be a list")
+            for entry in self.failures:
+                if (
+                    not isinstance(entry, dict)
+                    or "index" not in entry
+                    or "seed" not in entry
+                ):
+                    raise ValueError("failure entries must carry at least 'index' and 'seed'")
 
     @classmethod
     def from_runs(
         cls,
-        runs: Sequence[SimulationResult],
+        runs: Sequence[SimulationResult | None],
         seeds: Sequence[int] | None = None,
         parameters: Sequence[dict[str, Any]] | None = None,
+        failures: Sequence[dict[str, Any]] | None = None,
     ) -> MonteCarloResult:
-        """Build a :class:`MonteCarloResult` from an ordered sequence of runs."""
+        """Build a :class:`MonteCarloResult` from an ordered sequence of runs.
+
+        ``None`` entries mark failed runs; the remaining runs keep their
+        original ``run_XXX`` indices. ``seeds`` and ``parameters`` are aligned
+        with the full sequence (failed runs included) and are attached to the
+        successful runs only.
+        """
         run_list = list(runs)
         if not run_list:
             raise ValueError("runs must be a nonempty sequence")
         width = max(3, len(str(len(run_list) - 1)))
-        keys = [f"run_{i:0{width}d}" for i in range(len(run_list))]
-        run_dict = dict(zip(keys, run_list))
+        run_dict: dict[str, SimulationResult] = {}
+        for i, run in enumerate(run_list):
+            if run is not None:
+                run_dict[f"run_{i:0{width}d}"] = run
         seed_dict = None
         if seeds is not None:
             seed_list = list(seeds)
             if len(seed_list) != len(run_list):
                 raise ValueError("seeds length must match runs length")
-            seed_dict = dict(zip(keys, (int(s) for s in seed_list)))
+            seed_dict = {
+                f"run_{i:0{width}d}": int(seed_list[i])
+                for i, run in enumerate(run_list)
+                if run is not None
+            }
         param_dict = None
         if parameters is not None:
             param_list = list(parameters)
             if len(param_list) != len(run_list):
                 raise ValueError("parameters length must match runs length")
-            param_dict = dict(zip(keys, param_list))
-        return cls(runs=run_dict, seeds=seed_dict, parameters=param_dict)
+            param_dict = {
+                f"run_{i:0{width}d}": param_list[i]
+                for i, run in enumerate(run_list)
+                if run is not None
+            }
+        failure_list = [dict(entry) for entry in failures] if failures is not None else None
+        return cls(
+            runs=run_dict,
+            seeds=seed_dict,
+            parameters=param_dict,
+            failures=failure_list,
+        )
 
     @property
-    def epoch_jd(self) -> float:
-        return next(iter(self.runs.values())).epoch_jd
+    def epoch_jd(self) -> float | None:
+        epochs = {run.epoch_jd for run in self.runs.values()}
+        return next(iter(epochs)) if len(epochs) == 1 else None
 
     @property
-    def N(self) -> int:
-        return next(iter(self.runs.values())).N
+    def N(self) -> int | None:
+        return next(iter(self.runs.values())).N if self.runs else None
 
     @property
-    def backend(self) -> str:
-        return next(iter(self.runs.values())).backend
+    def backend(self) -> str | None:
+        return next(iter(self.runs.values())).backend if self.runs else None
 
     def __len__(self) -> int:
         return len(self.runs)
@@ -254,7 +295,7 @@ class MonteCarloResult:
         return iter(self.runs.values())
 
     def __getitem__(self, key: int | str) -> SimulationResult:
-        if isinstance(key, int):
+        if isinstance(key, (int, np.integer)):
             keys = list(self.runs.keys())
             return self.runs[keys[key]]
         return self.runs[key]
@@ -272,6 +313,8 @@ class MonteCarloResult:
             file.attrs["schema_version"] = 6
             file.attrs["kind"] = "monte_carlo"
             file.attrs["num_runs"] = len(self.runs)
+            if self.failures:
+                file.attrs["failures"] = json.dumps(self.failures)
             for run_key, run in self.runs.items():
                 run_group = file.create_group(run_key)
                 run_group.attrs["backend"] = run.backend
@@ -308,8 +351,14 @@ class MonteCarloResult:
                     seeds[run_key] = int(run_group.attrs["seed"])
                 if "parameters" in run_group.attrs:
                     parameters[run_key] = json.loads(run_group.attrs["parameters"])
+            failures = (
+                json.loads(file.attrs["failures"])
+                if "failures" in file.attrs
+                else None
+            )
             return cls(
                 runs=runs,
-                seeds=seeds if len(seeds) == len(runs) else None,
-                parameters=parameters if len(parameters) == len(runs) else None,
+                seeds=seeds if seeds else None,
+                parameters=parameters if parameters else None,
+                failures=failures,
             )

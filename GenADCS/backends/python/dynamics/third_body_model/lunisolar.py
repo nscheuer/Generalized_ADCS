@@ -97,9 +97,21 @@ class LunisolarForceModel:
         self.mass = float(geometry.mass)
         if not np.isfinite(self.mass) or self.mass <= 0.0:
             raise ValueError("geometry.mass must be finite and positive")
+        self.ephemeris = ephemeris
         self.segments = ephemeris.segments
         self.times = ephemeris.times
         self.data = ephemeris.data
+
+    def __getstate__(self) -> dict:
+        """Pickle the ephemeris reference instead of the copied arrays."""
+        return {"mass": self.mass, "ephemeris": self.ephemeris}
+
+    def __setstate__(self, state: dict) -> None:
+        self.mass = state["mass"]
+        self.ephemeris = state["ephemeris"]
+        self.segments = self.ephemeris.segments
+        self.times = self.ephemeris.times
+        self.data = self.ephemeris.data
 
     def evaluate(self, position_i: np.ndarray, epoch_utc_jd: float) -> np.ndarray:
         r"""Evaluate solar and lunar third-body force in inertial coordinates [N].

@@ -174,8 +174,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     sensor_every = getattr(adcs, "N", 1)
     if isinstance(sensor_every, bool) or sensor_every < 1:
         raise ValueError("ADCSSubsystem.N must be positive")
-    if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**64:
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
         raise ValueError("seed must be an unsigned 64-bit integer")
+    seed = int(seed)
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
 

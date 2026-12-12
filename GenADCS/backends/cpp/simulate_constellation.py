@@ -90,6 +90,8 @@ def simulate_constellation(
         if est is not None and est.record:
             resultsformat = replace(resultsformat, **{name: True for name in est.record})
 
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
+        raise ValueError("seed must be an unsigned 64-bit integer")
     base_seed = int(seed)
     is_solver = type(solver).__name__ == "Solver"
     coupled_solver = solver.coupled if is_solver else solver
@@ -110,7 +112,7 @@ def simulate_constellation(
             initials.append(pack_state(st, rt.wheel_commands.size))
             runtimes.append(rt)
             adcss.append(_as_cpp_adcs(sat.adcs))
-            seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF)
+            seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
             obcs.append(getattr(sat, "obc", None))
 
         raw_results = simulate_constellation_coupled(
@@ -152,7 +154,7 @@ def simulate_constellation(
     # Fallback for adaptive DOP853 or split Solver
     sat_results = {}
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
-        sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF
+        sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
         single = _cpp_simulate(
             sat, environment, dyn, st, solver, backend="C", resultsformat=resultsformat, seed=sat_seed,
         )

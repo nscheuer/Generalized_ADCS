@@ -2,6 +2,7 @@
 #include "environment/native_models.hpp"
 #include "orbital_state.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -107,6 +108,38 @@ int main() {
   expect_throw<std::logic_error>([&] { (void)keplerian.cartesian_velocity(); });
   expect_throw<std::logic_error>(
       [&] { (void)keplerian.body_position("sun", 0); });
+
+  // Circular equatorial orbit: position [a, 0, 0] and velocity
+  // [0, sqrt(mu/a), 0] with mu = 3.986004418e14 m^3/s^2 and a = 7e6 m.
+  KeplerianElements circular;
+  circular << 7e6, 0.0, 0.0, 0.0, 0.0, 0.0;
+  OrbitalState kep_orbit(std::nullopt, std::nullopt, 2451545.0, circular);
+  const Vector3 kep_pos = kep_orbit.cartesian_position();
+  const Vector3 kep_vel = kep_orbit.cartesian_velocity();
+  CHECK(std::abs(kep_pos[0] - 7e6) < 1e-6 && kep_pos[1] == 0 && kep_pos[2] == 0);
+  CHECK(kep_vel[0] == 0 && std::abs(kep_vel[1] - 7546.053290107542) < 1e-6 &&
+        kep_vel[2] == 0);
+
+  // General elements, cross-checked against the Python backend reference.
+  KeplerianElements general;
+  general << 7000, 0.01, 0.2, 0.3, 0.4, 0.5;
+  OrbitalState gen_orbit(std::nullopt, std::nullopt, 2451545.0, general);
+  const Vector3 gen_pos = gen_orbit.cartesian_position();
+  const Vector3 gen_vel = gen_orbit.cartesian_velocity();
+  const std::array<double, 3> ref_pos{2546.20293391, 6363.36885215,
+                                      1079.77636529};
+  const std::array<double, 3> ref_vel{-223071.53302689, 85431.21452227,
+                                      29907.37282828};
+  for (int k = 0; k < 3; ++k) {
+    CHECK(std::abs(gen_pos[k] - ref_pos[k]) <= 1e-6 * std::max(1.0, std::abs(ref_pos[k])));
+    CHECK(std::abs(gen_vel[k] - ref_vel[k]) <= 1e-6 * std::max(1.0, std::abs(ref_vel[k])));
+  }
+
+  // Invalid elements raise on access.
+  KeplerianElements negative_ecc;
+  negative_ecc << 7e6, -0.1, 0.0, 0.0, 0.0, 0.0;
+  OrbitalState bad_orbit(std::nullopt, std::nullopt, 2451545.0, negative_ecc);
+  expect_throw<std::invalid_argument>([&] { (void)bad_orbit.cartesian_position(); });
 
   auto ephemeris = std::make_shared<CountingEphemeris>();
   OrbitalState with_ephemeris(position, velocity, 2451545.0, std::nullopt,

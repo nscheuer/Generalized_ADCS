@@ -9,9 +9,60 @@ from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
     EphemerisModel,
 )
+from GenADCS.backends.python.environment.gravity.j_gravity_model import EARTH_MU_M3_S2
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 KM_TO_M = 1000.0
+
+
+def keplerian_to_cartesian(
+    elements: object,
+    mu: float = EARTH_MU_M3_S2,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Convert classical Keplerian elements to ECI position and velocity.
+
+    :param elements: ``(a, e, i, raan, argp, nu)`` with ``a`` in meters and
+        angles in radians.
+    :type elements: object
+    :param mu: Central-body gravitational parameter in m^3/s^2.
+    :type mu: float
+    :return: Position vector in meters and velocity vector in m/s.
+    :rtype: tuple[np.ndarray, np.ndarray]
+
+    """
+    a, e, inc, raan, argp, nu = (float(value) for value in elements)
+    if not np.isfinite(mu) or mu <= 0.0:
+        raise ValueError("gravitational parameter must be positive and finite")
+    if not all(np.isfinite(value) for value in (a, e, inc, raan, argp, nu)):
+        raise ValueError("Keplerian elements must be finite")
+    if e < 0.0:
+        raise ValueError("eccentricity must be non-negative")
+    p = a * (1.0 - e * e)
+    if not np.isfinite(p) or p <= 0.0:
+        raise ValueError(
+            "semi_major_axis and eccentricity must yield a positive semi-latus rectum"
+        )
+    cos_nu, sin_nu = np.cos(nu), np.sin(nu)
+    denom = 1.0 + e * cos_nu
+    if not np.isfinite(denom) or denom <= 0.0:
+        raise ValueError("true_anomaly is out of bounds for orbit")
+    r_mag = p / denom
+    v_scale = np.sqrt(mu / p)
+    r_pf = np.array([r_mag * cos_nu, r_mag * sin_nu, 0.0], dtype=np.float64)
+    v_pf = np.array([-v_scale * sin_nu, v_scale * (e + cos_nu), 0.0], dtype=np.float64)
+
+    cO, sO = np.cos(raan), np.sin(raan)
+    ci, si = np.cos(inc), np.sin(inc)
+    cw, sw = np.cos(argp), np.sin(argp)
+    rot = np.array(
+        [
+            [cO * cw - sO * sw * ci, -cO * sw - sO * cw * ci, sO * si],
+            [sO * cw + cO * sw * ci, -sO * sw + cO * cw * ci, -cO * si],
+            [sw * si, cw * si, ci],
+        ],
+        dtype=np.float64,
+    )
+    return rot @ r_pf, rot @ v_pf
 
 
 @dataclass(slots=True)
@@ -131,9 +182,13 @@ class OrbitalState:
 
     def _load_cartesian(self) -> None:
         if self._position is None or self._velocity is None:
-            raise NotImplementedError(
-                "Keplerian to Cartesian conversion is not implemented"
-            )
+            if self._keplerian_elements is None:
+                raise NotImplementedError(
+                    "orbital state has neither Cartesian vectors nor Keplerian elements"
+                )
+            position, velocity = keplerian_to_cartesian(self._keplerian_elements)
+            self._position = position
+            self._velocity = velocity
 
     @property
     def position(self) -> np.ndarray:

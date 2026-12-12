@@ -1,11 +1,13 @@
-"""Monte Carlo configuration and multithreaded simulation runner across all backends."""
+"""Monte Carlo configuration and parallel simulation runner across all backends."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 import copy
 from dataclasses import dataclass, replace
+import inspect
+import traceback
 from typing import Any
 
 import numpy as np
@@ -15,6 +17,40 @@ from GenADCS.backends.shared.simulationresult import MonteCarloResult, Simulatio
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
 Sampler = Callable[[np.random.Generator], Any]
+
+
+def _takes_one_argument(value: object) -> bool:
+    """Return ``True`` when ``value`` is a callable of a single positional arg.
+
+    Samplers are ``fn(rng)``; fixed values such as a ``Goal`` expose ``__call__``
+    with a different arity (``epoch_jd, runtime``) and must not be drawn from.
+    Callables without an introspectable signature are treated as samplers.
+    """
+    try:
+        signature = inspect.signature(value)
+    except (TypeError, ValueError):
+        return True
+    positional = [
+        parameter
+        for parameter in signature.parameters.values()
+        if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) == 1
+
+
+def _sample(value: Any, rng: np.random.Generator) -> Any:
+    """Draw from a sampler callable, or return a fixed value unchanged.
+
+    MCConfig fields accept either a callable ``fn(rng) -> value`` (drawn once
+    per run) or a fixed value that is reused for every run, mirroring 0.2.2.
+    A callable is treated as a sampler only when it takes exactly one positional
+    argument; objects like ``Goal`` (``__call__(epoch_jd, runtime)``) are fixed.
+    """
+    if not callable(value):
+        return value
+    if not _takes_one_argument(value):
+        return value
+    return value(rng)
 
 
 def _json_safe(value: Any) -> Any:
@@ -40,10 +76,12 @@ def _json_safe(value: Any) -> Any:
 class MonteCarloConfig:
     """Per-run randomization specification for :func:`simulate_mc`.
 
-    Every field accepts a callable ``fn(rng: np.random.Generator) -> value``
-    that draws a randomized value for each Monte Carlo run. Short aliases
-    ``q`` (``attitude``), ``w`` (``rate``), and ``h`` (``wheel_momentum``)
-    are supported for concise setup.
+    Every field accepts either a callable ``fn(rng: np.random.Generator) ->
+    value`` that draws a randomized value for each Monte Carlo run, or a fixed
+    value that is reused for every run (mirroring 0.2.2). Short aliases ``q``
+    (``attitude``), ``w`` (``rate``), and ``h`` (``wheel_momentum``) are
+    supported for concise setup. ``dt`` and ``tf`` override the solver time
+    step and duration per run.
     """
 
     # Initial attitude & angular rate
@@ -62,6 +100,10 @@ class MonteCarloConfig:
     position: Sampler | None = None
     velocity: Sampler | None = None
     julian_date: Sampler | None = None
+
+    # Solver timing overrides (seconds)
+    dt: Sampler | float | None = None
+    tf: Sampler | float | None = None
 
     # Goal attitudes (single callable for initial ADCS mode, or {mode_name: callable})
     goal: Sampler | dict[str, Sampler] | None = None
@@ -124,25 +166,64 @@ def _keplerian_to_cartesian(
     mu: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Convert classical Keplerian elements (SI, radians) to ECI position and velocity."""
-    p = a * (1.0 - e * e)
-    cos_nu, sin_nu = np.cos(nu), np.sin(nu)
-    r_mag = p / (1.0 + e * cos_nu)
-    r_pf = np.array([r_mag * cos_nu, r_mag * sin_nu, 0.0], dtype=np.float64)
-    v_scale = np.sqrt(mu / p)
-    v_pf = np.array([-v_scale * sin_nu, v_scale * (e + cos_nu), 0.0], dtype=np.float64)
+    from GenADCS.backends.python.state.orbital_state import keplerian_to_cartesian
 
-    cO, sO = np.cos(raan), np.sin(raan)
-    ci, si = np.cos(inc), np.sin(inc)
-    cw, sw = np.cos(argp), np.sin(argp)
-    rot = np.array(
-        [
-            [cO * cw - sO * sw * ci, -cO * sw - sO * cw * ci, sO * si],
-            [sO * cw + cO * sw * ci, -sO * sw + cO * cw * ci, -cO * si],
-            [sw * si, cw * si, ci],
-        ],
-        dtype=np.float64,
-    )
-    return rot @ r_pf, rot @ v_pf
+    return keplerian_to_cartesian((a, e, inc, raan, argp, nu), mu=mu)
+
+
+# Dynamics models that capture satellite-geometry values at construction. Each
+# maps the model class name to the MCConfig geometry fields it depends on
+# (geometry-update keys, e.g. the 'cd' sampler rebuilds 'panels').
+_GEOMETRY_MODEL_FIELDS: dict[str, tuple[str, ...]] = {
+    "StaticGravityGradientModel": ("inertia",),
+    "ProjectedAreaDragForceModel": ("panels", "center_of_mass"),
+    "ProjectedAreaDragTorqueModel": ("panels", "center_of_mass"),
+    "ProjectedAreaSRPForceModel": ("center_of_mass",),
+    "ProjectedAreaSRPTorqueModel": ("center_of_mass",),
+    "LunisolarForceModel": ("mass",),
+    "ZonalForceModel": ("mass",),
+}
+
+
+def _rebuild_geometry_model(
+    model: Any,
+    geom: Any,
+    geom_updates: dict[str, Any],
+    environment: Any,
+) -> Any:
+    """Rebuild a dynamics model whose captured geometry values were redrawn."""
+    fields = _GEOMETRY_MODEL_FIELDS.get(type(model).__name__)
+    if fields is None or not any(field in geom_updates for field in fields):
+        return model
+    name = type(model).__name__
+    if name == "ZonalForceModel":
+        return type(model)(geom, environment, model.degrees)
+    if name == "LunisolarForceModel":
+        return type(model)(geom, model.ephemeris)
+    return type(model)(geom)
+
+
+def _set_drawn_bias(sensor: Any, drawn: Any) -> Any:
+    """Return a shallow copy of ``sensor`` with the MC-drawn bias applied.
+
+    The drawn value is routed through :func:`as_bias_model` exactly like a
+    sensor constructor, so both the current bias and its bias model stay
+    consistent with the drawn value.
+    """
+    from GenADCS.backends.python.bias.bias import as_bias_model
+
+    s_copy = copy.copy(sensor)
+    width = int(np.asarray(sensor.bias).size)
+    model, value = as_bias_model(drawn, width, type(sensor).__name__)
+    scalar_bias = np.ndim(sensor.bias) == 0
+    new_value = float(np.asarray(value).reshape(-1)[0]) if scalar_bias else value
+    try:
+        s_copy.bias_model = model
+    except AttributeError:
+        # Native C++/Rust sensors expose read-only bias_model properties.
+        pass
+    s_copy.bias = new_value
+    return s_copy
 
 
 def _apply_mc_config(
@@ -152,9 +233,16 @@ def _apply_mc_config(
     state: Any,
     config: MonteCarloConfig | None,
     mu: float = 3.986004418e14,
+    environment: Any = None,
+    recorded: dict[str, Any] | None = None,
 ) -> tuple[Any, Any, Any, dict[str, Any]]:
-    """Materialize a single randomized ``(satellite, dynamics, state)`` tuple."""
-    recorded: dict[str, Any] = {}
+    """Materialize a single randomized ``(satellite, dynamics, state)`` tuple.
+
+    ``recorded`` lets the caller keep the parameter record even when a sampler
+    raises part way through, so the failure entry reports the draws made so far.
+    """
+    recorded = {} if recorded is None else recorded
+    recorded.clear()
     if config is None:
         return satellite, dynamics, state, recorded
 
@@ -163,8 +251,8 @@ def _apply_mc_config(
     att_sampler = config._attitude_sampler
     rate_sampler = config._rate_sampler
     if att_sampler is not None or rate_sampler is not None:
-        new_q = att_sampler(rng) if att_sampler is not None else attitude.orientation
-        new_w = rate_sampler(rng) if rate_sampler is not None else attitude.rates
+        new_q = _sample(att_sampler, rng) if att_sampler is not None else attitude.orientation
+        new_w = _sample(rate_sampler, rng) if rate_sampler is not None else attitude.rates
         if att_sampler is not None:
             recorded["q"] = _json_safe(new_q)
         if rate_sampler is not None:
@@ -174,30 +262,30 @@ def _apply_mc_config(
     internal = state.internal
     wheel_sampler = config._wheel_sampler
     if wheel_sampler is not None:
-        new_h = wheel_sampler(rng)
+        new_h = _sample(wheel_sampler, rng)
         recorded["h"] = _json_safe(new_h)
         internal = type(internal)(wheel_momentum=new_h)
 
     orbit = state.orbit
     if config.orbit is not None:
-        orbit = config.orbit(rng)
+        orbit = _sample(config.orbit, rng)
         recorded["orbit_position"] = _json_safe(orbit.position)
         recorded["orbit_velocity"] = _json_safe(orbit.velocity)
         recorded["julian_date"] = float(orbit.julian_date)
     elif config.keplerian_elements is not None:
-        elems = tuple(float(x) for x in config.keplerian_elements(rng))
+        elems = tuple(float(x) for x in _sample(config.keplerian_elements, rng))
         if len(elems) != 6:
             raise ValueError("keplerian_elements sampler must return 6 elements (a, e, i, raan, argp, nu)")
-        jd = float(config.julian_date(rng)) if config.julian_date is not None else float(orbit.julian_date)
+        jd = float(_sample(config.julian_date, rng)) if config.julian_date is not None else float(orbit.julian_date)
         pos, vel = _keplerian_to_cartesian(*elems, mu=mu)
         orbit = type(orbit).from_cartesian(pos, vel, julian_date=jd, ephemeris=orbit.ephemeris)
         recorded["keplerian_elements"] = list(elems)
         if config.julian_date is not None:
             recorded["julian_date"] = jd
     elif config.position is not None or config.velocity is not None or config.julian_date is not None:
-        pos = config.position(rng) if config.position is not None else orbit.position
-        vel = config.velocity(rng) if config.velocity is not None else orbit.velocity
-        jd = float(config.julian_date(rng)) if config.julian_date is not None else float(orbit.julian_date)
+        pos = _sample(config.position, rng) if config.position is not None else orbit.position
+        vel = _sample(config.velocity, rng) if config.velocity is not None else orbit.velocity
+        jd = float(_sample(config.julian_date, rng)) if config.julian_date is not None else float(orbit.julian_date)
         orbit = type(orbit).from_cartesian(pos, vel, julian_date=jd, ephemeris=orbit.ephemeris)
         if config.position is not None:
             recorded["position"] = _json_safe(pos)
@@ -213,19 +301,19 @@ def _apply_mc_config(
     geom = satellite.geometry
     geom_updates: dict[str, Any] = {}
     if config.mass is not None:
-        m = float(config.mass(rng))
+        m = float(_sample(config.mass, rng))
         geom_updates["mass"] = m
         recorded["mass"] = m
     if config.inertia is not None:
-        j = np.asarray(config.inertia(rng), dtype=np.float64)
+        j = np.asarray(_sample(config.inertia, rng), dtype=np.float64)
         geom_updates["inertia"] = j
         recorded["inertia"] = _json_safe(j)
     if config.center_of_mass is not None:
-        com = tuple(float(x) for x in config.center_of_mass(rng))
+        com = tuple(float(x) for x in _sample(config.center_of_mass, rng))
         geom_updates["center_of_mass"] = com
         recorded["center_of_mass"] = list(com)
     if config.cd is not None:
-        cd_val = float(config.cd(rng))
+        cd_val = float(_sample(config.cd, rng))
         geom_updates["panels"] = [replace(p, cd=cd_val) for p in geom.panels]
         recorded["cd"] = cd_val
     if geom_updates:
@@ -238,15 +326,8 @@ def _apply_mc_config(
         sm = getattr(adcs, "state_machine", None)
         if sm is None:
             raise ValueError("MCConfig.goal requires satellite.adcs.state_machine")
-        if callable(config.goal):
-            drawn_goal = config.goal(rng)
-            new_modes = [
-                replace(m, goal=drawn_goal) if m.name == sm.initial else m
-                for m in sm.modes
-            ]
-            recorded["goal"] = _json_safe(drawn_goal)
-        elif isinstance(config.goal, dict):
-            drawn_goals = {mode_name: fn(rng) for mode_name, fn in config.goal.items()}
+        if isinstance(config.goal, dict):
+            drawn_goals = {mode_name: _sample(fn, rng) for mode_name, fn in config.goal.items()}
             unknown = set(drawn_goals) - {m.name for m in sm.modes}
             if unknown:
                 raise ValueError(f"unknown ADCS mode(s) in MCConfig.goal: {sorted(unknown)}")
@@ -256,31 +337,32 @@ def _apply_mc_config(
             ]
             recorded["goal"] = {k: _json_safe(v) for k, v in drawn_goals.items()}
         else:
-            raise TypeError("MCConfig.goal must be a callable or dict[str, callable]")
+            drawn_goal = _sample(config.goal, rng)
+            new_modes = [
+                replace(m, goal=drawn_goal) if m.name == sm.initial else m
+                for m in sm.modes
+            ]
+            recorded["goal"] = _json_safe(drawn_goal)
         adcs_updates["state_machine"] = replace(sm, modes=new_modes)
 
     if config.sensor_biases is not None:
         sensors = list(adcs.sensors)
-        if callable(config.sensor_biases):
-            biases = list(config.sensor_biases(rng))
-            if len(biases) != len(sensors):
-                raise ValueError(f"expected {len(sensors)} sensor biases, got {len(biases)}")
-            new_sensors = []
-            for s, b in zip(sensors, biases):
-                s_copy = copy.copy(s)
-                s_copy.bias = np.asarray(b, dtype=np.float64) if np.ndim(b) else float(b)
-                new_sensors.append(s_copy)
-            recorded["sensor_biases"] = _json_safe(biases)
-        elif isinstance(config.sensor_biases, dict):
+        if isinstance(config.sensor_biases, dict):
             new_sensors = [copy.copy(s) for s in sensors]
             rec_biases = {}
             for idx, fn in config.sensor_biases.items():
-                b = fn(rng)
-                new_sensors[idx].bias = np.asarray(b, dtype=np.float64) if np.ndim(b) else float(b)
+                b = _sample(fn, rng)
+                new_sensors[idx] = _set_drawn_bias(new_sensors[idx], b)
                 rec_biases[str(idx)] = _json_safe(b)
             recorded["sensor_biases"] = rec_biases
         else:
-            raise TypeError("MCConfig.sensor_biases must be a callable or dict[int, callable]")
+            biases = list(_sample(config.sensor_biases, rng))
+            if len(biases) != len(sensors):
+                raise ValueError(f"expected {len(sensors)} sensor biases, got {len(biases)}")
+            new_sensors = [
+                _set_drawn_bias(s, b) for s, b in zip(sensors, biases)
+            ]
+            recorded["sensor_biases"] = _json_safe(biases)
         adcs_updates["sensors"] = new_sensors
 
     if (
@@ -293,39 +375,74 @@ def _apply_mc_config(
             raise ValueError("estimator_* samplers require satellite.adcs.estimator")
         est_copy = copy.copy(est)
         if config.estimator_quaternion is not None:
-            eq = config.estimator_quaternion(rng)
-            est_copy.quaternion = np.asarray(eq, dtype=np.float64)
+            eq = np.asarray(_sample(config.estimator_quaternion, rng), dtype=np.float64)
+            if eq.shape != (4,) or not np.all(np.isfinite(eq)) or np.linalg.norm(eq) == 0:
+                raise ValueError(
+                    "estimator_quaternion must be a finite nonzero Hamilton 4-vector"
+                )
+            eq = np.ascontiguousarray(eq / np.linalg.norm(eq))
+            est_copy.quaternion = eq
             recorded["estimator_quaternion"] = _json_safe(eq)
         if config.estimator_rate is not None:
-            ew = config.estimator_rate(rng)
-            est_copy.rate = np.asarray(ew, dtype=np.float64)
+            ew = np.asarray(_sample(config.estimator_rate, rng), dtype=np.float64)
+            if ew.shape != (3,) or not np.all(np.isfinite(ew)):
+                raise ValueError("estimator_rate must be a finite 3-vector")
+            ew = np.ascontiguousarray(ew)
+            est_copy.rate = ew
             recorded["estimator_rate"] = _json_safe(ew)
         if config.estimator_covariance is not None:
-            ep = config.estimator_covariance(rng)
-            est_copy.covariance = np.asarray(ep, dtype=np.float64)
+            ep = np.asarray(_sample(config.estimator_covariance, rng), dtype=np.float64)
+            size = getattr(est, "COVARIANCE_SIZE", None)
+            if size is not None:
+                valid_shape = ep.shape == (size, size)
+            else:
+                valid_shape = (
+                    ep.ndim == 2 and ep.shape[0] == ep.shape[1] and ep.shape[0] >= 6
+                )
+            if (
+                not valid_shape
+                or not np.all(np.isfinite(ep))
+                or not np.allclose(ep, ep.T)
+            ):
+                raise ValueError(
+                    "estimator_covariance must be a finite symmetric matrix"
+                )
+            if np.linalg.eigvalsh(ep).min() < -1e-12:
+                raise ValueError("estimator_covariance must be positive semidefinite")
+            ep = np.ascontiguousarray(ep)
+            est_copy.covariance = ep
             recorded["estimator_covariance"] = _json_safe(ep)
         adcs_updates["estimator"] = est_copy
 
     if adcs_updates:
         new_sat = replace(new_sat, adcs=replace(adcs, **adcs_updates))
 
-    # --- Dynamics: residual dipole ---
+    # --- Dynamics: rebuild geometry-capturing models, then residual dipole ---
     new_dyn = dynamics
+    if geom_updates:
+        new_forces = [
+            _rebuild_geometry_model(f, geom, geom_updates, environment)
+            for f in dynamics.forces
+        ]
+        new_torques = [
+            _rebuild_geometry_model(t, geom, geom_updates, environment)
+            for t in dynamics.torques
+        ]
+        if new_forces != list(dynamics.forces) or new_torques != list(dynamics.torques):
+            new_dyn = replace(dynamics, forces=new_forces, torques=new_torques)
     if config.residual_dipole is not None:
-        dipole = np.asarray(config.residual_dipole(rng), dtype=np.float64)
+        dipole = np.asarray(_sample(config.residual_dipole, rng), dtype=np.float64)
         new_torques = []
         found = False
-        for t in dynamics.torques:
+        for t in new_dyn.torques:
             if type(t).__name__ == "StaticResidualDipoleModel":
-                t_copy = copy.copy(t)
-                t_copy.dipole = dipole
-                new_torques.append(t_copy)
+                new_torques.append(type(t)(dipole))
                 found = True
             else:
                 new_torques.append(t)
         if not found:
             raise ValueError("MCConfig.residual_dipole requires StaticResidualDipoleModel in dynamics.torques")
-        new_dyn = replace(dynamics, torques=new_torques)
+        new_dyn = replace(new_dyn, torques=new_torques)
         recorded["residual_dipole"] = _json_safe(dipole)
 
     if config.custom is not None:
@@ -335,7 +452,159 @@ def _apply_mc_config(
 
 
 def _run_seed(base_seed: int, run_idx: int) -> int:
-    return (base_seed + run_idx * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF
+    return (base_seed + run_idx * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+
+
+def _copy_propagator_with_dt(propagator: Any, dt: float) -> Any:
+    """Return a shallow copy of ``propagator`` with its time step set to ``dt``.
+
+    A shallow copy preserves adaptive settings (``atol``, ``rtol``, ``max_step``,
+    ``min_step``) and extra state (e.g. an SGP4 ``tle``) while replacing ``dt``.
+    """
+    new_propagator = copy.copy(propagator)
+    new_propagator.dt = dt
+    return new_propagator
+
+
+def _retune_solver_dt(solver: Any, dt: float) -> Any:
+    """Return ``solver`` with every propagator time step set to ``dt``.
+
+    Handles both the coupled solver (single ``propagator``) and the separate
+    orbital/attitude/coupled solver (each sub-solver carries a ``propagator``).
+    """
+    if hasattr(solver, "propagator"):
+        return replace(solver, propagator=_copy_propagator_with_dt(solver.propagator, dt))
+    updates: dict[str, Any] = {}
+    for name in ("orbital", "attitude", "coupled"):
+        sub_solver = getattr(solver, name, None)
+        if sub_solver is not None:
+            updates[name] = replace(
+                sub_solver, propagator=_copy_propagator_with_dt(sub_solver.propagator, dt)
+            )
+    return replace(solver, **updates)
+
+
+def _apply_timing(
+    config: MonteCarloConfig | None,
+    base_solver: Any,
+    rng: np.random.Generator,
+    recorded: dict[str, Any],
+) -> Any:
+    """Return the per-run solver with MCConfig ``dt``/``tf`` draws applied.
+
+    ``dt`` rebuilds the propagator(s) so adaptive settings survive the redraw;
+    ``tf`` rebuilds the solver so its duration revalidates. Both draws are
+    recorded so the failure/parameter report shows the timing used.
+    """
+    if config is None or (config.dt is None and config.tf is None):
+        return base_solver
+    drawn_dt = float(_sample(config.dt, rng)) if config.dt is not None else None
+    drawn_tf = float(_sample(config.tf, rng)) if config.tf is not None else None
+    if drawn_dt is not None and (not np.isfinite(drawn_dt) or drawn_dt <= 0.0):
+        raise ValueError("MCConfig.dt must be finite and positive seconds")
+    if drawn_tf is not None and (not np.isfinite(drawn_tf) or drawn_tf < 0.0):
+        raise ValueError("MCConfig.tf must be finite and nonnegative seconds")
+    new_solver = base_solver
+    if drawn_dt is not None:
+        new_solver = _retune_solver_dt(new_solver, drawn_dt)
+        recorded["dt"] = drawn_dt
+    if drawn_tf is not None:
+        new_solver = replace(new_solver, tf=drawn_tf)
+        recorded["tf"] = drawn_tf
+    return new_solver
+
+
+# Per-worker simulation inputs for :func:`_exec_mc_case`. The process pool
+# initializes one entry per worker; worker threads share the parent's dict.
+_MC_WORKER: dict[str, Any] = {}
+
+
+def _init_mc_worker(
+    environment: Any,
+    solver: Any,
+    resultsformat: ResultsFormat | None,
+    backend: str,
+    is_constellation: bool,
+) -> None:
+    """Store the simulation inputs every MC worker needs."""
+    if backend == "Python":
+        from GenADCS.backends.python.simulate import simulate as single_sim
+        from GenADCS.backends.python.simulate_constellation import simulate_constellation as const_sim
+    elif backend == "C":
+        from GenADCS.backends.cpp.simulate import simulate as single_sim
+        from GenADCS.backends.cpp.simulate_constellation import simulate_constellation as const_sim
+    elif backend == "Rust":
+        from GenADCS.backends.rust.simulate import simulate as single_sim
+        from GenADCS.backends.rust.simulate_constellation import simulate_constellation as const_sim
+    else:
+        raise ValueError(f"unsupported backend: {backend!r}")
+    _MC_WORKER["single_sim"] = single_sim
+    _MC_WORKER["const_sim"] = const_sim
+    _MC_WORKER["environment"] = environment
+    _MC_WORKER["solver"] = solver
+    _MC_WORKER["resultsformat"] = resultsformat
+    _MC_WORKER["backend"] = backend
+    _MC_WORKER["is_constellation"] = is_constellation
+
+
+def _exec_mc_case(case: tuple[Any, ...]) -> SimulationResult:
+    """Run one materialized Monte Carlo case (module-level for process pickling).
+
+    ``case`` is ``(satellite, dynamics, state, seed, parameters, solver)``; the
+    per-run ``solver`` carries any MCConfig ``dt``/``tf`` redraw and falls back
+    to the shared worker solver when ``None``.
+    """
+    c_sat, c_dyn, c_state, c_seed, _, c_solver = case
+    solver = c_solver if c_solver is not None else _MC_WORKER["solver"]
+    if _MC_WORKER["is_constellation"]:
+        return _MC_WORKER["const_sim"](
+            c_sat, _MC_WORKER["environment"], c_dyn, c_state, solver,
+            backend=_MC_WORKER["backend"], resultsformat=_MC_WORKER["resultsformat"],
+            seed=c_seed,
+        )
+    return _MC_WORKER["single_sim"](
+        c_sat, _MC_WORKER["environment"], c_dyn, c_state, solver,
+        backend=_MC_WORKER["backend"], resultsformat=_MC_WORKER["resultsformat"],
+        seed=c_seed,
+    )
+
+
+def _mute_progress(solver: Any) -> Any:
+    """Return ``solver`` with per-run progress bars disabled.
+
+    Worker runs each draw their own native progress bar, which garbles the
+    shared terminal; the Monte Carlo run counter replaces them.
+    """
+    quiet = solver
+    if getattr(quiet, "progress", False):
+        try:
+            quiet = copy.copy(quiet)
+            quiet.progress = False
+        except Exception:
+            pass
+    inner = getattr(quiet, "coupled", None)
+    if inner is not None and getattr(inner, "progress", False):
+        try:
+            inner = copy.copy(inner)
+            inner.progress = False
+            quiet.coupled = inner
+        except Exception:
+            pass
+    return quiet
+
+
+def _set_native_interrupt(backend: str, value: bool) -> None:
+    """Set the cooperative cancellation flag checked by native integration loops."""
+    if backend == "C":
+        from GenADCS.backends.cpp.propagation._separate import set_interrupted as set_separate
+        from GenADCS.backends.cpp.propagation.coupled_propagators._coupled import set_interrupted as set_coupled
+
+        set_separate(value)
+        set_coupled(value)
+    elif backend == "Rust":
+        from GenADCS.backends.rust.propagation.coupled_propagators._coupled import set_interrupted
+
+        set_interrupted(value)
 
 
 def simulate_mc(
@@ -365,18 +634,6 @@ def simulate_mc(
     base_seed = int(seed)
     backend = normalize_backend(backend)
 
-    if backend == "Python":
-        from GenADCS.backends.python.simulate import simulate as single_sim
-        from GenADCS.backends.python.simulate_constellation import simulate_constellation as const_sim
-    elif backend == "C":
-        from GenADCS.backends.cpp.simulate import simulate as single_sim
-        from GenADCS.backends.cpp.simulate_constellation import simulate_constellation as const_sim
-    elif backend == "Rust":
-        from GenADCS.backends.rust.simulate import simulate as single_sim
-        from GenADCS.backends.rust.simulate_constellation import simulate_constellation as const_sim
-    else:
-        raise ValueError(f"unsupported backend: {backend!r}")
-
     is_constellation = isinstance(state, Sequence) and not isinstance(state, (str, bytes))
     if is_constellation:
         state_list = list(state)
@@ -403,78 +660,177 @@ def simulate_mc(
         if isinstance(mc_config, Sequence):
             raise TypeError("mc_config sequence is only valid for constellation simulations")
 
+    # Solver timing (dt/tf) is a run-level property shared by every satellite in
+    # a constellation, so it is drawn from the first config that defines it.
+    if is_constellation:
+        timing_config = next((cfg for cfg in cfg_list if cfg is not None), None)
+    else:
+        timing_config = mc_config
+    base_solver = _mute_progress(solver)
+
     # Materialize deterministic per-run inputs before launching worker threads.
     mu = float(environment.planetary_body.gravitational_parameter)
-    cases: list[tuple[Any, Any, Any, int, dict[str, Any]]] = []
+    width = max(3, len(str(n_runs - 1)))
+    cases: list[tuple[Any, ...]] = []
+    config_failures: list[tuple[int, BaseException]] = []
     for r in range(n_runs):
         r_seed = _run_seed(base_seed, r)
         rng = np.random.default_rng(np.random.SeedSequence([base_seed, r]))
         if is_constellation:
             r_sats, r_dyns, r_states = [], [], []
             r_params: dict[str, Any] = {}
-            for i, (s, d, st, cfg) in enumerate(zip(sat_list, dyn_list, state_list, cfg_list)):
-                ns, nd, nst, rec = _apply_mc_config(rng, s, d, st, cfg, mu=mu)
-                r_sats.append(ns)
-                r_dyns.append(nd)
-                r_states.append(nst)
-                if rec:
-                    r_params[f"sat_{i:03d}"] = rec
-            cases.append((r_sats, r_dyns, r_states, r_seed, r_params))
+            sub: dict[str, Any] = {}
+            run_solver: Any = None
+            try:
+                for i, (s, d, st, cfg) in enumerate(zip(sat_list, dyn_list, state_list, cfg_list)):
+                    sub = {}
+                    ns, nd, nst, _ = _apply_mc_config(
+                        rng, s, d, st, cfg, mu=mu, environment=environment,
+                        recorded=sub,
+                    )
+                    r_sats.append(ns)
+                    r_dyns.append(nd)
+                    r_states.append(nst)
+                    if sub:
+                        r_params[f"sat_{i:03d}"] = sub
+                run_solver = _apply_timing(timing_config, base_solver, rng, r_params)
+            except Exception as exc:
+                config_failures.append((r, exc))
+                if sub:
+                    r_params[f"sat_{i:03d}"] = sub
+                cases.append((None, None, None, r_seed, r_params, run_solver))
+                continue
+            cases.append((r_sats, r_dyns, r_states, r_seed, r_params, run_solver))
         else:
-            ns, nd, nst, rec = _apply_mc_config(rng, satellite, dynamics, state, mc_config, mu=mu)
-            cases.append((ns, nd, nst, r_seed, rec))
+            rec: dict[str, Any] = {}
+            run_solver = None
+            try:
+                ns, nd, nst, _ = _apply_mc_config(
+                    rng, satellite, dynamics, state, mc_config, mu=mu,
+                    environment=environment, recorded=rec,
+                )
+                run_solver = _apply_timing(timing_config, base_solver, rng, rec)
+            except Exception as exc:
+                config_failures.append((r, exc))
+                cases.append((None, None, None, r_seed, rec, run_solver))
+                continue
+            cases.append((ns, nd, nst, r_seed, rec, run_solver))
 
-    def _exec_run(case: tuple[Any, Any, Any, int, dict[str, Any]]) -> SimulationResult:
-        c_sat, c_dyn, c_state, c_seed, _ = case
-        if is_constellation:
-            return const_sim(
-                c_sat, environment, c_dyn, c_state, solver,
-                backend=backend, resultsformat=resultsformat, seed=c_seed,
-            )
-        return single_sim(
-            c_sat, environment, c_dyn, c_state, solver,
-            backend=backend, resultsformat=resultsformat, seed=c_seed,
-        )
+    _init_mc_worker(
+        environment, base_solver, resultsformat, backend, is_constellation
+    )
 
     runs: list[SimulationResult | None] = [None] * n_runs
+    failures: list[dict[str, Any]] = []
+
+    def _record_failure(idx: int, exc: BaseException) -> None:
+        failures.append(
+            {
+                "index": idx,
+                "run": f"run_{idx:0{width}d}",
+                "seed": cases[idx][3],
+                "error": type(exc).__name__,
+                "message": str(exc),
+                "traceback": "".join(
+                    traceback.format_exception(type(exc), exc, exc.__traceback__)
+                ),
+                "parameters": cases[idx][4],
+            }
+        )
+
+    def _record_cancelled(idx: int) -> None:
+        failures.append(
+            {
+                "index": idx,
+                "run": f"run_{idx:0{width}d}",
+                "seed": cases[idx][3],
+                "error": "KeyboardInterrupt",
+                "message": "run cancelled",
+                "traceback": "",
+                "parameters": cases[idx][4],
+            }
+        )
+
+    for r, exc in config_failures:
+        _record_failure(r, exc)
+
     if max_workers == 1 or n_runs == 1:
         for r, case in enumerate(cases):
-            runs[r] = _exec_run(case)
+            if case[0] is not None:
+                try:
+                    runs[r] = _exec_mc_case(case)
+                except Exception as exc:
+                    _record_failure(r, exc)
             if progress:
                 print(f"\rMonte Carlo ({backend}): {r + 1}/{n_runs}", end="", flush=True)
         if progress:
             print()
     else:
         start_idx = 0
-        # Warm up Numba JIT/cache on the first run for Python backend to avoid
-        # concurrent cold-cache compilation races across worker threads.
+        # Warm up Numba JIT/cache on the first run for the Python backend so
+        # pool workers inherit compiled kernels (fork) or reuse the file cache.
         if backend == "Python":
-            runs[0] = _exec_run(cases[0])
+            if cases[0][0] is not None:
+                try:
+                    runs[0] = _exec_mc_case(cases[0])
+                except Exception as exc:
+                    _record_failure(0, exc)
             start_idx = 1
             if progress:
                 print(f"\rMonte Carlo ({backend}): 1/{n_runs}", end="", flush=True)
 
         completed = start_idx
         if start_idx < n_runs:
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                future_to_idx = {
-                    executor.submit(_exec_run, cases[r]): r
+            # The Python backend runs in a process pool (the GIL otherwise
+            # caps Numba scaling); native backends release the GIL, so threads
+            # avoid per-task pickling.
+            executor: Executor = (
+                ProcessPoolExecutor(max_workers=max_workers)
+                if backend == "Python"
+                else ThreadPoolExecutor(max_workers=max_workers)
+            )
+            shutdown_done = False
+            try:
+                futures = {
+                    executor.submit(_exec_mc_case, cases[r]): r
                     for r in range(start_idx, n_runs)
+                    if cases[r][0] is not None
                 }
-                for fut in as_completed(future_to_idx):
-                    idx = future_to_idx[fut]
-                    runs[idx] = fut.result()
+                for fut in as_completed(futures):
+                    idx = futures[fut]
+                    try:
+                        runs[idx] = fut.result()
+                    except KeyboardInterrupt:
+                        raise
+                    except Exception as exc:
+                        _record_failure(idx, exc)
                     completed += 1
                     if progress:
                         print(f"\rMonte Carlo ({backend}): {completed}/{n_runs}", end="", flush=True)
+            except KeyboardInterrupt:
+                _set_native_interrupt(backend, True)
+                for fut in futures:
+                    fut.cancel()
+                executor.shutdown(wait=True)
+                shutdown_done = True
+                _set_native_interrupt(backend, False)
+                recorded = {entry["index"] for entry in failures}
+                for idx in range(start_idx, n_runs):
+                    if runs[idx] is None and idx not in recorded:
+                        _record_cancelled(idx)
+                raise
+            finally:
+                if not shutdown_done:
+                    executor.shutdown()
         if progress:
             print()
 
-    final_runs = [r for r in runs if r is not None]
     seeds = [case[3] for case in cases]
     params = [case[4] for case in cases]
+    failures.sort(key=lambda entry: entry["index"])
     return MonteCarloResult.from_runs(
-        final_runs,
+        runs,
         seeds=seeds,
         parameters=params if any(params) else None,
+        failures=failures if failures else None,
     )

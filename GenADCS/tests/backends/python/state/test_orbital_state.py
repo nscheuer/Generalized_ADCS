@@ -6,7 +6,10 @@ import pytest
 from numpy.typing import ArrayLike
 
 from GenADCS.backends.python.environment.ephemeris import DE421, EphemerisModel
-from GenADCS.backends.python.state.orbital_state import OrbitalState
+from GenADCS.backends.python.state.orbital_state import (
+    OrbitalState,
+    keplerian_to_cartesian,
+)
 
 JD = 2451545.0
 # Earth-centered geometric DE421 positions [m] at UTC epochs, from skyfield 1.55
@@ -85,7 +88,7 @@ def test_rejects_invalid_position_and_velocity(bad: ArrayLike) -> None:
             OrbitalState(position, velocity, JD)
 
 
-def test_keplerian_fields_and_unimplemented_cartesian_conversion() -> None:
+def test_keplerian_fields_and_lazy_cartesian_conversion() -> None:
     orbit = OrbitalState.from_keplerian(7000, 0.01, 0.2, 0.3, 0.4, 0.5, JD)
     elements_attribute = "_keplerian_elements"
     elements = cast(tuple[float, ...] | None, getattr(orbit, elements_attribute))
@@ -93,11 +96,13 @@ def test_keplerian_fields_and_unimplemented_cartesian_conversion() -> None:
     position_attribute, velocity_attribute = "_position", "_velocity"
     assert getattr(orbit, position_attribute) is None
     assert getattr(orbit, velocity_attribute) is None
-    for name in ("position", "velocity"):
-        with pytest.raises(
-            NotImplementedError, match="Keplerian to Cartesian conversion"
-        ):
-            getattr(orbit, name)
+    expected_position, expected_velocity = keplerian_to_cartesian(elements)
+    np.testing.assert_array_equal(orbit.position, expected_position)
+    np.testing.assert_array_equal(orbit.velocity, expected_velocity)
+    # The conversion is cached, so repeated access returns the same arrays.
+    assert orbit.position is orbit.position
+    assert getattr(orbit, position_attribute) is not None
+    assert getattr(orbit, velocity_attribute) is not None
 
 
 def test_body_positions_are_cached_per_input_and_ephemeris_is_called_once_per_key() -> None:

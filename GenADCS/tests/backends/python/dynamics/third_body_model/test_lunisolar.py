@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import pickle
 
 import numpy as np
 import pytest
@@ -7,6 +8,27 @@ from GenADCS.backends.python.dynamics.third_body_model import (
     LunisolarForceModel,
     lunisolar_acceleration,
 )
+
+
+class _MockEphemeris:
+    """Minimal SPK-backed ephemeris exposing the prepared-array interface."""
+
+    def __init__(self) -> None:
+        self._segments = np.array([[1, 2, 3, 4, 5]], dtype=np.int64)
+        self._times = np.array([[0.0, 1.0]])
+        self._data = np.zeros((1, 3))
+
+    @property
+    def segments(self) -> np.ndarray:
+        return self._segments
+
+    @property
+    def times(self) -> np.ndarray:
+        return self._times
+
+    @property
+    def data(self) -> np.ndarray:
+        return self._data
 
 
 def test_lunisolar_differential_acceleration_is_finite_and_small() -> None:
@@ -35,3 +57,25 @@ def test_lunisolar_model_rejects_invalid_mass(mass: float) -> None:
             SimpleNamespace(mass=mass),
             SimpleNamespace(_segments=[], _times=[], _data=[]),
         )
+
+
+def test_lunisolar_model_pickle_rebinds_arrays_from_ephemeris() -> None:
+    """Pickle stores the ephemeris reference; ``__setstate__`` rebuilds views.
+
+    The copied ``segments``/``times``/``data`` arrays are rebound from the
+    ephemeris on unpickle, so the identity checks in the coupled dynamics
+    ``_prepare`` keep working across a multiprocessing round trip.
+    """
+    ephemeris = _MockEphemeris()
+    model = LunisolarForceModel(SimpleNamespace(mass=10.0), ephemeris)
+
+    restored = pickle.loads(pickle.dumps(model))
+
+    assert restored.mass == 10.0
+    assert restored.ephemeris is not ephemeris
+    assert restored.segments is restored.ephemeris._segments
+    assert restored.times is restored.ephemeris._times
+    assert restored.data is restored.ephemeris._data
+    np.testing.assert_array_equal(restored.segments, ephemeris.segments)
+    np.testing.assert_array_equal(restored.times, ephemeris.times)
+    np.testing.assert_array_equal(restored.data, ephemeris.data)

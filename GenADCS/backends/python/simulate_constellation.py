@@ -130,7 +130,7 @@ def _integrate_constellation_chunk(
                 sensor_configs[i],
                 cleans[i],
                 readings[i],
-                int(seeds[i]),
+                seeds[i],
                 int(estimator_kinds[i]),
                 estimate_qs[i],
                 estimate_ws[i],
@@ -328,7 +328,7 @@ def simulate_constellation(
     ys, runtimes, outputs = [], [], []
     sensor_everys = np.zeros(n_sats, dtype=np.int64)
     sensor_configs, cleans, readings = [], [], []
-    seeds = np.zeros(n_sats, dtype=np.int64)
+    seeds = np.zeros(n_sats, dtype=np.uint64)
     estimator_kinds = np.zeros(n_sats, dtype=np.int64)
     estimate_qs, estimate_ws, estimate_ps, acceleration_psds, estimates_all = [], [], [], [], []
     ctrl_rts, adcs_sm_runtimes, obc_runtimes = [], [], []
@@ -366,7 +366,7 @@ def simulate_constellation(
         s_rows = full_steps // s_every + 1 if s_every else 1
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        sat_seed = int(validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF))
+        sat_seed = validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
         seeds[i] = sat_seed
 
         est_kind, est_q, est_w, est_p, acc_psd = prepare_estimator(sat.adcs.estimator)

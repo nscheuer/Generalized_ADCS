@@ -65,6 +65,7 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dynamics_py::project, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::rk4_step, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::dop853_attempt, m)?)?;
+    m.add_function(wrap_pyfunction!(propagators_py::set_interrupted, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::integrate_rk4, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::integrate_dop853, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::simulate_coupled, m)?)?;
