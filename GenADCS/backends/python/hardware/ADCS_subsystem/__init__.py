@@ -8,6 +8,7 @@ from .estimator import (
     AttitudeMEKF as AttitudeMEKF,
 )
 from .estimator import AttitudeQUEST as AttitudeQUEST
+from .estimator import AttitudeREQUEST as AttitudeREQUEST
 from .estimator import AttitudeSequentialSRUKF as AttitudeSequentialSRUKF
 from .estimator import AttitudeSequentialUKF as AttitudeSequentialUKF
 from .estimator import AttitudeTRIAD as AttitudeTRIAD
