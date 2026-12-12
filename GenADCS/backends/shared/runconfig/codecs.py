@@ -24,6 +24,7 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.split_solver import ignore_thruster_force
 
 ENVIRONMENT_SCHEMA = "GenADCS.Environment"
 ENVIRONMENT_VERSION = 1
@@ -504,6 +505,7 @@ def encode_solver(solver, environment) -> dict:
         "orbital": encode_propagator(solver.orbital.propagator) if split else None,
         "attitude": encode_propagator(solver.attitude.propagator) if split else None,
         "tf": _float(solver.tf) if split else None,
+        "ignore_thruster_force": ignore_thruster_force(solver),
         **_progress(solver),
     })
 
@@ -539,6 +541,7 @@ def decode_solver(entry: dict, environment, backend: str, dynamics_cache=None, a
         orbital=resolve_class(backend, "solver", "OrbitalSolver")(decode_propagator(config["orbital"], backend)),
         attitude=resolve_class(backend, "solver", "AttitudeSolver")(decode_propagator(config["attitude"], backend)),
         tf=config["tf"], progress=config["progress"], progress_chunk_steps=config["progress_chunk_steps"],
+        ignore_thruster_force=bool(config.get("ignore_thruster_force", False)),
     )
 
 
