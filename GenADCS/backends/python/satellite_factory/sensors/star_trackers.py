@@ -6,9 +6,9 @@ small rotation angles in the tracker frame, whose +Z is the boresight:
 ``diag(cross**2, cross**2, roll**2)``. 0.2.2 added quaternion-component noise
 of standard deviation ``sigma`` to the quaternion tracker; that is a rotation
 angle of about ``2 sigma`` per axis, so the quaternion presets use
-``diag((2 sigma)**2)``. The tracker is unavailable while the Sun or Earth lies
-within ``sun_exclusion`` of the boresight (0.2.2 excluded only the Sun, plus
-an optional Moon). 3.0 has no star catalogue, so the star-field FOV and
+``diag((2 sigma)**2)``. The tracker is unavailable while the Sun lies within
+``sun_exclusion`` of the boresight, as in 0.2.2 (which could also exclude the
+Moon), and, in 3.0 only, while the boresight meets the Earth's disc. 3.0 has no star catalogue, so the star-field FOV and
 ``min_stars`` are accepted for 0.2.2 call compatibility and not modelled.
 """
 
@@ -104,8 +104,8 @@ def create_generic_star_tracker(
     The arguments keep their 0.2.2 order, so 0.2.2 positional calls keep their
     meaning. ``fov_deg`` (the star-field field of view) is accepted and not
     modelled, because 3.0 has no star catalogue. ``sun_exclusion_deg`` is the
-    half-angle of the exclusion cone around the boresight, which in 3.0 blocks
-    both the Sun and the Earth.
+    half-angle of the Sun exclusion cone around the boresight. 3.0 also
+    blocks a boresight that meets the Earth's disc.
     """
     del fov_deg  # Not modelled in 3.0; kept for 0.2.2 call compatibility.
     return _tracker(
@@ -141,7 +141,7 @@ def create_generic_star_tracker_quaternion(
         the rotation-angle noise is twice this on every axis.
     :param fov_deg: Star-field field of view [deg]. Accepted and not
         modelled, because 3.0 has no star catalogue.
-    :param sun_exclusion_deg: Sun and Earth exclusion half-angle [deg].
+    :param sun_exclusion_deg: Sun exclusion half-angle [deg].
     :param min_stars: Minimum star count. Accepted and not modelled.
     """
     del fov_deg, min_stars  # Not modelled in 3.0; kept for 0.2.2 call compatibility.
