@@ -80,7 +80,9 @@ int main() {
   CHECK(record.estimated().size() == 157U);
   CHECK(std::count(record.estimated().begin(), record.estimated().end(),
                    true) == 1);
-  CHECK(record.estimated()[2460522.5 - 2460371.5]);
+  // Both Julian dates end in .5 at midnight, so the day offset is integral.
+  constexpr std::size_t july31 = 2460522U - 2460371U;
+  CHECK(record.estimated()[july31]);
   CHECK(throws([&] { (void)record.indices(2460371.4); }));
   CHECK(throws([&] { (void)record.indices(2460528.5); }));
   for (const auto &row : pymsis) {
