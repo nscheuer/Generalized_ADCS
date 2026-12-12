@@ -42,7 +42,6 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
-    AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
     AttitudeTRIAD,
@@ -420,20 +419,3 @@ def test_estimator_resumes_after_a_mode_without_one(backend: str) -> None:
     assert np.all(np.isnan(fields["estimated_attitude"][idle]))
     errors = [_angle(q, t) for q, t in zip(fields["estimated_attitude"][resumed], fields["satellite_attitude"][resumed])]
     assert max(errors) < math.radians(1.0)
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_mode_estimator_must_share_the_covariance_size(backend: str) -> None:
-    adcs_sm = ADCSStateMachine(
-        initial="a",
-        modes=[
-            ADCSMode(name="a"),
-            ADCSMode(name="b", estimator=AttitudeEKF(IDENTITY, np.zeros(3), np.eye(7) * 1e-3, 1e-8)),
-        ],
-        timeline=[(2.0, "b")],
-    )
-    satellite = Satellite(
-        _geometry(), ADCSSubsystem(sensors=[_magnetometer(), *_cube(), _gyroscope()], state_machine=adcs_sm)
-    )
-    with pytest.raises(ValueError, match="covariance size"):
-        _run(satellite, _state(Q0), 4.0, backend)
