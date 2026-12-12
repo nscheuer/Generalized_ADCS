@@ -1,5 +1,34 @@
 use super::{normalize_q, project_wheel_momentum, NativeProgress, Runtime};
 
+/// Reject a runtime whose orbit forces or thrust the split solver would drop.
+///
+/// The split solver advances the orbit with the two-body Keplerian step only.
+/// Torque models are unaffected. With `ignore_thruster_force`, thrusters are
+/// accepted: their torque acts on the attitude and their force is not applied.
+pub(super) fn require_two_body_orbit(
+    runtime: &Runtime,
+    ignore_thruster_force: bool,
+) -> Result<(), String> {
+    let mut hint = "";
+    let dropped = if runtime.zonals.iter().any(|v| *v != 0.0) {
+        "zonal gravity terms"
+    } else if runtime.drag_force {
+        "a drag force"
+    } else if runtime.srp_force {
+        "an SRP force"
+    } else if runtime.third_body {
+        "a third-body force"
+    } else if !ignore_thruster_force && runtime.thruster_thrust.iter().any(|v| *v != 0.0) {
+        hint = ", or set Solver(ignore_thruster_force=True) to apply thruster torque only";
+        "thruster thrust"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply {dropped}; use a CoupledSolver{hint}"
+    ))
+}
+
 pub(super) fn integrate_uncoupled_native(
     y: Vec<f64>,
     jd: f64,
@@ -22,11 +51,15 @@ pub(super) fn integrate_uncoupled_native(
         progress,
         progress_chunk_steps,
         record_every,
+        false,
         poll,
-        |_, _, _, _| Ok(()),
+        |_, _, _, _, _| Ok(()),
     )
 }
 
+/// The observer gets the elapsed time, the state, whether the row is recorded,
+/// and the whole number of `dt` steps completed (`None` on a `tf` remainder
+/// step that ends off the step grid).
 pub(super) fn integrate_uncoupled_observed(
     mut y: Vec<f64>,
     jd: f64,
@@ -37,9 +70,11 @@ pub(super) fn integrate_uncoupled_observed(
     progress: bool,
     progress_chunk_steps: usize,
     record_every: usize,
+    ignore_thruster_force: bool,
     mut poll: impl FnMut() -> bool,
-    mut observe: impl FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+    mut observe: impl FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<(), String>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
+    require_two_body_orbit(runtime, ignore_thruster_force)?;
     runtime.validate()?;
     if !dt.is_finite() || dt <= 0.0 {
         return Err("dt must be finite and positive seconds".into());
@@ -80,7 +115,7 @@ pub(super) fn integrate_uncoupled_observed(
         remainder = 0.0;
     }
     let total = full + usize::from(remainder > 0.0);
-    observe(0.0, &y, true, runtime)?;
+    observe(0.0, &y, true, Some(0), runtime)?;
     let mut times = vec![0.0];
     let mut states = vec![y.clone()];
     let mut bar = if progress {
@@ -146,7 +181,8 @@ pub(super) fn integrate_uncoupled_observed(
         } else {
             (completed as f64 * dt).min(tf)
         };
-        observe(t_now, &y, recorded, runtime)?;
+        let step = (row < full).then_some(completed);
+        observe(t_now, &y, recorded, step, runtime)?;
         if recorded {
             times.push(t_now);
             states.push(y.clone());

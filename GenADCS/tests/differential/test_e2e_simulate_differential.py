@@ -381,24 +381,33 @@ def test_e2e_sensors_and_estimator() -> None:
         rtol=1e-8,
         atol=1e-8,
     )
+    # Every backend draws the same noise for the same seed, so the readings
+    # match to rounding (the noise itself is 1e-7 to 1 per component).
     _assert_results_match(
         results,
         (
             "gyroscope_reading",
             "autonomous_star_tracker_reading",
             "coarse_sun_sensor_reading",
+            "magnetometer_reading",
+            "gnss_reading",
         ),
-        rtol=0.05,
-        atol=1e-3,
+        rtol=1e-12,
+        atol=1e-15,
     )
-    _assert_results_match(results, ("magnetometer_reading",), rtol=0.05, atol=1e-5)
-    _assert_results_match(results, ("gnss_reading",), rtol=0.05, atol=5.0)
-    _assert_results_match(
-        results,
-        ("estimated_attitude", "estimated_rate", "estimated_covariance"),
-        rtol=0.05,
-        atol=1e-2,
-    )
+    # The C++ and Rust filters see identical readings and agree to rounding.
+    native = [results[backend].satellites["sat_000"] for backend in ("C", "Rust")]
+    for field_name in ("estimated_attitude", "estimated_rate", "estimated_covariance"):
+        np.testing.assert_allclose(
+            getattr(native[0], field_name),
+            getattr(native[1], field_name),
+            rtol=1e-12,
+            atol=1e-14,
+            err_msg=f"Mismatch in {field_name} between C and Rust",
+        )
+    # The Python MEKF differs from the native filters by up to 5e-5 here.
+    _assert_results_match(results, ("estimated_attitude", "estimated_rate"), rtol=0.0, atol=1e-4)
+    _assert_results_match(results, ("estimated_covariance",), rtol=0.0, atol=5e-9)
 
 
 def test_e2e_state_machine_and_obc() -> None:
