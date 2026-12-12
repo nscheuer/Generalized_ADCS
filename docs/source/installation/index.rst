@@ -3,7 +3,7 @@ Installation
 
 Choose your operating system. These steps install the Python package with pip.
 Python 3.10 or newer is required. See :doc:`../local_build` to compile the
-C++ and Rust backends.
+C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
 
 .. tab-set::
 

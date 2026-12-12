@@ -1,6 +1,6 @@
 # Installing Generalized ADCS 0.3.0
 
-Generalized ADCS 0.3.0 builds from source. `pip install -e .` needs Python 3.10 or newer. The pinned environment in `requirements.txt` (docs, C++ and Rust build tooling, CI) needs Python 3.12 or newer, because its numpy, scipy and Sphinx pins declare `Requires-Python >=3.12`. CI tests Python 3.12 only.
+Generalized ADCS 0.3.0 builds from source. `pip install -e .` needs Python 3.10 or newer. The Rust backend builds on Python 3.10 to 3.12 only: its `pyo3` 0.20 bindings refuse newer interpreters. The pinned environment in `requirements.txt` (docs, C++ and Rust build tooling, CI) needs Python 3.12 or newer, because its numpy, scipy and Sphinx pins declare `Requires-Python >=3.12`. CI tests Python 3.12 only.
 
 ## Python backend
 
