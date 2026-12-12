@@ -95,6 +95,7 @@ impl OrbitalState {
             ephemeris,
             keplerian_elements: None,
             body_positions: HashMap::new(),
+            body_positions_source: None,
         })
     }
     #[pyo3(signature = (*, satellite_number=99999, classification="U"))]
