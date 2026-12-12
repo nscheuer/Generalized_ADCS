@@ -134,6 +134,66 @@ OBCRuntime disabled_runtime() {
   return rt;
 }
 
+// Store the earliest deadline of the timed transitions of `state`.
+void refresh_next_timed(int state, const OBCRuntime &obc,
+                        std::vector<double> &work) {
+  const auto ns = static_cast<std::size_t>(obc.n_states);
+  const auto st = static_cast<std::size_t>(state);
+  const std::size_t after_base =
+      OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
+  double next_t = std::numeric_limits<double>::infinity();
+  for (std::size_t i = 0; i < static_cast<std::size_t>(obc.n_after_timers);
+       ++i) {
+    if (obc.after_target[i] >= 0 && obc.after_src_mask[i * ns + st] != 0) {
+      const double deadline = work[after_base + i] + obc.after_duration[i];
+      if (deadline < next_t) {
+        next_t = deadline;
+      }
+    }
+  }
+  work[2] = next_t;
+}
+
+// Restart the After and HoldFor timers of a condition transition that fired.
+// Taking a transition leaves its source, so its timers start again even when
+// the target lies inside its own source set (a parent-level or "*" transition
+// into one of its own leaves).
+void restart_fired_timers(int op_start, int op_end, int state,
+                          double elapsed_s, const OBCRuntime &obc,
+                          std::vector<double> &work) {
+  const auto ns = static_cast<std::size_t>(obc.n_states);
+  const auto st = static_cast<std::size_t>(state);
+  const std::size_t after_base =
+      OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
+  for (int op_i = op_start; op_i < op_end; ++op_i) {
+    const auto idx = static_cast<std::size_t>(op_i);
+    const int kind = obc.cond_op_kind[idx];
+    if (kind == COND_AFTER) {
+      const auto timer = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
+      if (obc.after_src_mask[timer * ns + st] != 0) {
+        work[after_base + timer] = elapsed_s;
+      }
+    } else if (kind == COND_HOLD_FOR) {
+      work[OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx])] =
+          -1.0;
+    }
+  }
+}
+
+std::string completion_error(const std::string &source,
+                             const std::string &target,
+                             const std::string &leaf) {
+  const std::string where =
+      (leaf == source) ? ("mode '" + leaf + "'")
+                       : ("mode '" + leaf + "' (matched by source '" + source +
+                          "')");
+  return "Completion transition '" + source + "' -> '" + target + "': " +
+         where +
+         " has no duration. Completion fires when the Mode.duration of its "
+         "source mode has elapsed: set Mode(duration=...) on that mode, or "
+         "use After(seconds) instead.";
+}
+
 std::tuple<int, int, int> enter_state(int target, double elapsed_s,
                                       const OBCRuntime &obc,
                                       std::vector<double> &work,
@@ -141,9 +201,6 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
   const auto prev = static_cast<std::size_t>(static_cast<int>(work[0]));
   const auto tgt = static_cast<std::size_t>(target);
   work[0] = static_cast<double>(target);
-  const double dur = obc.state_duration[tgt];
-  work[2] =
-      (dur > 0.0) ? (elapsed_s + dur) : std::numeric_limits<double>::infinity();
   work[4] = elapsed_s;
   work[5] = elapsed_s;
   // Entering a state restarts the HoldFor timers of its transitions. A timer
@@ -158,9 +215,24 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
       work[OBC_WORK_BASE + i] = -1.0;
     }
   }
+  // The clocks of the timed transitions follow the same rule: one starts when
+  // its source set is entered and stops when the set is left.
+  const auto n_after = static_cast<std::size_t>(obc.n_after_timers);
+  const std::size_t after_base = OBC_WORK_BASE + n_hold;
+  for (std::size_t i = 0; i < n_after; ++i) {
+    if (obc.after_src_mask[i * ns + tgt] != 0) {
+      const bool keep = prev != tgt && obc.after_src_mask[i * ns + prev] != 0;
+      if (!keep) {
+        work[after_base + i] = elapsed_s;
+      }
+    } else {
+      work[after_base + i] = -1.0;
+    }
+  }
+  refresh_next_timed(target, obc, work);
   // ACE debounce timers restart when the top-level mode changes.
   if (obc.state_root[prev] != obc.state_root[tgt]) {
-    for (std::size_t i = OBC_WORK_BASE + n_hold; i < work.size(); ++i) {
+    for (std::size_t i = after_base + n_after; i < work.size(); ++i) {
       work[i] = -1.0;
     }
   }
@@ -283,8 +355,32 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   rt.mode_names = leaf_names;
 
   const auto ns = static_cast<std::size_t>(n_states);
-  rt.state_duration.assign(ns, -1.0);
-  rt.state_auto_target.assign(ns, -1);
+  // Timed transitions; the index is the work slot of the clock. Mode.duration
+  // timers go last, so a Completion on the same mode wins a tie against that
+  // mode's auto_target.
+  struct AfterTimer {
+    double duration;
+    int target;
+    int priority;
+    std::vector<int> sources;
+  };
+  std::vector<AfterTimer> after_timers;
+  std::vector<AfterTimer> mode_auto_timers;
+  for (const auto &m : sm.modes) {
+    if (!m.submodes.empty() && m.duration.has_value() &&
+        m.auto_target.has_value()) {
+      const std::string prefix = m.name + ".";
+      std::vector<int> srcs;
+      for (const auto &n : leaf_names) {
+        if (n.rfind(prefix, 0) == 0) {
+          srcs.push_back(leaf_ids.at(n));
+        }
+      }
+      mode_auto_timers.push_back(AfterTimer{
+          *m.duration, resolve_target(*m.auto_target, modes_by_name, leaf_ids),
+          0, srcs});
+    }
+  }
   rt.state_adcs_mode.assign(ns, -1);
   rt.state_adcs_goal.assign(ns, -1);
   rt.state_sensor_mask.assign(ns, std::vector<std::int8_t>(sensor_names.size(), -1));
@@ -309,18 +405,15 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     const Mode *leaf = leaf_modes[i];
     const Mode *parent = leaf_parents[i];
 
-    if (leaf->duration.has_value()) {
-      rt.state_duration[i] = *leaf->duration;
-      if (leaf->auto_target.has_value()) {
-        std::string target_name = *leaf->auto_target;
-        if (parent != nullptr &&
-            target_name.find('.') == std::string::npos &&
-            leaf_ids.count(parent->name + "." + target_name) > 0) {
-          target_name = parent->name + "." + target_name;
-        }
-        rt.state_auto_target[i] =
-            resolve_target(target_name, modes_by_name, leaf_ids);
+    if (leaf->duration.has_value() && leaf->auto_target.has_value()) {
+      std::string target_name = *leaf->auto_target;
+      if (parent != nullptr && target_name.find('.') == std::string::npos &&
+          leaf_ids.count(parent->name + "." + target_name) > 0) {
+        target_name = parent->name + "." + target_name;
       }
+      mode_auto_timers.push_back(AfterTimer{
+          *leaf->duration, resolve_target(target_name, modes_by_name, leaf_ids),
+          0, std::vector<int>{idx}});
     }
 
     std::optional<ADCSBinding> binding = leaf->bindings.adcs;
@@ -429,6 +522,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   std::vector<std::vector<FDIREntry>> per_state_fdir(ns);
   std::vector<std::vector<CondEntry>> per_state_cond(ns);
   std::vector<std::vector<int>> hold_sources;
+  std::vector<int> cond_sources;
 
   std::function<void(const Trigger *)> compile_cond = [&](const Trigger *trig) {
     if (const auto *a = dynamic_cast<const And *>(trig)) {
@@ -501,7 +595,8 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     } else if (const auto *af = dynamic_cast<const After *>(trig)) {
       rt.cond_op_kind.push_back(COND_AFTER);
       rt.cond_op_param.push_back(af->duration());
-      rt.cond_op_fov_idx.push_back(-1);
+      rt.cond_op_fov_idx.push_back(static_cast<int>(after_timers.size()));
+      after_timers.push_back(AfterTimer{af->duration(), -1, 0, cond_sources});
     } else if (const auto *hf = dynamic_cast<const HoldFor *>(trig)) {
       compile_cond(hf->trigger().get());
       const int hold_idx = rt.n_hold_timers++;
@@ -649,22 +744,29 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
                      fov->negate(), target_id, g_idx});
       }
     } else if (dynamic_cast<const Completion *>(tr.trigger.get()) != nullptr) {
-      for (int src : sources) {
-        const auto s = static_cast<std::size_t>(src);
-        if (rt.state_duration[s] <= 0.0) {
-          throw std::invalid_argument(
-              "Completion transition requires Mode.duration for " +
-              leaf_names[s]);
+      auto named = modes_by_name.find(tr.source);
+      if (named != modes_by_name.end() && !named->second->submodes.empty() &&
+          named->second->duration.has_value()) {
+        // The parent's own duration, counted from the entry of the parent.
+        after_timers.push_back(AfterTimer{*named->second->duration, target_id,
+                                          tr.priority, sources});
+      } else {
+        // One clock per source leaf, each with that leaf's duration.
+        for (int src : sources) {
+          const auto s = static_cast<std::size_t>(src);
+          if (!leaf_modes[s]->duration.has_value()) {
+            throw std::invalid_argument(
+                completion_error(tr.source, tr.target, leaf_names[s]));
+          }
+          after_timers.push_back(AfterTimer{*leaf_modes[s]->duration, target_id,
+                                            tr.priority,
+                                            std::vector<int>{src}});
         }
-        rt.state_auto_target[s] = target_id;
       }
     } else if (const auto *after =
                    dynamic_cast<const After *>(tr.trigger.get())) {
-      for (int src : sources) {
-        const auto s = static_cast<std::size_t>(src);
-        rt.state_duration[s] = after->duration();
-        rt.state_auto_target[s] = target_id;
-      }
+      after_timers.push_back(
+          AfterTimer{after->duration(), target_id, tr.priority, sources});
     } else if (const auto *fdir_tr =
                    dynamic_cast<const FDIRTriggered *>(tr.trigger.get())) {
       int mon_idx = -1;
@@ -684,6 +786,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     } else if (tr.trigger != nullptr) {
       const int op_start = static_cast<int>(rt.cond_op_kind.size());
       const int hold_start = rt.n_hold_timers;
+      cond_sources = sources;
       compile_cond(tr.trigger.get());
       const int op_end = static_cast<int>(rt.cond_op_kind.size());
       for (int h = hold_start; h < rt.n_hold_timers; ++h) {
@@ -798,7 +901,8 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     rt.fdir_monitor_ace_slot.assign(n_mon, -1);
     rt.fdir_monitor_scope.assign(n_mon, std::vector<bool>(leaf_names.size(), true));
     const std::size_t ace_timer_base =
-        OBC_WORK_BASE + static_cast<std::size_t>(rt.n_hold_timers);
+        OBC_WORK_BASE + static_cast<std::size_t>(rt.n_hold_timers) +
+        after_timers.size() + mode_auto_timers.size();
     std::size_t n_ace_timers = 0;
     std::size_t mon_idx = 0;
     for (const auto &mon : obc->fdir->monitors()) {
@@ -865,29 +969,50 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     }
   }
 
+  after_timers.insert(after_timers.end(), mode_auto_timers.begin(),
+                      mode_auto_timers.end());
+  rt.n_after_timers = static_cast<int>(after_timers.size());
+  rt.after_src_mask.assign(after_timers.size() * ns, 0);
+  for (std::size_t a = 0; a < after_timers.size(); ++a) {
+    for (int src : after_timers[a].sources) {
+      rt.after_src_mask[a * ns + static_cast<std::size_t>(src)] = 1;
+    }
+    rt.after_duration.push_back(after_timers[a].duration);
+    rt.after_target.push_back(after_timers[a].target);
+    rt.after_priority.push_back(after_timers[a].priority);
+  }
+
   return rt;
 }
 
 std::vector<double> init_obc_work(const OBCRuntime &runtime) {
-  double auto_t = std::numeric_limits<double>::infinity();
-  if (runtime.enabled &&
-      runtime.state_duration[static_cast<std::size_t>(runtime.initial_state)] >
-          0.0) {
-    auto_t =
-        runtime.state_duration[static_cast<std::size_t>(runtime.initial_state)];
-  }
+  // Layout: [state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t,
+  // *hold_t, *after_t, *ace_t]. after_t[i] is the start time of timed
+  // transition i (-1 while its source set is not occupied); next_timed_t is
+  // the earliest deadline among the ones that can fire in the current state.
   const std::size_t n_ace = static_cast<std::size_t>(std::count_if(
       runtime.fdir_monitor_ace_slot.begin(), runtime.fdir_monitor_ace_slot.end(),
       [](int slot) { return slot >= 0; }));
-  std::vector<double> work(
-      OBC_WORK_BASE + static_cast<std::size_t>(runtime.n_hold_timers) + n_ace,
-      -1.0);
+  const std::size_t after_base =
+      OBC_WORK_BASE + static_cast<std::size_t>(runtime.n_hold_timers);
+  const auto n_after = static_cast<std::size_t>(runtime.n_after_timers);
+  std::vector<double> work(after_base + n_after + n_ace, -1.0);
   work[0] = static_cast<double>(runtime.initial_state);
   work[1] = 0.0;
-  work[2] = auto_t;
+  work[2] = std::numeric_limits<double>::infinity();
   work[3] = 0.0;
   work[4] = 0.0;
   work[5] = 0.0;
+  const auto ns = static_cast<std::size_t>(runtime.n_states);
+  const auto init = static_cast<std::size_t>(runtime.initial_state);
+  for (std::size_t i = 0; i < n_after; ++i) {
+    if (runtime.after_src_mask[i * ns + init] != 0) {
+      work[after_base + i] = 0.0;
+      if (runtime.after_target[i] >= 0) {
+        work[2] = std::min(work[2], runtime.after_duration[i]);
+      }
+    }
+  }
   return work;
 }
 
@@ -895,7 +1020,7 @@ static bool eval_cond_rpn(int op_start, int op_end,
                           const Eigen::Ref<const Eigen::VectorXd> &y,
                           double elapsed_s, double epoch_jd,
                           const OBCRuntime &obc, std::vector<double> &work,
-                          double enter_t, double ace_rad, double cov_trace,
+                          double ace_rad, double cov_trace,
                           bool in_eclipse, double rate_err, double sun_x,
                           double sun_y, double sun_z, bool est_valid) {
   bool stack[32] = {};
@@ -971,9 +1096,14 @@ static bool eval_cond_rpn(int op_start, int op_end,
     case COND_IN_ECLIPSE:
       stack[sp++] = in_eclipse;
       break;
-    case COND_AFTER:
-      stack[sp++] = (elapsed_s - enter_t) >= param;
+    case COND_AFTER: {
+      // The clock of this transition, started when its source set was entered.
+      const double start_t =
+          work[OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers) +
+               static_cast<std::size_t>(obc.cond_op_fov_idx[idx])];
+      stack[sp++] = start_t >= 0.0 && (elapsed_s - start_t) >= param;
       break;
+    }
     case COND_HOLD_FOR: {
       const std::size_t slot =
           OBC_WORK_BASE + static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
@@ -1089,8 +1219,8 @@ static bool eval_cond_rpn(int op_start, int op_end,
 // Evaluate a just-entered state's condition transitions without firing them.
 // Only the side effect matters: a HoldFor whose condition holds at the entry
 // tick starts its timer there, as After counts from the entry. Entries through
-// a telecommand or After get this from step 4; FDIR, InFOV and condition
-// entries return early and call this instead.
+// a telecommand or a timed transition get this from step 4; FDIR, InFOV and
+// condition entries return early and call this instead.
 static void eval_entry_conditions(int state,
                                   const Eigen::Ref<const Eigen::VectorXd> &y,
                                   double elapsed_s, double epoch_jd,
@@ -1103,7 +1233,7 @@ static void eval_entry_conditions(int state,
   for (int k = obc.cond_trans_start[s]; k < obc.cond_trans_end[s]; ++k) {
     const auto ku = static_cast<std::size_t>(k);
     (void)eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
-                        y, elapsed_s, epoch_jd, obc, work, work[5], ace_rad,
+                        y, elapsed_s, epoch_jd, obc, work, ace_rad,
                         cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
                         est_valid);
   }
@@ -1234,16 +1364,58 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
       }
     }
 
-    if (elapsed_s >= work[2]) {
-      const int auto_target =
-          obc.state_auto_target[static_cast<std::size_t>(state)];
-      if (auto_target >= 0) {
+    // Timed transitions (After, Completion, Mode.duration), one clock each.
+    // Among the ones that are due the highest priority fires; ties go to the
+    // earlier deadline, then to the clock that started first (the outer mode),
+    // then to declaration order. None fires on a tick a telecommand already
+    // switched the state.
+    if (entered_state < 0 && elapsed_s >= work[2]) {
+      const auto ns = static_cast<std::size_t>(obc.n_states);
+      const auto n_after = static_cast<std::size_t>(obc.n_after_timers);
+      const std::size_t after_base =
+          OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers);
+      bool found = false;
+      std::size_t best = 0;
+      int best_prio = 0;
+      double best_deadline = 0.0;
+      double best_start = 0.0;
+      for (std::size_t i = 0; i < n_after; ++i) {
+        if (obc.after_target[i] < 0 ||
+            obc.after_src_mask[i * ns + static_cast<std::size_t>(state)] == 0) {
+          continue;
+        }
+        const double start_t = work[after_base + i];
+        const double deadline = start_t + obc.after_duration[i];
+        if (start_t < 0.0 || elapsed_s < deadline) {
+          continue;
+        }
+        const int prio = obc.after_priority[i];
+        if (!found || prio > best_prio ||
+            (prio == best_prio &&
+             (deadline < best_deadline ||
+              (deadline == best_deadline && start_t < best_start)))) {
+          found = true;
+          best = i;
+          best_prio = prio;
+          best_deadline = deadline;
+          best_start = start_t;
+        }
+      }
+      if (found) {
+        const int auto_target = obc.after_target[best];
         if (auto_target != state) {
           work[3] = 0.0;
         }
         const auto [st, cm, cg] =
             enter_state(auto_target, elapsed_s, obc, work, -1);
         state = st;
+        // The transition that fired starts again even when its target lies
+        // inside its own source set.
+        if (obc.after_src_mask[best * ns + static_cast<std::size_t>(state)] !=
+            0) {
+          work[after_base + best] = elapsed_s;
+          refresh_next_timed(state, obc, work);
+        }
         entered_state = state;
         if (cm >= 0) {
           cmd_mode = cm;
@@ -1330,7 +1502,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     for (int k = c_start; k < c_end; ++k) {
       const auto ku = static_cast<std::size_t>(k);
       if (eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
-                        y, elapsed_s, epoch_jd, obc, work, work[5], ace_rad,
+                        y, elapsed_s, epoch_jd, obc, work, ace_rad,
                         cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
                         est_valid)) {
         if (entered_state < 0) {
@@ -1341,6 +1513,9 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           const auto [st, cm, cg] =
               enter_state(c_target, elapsed_s, obc, work, -1);
           state = st;
+          restart_fired_timers(obc.cond_trans_op_start[ku],
+                               obc.cond_trans_op_end[ku], state, elapsed_s, obc,
+                               work);
           entered_state = state;
           if (cm >= 0) {
             cmd_mode = cm;

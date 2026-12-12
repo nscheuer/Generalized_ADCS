@@ -682,6 +682,14 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cpp_test_obc_conditions PRIVATE obc_subsystem_native_core)
     add_test(NAME cpp_obc_conditions COMMAND cpp_test_obc_conditions)
+    add_executable(cpp_test_obc_timed_transitions
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/OBC_subsystem/test_obc_timed_transitions.cpp"
+    )
+    target_include_directories(cpp_test_obc_timed_transitions PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_obc_timed_transitions PRIVATE obc_subsystem_native_core)
+    add_test(NAME cpp_obc_timed_transitions COMMAND cpp_test_obc_timed_transitions)
     add_executable(cpp_test_adcs_state_machine
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/test_adcs_state_machine.cpp"
         hardware/ADCS_subsystem/state_machine.cpp

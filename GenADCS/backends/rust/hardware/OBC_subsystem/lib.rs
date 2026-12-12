@@ -32,6 +32,10 @@ mod test_obc_and_adcs_state_machine;
 #[path = "../../../../tests/backends/rust/hardware/OBC_subsystem/test_obc_conditions.rs"]
 mod test_obc_conditions;
 
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/hardware/OBC_subsystem/test_obc_timed_transitions.rs"]
+mod test_obc_timed_transitions;
+
 #[pymodule]
 fn _obc_subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     obc_py::register(m)
