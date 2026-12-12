@@ -73,7 +73,7 @@ def test_tracker_takes_catalogues_from_any_backend(name) -> None:
                                      np.zeros(3), min_stars=1).star_catalogue) == 30
     with pytest.raises(TypeError):  # the gates are keyword-only
         AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3),
-                              np.zeros(3), np.pi, False, 2)
+                              np.zeros(3), np.pi, False, 0.0, 2)
     for kwargs in ({"min_stars": -1}, {"star_fov_half_angle": 0.0},
                    {"moon_exclusion_half_angle": -0.1}):
         with pytest.raises(ValueError):

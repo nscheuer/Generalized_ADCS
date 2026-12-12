@@ -30,7 +30,7 @@ RADIUS = 6_878_137.0
 EARTH_RADIUS = 6_378_137.0
 MOON_RADIUS = 1_737_400.0
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
-CONE = np.deg2rad(30.0)  # Sun/Earth exclusion cone of every tracker
+CONE = np.deg2rad(30.0)  # Sun exclusion cone of every tracker (Earth limb margin 0)
 STAR_FOV = np.deg2rad(8.0)
 MOON_CONE = np.deg2rad(40.0)
 MAX_VMAG = 4.0
@@ -156,11 +156,15 @@ def _expected(run: dict) -> np.ndarray:
     for q, pos, sun, moon in zip(run["satellite_attitude"], run["satellite_position"],
                                  run["relative_sun_vector"], moons):
         r = _rotation(q)
-        blind = _in_cone(r @ -pos, CONE) or _in_cone(r @ sun, CONE)
         b_ra, b_dec = _ra_dec(r[2])  # body +Z in inertial axes
-        in_fov = _haversine(b_ra, b_dec, star_ra, star_dec) <= STAR_FOV
         n_ra, n_dec = _ra_dec(-pos)
-        behind_earth = _haversine(n_ra, n_dec, star_ra, star_dec) < np.arcsin(EARTH_RADIUS / np.linalg.norm(pos))
+        earth_half_angle = np.arcsin(EARTH_RADIUS / np.linalg.norm(pos))
+        # No solution with the Sun in the cone or the boresight on the Earth's
+        # disc (limb included).
+        on_earth = _haversine(b_ra, b_dec, n_ra, n_dec) <= earth_half_angle
+        blind = on_earth or _in_cone(r @ sun, CONE)
+        in_fov = _haversine(b_ra, b_dec, star_ra, star_dec) <= STAR_FOV
+        behind_earth = _haversine(n_ra, n_dec, star_ra, star_dec) < earth_half_angle
         m_ra, m_dec = _ra_dec(moon)
         behind_moon = _haversine(m_ra, m_dec, star_ra, star_dec) < np.arcsin(MOON_RADIUS / np.linalg.norm(moon))
         stars = int(np.sum(in_fov & ~behind_earth & ~behind_moon))
