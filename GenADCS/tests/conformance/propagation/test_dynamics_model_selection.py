@@ -5,6 +5,7 @@
 - ``Environment.j_gravity`` without a ``ZonalForceModel`` warns, and the orbit
   is the two-body one.
 - A model built from another geometry, inertia or mass is refused.
+- A subclass of a built-in model is refused.
 
 Expected values are closed forms computed in the tests.
 """
@@ -223,3 +224,29 @@ def test_changed_panel_coefficient_is_rejected(backend: str) -> None:
     changed.panels = [SatellitePanel(p.position, p.orientation, p.dimensions, cd=3.0) for p in changed.panels]
     with pytest.raises(ValueError, match="drag_torque_model geometry differs from satellite.geometry"):
         _run(backend, DynamicsConfig(torques=[model]), geometry=changed)
+
+
+# --- subclasses of the built-in models -----------------------------------------
+
+class _GravityGradientPlusConstant(StaticGravityGradientModel):
+    """A user model whose extra torque the compiled kernels cannot apply."""
+
+    def evaluate(self, *args: Any, **kwargs: Any) -> np.ndarray:
+        return super().evaluate(*args, **kwargs) + np.array([1e-3, 0.0, 0.0])
+
+
+class _RenamedZonal(ZonalForceModel):
+    pass
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_subclass_of_a_builtin_torque_model_is_rejected(backend: str, kind: str) -> None:
+    with pytest.raises(TypeError, match="unsupported"):
+        _run(backend, DynamicsConfig(torques=[_GravityGradientPlusConstant(GEOMETRY)]), kind)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_subclass_of_a_builtin_force_model_is_rejected(backend: str) -> None:
+    with pytest.raises(TypeError, match="unsupported"):
+        _run(backend, DynamicsConfig(forces=[_RenamedZonal(GEOMETRY, ENVIRONMENT)]))

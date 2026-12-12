@@ -737,8 +737,13 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         ConstantTorqueModel,
         BodyFixedForceModel,
     )
-    if any(not isinstance(model, supported) for model in all_models):
-        raise TypeError("dynamics lists contain an unsupported force or torque model")
+    # Exact types only: the compiled kernels evaluate the built-in physics,
+    # so a subclass with its own evaluate() would be ignored without a word.
+    if any(type(model) not in supported for model in all_models):
+        raise TypeError(
+            "dynamics lists contain an unsupported force or torque model "
+            "(subclasses of the built-in models are not supported)"
+        )
     if any(
         isinstance(
             model,

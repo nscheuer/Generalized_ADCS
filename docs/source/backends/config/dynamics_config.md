@@ -8,7 +8,7 @@ $$
 
 Each list takes at most one model of each type and at most one drag model (projected-area or Sentman). The propagators apply a single instance of a type, so `simulate` raises `ValueError` for a second one. `ConstantTorqueModel` and `BodyFixedForceModel` are the exception: any number of them is summed.
 
-Drag, solar radiation pressure, gravity-gradient and third-body models must be built from the simulated `satellite.geometry`. A model whose panels, inertia or mass differ raises `ValueError` in every backend.
+Drag, solar radiation pressure, gravity-gradient and third-body models must be built from the simulated `satellite.geometry`. A model whose panels, inertia or mass differ raises `ValueError` in every backend. Only the built-in model classes are accepted: a subclass raises `TypeError`, because the compiled propagators would not call its `evaluate()`.
 
 ## API Reference
 
