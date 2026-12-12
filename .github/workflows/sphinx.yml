@@ -1,16 +1,14 @@
 # .github/workflows/docs.yml
 name: Build and Deploy Sphinx Docs
+# Called from ci.yml after the C++ and Rust jobs, so the docs reuse the
+# extensions those jobs built and uploaded instead of compiling them again.
 on:
-  push:
-    branches: [ main ]
-  pull_request:
+  workflow_call:
 jobs:
   build:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    env:
-      SCCACHE_GHA_ENABLED: 'on'
     steps:
     - uses: actions/checkout@v4
       with:
@@ -29,32 +27,17 @@ jobs:
         pip install --no-deps -e .
         pip install -r docs/requirements.txt
     # The Python module pages have C++ and Rust tabs that autodoc the compiled
-    # extensions, so build both backends first; without them every C++/Rust
-    # tab is an import failure, and -W below fails the build.
-    - uses: mozilla-actions/sccache-action@v0.0.11
-    - uses: dtolnay/rust-toolchain@stable
-    - uses: actions/cache@v4
+    # extensions; without them every C++/Rust tab is an import failure, and -W
+    # below fails the build. Use the ubuntu-latest / Python 3.12 extensions
+    # that the C++ and Rust jobs in ci.yml uploaded (same runner and Python).
+    - uses: actions/download-artifact@v4
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-        key: cargo-${{ runner.os }}-${{ hashFiles('GenADCS/backends/rust/Cargo.lock') }}
-    - name: Build C++ extensions
-      run: |
-        python -m pip install --upgrade cmake ninja pybind11
-        cmake -S GenADCS/backends/cpp -B build/docs-cpp -G Ninja \
-          -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
-          -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
-          -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
-        cmake --build build/docs-cpp --parallel "$(nproc)"
-    - name: Build Rust extensions
-      env:
-        PYO3_PYTHON: python
-        RUSTC_WRAPPER: sccache
-      run: |
-        export CARGO_BUILD_JOBS="$(nproc)"
-        bash GenADCS/backends/rust/build_extensions.sh
+        name: cpp-extensions-ubuntu-latest
+        path: GenADCS/backends/cpp
+    - uses: actions/download-artifact@v4
+      with:
+        name: rust-extensions-ubuntu-latest
+        path: GenADCS/backends/rust
     - name: Build HTML documentation
       # The latest documentation goes to the site root, so existing URLs (and
       # the /ssc26/ poster QR codes) keep working. -W turns every warning into
