@@ -135,6 +135,9 @@ class OBCRuntime(NamedTuple):
     state_rw_mask: np.ndarray
     state_mtq_mask: np.ndarray
     state_thruster_mask: np.ndarray
+    # Top-level mode index per OBC state; submodes of one mode share a root so
+    # a HoldFor timer survives a submode switch inside the same parent mode:
+    state_root: np.ndarray
     tc_trans_sensor_mask: np.ndarray
     tc_trans_rw_mask: np.ndarray
     tc_trans_mtq_mask: np.ndarray
@@ -149,6 +152,12 @@ class OBCRuntime(NamedTuple):
     fdir_monitor_kinds: np.ndarray
     fdir_monitor_thresholds: np.ndarray
     fdir_monitor_targets: np.ndarray
+    # Per-monitor ACE debounce (seconds, 0 = trip immediately) and the work slot
+    # holding "above threshold since" (-1 when no debounce timer is needed):
+    fdir_monitor_durations: np.ndarray
+    fdir_monitor_ace_slot: np.ndarray
+    # Per (monitor, state) scope: True while the monitor is evaluated in that state:
+    fdir_monitor_scope: np.ndarray
     # CSR-indexed FDIRTriggered transitions per state:
     fdir_trans_start: np.ndarray
     fdir_trans_end: np.ndarray
@@ -238,6 +247,7 @@ def _disabled_runtime() -> OBCRuntime:
         state_rw_mask=empty_m,
         state_mtq_mask=empty_m,
         state_thruster_mask=empty_m,
+        state_root=empty_i,
         tc_trans_sensor_mask=empty_m,
         tc_trans_rw_mask=empty_m,
         tc_trans_mtq_mask=empty_m,
@@ -250,6 +260,9 @@ def _disabled_runtime() -> OBCRuntime:
         fdir_monitor_kinds=empty_i,
         fdir_monitor_thresholds=empty_f,
         fdir_monitor_targets=empty_i,
+        fdir_monitor_durations=empty_f,
+        fdir_monitor_ace_slot=empty_i,
+        fdir_monitor_scope=np.zeros((0, 0), dtype=np.bool_),
         fdir_trans_start=empty_i,
         fdir_trans_end=empty_i,
         fdir_trans_monitor=empty_i,
@@ -307,16 +320,19 @@ def prepare_obc(
     leaf_names: list[str] = []
     leaf_modes: list[Mode] = []
     leaf_parents: list[Mode | None] = []
-    for mode in sm.modes:
+    leaf_roots: list[int] = []
+    for root_idx, mode in enumerate(sm.modes):
         if mode.submodes:
             for sub in mode.submodes:
                 leaf_names.append(f"{mode.name}.{sub.name}")
                 leaf_modes.append(sub)
                 leaf_parents.append(mode)
+                leaf_roots.append(root_idx)
         else:
             leaf_names.append(mode.name)
             leaf_modes.append(mode)
             leaf_parents.append(None)
+            leaf_roots.append(root_idx)
 
     leaf_ids = {name: idx for idx, name in enumerate(leaf_names)}
     n_states = len(leaf_names)
@@ -746,9 +762,15 @@ def prepare_obc(
     if fdir is not None and fdir.monitors:
         fdir_enabled = True
         fdir_safe_state = _resolve_target(fdir.safe_mode, modes_by_name, leaf_ids)
-        kinds = np.empty(len(fdir.monitors), dtype=np.int64)
-        thresholds = np.empty(len(fdir.monitors), dtype=np.float64)
-        targets = np.empty(len(fdir.monitors), dtype=np.int64)
+        n_mon = len(fdir.monitors)
+        kinds = np.empty(n_mon, dtype=np.int64)
+        thresholds = np.empty(n_mon, dtype=np.float64)
+        targets = np.empty(n_mon, dtype=np.int64)
+        durations = np.zeros(n_mon, dtype=np.float64)
+        ace_slot = np.full(n_mon, -1, dtype=np.int64)
+        scope = np.ones((n_mon, n_states), dtype=np.bool_)
+        ace_timer_base = _OBC_WORK_BASE + n_hold_timers
+        n_ace_timers = 0
         for i, mon in enumerate(fdir.monitors):
             if isinstance(mon, AngularRateMonitor):
                 kinds[i] = _FDIR_ANGULAR_RATE
@@ -760,6 +782,17 @@ def prepare_obc(
                 has_ace_cond = True
                 kinds[i] = _FDIR_ACE
                 thresholds[i] = float(mon.max_ace)
+                durations[i] = float(mon.duration)
+                if mon.duration > 0.0:
+                    ace_slot[i] = ace_timer_base + n_ace_timers
+                    n_ace_timers += 1
+                if mon.modes is not None:
+                    allowed = set(mon.modes)
+                    for idx in range(n_states):
+                        root_name = sm.modes[leaf_roots[idx]].name
+                        scope[i, idx] = bool(
+                            {leaf_names[idx], leaf_modes[idx].name, root_name} & allowed
+                        )
             elif isinstance(mon, CovarianceMonitor):
                 kinds[i] = _FDIR_COV
                 thresholds[i] = float(mon.max_trace)
@@ -776,6 +809,9 @@ def prepare_obc(
         kinds = np.zeros(0, dtype=np.int64)
         thresholds = np.zeros(0, dtype=np.float64)
         targets = np.zeros(0, dtype=np.int64)
+        durations = np.zeros(0, dtype=np.float64)
+        ace_slot = np.zeros(0, dtype=np.int64)
+        scope = np.zeros((0, 0), dtype=np.bool_)
 
     return OBCRuntime(
         enabled=True,
@@ -801,6 +837,7 @@ def prepare_obc(
         state_rw_mask=state_rw_mask,
         state_mtq_mask=state_mtq_mask,
         state_thruster_mask=state_thruster_mask,
+        state_root=np.asarray(leaf_roots, dtype=np.int64),
         tc_trans_sensor_mask=tc_trans_sensor_mask,
         tc_trans_rw_mask=tc_trans_rw_mask,
         tc_trans_mtq_mask=tc_trans_mtq_mask,
@@ -813,6 +850,9 @@ def prepare_obc(
         fdir_monitor_kinds=kinds,
         fdir_monitor_thresholds=thresholds,
         fdir_monitor_targets=targets,
+        fdir_monitor_durations=durations,
+        fdir_monitor_ace_slot=ace_slot,
+        fdir_monitor_scope=scope,
         fdir_trans_start=fdir_trans_start,
         fdir_trans_end=fdir_trans_end,
         fdir_trans_monitor=np.asarray(flat_fdir_mon, dtype=np.int64),
@@ -841,8 +881,9 @@ def prepare_obc(
 
 
 def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
-    """Allocate mutable scalar state: ``[state, tc_idx, auto_t, fdir_latched, next_fov_t, enter_t, *hold_t]``."""
-    work = np.empty(_OBC_WORK_BASE + runtime.n_hold_timers, dtype=np.float64)
+    """Allocate mutable scalar state: ``[state, tc_idx, auto_t, fdir_latched, next_fov_t, enter_t, *hold_t, *ace_t]``."""
+    n_ace = int(np.count_nonzero(runtime.fdir_monitor_ace_slot >= 0))
+    work = np.empty(_OBC_WORK_BASE + runtime.n_hold_timers + n_ace, dtype=np.float64)
     work[0] = float(runtime.initial_state)
     work[1] = 0.0
     if runtime.enabled and runtime.state_duration[runtime.initial_state] > 0.0:
@@ -865,13 +906,18 @@ def _enter_state(
     work: np.ndarray,
     goal_override: int,
 ) -> tuple[int, int, int]:
+    same_root = obc.state_root[int(work[0])] == obc.state_root[target]
     work[0] = float(target)
     dur = obc.state_duration[target]
     work[2] = elapsed_s + dur if dur > 0.0 else np.inf
     work[4] = elapsed_s  # Allow immediate FOV evaluation in newly entered state.
     work[5] = elapsed_s
-    for i in range(_OBC_WORK_BASE, work.size):
-        work[i] = -1.0
+    # A HoldFor timer belongs to the transition's source mode path, so it keeps
+    # counting across a submode switch inside the same parent mode and only
+    # resets when the top-level mode changes.
+    if not same_root:
+        for i in range(_OBC_WORK_BASE, work.size):
+            work[i] = -1.0
     adcs_m = obc.state_adcs_mode[target]
     adcs_g = goal_override if goal_override >= 0 else obc.state_adcs_goal[target]
     return target, adcs_m, adcs_g
@@ -1109,7 +1155,23 @@ def _step_obc_core(
                             tripped = True
                             break
             elif mkind == _FDIR_ACE:
-                tripped = (not np.isnan(ace_rad)) and (ace_rad > limit)
+                ace_slot = obc.fdir_monitor_ace_slot[i]
+                if not obc.fdir_monitor_scope[i, state]:
+                    if ace_slot >= 0:
+                        work[ace_slot] = -1.0
+                else:
+                    above = (not np.isnan(ace_rad)) and (ace_rad > limit)
+                    if ace_slot >= 0:
+                        # Debounce: the error must stay above the limit for the
+                        # monitor duration before commanding the target mode.
+                        if above:
+                            if work[ace_slot] < 0.0:
+                                work[ace_slot] = elapsed_s
+                            tripped = (elapsed_s - work[ace_slot]) >= obc.fdir_monitor_durations[i]
+                        else:
+                            work[ace_slot] = -1.0
+                    else:
+                        tripped = above
             elif mkind == _FDIR_COV:
                 tripped = (not np.isnan(cov_trace)) and (cov_trace > limit)
             if tripped:
@@ -1218,29 +1280,31 @@ def _step_obc_core(
         else:
             work[4] = elapsed_s + dt_obc
 
-    # 4. General boolean/threshold condition transitions.
-    if entered_state < 0:
-        c_start = obc.cond_trans_start[state]
-        c_end = obc.cond_trans_end[state]
-        for k in range(c_start, c_end):
-            if _eval_cond_rpn(
-                obc.cond_trans_op_start[k],
-                obc.cond_trans_op_end[k],
-                y,
-                elapsed_s,
-                epoch_jd,
-                obc,
-                work,
-                work[5],
-                ace_rad,
-                cov_trace,
-                in_eclipse,
-                rate_err,
-                sun_x,
-                sun_y,
-                sun_z,
-                est_valid,
-            ):
+    # 4. General boolean/threshold condition transitions. These are evaluated
+    # even on the tick a state was entered so a HoldFor timer starts at entry;
+    # the transition itself only fires when the state was not entered this tick.
+    c_start = obc.cond_trans_start[state]
+    c_end = obc.cond_trans_end[state]
+    for k in range(c_start, c_end):
+        if _eval_cond_rpn(
+            obc.cond_trans_op_start[k],
+            obc.cond_trans_op_end[k],
+            y,
+            elapsed_s,
+            epoch_jd,
+            obc,
+            work,
+            work[5],
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+        ):
+            if entered_state < 0:
                 c_target = obc.cond_trans_target[k]
                 if c_target != state:
                     work[3] = 0.0

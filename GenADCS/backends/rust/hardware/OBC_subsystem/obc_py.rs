@@ -155,13 +155,15 @@ pub struct PyACEMonitor {
 #[pymethods]
 impl PyACEMonitor {
     #[new]
-    #[pyo3(signature = (max_ace, name="ace".to_string(), target_mode=None))]
+    #[pyo3(signature = (max_ace, name="ace".to_string(), target_mode=None, duration=0.0, modes=None))]
     fn new(
         max_ace: f64,
         name: String,
         target_mode: Option<String>,
+        duration: f64,
+        modes: Option<Vec<String>>,
     ) -> PyResult<(Self, PyFDIRMonitor)> {
-        let inner = NativeACEMonitor::new(max_ace, Some(name), target_mode)
+        let inner = NativeACEMonitor::with_scope(max_ace, Some(name), target_mode, duration, modes)
             .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyFDIRMonitor))
     }
@@ -179,6 +181,16 @@ impl PyACEMonitor {
     #[getter]
     fn target_mode(&self) -> Option<String> {
         self.inner.target_mode.clone()
+    }
+
+    #[getter]
+    fn duration(&self) -> f64 {
+        self.inner.duration
+    }
+
+    #[getter]
+    fn modes(&self) -> Option<Vec<String>> {
+        self.inner.modes.clone()
     }
 }
 

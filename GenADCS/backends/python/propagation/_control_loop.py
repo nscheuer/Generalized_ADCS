@@ -31,6 +31,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     SensorConfig,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
@@ -98,6 +99,22 @@ def prepare_control_loop(
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
     )
+    # Mirror the C++/Rust backends: an eclipse/Sun-angle OBC condition or a
+    # Sun goal falls back to the bundled DE421 kernel when the environment
+    # carries no ephemeris, so the Sun-dependent triggers still fire.
+    if (
+        obc_runtime.has_eclipse_cond
+        or obc_runtime.has_sun_cond
+        or bool(np.any(g_kinds == GOAL_SUN))
+    ) and runtime.ephemeris_segments.shape[0] == 0:
+        from GenADCS.backends.python.environment.ephemeris import DE421
+
+        ephemeris = DE421()
+        runtime = runtime._replace(
+            ephemeris_segments=ephemeris._segments,
+            ephemeris_times=ephemeris._times,
+            ephemeris_data=ephemeris._data,
+        )
     rw_enabled = np.asarray(
         [w.enabled for w in satellite.adcs.reaction_wheels], dtype=np.bool_
     )
@@ -123,6 +140,7 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
+        runtime,
     )
 
 

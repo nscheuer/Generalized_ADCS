@@ -117,11 +117,15 @@ PYBIND11_MODULE(_obc_subsystem, module) {
 
   py::class_<obc::ACEMonitor, obc::FDIRMonitor,
              std::shared_ptr<obc::ACEMonitor>>(module, "ACEMonitor")
-      .def(py::init<double, std::string, std::optional<std::string>>(),
+      .def(py::init<double, std::string, std::optional<std::string>, double,
+                    std::optional<std::vector<std::string>>>(),
            py::arg("max_ace"), py::arg("name") = "ace",
-           py::arg("target_mode") = std::nullopt)
+           py::arg("target_mode") = std::nullopt, py::arg("duration") = 0.0,
+           py::arg("modes") = std::nullopt)
       .def_property_readonly("max_ace", &obc::ACEMonitor::max_ace)
-      .def_property_readonly("target_mode", &obc::ACEMonitor::target_mode);
+      .def_property_readonly("target_mode", &obc::ACEMonitor::target_mode)
+      .def_property_readonly("duration", &obc::ACEMonitor::duration)
+      .def_property_readonly("modes", &obc::ACEMonitor::modes);
 
   py::class_<obc::CovarianceMonitor, obc::FDIRMonitor,
              std::shared_ptr<obc::CovarianceMonitor>>(module,

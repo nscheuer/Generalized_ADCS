@@ -58,8 +58,8 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
         return Err("state must contain a quaternion".to_owned());
     }
     let n = y[..4].iter().map(|x| x * x).sum::<f64>().sqrt();
-    if n == 0. || !n.is_finite() {
-        return Err("quaternion must be finite and nonzero".to_owned());
+    if n == 0. {
+        return Err("quaternion must have nonzero norm".to_owned());
     }
     for v in &mut y[..4] {
         *v /= n;
@@ -221,7 +221,7 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
 
 pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, String> {
     let expected = p.state_len();
-    if y.len() != expected || y.iter().any(|value| !value.is_finite()) {
+    if y.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
     }
     let mut q = [y[0], y[1], y[2], y[3]];

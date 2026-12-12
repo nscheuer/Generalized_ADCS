@@ -142,6 +142,157 @@ fn test_hold_for_resets_on_dip_and_fires_after_duration() {
 }
 
 #[test]
+fn test_hold_for_starts_timer_at_entry_tick() {
+    let sm = StateMachine::new(
+        "init".into(),
+        vec![
+            Mode::new("init".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("detumble".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+            Mode::new("nominal".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+        ],
+        vec![
+            Transition::new(
+                "init".into(),
+                "detumble".into(),
+                Trigger::Telecommand(Telecommand::new("GO".into(), None, None, None).unwrap()),
+                0,
+            )
+            .unwrap(),
+            Transition::new(
+                "detumble".into(),
+                "nominal".into(),
+                Trigger::HoldFor(
+                    HoldFor::new(
+                        Trigger::RateBelow(ThresholdTrigger::new(0.05, "RateBelow").unwrap()),
+                        5.0,
+                    )
+                    .unwrap(),
+                ),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![(0.0, "GO".to_string(), None)],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+    let low_rate = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.01, 0.0, 0.0],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+
+    // The telecommand enters detumble at t=0, so the HoldFor timer must start
+    // on the entry tick and nominal must fire at exactly t=5.0.
+    let (st, _, _) = step_obc(&low_rate, 0.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "detumble");
+    let (st, _, _) = step_obc(&low_rate, 4.5, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "detumble");
+    let (st, _, _) = step_obc(&low_rate, 5.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "nominal");
+}
+
+#[test]
+fn test_hold_for_survives_submode_switch() {
+    let sm = StateMachine::new(
+        "nominal.sun".into(),
+        vec![
+            Mode::new(
+                "nominal".into(),
+                vec![
+                    Mode::new("sun".into(), vec![], None, None, None, ModeBindings::default())
+                        .unwrap(),
+                    Mode::new(
+                        "downlink".into(),
+                        vec![],
+                        None,
+                        None,
+                        None,
+                        ModeBindings::default(),
+                    )
+                    .unwrap(),
+                ],
+                None,
+                None,
+                None,
+                ModeBindings::default(),
+            )
+            .unwrap(),
+            Mode::new("safe".into(), vec![], None, None, None, ModeBindings::default()).unwrap(),
+        ],
+        vec![
+            Transition::new(
+                "nominal.sun".into(),
+                "nominal.downlink".into(),
+                Trigger::Telecommand(Telecommand::new("SWITCH".into(), None, None, None).unwrap()),
+                0,
+            )
+            .unwrap(),
+            Transition::new(
+                "nominal.*".into(),
+                "safe".into(),
+                Trigger::HoldFor(
+                    HoldFor::new(
+                        Trigger::RateBelow(ThresholdTrigger::new(0.05, "RateBelow").unwrap()),
+                        5.0,
+                    )
+                    .unwrap(),
+                ),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![(2.0, "SWITCH".to_string(), None)],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(
+        Some(&obc),
+        &BTreeMap::new(),
+        Some(&mut gt),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let mut work = init_obc_work(&rt);
+    let low_rate = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.01, 0.0, 0.0],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+
+    // The timer starts at t=0 in nominal.sun, survives the submode switch at
+    // t=2.0 (same parent mode), and safe fires at exactly t=5.0.
+    let (st, _, _) = step_obc(&low_rate, 0.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "nominal.sun");
+    let (st, _, _) = step_obc(&low_rate, 2.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "nominal.downlink");
+    let (st, _, _) = step_obc(&low_rate, 4.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "nominal.downlink");
+    let (st, _, _) = step_obc(&low_rate, 5.0, EPOCH_JD, 0.5, &rt, &mut work);
+    assert_eq!(rt.mode_names[st], "safe");
+}
+
+#[test]
 fn test_mission_time_after() {
     let sm = StateMachine::new(
         "boot".into(),
@@ -717,4 +868,299 @@ fn test_new_fdir_monitors() {
         );
         assert_eq!(rt.mode_names[st], "cov_safe");
     }
+}
+
+#[test]
+fn test_ace_monitor_debounce_and_scope() {
+    // Debounce: 5 s of continuous exceedance trips; a dip restarts the window.
+    {
+        let sm = StateMachine::new(
+            "nominal".into(),
+            vec![
+                Mode::new(
+                    "nominal".into(),
+                    vec![],
+                    None,
+                    None,
+                    None,
+                    ModeBindings::default(),
+                )
+                .unwrap(),
+                Mode::new(
+                    "safe_mode".into(),
+                    vec![],
+                    None,
+                    None,
+                    None,
+                    ModeBindings::default(),
+                )
+                .unwrap(),
+            ],
+            vec![Transition::new(
+                "nominal".into(),
+                "safe_mode".into(),
+                Trigger::FDIRTriggered(FDIRTriggered { monitor: None }),
+                0,
+            )
+            .unwrap()],
+            vec![],
+        )
+        .unwrap();
+        let fdir = FDIR::from_specs(
+            vec![FdirMonitorSpec::ACE(
+                ACEMonitor::with_scope(0.1, None, None, 5.0, None).unwrap(),
+            )],
+            Some("safe_mode".into()),
+        )
+        .unwrap();
+        let obc = OBCSubsystem::new(Some(sm), Some(fdir), 1, vec![]).unwrap();
+        let mut gt = GoalTable::new();
+        let rt = prepare_obc(
+            Some(&obc),
+            &BTreeMap::new(),
+            Some(&mut gt),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut work = init_obc_work(&rt);
+        let y = default_state();
+
+        // First exceedance starts the debounce timer; 3 s later still below 5 s.
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 0.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "nominal");
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 3.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "nominal");
+        // A dip below the limit resets the timer, so the 5 s window restarts.
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 3.5, EPOCH_JD, 1.0, &rt, &mut work, 0.05, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "nominal");
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 4.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "nominal");
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 8.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "nominal");
+        // 5 s of continuous exceedance (t=4 .. t=9) trips the monitor.
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 9.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "safe_mode");
+    }
+
+    // Scope: inert while the satellite is slewing, active once pointing.
+    {
+        let make_sm = |initial: &str| {
+            StateMachine::new(
+                initial.into(),
+                vec![
+                    Mode::new(
+                        "slew".into(),
+                        vec![],
+                        None,
+                        None,
+                        None,
+                        ModeBindings::default(),
+                    )
+                    .unwrap(),
+                    Mode::new(
+                        "point".into(),
+                        vec![],
+                        None,
+                        None,
+                        None,
+                        ModeBindings::default(),
+                    )
+                    .unwrap(),
+                    Mode::new(
+                        "safe_mode".into(),
+                        vec![],
+                        None,
+                        None,
+                        None,
+                        ModeBindings::default(),
+                    )
+                    .unwrap(),
+                ],
+                vec![Transition::new(
+                    initial.into(),
+                    "safe_mode".into(),
+                    Trigger::FDIRTriggered(FDIRTriggered { monitor: None }),
+                    0,
+                )
+                .unwrap()],
+                vec![],
+            )
+            .unwrap()
+        };
+        let fdir = FDIR::from_specs(
+            vec![FdirMonitorSpec::ACE(
+                ACEMonitor::with_scope(
+                    0.1,
+                    None,
+                    None,
+                    0.0,
+                    Some(vec!["point".to_string()]),
+                )
+                .unwrap(),
+            )],
+            Some("safe_mode".into()),
+        )
+        .unwrap();
+        let y = default_state();
+
+        let obc = OBCSubsystem::new(Some(make_sm("slew")), Some(fdir.clone()), 1, vec![])
+            .unwrap();
+        let mut gt = GoalTable::new();
+        let rt = prepare_obc(
+            Some(&obc),
+            &BTreeMap::new(),
+            Some(&mut gt),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut work = init_obc_work(&rt);
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 0.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "slew");
+
+        let obc = OBCSubsystem::new(
+            Some(make_sm("point")),
+            Some(fdir),
+            1,
+            vec![],
+        )
+        .unwrap();
+        let mut gt = GoalTable::new();
+        let rt = prepare_obc(
+            Some(&obc),
+            &BTreeMap::new(),
+            Some(&mut gt),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut work = init_obc_work(&rt);
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 0.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "safe_mode");
+    }
+
+    // A parent-mode scope also covers its submodes.
+    {
+        let sm = StateMachine::new(
+            "nominal.acquire".into(),
+            vec![
+                Mode::new(
+                    "nominal".into(),
+                    vec![
+                        Mode::new(
+                            "acquire".into(),
+                            vec![],
+                            None,
+                            None,
+                            None,
+                            ModeBindings::default(),
+                        )
+                        .unwrap(),
+                        Mode::new(
+                            "scan".into(),
+                            vec![],
+                            None,
+                            None,
+                            None,
+                            ModeBindings::default(),
+                        )
+                        .unwrap(),
+                    ],
+                    None,
+                    None,
+                    None,
+                    ModeBindings::default(),
+                )
+                .unwrap(),
+                Mode::new(
+                    "safe_mode".into(),
+                    vec![],
+                    None,
+                    None,
+                    None,
+                    ModeBindings::default(),
+                )
+                .unwrap(),
+            ],
+            vec![Transition::new(
+                "nominal.*".into(),
+                "safe_mode".into(),
+                Trigger::FDIRTriggered(FDIRTriggered { monitor: None }),
+                0,
+            )
+            .unwrap()],
+            vec![],
+        )
+        .unwrap();
+        let fdir = FDIR::from_specs(
+            vec![FdirMonitorSpec::ACE(
+                ACEMonitor::with_scope(
+                    0.1,
+                    None,
+                    None,
+                    0.0,
+                    Some(vec!["nominal".to_string()]),
+                )
+                .unwrap(),
+            )],
+            Some("safe_mode".into()),
+        )
+        .unwrap();
+        let obc = OBCSubsystem::new(Some(sm), Some(fdir), 1, vec![]).unwrap();
+        let mut gt = GoalTable::new();
+        let rt = prepare_obc(
+            Some(&obc),
+            &BTreeMap::new(),
+            Some(&mut gt),
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut work = init_obc_work(&rt);
+        let y = default_state();
+        let (st, _, _, _, _) = step_obc_core(
+            &y, 0.0, EPOCH_JD, 1.0, &rt, &mut work, 0.2, f64::NAN, false,
+            f64::NAN, [f64::NAN; 3], true,
+        );
+        assert_eq!(rt.mode_names[st], "safe_mode");
+    }
+
+    // Validation: negative duration and empty modes are rejected.
+    assert!(ACEMonitor::with_scope(0.1, None, None, -1.0, None).is_err());
+    assert!(
+        ACEMonitor::with_scope(0.1, None, None, 0.0, Some(vec![])).is_err()
+    );
 }

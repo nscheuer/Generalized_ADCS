@@ -138,14 +138,21 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
                                       const OBCRuntime &obc,
                                       std::vector<double> &work,
                                       int goal_override) {
+  const bool same_root = obc.state_root[static_cast<std::size_t>(static_cast<int>(work[0]))] ==
+                         obc.state_root[static_cast<std::size_t>(target)];
   work[0] = static_cast<double>(target);
   const double dur = obc.state_duration[static_cast<std::size_t>(target)];
   work[2] =
       (dur > 0.0) ? (elapsed_s + dur) : std::numeric_limits<double>::infinity();
   work[4] = elapsed_s;
   work[5] = elapsed_s;
-  for (std::size_t i = OBC_WORK_BASE; i < work.size(); ++i) {
-    work[i] = -1.0;
+  // A HoldFor timer belongs to the transition's source mode path, so it keeps
+  // counting across a submode switch inside the same parent mode and only
+  // resets when the top-level mode changes.
+  if (!same_root) {
+    for (std::size_t i = OBC_WORK_BASE; i < work.size(); ++i) {
+      work[i] = -1.0;
+    }
   }
   const int adcs_m = obc.state_adcs_mode[static_cast<std::size_t>(target)];
   const int adcs_g =
@@ -222,17 +229,21 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   std::vector<std::string> leaf_names;
   std::vector<const Mode *> leaf_modes;
   std::vector<const Mode *> leaf_parents;
-  for (const auto &m : sm.modes) {
+  std::vector<int> leaf_roots;
+  for (std::size_t root_idx = 0; root_idx < sm.modes.size(); ++root_idx) {
+    const auto &m = sm.modes[root_idx];
     if (!m.submodes.empty()) {
       for (const auto &sub : m.submodes) {
         leaf_names.push_back(m.name + "." + sub.name);
         leaf_modes.push_back(&sub);
         leaf_parents.push_back(&m);
+        leaf_roots.push_back(static_cast<int>(root_idx));
       }
     } else {
       leaf_names.push_back(m.name);
       leaf_modes.push_back(&m);
       leaf_parents.push_back(nullptr);
+      leaf_roots.push_back(static_cast<int>(root_idx));
     }
   }
 
@@ -271,6 +282,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   rt.state_mtq_mask.assign(ns, std::vector<std::int8_t>(mtq_names.size(), -1));
   rt.state_thruster_mask.assign(
       ns, std::vector<std::int8_t>(thruster_names.size(), -1));
+  rt.state_root = leaf_roots;
 
   std::vector<std::string> non_rw_names = mtq_names;
   non_rw_names.insert(non_rw_names.end(), thruster_names.begin(),
@@ -766,6 +778,14 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
     rt.fdir_enabled = true;
     rt.fdir_safe_state =
         resolve_target(obc->fdir->safe_mode(), modes_by_name, leaf_ids);
+    const std::size_t n_mon = obc->fdir->monitors().size();
+    rt.fdir_monitor_durations.assign(n_mon, 0.0);
+    rt.fdir_monitor_ace_slot.assign(n_mon, -1);
+    rt.fdir_monitor_scope.assign(n_mon, std::vector<bool>(leaf_names.size(), true));
+    const std::size_t ace_timer_base =
+        OBC_WORK_BASE + static_cast<std::size_t>(rt.n_hold_timers);
+    std::size_t n_ace_timers = 0;
+    std::size_t mon_idx = 0;
     for (const auto &mon : obc->fdir->monitors()) {
       int mkind = 0;
       double mthresh = 0.0;
@@ -784,6 +804,28 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
         mkind = FDIR_ACE;
         mthresh = acm->max_ace();
         tm = acm->target_mode();
+        rt.fdir_monitor_durations[mon_idx] = acm->duration();
+        if (acm->duration() > 0.0) {
+          rt.fdir_monitor_ace_slot[mon_idx] =
+              static_cast<int>(ace_timer_base + n_ace_timers);
+          ++n_ace_timers;
+        }
+        if (acm->modes().has_value()) {
+          const auto &allowed = *acm->modes();
+          for (std::size_t idx = 0; idx < leaf_names.size(); ++idx) {
+            const std::string root_name =
+                sm.modes[static_cast<std::size_t>(leaf_roots[idx])].name;
+            bool in_scope = false;
+            for (const auto &a : allowed) {
+              if (a == leaf_names[idx] || a == leaf_modes[idx]->name ||
+                  a == root_name) {
+                in_scope = true;
+                break;
+              }
+            }
+            rt.fdir_monitor_scope[mon_idx][idx] = in_scope;
+          }
+        }
       } else if (const auto *cvm =
                      dynamic_cast<const CovarianceMonitor *>(mon.get())) {
         mkind = FDIR_COV;
@@ -797,6 +839,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.fdir_monitor_targets.push_back(
           tm.has_value() ? resolve_target(*tm, modes_by_name, leaf_ids)
                          : rt.fdir_safe_state);
+      ++mon_idx;
     }
   }
 
@@ -811,8 +854,12 @@ std::vector<double> init_obc_work(const OBCRuntime &runtime) {
     auto_t =
         runtime.state_duration[static_cast<std::size_t>(runtime.initial_state)];
   }
+  const std::size_t n_ace = static_cast<std::size_t>(std::count_if(
+      runtime.fdir_monitor_ace_slot.begin(), runtime.fdir_monitor_ace_slot.end(),
+      [](int slot) { return slot >= 0; }));
   std::vector<double> work(
-      OBC_WORK_BASE + static_cast<std::size_t>(runtime.n_hold_timers), -1.0);
+      OBC_WORK_BASE + static_cast<std::size_t>(runtime.n_hold_timers) + n_ace,
+      -1.0);
   work[0] = static_cast<double>(runtime.initial_state);
   work[1] = 0.0;
   work[2] = auto_t;
@@ -1054,7 +1101,29 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           }
         }
       } else if (mkind == FDIR_ACE) {
-        tripped = std::isfinite(ace_rad) && (ace_rad > limit);
+        const int ace_slot = obc.fdir_monitor_ace_slot[i];
+        if (!obc.fdir_monitor_scope[i][static_cast<std::size_t>(state)]) {
+          if (ace_slot >= 0) {
+            work[static_cast<std::size_t>(ace_slot)] = -1.0;
+          }
+        } else {
+          const bool above = std::isfinite(ace_rad) && (ace_rad > limit);
+          if (ace_slot >= 0) {
+            // Debounce: the error must stay above the limit for the monitor
+            // duration before commanding the target mode.
+            double &slot = work[static_cast<std::size_t>(ace_slot)];
+            if (above) {
+              if (slot < 0.0) {
+                slot = elapsed_s;
+              }
+              tripped = (elapsed_s - slot) >= obc.fdir_monitor_durations[i];
+            } else {
+              slot = -1.0;
+            }
+          } else {
+            tripped = above;
+          }
+        }
       } else if (mkind == FDIR_COV) {
         tripped = std::isfinite(cov_trace) && (cov_trace > limit);
       }
@@ -1200,8 +1269,10 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     }
   }
 
-  // 4. General boolean/threshold condition transitions.
-  if (entered_state < 0) {
+  // 4. General boolean/threshold condition transitions. These are evaluated
+  // even on the tick a state was entered so a HoldFor timer starts at entry;
+  // the transition itself only fires when the state was not entered this tick.
+  {
     const int c_start = obc.cond_trans_start[static_cast<std::size_t>(state)];
     const int c_end = obc.cond_trans_end[static_cast<std::size_t>(state)];
     for (int k = c_start; k < c_end; ++k) {
@@ -1210,21 +1281,23 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
                         y, elapsed_s, epoch_jd, obc, work, work[5], ace_rad,
                         cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
                         est_valid)) {
-        const int c_target = obc.cond_trans_target[ku];
-        if (c_target != state) {
-          work[3] = 0.0;
+        if (entered_state < 0) {
+          const int c_target = obc.cond_trans_target[ku];
+          if (c_target != state) {
+            work[3] = 0.0;
+          }
+          const auto [st, cm, cg] =
+              enter_state(c_target, elapsed_s, obc, work, -1);
+          state = st;
+          entered_state = state;
+          if (cm >= 0) {
+            cmd_mode = cm;
+          }
+          if (cg >= 0) {
+            cmd_goal = cg;
+          }
+          return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
         }
-        const auto [st, cm, cg] =
-            enter_state(c_target, elapsed_s, obc, work, -1);
-        state = st;
-        entered_state = state;
-        if (cm >= 0) {
-          cmd_mode = cm;
-        }
-        if (cg >= 0) {
-          cmd_goal = cg;
-        }
-        return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
       }
     }
   }

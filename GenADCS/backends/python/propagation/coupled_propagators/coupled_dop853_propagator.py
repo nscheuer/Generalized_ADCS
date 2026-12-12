@@ -815,6 +815,7 @@ class CoupledDOP853Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            p,
         ) = prepare_control_loop(
             satellite,
             p,

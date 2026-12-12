@@ -108,6 +108,7 @@ class GoalTable:
         elif isinstance(goal, QuaternionGoal):
             kind = GOAL_QUATERNION
             p[0:4] = goal.quaternion
+            p[4:7] = goal.rate
             label = "QuaternionGoal"
         elif isinstance(goal, AngularRateGoal):
             kind = GOAL_ANGULAR_RATE
@@ -516,7 +517,7 @@ def evaluate_goal(
             int(goal_params[goal_idx, 3]),
         )
     if kind == GOAL_QUATERNION:
-        return goal_params[goal_idx, :4].copy(), nan_w
+        return goal_params[goal_idx, :4].copy(), goal_params[goal_idx, 4:7].copy()
     if kind == GOAL_ANGULAR_RATE:
         return nan_q, goal_params[goal_idx, :3].copy()
     if kind == GOAL_VECTOR:

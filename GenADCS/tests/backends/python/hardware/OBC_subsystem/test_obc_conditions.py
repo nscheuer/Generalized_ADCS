@@ -129,6 +129,65 @@ def test_hold_for_resets_on_dip_and_fires_after_duration() -> None:
     assert rt.mode_names[st] == "nominal"
 
 
+def test_hold_for_starts_timer_at_entry_tick() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="init",
+            modes=[Mode("init"), Mode("detumble"), Mode("nominal")],
+            transitions=[
+                Transition("init", "detumble", Telecommand("GO")),
+                Transition("detumble", "nominal", HoldFor(RateBelow(0.05), 5.0)),
+            ],
+            timeline=[(0.0, "GO")],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+
+    low_rate = _make_state(rates=(0.01, 0.0, 0.0))
+
+    # The telecommand enters detumble at t=0, so the HoldFor timer must start
+    # on the entry tick and nominal must fire at exactly t=5.0.
+    st, _, _ = step_obc(low_rate, 0.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "detumble"
+    st, _, _ = step_obc(low_rate, 4.5, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "detumble"
+    st, _, _ = step_obc(low_rate, 5.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "nominal"
+
+
+def test_hold_for_survives_submode_switch() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="nominal.sun",
+            modes=[
+                Mode("nominal", submodes=[Mode("sun"), Mode("downlink")]),
+                Mode("safe"),
+            ],
+            transitions=[
+                Transition("nominal.sun", "nominal.downlink", Telecommand("SWITCH")),
+                Transition("nominal.*", "safe", HoldFor(RateBelow(0.05), 5.0)),
+            ],
+            timeline=[(2.0, "SWITCH")],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+
+    low_rate = _make_state(rates=(0.01, 0.0, 0.0))
+
+    # The timer starts at t=0 in nominal.sun, survives the submode switch at
+    # t=2.0 (same parent mode), and safe fires at exactly t=5.0.
+    st, _, _ = step_obc(low_rate, 0.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "nominal.sun"
+    st, _, _ = step_obc(low_rate, 2.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "nominal.downlink"
+    st, _, _ = step_obc(low_rate, 4.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "nominal.downlink"
+    st, _, _ = step_obc(low_rate, 5.0, _EPOCH_JD, 0.5, rt, work)
+    assert rt.mode_names[st] == "safe"
+
+
 def test_mission_time_after() -> None:
     obc = OBCSubsystem(
         state_machine=OBCStateMachine(
@@ -345,6 +404,104 @@ def test_new_fdir_monitors(
     assert rt.mode_names[st] == expected_target
 
 
+def test_ace_monitor_debounces_and_resets() -> None:
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="nominal",
+            modes=[Mode("nominal"), Mode("safe_mode")],
+            transitions=[Transition("nominal", "safe_mode", FDIRTriggered("ace"))],
+        ),
+        fdir=FDIR(monitors=[ACEMonitor(0.1, duration=5.0)], safe_mode="safe_mode"),
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+    y = _make_state()
+
+    # First exceedance starts the debounce timer; 3 s later still below 5 s.
+    st, _, _, _, _ = _step_obc_core(y, 0.0, _EPOCH_JD, 1.0, rt, work, ace_rad=0.2)
+    assert rt.mode_names[st] == "nominal"
+    st, _, _, _, _ = _step_obc_core(y, 3.0, _EPOCH_JD, 1.0, rt, work, ace_rad=0.2)
+    assert rt.mode_names[st] == "nominal"
+    # A dip below the limit resets the timer, so the 5 s window restarts at t=4.
+    st, _, _, _, _ = _step_obc_core(y, 3.5, _EPOCH_JD, 1.0, rt, work, ace_rad=0.05)
+    assert rt.mode_names[st] == "nominal"
+    st, _, _, _, _ = _step_obc_core(y, 4.0, _EPOCH_JD, 1.0, rt, work, ace_rad=0.2)
+    assert rt.mode_names[st] == "nominal"
+    st, _, _, _, _ = _step_obc_core(y, 8.0, _EPOCH_JD, 1.0, rt, work, ace_rad=0.2)
+    assert rt.mode_names[st] == "nominal"
+    # 5 s of continuous exceedance (t=4 .. t=9) trips the monitor.
+    st, _, _, _, _ = _step_obc_core(y, 9.0, _EPOCH_JD, 1.0, rt, work, ace_rad=0.2)
+    assert rt.mode_names[st] == "safe_mode"
+
+
+def test_ace_monitor_mode_scope() -> None:
+    # Scoped to "point": inert while the satellite is slewing, active once pointing.
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="slew",
+            modes=[Mode("slew"), Mode("point"), Mode("safe_mode")],
+            transitions=[Transition("slew", "safe_mode", FDIRTriggered("ace"))],
+        ),
+        fdir=FDIR(
+            monitors=[ACEMonitor(0.1, modes=("point",))], safe_mode="safe_mode"
+        ),
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+    y = _make_state()
+    st, _, _, _, _ = _step_obc_core(y, 0.0, _EPOCH_JD, 1.0, rt, work, ace_rad=0.2)
+    assert rt.mode_names[st] == "slew"
+
+    obc_point = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="point",
+            modes=[Mode("slew"), Mode("point"), Mode("safe_mode")],
+            transitions=[Transition("point", "safe_mode", FDIRTriggered("ace"))],
+        ),
+        fdir=FDIR(
+            monitors=[ACEMonitor(0.1, modes=("point",))], safe_mode="safe_mode"
+        ),
+    )
+    rt_point = prepare_obc(obc_point)
+    work_point = init_obc_work(rt_point)
+    st, _, _, _, _ = _step_obc_core(
+        y, 0.0, _EPOCH_JD, 1.0, rt_point, work_point, ace_rad=0.2
+    )
+    assert rt_point.mode_names[st] == "safe_mode"
+
+    # A parent-mode scope also covers its submodes.
+    obc_parent = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="nominal.acquire",
+            modes=[
+                Mode("nominal", submodes=[Mode("acquire"), Mode("scan")]),
+                Mode("safe_mode"),
+            ],
+            transitions=[
+                Transition("nominal.*", "safe_mode", FDIRTriggered("ace")),
+            ],
+        ),
+        fdir=FDIR(
+            monitors=[ACEMonitor(0.1, modes=("nominal",))], safe_mode="safe_mode"
+        ),
+    )
+    rt_parent = prepare_obc(obc_parent)
+    work_parent = init_obc_work(rt_parent)
+    st, _, _, _, _ = _step_obc_core(
+        y, 0.0, _EPOCH_JD, 1.0, rt_parent, work_parent, ace_rad=0.2
+    )
+    assert rt_parent.mode_names[st] == "safe_mode"
+
+
+def test_ace_monitor_validation() -> None:
+    with pytest.raises(ValueError):
+        ACEMonitor(0.1, duration=-1.0)
+    with pytest.raises(ValueError):
+        ACEMonitor(0.1, modes=())
+    with pytest.raises(ValueError):
+        ACEMonitor(0.1, modes=("point", ""))
+
+
 def test_puml_export_includes_new_triggers() -> None:
     sm = OBCStateMachine(
         initial="a",
@@ -368,7 +525,7 @@ def test_puml_export_includes_new_triggers() -> None:
     assert "hold(RateBelow(0.01), 5s)" in puml
     assert "t >= 10s" in puml
     assert "GSElev(0.00, 0.00, >= 5deg)" in puml
-    assert "SunAngle < 15deg" in puml
+    assert "SunAngle(0, 0, 1) < 15deg" in puml
     assert "Alt > 300000m" in puml
     assert "WheelSat < 0.8" in puml
     assert "RateErrorBelow(0.02)" in puml

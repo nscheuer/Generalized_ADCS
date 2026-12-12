@@ -45,17 +45,33 @@ class WheelSaturationMonitor(FDIRMonitor):
 
 @dataclass(frozen=True, slots=True)
 class ACEMonitor(FDIRMonitor):
-    """Trigger an FDIR fault when Attitude Control Error exceeds ``max_ace`` (rad)."""
+    """Trigger an FDIR fault when Attitude Control Error exceeds ``max_ace`` (rad).
+
+    ``duration`` debounces the fault: the error must stay above ``max_ace``
+    continuously for at least ``duration`` seconds before the monitor trips, so a
+    normal slew (which passes through a large error) does not command safe mode.
+    ``0.0`` trips on the first tick above the threshold. ``modes`` restricts the
+    monitor to the listed OBC modes (matched against a mode's name or its parent
+    mode); ``None`` evaluates it in every mode.
+    """
 
     max_ace: float
     name: str = "ace"
     target_mode: str | None = None
+    duration: float = 0.0
+    modes: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.max_ace) or self.max_ace <= 0.0:
             raise ValueError("max_ace must be finite and positive rad")
         if not self.name:
             raise ValueError("monitor name must be nonempty")
+        if not math.isfinite(self.duration) or self.duration < 0.0:
+            raise ValueError("duration must be finite and nonnegative seconds")
+        if self.modes is not None:
+            object.__setattr__(self, "modes", tuple(self.modes))
+            if not self.modes or any(not m for m in self.modes):
+                raise ValueError("modes must be a nonempty tuple of mode names")
 
 
 @dataclass(frozen=True, slots=True)

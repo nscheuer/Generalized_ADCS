@@ -754,8 +754,15 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
                 }
                 "ACEMonitor" => {
                     let threshold: f64 = m.getattr("max_ace")?.extract()?;
+                    let duration: f64 = m.getattr("duration")?.extract()?;
+                    let modes_obj = m.getattr("modes")?;
+                    let modes: Option<Vec<String>> = if modes_obj.is_none() {
+                        None
+                    } else {
+                        Some(modes_obj.extract()?)
+                    };
                     specs.push(FdirMonitorSpec::ACE(
-                        ACEMonitor::new(threshold, Some(name), target_mode)
+                        ACEMonitor::with_scope(threshold, Some(name), target_mode, duration, modes)
                             .map_err(PyValueError::new_err)?,
                     ));
                 }

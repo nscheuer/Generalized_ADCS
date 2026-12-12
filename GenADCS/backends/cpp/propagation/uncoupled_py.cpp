@@ -112,7 +112,8 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
     return std::make_shared<g::SunGoal>(boresight(), constrain_roll());
   if (tname == "QuaternionGoal") {
     return std::make_shared<g::QuaternionGoal>(
-        obj.attr("quaternion").cast<Eigen::Vector4d>());
+        obj.attr("quaternion").cast<Eigen::Vector4d>(),
+        obj.attr("rate").cast<Eigen::Vector3d>());
   }
   if (tname == "AngularRateGoal") {
     return std::make_shared<g::AngularRateGoal>(
@@ -698,9 +699,13 @@ omni::propagation::ControlLoopContext build_control_context(
                   mon.attr("max_fraction").cast<double>(),
                   mon.attr("name").cast<std::string>(), tm));
         } else if (mname == "ACEMonitor") {
+          std::optional<std::vector<std::string>> modes;
+          if (!mon.attr("modes").is_none())
+            modes = mon.attr("modes").cast<std::vector<std::string>>();
           mons.push_back(std::make_shared<hardware::obc::ACEMonitor>(
               mon.attr("max_ace").cast<double>(),
-              mon.attr("name").cast<std::string>(), tm));
+              mon.attr("name").cast<std::string>(), tm,
+              mon.attr("duration").cast<double>(), std::move(modes)));
         } else if (mname == "CovarianceMonitor") {
           mons.push_back(std::make_shared<hardware::obc::CovarianceMonitor>(
               mon.attr("max_trace").cast<double>(),

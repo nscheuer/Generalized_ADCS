@@ -201,6 +201,79 @@ impl EstimateState {
             _ => None,
         }
     }
+
+    pub fn quaternion(&self) -> [f64; 4] {
+        match self {
+            EstimateState::Mekf(base) => base.quaternion,
+            EstimateState::Ekf(ekf) => ekf.quaternion,
+            EstimateState::Ukf(ukf) => ukf.base.quaternion,
+            EstimateState::Srukf(srukf) => srukf.base.quaternion,
+            EstimateState::BatchedUkf(batched) => batched.base.quaternion,
+            EstimateState::AugmentedMekf(aug) => aug.quaternion,
+            EstimateState::AugmentedUkf(aug) => aug.base.quaternion,
+            EstimateState::AugmentedSrukf(aug) => aug.base.quaternion,
+        }
+    }
+
+    pub fn rate(&self) -> [f64; 3] {
+        match self {
+            EstimateState::Mekf(base) => base.rate,
+            EstimateState::Ekf(ekf) => ekf.rate,
+            EstimateState::Ukf(ukf) => ukf.base.rate,
+            EstimateState::Srukf(srukf) => srukf.base.rate,
+            EstimateState::BatchedUkf(batched) => batched.base.rate,
+            EstimateState::AugmentedMekf(aug) => aug.rate,
+            EstimateState::AugmentedUkf(aug) => aug.base.rate,
+            EstimateState::AugmentedSrukf(aug) => aug.base.rate,
+        }
+    }
+
+    /// Write the seed quaternion, rate and top-left covariance block into the
+    /// flat estimate row at the standard offsets, so the OBC condition inputs
+    /// (``est_valid``, ``cov_trace``) read the initial estimate instead of NaN
+    /// before the first sensor update. The diagnostic columns stay NaN.
+    pub fn seed_estimate_row(&self, row: &mut [f64]) {
+        row[0..4].copy_from_slice(&self.quaternion());
+        row[4..7].copy_from_slice(&self.rate());
+        match self {
+            EstimateState::Mekf(base) => seed_fixed_cov::<6>(&base.covariance, row),
+            EstimateState::Ekf(ekf) => seed_fixed_cov::<7>(&ekf.covariance, row),
+            EstimateState::Ukf(ukf) => seed_fixed_cov::<6>(&ukf.base.covariance, row),
+            EstimateState::Srukf(srukf) => seed_fixed_cov::<6>(&srukf.base.covariance, row),
+            EstimateState::BatchedUkf(batched) => {
+                seed_fixed_cov::<6>(&batched.base.covariance, row)
+            }
+            EstimateState::AugmentedMekf(aug) => {
+                seed_augmented_cov(&aug.covariance, aug.aug_state.len(), row)
+            }
+            EstimateState::AugmentedUkf(aug) => {
+                seed_augmented_cov(&aug.base.covariance, aug.base.aug_state.len(), row)
+            }
+            EstimateState::AugmentedSrukf(aug) => {
+                seed_augmented_cov(&aug.base.covariance, aug.base.aug_state.len(), row)
+            }
+        }
+    }
+}
+
+/// Copy an ``N x N`` covariance into the flat estimate row starting at offset 7.
+fn seed_fixed_cov<const N: usize>(cov: &[[f64; N]; N], row: &mut [f64]) {
+    for a in 0..N {
+        for b in 0..N {
+            row[7 + a * N + b] = cov[a][b];
+        }
+    }
+}
+
+/// Copy the top-left 6x6 block of a flattened ``n_total x n_total`` augmented
+/// covariance into the flat estimate row starting at offset 7.
+fn seed_augmented_cov(cov: &[f64], n_aug: usize, row: &mut [f64]) {
+    let n_total = 6 + n_aug;
+    for a in 0..6 {
+        for b in 0..6 {
+            row[7 + a * 6 + b] = cov[a * n_total + b];
+        }
+    }
 }
 
 fn compute_augmented_torques(
@@ -329,11 +402,14 @@ impl SimulationSampler {
             }
             None => 0,
         };
-        let scratch_estimate = if estimate.is_some() {
+        let mut scratch_estimate = if estimate.is_some() {
             vec![f64::NAN; est_width]
         } else {
             Vec::new()
         };
+        if let Some(est) = &estimate {
+            est.seed_estimate_row(&mut scratch_estimate);
+        }
         let scratch_readings_flat = vec![f64::NAN; total_width];
         let expected_width = if estimate.is_some() {
             specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
@@ -752,6 +828,19 @@ impl SimulationSampler {
         };
         if self.scratch_estimate.len() < 43 || !self.scratch_estimate[7].is_finite() {
             return f64::NAN;
+        }
+        // The augmented estimators carry a full (6 + n_aug)^2 covariance that
+        // the OBC covariance-trace condition sums in its entirety, matching the
+        // Python and C++ backends; the flattened matrix follows aug_state.
+        if let Some(n_aug) = est.aug_state_len() {
+            let n_total = 6 + n_aug;
+            let base = 96 + n_aug;
+            if self.scratch_estimate.len() < base + n_total * n_total {
+                return f64::NAN;
+            }
+            return (0..n_total)
+                .map(|i| self.scratch_estimate[base + i * n_total + i])
+                .sum();
         }
         let dim = match est {
             EstimateState::Ekf(_) => 7,

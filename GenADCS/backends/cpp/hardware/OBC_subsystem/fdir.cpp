@@ -33,14 +33,29 @@ WheelSaturationMonitor::WheelSaturationMonitor(
 }
 
 ACEMonitor::ACEMonitor(double max_ace, std::string name,
-                       std::optional<std::string> target_mode)
+                       std::optional<std::string> target_mode, double duration,
+                       std::optional<std::vector<std::string>> modes)
     : max_ace_(max_ace), name_(std::move(name)),
-      target_mode_(std::move(target_mode)) {
+      target_mode_(std::move(target_mode)), duration_(duration),
+      modes_(std::move(modes)) {
   if (!std::isfinite(max_ace_) || max_ace_ <= 0.0) {
     throw std::invalid_argument("max_ace must be finite and positive rad");
   }
   if (name_.empty()) {
     throw std::invalid_argument("monitor name must be nonempty");
+  }
+  if (!std::isfinite(duration_) || duration_ < 0.0) {
+    throw std::invalid_argument("duration must be finite and nonnegative seconds");
+  }
+  if (modes_.has_value()) {
+    if (modes_->empty()) {
+      throw std::invalid_argument("modes must be a nonempty list of mode names");
+    }
+    for (const auto &m : *modes_) {
+      if (m.empty()) {
+        throw std::invalid_argument("modes must be a nonempty list of mode names");
+      }
+    }
   }
 }
 

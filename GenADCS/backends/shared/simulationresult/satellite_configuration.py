@@ -91,7 +91,10 @@ def _to_py_obc_mode(m):
 
 
 def _to_py_obc(obc):
-    from GenADCS.backends.python.hardware.OBC_subsystem.fdir import AngularRateMonitor, FDIR
+    from GenADCS.backends.python.hardware.OBC_subsystem.fdir import (
+        ACEMonitor, AngularRateMonitor, CovarianceMonitor, FDIR,
+        WheelSaturationMonitor,
+    )
     from GenADCS.backends.python.hardware.OBC_subsystem.obc_subsystem import OBCSubsystem
     from GenADCS.backends.python.hardware.OBC_subsystem.state_machine import (
         After, Completion, FDIRTriggered, InFOV, StateMachine, Telecommand, Transition,
@@ -143,10 +146,28 @@ def _to_py_obc(obc):
     fdir = getattr(obc, "fdir", None)
     py_fdir = None
     if fdir is not None:
-        mons = [
-            AngularRateMonitor(m.max_rate, m.name, getattr(m, "target_mode", None))
-            for m in fdir.monitors
-        ]
+        mons = []
+        for m in fdir.monitors:
+            mname = type(m).__name__
+            target = getattr(m, "target_mode", None)
+            if mname == "AngularRateMonitor":
+                mons.append(AngularRateMonitor(m.max_rate, m.name, target))
+            elif mname == "WheelSaturationMonitor":
+                mons.append(WheelSaturationMonitor(m.max_fraction, m.name, target))
+            elif mname == "ACEMonitor":
+                mons.append(
+                    ACEMonitor(
+                        m.max_ace,
+                        m.name,
+                        target,
+                        getattr(m, "duration", 0.0),
+                        getattr(m, "modes", None),
+                    )
+                )
+            elif mname == "CovarianceMonitor":
+                mons.append(CovarianceMonitor(m.max_trace, m.name, target))
+            else:
+                raise ValueError(f"unsupported FDIR monitor: {mname}")
         py_fdir = FDIR(mons, fdir.safe_mode)
 
     return OBCSubsystem(

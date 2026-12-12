@@ -93,6 +93,9 @@ struct OBCRuntime {
   std::vector<std::vector<std::int8_t>> state_rw_mask;
   std::vector<std::vector<std::int8_t>> state_mtq_mask;
   std::vector<std::vector<std::int8_t>> state_thruster_mask;
+  // Top-level mode index per OBC state; submodes of one mode share a root so a
+  // HoldFor timer survives a submode switch inside the same parent mode:
+  std::vector<int> state_root;
   std::vector<std::vector<std::int8_t>> tc_trans_sensor_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_rw_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_mtq_mask;
@@ -109,6 +112,12 @@ struct OBCRuntime {
   std::vector<int> fdir_monitor_kinds;
   std::vector<double> fdir_monitor_thresholds;
   std::vector<int> fdir_monitor_targets;
+  // Per-monitor ACE debounce (seconds, 0 = trip immediately) and the work slot
+  // holding "above threshold since" (-1 when no debounce timer is needed):
+  std::vector<double> fdir_monitor_durations;
+  std::vector<int> fdir_monitor_ace_slot;
+  // Per (monitor, state) scope: true while the monitor is evaluated in that state:
+  std::vector<std::vector<bool>> fdir_monitor_scope;
 
   // CSR-indexed FDIRTriggered transitions per state:
   std::vector<int> fdir_trans_start;

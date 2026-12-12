@@ -101,6 +101,9 @@ pub struct OBCRuntime {
     pub state_rw_mask: Vec<Vec<i8>>,
     pub state_mtq_mask: Vec<Vec<i8>>,
     pub state_thruster_mask: Vec<Vec<i8>>,
+    /// Top-level mode index per OBC state; submodes of one mode share a root so
+    /// a HoldFor timer survives a submode switch inside the same parent mode.
+    pub state_root: Vec<usize>,
     pub tc_trans_sensor_mask: Vec<Vec<i8>>,
     pub tc_trans_rw_mask: Vec<Vec<i8>>,
     pub tc_trans_mtq_mask: Vec<Vec<i8>>,
@@ -113,6 +116,12 @@ pub struct OBCRuntime {
     pub fdir_monitor_kinds: Vec<i64>,
     pub fdir_monitor_thresholds: Vec<f64>,
     pub fdir_monitor_targets: Vec<usize>,
+    /// Per-monitor ACE debounce (seconds, 0 = trip immediately) and the work
+    /// slot holding "above threshold since" (-1 when no debounce timer needed).
+    pub fdir_monitor_durations: Vec<f64>,
+    pub fdir_monitor_ace_slot: Vec<i64>,
+    /// Per (monitor, state) scope: true while the monitor is evaluated there.
+    pub fdir_monitor_scope: Vec<Vec<bool>>,
     pub fdir_trans_start: Vec<usize>,
     pub fdir_trans_end: Vec<usize>,
     pub fdir_trans_monitor: Vec<i64>,
@@ -165,6 +174,7 @@ fn disabled_runtime() -> OBCRuntime {
         state_rw_mask: Vec::new(),
         state_mtq_mask: Vec::new(),
         state_thruster_mask: Vec::new(),
+        state_root: Vec::new(),
         tc_trans_sensor_mask: Vec::new(),
         tc_trans_rw_mask: Vec::new(),
         tc_trans_mtq_mask: Vec::new(),
@@ -177,6 +187,9 @@ fn disabled_runtime() -> OBCRuntime {
         fdir_monitor_kinds: Vec::new(),
         fdir_monitor_thresholds: Vec::new(),
         fdir_monitor_targets: Vec::new(),
+        fdir_monitor_durations: Vec::new(),
+        fdir_monitor_ace_slot: Vec::new(),
+        fdir_monitor_scope: Vec::new(),
         fdir_trans_start: Vec::new(),
         fdir_trans_end: Vec::new(),
         fdir_trans_monitor: Vec::new(),
@@ -346,17 +359,20 @@ pub fn prepare_obc_with_rw_limits(
     let mut leaf_names = Vec::new();
     let mut leaf_modes: Vec<&Mode> = Vec::new();
     let mut leaf_parents: Vec<Option<&Mode>> = Vec::new();
-    for m in &sm.modes {
+    let mut leaf_roots: Vec<usize> = Vec::new();
+    for (root_idx, m) in sm.modes.iter().enumerate() {
         if !m.submodes.is_empty() {
             for sub in &m.submodes {
                 leaf_names.push(format!("{}.{}", m.name, sub.name));
                 leaf_modes.push(sub);
                 leaf_parents.push(Some(m));
+                leaf_roots.push(root_idx);
             }
         } else {
             leaf_names.push(m.name.clone());
             leaf_modes.push(m);
             leaf_parents.push(None);
+            leaf_roots.push(root_idx);
         }
     }
 
@@ -991,13 +1007,22 @@ pub fn prepare_obc_with_rw_limits(
         fdir_monitor_kinds,
         fdir_monitor_thresholds,
         fdir_monitor_targets,
+        fdir_monitor_durations,
+        fdir_monitor_ace_slot,
+        fdir_monitor_scope,
     ) = if let Some(ref fdir) = obc.fdir {
         if !fdir.monitor_specs.is_empty() {
             let safe_s = resolve_target(&fdir.safe_mode, &modes_by_name, &leaf_ids)?;
-            let mut kinds = Vec::with_capacity(fdir.monitor_specs.len());
-            let mut thresholds = Vec::with_capacity(fdir.monitor_specs.len());
-            let mut targets = Vec::with_capacity(fdir.monitor_specs.len());
-            for spec in &fdir.monitor_specs {
+            let n_mon = fdir.monitor_specs.len();
+            let mut kinds = Vec::with_capacity(n_mon);
+            let mut thresholds = Vec::with_capacity(n_mon);
+            let mut targets = Vec::with_capacity(n_mon);
+            let mut durations = vec![0.0f64; n_mon];
+            let mut ace_slot = vec![-1i64; n_mon];
+            let mut scope = vec![vec![true; leaf_names.len()]; n_mon];
+            let ace_timer_base = OBC_WORK_BASE + cctx.n_hold_timers;
+            let mut n_ace_timers = 0usize;
+            for (i, spec) in fdir.monitor_specs.iter().enumerate() {
                 let (kind, thresh, tm) = match spec {
                     FdirMonitorSpec::AngularRate(m) => {
                         (FDIR_ANGULAR_RATE, m.max_rate, m.target_mode.as_ref())
@@ -1007,6 +1032,22 @@ pub fn prepare_obc_with_rw_limits(
                     }
                     FdirMonitorSpec::ACE(m) => {
                         cctx.has_ace_cond = true;
+                        durations[i] = m.duration;
+                        if m.duration > 0.0 {
+                            ace_slot[i] = (ace_timer_base + n_ace_timers) as i64;
+                            n_ace_timers += 1;
+                        }
+                        if let Some(ref allowed) = m.modes {
+                            for idx in 0..leaf_names.len() {
+                                let in_scope = allowed.iter().any(|a| {
+                                    let a: &str = a.as_str();
+                                    a == leaf_names[idx].as_str()
+                                        || a == leaf_modes[idx].name.as_str()
+                                        || a == sm.modes[leaf_roots[idx]].name.as_str()
+                                });
+                                scope[i][idx] = in_scope;
+                            }
+                        }
                         (FDIR_ACE, m.max_ace, m.target_mode.as_ref())
                     }
                     FdirMonitorSpec::Covariance(m) => {
@@ -1021,12 +1062,39 @@ pub fn prepare_obc_with_rw_limits(
                 };
                 targets.push(tgt);
             }
-            (true, safe_s, kinds, thresholds, targets)
+            (
+                true,
+                safe_s,
+                kinds,
+                thresholds,
+                targets,
+                durations,
+                ace_slot,
+                scope,
+            )
         } else {
-            (false, 0, Vec::new(), Vec::new(), Vec::new())
+            (
+                false,
+                0,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
         }
     } else {
-        (false, 0, Vec::new(), Vec::new(), Vec::new())
+        (
+            false,
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     };
 
     Ok(OBCRuntime {
@@ -1053,6 +1121,7 @@ pub fn prepare_obc_with_rw_limits(
         state_rw_mask,
         state_mtq_mask,
         state_thruster_mask,
+        state_root: leaf_roots,
         tc_trans_sensor_mask,
         tc_trans_rw_mask,
         tc_trans_mtq_mask,
@@ -1065,6 +1134,9 @@ pub fn prepare_obc_with_rw_limits(
         fdir_monitor_kinds,
         fdir_monitor_thresholds,
         fdir_monitor_targets,
+        fdir_monitor_durations,
+        fdir_monitor_ace_slot,
+        fdir_monitor_scope,
         fdir_trans_start,
         fdir_trans_end,
         fdir_trans_monitor,
@@ -1099,7 +1171,8 @@ pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
     } else {
         f64::INFINITY
     };
-    let mut work = vec![-1.0; OBC_WORK_BASE + runtime.n_hold_timers];
+    let n_ace = runtime.fdir_monitor_ace_slot.iter().filter(|&&s| s >= 0).count();
+    let mut work = vec![-1.0; OBC_WORK_BASE + runtime.n_hold_timers + n_ace];
     work[0] = runtime.initial_state as f64;
     work[1] = 0.0;
     work[2] = auto_t;
@@ -1117,6 +1190,7 @@ fn enter_state(
     work: &mut [f64],
     goal_override: i64,
 ) -> (usize, i64, i64) {
+    let same_root = obc.state_root[work[0] as usize] == obc.state_root[target];
     work[0] = target as f64;
     let dur = obc.state_duration[target];
     work[2] = if dur > 0.0 {
@@ -1126,8 +1200,13 @@ fn enter_state(
     };
     work[4] = elapsed_s;
     work[5] = elapsed_s;
-    for slot in work.iter_mut().skip(OBC_WORK_BASE) {
-        *slot = -1.0;
+    // A HoldFor timer belongs to the transition's source mode path, so it keeps
+    // counting across a submode switch inside the same parent mode and only
+    // resets when the top-level mode changes.
+    if !same_root {
+        for slot in work.iter_mut().skip(OBC_WORK_BASE) {
+            *slot = -1.0;
+        }
     }
     let adcs_m = obc.state_adcs_mode[target];
     let adcs_g = if goal_override >= 0 {
@@ -1423,7 +1502,33 @@ pub fn step_obc_core(
                     }
                     hit
                 }
-                FDIR_ACE => ace_rad.is_finite() && ace_rad > limit,
+                FDIR_ACE => {
+                    let ace_slot = obc.fdir_monitor_ace_slot[i];
+                    if !obc.fdir_monitor_scope[i][state] {
+                        if ace_slot >= 0 {
+                            work[ace_slot as usize] = -1.0;
+                        }
+                        false
+                    } else {
+                        let above = ace_rad.is_finite() && ace_rad > limit;
+                        if ace_slot >= 0 {
+                            // Debounce: the error must stay above the limit for
+                            // the monitor duration before commanding the target.
+                            if above {
+                                if work[ace_slot as usize] < 0.0 {
+                                    work[ace_slot as usize] = elapsed_s;
+                                }
+                                (elapsed_s - work[ace_slot as usize])
+                                    >= obc.fdir_monitor_durations[i]
+                            } else {
+                                work[ace_slot as usize] = -1.0;
+                                false
+                            }
+                        } else {
+                            above
+                        }
+                    }
+                }
                 FDIR_COV => cov_trace.is_finite() && cov_trace > limit,
                 _ => false,
             };
@@ -1558,46 +1663,56 @@ pub fn step_obc_core(
         }
     }
 
-    if entered_state < 0 {
+    // General boolean/threshold condition transitions. These are evaluated
+    // even on the tick a state was entered so a HoldFor timer starts at entry;
+    // the transition itself only fires when the state was not entered this tick.
+    {
         let c_start = obc.cond_trans_start[state];
         let c_end = obc.cond_trans_end[state];
         if c_start < c_end {
-        let enter_t = work[5];
-        for k in c_start..c_end {
-            if eval_cond_rpn(
-                obc.cond_trans_op_start[k],
-                obc.cond_trans_op_end[k],
-                y,
-                elapsed_s,
-                epoch_jd,
-                obc,
-                work,
-                enter_t,
-                ace_rad,
-                cov_trace,
-                in_eclipse,
-                rate_err,
-                sun_pos,
-                est_valid,
-            ) {
-                let cond_target = obc.cond_trans_target[k];
-                if cond_target != state {
-                    work[3] = 0.0;
+            let enter_t = work[5];
+            for k in c_start..c_end {
+                if eval_cond_rpn(
+                    obc.cond_trans_op_start[k],
+                    obc.cond_trans_op_end[k],
+                    y,
+                    elapsed_s,
+                    epoch_jd,
+                    obc,
+                    work,
+                    enter_t,
+                    ace_rad,
+                    cov_trace,
+                    in_eclipse,
+                    rate_err,
+                    sun_pos,
+                    est_valid,
+                ) {
+                    if entered_state < 0 {
+                        let cond_target = obc.cond_trans_target[k];
+                        if cond_target != state {
+                            work[3] = 0.0;
+                        }
+                        let (st, cm, cg) = enter_state(
+                            cond_target,
+                            elapsed_s,
+                            obc,
+                            work,
+                            obc.cond_trans_goal[k],
+                        );
+                        state = st;
+                        entered_state = st as i64;
+                        if cm >= 0 {
+                            cmd_mode = cm;
+                        }
+                        if cg >= 0 {
+                            cmd_goal = cg;
+                        }
+                        return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
+                    }
                 }
-                let (st, cm, cg) =
-                    enter_state(cond_target, elapsed_s, obc, work, obc.cond_trans_goal[k]);
-                state = st;
-                entered_state = st as i64;
-                if cm >= 0 {
-                    cmd_mode = cm;
-                }
-                if cg >= 0 {
-                    cmd_goal = cg;
-                }
-                return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
             }
         }
-    }
     }
 
     (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx)

@@ -110,6 +110,76 @@ void test_hold_for_resets_on_dip_and_fires_after_duration() {
   CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
 }
 
+void test_hold_for_starts_timer_at_entry_tick() {
+  auto sm = std::make_shared<StateMachine>(
+      "init",
+      std::vector<Mode>{Mode("init"), Mode("detumble"), Mode("nominal")},
+      std::vector<Transition>{
+          Transition("init", "detumble", std::make_shared<Telecommand>("GO")),
+          Transition("detumble", "nominal",
+                     std::make_shared<HoldFor>(
+                         std::make_shared<RateBelow>(0.05), 5.0))},
+      std::vector<TimelineEntry>{std::make_tuple(0.0, std::string("GO"), nullptr)});
+  OBCSubsystem obc(sm);
+  const OBCRuntime rt = prepare_obc(&obc);
+  auto work = init_obc_work(rt);
+
+  const Eigen::VectorXd low_rate =
+      make_state(Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d(0.01, 0.0, 0.0));
+
+  // The telecommand enters detumble at t=0, so the HoldFor timer must start
+  // on the entry tick and nominal must fire at exactly t=5.0.
+  auto [st, cm, cg] = step_obc(low_rate, 0.0, kEpochJd, 0.5, rt, work);
+  (void)cm;
+  (void)cg;
+  CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "detumble");
+
+  std::tie(st, cm, cg) = step_obc(low_rate, 4.5, kEpochJd, 0.5, rt, work);
+  CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "detumble");
+
+  std::tie(st, cm, cg) = step_obc(low_rate, 5.0, kEpochJd, 0.5, rt, work);
+  CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
+}
+
+void test_hold_for_survives_submode_switch() {
+  auto sm = std::make_shared<StateMachine>(
+      "nominal.sun",
+      std::vector<Mode>{
+          Mode("nominal",
+               std::vector<Mode>{Mode("sun"), Mode("downlink")}),
+          Mode("safe")},
+      std::vector<Transition>{
+          Transition("nominal.sun", "nominal.downlink",
+                     std::make_shared<Telecommand>("SWITCH")),
+          Transition("nominal.*", "safe",
+                     std::make_shared<HoldFor>(
+                         std::make_shared<RateBelow>(0.05), 5.0))},
+      std::vector<TimelineEntry>{
+          std::make_tuple(2.0, std::string("SWITCH"), nullptr)});
+  OBCSubsystem obc(sm);
+  const OBCRuntime rt = prepare_obc(&obc);
+  auto work = init_obc_work(rt);
+
+  const Eigen::VectorXd low_rate =
+      make_state(Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d(0.01, 0.0, 0.0));
+
+  // The timer starts at t=0 in nominal.sun, survives the submode switch at
+  // t=2.0 (same parent mode), and safe fires at exactly t=5.0.
+  auto [st, cm, cg] = step_obc(low_rate, 0.0, kEpochJd, 0.5, rt, work);
+  (void)cm;
+  (void)cg;
+  CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal.sun");
+
+  std::tie(st, cm, cg) = step_obc(low_rate, 2.0, kEpochJd, 0.5, rt, work);
+  CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal.downlink");
+
+  std::tie(st, cm, cg) = step_obc(low_rate, 4.0, kEpochJd, 0.5, rt, work);
+  CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal.downlink");
+
+  std::tie(st, cm, cg) = step_obc(low_rate, 5.0, kEpochJd, 0.5, rt, work);
+  CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "safe");
+}
+
 void test_mission_time_after() {
   auto sm = std::make_shared<StateMachine>(
       "boot", std::vector<Mode>{Mode("boot"), Mode("ops")},
@@ -380,11 +450,116 @@ void test_new_fdir_monitors() {
   }
 }
 
+void test_ace_monitor_debounce_and_scope() {
+  // Debounce: 5 s of continuous exceedance trips; a dip restarts the window.
+  {
+    auto sm = std::make_shared<StateMachine>(
+        "nominal",
+        std::vector<Mode>{Mode("nominal"), Mode("safe_mode")},
+        std::vector<Transition>{Transition(
+            "nominal", "safe_mode", std::make_shared<FDIRTriggered>("ace"))});
+    auto fdir = std::make_shared<FDIR>(
+        std::vector<std::shared_ptr<FDIRMonitor>>{
+            std::make_shared<ACEMonitor>(0.1, "ace", std::nullopt, 5.0)},
+        "safe_mode");
+    const OBCSubsystem obc(sm, fdir);
+    const OBCRuntime rt = prepare_obc(&obc);
+    auto work = init_obc_work(rt);
+    int st = 0;
+    std::tie(st, std::ignore, std::ignore, std::ignore, std::ignore) =
+        step_obc_core(make_state(), 0.0, kEpochJd, 1.0, rt, work, 0.2);
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
+    std::tie(st, std::ignore, std::ignore, std::ignore, std::ignore) =
+        step_obc_core(make_state(), 3.0, kEpochJd, 1.0, rt, work, 0.2);
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
+    std::tie(st, std::ignore, std::ignore, std::ignore, std::ignore) =
+        step_obc_core(make_state(), 3.5, kEpochJd, 1.0, rt, work, 0.05);
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
+    std::tie(st, std::ignore, std::ignore, std::ignore, std::ignore) =
+        step_obc_core(make_state(), 4.0, kEpochJd, 1.0, rt, work, 0.2);
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
+    std::tie(st, std::ignore, std::ignore, std::ignore, std::ignore) =
+        step_obc_core(make_state(), 8.0, kEpochJd, 1.0, rt, work, 0.2);
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "nominal");
+    std::tie(st, std::ignore, std::ignore, std::ignore, std::ignore) =
+        step_obc_core(make_state(), 9.0, kEpochJd, 1.0, rt, work, 0.2);
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "safe_mode");
+  }
+
+  // Scope: inert outside the listed mode, active inside it.
+  {
+    auto sm = std::make_shared<StateMachine>(
+        "slew",
+        std::vector<Mode>{Mode("slew"), Mode("point"), Mode("safe_mode")},
+        std::vector<Transition>{Transition(
+            "slew", "safe_mode", std::make_shared<FDIRTriggered>("ace"))});
+    auto fdir = std::make_shared<FDIR>(
+        std::vector<std::shared_ptr<FDIRMonitor>>{
+            std::make_shared<ACEMonitor>(
+                0.1, "ace", std::nullopt, 0.0,
+                std::vector<std::string>{"point"})},
+        "safe_mode");
+    const OBCSubsystem obc(sm, fdir);
+    const OBCRuntime rt = prepare_obc(&obc);
+    auto work = init_obc_work(rt);
+    const auto [st, cm, cg, ent, ftc] =
+        step_obc_core(make_state(), 0.0, kEpochJd, 1.0, rt, work, 0.2);
+    (void)cm;
+    (void)cg;
+    (void)ent;
+    (void)ftc;
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "slew");
+  }
+  {
+    auto sm = std::make_shared<StateMachine>(
+        "point",
+        std::vector<Mode>{Mode("slew"), Mode("point"), Mode("safe_mode")},
+        std::vector<Transition>{Transition(
+            "point", "safe_mode", std::make_shared<FDIRTriggered>("ace"))});
+    auto fdir = std::make_shared<FDIR>(
+        std::vector<std::shared_ptr<FDIRMonitor>>{
+            std::make_shared<ACEMonitor>(
+                0.1, "ace", std::nullopt, 0.0,
+                std::vector<std::string>{"point"})},
+        "safe_mode");
+    const OBCSubsystem obc(sm, fdir);
+    const OBCRuntime rt = prepare_obc(&obc);
+    auto work = init_obc_work(rt);
+    const auto [st, cm, cg, ent, ftc] =
+        step_obc_core(make_state(), 0.0, kEpochJd, 1.0, rt, work, 0.2);
+    (void)cm;
+    (void)cg;
+    (void)ent;
+    (void)ftc;
+    CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "safe_mode");
+  }
+
+  // Validation: negative duration and empty modes are rejected.
+  {
+    bool threw = false;
+    try {
+      ACEMonitor(0.1, "ace", std::nullopt, -1.0);
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try {
+      ACEMonitor(0.1, "ace", std::nullopt, 0.0, std::vector<std::string>{});
+    } catch (const std::invalid_argument &) {
+      threw = true;
+    }
+    CHECK(threw);
+  }
+}
+
 } // namespace
 
 int main() {
   test_validation_errors();
   test_hold_for_resets_on_dip_and_fires_after_duration();
+  test_hold_for_starts_timer_at_entry_tick();
+  test_hold_for_survives_submode_switch();
   test_mission_time_after();
   test_ground_station_elevation_above_and_invert();
   test_sun_angle_below_and_above();
@@ -392,5 +567,6 @@ int main() {
   test_wheel_saturation_below_and_above();
   test_rate_error_and_estimator_valid();
   test_new_fdir_monitors();
+  test_ace_monitor_debounce_and_scope();
   return 0;
 }

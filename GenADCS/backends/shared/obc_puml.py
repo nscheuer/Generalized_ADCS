@@ -35,7 +35,8 @@ def format_trigger(trigger: Any) -> str:
     if name in ("SunAngleBelow", "SunAngleAbove"):
         deg = trigger.max_deg if name == "SunAngleBelow" else trigger.min_deg
         op = "<" if name == "SunAngleBelow" else ">"
-        return f"SunAngle {op} {deg:g}deg"
+        b = trigger.boresight
+        return f"SunAngle({b[0]:g}, {b[1]:g}, {b[2]:g}) {op} {deg:g}deg"
     if name in ("AltitudeBelow", "AltitudeAbove"):
         op = "<" if name == "AltitudeBelow" else ">"
         return f"Alt {op} {trigger.alt_m:g}m"

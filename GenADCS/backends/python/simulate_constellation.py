@@ -395,6 +395,7 @@ def simulate_constellation(
             mtq_en,
             base_w_max,
             base_m_max,
+            rt,
         ) = prepare_control_loop(sat, rt, wheel_torque_limits, bus_inertia)
 
         (

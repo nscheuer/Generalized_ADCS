@@ -78,11 +78,18 @@ impl FDIRMonitor for WheelSaturationMonitor {
 }
 
 /// Trigger an FDIR fault when Attitude Control Error exceeds `max_ace` (rad).
+///
+/// `duration` debounces the fault: the error must stay above `max_ace`
+/// continuously for at least `duration` seconds before the monitor trips, so a
+/// normal slew does not command safe mode. `modes` restricts the monitor to the
+/// listed OBC modes; `None` evaluates it in every mode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ACEMonitor {
     pub max_ace: f64,
     pub name: String,
     pub target_mode: Option<String>,
+    pub duration: f64,
+    pub modes: Option<Vec<String>>,
 }
 
 impl ACEMonitor {
@@ -91,6 +98,16 @@ impl ACEMonitor {
         name: Option<String>,
         target_mode: Option<String>,
     ) -> Result<Self, String> {
+        Self::with_scope(max_ace, name, target_mode, 0.0, None)
+    }
+
+    pub fn with_scope(
+        max_ace: f64,
+        name: Option<String>,
+        target_mode: Option<String>,
+        duration: f64,
+        modes: Option<Vec<String>>,
+    ) -> Result<Self, String> {
         if !max_ace.is_finite() || max_ace <= 0.0 {
             return Err("max_ace must be finite and positive rad".into());
         }
@@ -98,10 +115,20 @@ impl ACEMonitor {
         if name.is_empty() {
             return Err("monitor name must be nonempty".into());
         }
+        if !duration.is_finite() || duration < 0.0 {
+            return Err("duration must be finite and nonnegative seconds".into());
+        }
+        if let Some(ref m) = modes {
+            if m.is_empty() || m.iter().any(|s| s.is_empty()) {
+                return Err("modes must be a nonempty list of mode names".into());
+            }
+        }
         Ok(Self {
             max_ace,
             name,
             target_mode,
+            duration,
+            modes,
         })
     }
 }
