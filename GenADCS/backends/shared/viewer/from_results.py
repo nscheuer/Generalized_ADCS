@@ -5,6 +5,7 @@ from __future__ import annotations
 import platform
 import re
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -14,7 +15,10 @@ from GenADCS.backends.python.environment.ephemeris import DE421
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
-from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.python.helpers.math.time.conversions import (
+    utc_jd_to_tdb_jd,
+    utc_jd_to_tt_jd,
+)
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.viewer.derive import derive_environment
 from GenADCS.backends.shared.viewer.fov import sensor_fov
@@ -87,6 +91,13 @@ def manifest_metadata(ephem: Any) -> Dict[str, Any]:
         "bodies": {"sun_radius_km": 695700.0, "moon_radius_km": 1737.4},
         "shadow_model": "conical (Montenbruck & Gill 3.4.2), occulter radius R_e_sim_km",
     }
+
+
+def _epoch_iso_utc(utc_jd: float) -> str:
+    """A UTC Julian date as ISO-8601 with milliseconds, e.g. ``2026-03-14T23:59:00.000Z``."""
+    milliseconds = round((float(utc_jd) - 2451545.0) * 86_400_000.0)
+    moment = datetime(2000, 1, 1, 12, tzinfo=timezone.utc) + timedelta(milliseconds=milliseconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
 def _quat_conjugate(q: np.ndarray) -> np.ndarray:
@@ -531,8 +542,10 @@ def results_to_vizlog(
     channels = [channel_spec("t_s")] + [specs[n] for n in ordered]
     names = {c.name for c in channels}
 
+    # The simulation epoch is a UTC Julian date. The manifest stores the same
+    # instant twice: as a TT Julian date and as an ISO-8601 UTC string.
     epoch_jd = float(sim.epoch_jd)
-    epoch_iso = f"JD {epoch_jd:.6f}"
+    epoch_iso = _epoch_iso_utc(epoch_jd)
     scene = build_scene(first_sat, model=model)
     sat_scenes: Dict[str, Any] = {}
     if len(sat_items) > 1:
@@ -583,7 +596,7 @@ def results_to_vizlog(
     with VizLogWriter(
         path,
         channels,
-        epoch_jd_tt=epoch_jd,
+        epoch_jd_tt=float(utc_jd_to_tt_jd(epoch_jd)),
         epoch_iso_utc=epoch_iso,
         scene=scene,
         metadata=metadata,
