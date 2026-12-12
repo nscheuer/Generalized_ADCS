@@ -167,8 +167,12 @@ def test_mixed_switching_matches_across_backends(reset_fine: bool) -> None:
         # known parity issue outside the switch); compare C++ up to the reset.
         rows = slice(0, 4) if (name == "C" and reset_fine) else slice(None)
         other = results[name]
+        # The reset filter is tens of degrees from the truth on its first
+        # updates, where a last-bit difference between backends grows: Rust
+        # and Python agree to 1e-8 rad on arm64 and 1e-6 rad on x86-64.
+        tolerance = 1e-5 if reset_fine else 1e-7
         for q_b, q_py in zip(other["estimated_attitude"][rows], python["estimated_attitude"][rows]):
-            assert _error_rad(q_b, q_py) < 1e-7, name
+            assert _error_rad(q_b, q_py) < tolerance, name
         np.testing.assert_allclose(
             other["estimated_covariance"][rows],
             python["estimated_covariance"][rows],
