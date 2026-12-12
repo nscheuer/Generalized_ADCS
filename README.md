@@ -113,7 +113,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     </td>
     <td valign="top">
       <b>Add your own models</b><br>
-      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests check that the C++ and Rust backends match Python.<br>
+      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
     </td>
   </tr>
