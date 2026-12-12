@@ -189,6 +189,6 @@ See the [contributing guide](https://nscheuer.github.io/Generalized_ADCS/contrib
 
 ## License
 
-Generalized ADCS was created by **Niclas Scheuer**, **Patrick McKeen** and **William Goldman**, and is released under the [MIT License](LICENSE).
+Generalized ADCS was created by **Niclas Scheuer**, **Patrick McKeen** and **William Goldman**, and is released under the [MIT License](LICENSE). The bundled CHAOS-8.7, IGRF-14 and DE421 data files keep their own terms and credits, listed in [NOTICE](NOTICE).
 
 <sub>Generalized ADCS and its results are provided for research and development only. They do not guarantee mission success, flight readiness or performance in any application. Validate all software, models and results independently before use.</sub>

@@ -1,0 +1,65 @@
+Generalized ADCS (GenADCS): third-party data notice
+====================================================
+
+The source code of Generalized ADCS is released under the MIT License; see
+the LICENSE file.
+
+The package also contains the data files listed below. They were produced by
+other people and are NOT covered by the MIT License. Each one stays under its
+own terms, given here with the credit its source asks for. The files live in
+GenADCS/kernels/environment/. The Python and C++ backends read them from
+there, and the Rust backend compiles the two geomagnetic models into its
+extension modules.
+
+
+1. CHAOS-8.7 geomagnetic field model
+
+   Files:    magnetic_field_model/chaos8/CHAOS-8.7_core.shc
+             magnetic_field_model/chaos8/CHAOS-8.7_static.shc
+   Creators: Clemens Kloss, Christopher C. Finlay, Nils Olsen,
+             Lars Tøffner-Clausen, Nicolas Gillet, Alexander Grayver
+   Title:    "CHAOS-8 geomagnetic field model", version 8.7, Zenodo (2026)
+   Source:   https://doi.org/10.5281/zenodo.22959079
+   Licence:  Creative Commons Attribution 4.0 International (CC BY 4.0)
+             https://creativecommons.org/licenses/by/4.0/
+   Changes:  none. Both files are identical to the files of the Zenodo record.
+   Paper:    C. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet
+             and A. Grayver, "The CHAOS-8 geomagnetic field model",
+             Earth, Planets and Space (2026).
+             https://doi.org/10.1186/s40623-025-02352-0
+
+
+2. IGRF-14, International Geomagnetic Reference Field, 14th generation
+
+   File:     magnetic_field_model/igrf14/IGRF14.shc
+   Creator:  International Association of Geomagnetism and Aeronomy (IAGA)
+   Title:    "IGRF-14", Zenodo (2024)
+   Source:   https://doi.org/10.5281/zenodo.14218973
+             (all versions: https://doi.org/10.5281/zenodo.14012302)
+   Licence:  Creative Commons Attribution 4.0 International (CC BY 4.0)
+             https://creativecommons.org/licenses/by/4.0/
+   Changes:  none. The file is identical to the file of the Zenodo record.
+   Paper:    C. D. Beggan, C. Kloss, P. Amblard et al., "International
+             Geomagnetic Reference Field: the fourteenth generation",
+             Earth, Planets and Space 78, 127 (2026).
+             https://doi.org/10.1186/s40623-025-02360-0
+
+
+3. JPL planetary and lunar ephemeris DE421
+
+   File:     ephemeris/de421/de421.bsp
+   Producer: William M. Folkner, Solar System Dynamics Group, Jet Propulsion
+             Laboratory, California Institute of Technology (created
+             February 2008). Distributed as a SPICE kernel by NASA's
+             Navigation and Ancillary Information Facility (NAIF).
+   Source:   https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/a_old_versions/
+   Terms:    DE421 carries no Creative Commons or other named licence. The
+             NAIF rules (https://naif.jpl.nasa.gov/naif/rules.html) say that
+             SPICE kernels on the NAIF server "may be downloaded and used by
+             anyone", that redistribution "is permitted as long as they have
+             not been modified", and that acknowledgement of the teams that
+             provided the data "is encouraged".
+   Changes:  none made by this project.
+   Paper:    W. M. Folkner, J. G. Williams and D. H. Boggs, "The Planetary
+             and Lunar Ephemeris DE 421", IPN Progress Report 42-178 (2009).
+             https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf
