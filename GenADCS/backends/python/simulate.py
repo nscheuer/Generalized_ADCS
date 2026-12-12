@@ -234,44 +234,17 @@ def simulate(
         else []
     )
     if satellite.adcs.estimator is not None or _mode_estimators:
-        from .hardware.ADCS_subsystem.estimator.attitude_estimator import (
-            AugmentedAttitudeMEKF,
-            AugmentedAttitudeSRUKF,
-            AugmentedAttitudeUKF,
-        )
+        from .hardware.ADCS_subsystem.estimator.runtime import build_estimator_table
 
-        augmented_types = (
-            AugmentedAttitudeMEKF,
-            AugmentedAttitudeUKF,
-            AugmentedAttitudeSRUKF,
-        )
         estimates = integration[4]
-        # Augmented states need the subsystem estimator's own metadata; a
-        # mode-selected estimator shares one covariance size with the whole
-        # runtime table, which excludes augmented kinds whenever the
-        # subsystem estimator is absent.
-        is_augmented = (
-            satellite.adcs.estimator is not None
-            and isinstance(satellite.adcs.estimator, augmented_types)
-        )
-        if is_augmented:
-            _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
-                satellite.adcs.sensors, satellite.geometry.inertia
-            )
-            n_aug = int(aug_meta[7])
-            cov_start = 96 + n_aug
-            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
-        else:
-            # The 7x7 EKF covariance does not fit before the diagnostics at
-            # column 43, so the propagators store it after them. Mode-selected
-            # estimators without a subsystem estimator share one 6x6 layout.
-            cov_size = (
-                satellite.adcs.estimator.covariance.size
-                if satellite.adcs.estimator is not None
-                else 36
-            )
-            cov_start = 96 if cov_size > 36 else 7
-            cov_stop = cov_start + cov_size
+        # One layout for every estimator of the run (subsystem and modes):
+        # the covariance columns fit the largest one, the augmented columns
+        # the shared augmented layout.
+        est_table, _ = build_estimator_table(satellite.adcs, satellite.geometry.inertia)
+        cov_start, cov_width = est_table.record_layout()
+        cov_stop = cov_start + cov_width
+        aug_meta = est_table.augmented_meta()
+        is_augmented = aug_meta is not None
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),

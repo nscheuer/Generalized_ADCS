@@ -28,10 +28,18 @@ from .augmented_attitude_ukf import (
     step_augmented_ukf,
 )
 from .base import AttitudeEstimator
+from .handoff import (
+    AttitudeEstimate,
+    EstimateHandoffReport,
+    estimate_layout,
+    export_estimate_arrays,
+    import_estimate_arrays,
+)
 
 __all__ = [
     "AttitudeBatchedUKF",
     "AttitudeEKF",
+    "AttitudeEstimate",
     "AttitudeEstimator",
     "AttitudeQUEST",
     "AttitudeTRIAD",
@@ -41,10 +49,14 @@ __all__ = [
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeSRUKF",
     "AugmentedAttitudeUKF",
+    "EstimateHandoffReport",
     "correct",
     "correct_augmented",
     "correct_gyro",
     "correct_star_tracker",
+    "estimate_layout",
+    "export_estimate_arrays",
+    "import_estimate_arrays",
     "predict",
     "predict_augmented",
     "predict_augmented_srukf",

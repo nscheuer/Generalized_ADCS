@@ -46,10 +46,21 @@ such as safe mode. Each direction is weighted by its sensor's noise, and the
 Shuster-Oh covariance of the body-frame error is recorded (NaN on ticks
 without a solution). Attach them like any other
 estimator, or select them per state machine mode with
-`ADCSMode(name=..., estimator=AttitudeQUEST())` — a mode change hot-swaps the
-estimator at the next tick, preserving the live attitude and rate to warm-start
-the new estimator (unless `reset_estimator=True` is set on the mode). Every estimator in
-one runtime table must share a covariance size (6×6 for the six-state filters
-and the determinations), so augmented states and the 7×7 EKF cannot mix with
-them. Offline, `AttitudeQUEST.resolve` and `AttitudeTRIAD.resolve` return a
+`ADCSMode(name=..., estimator=AttitudeQUEST())` — a mode change switches the
+estimator on that tick and carries the live estimate into it through the named
+blocks of `handoff.py` (unless `reset_estimator=True` is set on the mode);
+blocks with a non-finite covariance, such as a determination without a
+solution, keep the new estimator's prior, and so does the rate block when
+leaving a determination (it has no rate covariance). Plain, EKF and augmented estimators
+can share one state machine. Offline, `AttitudeQUEST.resolve` and `AttitudeTRIAD.resolve` return a
 quaternion that warm-starts a recursive filter.
+
+`handoff.py` defines `AttitudeEstimate`, the exchange format between
+estimators: a quaternion plus named blocks (`attitude`, `rate`,
+`sensor_bias:<i>`, `inertia`, `residual_dipole`, `external_torque`) with one
+joint covariance. `estimator.export_estimate()` returns the configured
+estimate, and `estimator.import_estimate(estimate)` returns a copy started
+from it plus a report of the copied, kept and dropped blocks. The attitude
+block uses the MEKF left rotation-vector error; `AttitudeEKF` converts at the
+mean. The compiled kernels `export_estimate_arrays` and
+`import_estimate_arrays` apply the same rules to plain arrays.

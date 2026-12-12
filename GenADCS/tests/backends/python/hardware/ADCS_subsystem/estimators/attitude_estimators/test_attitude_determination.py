@@ -391,24 +391,22 @@ def test_estimator_table_registers_and_flattens():
     runtime = table.to_runtime()
     assert runtime.kinds.tolist() == [0, 9, 10, 1]
     assert runtime.quaternions.shape == (4, 4)
-    assert runtime.covariances.shape == (4, 6, 6)
+    assert runtime.covariances.shape == (4, 36)
+    assert runtime.p_dims.tolist() == [6, 6, 6, 6]
     assert runtime.psds.shape == (4, 3, 3)
     assert runtime.ukf_params.shape == (4, 4)
-    np.testing.assert_allclose(runtime.covariances[idx_mekf], np.eye(6) * 1e-4)
-    np.testing.assert_allclose(runtime.covariances[idx_quest], np.zeros((6, 6)))
+    np.testing.assert_allclose(runtime.covariances[idx_mekf], (np.eye(6) * 1e-4).ravel())
+    np.testing.assert_allclose(runtime.covariances[idx_quest], np.zeros(36))
     with pytest.raises(TypeError):
         table.register(object())
 
 
-def test_estimator_table_rejects_mixed_covariance_sizes():
+def test_estimator_table_takes_mixed_covariance_sizes():
+    # Each row keeps its own size; a switch carries the estimate across them.
     table = EstimatorTable()
-    with pytest.raises(ValueError):
-        table.register(AttitudeEKF(IDENTITY, np.zeros(3), np.eye(7) * 0.1, 1e-8))
-    # A 7x7 table takes the EKF but rejects six-state estimators.
-    table2 = EstimatorTable(covariance_size=7)
-    table2.register(AttitudeEKF(IDENTITY, np.zeros(3), np.eye(7) * 0.1, 1e-8))
-    with pytest.raises(ValueError):
-        table2.register(AttitudeQUEST())
+    table.register(AttitudeEKF(IDENTITY, np.zeros(3), np.eye(7) * 0.1, 1e-8))
+    table.register(AttitudeQUEST())
+    assert table.to_runtime().p_dims.tolist() == [6, 7, 6]
 
 
 # ---------------------------------------------------------------------------

@@ -24,18 +24,12 @@ from .propagation._control_loop import (
     step_ctrl,
 )
 from .hardware.ADCS_subsystem.estimator.runtime import (
-    prepare_augmented_estimator,
-    prepare_determination_weights,
-    prepare_estimator,
-    prepare_ukf_params,
-    update_augmented_estimator,
-    update_estimator,
+    new_estimator_work,
+    switch_estimator,
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     EXPECTED_READING_FLAG,
     SENSOR_NAMES,
-    attitude_references,
-    count_missing_expected_readings,
     expected_reading_width,
     prepare_sensor_errors,
     prepare_sensors,
@@ -46,9 +40,8 @@ from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
-    _estimator_actuator_state,
-    _estimator_references,
     _integrate_chunk,
+    estimator_tick,
     _prepare,
     _project_wheel_momentum,
     pack_state,
@@ -80,10 +73,8 @@ def _integrate_constellation_chunk(
     est_rts,
     est_inherits: np.ndarray,
     est_works,
-    estimate_qs,
-    estimate_ws,
-    estimate_ps,
-    acceleration_psds,
+    lives,
+    cov_starts: np.ndarray,
     estimates_all,
     estimator_flags: int,
     ctrl_rts,
@@ -109,11 +100,6 @@ def _integrate_constellation_chunk(
     ctrl_logs,
     cmd_wheel_logs,
     cmd_dipole_logs,
-    aug_states,
-    aug_psds,
-    aug_metas,
-    sensor_bias_maps,
-    nom_inertias,
     sensor_errorss,
 ) -> None:
     """Advance all satellites synchronously inside a single Numba loop."""
@@ -139,10 +125,8 @@ def _integrate_constellation_chunk(
                 est_rts[i],
                 int(est_inherits[i]),
                 est_works[i],
-                estimate_qs[i],
-                estimate_ws[i],
-                estimate_ps[i],
-                acceleration_psds[i],
+                lives[i],
+                int(cov_starts[i]),
                 estimates_all[i],
                 estimator_flags,
                 ctrl_rts[i],
@@ -168,11 +152,6 @@ def _integrate_constellation_chunk(
                 ctrl_logs[i],
                 cmd_wheel_logs[i],
                 cmd_dipole_logs[i],
-                aug_states[i],
-                aug_psds[i],
-                aug_metas[i],
-                sensor_bias_maps[i],
-                nom_inertias[i],
                 sensor_errorss[i],
             )
             ys[i][:] = y_next
@@ -337,7 +316,8 @@ def simulate_constellation(
     sensor_configs, cleans, readings = [], [], []
     seeds = np.zeros(n_sats, dtype=np.int64)
     est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
-    estimate_qs, estimate_ws, estimate_ps, acceleration_psds, estimates_all = [], [], [], [], []
+    lives, estimates_all, est_tables = [], [], []
+    cov_starts = np.zeros(n_sats, dtype=np.int64)
     ctrl_rts, adcs_sm_runtimes, obc_runtimes = [], [], []
     obc_works, adcs_works, ctrl_works = [], [], []
     default_ctrl_idxs = np.zeros(n_sats, dtype=np.int64)
@@ -347,7 +327,6 @@ def simulate_constellation(
     sm_scalars_all = []
     last_ff_torques, last_ff_qs, last_ff_ws, last_ref_torques = [], [], [], []
     sm_traces, ctrl_logs, cmd_wheel_logs, cmd_dipole_logs = [], [], [], []
-    aug_states, aug_psds, aug_metas, sensor_bias_maps, nom_inertias = [], [], [], [], []
     sensor_errorss = []
 
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
@@ -376,23 +355,6 @@ def simulate_constellation(
         sat_seed = int(validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF))
         seeds[i] = sat_seed
 
-        est_kind, est_q, est_w, est_p, acc_psd = prepare_estimator(sat.adcs.estimator)
-        aug_state, aug_psd, aug_meta, s_bias_map, nom_inertia = prepare_augmented_estimator(
-            sat.adcs.estimator, sat.adcs.sensors, rt.inertia
-        )
-        ukf_params = prepare_ukf_params(sat.adcs.estimator)
-        cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
-        estimates = np.full((s_rows, 96 + aug_state.size + cov_extra), np.nan)
-        if estimator_flags & EXPECTED_READING_FLAG:
-            # One more column per fine Sun or Earth sensor, after everything
-            # else, matching the single-satellite propagators.
-            estimates = np.hstack(
-                (
-                    estimates,
-                    np.full((s_rows, expected_reading_width(s_cfg)), np.nan),
-                )
-            )
-
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in sat.adcs.reaction_wheels], dtype=np.float64
         )
@@ -413,6 +375,7 @@ def simulate_constellation(
             base_m_max,
             est_rt,
             est_inherit,
+            est_table,
         ) = prepare_control_loop(sat, rt, wheel_torque_limits, bus_inertia)
         if sat.adcs.state_machine is not None and any(
             m.estimator is not None for m in sat.adcs.state_machine.modes
@@ -421,11 +384,28 @@ def simulate_constellation(
                 "per-mode estimator switching is not supported in constellation "
                 "simulations; give each satellite one subsystem estimator"
             )
-        # The t=0 update above already ran the subsystem estimator, so the
-        # chunk kernel must not reload the table row over it.
         est_rts.append(est_rt)
         est_inherits[i] = est_inherit
-        est_works.append(np.array([est_inherit], dtype=np.int64))
+        live = est_table.allocate_live()
+        cov_start, cov_width = est_table.record_layout()
+        cov_starts[i] = cov_start
+        estimates = np.full(
+            (s_rows, 96 + est_table.max_augmented_size + (cov_width if cov_start != 7 else 0)),
+            np.nan,
+        )
+        if estimator_flags & EXPECTED_READING_FLAG:
+            # One more column per fine Sun or Earth sensor, after everything
+            # else, matching the single-satellite propagators.
+            estimates = np.hstack(
+                (
+                    estimates,
+                    np.full((s_rows, expected_reading_width(s_cfg)), np.nan),
+                )
+            )
+        # [loaded table row, ADCS mode of the last switch].
+        est_work = new_estimator_work()
+        est_works.append(est_work)
+        est_tables.append(est_table)
 
         (
             obc_work,
@@ -481,60 +461,26 @@ def simulate_constellation(
             else np.empty((0, 0), dtype=np.float64)
         )
 
+        # The estimator of the initial mode starts from its own prior, as in
+        # the single-satellite propagators.
+        est_idx = (
+            adcs_sm_rt.mode_default_estimator[act_adcs_mode]
+            if adcs_sm_rt.enabled
+            else est_inherit
+        )
+        switch_estimator(est_idx, act_adcs_mode, True, est_work, est_rt, live)
         if s_every:
             sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
-            if est_kind in (6, 7, 8):
-                refs = _estimator_references(y[7:10], epoch_jd, rt, s_cfg, aug_meta)
-                applied_t, wheel_h = _estimator_actuator_state(y, est_q, rt, refs)
-                update_augmented_estimator(
-                    est_q, est_w, aug_state, est_p, acc_psd, aug_psd, aug_meta,
-                    s_bias_map, nom_inertia, applied_t, wheel_h, 0.0, reading[0], s_cfg,
-                    references=refs, estimator_kind=est_kind, ukf_params=ukf_params,
-                )
-                if estimator_flags & 1:
-                    estimates[0, :4] = est_q
-                if estimator_flags & 2:
-                    estimates[0, 4:7] = est_w
-                if estimator_flags & 1024:
-                    estimates[0, 7:43] = est_p[:6, :6].ravel()
-                    cov_start = 96 + aug_state.size
-                    estimates[0, cov_start : cov_start + est_p.size] = est_p.ravel()
-                if estimator_flags & 4:
-                    estimates[0, 78:87] = est_p[:3, :3].ravel()
-                if estimator_flags & 8:
-                    estimates[0, 87:96] = est_p[3:6, 3:6].ravel()
-                if aug_state.size > 0:
-                    estimates[0, 96 : 96 + aug_state.size] = aug_state
-            elif est_kind:
-                update_estimator(
-                    est_kind, est_q, est_w, est_p, acc_psd, 0.0, reading[0], s_cfg,
-                    estimator_flags, y[:4], y[4:7], estimates[0, 43:],
-                    references=attitude_references(y[7:10], epoch_jd, rt, s_cfg),
-                    ukf_params=ukf_params,
-                    weights=prepare_determination_weights(
-                        sat.adcs.estimator, len(sat.adcs.sensors)
-                    ),
-                )
-                if estimator_flags & 1:
-                    estimates[0, :4] = est_q
-                if estimator_flags & 2:
-                    estimates[0, 4:7] = est_w
-                if estimator_flags & 1024:
-                    if est_kind == 2:
-                        estimates[0, 96:145] = est_p.ravel()
-                    else:
-                        estimates[0, 7:43] = est_p.ravel()
-            if est_kind and estimator_flags & EXPECTED_READING_FLAG:
-                count_missing_expected_readings(
-                    est_kind, est_q, est_p, reading[0], y[7:10], epoch_jd,
-                    rt, s_cfg, estimates, 0,
-                )
+            est_kind = estimator_tick(
+                est_idx, act_adcs_mode, False, est_work, est_rt, live, y, epoch_jd, 0.0,
+                rt, s_cfg, reading[0], estimator_flags, estimates, 0, cov_start,
+            )
             if ctrl_rt.enabled:
                 (
                     sm_scalars[0], ff_t, ff_q, ff_w, ref_t,
                 ) = step_ctrl(
                     y, 0.0, epoch_jd, dt * s_every, True, rt, s_cfg, reading[0],
-                    est_kind, est_q, est_w, ctrl_rt, adcs_sm_rt, ctrl_work,
+                    est_kind, live.q, live.w, ctrl_rt, adcs_sm_rt, ctrl_work,
                     def_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[2]), int(sm_scalars[3]),
                     last_ff_t, last_ff_q, last_ff_w, last_ref_t,
                 )
@@ -557,10 +503,7 @@ def simulate_constellation(
         sensor_configs.append(s_cfg)
         cleans.append(clean)
         readings.append(reading)
-        estimate_qs.append(est_q)
-        estimate_ws.append(est_w)
-        estimate_ps.append(est_p)
-        acceleration_psds.append(acc_psd)
+        lives.append(live)
         estimates_all.append(estimates)
         ctrl_rts.append(ctrl_rt)
         adcs_sm_runtimes.append(adcs_sm_rt)
@@ -584,11 +527,6 @@ def simulate_constellation(
         ctrl_logs.append(ctrl_log)
         cmd_wheel_logs.append(cmd_wheel_log)
         cmd_dipole_logs.append(cmd_dipole_log)
-        aug_states.append(aug_state)
-        aug_psds.append(aug_psd)
-        aug_metas.append(aug_meta)
-        sensor_bias_maps.append(s_bias_map)
-        nom_inertias.append(nom_inertia)
         sensor_errorss.append(s_err)
 
     chunk_args = (
@@ -597,8 +535,7 @@ def simulate_constellation(
     tail_args = (
         record_every, sensor_everys, tuple(sensor_configs), tuple(cleans), tuple(readings),
         seeds, tuple(est_rts), est_inherits, tuple(est_works),
-        tuple(estimate_qs), tuple(estimate_ws), tuple(estimate_ps),
-        tuple(acceleration_psds), tuple(estimates_all), estimator_flags,
+        tuple(lives), cov_starts, tuple(estimates_all), estimator_flags,
         tuple(ctrl_rts), tuple(adcs_sm_runtimes), tuple(obc_runtimes),
         tuple(obc_works), tuple(adcs_works), tuple(ctrl_works),
         default_ctrl_idxs, obc_everys, adcs_sm_everys,
@@ -606,8 +543,6 @@ def simulate_constellation(
         tuple(sm_scalars_all), tuple(last_ff_torques), tuple(last_ff_qs), tuple(last_ff_ws),
         tuple(last_ref_torques), ctrl_log_flags,
         tuple(sm_traces), tuple(ctrl_logs), tuple(cmd_wheel_logs), tuple(cmd_dipole_logs),
-        tuple(aug_states), tuple(aug_psds), tuple(aug_metas),
-        tuple(sensor_bias_maps), tuple(nom_inertias),
         tuple(sensor_errorss),
     )
 
@@ -650,20 +585,13 @@ def simulate_constellation(
 
         # Estimate diagnostics, sliced like the single-satellite Python, C++
         # and Rust backends record them.
-        est_kind_i = prepare_estimator(sat.adcs.estimator)[0]
-        if sat.adcs.estimator is not None:
-            est_p_i = estimate_ps[i]
-            aug_state_i = aug_states[i]
-            if est_kind_i in (6, 7, 8):
-                # Augmented: the full covariance follows the augmented state.
-                cov_start = 96 + aug_state_i.size
-                cov_stop = cov_start + est_p_i.size
-            elif est_kind_i == 2:
-                # EKF: the 7x7 quaternion covariance sits after the
-                # diagnostics, which start at column 43.
-                cov_start, cov_stop = 96, 96 + est_p_i.size
-            else:
-                cov_start, cov_stop = 7, 7 + est_p_i.size
+        est_table_i = est_tables[i]
+        if len(est_table_i.kinds) > 1:
+            # One layout for every estimator of the satellite (subsystem and
+            # modes): the covariance columns fit the largest one.
+            cov_start, cov_width = est_table_i.record_layout()
+            cov_stop = cov_start + cov_width
+            aug_meta_i = est_table_i.augmented_meta()
             est_all = estimates_all[i]
             slices_est = [
                 ("estimated_attitude", 0, 4),
@@ -684,8 +612,7 @@ def simulate_constellation(
                     est_all.shape[1],
                 ),
             ]
-            if est_kind_i in (6, 7, 8):
-                aug_meta_i = aug_metas[i]
+            if aug_meta_i is not None:
                 n_bias = int(aug_meta_i[0])
                 slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
                 if aug_meta_i[1] == 1:

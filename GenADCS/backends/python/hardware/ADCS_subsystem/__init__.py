@@ -14,6 +14,8 @@ from .estimator import AttitudeTRIAD as AttitudeTRIAD
 from .estimator import AugmentedAttitudeMEKF as AugmentedAttitudeMEKF
 from .estimator import AugmentedAttitudeSRUKF as AugmentedAttitudeSRUKF
 from .estimator import AugmentedAttitudeUKF as AugmentedAttitudeUKF
+from .estimator import AttitudeEstimate as AttitudeEstimate
+from .estimator import EstimateHandoffReport as EstimateHandoffReport
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
 from .actuators import Thruster as Thruster
