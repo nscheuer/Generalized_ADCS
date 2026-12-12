@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
@@ -179,6 +179,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     validate_simulation_config(satellite, backend)
     validate_simulation_config(satellite, backend)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 

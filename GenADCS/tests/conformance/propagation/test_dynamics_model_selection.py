@@ -2,11 +2,14 @@
 
 - ``dynamics.forces`` and ``dynamics.torques`` take one instance per model
   type. Constant torques and body-fixed forces are the exception: they sum.
+- ``Environment.j_gravity`` without a ``ZonalForceModel`` warns, and the orbit
+  is the two-body one.
 
 Expected values are closed forms computed in the tests.
 """
 
 import math
+import warnings
 from typing import Any
 
 import numpy as np
@@ -15,6 +18,7 @@ import pytest
 from GenADCS import (
     DE421,
     IGRF14,
+    J2,
     NRLMSISE00,
     AttitudeSolver,
     AttitudeState,
@@ -150,3 +154,30 @@ def test_recorded_diagnostics_reject_two_models_of_one_type() -> None:
     with pytest.raises(ValueError, match="dynamics.torques may contain at most one StaticResidualDipoleModel"):
         record_samples(np.zeros(1), vectors, ResultsFormat(magnetic_torque=True), Satellite(GEOMETRY),
                        ENVIRONMENT, DynamicsConfig(torques=dipoles), EPOCH_JD, "Python", {})
+
+
+# --- Environment.j_gravity ----------------------------------------------------
+
+def _circular_two_body(times: np.ndarray) -> np.ndarray:
+    n = math.sqrt(Environment().planetary_body.gravitational_parameter / RADIUS_M**3)
+    return RADIUS_M * np.column_stack((np.cos(n * times), np.sin(n * times) * math.cos(INCLINATION_RAD),
+                                       np.sin(n * times) * math.sin(INCLINATION_RAD)))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_j_gravity_without_a_zonal_model_warns_and_stays_two_body(backend: str) -> None:
+    environment = Environment(j_gravity=J2())
+    fields = ResultsFormat(satellite_position=True)
+    with pytest.warns(UserWarning, match="j_gravity.*ZonalForceModel"):
+        alone = _run(backend, DynamicsConfig(), environment=environment, tf=600.0, resultsformat=fields)
+    # Without the force model the orbit is the circular two-body one (RK4 error far below 1 m).
+    assert np.abs(alone.satellite_position - _circular_two_body(alone.times_s)).max() < 1.0
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*j_gravity")
+        applied = _run(backend, DynamicsConfig(forces=[ZonalForceModel(GEOMETRY, environment)]),
+                       environment=environment, tf=600.0, resultsformat=fields)
+        _run(backend, DynamicsConfig(), environment=Environment(), tf=2.0)
+        # The split solver advances a Keplerian orbit, so there is nothing to warn about.
+        _run(backend, DynamicsConfig(), "split", environment=environment, tf=2.0)
+    # J2 moves the satellite by more than 100 m in 600 s.
+    assert np.abs(applied.satellite_position - _circular_two_body(applied.times_s)).max() > 100.0

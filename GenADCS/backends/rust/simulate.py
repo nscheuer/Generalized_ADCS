@@ -4,7 +4,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 
 __all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
@@ -18,6 +18,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     return _rust_simulate(
         satellite,
         environment,

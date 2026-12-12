@@ -19,6 +19,11 @@ void bind_environment(py::module_ &module) {
       .def_readwrite("planetary_body", &env::Environment::planetary_body)
       .def_readwrite("atmosphere", &env::Environment::atmosphere)
       .def_readwrite("magnetic_field", &env::Environment::magnetic_field)
-      .def_readwrite("j_gravity", &env::Environment::j_gravity)
+      .def_readwrite(
+          "j_gravity", &env::Environment::j_gravity,
+          "Zonal coefficients (J2 to J6) for a ZonalForceModel. Setting it has "
+          "no effect on its own: zonal gravity is applied only by a "
+          "ZonalForceModel(geometry, environment) in DynamicsConfig.forces. "
+          "simulate warns when it is set without one.")
       .def_readwrite("ephemeris", &env::Environment::ephemeris);
 }

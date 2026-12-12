@@ -9,6 +9,7 @@ falling back to default behaviour.
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import numpy as np
@@ -210,3 +211,38 @@ def validate_simulation_config(
         obc = getattr(satellite, "obc", None)
         for goal in _iter_goals_from_adcs(adcs, obc):
             _validate_native_goal(goal, backend)
+
+
+def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None) -> None:
+    r"""Warn when ``environment.j_gravity`` is set but nothing applies it.
+
+    ``Environment.j_gravity`` only supplies the zonal coefficients that a
+    ``ZonalForceModel`` reads when it is built. The propagators apply zonal
+    gravity only through a ``ZonalForceModel`` in ``dynamics.forces``, so
+    ``j_gravity`` alone leaves the orbit two-body.
+
+    :param environment: Simulation environment.
+    :type environment: Any
+    :param dynamics: One dynamics configuration, or one per satellite.
+    :type dynamics: Any
+    :param solver: Solver. A split solver advances a Keplerian orbit and takes
+        no orbit forces, so it does not warn.
+    :type solver: Any
+    """
+    if getattr(environment, "j_gravity", None) is None:
+        return
+    if type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None:
+        return
+    configs = dynamics if isinstance(dynamics, (list, tuple)) else (dynamics,)
+    for config in configs:
+        forces = getattr(config, "forces", None) or ()
+        if not any(type(model).__name__ == "ZonalForceModel" for model in forces):
+            warnings.warn(
+                "Environment.j_gravity is set, but dynamics.forces has no ZonalForceModel, "
+                "so no zonal gravity is applied and the orbit is two-body. j_gravity only "
+                "supplies the coefficients: add ZonalForceModel(satellite.geometry, "
+                "environment) to dynamics.forces.",
+                UserWarning,
+                stacklevel=3,
+            )
+            return
