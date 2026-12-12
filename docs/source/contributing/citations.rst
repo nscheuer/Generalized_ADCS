@@ -12,6 +12,34 @@ assumptions or parameter values.
 Project information and the usage disclaimer are on the
 :doc:`About page <about>`.
 
+Aerodynamic models
+------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Reference
+   * - Sentman free-molecular flat-plate drag
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - L\. H. Sentman, *Free Molecule Flow Theory and Its Application to the Determination of Aerodynamic Forces*, Lockheed Missiles and Space Co., Sunnyvale, CA, report LMSC-448514, 1 October 1961 (DTIC AD0265409).
+     - `doi:10.21236/AD0265409 <https://doi.org/10.21236/AD0265409>`__
+   * - Sentman coefficients with diffuse re-emission and energy accommodation
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - K\. Moe and M. M. Moe, "Gas-surface interactions and satellite drag coefficients," *Planetary and Space Science*, Vol. 53, No. 8, 2005, pp. 793-801.
+     - `doi:10.1016/j.pss.2005.03.005 <https://doi.org/10.1016/j.pss.2005.03.005>`__
+   * - Flat-plate Sentman equations as implemented
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - E\. Doornbos, "Satellite Dynamics and Non-Gravitational Force Modelling," Chapter 3 of *Thermospheric Density and Wind Determination from Satellite Dynamics*, Springer Theses, Springer, Berlin, 2012, pp. 59-89.
+     - `doi:10.1007/978-3-642-25129-0_3 <https://doi.org/10.1007/978-3-642-25129-0_3>`__
+   * - Error function in the Rust backend (rational Chebyshev approximations)
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - W\. J. Cody, "Rational Chebyshev Approximations for the Error Function," *Mathematics of Computation*, Vol. 23, No. 107, 1969, pp. 631-637. Coefficients as in Cody's CALERF routine: W. J. Cody, "Algorithm 715: SPECFUN, a Portable FORTRAN Package of Special Function Routines and Test Drivers," *ACM Transactions on Mathematical Software*, Vol. 19, No. 1, 1993, pp. 22-30.
+     - `doi:10.1090/S0025-5718-1969-0247736-4 <https://doi.org/10.1090/S0025-5718-1969-0247736-4>`__; `doi:10.1145/151271.151273 <https://doi.org/10.1145/151271.151273>`__
+
 Control laws
 ------------
 

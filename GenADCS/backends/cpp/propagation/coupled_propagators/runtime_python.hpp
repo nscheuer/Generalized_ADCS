@@ -34,6 +34,22 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
   r.dipole = p.attr("dipole").cast<Eigen::Vector3d>();
   r.drag_force = p.attr("drag_force").cast<bool>();
   r.drag_torque = p.attr("drag_torque").cast<bool>();
+  if (pybind11::hasattr(p, "sentman_parameters")) {
+    r.sentman_force = p.attr("sentman_force").cast<bool>();
+    r.sentman_torque = p.attr("sentman_torque").cast<bool>();
+    const Vector values = p.attr("sentman_parameters").cast<Vector>();
+    if (values.size() != 4) {
+      throw pybind11::value_error("sentman_parameters must have 4 values");
+    }
+    r.sentman = {values[0], values[1], values[2], values[3]};
+    if (r.sentman_force || r.sentman_torque) {
+      try {
+        omni::dynamics::validate_sentman_parameters(r.sentman);
+      } catch (const std::invalid_argument &error) {
+        throw pybind11::value_error(error.what());
+      }
+    }
+  }
   r.srp_force = p.attr("srp_force").cast<bool>();
   r.srp_torque = p.attr("srp_torque").cast<bool>();
   r.gravity_gradient = p.attr("gravity_gradient").cast<bool>();

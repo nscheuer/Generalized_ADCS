@@ -48,6 +48,7 @@ fn two_thruster_runtime() -> Runtime {
         thruster_enabled: vec![true, false],
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,

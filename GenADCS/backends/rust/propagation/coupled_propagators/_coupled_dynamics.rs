@@ -81,6 +81,7 @@ pub struct Runtime {
     pub dipole: [f64; 3],
     pub drag_force: bool,
     pub drag_torque: bool,
+    pub sentman: Option<SentmanDrag>,
     pub srp_force: bool,
     pub srp_torque: bool,
     pub gravity_gradient: bool,
@@ -147,6 +148,9 @@ impl Runtime {
                 "runtime arrays must contain finite values and nonnegative areas".to_owned(),
             );
         }
+        if let Some(sentman) = &self.sentman {
+            sentman.parameters.validate()?;
+        }
         if (self.srp_force || self.srp_torque || self.third_body) && self.ephemeris.is_none() {
             return Err("ephemeris is required for SRP and third-body models".to_owned());
         }
@@ -193,6 +197,15 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+/// Sentman drag in place of projected-area drag for the force, the torque
+/// or both, with the shared gas-surface parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct SentmanDrag {
+    pub force: bool,
+    pub torque: bool,
+    pub parameters: sentman_kernel::SentmanParameters,
 }
 
 /// Keep wheel momentum states within their ADCS-defined limits.
@@ -248,6 +261,26 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
         }
         .map_err(|error| error.to_string())?;
         let relative = sub3(vel, atmosphere_native::native_corotation(pos));
+        let sentman_force = p.drag_force && p.sentman.is_some_and(|s| s.force);
+        let sentman_torque = p.drag_torque && p.sentman.is_some_and(|s| s.torque);
+        if let (true, Some(sentman)) = (sentman_force || sentman_torque, &p.sentman) {
+            let (force_i, torque_b) = sentman_kernel::sentman_drag(
+                relative,
+                q,
+                density,
+                &p.normals,
+                sentman_torque.then_some(p.arms.as_slice()),
+                &p.areas,
+                &sentman.parameters,
+            )
+            .map_err(|error| error.to_string())?;
+            if sentman_force {
+                force = add3(force, force_i);
+            }
+            if sentman_torque {
+                torque = add3(torque, torque_b);
+            }
+        }
         let v = mv3(rot, relative);
         let speed = norm3(v);
         if speed > 0. && density > 0. {
@@ -258,10 +291,10 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                         v,
                         -0.5 * density * speed * p.areas[i] * p.drag_coefficients[i] * incidence,
                     );
-                    if p.drag_force {
+                    if p.drag_force && !sentman_force {
                         force = add3(force, mv3(rot_t, panel));
                     }
-                    if p.drag_torque {
+                    if p.drag_torque && !sentman_torque {
                         torque = add3(torque, cross3(p.arms[i], panel));
                     }
                 }
@@ -487,6 +520,7 @@ mod rw_tests {
             dipole: [0.0; 3],
             drag_force: false,
             drag_torque: false,
+            sentman: None,
             srp_force: false,
             srp_torque: false,
             gravity_gradient: false,

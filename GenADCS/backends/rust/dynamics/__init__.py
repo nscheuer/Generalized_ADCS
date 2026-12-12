@@ -1,5 +1,6 @@
 """Passive spacecraft force and torque models backed by Rust kernels."""
 from .drag_model import ProjectedAreaDragForceModel, ProjectedAreaDragTorqueModel
+from .drag_model import SentmanDragForceModel, SentmanDragTorqueModel
 from .gravity_gradient_model import StaticGravityGradientModel
 from .residual_dipole_model import StaticResidualDipoleModel
 from .srp_model import ProjectedAreaSRPForceModel, ProjectedAreaSRPTorqueModel
@@ -8,4 +9,5 @@ from .zonal_model import ZonalForceModel, zonal_gravity_force
 
 __all__ = ["ProjectedAreaDragForceModel", "ProjectedAreaDragTorqueModel", "ProjectedAreaSRPForceModel",
            "ProjectedAreaSRPTorqueModel", "StaticResidualDipoleModel", "StaticGravityGradientModel",
-           "LunisolarForceModel", "lunisolar_acceleration", "ZonalForceModel", "zonal_gravity_force"]
+           "LunisolarForceModel", "lunisolar_acceleration", "ZonalForceModel", "zonal_gravity_force",
+           "SentmanDragForceModel", "SentmanDragTorqueModel"]

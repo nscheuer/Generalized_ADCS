@@ -29,6 +29,8 @@ The diagram below shows the full object hierarchy from top-level inputs on the l
 | `CoupledSolver` / `Solver` | `CoupledSolver` with `CoupledRK4Propagator` or `CoupledDOP853Propagator`, or split `Solver` with `OrbitalSolver` + `AttitudeSolver` | — |
 | `ResultsFormat` | Omitted (`None` records default state history) | Custom recording cadence `N` and diagnostic flags (`estimated_*`, `commanded_*`, etc.) |
 
+`SentmanDragForceModel` and `SentmanDragTorqueModel` can take the place of the projected-area drag models; see {doc}`/backends/dynamics/drag_model`.
+
 ## Minimal runnable example
 
 This script constructs only the green classes—no panels, sensors, actuators, disturbances, or extra environment models—and integrates 10 minutes of free rigid-body tumbling in a 500 km circular orbit:
