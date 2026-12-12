@@ -333,8 +333,13 @@ class _EstimatedCovariancePlot(Subplot):
         matrices = values.reshape((-1, 3, 3))
         if self.option == "trace":
             return times, np.sqrt(np.maximum(np.trace(matrices, axis1=1, axis2=2), 0.0))[:, None]
-            eigenvalues = np.linalg.eigvalsh(matrices)[:, ::-1]
-            return times, np.sqrt(np.maximum(eigenvalues, 0.0))
+        if self.option == "eigenvalues":
+            # Rows that were not recorded are NaN; eigvalsh raises on them.
+            out = np.full((matrices.shape[0], 3), np.nan)
+            valid = np.all(np.isfinite(matrices), axis=(1, 2))
+            symmetric = 0.5 * (matrices[valid] + np.swapaxes(matrices[valid], 1, 2))
+            out[valid] = np.sqrt(np.maximum(np.linalg.eigvalsh(symmetric)[:, ::-1], 0.0))
+            return times, out
         diagonal = np.diagonal(matrices, axis1=1, axis2=2)
         return times, np.sqrt(np.maximum(diagonal, 0.0))
 
@@ -605,8 +610,12 @@ class KalmanGainPlot(Subplot):
         matrices = values.reshape((-1, 6, 3))
         if self.option == "trace":
             return times, np.linalg.norm(matrices, axis=(1, 2))[:, None]
-            singular = np.linalg.svd(matrices, compute_uv=False)
-            return times, singular
+        if self.option == "eigenvalues":
+            # Rows that were not recorded are NaN; svd raises on them.
+            out = np.full((matrices.shape[0], 3), np.nan)
+            valid = np.all(np.isfinite(matrices), axis=(1, 2))
+            out[valid] = np.linalg.svd(matrices[valid], compute_uv=False)
+            return times, out
         return times, values
 
 
