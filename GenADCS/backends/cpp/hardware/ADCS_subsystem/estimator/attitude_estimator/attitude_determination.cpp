@@ -11,7 +11,7 @@ namespace omni::hardware::estimator {
 
 namespace {
 
-constexpr int QUEST_ITERATIONS = 30;
+constexpr int QUEST_ITERATIONS = 100;
 constexpr double DEGENERATE = 1e-12;
 constexpr int MAX_PAIRS = 8;
 constexpr double SUN_FACING_FRACTION = 0.5;
@@ -95,7 +95,7 @@ Eigen::Vector4d quest(const Eigen::MatrixXd &bodies,
   A.block<3, 1>(1, 0) = z;
   A.block<3, 3>(1, 1) = S - sigma * Eigen::Matrix3d::Identity();
   Eigen::Matrix4d V = Eigen::Matrix4d::Identity();
-  for (int sweep = 0; sweep < 100; ++sweep) {
+  for (int sweep = 0; sweep < QUEST_ITERATIONS; ++sweep) {
     double off = 0.0;
     double scale = 0.0;
     for (int p = 0; p < 4; ++p) {
