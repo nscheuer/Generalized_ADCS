@@ -9,6 +9,7 @@ from .atmosphere import (
 )
 from .atmosphere import (
     SMADAtmosphere as SMADAtmosphere,
+    SpaceWeather as SpaceWeather,
 )
 from .environment import Environment as Environment
 from .ephemeris import DE421 as DE421

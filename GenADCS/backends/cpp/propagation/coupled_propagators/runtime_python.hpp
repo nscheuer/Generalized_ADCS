@@ -3,6 +3,11 @@
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <algorithm>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 namespace omni::propagation {
 inline Runtime runtime_from_python(const pybind11::object &p) {
   Runtime r;
@@ -53,6 +58,23 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
     r.thruster_arms = p.attr("thruster_arms").cast<Eigen::MatrixXd>();
     r.thruster_thrust = p.attr("thruster_thrust").cast<Vector>();
     r.thruster_enabled = p.attr("thruster_enabled").cast<std::vector<bool>>();
+  }
+  if (pybind11::hasattr(p, "sw_pinned")) {
+    const auto pinned = p.attr("sw_pinned").cast<std::vector<double>>();
+    const auto fallback = p.attr("sw_fallback").cast<std::vector<double>>();
+    if (pinned.size() != 3 || fallback.size() != 3) {
+      throw std::invalid_argument("sw_pinned and sw_fallback need three values");
+    }
+    std::copy(pinned.begin(), pinned.end(), r.space_weather.pinned.begin());
+    std::copy(fallback.begin(), fallback.end(),
+              r.space_weather.fallback.begin());
+    auto f107 = p.attr("sw_f107").cast<std::vector<double>>();
+    if (!f107.empty()) {
+      r.space_weather.record = std::make_shared<omni::environment::SpaceWeather>(
+          p.attr("sw_start_jd").cast<double>(), std::move(f107),
+          p.attr("sw_f107a").cast<std::vector<double>>(),
+          p.attr("sw_ap").cast<std::vector<double>>());
+    }
   }
   r.initialize_models();
   return r;

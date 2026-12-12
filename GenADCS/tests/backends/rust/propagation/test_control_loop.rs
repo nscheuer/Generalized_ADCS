@@ -69,6 +69,7 @@ fn magnetorquer_runtime() -> Runtime {
         gravity_gradient: false,
         third_body: false,
         atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
+        space_weather: Default::default(),
         ephemeris: None,
         magnetic: Some(magnetic_native::NativeMagneticField::igrf14().unwrap()),
         wheel_axes: Vec::new(),

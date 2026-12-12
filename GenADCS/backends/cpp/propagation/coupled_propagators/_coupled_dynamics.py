@@ -1,5 +1,7 @@
 """Prepare C backend model data for the native coupled integrators."""
 from types import SimpleNamespace
+
+from GenADCS.backends.shared.space_weather import space_weather_runtime
 import numpy as np
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
@@ -158,6 +160,7 @@ def _prepare(satellite, environment, dynamics):
         drag_coefficients=np.ascontiguousarray(coefficients[:, 0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:, 1:4]),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
+        **space_weather_runtime(environment.atmosphere),
         magnetic_kind=(2 if type(environment.magnetic_field).__name__ == "CHAOS8" else 3 if type(environment.magnetic_field).__name__ == "WMM" else 1) if environment.magnetic_field is not None else 0,
         magnetic_include_static=bool(getattr(environment.magnetic_field, "include_static", True)),
         wheel_axes=wheel_axes, wheel_inertias=wheel_inertias,

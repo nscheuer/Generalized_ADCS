@@ -55,6 +55,7 @@ fn wheel_runtime() -> Runtime {
         gravity_gradient: false,
         third_body: false,
         atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
+        space_weather: Default::default(),
         ephemeris: None,
         magnetic: None,
         wheel_axes: axes,

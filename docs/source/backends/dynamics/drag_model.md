@@ -21,7 +21,7 @@ $$
 
 The density $\rho$ comes from `environment.atmosphere`. The compiled propagators in all three backends accept two models:
 
-- `NRLMSISE00()`: the NRLMSISE-00 empirical model at the geodetic altitude, with F10.7 = F10.7A = 150 sfu and Ap = 4.
+- `NRLMSISE00()`: the NRLMSISE-00 empirical model at the geodetic altitude, with F10.7 = F10.7A = 150 sfu and Ap = 4 unless it is given indices or a `SpaceWeather` record (next section).
 - `SMADAtmosphere()`: the tabulated profile from *Space Mission Analysis and Design* (Wertz and Larson, 3rd ed.), restored from GenADCS 0.2.2. It ignores the epoch.
 
 For `SMADAtmosphere` the altitude is spherical, $h = \|\mathbf{r}_i\| - 6378.1363\ \text{km}$. With table nodes $(h_j, \rho_j)$, $j = 0 \dots n-1$:
@@ -43,6 +43,55 @@ from GenADCS import Environment, SMADAtmosphere
 env = Environment(atmosphere=SMADAtmosphere())
 rho = env.atmosphere.interpolate(400.0)  # 3.29e-12 kg/m^3
 ```
+
+## NRLMSISE-00 space weather
+
+`NRLMSISE00` (Picone et al., 2002) needs three indices: the previous
+day's 10.7 cm solar flux F10.7, its centred 81-day mean F10.7A, and the daily
+geomagnetic Ap. With no arguments the model uses F10.7 = F10.7A = 150 sfu and
+Ap = 4, the NRLMSISE-00 reference case. To use the recorded indices for the
+simulated date, give the model a `SpaceWeather` record:
+
+```python
+from GenADCS import NRLMSISE00, SpaceWeather
+
+record = SpaceWeather.from_csv("SW-All.csv")  # or SpaceWeather.download()
+atmosphere = NRLMSISE00(space_weather=record)
+f107, f107a, ap = atmosphere.indices(epoch_jd)
+```
+
+`SpaceWeather` reads CelesTrak's `SW-All.csv` (or a trimmed copy with the
+same column names) with the conventions of pymsis, which GenADCS 0.2.2 used:
+
+| Index | Value for UTC day $d$ |
+| --- | --- |
+| F10.7 | `F10.7_OBS` of day $d-1$; a value $\le 0$ or $> 400$ sfu (a radio burst) is replaced by that day's `F10.7_OBS_CENTER81` |
+| F10.7A | `F10.7_OBS_CENTER81` of day $d$ |
+| Ap | `AP_AVG` of day $d$ |
+
+The record starts on the file's second day and ends at the first day without
+Ap; monthly predictions (`PRM`) are skipped and daily predictions are kept.
+Each index steps at 00:00 UTC. The 3-hourly Ap history (storm-time mode) is
+not used.
+
+`NRLMSISE00(f107=..., f107a=..., ap=...)` pins single indices. Each index is
+the pinned value if given, else the recorded value, else `FALLBACK_F107`,
+`FALLBACK_F107A` or `FALLBACK_AP` (150, 150, 4). As in 0.2.2, a warning is
+issued when unpinned indices are taken from outside the record, and another
+when a day's F10.7 was interpolated, predicted or replaced by the 81-day mean
+rather than observed (`SpaceWeather.estimated` flags those days, as pymsis
+does). `NRLMSISE00.density`, `simulate` and `simulate_constellation` warn;
+propagators called directly do not. Python, C++ and Rust parse the file and
+look the indices up natively, also inside the compiled integration loops.
+`NRLMSISE00.density_geodetic` takes explicit indices (default 150/150/4) and
+ignores the model's settings, because a day of year does not fix the date.
+
+`SpaceWeather.download()` keeps one copy of the file in the per-user GenADCS
+directory (next to the viewer assets). It asks before downloading when run in
+a terminal and raises `FileNotFoundError` otherwise; pass
+`allow_download=True` to skip the question. The cached file is not refreshed
+on its own; pass `refresh=True` to download the current record over it. Kp/Ap come from GFZ Potsdam (Matzka et al., 2021, CC BY 4.0) and
+F10.7 from the Government of Canada (Tapping, 2013), compiled by CelesTrak.
 
 ## API Reference
 

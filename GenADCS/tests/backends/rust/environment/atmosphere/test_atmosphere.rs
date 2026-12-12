@@ -48,7 +48,7 @@ fn nrlmsise_rejects_invalid_ap_history() {
     Python::with_gil(|py| {
         let module = PyModule::new(py, "_atmosphere").unwrap();
         _atmosphere(py, module).unwrap();
-        let model = module.getattr("NRLMSISE00").unwrap();
+        let model = module.getattr("NRLMSISE00").unwrap().call0().unwrap();
         let position = vec![6_778_137.0, 0.0, 0.0];
         let ap = vec![1.0; 6];
         let result = model.call_method1(

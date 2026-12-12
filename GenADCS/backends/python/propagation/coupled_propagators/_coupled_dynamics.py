@@ -38,6 +38,9 @@ from GenADCS.backends.python.environment.atmosphere.SMAD.smad import (
     SMADAtmosphere,
     smad_density,
 )
+from GenADCS.backends.python.environment.atmosphere.space_weather import (
+    space_weather_indices,
+)
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_MOON,
     BODY_SUN,
@@ -110,6 +113,12 @@ class _Runtime(NamedTuple):
     atmosphere_kind: int
     atmosphere_altitude_km: np.ndarray
     atmosphere_log_density: np.ndarray
+    sw_start_jd: float
+    sw_f107: np.ndarray
+    sw_f107a: np.ndarray
+    sw_ap: np.ndarray
+    sw_pinned: np.ndarray
+    sw_fallback: np.ndarray
     ephemeris_segments: np.ndarray
     ephemeris_times: np.ndarray
     ephemeris_data: np.ndarray
@@ -160,7 +169,16 @@ def _environment_conditions(
                 p.atmosphere_log_density,
             )
         else:
-            density = nrlmsise00_density(position, epoch_jd)
+            f107, f107a, ap = space_weather_indices(
+                epoch_jd,
+                p.sw_start_jd,
+                p.sw_f107,
+                p.sw_f107a,
+                p.sw_ap,
+                p.sw_pinned,
+                p.sw_fallback,
+            )
+            density = nrlmsise00_density(position, epoch_jd, f107, f107a, ap)
         relative_velocity = velocity - co_rotating_atmosphere_velocity(
             position, epoch_jd
         )
@@ -702,6 +720,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris_data = (
         _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
     )
+    from GenADCS.backends.shared.space_weather import space_weather_runtime
+
+    space_weather = space_weather_runtime(environment.atmosphere)
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))
@@ -786,6 +807,12 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         atmosphere_kind,
         atmosphere_altitude_km,
         atmosphere_log_density,
+        space_weather["sw_start_jd"],
+        space_weather["sw_f107"],
+        space_weather["sw_f107a"],
+        space_weather["sw_ap"],
+        space_weather["sw_pinned"],
+        space_weather["sw_fallback"],
         ephemeris_segments,
         ephemeris_times,
         ephemeris_data,

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from pathlib import Path
 import numpy as np
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
+from GenADCS.backends.shared.space_weather import space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
 SECONDS_PER_DAY=86400.0
@@ -140,6 +141,7 @@ def _prepare(satellite, environment, dynamics):
         optical_coefficients=np.ascontiguousarray(coefficients[:,1:4]),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
         **atmosphere_fields,
+        **space_weather_runtime(environment.atmosphere),
         drag_force=bool(pick(forces,"ProjectedAreaDragForceModel")),
         drag_torque=bool(pick(torques,"ProjectedAreaDragTorqueModel")),
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
