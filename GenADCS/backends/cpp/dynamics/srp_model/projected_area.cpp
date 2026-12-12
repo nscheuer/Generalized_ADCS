@@ -12,6 +12,9 @@ V srp(const V &position, const V &sun, const Q &q,
     throw std::invalid_argument("spacecraft and Sun positions coincide");
   }
   V direction = rotation(q) * (delta / distance);
+  // 1361 W/m^2 is the nominal total solar irradiance of IAU 2015 Resolution B3
+  // (Prsa et al., Astron. J. 152, 41, 2016, doi:10.3847/0004-6256/152/2/41). See
+  // docs/source/contributing/citations.rst.
   const double pressure = (1361.0 / 299792458.0) *
                           std::pow(149597870700.0 / distance, 2) * illumination;
   V out = V::Zero();

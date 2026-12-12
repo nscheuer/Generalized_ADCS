@@ -106,6 +106,9 @@ fn srp_eval(
     }
     let rotation = rotation(q);
     let direction = mv(rotation, scale(delta, 1. / distance));
+    // 1361 W/m^2 is the nominal total solar irradiance of IAU 2015 Resolution B3
+    // (Prsa et al., Astron. J. 152, 41, 2016, doi:10.3847/0004-6256/152/2/41). See
+    // docs/source/contributing/citations.rst.
     let pressure = (1361.0 / 299_792_458.0) * (149_597_870_700.0 / distance).powi(2) * illumination;
     let mut total = [0.; 3];
     for i in 0..areas.len() {

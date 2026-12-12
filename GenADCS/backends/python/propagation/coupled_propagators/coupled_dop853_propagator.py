@@ -1,4 +1,10 @@
-"""Adaptive coupled Dormand-Prince 8(5,3) propagation in Numba."""
+"""Adaptive coupled Dormand-Prince 8(5,3) propagation in Numba.
+
+The DOP853 method is from E. Hairer, S. P. Norsett and G. Wanner, "Solving
+Ordinary Differential Equations I: Nonstiff Problems", 2nd rev. ed., Springer,
+1993, doi:10.1007/978-3-540-78862-1. The coefficients are taken from SciPy
+(see ``_dop853_coefficients``).
+"""
 
 import numpy as np
 from numba import njit

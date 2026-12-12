@@ -45,6 +45,8 @@ double tai_minus_utc(double utc_jd) {
   return offset;
 }
 
+// Reference series: G. H. Kaplan, USNO Circular 179, 2005, eq. 2.6
+// (arXiv:astro-ph/0602086). See docs/source/contributing/citations.rst.
 double tdb_minus_tt_seconds(double tt_jd) {
   const double days = tt_jd - kJ2000;
   const double mean_anomaly =

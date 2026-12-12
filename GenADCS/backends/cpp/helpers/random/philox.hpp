@@ -9,6 +9,9 @@
 #include <vector>
 
 namespace omni::helpers::random {
+// Philox4x32-10: J. K. Salmon, M. A. Moraes, R. O. Dror and D. E. Shaw,
+// "Parallel random numbers: as easy as 1, 2, 3", SC '11, 2011,
+// doi:10.1145/2063384.2063405.
 /// @brief Generate four 32-bit output words for one Philox4x32-10 counter block.
 /// @param seed 64-bit seed supplying the two key words.
 /// @param tick 64-bit sample tick counter.

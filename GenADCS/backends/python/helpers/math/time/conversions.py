@@ -190,6 +190,8 @@ def ut1_jd_to_utc_jd(ut1_jd: float, dut1_seconds: float) -> float:
 @njit(cache=True)
 def _tdb_minus_tt_seconds(tt_jd: float) -> float:
     # Dominant geocentric periodic terms; approximately millisecond accuracy.
+    # Reference series: G. H. Kaplan, USNO Circular 179, 2005, eq. 2.6
+    # (arXiv:astro-ph/0602086). See docs/source/contributing/citations.rst.
     days = tt_jd - _J2000
     g = np.deg2rad(357.53 + 0.9856003 * days)
     return 0.001657 * np.sin(g) + 0.000022 * np.sin(2.0 * g)

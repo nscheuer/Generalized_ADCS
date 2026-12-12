@@ -12,6 +12,9 @@ from GenADCS.backends.python.environment.ephemeris import (
 from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
+# Reference values for the ephemeris in use (DE421): Folkner, Williams and
+# Boggs, IPN Progress Report 42-178, 2009, Table 1. The constants below have
+# no recorded source. See docs/source/contributing/citations.rst.
 SUN_MU_M3_S2 = 1.32712440018e20
 MOON_MU_M3_S2 = 4.9048695e12
 KM_TO_M = 1000.0

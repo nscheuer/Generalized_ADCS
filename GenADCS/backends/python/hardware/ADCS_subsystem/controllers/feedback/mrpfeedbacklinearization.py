@@ -1,4 +1,9 @@
-"""Feedback-linearized MRP attitude tracking controller."""
+"""Feedback-linearized MRP attitude tracking controller.
+
+MRP kinematics and attitude feedback control: H. Schaub and J. L. Junkins,
+"Analytical Mechanics of Space Systems", 4th ed., AIAA, 2018,
+doi:10.2514/4.105210.
+"""
 
 from __future__ import annotations
 

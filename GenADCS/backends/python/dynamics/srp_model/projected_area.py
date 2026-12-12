@@ -14,6 +14,9 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_
 
 from .._geometry import prepare_panels
 
+# 1361 W/m^2 is the nominal total solar irradiance of IAU 2015 Resolution B3
+# (Prsa et al., Astron. J. 152, 41, 2016, doi:10.3847/0004-6256/152/2/41). See
+# docs/source/contributing/citations.rst.
 AU_M = 149_597_870_700.0
 SOLAR_PRESSURE_AT_1_AU_PA = 1361.0 / 299_792_458.0
 SUN_RADIUS_M = 696_340_000.0

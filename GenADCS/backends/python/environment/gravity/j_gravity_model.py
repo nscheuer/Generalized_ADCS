@@ -9,6 +9,9 @@ import numpy as np
 from numba import njit
 
 # Earth zonal harmonics, dimensionless, with the conventional positive J2 sign.
+# GM and reference radius are the WGS 84 values (NIMA TR8350.2, 3rd ed.). The
+# zonal values agree with EGM96 (J2, J5, J6) and EGM2008 (J3, J4), unnormalized,
+# as distributed by ICGEM. See docs/source/contributing/citations.rst.
 EARTH_ZONAL_COEFFICIENTS = np.array(
     (1.08262668e-3, -2.5324105e-6, -1.6198976e-6, -2.2729608e-7, 5.406812e-7),
     dtype=np.float64,

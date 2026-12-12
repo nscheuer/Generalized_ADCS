@@ -36,6 +36,8 @@ pub fn tai_offset_native(jd: f64) -> Result<f64, &'static str> {
     }
     Ok(LEAPS.iter().filter(|(e, _)| jd >= *e).last().unwrap().1)
 }
+// Reference series: G. H. Kaplan, USNO Circular 179, 2005, eq. 2.6
+// (arXiv:astro-ph/0602086). See docs/source/contributing/citations.rst.
 pub fn tdb_tt_native(t: f64) -> f64 {
     let g = (357.53 + 0.9856003 * (t - 2451545.0)).to_radians();
     0.001657 * g.sin() + 0.000022 * (2. * g).sin()

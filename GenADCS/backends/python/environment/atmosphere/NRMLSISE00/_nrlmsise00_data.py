@@ -1,8 +1,16 @@
 """NRLMSISE-00 model coefficients.
 
-Generated from the NRL-modified reference implementation's
-nrlmsise-00_data.c (3rd_Party_Libraries/nrlmsise-00-bc9a2fe in the
-MATLAB TCL tree) by scripts/nrlmsise_capture/convert_data_tables.py.
+The coefficients are those of the NRLMSISE-00 model (Picone et al., J.
+Geophys. Res. 107(A12), 1468, 2002, doi:10.1029/2002JA009430), as tabulated
+in ``nrlmsise-00_data.c`` of D. Brodowski's C source code package, release
+20041227. This file was taken from N. Donatelli's Python port of the U.S.
+Naval Research Laboratory's Tracker Component Library
+(https://github.com/nedonatelli/TCL), where
+``scripts/nrlmsise_capture/convert_data_tables.py`` generates it from the
+library's copy of the C file (``3rd_Party_Libraries/nrlmsise-00-bc9a2fe``).
+That script is in the port's repository, not in this one. The lineage and
+what each source states about its terms are in ``_nrlmsise00_core.py``.
+
 Arrays declared larger than their initializer are zero-filled, as in
 C. Do not edit by hand.
 """

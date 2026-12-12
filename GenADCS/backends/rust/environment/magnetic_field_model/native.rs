@@ -14,6 +14,8 @@ pub fn native_rotation(utc_jd: f64) -> Result<[[f64; 3]; 3], String> {
     };
     Ok(gcrf_ecef(utc_jd, tt))
 }
+// Reference series: G. H. Kaplan, USNO Circular 179, 2005, eq. 2.6
+// (arXiv:astro-ph/0602086). See docs/source/contributing/citations.rst.
 pub fn native_tdb_jd(utc_jd: f64) -> Result<f64, String> {
     if !utc_jd.is_finite() {
         return Err("UTC Julian date must be finite".to_owned());

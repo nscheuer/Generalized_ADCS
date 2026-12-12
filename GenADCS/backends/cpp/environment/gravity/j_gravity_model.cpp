@@ -5,6 +5,9 @@
 #include <stdexcept>
 namespace omni::environment {
 namespace {
+// GM and reference radius are the WGS 84 values (NIMA TR8350.2, 3rd ed.). The
+// zonal values agree with EGM96 (J2, J5, J6) and EGM2008 (J3, J4), unnormalized,
+// as distributed by ICGEM. See docs/source/contributing/citations.rst.
 constexpr double kMu = 3.986004418e14;
 constexpr double kRadius = 6378137.0;
 constexpr std::array<double, 5> kEarthCoefficients{

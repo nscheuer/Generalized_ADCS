@@ -1,3 +1,6 @@
+// NRLMSISE-00 through the `nrlmsise00` crate. Model: Picone et al., J. Geophys.
+// Res. 107(A12), 1468, 2002, doi:10.1029/2002JA009430. See
+// docs/source/contributing/citations.rst.
 use nrlmsise00::{Input, MagneticActivity, Model};
 
 fn evaluate_geodetic(
