@@ -653,7 +653,7 @@ def _quaternion_rotation_error_deg(
 def _vector_pointing_error_deg(
     first: np.ndarray, second: np.ndarray, axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
 ) -> np.ndarray:
-    """Compute angle in degrees between body ``axis`` (under ``first``) and goal +Z (under ``second``)."""
+    """Compute angle in degrees between body ``axis`` under ``first`` and the same axis under ``second``."""
     axis_vec = np.asarray(axis, dtype=np.float64)
     axis_norm = float(np.linalg.norm(axis_vec))
     if axis_vec.shape != (3,) or not np.all(np.isfinite(axis_vec)) or axis_norm <= 0.0:
@@ -679,10 +679,10 @@ def _vector_pointing_error_deg(
     v_body_inertial = axis_unit[0] * r1_row0 + axis_unit[1] * r1_row1 + axis_unit[2] * r1_row2
 
     w2, x2, y2, z2 = q2[:, 0], q2[:, 1], q2[:, 2], q2[:, 3]
-    v_goal_inertial = np.stack(
-        (2.0 * (x2 * z2 - w2 * y2), 2.0 * (y2 * z2 + w2 * x2), w2 * w2 - x2 * x2 - y2 * y2 + z2 * z2),
-        axis=1,
-    )
+    r2_row0 = np.stack((w2 * w2 + x2 * x2 - y2 * y2 - z2 * z2, 2.0 * (x2 * y2 - w2 * z2), 2.0 * (x2 * z2 + w2 * y2)), axis=1)
+    r2_row1 = np.stack((2.0 * (x2 * y2 + w2 * z2), w2 * w2 - x2 * x2 + y2 * y2 - z2 * z2, 2.0 * (y2 * z2 - w2 * x2)), axis=1)
+    r2_row2 = np.stack((2.0 * (x2 * z2 - w2 * y2), 2.0 * (y2 * z2 + w2 * x2), w2 * w2 - x2 * x2 - y2 * y2 + z2 * z2), axis=1)
+    v_goal_inertial = axis_unit[0] * r2_row0 + axis_unit[1] * r2_row1 + axis_unit[2] * r2_row2
     dots = np.clip(np.sum(v_body_inertial * v_goal_inertial, axis=1), -1.0, 1.0)
     out[valid, 0] = np.rad2deg(np.arccos(dots))
     return out
