@@ -205,7 +205,10 @@ class ACEAbove(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class WheelAbove(Trigger):
-    """Transition when reaction-wheel momentum norm ||h_rw|| > threshold (N m s)."""
+    """Transition when reaction-wheel momentum norm ||h_rw|| > threshold (N m s).
+
+    The condition is false if the state contains no wheel momenta.
+    """
 
     threshold: float
 
@@ -215,7 +218,10 @@ class WheelAbove(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class WheelBelow(Trigger):
-    """Transition when reaction-wheel momentum norm ||h_rw|| < threshold (N m s)."""
+    """Transition when reaction-wheel momentum norm ||h_rw|| < threshold (N m s).
+
+    The condition is false if the state contains no wheel momenta.
+    """
 
     threshold: float
 

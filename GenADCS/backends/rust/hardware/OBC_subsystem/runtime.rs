@@ -1074,11 +1074,11 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_WHEEL_ABOVE => {
-                stack[sp] = wheel_norm > param;
+                stack[sp] = y.len() > 13 && wheel_norm > param;
                 sp += 1;
             }
             COND_WHEEL_BELOW => {
-                stack[sp] = wheel_norm < param;
+                stack[sp] = y.len() > 13 && wheel_norm < param;
                 sp += 1;
             }
             COND_COV_ABOVE => {
