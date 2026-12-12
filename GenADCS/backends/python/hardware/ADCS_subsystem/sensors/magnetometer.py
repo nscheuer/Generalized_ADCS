@@ -4,10 +4,7 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
-    attitude_vector_jacobian_angle,
-    attitude_vector_jacobian_mrp,
-    attitude_vector_jacobian_quaternion,
-    rotate_inertial_to_sensor,
+    mounted_vector_attitude_jacobian,
 )
 from GenADCS.backends.python.bias.bias import Bias
 from GenADCS.backends.python.helpers.random.philox import next_draw
@@ -145,10 +142,14 @@ class Magnetometer:
         attitude: np.ndarray,
         delta_quaternion: np.ndarray,
     ) -> np.ndarray:
-        field = rotate_inertial_to_sensor(
-            field_inertial, attitude, self.orientation, self.misalignment
+        return mounted_vector_attitude_jacobian(
+            field_inertial,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            delta_quaternion,
+            0,
         )
-        return attitude_vector_jacobian_quaternion(field, delta_quaternion)
 
     def jacobian_relative_mrp(
         self,
@@ -156,10 +157,14 @@ class Magnetometer:
         attitude: np.ndarray,
         delta_mrp: np.ndarray,
     ) -> np.ndarray:
-        field = rotate_inertial_to_sensor(
-            field_inertial, attitude, self.orientation, self.misalignment
+        return mounted_vector_attitude_jacobian(
+            field_inertial,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            delta_mrp,
+            1,
         )
-        return attitude_vector_jacobian_mrp(field, delta_mrp)
 
     def jacobian_relative_angle_vector(
         self,
@@ -167,10 +172,14 @@ class Magnetometer:
         attitude: np.ndarray,
         delta_angle: np.ndarray,
     ) -> np.ndarray:
-        field = rotate_inertial_to_sensor(
-            field_inertial, attitude, self.orientation, self.misalignment
+        return mounted_vector_attitude_jacobian(
+            field_inertial,
+            attitude,
+            self.orientation,
+            self.misalignment,
+            delta_angle,
+            2,
         )
-        return attitude_vector_jacobian_angle(field, delta_angle)
 
     def availability(self) -> bool:
         return self.enabled

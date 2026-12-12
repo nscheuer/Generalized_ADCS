@@ -59,6 +59,9 @@ private:
   V measure(const V &acceleration, const V &gravity, const Q &attitude,
             bool with_bias, bool with_noise);
   V specific_force(const V &acceleration, const V &gravity) const;
+  V body_force(const V &acceleration, const V &gravity,
+               const Q &attitude) const;
+  M mounted(const M &body_jacobian) const;
 };
 } // namespace omni::hardware::sensors
 
