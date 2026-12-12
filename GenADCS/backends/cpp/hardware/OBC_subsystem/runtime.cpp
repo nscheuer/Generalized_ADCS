@@ -1086,6 +1086,29 @@ static bool eval_cond_rpn(int op_start, int op_end,
   return sp > 0 ? stack[0] : false;
 }
 
+// Evaluate a just-entered state's condition transitions without firing them.
+// Only the side effect matters: a HoldFor whose condition holds at the entry
+// tick starts its timer there, as After counts from the entry. Entries through
+// a telecommand or After get this from step 4; FDIR, InFOV and condition
+// entries return early and call this instead.
+static void eval_entry_conditions(int state,
+                                  const Eigen::Ref<const Eigen::VectorXd> &y,
+                                  double elapsed_s, double epoch_jd,
+                                  const OBCRuntime &obc,
+                                  std::vector<double> &work, double ace_rad,
+                                  double cov_trace, bool in_eclipse,
+                                  double rate_err, double sun_x, double sun_y,
+                                  double sun_z, bool est_valid) {
+  const auto s = static_cast<std::size_t>(state);
+  for (int k = obc.cond_trans_start[s]; k < obc.cond_trans_end[s]; ++k) {
+    const auto ku = static_cast<std::size_t>(k);
+    (void)eval_cond_rpn(obc.cond_trans_op_start[ku], obc.cond_trans_op_end[ku],
+                        y, elapsed_s, epoch_jd, obc, work, work[5], ace_rad,
+                        cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
+                        est_valid);
+  }
+}
+
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,
@@ -1166,6 +1189,9 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           }
           const auto [st, cm, cg] =
               enter_state(fdir_target, elapsed_s, obc, work, -1);
+          eval_entry_conditions(st, y, elapsed_s, epoch_jd, obc, work, ace_rad,
+                                cov_trace, in_eclipse, rate_err, sun_x, sun_y,
+                                sun_z, est_valid);
           return {st, cm, cg, st, -1};
       }
     }
@@ -1280,6 +1306,9 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
         if (cg >= 0) {
           cmd_goal = cg;
         }
+        eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
+                              ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
+                              sun_y, sun_z, est_valid);
         return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
       }
     }
@@ -1294,6 +1323,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
   // 4. General boolean/threshold condition transitions. These are evaluated
   // even on the tick a state was entered so a HoldFor timer starts at entry;
   // the transition itself only fires when the state was not entered this tick.
+  // A state entered here gets the same entry-tick evaluation.
   {
     const int c_start = obc.cond_trans_start[static_cast<std::size_t>(state)];
     const int c_end = obc.cond_trans_end[static_cast<std::size_t>(state)];
@@ -1318,6 +1348,9 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           if (cg >= 0) {
             cmd_goal = cg;
           }
+          eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
+                                ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
+                                sun_y, sun_z, est_valid);
           return {state, cmd_mode, cmd_goal, entered_state, fired_tc_idx};
         }
       }

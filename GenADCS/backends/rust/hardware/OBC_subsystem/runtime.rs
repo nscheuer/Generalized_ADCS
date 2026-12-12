@@ -1489,6 +1489,47 @@ fn eval_cond_rpn(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Evaluate a just-entered state's condition transitions without firing them.
+/// Only the side effect matters: a HoldFor whose condition holds at the entry
+/// tick starts its timer there, as After counts from the entry. Entries through
+/// a telecommand or After get this from the condition step; FDIR, InFOV and
+/// condition entries return early and call this instead.
+#[allow(clippy::too_many_arguments)]
+fn eval_entry_conditions(
+    state: usize,
+    y: &[f64],
+    elapsed_s: f64,
+    epoch_jd: f64,
+    obc: &OBCRuntime,
+    work: &mut [f64],
+    ace_rad: f64,
+    cov_trace: f64,
+    in_eclipse: bool,
+    rate_err: f64,
+    sun_pos: [f64; 3],
+    est_valid: bool,
+) {
+    let enter_t = work[5];
+    for k in obc.cond_trans_start[state]..obc.cond_trans_end[state] {
+        let _ = eval_cond_rpn(
+            obc.cond_trans_op_start[k],
+            obc.cond_trans_op_end[k],
+            y,
+            elapsed_s,
+            epoch_jd,
+            obc,
+            work,
+            enter_t,
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_pos,
+            est_valid,
+        );
+    }
+}
+
 pub fn step_obc_core(
     y: &[f64],
     elapsed_s: f64,
@@ -1575,6 +1616,10 @@ pub fn step_obc_core(
                         }
                     }
                     let (st, cm, cg) = enter_state(fdir_target, elapsed_s, obc, work, -1);
+                    eval_entry_conditions(
+                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                        rate_err, sun_pos, est_valid,
+                    );
                     return (st, cm, cg, st as i64, -1);
                 }
         }
@@ -1682,6 +1727,10 @@ pub fn step_obc_core(
                 if cg >= 0 {
                     cmd_goal = cg;
                 }
+                eval_entry_conditions(
+                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
+                    rate_err, sun_pos, est_valid,
+                );
                 return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
             }
         }
@@ -1696,6 +1745,7 @@ pub fn step_obc_core(
     // General boolean/threshold condition transitions. These are evaluated
     // even on the tick a state was entered so a HoldFor timer starts at entry;
     // the transition itself only fires when the state was not entered this tick.
+    // A state entered here gets the same entry-tick evaluation.
     {
         let c_start = obc.cond_trans_start[state];
         let c_end = obc.cond_trans_end[state];
@@ -1738,6 +1788,10 @@ pub fn step_obc_core(
                         if cg >= 0 {
                             cmd_goal = cg;
                         }
+                        eval_entry_conditions(
+                            state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                            in_eclipse, rate_err, sun_pos, est_valid,
+                        );
                         return (state, cmd_mode, cmd_goal, entered_state, fired_tc_idx);
                     }
                 }

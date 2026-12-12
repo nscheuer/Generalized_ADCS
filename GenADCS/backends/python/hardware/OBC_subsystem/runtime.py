@@ -1127,6 +1127,51 @@ def _eval_cond_rpn(
 
 
 @njit(cache=True)
+def _eval_entry_conditions(
+    state: int,
+    y: np.ndarray,
+    elapsed_s: float,
+    epoch_jd: float,
+    obc: OBCRuntime,
+    work: np.ndarray,
+    ace_rad: float,
+    cov_trace: float,
+    in_eclipse: bool,
+    rate_err: float,
+    sun_x: float,
+    sun_y: float,
+    sun_z: float,
+    est_valid: bool,
+) -> None:
+    """Evaluate a just-entered state's condition transitions without firing them.
+
+    Only the side effect matters: a HoldFor whose condition holds at the entry
+    tick starts its timer there, as After counts from the entry. Entries
+    through a telecommand or After get this from step 4; FDIR, InFOV and
+    condition entries return early and call this instead.
+    """
+    for k in range(obc.cond_trans_start[state], obc.cond_trans_end[state]):
+        _eval_cond_rpn(
+            obc.cond_trans_op_start[k],
+            obc.cond_trans_op_end[k],
+            y,
+            elapsed_s,
+            epoch_jd,
+            obc,
+            work,
+            work[5],
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+        )
+
+
+@njit(cache=True)
 def _step_obc_core(
     y: np.ndarray,
     elapsed_s: float,
@@ -1204,6 +1249,10 @@ def _step_obc_core(
                             fdir_target = obc.fdir_trans_target[k]
                             break
                     st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
+                    _eval_entry_conditions(
+                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                        in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                    )
                     return st, cm, cg, st, -1
 
     # 2. Telecommand & auto-completion wake-up check.
@@ -1292,6 +1341,10 @@ def _step_obc_core(
                     cmd_mode = cm
                 if cg >= 0:
                     cmd_goal = cg
+                _eval_entry_conditions(
+                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
         if min_skip > dt_obc and not np.isinf(min_skip):
@@ -1302,6 +1355,7 @@ def _step_obc_core(
     # 4. General boolean/threshold condition transitions. These are evaluated
     # even on the tick a state was entered so a HoldFor timer starts at entry;
     # the transition itself only fires when the state was not entered this tick.
+    # A state entered here gets the same entry-tick evaluation.
     c_start = obc.cond_trans_start[state]
     c_end = obc.cond_trans_end[state]
     for k in range(c_start, c_end):
@@ -1333,6 +1387,10 @@ def _step_obc_core(
                     cmd_mode = cm
                 if cg >= 0:
                     cmd_goal = cg
+                _eval_entry_conditions(
+                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
     return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
