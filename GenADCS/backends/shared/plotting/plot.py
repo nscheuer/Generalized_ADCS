@@ -815,8 +815,21 @@ class AbsoluteKnowledgeErrorRatePlot(Subplot):
         return satellite.times_s, error
 
 
+def _sensor_blocks(values, width, kind):
+    """Split a recorded sensor field into ``(label suffix, columns)`` per sensor.
+
+    A sensor field holds every sensor of one kind side by side, ``width``
+    columns each. The suffix is empty for a single sensor and `` [i]`` otherwise.
+    """
+    count, extra = divmod(values.shape[1], width)
+    if extra:
+        raise ValueError(f"{kind} data must have a multiple of {width} columns, got {values.shape[1]}")
+    return [("" if count == 1 else f" [{index}]", values[:, index * width:(index + 1) * width])
+            for index in range(count)]
+
+
 class GyroscopePlot(Subplot):
-    """Plot recorded clean and noisy, biased gyroscope components when present."""
+    """Plot recorded clean and noisy, biased gyroscope components for every gyroscope."""
 
     def __init__(self, *, satellite="sat_000", title="Gyroscope Measurement",
                  ylabel="Angular rate [rad/s]", clean=True, reading=True,
@@ -844,10 +857,11 @@ class GyroscopePlot(Subplot):
                 if values is None or values.shape[1] == 0:
                     continue
                 any_component = True
-                for axis, component in enumerate(("x", "y", "z")):
-                    style = {**self.plot_kwargs, "color": color, "linestyle": linestyle}
-                    ax.plot(satellite.times_s, values[:, axis],
-                            label=f"{label} {component}" if run_index == 0 else None, **style)
+                for suffix, block in _sensor_blocks(values, 3, "gyroscope"):
+                    for axis, component in enumerate(("x", "y", "z")):
+                        style = {**self.plot_kwargs, "color": color, "linestyle": linestyle}
+                        ax.plot(satellite.times_s, block[:, axis],
+                                label=f"{label} {component}{suffix}" if run_index == 0 else None, **style)
         if not any_component:
             raise ValueError("no gyroscope measurements were recorded")
         ax.set(title=self.title, xlabel="Time [s]", ylabel=self.ylabel)
@@ -856,7 +870,7 @@ class GyroscopePlot(Subplot):
 
 
 class MagnetometerPlot(GyroscopePlot):
-    """Plot recorded clean and noisy, biased magnetometer components."""
+    """Plot recorded clean and noisy, biased magnetometer components for every magnetometer."""
 
     def __init__(self, *, satellite="sat_000", title="Magnetometer Measurement",
                  ylabel="Magnetic field [T]", clean=True, reading=True,
@@ -884,10 +898,11 @@ class MagnetometerPlot(GyroscopePlot):
                 if values is None or values.shape[1] == 0:
                     continue
                 any_component = True
-                for axis, component in enumerate(("x", "y", "z")):
-                    ax.plot(satellite.times_s, values[:, axis],
-                            label=f"{label} {component}" if run_index == 0 else None,
-                            **{**self.plot_kwargs, "color": color, "linestyle": linestyle})
+                for suffix, block in _sensor_blocks(values, 3, "magnetometer"):
+                    for axis, component in enumerate(("x", "y", "z")):
+                        ax.plot(satellite.times_s, block[:, axis],
+                                label=f"{label} {component}{suffix}" if run_index == 0 else None,
+                                **{**self.plot_kwargs, "color": color, "linestyle": linestyle})
         if not any_component:
             raise ValueError("no magnetometer measurements were recorded")
         ax.set(title=self.title, xlabel="Time [s]", ylabel=self.ylabel)
@@ -896,7 +911,7 @@ class MagnetometerPlot(GyroscopePlot):
 
 
 class StarTrackerPlot(Subplot):
-    """Plot clean and measured star tracker attitude quaternions."""
+    """Plot clean and measured attitude quaternions for every star tracker."""
 
     def __init__(self, *, satellite="sat_000", title="Star Tracker Quaternion",
                  clean=True, reading=True, **kwargs):
@@ -918,9 +933,10 @@ class StarTrackerPlot(Subplot):
                 if name not in self.fields or values is None or values.shape[1] == 0:
                     continue
                 drawn = True
-                for i, component in enumerate(("q0", "q1", "q2", "q3")):
-                    ax.plot(sat.times_s, values[:, i], color=f"C{i}", linestyle=ls,
-                            label=f"{label} {component}" if ri == 0 else None)
+                for suffix, block in _sensor_blocks(values, 4, "star tracker"):
+                    for i, component in enumerate(("q0", "q1", "q2", "q3")):
+                        ax.plot(sat.times_s, block[:, i], color=f"C{i}", linestyle=ls,
+                                label=f"{label} {component}{suffix}" if ri == 0 else None)
         if not drawn:
             raise ValueError("no star tracker measurements were recorded")
         ax.set(title=self.title, xlabel="Time [s]", ylabel="Quaternion")
@@ -930,7 +946,11 @@ class StarTrackerPlot(Subplot):
 
 
 class CoarseSunSensorPlot(Subplot):
-    """Plot clean and measured coarse Sun sensor intensity."""
+    """Plot clean and measured intensity for every coarse Sun sensor.
+
+    One sensor is drawn as before (clean ``C0``, reading ``C1``). Several
+    sensors get one colour each, with the reading dashed.
+    """
 
     def __init__(self, *, satellite="sat_000", title="Coarse Sun Sensor", clean=True, reading=True):
         self.satellite, self.title = satellite, title
@@ -948,8 +968,11 @@ class CoarseSunSensorPlot(Subplot):
                 values = getattr(sat, name)
                 if name not in self.fields or values is None or values.shape[1] == 0:
                     continue
-                ax.plot(sat.times_s, values[:, 0], linestyle=ls, color="C0" if name.endswith("clean") else "C1",
-                        label=label if ri == 0 else None)
+                blocks = _sensor_blocks(values, 1, "coarse Sun sensor")
+                for index, (suffix, block) in enumerate(blocks):
+                    color = f"C{index}" if len(blocks) > 1 else "C0" if name.endswith("clean") else "C1"
+                    ax.plot(sat.times_s, block[:, 0], linestyle=ls, color=color,
+                            label=f"{label}{suffix}" if ri == 0 else None)
                 drawn = True
         if not drawn:
             raise ValueError("no coarse Sun sensor measurements were recorded")
@@ -960,7 +983,7 @@ class CoarseSunSensorPlot(Subplot):
 
 
 class FineSunSensorPlot(Subplot):
-    """Plot clean and measured fine Sun sensor alpha and beta angles."""
+    """Plot clean and measured alpha and beta angles for every fine Sun sensor."""
 
     def __init__(self, *, satellite="sat_000", clean=True, reading=True,
                  title="Fine Sun Sensor Angles", sensor="fine_sun_sensor"):
@@ -982,10 +1005,11 @@ class FineSunSensorPlot(Subplot):
                 if name not in self.fields or values is None or values.shape[1] == 0:
                     continue
                 drawn = True
-                for component, angle_name in enumerate(("alpha", "beta")):
-                    ax.plot(sat.times_s, np.rad2deg(values[:, component]),
-                            linestyle=linestyle, color=f"C{component}",
-                            label=f"{label} {angle_name}" if run_index == 0 else None)
+                for suffix, block in _sensor_blocks(values, 2, "fine direction sensor"):
+                    for component, angle_name in enumerate(("alpha", "beta")):
+                        ax.plot(sat.times_s, np.rad2deg(block[:, component]),
+                                linestyle=linestyle, color=f"C{component}",
+                                label=f"{label} {angle_name}{suffix}" if run_index == 0 else None)
         if not drawn:
             raise ValueError("no fine direction sensor measurements were recorded")
         ax.set(title=self.title, xlabel="Time [s]", ylabel="Angle [deg]")
@@ -995,7 +1019,7 @@ class FineSunSensorPlot(Subplot):
 
 
 class FineEarthSensorPlot(FineSunSensorPlot):
-    """Plot clean and measured fine Earth sensor alpha and beta angles."""
+    """Plot clean and measured alpha and beta angles for every fine Earth sensor."""
 
     def __init__(self, *, satellite="sat_000", clean=True, reading=True,
                  title="Fine Earth Sensor Angles"):
@@ -1005,7 +1029,7 @@ class FineEarthSensorPlot(FineSunSensorPlot):
 
 
 class GNSSPositionPlot(Subplot):
-    """Plot clean and measured GNSS inertial position components."""
+    """Plot clean and measured inertial position components for every GNSS receiver."""
 
     def __init__(self, *, satellite="sat_000", title="GNSS Position", clean=True, reading=True):
         self.satellite, self.title = satellite, title
@@ -1024,9 +1048,10 @@ class GNSSPositionPlot(Subplot):
                 if name not in self.fields or values is None or values.shape[1] == 0:
                     continue
                 drawn = True
-                for i, axis_name in enumerate(("x", "y", "z")):
-                    ax.plot(sat.times_s, values[:, i] / 1000., linestyle=linestyle,
-                            color=f"C{i}", label=f"{label} {axis_name}" if ri == 0 else None)
+                for suffix, block in _sensor_blocks(values, 6, "GNSS"):
+                    for i, axis_name in enumerate(("x", "y", "z")):
+                        ax.plot(sat.times_s, block[:, i] / 1000., linestyle=linestyle,
+                                color=f"C{i}", label=f"{label} {axis_name}{suffix}" if ri == 0 else None)
         if not drawn:
             raise ValueError("no GNSS position data were recorded")
         ax.set(title=self.title, xlabel="Time [s]", ylabel="Position [km]")
@@ -1035,7 +1060,7 @@ class GNSSPositionPlot(Subplot):
 
 
 class GNSSVelocityPlot(GNSSPositionPlot):
-    """Plot clean and measured GNSS inertial velocity components."""
+    """Plot clean and measured inertial velocity components for every GNSS receiver."""
 
     def __init__(self, *, satellite="sat_000", title="GNSS Velocity", clean=True, reading=True):
         self.satellite, self.title = satellite, title
@@ -1054,9 +1079,10 @@ class GNSSVelocityPlot(GNSSPositionPlot):
                 if name not in self.fields or values is None or values.shape[1] ==  0:
                     continue
                 drawn = True
-                for i, axis_name in enumerate(("x", "y", "z")):
-                    ax.plot(sat.times_s, values[:, i + 3] / 1000., linestyle=linestyle,
-                            color=f"C{i}", label=f"{label} {axis_name}" if ri == 0 else None)
+                for suffix, block in _sensor_blocks(values, 6, "GNSS"):
+                    for i, axis_name in enumerate(("x", "y", "z")):
+                        ax.plot(sat.times_s, block[:, i + 3] / 1000., linestyle=linestyle,
+                                color=f"C{i}", label=f"{label} {axis_name}{suffix}" if ri == 0 else None)
         if not drawn:
             raise ValueError("no GNSS velocity data were recorded")
         ax.set(title=self.title, xlabel="Time [s]", ylabel="Velocity [km/s]")
@@ -1085,7 +1111,7 @@ class VelocityPlot(Subplot):
 
 
 class AccelerometerPlot(GyroscopePlot):
-    """Plot clean and measured accelerometer specific-force components."""
+    """Plot clean and measured specific-force components for every accelerometer."""
 
     def __init__(self, *, satellite="sat_000", title="Accelerometer Measurement",
                  ylabel="Specific force [m/s²]", clean=True, reading=True,
@@ -1107,9 +1133,10 @@ class AccelerometerPlot(GyroscopePlot):
                 if name not in self.fields or values is None or values.shape[1] == 0:
                     continue
                 drawn = True
-                for i, axis in enumerate(("x", "y", "z")):
-                    ax.plot(sat.times_s, values[:, i], color=f"C{i}", linestyle=linestyle,
-                            label=f"{label} {axis}" if ri == 0 else None, **self.plot_kwargs)
+                for suffix, block in _sensor_blocks(values, 3, "accelerometer"):
+                    for i, axis in enumerate(("x", "y", "z")):
+                        ax.plot(sat.times_s, block[:, i], color=f"C{i}", linestyle=linestyle,
+                                label=f"{label} {axis}{suffix}" if ri == 0 else None, **self.plot_kwargs)
         if not drawn:
             raise ValueError("no accelerometer measurements were recorded")
         ax.set(title=self.title, xlabel="Time [s]", ylabel=self.ylabel)
