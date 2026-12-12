@@ -1,10 +1,13 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf_py::parse_sensor_config;
 use super::attitude_sequential_srukf::{self, AttitudeSequentialSRUKF};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::base_py::PyAttitudeEstimator;
+use super::handoff::EstimateHandoff;
+use super::handoff_py;
 
 fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -73,6 +76,39 @@ pub struct PyAttitudeSequentialSRUKF {
 
 #[pymethods]
 impl PyAttitudeSequentialSRUKF {
+    /// Configured initial estimate as an `AttitudeEstimate`; `sensors` names
+    /// the sensor bias blocks of augmented filters.
+    #[pyo3(signature=(sensors=None))]
+    fn export_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let _ = sensors;
+        let mut inner = slf.inner.clone();
+        inner.base = slf.as_ref().inner.clone();
+        handoff_py::estimate_to_py(py, inner.export_estimate())
+    }
+
+    /// `(estimator, report)`: a copy with the same settings started from
+    /// `estimate` (copied, kept and dropped blocks in the report).
+    #[pyo3(signature=(estimate, sensors=None))]
+    fn import_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        estimate: &PyAny,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let estimate = handoff_py::estimate_from_py(py, estimate)?;
+        let _ = sensors;
+        let mut inner = slf.inner.clone();
+        inner.base = slf.as_ref().inner.clone();
+        let report = inner.import_estimate(&estimate).map_err(PyValueError::new_err)?;
+        let init = PyClassInitializer::from(PyAttitudeEstimator { inner: inner.base.clone() })
+            .add_subclass(Self { inner });
+        handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
+    }
+
     #[classattr]
     const COVARIANCE_SIZE: usize = AttitudeSequentialSRUKF::COVARIANCE_SIZE;
 

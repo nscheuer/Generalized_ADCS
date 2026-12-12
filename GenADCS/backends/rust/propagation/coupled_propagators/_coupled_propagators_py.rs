@@ -195,7 +195,7 @@ pub(super) fn simulate_coupled(
     let obc_interval = dt * obc_every as f64;
     let mut ctrl_ctx = build_control_loop_context(
         py,
-        &sampler,
+        &mut sampler,
         &runtime,
         adcs,
         obc,
@@ -341,7 +341,7 @@ pub(super) fn simulate_constellation_coupled(
 
     for i in 0..n_sats {
         let y = numbers(py, ys[i])?;
-        let (sampler, runtime) = build_sampler_and_runtime(
+        let (mut sampler, runtime) = build_sampler_and_runtime(
             py,
             jd,
             runtimes[i],
@@ -367,7 +367,7 @@ pub(super) fn simulate_constellation_coupled(
         let obc_interval = dt * obc_every as f64;
         let ctrl_ctx = build_control_loop_context(
             py,
-            &sampler,
+            &mut sampler,
             &runtime,
             adcs_list[i],
             obc_list[i],

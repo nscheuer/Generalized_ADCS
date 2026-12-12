@@ -55,6 +55,9 @@ mod augmented_attitude_ukf;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf.rs"]
 mod augmented_attitude_srukf;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.rs"]
+mod handoff;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
 mod sensor_sampling;

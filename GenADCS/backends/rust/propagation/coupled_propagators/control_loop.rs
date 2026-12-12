@@ -4,7 +4,7 @@ use adcs_subsystem::controllers::runtime::{
 };
 use adcs_subsystem::estimator::attitude_estimator::attitude_mekf::SensorConfig as AdcsSensorConfig;
 use adcs_subsystem::state_machine::{
-    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, ModeEstimator,
+    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
     GOAL_QUATERNION,
 };
 use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
@@ -136,103 +136,6 @@ pub(crate) fn controller_attitude(y: &[f64], estimate: Option<&[f64]>) -> ([f64;
     ([x[0], x[1], x[2], x[3]], [x[4], x[5], x[6]])
 }
 
-fn mode_estimator_to_state(m: &ModeEstimator) -> EstimateState {
-    match m {
-        ModeEstimator::Mekf(b) => EstimateState::Mekf(
-            super::base::AttitudeEstimator::new(
-                b.quaternion,
-                b.rate,
-                b.covariance,
-                b.acceleration_psd,
-                b.record.clone(),
-            )
-            .expect("validated ModeEstimator"),
-        ),
-        ModeEstimator::Quest(q) => EstimateState::Quest(
-            super::attitude_determination::AttitudeQUEST {
-                base: super::base::AttitudeEstimator::new(
-                    q.base.quaternion,
-                    q.base.rate,
-                    q.base.covariance,
-                    q.base.acceleration_psd,
-                    q.base.record.clone(),
-                )
-                .expect("validated ModeEstimator"),
-                weights: q.weights.clone(),
-            },
-        ),
-        ModeEstimator::Triad(t) => EstimateState::Triad(
-            super::base::AttitudeEstimator::new(
-                t.base.quaternion,
-                t.base.rate,
-                t.base.covariance,
-                t.base.acceleration_psd,
-                t.base.record.clone(),
-            )
-            .expect("validated ModeEstimator"),
-        ),
-        ModeEstimator::Ekf(e) => EstimateState::Ekf(
-            super::attitude_ekf::AttitudeEKF::new(
-                e.quaternion,
-                e.rate,
-                e.covariance,
-                e.acceleration_psd,
-                e.record.clone(),
-            )
-            .expect("validated ModeEstimator"),
-        ),
-        ModeEstimator::Ukf(u) => {
-            let base = super::base::AttitudeEstimator::new(
-                u.base.quaternion,
-                u.base.rate,
-                u.base.covariance,
-                u.base.acceleration_psd,
-                u.base.record.clone(),
-            )
-            .expect("validated ModeEstimator");
-            EstimateState::Ukf(
-                super::attitude_sequential_ukf::AttitudeSequentialUKF::new(
-                    base, u.alpha, u.beta, u.kappa,
-                )
-                .expect("validated ModeEstimator")
-                .with_fine_sensor_underweighting(u.fine_sensor_underweighting),
-            )
-        }
-        ModeEstimator::BatchedUkf(u) => {
-            let base = super::base::AttitudeEstimator::new(
-                u.base.quaternion,
-                u.base.rate,
-                u.base.covariance,
-                u.base.acceleration_psd,
-                u.base.record.clone(),
-            )
-            .expect("validated ModeEstimator");
-            EstimateState::BatchedUkf(
-                super::attitude_batched_ukf::AttitudeBatchedUKF::new(
-                    base, u.alpha, u.beta, u.kappa,
-                )
-                .expect("validated ModeEstimator"),
-            )
-        }
-        ModeEstimator::Srukf(u) => {
-            let base = super::base::AttitudeEstimator::new(
-                u.base.quaternion,
-                u.base.rate,
-                u.base.covariance,
-                u.base.acceleration_psd,
-                u.base.record.clone(),
-            )
-            .expect("validated ModeEstimator");
-            EstimateState::Srukf(
-                super::attitude_sequential_srukf::AttitudeSequentialSRUKF::new(
-                    base, u.alpha, u.beta, u.kappa,
-                )
-                .expect("validated ModeEstimator")
-                .with_fine_sensor_underweighting(u.fine_sensor_underweighting),
-            )
-        }
-    }
-}
 
 pub struct ControlLoopContext {
     pub has_obc: bool,
@@ -283,8 +186,13 @@ pub struct ControlLoopContext {
     pending_cmd_goal: i64,
     prev_ctrl_idx: i64,
     prev_est_mode: i64,
-    using_mode_estimator: bool,
-    default_estimator: Option<EstimateState>,
+    /// The estimators the run may switch to, at their priors: slot 0 is the
+    /// subsystem estimator, the others the ADCS modes' (one slot per object).
+    estimator_slots: Vec<Option<EstimateState>>,
+    /// The slot of each ADCS mode.
+    mode_slot: Vec<usize>,
+    /// The slot loaded in the sampler (None before the first switch).
+    active_slot: Option<usize>,
     initialized: bool,
 }
 
@@ -309,6 +217,8 @@ impl ControlLoopContext {
         rw_enabled: Vec<bool>,
         mtq_enabled: Vec<bool>,
         thruster_enabled: Vec<bool>,
+        mode_estimators: Vec<Option<EstimateState>>,
+        mode_slot: Vec<usize>,
     ) -> Self {
         // An OBC without a state machine has no modes: its runtime is disabled
         // and is never stepped.
@@ -384,8 +294,11 @@ impl ControlLoopContext {
             pending_cmd_goal: -1,
             prev_ctrl_idx: -1,
             prev_est_mode: -1,
-            using_mode_estimator: false,
-            default_estimator: sampler.estimate.clone(),
+            estimator_slots: std::iter::once(sampler.estimate.clone())
+                .chain(mode_estimators)
+                .collect(),
+            mode_slot,
+            active_slot: None,
             initialized: false,
         }
     }
@@ -436,13 +349,9 @@ impl ControlLoopContext {
             self.initialized = true;
             hw_dirty = true;
             if self.has_adcs_sm {
-                // Reject estimators that cannot share the runtime table up
-                // front, and allocate the estimate columns when only modes
-                // carry an estimator, as the Python and C++ runtimes do.
-                for m in self.adcs_sm_rt.mode_default_estimator.iter().flatten() {
-                    let state = mode_estimator_to_state(m);
-                    sampler.validate_estimator(&state)?;
-                    sampler.reserve_estimates(&state);
+                // Reject estimators that cannot run in this simulation up front.
+                for state in self.estimator_slots.iter().flatten() {
+                    sampler.validate_estimator(state)?;
                 }
             }
             if self.has_obc {
@@ -633,30 +542,26 @@ impl ControlLoopContext {
             self.sync_hardware(sampler, runtime);
         }
 
-        if self.has_adcs_sm && self.active_adcs_mode >= 0 && self.active_adcs_mode != self.prev_est_mode {
-            let idx = self.active_adcs_mode as usize;
-            let mode_est = self
-                .adcs_sm_rt
-                .mode_default_estimator
-                .get(idx)
-                .and_then(|e| e.as_ref());
-            let reset_est = self
-                .adcs_sm_rt
-                .mode_reset_estimator
-                .get(idx)
-                .copied()
-                .unwrap_or(false)
-                // The initial mode's estimator starts from its own state.
-                || self.prev_est_mode < 0;
-            if let Some(m) = mode_est {
-                let next = mode_estimator_to_state(m);
-                sampler.switch_estimator(Some(next), reset_est)?;
-                self.using_mode_estimator = true;
-            } else if self.using_mode_estimator || self.prev_est_mode < 0 || reset_est {
-                sampler.switch_estimator(self.default_estimator.clone(), reset_est)?;
-                self.using_mode_estimator = false;
+        // After the state machines: the estimator of the active mode. The
+        // first load and a reset start from the prior; otherwise the live
+        // estimate carries over (as in Python and C++).
+        if self.has_adcs_sm && self.active_adcs_mode >= 0 {
+            let mode = self.active_adcs_mode;
+            let idx = mode as usize;
+            let slot = self.mode_slot.get(idx).copied().unwrap_or(0);
+            let reset = mode != self.prev_est_mode
+                && self
+                    .adcs_sm_rt
+                    .mode_reset_estimator
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(false);
+            let first = self.active_slot.is_none();
+            if first || self.active_slot != Some(slot) || reset {
+                sampler.switch_estimator(self.estimator_slots[slot].clone(), first || reset)?;
+                self.active_slot = Some(slot);
             }
-            self.prev_est_mode = self.active_adcs_mode;
+            self.prev_est_mode = mode;
         }
 
         self.scratch_sm = [

@@ -156,41 +156,26 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
     Ok(c)
 }
 
-pub(super) fn build_sampler_and_runtime(
+/// The runtime state of an attitude estimator object. `sensors` are the ADCS
+/// sensors (sensor bias blocks and QUEST weights) and `inertia_py` the
+/// satellite inertia an augmented filter falls back on.
+pub(super) fn estimate_state_from_py(
     py: Python<'_>,
-    epoch: f64,
-    runtime_py: &PyAny,
+    e: &PyAny,
+    sensor_count: usize,
     sensors: &PyAny,
-    environment: &PyAny,
-    seed: u64,
-    estimator: Option<&PyAny>,
-    nees: bool,
-    force_ephemeris: bool,
-) -> PyResult<(SimulationSampler, Runtime)> {
-    let mut counts = [0; 8];
-    let mut specs = Vec::new();
-    for item in sensors.iter()? {
-        let s = item?;
-        let name = s.get_type().name()?;
-        let kind = SENSOR_CLASSES
-            .iter()
-            .position(|x| *x == name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        specs.push(sensor_spec(py, s, kind, counts[kind])?);
-        counts[kind] += SENSOR_WIDTH[kind];
-    }
-    let estimate = match estimator.filter(|e| !e.is_none()) {
-        None => None,
-        Some(e) => match e.get_type().name()? {
+    inertia_py: &PyAny,
+) -> PyResult<Option<EstimateState>> {
+    Ok(match e.get_type().name()? {
             "AttitudeQUEST" | "AttitudeTRIAD" => {
                 let name = e.get_type().name()?;
                 if name == "AttitudeQUEST" {
                     let weights = optional_f64_vec(py, e, "weights")?;
                     if let Some(ref w) = weights {
-                        if w.len() != specs.len() {
+                        if w.len() != sensor_count {
                             return Err(PyValueError::new_err(format!(
                                 "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
-                                specs.len(),
+                                sensor_count,
                                 w.len()
                             )));
                         }
@@ -306,14 +291,14 @@ pub(super) fn build_sampler_and_runtime(
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
-                extract_augmented_runtime_state(py, e, sensors, runtime_py.getattr("inertia")?)?,
+                extract_augmented_runtime_state(py, e, sensors, inertia_py)?,
             )),
             "AugmentedAttitudeUKF" => {
                 let base = extract_augmented_runtime_state(
                     py,
                     e,
                     sensors,
-                    runtime_py.getattr("inertia")?,
+                    inertia_py,
                 )?;
                 Some(EstimateState::AugmentedUkf(
                     super::augmented_attitude_ukf::AugmentedUkfRuntimeState {
@@ -329,7 +314,7 @@ pub(super) fn build_sampler_and_runtime(
                     py,
                     e,
                     sensors,
-                    runtime_py.getattr("inertia")?,
+                    inertia_py,
                 )?;
                 Some(EstimateState::AugmentedSrukf(
                     super::augmented_attitude_srukf::AugmentedSrukfRuntimeState {
@@ -341,7 +326,41 @@ pub(super) fn build_sampler_and_runtime(
                 ))
             }
             _ => return Err(PyValueError::new_err("unsupported Rust estimator")),
-        },
+    })
+}
+
+pub(super) fn build_sampler_and_runtime(
+    py: Python<'_>,
+    epoch: f64,
+    runtime_py: &PyAny,
+    sensors: &PyAny,
+    environment: &PyAny,
+    seed: u64,
+    estimator: Option<&PyAny>,
+    nees: bool,
+    force_ephemeris: bool,
+) -> PyResult<(SimulationSampler, Runtime)> {
+    let mut counts = [0; 8];
+    let mut specs = Vec::new();
+    for item in sensors.iter()? {
+        let s = item?;
+        let name = s.get_type().name()?;
+        let kind = SENSOR_CLASSES
+            .iter()
+            .position(|x| *x == name)
+            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
+        specs.push(sensor_spec(py, s, kind, counts[kind])?);
+        counts[kind] += SENSOR_WIDTH[kind];
+    }
+    let estimate = match estimator.filter(|e| !e.is_none()) {
+        None => None,
+        Some(e) => estimate_state_from_py(
+            py,
+            e,
+            specs.len(),
+            sensors,
+            runtime_py.getattr("inertia")?,
+        )?,
     };
     let mut r = Runtime::from_py(py, runtime_py)?;
     let sun_needed = counts[2] + counts[3] + counts[4] > 0;
@@ -405,45 +424,28 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             reading.into_pyarray(py),
         )?;
     }
-    if let Some(ref est) = sampler.layout_estimate {
-        let est_width = sampler.est_width;
-        let e = Array2::from_shape_vec((rows, est_width), sampler.recorded_estimates.clone())
+    let layout = &sampler.layout;
+    if layout.width > 0 {
+        let e = Array2::from_shape_vec((rows, layout.width), sampler.recorded_estimates.clone())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let cov_range = if let Some(n_aug) = est.aug_state_len() {
-            let n_total = 6 + n_aug;
-            (96 + n_aug, 96 + n_aug + n_total * n_total)
-        } else {
-            (7, 43)
-        };
-        let slices: [(&str, usize, usize); 11] = if sampler.is_ekf {
-            [
-                ("estimated_attitude", 0, 4),
-                ("estimated_rate", 4, 7),
-                ("estimated_covariance", 7, 56),
-                ("measurement_innovation", 56, 59),
-                ("measurement_innovation_covariance", 59, 68),
-                ("normalized_innovation_squared", 68, 69),
-                ("normalized_estimation_error_squared", 69, 70),
-                ("measurement_residual", 70, 73),
-                ("kalman_gain", 73, 91),
-                ("estimated_attitude_covariance", 91, 100),
-                ("estimated_rate_covariance", 100, 109),
-            ]
-        } else {
-            [
-                ("estimated_attitude", 0, 4),
-                ("estimated_rate", 4, 7),
-                ("estimated_covariance", cov_range.0, cov_range.1),
-                ("measurement_innovation", 43, 46),
-                ("measurement_innovation_covariance", 46, 55),
-                ("normalized_innovation_squared", 55, 56),
-                ("normalized_estimation_error_squared", 56, 57),
-                ("measurement_residual", 57, 60),
-                ("kalman_gain", 60, 78),
-                ("estimated_attitude_covariance", 78, 87),
-                ("estimated_rate_covariance", 87, 96),
-            ]
-        };
+        // One layout for every estimator of the run (see RecordLayout).
+        let slices: [(&str, usize, usize); 11] = [
+            ("estimated_attitude", 0, 4),
+            ("estimated_rate", 4, 7),
+            (
+                "estimated_covariance",
+                layout.cov_start,
+                layout.cov_start + layout.cov_width,
+            ),
+            ("measurement_innovation", 43, 46),
+            ("measurement_innovation_covariance", 46, 55),
+            ("normalized_innovation_squared", 55, 56),
+            ("normalized_estimation_error_squared", 56, 57),
+            ("measurement_residual", 57, 60),
+            ("kalman_gain", 60, 78),
+            ("estimated_attitude_covariance", 78, 87),
+            ("estimated_rate_covariance", 87, 96),
+        ];
         for (name, start, end) in slices {
             result.set_item(
                 name,
@@ -458,7 +460,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
-        if let Some(m) = est.aug_meta() {
+        if let Some(m) = layout.aug_meta.as_ref() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
             if m.estimate_inertia {
