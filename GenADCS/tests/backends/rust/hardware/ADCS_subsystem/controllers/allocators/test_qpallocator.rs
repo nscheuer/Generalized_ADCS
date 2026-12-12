@@ -374,3 +374,20 @@ fn test_qp_allocator_rotated_mtqs_put_no_dipole_along_b_at_large_demand() {
         );
     }
 }
+
+#[test]
+fn test_magnetic_only_perpendicular_projection() {
+    let (wheel, dipole) = allocate_qp(
+        [2e-6, -4e-6, 6e-6],
+        &DMatrix::zeros(3, 0),
+        &DMatrix::identity(3, 3),
+        [0.0, 0.0, 4e-5],
+        &[],
+        &[0.2; 3],
+    );
+    assert!(wheel.is_empty());
+    assert_eq!(dipole.len(), 3);
+    for (actual, expected) in dipole.iter().zip([0.1, 0.05, 0.0]) {
+        assert!((actual - expected).abs() < 2e-13);
+    }
+}

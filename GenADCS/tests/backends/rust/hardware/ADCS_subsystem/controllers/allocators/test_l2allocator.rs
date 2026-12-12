@@ -24,3 +24,29 @@ fn test_l2_allocator_solves_minimum_norm_and_saturates() {
     let u_sat = allocate_l2([2.0, 0.0, 0.0], &a_pinv, &null_proj, &[0.0; 4], &[0.2; 4]);
     assert!(u_sat.iter().all(|&v| v.abs() <= 0.2 + 1e-12));
 }
+
+#[test]
+fn test_l2_largest_feasible_null_motion() {
+    // Two parallel x wheels can take half of the requested null motion.
+    let split = DMatrix::from_row_slice(
+        4,
+        3,
+        &[0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    );
+    let mut proj = DMatrix::zeros(4, 4);
+    proj[(0, 0)] = 0.5;
+    proj[(0, 1)] = -0.5;
+    proj[(1, 0)] = -0.5;
+    proj[(1, 1)] = 0.5;
+    let u = allocate_l2(
+        [0.4, 0.0, 0.0],
+        &split,
+        &proj,
+        &[0.6, -0.6, 0.0, 0.0],
+        &[0.5; 4],
+    );
+    assert_eq!(u.len(), 4);
+    for (actual, expected) in u.iter().zip([0.5, -0.1, 0.0, 0.0]) {
+        assert!((actual - expected).abs() < 1e-14);
+    }
+}
