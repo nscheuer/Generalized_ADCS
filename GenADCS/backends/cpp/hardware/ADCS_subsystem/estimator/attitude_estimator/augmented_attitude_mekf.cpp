@@ -1,4 +1,5 @@
 #include "augmented_attitude_mekf.hpp"
+#include "innovation.hpp"
 #include "augmented_ukf_detail.hpp"
 #include "direction_correction.hpp"
 #include <Eigen/Geometry>
@@ -190,12 +191,14 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
                                        const Eigen::MatrixXd &r_cov) {
   const Eigen::Index n_total = p.rows();
   const Eigen::MatrixXd innovation = h * p * h.transpose() + r_cov;
-  const auto solver = innovation.ldlt();
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-20).any()) {
+  // Width-3 readings that cannot see one rotation (a magnetometer without an
+  // estimated bias) get the null-direction term; see innovation.hpp.
+  const auto solved = innovation_solve(
+      null_direction_covariance(innovation, h, p), (h * p).eval());
+  if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
-  const Eigen::MatrixXd gain = solver.solve((h * p).eval()).transpose();
+  const Eigen::MatrixXd gain = solved->transpose();
   const Eigen::VectorXd delta = gain * residual;
   const Eigen::Vector4d q_next =
       vec(expmap(delta.head<3>()) * quat(q));
@@ -663,7 +666,9 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     try {
       st = correct_augmented(st.quaternion, st.rate, st.aug_state,
                              st.covariance, residual, h, r_cov);
-    } catch (const std::invalid_argument &) {
+    } catch (const std::invalid_argument &e) {
+      std::cerr << "WARNING: augmented MEKF measurement update skipped ("
+                << e.what() << ")\n";
     }
   }
 
@@ -722,7 +727,9 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
           }
         }
       }
-    } catch (const std::invalid_argument &) {
+    } catch (const std::invalid_argument &e) {
+      std::cerr << "WARNING: augmented MEKF measurement update skipped ("
+                << e.what() << ")\n";
     }
   }
 

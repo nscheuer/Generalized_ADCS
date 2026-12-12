@@ -1,5 +1,6 @@
 #pragma once
 #include "attitude_mekf.hpp"
+#include "innovation.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
@@ -99,12 +100,14 @@ inline DirectionCorrection correct_direction(const State &prior,
   if (sensor.code == 3)
     r(0, 0) = sensor.noise_std * sensor.noise_std;
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
-  const auto solver = s.ldlt();
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-20).any())
-    throw std::invalid_argument("direction innovation covariance is singular");
-  const Eigen::MatrixXd gain =
-      solver.solve((h * prior.covariance).eval()).transpose();
+  // A magnetometer cannot see a rotation about the field: add the
+  // null-direction term (innovation.hpp) to the S used for the gain.
+  const auto solved =
+      innovation_solve(null_direction_covariance(s, h, prior.covariance),
+                       (h * prior.covariance).eval());
+  if (!solved)
+    throw std::invalid_argument("innovation covariance is singular");
+  const Eigen::MatrixXd gain = solved->transpose();
   const Eigen::VectorXd delta = gain * residual;
   State next = prior;
   Eigen::MatrixXd a = Eigen::MatrixXd::Identity(n, n) - gain * h;

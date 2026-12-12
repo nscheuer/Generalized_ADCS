@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction_ungated, innovation_nis, ldlt_solve};
+use super::direction_correction::{direction_prediction_ungated, innovation_nis, innovation_solve};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -530,11 +530,11 @@ fn correct_unscented(
     }
 
     // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
-    let mut a_zz: Vec<f64> = (0..width * width)
+    let a_zz: Vec<f64> = (0..width * width)
         .map(|k| p_zz[k / width][k % width])
         .collect();
     let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
-    ldlt_solve(&mut a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
+    innovation_solve(&a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
         for b in 0..width {

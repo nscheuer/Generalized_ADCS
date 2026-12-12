@@ -17,6 +17,7 @@ mod augmented_attitude_ukf_py;
 pub mod base;
 mod base_py;
 pub mod direction_correction;
+pub(crate) mod innovation;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
 pub use attitude_ekf::AttitudeEKF as NativeAttitudeEKF;

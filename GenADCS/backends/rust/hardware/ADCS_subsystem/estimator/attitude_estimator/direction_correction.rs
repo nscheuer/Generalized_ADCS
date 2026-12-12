@@ -4,6 +4,8 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
+pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_submatrix};
+use super::innovation::add_null_direction;
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -197,13 +199,22 @@ pub fn correct_direction<const N: usize>(
         }
     }
 
-    let sinv = inverse_submatrix(s, width).ok_or("direction innovation covariance is singular")?;
-
-    // Gain K = P * H^T * S^-1 (N x width)
+    // A magnetometer cannot see a rotation about the field: add the null-direction term
+    // (innovation.rs) to the S used for the gain.
+    let mut s_gain = s;
+    if width == 3 {
+        let h_flat: Vec<f64> = h.iter().flat_map(|row| row.iter().copied()).collect();
+        let p_flat: Vec<f64> = p.iter().flat_map(|row| row.iter().copied()).collect();
+        add_null_direction(&mut s_gain, &h_flat, &p_flat, N);
+    }
+    // Gain K = (S^-1 H P)^T (N x width), by the shared solve.
+    let s_flat: Vec<f64> = (0..width * width).map(|k| s_gain[k / width][k % width]).collect();
+    let mut hp: Vec<f64> = (0..width * N).map(|k| pht[k % N][k / N]).collect();
+    innovation_solve(&s_flat, width, &mut hp, N).ok_or("innovation covariance is singular")?;
     let mut gain = [[f64::NAN; 3]; N];
     for i in 0..N {
         for j in 0..width {
-            gain[i][j] = (0..width).map(|k| pht[i][k] * sinv[k][j]).sum();
+            gain[i][j] = hp[j * N + i];
         }
     }
 
@@ -320,135 +331,6 @@ pub fn correct_direction<const N: usize>(
         residual: post_residual,
         width,
     }))
-}
-
-pub(crate) fn inverse_submatrix(a: Mat3, width: usize) -> Option<Mat3> {
-    let mut out = [[0.0; 3]; 3];
-    match width {
-        1 => {
-            if a[0][0].abs() < 1e-60 || !a[0][0].is_finite() {
-                return None;
-            }
-            out[0][0] = 1.0 / a[0][0];
-            Some(out)
-        }
-        2 => {
-            let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
-            if det.abs() < 1e-60 || !det.is_finite() {
-                return None;
-            }
-            out[0][0] = a[1][1] / det;
-            out[0][1] = -a[0][1] / det;
-            out[1][0] = -a[1][0] / det;
-            out[1][1] = a[0][0] / det;
-            Some(out)
-        }
-        3 => {
-            let d = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-                - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-            if d.abs() < 1e-60 || !d.is_finite() {
-                return None;
-            }
-            out = [
-                [
-                    (a[1][1] * a[2][2] - a[1][2] * a[2][1]) / d,
-                    (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / d,
-                    (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / d,
-                ],
-                [
-                    (a[1][2] * a[2][0] - a[1][0] * a[2][2]) / d,
-                    (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / d,
-                    (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / d,
-                ],
-                [
-                    (a[1][0] * a[2][1] - a[1][1] * a[2][0]) / d,
-                    (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / d,
-                    (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / d,
-                ],
-            ];
-            Some(out)
-        }
-        _ => None,
-    }
-}
-
-/// Solve `A X = B` for a symmetric `n x n` matrix `A` (row-major, overwritten)
-/// by an LDL^T factorisation with symmetric pivoting on the largest remaining
-/// diagonal, like the C++ backend's Eigen `ldlt()`. `B` is `n x cols`
-/// (row-major) and is overwritten with `X`. Unlike an explicit inverse, this
-/// stays accurate when `A` is ill-conditioned. Returns `None` when a pivot is
-/// non-finite or below 1e-30 in magnitude.
-pub(crate) fn ldlt_solve(a: &mut [f64], n: usize, b: &mut [f64], cols: usize) -> Option<()> {
-    let mut swaps = vec![0usize; n];
-    for k in 0..n {
-        let mut piv = k;
-        for i in (k + 1)..n {
-            if a[i * n + i].abs() > a[piv * n + piv].abs() {
-                piv = i;
-            }
-        }
-        swaps[k] = piv;
-        if piv != k {
-            for j in 0..n {
-                a.swap(k * n + j, piv * n + j);
-            }
-            for i in 0..n {
-                a.swap(i * n + k, i * n + piv);
-            }
-            for c in 0..cols {
-                b.swap(k * cols + c, piv * cols + c);
-            }
-        }
-        let d = a[k * n + k];
-        if !d.is_finite() || d.abs() < 1e-30 {
-            return None;
-        }
-        for i in (k + 1)..n {
-            for j in (k + 1)..=i {
-                let v = a[i * n + j] - a[i * n + k] * a[j * n + k] / d;
-                a[i * n + j] = v;
-                a[j * n + i] = v;
-            }
-        }
-        for i in (k + 1)..n {
-            a[i * n + k] /= d;
-        }
-    }
-    for c in 0..cols {
-        for k in 0..n {
-            for i in (k + 1)..n {
-                b[i * cols + c] -= a[i * n + k] * b[k * cols + c];
-            }
-        }
-        for k in 0..n {
-            b[k * cols + c] /= a[k * n + k];
-        }
-        for k in (0..n).rev() {
-            for i in (k + 1)..n {
-                b[k * cols + c] -= a[i * n + k] * b[i * cols + c];
-            }
-        }
-    }
-    for k in (0..n).rev() {
-        if swaps[k] != k {
-            for c in 0..cols {
-                b.swap(k * cols + c, swaps[k] * cols + c);
-            }
-        }
-    }
-    Some(())
-}
-
-/// Normalized innovation squared `x^T A^-1 x` over the leading `width x width`
-/// block of `A`, by an LDL^T solve.
-pub(crate) fn innovation_nis(a: Mat3, width: usize, x: [f64; 3]) -> Option<f64> {
-    let mut a_flat: Vec<f64> = (0..width * width)
-        .map(|k| a[k / width][k % width])
-        .collect();
-    let mut y = x[..width].to_vec();
-    ldlt_solve(&mut a_flat, width, &mut y, 1)?;
-    Some((0..width).map(|i| x[i] * y[i]).sum())
 }
 
 fn normalize(q: [f64; 4]) -> [f64; 4] {

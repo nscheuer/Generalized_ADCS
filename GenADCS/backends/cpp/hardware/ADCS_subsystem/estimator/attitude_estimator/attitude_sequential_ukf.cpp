@@ -1,4 +1,5 @@
 #include "attitude_sequential_ukf.hpp"
+#include "innovation.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -336,22 +337,11 @@ void correct_unscented(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   const Eigen::Matrix<double, kDim, M> p_xz =
       dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
 
-  Eigen::Matrix<double, kDim, M> gain;
-  if constexpr (M == 1) {
-    if (!std::isfinite(p_zz(0, 0)) || std::abs(p_zz(0, 0)) < 1e-20) {
-      throw std::invalid_argument("innovation covariance is singular");
-    }
-    gain = p_xz / p_zz(0, 0);
-  } else {
-    const auto solver = p_zz.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array().abs() < 1e-20).any()) {
-      throw std::invalid_argument("innovation covariance is singular");
-    }
-    const Eigen::Matrix<double, M, kDim> solved =
-        solver.solve(p_xz.transpose());
-    gain = solved.transpose();
+  const auto solved = innovation_solve(p_zz, p_xz.transpose());
+  if (!solved) {
+    throw std::invalid_argument("innovation covariance is singular");
   }
+  const Eigen::Matrix<double, kDim, M> gain = solved->transpose();
   const Vector6 delta = gain * residual;
   const Q q_next = (expmap(delta.head<3>()) * q).normalized();
   const Eigen::Vector3d w_next = w + delta.tail<3>();
@@ -393,7 +383,7 @@ void record_measurement_diagnostics(
   }
   if (auto it = output.find("normalized_innovation_squared");
       it != output.end()) {
-    it->second(row, 0) = residual.dot(innovation.ldlt().solve(residual));
+    it->second(row, 0) = innovation_nis(innovation, residual);
   }
   if (auto it = output.find("measurement_residual"); it != output.end()) {
     it->second.row(row).setConstant(nan);

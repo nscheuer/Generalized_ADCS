@@ -28,6 +28,9 @@ mod base;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.rs"]
 mod direction_correction;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/innovation.rs"]
+mod innovation;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.rs"]
 mod attitude_mekf;
 #[allow(dead_code)]

@@ -22,6 +22,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeEstimator
 from .direction_updates import update_one as update_direction
+from .innovation import innovation_nis, innovation_solve
 
 
 class AttitudeMEKF(AttitudeEstimator):
@@ -66,7 +67,10 @@ def correct(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Shared Joseph-form correction and multiplicative covariance reset."""
     innovation = h @ p @ h.T + covariance
-    gain = np.linalg.solve(innovation, h @ p).T
+    solved, ok = innovation_solve(innovation, h @ p)
+    if not ok:
+        raise ValueError("innovation covariance is singular")
+    gain = solved.T
     delta = gain @ residual
     q_next = normalize_quaternion(
         multiply(rotation_vector_to_quaternion(delta[:3]), q)
@@ -176,12 +180,12 @@ def step(
                     q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
                 )
             except Exception:
-                print("WARNING: MEKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: MEKF gyro update skipped (innovation covariance is singular)")
         else:
             try:
                 q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
             except Exception:
-                print("WARNING: MEKF star tracker update failed (singular innovation); skipping measurement")
+                print("WARNING: MEKF star tracker update skipped (innovation covariance is singular)")
     return q, w, p
 
 
@@ -251,24 +255,18 @@ def step_with_diagnostics(
                 multiply(value, conjugate(predicted))
             )
         s = h @ p @ h.T + r
-        if not np.all(np.isfinite(s)):
-            print("WARNING: MEKF innovation matrix is non-finite; skipping measurement")
+        solved, ok = innovation_solve(s, h @ p)
+        if not ok:
+            print("WARNING: MEKF measurement update skipped (innovation covariance is singular)")
             continue
-        try:
-            gain = np.linalg.solve(s, h @ p).T
-        except Exception:
-            print("WARNING: MEKF innovation matrix is singular; skipping measurement")
-            continue
+        gain = solved.T
         delta = gain @ residual
         if flags & 16:
             diagnostics[0:3] = residual
         if flags & 32:
             diagnostics[3:12] = s.ravel()
         if flags & 64:
-            try:
-                diagnostics[12] = np.dot(residual, np.linalg.solve(s, residual))
-            except Exception:
-                diagnostics[12] = np.nan
+            diagnostics[12] = innovation_nis(s, residual)
         if flags & 256:
             diagnostics[14:17] = residual - h @ delta
         if flags & 512:

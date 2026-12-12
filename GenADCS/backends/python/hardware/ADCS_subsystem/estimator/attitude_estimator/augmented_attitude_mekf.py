@@ -28,6 +28,7 @@ from ...sensors.kernels import (
     vector_measurement,
 )
 from .base import AttitudeEstimator
+from .innovation import innovation_solve, null_direction_covariance
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -500,7 +501,12 @@ def correct_augmented(
     """Joseph-form Kalman correction and multiplicative attitude covariance reset."""
     n_total = p.shape[0]
     innovation = h @ p @ h.T + r_cov
-    gain = np.linalg.solve(innovation, h @ p).T
+    # Width-3 readings that cannot see one rotation (a magnetometer without an
+    # estimated bias) get the null-direction term; see innovation.py.
+    solved, ok = innovation_solve(null_direction_covariance(innovation, h, p), h @ p)
+    if not ok:
+        raise ValueError("innovation covariance is singular")
+    gain = solved.T
     delta = gain @ residual
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
@@ -671,7 +677,7 @@ def step_augmented(
         try:
             q, w, aug_state, p = correct_augmented(q, w, aug_state, p, residual, h, r_cov)
         except Exception:
-            pass
+            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
 
     # 2. Gyroscope and AutonomousStarTracker
     for i in range(code.size):
@@ -710,6 +716,6 @@ def step_augmented(
                     if aug_state[idx_j + k] < 1e-5:
                         aug_state[idx_j + k] = 1e-5
         except Exception:
-            pass
+            print("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)")
 
     return q, w, aug_state, p

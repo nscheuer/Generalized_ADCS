@@ -1,5 +1,6 @@
 #include "attitude_mekf.hpp"
 #include "direction_correction.hpp"
+#include "innovation.hpp"
 #include <Eigen/Geometry>
 #include <cmath>
 #include <iostream>
@@ -81,13 +82,11 @@ Correction AttitudeMEKF::correct(const State &state,
                                  const Eigen::Matrix<double, 3, 6> &h,
                                  const Eigen::Matrix3d &r) {
   const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const auto solver = s.ldlt();
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-15).any()) {
+  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
-  const Eigen::Matrix<double, 6, 3> gain =
-      solver.solve((h * state.covariance).eval()).transpose();
+  const Eigen::Matrix<double, 6, 3> gain = solved->transpose();
   const Vector6 delta = gain * residual;
   const Matrix6 remainder = Matrix6::Identity() - gain * h;
   Matrix6 p = remainder * state.covariance * remainder.transpose() +
@@ -294,9 +293,8 @@ void AttitudeMEKF::update_sample(State &current,
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
           scalar("normalized_innovation_squared",
-                 correction.innovation.dot(
-                     correction.innovation_covariance.ldlt().solve(
-                         correction.innovation)));
+                 innovation_nis(correction.innovation_covariance,
+                                correction.innovation));
         current = correction.state;
         continue;
       }
@@ -316,9 +314,8 @@ void AttitudeMEKF::update_sample(State &current,
       store("kalman_gain", correction.gain);
       if (output.count("normalized_innovation_squared")) {
         scalar("normalized_innovation_squared",
-               correction.innovation.dot(
-                   correction.innovation_covariance.ldlt().solve(
-                       correction.innovation)));
+               innovation_nis(correction.innovation_covariance,
+                              correction.innovation));
       }
       current = correction.state;
     } catch (const std::invalid_argument &e) {

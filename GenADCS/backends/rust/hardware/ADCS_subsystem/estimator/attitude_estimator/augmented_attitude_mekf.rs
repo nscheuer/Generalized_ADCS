@@ -2,6 +2,7 @@
 
 use std::f64::consts::PI;
 
+use super::innovation::{add_null_direction, innovation_solve};
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, min_eigenvalue, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::direction_prediction;
@@ -780,9 +781,25 @@ pub fn correct_augmented(
         innovation[k] += r_cov[k];
     }
 
+    // Width-3 readings that cannot see one rotation (a magnetometer without an estimated bias)
+    // get the null-direction term; see innovation.rs.
+    if m == 3 {
+        let mut s3 = [[0.0; 3]; 3];
+        for a in 0..3 {
+            for b in 0..3 {
+                s3[a][b] = innovation[a * 3 + b];
+            }
+        }
+        add_null_direction(&mut s3, h, p, n_total);
+        for a in 0..3 {
+            for b in 0..3 {
+                innovation[a * 3 + b] = s3[a][b];
+            }
+        }
+    }
     // Solve innovation * X = H * P  =>  gain = X^T (n_total x m)
-    let x = solve_linear_multi(&innovation, m, &hp, n_total)
-        .ok_or("measurement innovation covariance is singular")?;
+    let mut x = hp.clone();
+    innovation_solve(&innovation, m, &mut x, n_total).ok_or("innovation covariance is singular")?;
     let mut gain = vec![0.0; n_total * m];
     for i in 0..m {
         for j in 0..n_total {
@@ -1000,6 +1017,8 @@ pub fn step_augmented(
             w = wn;
             aug_state = an;
             p = pn;
+        } else {
+            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
         }
     }
 
@@ -1088,6 +1107,8 @@ pub fn step_augmented(
             w = wn;
             aug_state = an;
             p = pn;
+        } else {
+            eprintln!("WARNING: augmented MEKF measurement update skipped (innovation covariance is singular)");
         }
     }
 
@@ -1383,51 +1404,3 @@ pub(crate) fn matmul_nt_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], 
     out
 }
 
-pub(crate) fn solve_linear_multi(a: &[f64], n: usize, rhs: &[f64], rhs_cols: usize) -> Option<Vec<f64>> {
-    let mut mat = a.to_vec();
-    let mut b = rhs.to_vec();
-    for col in 0..n {
-        let mut pivot = col;
-        let mut max_val = mat[col * n + col].abs();
-        for row in (col + 1)..n {
-            let v = mat[row * n + col].abs();
-            if v > max_val {
-                max_val = v;
-                pivot = row;
-            }
-        }
-        if max_val < 1e-18 || !max_val.is_finite() {
-            return None;
-        }
-        if pivot != col {
-            for c in 0..n {
-                mat.swap(col * n + c, pivot * n + c);
-            }
-            for c in 0..rhs_cols {
-                b.swap(col * rhs_cols + c, pivot * rhs_cols + c);
-            }
-        }
-        let diag = mat[col * n + col];
-        for row in (col + 1)..n {
-            let factor = mat[row * n + col] / diag;
-            for c in col..n {
-                mat[row * n + c] -= factor * mat[col * n + c];
-            }
-            for c in 0..rhs_cols {
-                b[row * rhs_cols + c] -= factor * b[col * rhs_cols + c];
-            }
-        }
-    }
-    let mut x = vec![0.0; n * rhs_cols];
-    for i in (0..n).rev() {
-        let diag = mat[i * n + i];
-        for c in 0..rhs_cols {
-            let mut sum = b[i * rhs_cols + c];
-            for j in (i + 1)..n {
-                sum -= mat[i * n + j] * x[j * rhs_cols + c];
-            }
-            x[i * rhs_cols + c] = sum / diag;
-        }
-    }
-    Some(x)
-}

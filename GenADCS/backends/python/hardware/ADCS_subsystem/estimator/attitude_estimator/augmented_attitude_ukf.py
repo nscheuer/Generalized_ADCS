@@ -32,6 +32,7 @@ from .augmented_attitude_mekf import (
     _to_psd_vector,
 )
 from .base import AttitudeEstimator
+from .innovation import innovation_solve
 
 
 class _AugmentedUKFBase(AttitudeEstimator):
@@ -546,7 +547,10 @@ def _correct_unscented_augmented(
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
     p_xz = (dx_pts.T * w_c) @ dz_pts
-    gain = np.linalg.solve(p_zz, p_xz.T).T
+    solved, ok = innovation_solve(p_zz, p_xz.T.copy())
+    if not ok:
+        raise ValueError("innovation covariance is singular")
+    gain = solved.T
     delta = gain @ residual
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
@@ -698,6 +702,6 @@ def step_augmented_ukf(
                 q, w, aug_state, p, dx_pts, dz_pts, w_c, r, residual, aug_meta
             )
         except Exception:
-            pass
+            print("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)")
 
     return q, w, aug_state, p

@@ -1,5 +1,6 @@
 #include "attitude_ekf.hpp"
 #include "direction_correction.hpp"
+#include "innovation.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -154,13 +155,11 @@ EKFCorrection AttitudeEKF::correct(const State &state,
                                    const Eigen::Matrix3d &r) {
   require_seven_state(state);
   const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const Eigen::LDLT<Eigen::Matrix3d> solver(s);
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-15).any()) {
+  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
-  const Matrix7x3 gain =
-      solver.solve((h * state.covariance).eval()).transpose();
+  const Matrix7x3 gain = solved->transpose();
   const Vector7d delta = gain * residual;
   Eigen::Vector4d q = state.quaternion + delta.head<4>();
   if (!q.allFinite() || q.norm() == 0.0) {
@@ -385,9 +384,8 @@ void AttitudeEKF::update_sample(State &current,
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
           scalar("normalized_innovation_squared",
-                 correction.innovation.dot(
-                     correction.innovation_covariance.ldlt().solve(
-                         correction.innovation)));
+                 innovation_nis(correction.innovation_covariance,
+                                correction.innovation));
         current = correction.state;
         continue;
       }
@@ -408,9 +406,8 @@ void AttitudeEKF::update_sample(State &current,
       store("kalman_gain", tangent * correction.gain);
       if (output.count("normalized_innovation_squared")) {
         scalar("normalized_innovation_squared",
-               correction.innovation.dot(
-                   correction.innovation_covariance.ldlt().solve(
-                       correction.innovation)));
+               innovation_nis(correction.innovation_covariance,
+                              correction.innovation));
       }
       current = correction.state;
     } catch (const std::invalid_argument &e) {
@@ -433,9 +430,10 @@ void AttitudeEKF::update_sample(State &current,
     error.head<3>() =
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
+    // Same rule as the Rust and Python NEES: any non-positive pivot.
     const Eigen::LDLT<Matrix6d> solver(error_covariance);
     if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array().abs() < 1e-15).any()) {
+        (solver.vectorD().array() <= 0.0).any()) {
       std::cerr << "WARNING: EKF NEES skipped (EKF tangent covariance is singular)\n";
     } else {
       scalar("normalized_estimation_error_squared",

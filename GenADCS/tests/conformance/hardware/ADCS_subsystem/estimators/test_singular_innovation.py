@@ -1,0 +1,263 @@
+"""Conformance: one relative singular-innovation rule for every attitude filter and backend.
+
+Each filter is built from the public Python API and run through
+``simulate(backend=...)``. Expected values are closed-form Kalman algebra on
+the inputs and on the recorded sensor readings, not any backend's output.
+Row 0 of every recorded field is the estimate after the t=0 correction, which
+has no prediction (dt=0), so the prior there is exactly the input.
+
+* Precise sensors update. The singular test is relative (equilibrated
+  Cholesky pivot <= 1e-12), so a gyro with variance 1e-22 (rad/s)^2 is used
+  on every backend. The old absolute thresholds (C++ pivot < 1e-15 / 1e-20,
+  Rust det < 1e-30, Rust partial pivot < 1e-18) skipped it.
+* A genuinely singular innovation covariance (zero gyro noise and zero rate
+  covariance) is skipped on every backend with the same warning text.
+* A magnetometer with negligible noise cannot see a rotation about the
+  field, so S is singular along the field. The MEKF/EKF family adds the
+  null-direction term; the gain then equals the reduced two-axis gain.
+* The batched UKF drops only the sensor block that makes S singular.
+"""
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeState,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    IGRF14,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator import (
+    AttitudeBatchedUKF,
+    AttitudeEKF,
+    AttitudeMEKF,
+    AttitudeSequentialSRUKF,
+    AttitudeSequentialUKF,
+    AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_to_rotation_vector,
+    rotation_vector_to_quaternion,
+)
+
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+BACKENDS = ("Python", "C", "Rust")
+BACKEND_IDS = ("python", "cpp", "rust")
+ALL_FILTERS = (
+    AttitudeMEKF,
+    AttitudeEKF,
+    AttitudeSequentialUKF,
+    AttitudeSequentialSRUKF,
+    AttitudeBatchedUKF,
+    AugmentedAttitudeMEKF,
+    AugmentedAttitudeUKF,
+    AugmentedAttitudeSRUKF,
+)
+NULL_DIRECTION_FILTERS = (AttitudeMEKF, AttitudeEKF, AugmentedAttitudeMEKF)
+SINGULAR_WARNING = "update skipped (innovation covariance is singular)"
+
+
+def _estimator(cls: Any, p_att: float, p_rate: float) -> Any:
+    if cls is AttitudeEKF:
+        # Quaternion-tangent covariance at the identity: the vector part of
+        # q = [1, theta/2] has variance p_att / 4; the scalar part none.
+        covariance = np.diag([0.0] + [p_att / 4.0] * 3 + [p_rate] * 3)
+    else:
+        covariance = np.diag([p_att] * 3 + [p_rate] * 3)
+    return cls(IDENTITY, np.zeros(3), covariance, 0.0)
+
+
+def _run(cls: Any, backend: str, sensors: list[Any], truth_q: np.ndarray,
+         truth_w: np.ndarray, p_att: float, p_rate: float, tf: float = 1.0) -> dict[str, Any]:
+    satellite = Satellite(
+        SatelliteGeometry(10.0, np.diag([0.1, 0.1, 0.1]), []),
+        ADCSSubsystem(sensors=sensors, estimator=_estimator(cls, p_att, p_rate), N=1),
+    )
+    state = State(
+        AttitudeState(truth_q, truth_w),
+        OrbitalState.from_cartesian((6_878_137.0, 0.0, 0.0), (0.0, 4_563.0, 6_084.0), 2_461_000.5),
+    )
+    result = simulate(
+        satellite,
+        Environment(planetary_body=Earth(), ephemeris=DE421(), magnetic_field=IGRF14()),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=tf, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1,
+            estimated_attitude=True,
+            estimated_rate=True,
+            gyroscope_reading=True,
+            magnetometer_reading=True,
+        ),
+        seed=7,
+    )
+    return next(iter(result.satellites.values())).fields
+
+
+def _gyro(variance: float) -> Gyroscope:
+    return Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * variance, np.zeros(3))
+
+
+def _singular_gyro() -> Gyroscope:
+    # Two axes of the noise are correlated to 1 - 1e-14: positive definite
+    # (so the sensor accepts it) but singular to 14 digits after scaling.
+    c = 1.0 - 1e-14
+    noise = 1e-6 * np.array([[1.0, c, 0.0], [c, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    return Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, noise, np.zeros(3))
+
+
+def _magnetometer(variance: float) -> Magnetometer:
+    return Magnetometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, np.eye(3) * variance, np.zeros(3))
+
+
+@pytest.mark.parametrize("cls", ALL_FILTERS, ids=[c.__name__ for c in ALL_FILTERS])
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+def test_precise_gyro_updates_on_every_backend(backend: str, cls: Any, capfd: Any) -> None:
+    # Variance 1e-22 on the reading and on the prior rate: S = 2e-22 I is
+    # perfectly conditioned. The gyro sees only the rate (identity mount), so
+    # every filter gives w = P_w / (P_w + R) * z exactly (the UKF is exact for
+    # a linear measurement).
+    variance = 1e-22
+    truth_w = np.array([1e-9, -2e-9, 3e-9])
+    fields = _run(cls, backend, [_gyro(variance)], IDENTITY, truth_w, 1e-4, variance)
+    z0 = fields["gyroscope_reading"][0]
+    np.testing.assert_allclose(fields["estimated_rate"][0], 0.5 * z0, rtol=1e-6, atol=0)
+    assert "singular" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("cls", ALL_FILTERS, ids=[c.__name__ for c in ALL_FILTERS])
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+def test_singular_innovation_is_skipped_with_one_warning(
+    backend: str, cls: Any, capfd: Any
+) -> None:
+    # Zero rate covariance, so S is the gyro noise, whose scaled Cholesky
+    # pivot is 2e-14. Every backend skips the update (the rate estimate stays
+    # at its input, zero) and says so with the same words.
+    truth_w = np.array([0.01, -0.02, 0.03])
+    fields = _run(cls, backend, [_singular_gyro()], IDENTITY, truth_w, 1e-4, 0.0, tf=2.0)
+    np.testing.assert_array_equal(fields["estimated_rate"], 0.0)
+    captured = capfd.readouterr()
+    assert SINGULAR_WARNING in captured.out + captured.err
+
+
+def _left_error(q_after: np.ndarray, q_before: np.ndarray) -> np.ndarray:
+    return quaternion_to_rotation_vector(multiply(q_after, conjugate(q_before)))
+
+
+def _skew(v: np.ndarray) -> np.ndarray:
+    return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+
+
+@pytest.mark.parametrize(
+    "cls", (AttitudeMEKF, AugmentedAttitudeMEKF), ids=("AttitudeMEKF", "AugmentedAttitudeMEKF")
+)
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+def test_precise_magnetometer_gain_equals_reduced_two_axis_gain(backend: str, cls: Any) -> None:
+    # 30 deg error about a non-field axis, magnetometer variance 1e-30 T^2.
+    p_att = 1e-4
+    truth_q = rotation_vector_to_quaternion(np.radians(30.0) * np.array([0.6, 0.0, 0.8]))
+    fields = _run(cls, backend, [_magnetometer(1e-30)], truth_q, np.zeros(3), p_att, 1e-6)
+    measured = fields["magnetometer_reading"][0]
+    inertial = quaternion_to_dcm(truth_q).T @ measured
+    predicted = quaternion_to_dcm(IDENTITY) @ inertial
+    # Body-frame Jacobian of the predicted field for q = exp(theta) * q_prior:
+    # +-[z x]; pick the sign that matches a finite difference.
+    step = 1e-6
+    fd = np.column_stack([
+        (quaternion_to_dcm(multiply(rotation_vector_to_quaternion(step * e), IDENTITY)) @ inertial
+         - quaternion_to_dcm(multiply(rotation_vector_to_quaternion(-step * e), IDENTITY)) @ inertial)
+        / (2 * step)
+        for e in np.eye(3)
+    ])
+    h = _skew(predicted)
+    if np.linalg.norm(fd + h) < np.linalg.norm(fd - h):
+        h = -h
+    # Exact reduced gain: project onto the two directions orthogonal to the
+    # field, where S is well conditioned, and ignore the null direction.
+    unit = predicted / np.linalg.norm(predicted)
+    basis = np.linalg.svd(np.eye(3) - np.outer(unit, unit))[0][:, :2]
+    h2 = basis.T @ h
+    s2 = h2 @ (p_att * np.eye(3)) @ h2.T + 1e-30 * np.eye(2)
+    expected = p_att * h2.T @ np.linalg.solve(s2, basis.T @ (measured - predicted))
+    assert np.linalg.norm(expected) > 0.1  # a real correction, not a skip
+    delta = _left_error(fields["estimated_attitude"][0], IDENTITY)
+    np.testing.assert_allclose(delta, expected, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("cls", NULL_DIRECTION_FILTERS, ids=[c.__name__ for c in NULL_DIRECTION_FILTERS])
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+def test_precise_magnetometer_keeps_field_error_and_removes_the_rest(
+    backend: str, cls: Any
+) -> None:
+    # 0.2 deg error; magnetometer variance 1e-24 T^2 (1 pT), so S has a scaled
+    # pivot of about 1e-11 along the field. Each update cannot see the error
+    # about the field and removes the rest up to second order in the error.
+    # Before the fix: C++ skipped every magnetometer update (pivot < 1e-20);
+    # Python and Rust solved with the ill-conditioned S.
+    # (With variance 1e-30 the first update still matches the reduced gain,
+    # see above, but after it P spans more than 1/eps and later updates are
+    # rounding-limited on every backend.)
+    error0 = np.radians(0.2) * np.array([0.6, 0.0, 0.8])
+    truth_q = rotation_vector_to_quaternion(error0)
+    fields = _run(cls, backend, [_gyro(1e-12), _magnetometer(1e-24)], truth_q, np.zeros(3),
+                  1e-4, 1e-4, tf=30.0)
+    q_est = fields["estimated_attitude"]
+    measured = fields["magnetometer_reading"]
+    assert np.all(np.isfinite(q_est))
+    total, observable = [], []
+    for q, z in zip(q_est, measured):
+        total.append(np.linalg.norm(_left_error(truth_q, q)))
+        estimated_field = quaternion_to_dcm(q) @ quaternion_to_dcm(truth_q).T @ z
+        cosine = estimated_field @ z / (np.linalg.norm(estimated_field) * np.linalg.norm(z))
+        observable.append(np.arccos(np.clip(cosine, -1.0, 1.0)))
+    # The component of the error along the field is the same in both frames
+    # (a rotation leaves its own axis fixed), so it is error0 . z / |z|.
+    about0 = abs(error0 @ measured[0]) / np.linalg.norm(measured[0])
+    second_order = np.linalg.norm(error0) ** 2
+    assert observable[0] < second_order
+    assert abs(np.sqrt(total[0] ** 2 - observable[0] ** 2) - about0) < second_order
+    assert max(observable) < second_order
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+def test_batched_ukf_drops_only_the_singular_sensor(backend: str, capfd: Any) -> None:
+    # Sensor 0: a magnetometer with ordinary noise. Sensor 1: a gyro whose
+    # block is singular (correlated noise, zero rate covariance). The batched
+    # update keeps the magnetometer, so it equals a run without the gyro.
+    truth_q = rotation_vector_to_quaternion(np.radians(10.0) * np.array([0.0, 0.6, 0.8]))
+    both = _run(AttitudeBatchedUKF, backend, [_magnetometer(1e-14), _singular_gyro()], truth_q,
+                np.zeros(3), 1e-4, 0.0, tf=3.0)
+    alone = _run(AttitudeBatchedUKF, backend, [_magnetometer(1e-14)], truth_q,
+                 np.zeros(3), 1e-4, 0.0, tf=3.0)
+    np.testing.assert_allclose(both["magnetometer_reading"], alone["magnetometer_reading"],
+                               rtol=0, atol=0)
+    assert _left_error(both["estimated_attitude"][0], IDENTITY) @ np.ones(3) != 0.0
+    for q_both, q_alone in zip(both["estimated_attitude"], alone["estimated_attitude"]):
+        assert np.linalg.norm(_left_error(q_both, q_alone)) < 1e-12
+    captured = capfd.readouterr()
+    assert "batched UKF sensor 1 " + SINGULAR_WARNING in captured.out + captured.err

@@ -8,7 +8,7 @@ use super::attitude_sequential_ukf::{
 };
 pub use super::attitude_sequential_ukf::{predict, quaternion_mean};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction, ldlt_solve};
+use super::direction_correction::{direction_prediction, innovation_solve};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const MAX_BATCH_MEAS: usize = 256;
@@ -68,6 +68,8 @@ fn step_impl(
     let mut res_all = [0.0; MAX_BATCH_MEAS];
     let mut p_zz = vec![[0.0; MAX_BATCH_MEAS]; MAX_BATCH_MEAS];
     let mut m_total = 0usize;
+    // (sensor index, first row, width) of each stacked measurement block.
+    let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
@@ -181,6 +183,7 @@ fn step_impl(
                 p_zz[m_total + a][m_total + b] = r[a][b];
             }
         }
+        blocks.push((i, m_total, meas_width));
         m_total += meas_width;
     }
 
@@ -218,20 +221,65 @@ fn step_impl(
 
         // Solve P_zz [K^T | y] = [P_xz^T | res] rather than forming inv(P_zz);
         // the last column gives the NIS res^T y.
-        let mut a_zz = vec![0.0; m_total * m_total];
-        let mut rhs = vec![0.0; m_total * 7];
-        for a in 0..m_total {
-            for b in 0..m_total {
-                a_zz[a * m_total + b] = p_zz[a][b];
+        let stack = |p_zz: &[[f64; MAX_BATCH_MEAS]],
+                     p_xz: &[[f64; MAX_BATCH_MEAS]; 6],
+                     res_all: &[f64; MAX_BATCH_MEAS],
+                     m_total: usize| {
+            let mut a_zz = vec![0.0; m_total * m_total];
+            let mut rhs = vec![0.0; m_total * 7];
+            for a in 0..m_total {
+                for b in 0..m_total {
+                    a_zz[a * m_total + b] = p_zz[a][b];
+                }
+                for b in 0..6 {
+                    rhs[a * 7 + b] = p_xz[b][a];
+                }
+                rhs[a * 7 + 6] = res_all[a];
             }
-            for b in 0..6 {
-                rhs[a * 7 + b] = p_xz[b][a];
+            (a_zz, rhs)
+        };
+        let (a_zz, mut rhs) = stack(&p_zz, &p_xz, &res_all, m_total);
+        if innovation_solve(&a_zz, m_total, &mut rhs, 7).is_none() {
+            // Drop only the offending sensors: keep each block, in sensor order, while the
+            // kept rows still pass the shared singular test.
+            let mut rows: Vec<usize> = Vec::new();
+            for &(sensor, start, width) in &blocks {
+                let mut trial = rows.clone();
+                trial.extend(start..start + width);
+                let n = trial.len();
+                let sub: Vec<f64> = (0..n * n).map(|k| p_zz[trial[k / n]][trial[k % n]]).collect();
+                let mut zero = vec![0.0; n];
+                if innovation_solve(&sub, n, &mut zero, 1).is_some() {
+                    rows = trial;
+                } else {
+                    eprintln!(
+                        "WARNING: batched UKF sensor {sensor} update skipped (innovation covariance is singular)"
+                    );
+                }
             }
-            rhs[a * 7 + 6] = res_all[a];
-        }
-        if ldlt_solve(&mut a_zz, m_total, &mut rhs, 7).is_none() {
-            eprintln!("WARNING: batched UKF innovation covariance is singular; skipping measurement update");
-            return Ok((q, w, p));
+            if rows.is_empty() {
+                return Ok((q, w, p));
+            }
+            let kept_zz: Vec<[f64; MAX_BATCH_MEAS]> = rows
+                .iter()
+                .map(|&a| std::array::from_fn(|b| if b < rows.len() { p_zz[a][rows[b]] } else { 0.0 }))
+                .collect();
+            for (a, row) in kept_zz.into_iter().enumerate() {
+                p_zz[a] = row;
+            }
+            let kept_xz: [[f64; MAX_BATCH_MEAS]; 6] = std::array::from_fn(|a| {
+                std::array::from_fn(|b| if b < rows.len() { p_xz[a][rows[b]] } else { 0.0 })
+            });
+            p_xz = kept_xz;
+            let kept_res: [f64; MAX_BATCH_MEAS] =
+                std::array::from_fn(|b| if b < rows.len() { res_all[rows[b]] } else { 0.0 });
+            res_all = kept_res;
+            m_total = rows.len();
+            let (a_zz, kept_rhs) = stack(&p_zz, &p_xz, &res_all, m_total);
+            rhs = kept_rhs;
+            if innovation_solve(&a_zz, m_total, &mut rhs, 7).is_none() {
+                return Ok((q, w, p));
+            }
         }
         let mut gain = [[0.0; MAX_BATCH_MEAS]; 6];
         for a in 0..6 {
@@ -298,9 +346,9 @@ fn step_impl(
 
             out[55] = (0..m_total).map(|a| res_all[a] * rhs[a * 7 + 6]).sum();
 
-            let mut a_prior: Vec<f64> = p_prior.iter().flatten().copied().collect();
+            let a_prior: Vec<f64> = p_prior.iter().flatten().copied().collect();
             let mut p_inv_delta = delta.to_vec();
-            if ldlt_solve(&mut a_prior, 6, &mut p_inv_delta, 1).is_some() {
+            if innovation_solve(&a_prior, 6, &mut p_inv_delta, 1).is_some() {
                 for a in 0..3 {
                     if a < diag_w {
                         let mut h_delta = 0.0;

@@ -1,4 +1,5 @@
 #include "augmented_attitude_srukf.hpp"
+#include "innovation.hpp"
 #include "augmented_ukf_detail.hpp"
 #include <Eigen/QR>
 #include <cmath>
@@ -138,8 +139,8 @@ void correct_srukf_augmented(
   s_z = cholupdate_dyn(
       s_z, std::sqrt(std::abs(w_c[0])) * dz_pts.row(0).transpose(), sign0);
 
-  if (!s_z.allFinite() || (s_z.diagonal().array().abs() < 1.0e-15).any()) {
-    throw std::invalid_argument("non-finite or singular innovation square-root matrix");
+  if (sqrt_factor_singular(s_z)) {
+    throw std::invalid_argument("innovation covariance is singular");
   }
 
   const Eigen::MatrixXd p_xz = dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
@@ -515,7 +516,9 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     try {
       correct_srukf_augmented(q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r,
                               residual, aug_meta);
-    } catch (const std::exception &) {
+    } catch (const std::exception &e) {
+      std::cerr << "WARNING: augmented SRUKF measurement update skipped (" << e.what()
+                << ")\n";
     }
   }
 
