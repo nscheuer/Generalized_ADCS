@@ -124,6 +124,11 @@ def simulate(
         resultsformat = replace(
             resultsformat, **{name: True for name in satellite.adcs.estimator.record}
         )
+    orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)
+    if orbit_estimator is not None and orbit_estimator.record:
+        resultsformat = replace(
+            resultsformat, **{name: True for name in orbit_estimator.record}
+        )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     seed = int(validate_seed(seed))
@@ -263,6 +268,7 @@ def simulate(
             # column 43, so the propagators store it after them.
             cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
             cov_stop = cov_start + satellite.adcs.estimator.covariance.size
+        expected_stop = estimates.shape[1] - (42 if orbit_estimator is not None else 0)
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
@@ -275,11 +281,12 @@ def simulate(
             ("normalized_estimation_error_squared", 56, 57),
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
-            # One column per fine Sun or Earth sensor, after everything else.
+            # One column per fine Sun or Earth sensor, after everything else
+            # except the orbit estimate, which keeps the last 42 columns.
             (
                 "expected_reading_missing",
-                estimates.shape[1] - expected_reading_width(config),
-                estimates.shape[1],
+                expected_stop - expected_reading_width(config),
+                expected_stop,
             ),
         ]
         if is_augmented:
@@ -300,6 +307,25 @@ def simulate(
             values = np.full((len(times_s), stop - start), np.nan)
             for row, tick in enumerate(ticks):
                 if 0 <= tick < estimates.shape[0]:
+                    values[row] = estimates[tick, start:stop]
+            sensor_rows[name] = values
+    if orbit_estimator is not None:
+        estimates = integration[4]
+        orbit_start = estimates.shape[1] - 42
+        for name, start, stop in (
+            ("estimated_position", orbit_start, orbit_start + 3),
+            ("estimated_velocity", orbit_start + 3, orbit_start + 6),
+            ("estimated_orbit_covariance", orbit_start + 6, orbit_start + 42),
+        ):
+            if not getattr(resultsformat, name, False):
+                continue
+            values = np.full((len(times_s), stop - start), np.nan)
+            for row, time in enumerate(times_s):
+                tick = round(time / (dt * sensor_every))
+                if (
+                    tick < estimates.shape[0]
+                    and abs(time - tick * dt * sensor_every) < 1e-9
+                ):
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
     sm_idx = -4 if ctrl_log_flags else -1

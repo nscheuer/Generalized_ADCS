@@ -39,6 +39,12 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     sample_sensors,
     sensor_ticks,
 )
+from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    goal_state,
+    orbit_record_width,
+    orbit_tick,
+    prepare_orbit_runtime,
+)
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
@@ -111,6 +117,7 @@ def _integrate_constellation_chunk(
     nom_inertias,
     ukf_paramss,
     sensor_errorss,
+    orbit_rts,
 ) -> None:
     """Advance all satellites synchronously inside a single Numba loop."""
     n_sats = len(ys)
@@ -169,6 +176,7 @@ def _integrate_constellation_chunk(
                 nom_inertias[i],
                 ukf_paramss[i],
                 sensor_errorss[i],
+                orbit_rts[i],
             )
             ys[i][:] = y_next
 
@@ -344,6 +352,7 @@ def simulate_constellation(
     sm_traces, ctrl_logs, cmd_wheel_logs, cmd_dipole_logs = [], [], [], []
     aug_states, aug_psds, aug_metas, sensor_bias_maps, nom_inertias, ukf_paramss = [], [], [], [], [], []
     sensor_errorss = []
+    orbit_rts = []
 
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
         rt = _prepare(sat, environment, dyn)
@@ -377,7 +386,14 @@ def simulate_constellation(
         )
         ukf_params = prepare_ukf_params(sat.adcs.estimator)
         cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
-        estimates = np.full((s_rows, 96 + aug_state.size + cov_extra), np.nan)
+        orbit_rt = prepare_orbit_runtime(
+            getattr(sat.adcs, "orbit_estimator", None),
+            getattr(sat.adcs, "use_estimated_orbit", True),
+            sat.adcs.sensors,
+        )
+        estimates = np.full(
+            (s_rows, 96 + aug_state.size + cov_extra + orbit_record_width(orbit_rt)), np.nan
+        )
 
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in sat.adcs.reaction_wheels], dtype=np.float64
@@ -455,8 +471,9 @@ def simulate_constellation(
 
         if s_every:
             sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
+            orbit = orbit_tick(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])
             if est_kind in (6, 7, 8):
-                refs = _estimator_references(y[7:10], epoch_jd, rt, s_cfg, aug_meta)
+                refs = _estimator_references(orbit[0:3], epoch_jd, rt, s_cfg, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, est_q, rt, refs)
                 update_augmented_estimator(
                     est_q, est_w, aug_state, est_p, acc_psd, aug_psd, aug_meta,
@@ -481,7 +498,7 @@ def simulate_constellation(
                 update_estimator(
                     est_kind, est_q, est_w, est_p, acc_psd, 0.0, reading[0], s_cfg,
                     estimator_flags, y[:4], y[4:7], estimates[0, 43:],
-                    references=attitude_references(y[7:10], epoch_jd, rt, s_cfg),
+                    references=attitude_references(orbit[0:3], epoch_jd, rt, s_cfg),
                     ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
@@ -508,6 +525,7 @@ def simulate_constellation(
                     rw_en, mtq_en, base_w_max, base_m_max,
                     last_ff_t, last_ff_q, last_ff_w, last_ref_t,
                     cov_tr,
+                    goal_state(y, orbit),
                 )
                 last_ff_t[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -563,6 +581,7 @@ def simulate_constellation(
         nom_inertias.append(nom_inertia)
         ukf_paramss.append(ukf_params)
         sensor_errorss.append(s_err)
+        orbit_rts.append(orbit_rt)
 
     chunk_args = (
         tuple(ys), epoch_jd, dt, full_steps, remainder, tuple(runtimes), tuple(outputs),
@@ -581,6 +600,7 @@ def simulate_constellation(
         tuple(aug_states), tuple(aug_psds), tuple(aug_metas),
         tuple(sensor_bias_maps), tuple(nom_inertias), tuple(ukf_paramss),
         tuple(sensor_errorss),
+        tuple(orbit_rts),
     )
 
     if solver.progress and step_count:

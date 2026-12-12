@@ -309,8 +309,14 @@ def step_control_and_sm(
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
     cov_trace: float = -1.0,
+    goal_y=None,
 ):
-    """Step OBC, ADCS state machine, hardware masks, and controller."""
+    """Step OBC, ADCS state machine, hardware masks, and controller.
+
+    ``goal_y`` is the state the controller's goal is evaluated on. It differs
+    from ``y`` only in ``[7:13]`` when an orbit estimate replaces the true
+    orbit; ``None`` means ``y``.
+    """
     if cov_trace < 0.0:
         cov_trace = np.nan
     hw_dirty = False
@@ -391,14 +397,24 @@ def step_control_and_sm(
                 raise ValueError(
                     "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
                 )
-            q_g, w_g = evaluate_goal(
-                active_adcs_goal,
-                adcs_sm_runtime.goal_kinds,
-                adcs_sm_runtime.goal_params,
-                y,
-                cur_jd,
-                runtime,
-            )
+            if goal_y is None:
+                q_g, w_g = evaluate_goal(
+                    active_adcs_goal,
+                    adcs_sm_runtime.goal_kinds,
+                    adcs_sm_runtime.goal_params,
+                    y,
+                    cur_jd,
+                    runtime,
+                )
+            else:
+                q_g, w_g = evaluate_goal(
+                    active_adcs_goal,
+                    adcs_sm_runtime.goal_kinds,
+                    adcs_sm_runtime.goal_params,
+                    goal_y,
+                    cur_jd,
+                    runtime,
+                )
         else:
             q_g = np.full(4, np.nan, dtype=np.float64)
             w_g = np.full(3, np.nan, dtype=np.float64)

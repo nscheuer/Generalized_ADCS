@@ -53,7 +53,10 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress = false, std::size_t chunk_steps = 500,
-    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false);
+    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
+        nullptr,
+    bool use_estimated_orbit = true);
 /// Run a coupled 6-DOF simulation (RK4 or adaptive DOP853) with sensors, estimator, and optional control loop.
 SeparateSimulation simulate_coupled(
     const Eigen::VectorXd &initial, double epoch, double dt, double tf,
@@ -62,7 +65,10 @@ SeparateSimulation simulate_coupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     bool adaptive, double rtol, Vector atol, double max_step, double min_step,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx = nullptr);
+    ControlLoopContext *ctrl_ctx = nullptr,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
+        nullptr,
+    bool use_estimated_orbit = true);
 /// Per-satellite configuration for synchronous constellation propagation.
 struct ConstellationMember {
   Eigen::VectorXd initial;
@@ -72,6 +78,9 @@ struct ConstellationMember {
   int sensor_every = 0;
   std::uint64_t seed = 0;
   ControlLoopContext *ctrl_ctx = nullptr;
+  const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
+      nullptr;
+  bool use_estimated_orbit = true;
 };
 /// Run a coupled RK4 constellation simulation, stepping all satellites together at each step.
 std::vector<SeparateSimulation> simulate_constellation_coupled(

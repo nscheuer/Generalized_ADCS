@@ -12,9 +12,12 @@ namespace est = omni::hardware::estimator;
 SimulationSampler::SimulationSampler(
     Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
     const est::AttitudeEstimator *estimator, double epoch, std::uint64_t seed,
-    std::set<std::string> fields)
+    std::set<std::string> fields, const est::orbit::OrbitEstimator *orbit_estimator,
+    bool use_estimated_orbit)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
-      estimator_(estimator), scratch_(sensors_.allocate(1)) {
+      estimator_(estimator), scratch_(sensors_.allocate(1)),
+      orbit_estimator_(orbit_estimator),
+      use_estimated_orbit_(use_estimated_orbit) {
   if (estimator_) {
   ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
   ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);
@@ -31,6 +34,7 @@ SimulationSampler::SimulationSampler(
   }
   std::map<std::string, int> offsets;
   int total = 0;
+  int gnss_offset = 0;
   for (std::size_t sensor_idx = 0; sensor_idx < sensors.size(); ++sensor_idx) {
     const auto &sensor = sensors[sensor_idx];
     std::visit(
@@ -79,9 +83,19 @@ SimulationSampler::SimulationSampler(
             width = 2;
             entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
           }
-          if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS> ||
-                        std::is_same_v<T,
-                                       omni::hardware::sensors::Accelerometer>)
+          if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS>) {
+            GNSSDevice gnss{static_cast<int>(sensor_idx), gnss_offset,
+                            device.enabled, est::orbit::Matrix6::Zero()};
+            est::orbit::Matrix6 chol;
+            for (int i = 0; i < 6; ++i)
+              for (int j = 0; j < 6; ++j)
+                chol(i, j) = device.noise_cholesky[i][j];
+            gnss.noise = chol * chol.transpose();
+            gnss_devices_.push_back(gnss);
+            gnss_offset += 6;
+            return;
+          } else if constexpr (std::is_same_v<
+                                   T, omni::hardware::sensors::Accelerometer>)
             return;
           else {
             entry.offset = total;
@@ -112,6 +126,24 @@ SimulationSampler::SimulationSampler(
         sensor);
   }
   readings_.resize(total);
+  static const std::set<std::string> orbit_fields = {
+      "estimated_position", "estimated_velocity", "estimated_orbit_covariance"};
+  if (orbit_estimator_) {
+    if (gnss_devices_.empty())
+      throw std::invalid_argument(
+          "an orbit estimator requires at least one GNSS sensor");
+    orbit_estimate_ = orbit_estimator_->prepare();
+    fields.insert(orbit_estimator_->record.begin(),
+                  orbit_estimator_->record.end());
+    const double nan_v = std::numeric_limits<double>::quiet_NaN();
+    if (fields.count("estimated_position"))
+      scratch_["estimated_position"] = Eigen::MatrixXd::Constant(1, 3, nan_v);
+    if (fields.count("estimated_velocity"))
+      scratch_["estimated_velocity"] = Eigen::MatrixXd::Constant(1, 3, nan_v);
+    if (fields.count("estimated_orbit_covariance"))
+      scratch_["estimated_orbit_covariance"] =
+          Eigen::MatrixXd::Constant(1, 36, nan_v);
+  }
   if (estimator_) {
     const bool is_augmented =
         (aug_mekf_ != nullptr || aug_ukf_ != nullptr || aug_srukf_ != nullptr);
@@ -143,7 +175,7 @@ SimulationSampler::SimulationSampler(
           f != "feedforward_torque" && f != "feedforward_attitude" &&
           f != "feedforward_rate" && f != "reference_torque" &&
           f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole" &&
-          f != "expected_reading_missing") {
+          f != "expected_reading_missing" && !orbit_fields.count(f)) {
         est_fields.insert(f);
       }
     }
@@ -243,9 +275,11 @@ void SimulationSampler::sample(const Vector &state, double time,
             .transpose();
     offset += reading.width;
   }
+  if (orbit_estimator_)
+    update_orbit(time);
   if (!estimator_)
     return;
-  const Eigen::Vector3d pos = state.segment<3>(7);
+  const Eigen::Vector3d pos = orbit_reference(state).head<3>();
   const double jd = epoch_ + time / 86400.0;
   Eigen::Vector3d field = Eigen::Vector3d::Constant(
                       std::numeric_limits<double>::quiet_NaN()),
@@ -356,6 +390,49 @@ void SimulationSampler::sample(const Vector &state, double time,
     count_missing_expected_readings(pos, sun);
   previous_time_ = time;
 }
+void SimulationSampler::update_orbit(double time) {
+  std::vector<est::orbit::OrbitMeasurement> measurements;
+  measurements.reserve(gnss_devices_.size());
+  const auto gnss_field = scratch_.find("gnss_reading");
+  for (const auto &device : gnss_devices_) {
+    est::orbit::OrbitMeasurement m{
+        est::orbit::Vector6::Constant(std::numeric_limits<double>::quiet_NaN()),
+        device.noise};
+    if (device.enabled && gnss_field != scratch_.end())
+      m.value = gnss_field->second.row(0)
+                    .segment(device.offset, 6)
+                    .transpose();
+    measurements.push_back(m);
+  }
+  const double dt = orbit_estimate_.predicted ? time - orbit_previous_time_ : 0.0;
+  est::orbit::orbit_update(orbit_estimator_->kind(), orbit_estimate_,
+                           orbit_estimator_->process_noise,
+                           orbit_estimator_->gravity_degree,
+                           orbit_estimator_->ecef_axes(), dt, measurements,
+                           epoch_ + time / 86400.0);
+  orbit_previous_time_ = time;
+  if (!orbit_estimate_.valid)
+    return;
+  if (auto it = scratch_.find("estimated_position"); it != scratch_.end())
+    it->second.row(0) = orbit_estimate_.position.transpose();
+  if (auto it = scratch_.find("estimated_velocity"); it != scratch_.end())
+    it->second.row(0) = orbit_estimate_.velocity.transpose();
+  if (auto it = scratch_.find("estimated_orbit_covariance"); it != scratch_.end())
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j)
+        it->second(0, 6 * i + j) = orbit_estimate_.covariance(i, j);
+}
+Eigen::Matrix<double, 6, 1>
+SimulationSampler::orbit_reference(const Vector &state) const {
+  if (orbit_estimator_ && use_estimated_orbit_ && orbit_estimate_.valid)
+    return orbit_estimate_.state();
+  return state.segment<6>(7);
+}
+Vector SimulationSampler::goal_state(const Vector &state) const {
+  Vector out = state;
+  out.segment<6>(7) = orbit_reference(state);
+  return out;
+}
 void SimulationSampler::record(Eigen::Index row) {
   for (const auto &[name, values] : scratch_)
     output.at(name).row(row) = values.row(0);
@@ -367,6 +444,10 @@ void SimulationSampler::set_sensor_enabled(const std::vector<bool> &enabled) {
         static_cast<std::size_t>(device.sensor_index) < enabled.size()) {
       device.enabled = enabled[device.sensor_index];
     }
+  }
+  for (auto &device : gnss_devices_) {
+    if (static_cast<std::size_t>(device.sensor_index) < enabled.size())
+      device.enabled = enabled[device.sensor_index];
   }
 }
 } // namespace omni::propagation

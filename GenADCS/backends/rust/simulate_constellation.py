@@ -75,9 +75,10 @@ def simulate_constellation(
     if resultsformat is None:
         resultsformat = ResultsFormat()
     for sat in sat_list:
-        est = getattr(getattr(sat, "adcs", None), "estimator", None)
-        if est is not None and est.record:
-            resultsformat = replace(resultsformat, **{name: True for name in est.record})
+        for attr in ("estimator", "orbit_estimator"):
+            est = getattr(getattr(sat, "adcs", None), attr, None)
+            if est is not None and est.record:
+                resultsformat = replace(resultsformat, **{name: True for name in est.record})
 
     base_seed = int(seed)
     is_solver = type(solver).__name__ == "Solver"

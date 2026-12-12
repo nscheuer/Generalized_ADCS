@@ -225,3 +225,33 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
 
 ``AttitudeEKF`` is a standard extended Kalman filter on the full quaternion
 and body-rate state, with no single source.
+
+Orbit estimation
+----------------
+
+The orbit estimators are described in :doc:`../backends/hardware/orbit_estimator`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Method
+     - Class
+     - Original citation
+     - Paper
+   * - Orbit EKF: point-mass and J2 dynamics, their gravity gradient and the variational (state transition) equations
+     - ``OrbitEKF``
+     - O\. Montenbruck and E. Gill, *Satellite Orbits: Models, Methods and Applications*, Springer, Berlin, 2000.
+     - `doi:10.1007/978-3-642-58351-3 <https://doi.org/10.1007/978-3-642-58351-3>`__
+   * - Sequential (Kalman) orbit determination
+     - ``OrbitEKF``, ``OrbitGNSS``
+     - B\. D. Tapley, B. E. Schutz and G. H. Born, *Statistical Orbit Determination*, Elsevier Academic Press, 2004.
+     - `doi:10.1016/B978-0-12-683630-1.X5019-X <https://doi.org/10.1016/B978-0-12-683630-1.X5019-X>`__
+   * - Normalized estimation error squared (NEES) consistency test, used by the orbit estimator tests
+     - ``OrbitEKF``, ``OrbitGNSS``
+     - Y\. Bar-Shalom, X. R. Li and T. Kirubarajan, *Estimation with Applications to Tracking and Navigation*, Wiley, 2001, sec. 5.4.
+     - `doi:10.1002/0471221279 <https://doi.org/10.1002/0471221279>`__
+   * - Earth rotation angle, the independent reference for the ECEF-axis noise rotation in the tests
+     - ``OrbitGNSS``, ``OrbitEKF`` (``measurement_noise_frame="ecef"``)
+     - G\. Petit and B. Luzum (eds.), *IERS Conventions (2010)*, IERS Technical Note No. 36, Verlag des Bundesamts für Kartographie und Geodäsie, Frankfurt am Main, 2010, eq. 5.14.
+     - `IERS Conventions Centre <https://iers-conventions.obspm.fr/>`__

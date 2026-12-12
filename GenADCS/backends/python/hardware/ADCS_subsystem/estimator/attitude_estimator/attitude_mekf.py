@@ -129,7 +129,8 @@ def step(
 
     Readings are applied one sensor at a time in sensor-list order.
     References contain inertial magnetic, Sun and Earth vectors (three rows).
-    Accelerometer and GNSS readings are excluded.
+    Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
+    estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped.
     """
     q, w, p = predict(q, w, p, acceleration_psd, dt)

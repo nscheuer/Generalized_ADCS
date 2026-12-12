@@ -546,7 +546,23 @@ impl ControlLoopContext {
 
         self.scratch_ctrl.fill(f64::NAN);
 
-        let (q_goal, w_goal) = self.log_goal(y, jd);
+        // The controller's goal sees the orbit estimate when one replaces the
+        // true orbit; the logged goal stays on the true orbit, as in Python
+        // and C++.
+        let (q_log, w_log) = self.log_goal(y, jd);
+        let (q_goal, w_goal) =
+            if sampler.uses_estimated_orbit() && self.has_adcs_sm && self.active_adcs_goal > 0 {
+                let goal_y = sampler.goal_state(y);
+                evaluate_goal(
+                    self.active_adcs_goal as usize,
+                    &self.adcs_sm_rt,
+                    &goal_y,
+                    jd,
+                    self.mu,
+                )
+            } else {
+                (q_log, w_log)
+            };
 
         if self.has_ctrl {
             let ctrl_idx = if self.has_adcs_sm && self.active_adcs_mode >= 0 {
