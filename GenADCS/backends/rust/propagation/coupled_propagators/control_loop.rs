@@ -435,6 +435,16 @@ impl ControlLoopContext {
         if !self.initialized {
             self.initialized = true;
             hw_dirty = true;
+            if self.has_adcs_sm {
+                // Reject estimators that cannot share the runtime table up
+                // front, and allocate the estimate columns when only modes
+                // carry an estimator, as the Python and C++ runtimes do.
+                for m in self.adcs_sm_rt.mode_default_estimator.iter().flatten() {
+                    let state = mode_estimator_to_state(m);
+                    sampler.validate_estimator(&state)?;
+                    sampler.reserve_estimates(&state);
+                }
+            }
             if self.has_obc {
                 let init_state = self.obc_work[0] as usize;
                 self.pending_cmd_mode = self
@@ -635,7 +645,9 @@ impl ControlLoopContext {
                 .mode_reset_estimator
                 .get(idx)
                 .copied()
-                .unwrap_or(false);
+                .unwrap_or(false)
+                // The initial mode's estimator starts from its own state.
+                || self.prev_est_mode < 0;
             if let Some(m) = mode_est {
                 let next = mode_estimator_to_state(m);
                 sampler.switch_estimator(Some(next), reset_est)?;

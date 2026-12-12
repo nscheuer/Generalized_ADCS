@@ -3,13 +3,23 @@
 use super::attitude_mekf::SensorConfig;
 use super::base::AttitudeEstimator;
 
-const DEGENERATE: f64 = 1e-12;
-const MAX_PAIRS: usize = 8;
-const SUN_FACING_FRACTION: f64 = 0.5;
-// Tikhonov floor for the two small linear solves below (Sun-direction fit and
-// Wahba covariance), so a rank-deficient stack still yields a deterministic
-// minimum-norm answer instead of failing.
-const SOLVE_EPSILON: f64 = 1e-10;
+// Two directions count as parallel when the sine of the angle between them is
+// below this, in either frame: the rotation about a common direction is then
+// unobservable, and closer to it the eigenvector solve loses accuracy. The
+// sensor noise enters through the covariance (sigma / sin(angle)).
+const PARALLEL_SINE: f64 = 1e-3;
+// Smallest angular standard deviation of one direction, in rad, so a
+// noise-free sensor keeps a finite weight.
+const SIGMA_FLOOR: f64 = 1e-6;
+// A coarse Sun sensor counts as lit when its reading minus bias exceeds this
+// many noise standard deviations (any positive signal when the noise is zero).
+const CSS_LIT_SIGMAS: f64 = 3.0;
+// Relative ridge on the coarse Sun least squares (minimum-norm Sun component
+// along axes no lit normal sees).
+const CSS_RIDGE: f64 = 1e-8;
+// The fused Sun direction counts only when the lit sensors see at least this
+// much of the unit Sun vector (beyond noise).
+const CSS_MIN_SEEN: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -109,56 +119,356 @@ fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
-/// Solve the 3x3 system ``a x = b`` by cofactors (Cramer's rule); zeros when
-/// singular.
-fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
-    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if det == 0.0 {
-        return [0.0; 3];
+/// Inverse of a 3x3 matrix by its adjugate (the expression all backends use),
+/// or ``None`` when it is singular.
+fn inverse3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let adj = [
+        [
+            m[1][1] * m[2][2] - m[1][2] * m[2][1],
+            m[0][2] * m[2][1] - m[0][1] * m[2][2],
+            m[0][1] * m[1][2] - m[0][2] * m[1][1],
+        ],
+        [
+            m[1][2] * m[2][0] - m[1][0] * m[2][2],
+            m[0][0] * m[2][2] - m[0][2] * m[2][0],
+            m[0][2] * m[1][0] - m[0][0] * m[1][2],
+        ],
+        [
+            m[1][0] * m[2][1] - m[1][1] * m[2][0],
+            m[0][1] * m[2][0] - m[0][0] * m[2][1],
+            m[0][0] * m[1][1] - m[0][1] * m[1][0],
+        ],
+    ];
+    let det = m[0][0] * adj[0][0] + m[0][1] * adj[1][0] + m[0][2] * adj[2][0];
+    if !det.is_finite() || det == 0.0 {
+        return None;
     }
-    [
-        ((a[1][1] * a[2][2] - a[1][2] * a[2][1]) * b[0]
-            + (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * b[1]
-            + (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * b[2])
-            / det,
-        ((a[1][2] * a[2][0] - a[1][0] * a[2][2]) * b[0]
-            + (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * b[1]
-            + (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * b[2])
-            / det,
-        ((a[1][0] * a[2][1] - a[1][1] * a[2][0]) * b[0]
-            + (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * b[1]
-            + (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * b[2])
-            / det,
-    ]
+    Some(adj.map(|row| row.map(|x| x / det)))
 }
 
-/// Invert the 3x3 matrix ``a`` by cofactors; zeros when singular.
-fn inverse3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if det == 0.0 {
-        return [[0.0; 3]; 3];
+fn mat3_vec(a: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [dot3(a[0], v), dot3(a[1], v), dot3(a[2], v)]
+}
+
+fn trace3(a: [[f64; 3]; 3]) -> f64 {
+    a[0][0] + a[1][1] + a[2][2]
+}
+
+/// Sine of the angle between two directions.
+fn sine(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let c = cross3(a, b);
+    (dot3(c, c) / (dot3(a, a) * dot3(b, b))).sqrt()
+}
+
+/// Whether two pairs fix a frame: non-parallel in both frames.
+fn spans(b1: [f64; 3], b2: [f64; 3], r1: [f64; 3], r2: [f64; 3]) -> bool {
+    sine(b1, b2) >= PARALLEL_SINE && sine(r1, r2) >= PARALLEL_SINE
+}
+
+/// Weight of sensor ``i`` (1.0 when ``weights`` does not cover it).
+fn sensor_weight(weights: &[f64], i: usize) -> f64 {
+    weights.get(i).copied().unwrap_or(1.0)
+}
+
+/// Per-axis angular standard deviation of the direction of ``v``:
+/// ``sqrt(0.5 tr(T C T)) / |v|`` with ``T = I - u u^T``.
+fn angular_sigma(v: [f64; 3], c: [[f64; 3]; 3]) -> f64 {
+    let length2 = dot3(v, v);
+    let len = length2.sqrt();
+    let u = [v[0] / len, v[1] / len, v[2] / len];
+    let t: [[f64; 3]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| (if i == j { 1.0 } else { 0.0 }) - u[i] * u[j])
+    });
+    let variance = 0.5 * trace3(mat3_mul(mat3_mul(t, c), t)) / length2;
+    variance.max(0.0).sqrt()
+}
+
+/// One row of the coarse Sun least squares.
+#[derive(Clone, Copy)]
+struct CssRow {
+    axis: [f64; 3],
+    cosine: f64,
+    info: f64,
+    gate: f64,
+    used: bool,
+}
+
+/// Ridge least-squares Sun direction over the used rows; see the Python
+/// ``_css_solve``. Returns the Sun vector, its unit direction and its
+/// angular sigma.
+fn css_solve(rows: &[CssRow]) -> Option<([f64; 3], [f64; 3], f64)> {
+    let mut information = [[0.0; 3]; 3];
+    let mut right = [0.0; 3];
+    let mut gate: f64 = 0.0;
+    for row in rows.iter().filter(|r| r.used) {
+        for r in 0..3 {
+            for c in 0..3 {
+                information[r][c] += row.info * row.axis[r] * row.axis[c];
+            }
+            right[r] += row.info * row.cosine * row.axis[r];
+        }
+        gate = gate.max(row.gate);
     }
-    [
-        [
-            (a[1][1] * a[2][2] - a[1][2] * a[2][1]) / det,
-            (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / det,
-            (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / det,
-        ],
-        [
-            (a[1][2] * a[2][0] - a[1][0] * a[2][2]) / det,
-            (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / det,
-            (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / det,
-        ],
-        [
-            (a[1][0] * a[2][1] - a[1][1] * a[2][0]) / det,
-            (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / det,
-            (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / det,
-        ],
-    ]
+    let ridge = CSS_RIDGE * trace3(information);
+    let mut regularized = information;
+    for (k, row) in regularized.iter_mut().enumerate() {
+        row[k] += ridge;
+    }
+    let inverse = inverse3(regularized)?;
+    let sun = mat3_vec(inverse, right);
+    let length = norm3(sun);
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    let noise_covariance = mat3_mul(mat3_mul(inverse, information), inverse);
+    let unit = [sun[0] / length, sun[1] / length, sun[2] / length];
+    let length_sigma = dot3(unit, mat3_vec(noise_covariance, unit)).max(0.0).sqrt();
+    let shortfall = (1.0 - length - CSS_LIT_SIGMAS * length_sigma).max(0.0);
+    if 1.0 - shortfall < CSS_MIN_SEEN {
+        // Most of the Sun vector is unseen: no usable direction.
+        return None;
+    }
+    let unseen = gate * gate + shortfall * (2.0 - shortfall);
+    let covariance: [[f64; 3]; 3] = std::array::from_fn(|r| {
+        std::array::from_fn(|c| noise_covariance[r][c] + unseen * ridge * inverse[r][c])
+    });
+    Some((sun, unit, angular_sigma(sun, covariance).max(SIGMA_FLOOR)))
+}
+
+/// One body-frame Sun direction from all lit coarse Sun sensors; see the
+/// Python ``coarse_sun_direction`` for the model. Sensors whose normal points
+/// away from the first solution are dropped and the least squares solved once
+/// more. Returns the unit direction and its angular sigma.
+fn coarse_sun_direction(
+    readings: &[f64],
+    config: &SensorConfig,
+    weights: &[f64],
+) -> Option<([f64; 3], f64)> {
+    let mut rows: Vec<CssRow> = Vec::new();
+    for i in 0..config.code.len() {
+        if !config.enabled[i] || config.code[i] != 3 {
+            continue;
+        }
+        let off = config.offsets[i];
+        if off >= readings.len() {
+            continue;
+        }
+        let value = readings[off];
+        let sensitivity = config.scalars[i][1];
+        let noise = config.scalars[i][2];
+        if !value.is_finite() || sensitivity <= 0.0 {
+            continue;
+        }
+        let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+        let panel = rotate_vector(back, config.normal[i]);
+        let panel_norm = norm3(panel);
+        if panel_norm <= 0.0 {
+            continue;
+        }
+        let signal = value - config.bias[i][0];
+        if !(signal > CSS_LIT_SIGMAS * noise) {
+            continue;
+        }
+        let scale = sensitivity * panel_norm;
+        let sigma = (noise / scale).max(SIGMA_FLOOR);
+        rows.push(CssRow {
+            axis: [panel[0] / panel_norm, panel[1] / panel_norm, panel[2] / panel_norm],
+            cosine: (signal / scale).min(1.0),
+            info: sensor_weight(weights, i) / (sigma * sigma),
+            gate: CSS_LIT_SIGMAS * noise / scale,
+            used: true,
+        });
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let (sun, unit, sigma) = css_solve(&rows)?;
+    let mut dropped = false;
+    for row in rows.iter_mut() {
+        if dot3(row.axis, sun) <= 0.0 {
+            row.used = false;
+            dropped = true;
+        }
+    }
+    if dropped {
+        let (_, unit, sigma) = css_solve(&rows)?;
+        return Some((unit, sigma));
+    }
+    Some((unit, sigma))
+}
+
+/// Body direction, reference direction and angular sigma of one observation.
+#[derive(Clone, Copy)]
+struct Observation {
+    body: [f64; 3],
+    reference: [f64; 3],
+    sigma: f64,
+}
+
+/// Directions and sigmas of one tick, and the body rate of the last enabled
+/// gyroscope with a finite reading; see the Python
+/// ``determination_observations``.
+fn determination_observations(
+    readings: &[f64],
+    config: &SensorConfig,
+    mag_ref: [f64; 3],
+    sun_ref: [f64; 3],
+    earth_ref: [f64; 3],
+    weights: &[f64],
+) -> (Vec<Observation>, Option<[f64; 3]>) {
+    let mut out = Vec::with_capacity(config.code.len() + 1);
+    let mut rate = None;
+    for i in 0..config.code.len() {
+        if !config.enabled[i] {
+            continue;
+        }
+        let kind_i = config.code[i];
+        let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
+        let off = config.offsets[i];
+        let b = config.bias[i];
+        if kind_i == 0 {
+            if off + 3 <= readings.len() {
+                let v = [
+                    readings[off] - b[0],
+                    readings[off + 1] - b[1],
+                    readings[off + 2] - b[2],
+                ];
+                if v.iter().all(|x| x.is_finite()) {
+                    rate = Some(rotate_vector(back, v));
+                }
+            }
+        } else if kind_i == 1 {
+            if off + 3 > readings.len() {
+                continue;
+            }
+            let v = [
+                readings[off] - b[0],
+                readings[off + 1] - b[1],
+                readings[off + 2] - b[2],
+            ];
+            if !v.iter().all(|x| x.is_finite()) {
+                continue;
+            }
+            let length = norm3(v);
+            let ref_length = norm3(mag_ref);
+            if length <= 0.0 || !(ref_length > 0.0) {
+                continue;
+            }
+            let l = config.noise_cholesky[i];
+            let noise: [[f64; 3]; 3] = std::array::from_fn(|r| {
+                std::array::from_fn(|c| (0..3).map(|k| l[r][k] * l[c][k]).sum::<f64>())
+            });
+            let sigma = angular_sigma(v, noise).max(SIGMA_FLOOR);
+            out.push(Observation {
+                body: rotate_vector(back, [v[0] / length, v[1] / length, v[2] / length]),
+                reference: [
+                    mag_ref[0] / ref_length,
+                    mag_ref[1] / ref_length,
+                    mag_ref[2] / ref_length,
+                ],
+                sigma: sigma / sensor_weight(weights, i).sqrt(),
+            });
+        } else if kind_i == 4 || kind_i == 5 {
+            if off + 2 > readings.len() {
+                continue;
+            }
+            let a0 = readings[off] - b[0];
+            let a1 = readings[off + 1] - b[1];
+            if !a0.is_finite() || !a1.is_finite() {
+                continue;
+            }
+            if a0.abs() >= std::f64::consts::FRAC_PI_2 || a1.abs() >= std::f64::consts::FRAC_PI_2 {
+                continue;
+            }
+            let reference = if kind_i == 4 { sun_ref } else { earth_ref };
+            let ref_length = norm3(reference);
+            if !(ref_length > 0.0) {
+                continue;
+            }
+            let tangents = [a0.tan(), a1.tan(), 1.0];
+            let length = norm3(tangents);
+            let d = [tangents[0] / length, tangents[1] / length, tangents[2] / length];
+            // d direction / d angles = (I - d d^T) diag(sec^2 a0, sec^2 a1) / |u|
+            let sec2 = [1.0 / (a0.cos() * a0.cos()), 1.0 / (a1.cos() * a1.cos())];
+            let jacobian: [[f64; 2]; 3] = std::array::from_fn(|r| {
+                std::array::from_fn(|c| {
+                    ((if r == c { 1.0 } else { 0.0 }) - d[r] * d[c]) * sec2[c] / length
+                })
+            });
+            let l = config.noise_cholesky[i];
+            let noise: [[f64; 2]; 2] = std::array::from_fn(|r| {
+                std::array::from_fn(|c| (0..2).map(|k| l[r][k] * l[c][k]).sum::<f64>())
+            });
+            let mut trace = 0.0;
+            for r in 0..3 {
+                for p in 0..2 {
+                    for q in 0..2 {
+                        trace += jacobian[r][p] * noise[p][q] * jacobian[r][q];
+                    }
+                }
+            }
+            let sigma = (0.5 * trace).max(0.0).sqrt().max(SIGMA_FLOOR);
+            out.push(Observation {
+                body: rotate_vector(back, d),
+                reference: [
+                    reference[0] / ref_length,
+                    reference[1] / ref_length,
+                    reference[2] / ref_length,
+                ],
+                sigma: sigma / sensor_weight(weights, i).sqrt(),
+            });
+        }
+    }
+    let sun_length = norm3(sun_ref);
+    if sun_length > 0.0 {
+        if let Some((sun, sigma)) = coarse_sun_direction(readings, config, weights) {
+            out.push(Observation {
+                body: sun,
+                reference: [
+                    sun_ref[0] / sun_length,
+                    sun_ref[1] / sun_length,
+                    sun_ref[2] / sun_length,
+                ],
+                sigma,
+            });
+        }
+    }
+    (out, rate)
+}
+
+/// ``[sum_i sigma_i^-2 (I - b_i b_i^T)]^-1``: Shuster and Oh's covariance of
+/// the optimal (QUEST) attitude, as the body-frame rotation-vector error.
+fn wahba_covariance(obs: &[Observation]) -> Option<[[f64; 3]; 3]> {
+    let mut information = [[0.0; 3]; 3];
+    for o in obs {
+        let inv_var = 1.0 / (o.sigma * o.sigma);
+        for r in 0..3 {
+            for c in 0..3 {
+                let ident = if r == c { 1.0 } else { 0.0 };
+                information[r][c] += (ident - o.body[r] * o.body[c]) * inv_var;
+            }
+        }
+    }
+    let p = inverse3(information)?;
+    Some(std::array::from_fn(|r| std::array::from_fn(|c| 0.5 * (p[r][c] + p[c][r]))))
+}
+
+/// Shuster and Oh's TRIAD covariance for unit body directions ``b1`` (the
+/// primary) and ``b2``.
+fn triad_covariance(b1: [f64; 3], b2: [f64; 3], sigma1: f64, sigma2: f64) -> [[f64; 3]; 3] {
+    let cr = cross3(b1, b2);
+    let s2 = dot3(cr, cr);
+    let c = dot3(b1, b2);
+    let v1 = sigma1 * sigma1;
+    let v2 = sigma2 * sigma2;
+    let p: [[f64; 3]; 3] = std::array::from_fn(|r| {
+        std::array::from_fn(|k| {
+            let ident = if r == k { 1.0 } else { 0.0 };
+            v1 * ident
+                + ((v2 - v1) * b1[r] * b1[k] + v1 * c * (b1[r] * b2[k] + b2[r] * b1[k])) / s2
+        })
+    });
+    std::array::from_fn(|r| std::array::from_fn(|k| 0.5 * (p[r][k] + p[k][r])))
 }
 
 pub fn quest(
@@ -202,28 +512,18 @@ pub fn quest(
     if total <= 0.0 {
         return Err("quest weights must sum to a positive value");
     }
-    // The references must span at least a plane; a common direction leaves
-    // the roll about it unobservable.
-    let mut span: f64 = 0.0;
+    // Some pair must span a frame: not parallel in either frame (see
+    // PARALLEL_SINE); a common direction leaves the roll about it
+    // unobservable.
+    let mut any_span = false;
     for i in 0..bodies.len() {
-        let rn = norm3(references[i]);
-        let r_i = [
-            references[i][0] / rn,
-            references[i][1] / rn,
-            references[i][2] / rn,
-        ];
         for j in i + 1..bodies.len() {
-            let rj = norm3(references[j]);
-            let r_j = [
-                references[j][0] / rj,
-                references[j][1] / rj,
-                references[j][2] / rj,
-            ];
-            let cr = cross3(r_i, r_j);
-            span = span.max(norm3(cr));
+            if spans(bodies[i], bodies[j], references[i], references[j]) {
+                any_span = true;
+            }
         }
     }
-    if span < DEGENERATE {
+    if !any_span {
         return Err("quest found no attitude; observations are degenerate");
     }
     let mut s = [[0.0; 3]; 3];
@@ -358,7 +658,7 @@ pub fn triad(
     let r_cross = cross3(r1u, r2);
     let bn = norm3(b_cross);
     let rn = norm3(r_cross);
-    if bn < DEGENERATE || rn < DEGENERATE {
+    if bn <= 0.0 || rn <= 0.0 || sine(b1, b2) < PARALLEL_SINE || sine(r1, r2) < PARALLEL_SINE {
         return Err("triad needs two non-parallel directions in each frame");
     }
     let b_second = [b_cross[0] / bn, b_cross[1] / bn, b_cross[2] / bn];
@@ -467,6 +767,13 @@ impl AttitudeTRIAD {
     }
 }
 
+/// Resolve attitude and its covariance from one tick of sensor readings.
+///
+/// ``use_quest`` selects QUEST (else TRIAD); ``weights`` holds one weight per
+/// sensor of the ADCS subsystem (missing entries count as 1.0). See the
+/// Python ``step_determination``: without a solution the attitude is held and
+/// the attitude block of ``covariance`` is NaN; the other blocks are untouched.
+#[allow(clippy::too_many_arguments)]
 pub fn step_determination(
     use_quest: bool,
     q: &mut [f64; 4],
@@ -479,200 +786,89 @@ pub fn step_determination(
     earth_ref: [f64; 3],
     weights: &[f64],
 ) {
-    let mut bodies = [[0.0; 3]; MAX_PAIRS];
-    let mut refs_out = [[0.0; 3]; MAX_PAIRS];
-    let mut pair_weights = [0.0f64; MAX_PAIRS];
-    let mut css_normals = [[0.0; 3]; MAX_PAIRS];
-    let mut css_cosines = [0.0f64; MAX_PAIRS];
-    let mut n_css = 0usize;
-    let mut n = 0usize;
-
-    for i in 0..config.code.len() {
-        if !config.enabled[i] {
-            continue;
-        }
-        let kind_i = config.code[i];
-        let back = conj4(norm4(mul4(config.misalignment[i], config.orientation[i])));
-        let off = config.offsets[i];
-        if kind_i == 0 {
-            if off + 3 <= readings.len() {
-                let val = [readings[off], readings[off + 1], readings[off + 2]];
-                if val.iter().all(|x| x.is_finite()) {
-                    let b = config.bias[i];
-                    *w = rotate_vector(back, [val[0] - b[0], val[1] - b[1], val[2] - b[2]]);
-                }
-            }
-            continue;
-        }
-        if kind_i == 1 {
-            if n >= MAX_PAIRS {
-                continue;
-            }
-            if off + 3 > readings.len() {
-                continue;
-            }
-            let b = config.bias[i];
-            let val = [
-                readings[off] - b[0],
-                readings[off + 1] - b[1],
-                readings[off + 2] - b[2],
-            ];
-            if !val.iter().all(|x| x.is_finite()) {
-                continue;
-            }
-            let vn = norm3(val);
-            if vn <= 0.0 || dot3(mag_ref, mag_ref) <= 0.0 {
-                continue;
-            }
-            bodies[n] = rotate_vector(back, [val[0] / vn, val[1] / vn, val[2] / vn]);
-            refs_out[n] = mag_ref;
-            pair_weights[n] = weights[n];
-            n += 1;
-        } else if kind_i == 3 {
-            if n_css >= MAX_PAIRS {
-                continue;
-            }
-            if off >= readings.len() {
-                continue;
-            }
-            let val = readings[off] - config.bias[i][0];
-            let sensitivity = config.scalars[i][1];
-            if !val.is_finite() || sensitivity <= 0.0 {
-                continue;
-            }
-            let panel = rotate_vector(back, config.normal[i]);
-            let panel_norm = norm3(panel);
-            if panel_norm <= 0.0 {
-                continue;
-            }
-            let cosine = val / (sensitivity * panel_norm);
-            if cosine <= SUN_FACING_FRACTION {
-                continue;
-            }
-            css_normals[n_css] = [
-                panel[0] / panel_norm,
-                panel[1] / panel_norm,
-                panel[2] / panel_norm,
-            ];
-            css_cosines[n_css] = cosine.min(1.0);
-            n_css += 1;
-        } else if kind_i == 4 || kind_i == 5 {
-            if n >= MAX_PAIRS {
-                continue;
-            }
-            if off + 2 > readings.len() {
-                continue;
-            }
-            let v0 = readings[off];
-            let v1 = readings[off + 1];
-            if !v0.is_finite() || !v1.is_finite() {
-                continue;
-            }
-            let sf = [
-                (v0 - config.bias[i][0]).tan(),
-                (v1 - config.bias[i][1]).tan(),
-                1.0,
-            ];
-            if !sf.iter().all(|x| x.is_finite()) {
-                continue;
-            }
-            let reference = if kind_i == 4 { sun_ref } else { earth_ref };
-            if dot3(reference, reference) <= 0.0 {
-                continue;
-            }
-            bodies[n] = rotate_vector(back, sf);
-            refs_out[n] = reference;
-            pair_weights[n] = weights[n];
-            n += 1;
+    let (obs, rate) =
+        determination_observations(readings, config, mag_ref, sun_ref, earth_ref, weights);
+    if let Some(r) = rate {
+        *w = r;
+    }
+    for row in covariance.iter_mut().take(3) {
+        for v in row.iter_mut().take(3) {
+            *v = f64::NAN;
         }
     }
-    if n_css > 0 && n < MAX_PAIRS && dot3(sun_ref, sun_ref) > 0.0 {
-        // Fuse all lit coarse Sun panels into one body-frame Sun direction by
-        // least squares, so panels away from the boresight no longer
-        // masquerade as boresight pointing.
-        let mut gram = [[0.0; 3]; 3];
-        for i in 0..3 {
-            gram[i][i] = SOLVE_EPSILON;
-        }
-        let mut rhs = [0.0; 3];
-        for k in 0..n_css {
-            let p = css_normals[k];
-            for r in 0..3 {
-                for c in 0..3 {
-                    gram[r][c] += p[r] * p[c];
-                }
-                rhs[r] += css_cosines[k] * p[r];
+    let n = obs.len();
+    let mut any_span = false;
+    for a in 0..n {
+        for b in a + 1..n {
+            if spans(obs[a].body, obs[b].body, obs[a].reference, obs[b].reference) {
+                any_span = true;
             }
         }
-        let sun_body = solve3(gram, rhs);
-        let norm = norm3(sun_body);
-        if norm > 0.0 {
-            bodies[n] = [sun_body[0] / norm, sun_body[1] / norm, sun_body[2] / norm];
-            refs_out[n] = sun_ref;
-            pair_weights[n] = weights[n];
-            n += 1;
-        }
     }
-    if n < 2 {
+    if !any_span {
         return;
     }
-    if use_quest {
-        if let Ok(q_new) = quest(&bodies[..n], &refs_out[..n], &pair_weights[..n]) {
-            if q_new.iter().all(|x| x.is_finite()) {
-                *q = q_new;
-            }
-        }
+    let (q_new, p_att) = if use_quest {
+        let Some(p_att) = wahba_covariance(&obs) else {
+            return;
+        };
+        let smallest = obs.iter().map(|o| o.sigma).fold(f64::INFINITY, f64::min);
+        let bodies: Vec<[f64; 3]> = obs.iter().map(|o| o.body).collect();
+        let refs: Vec<[f64; 3]> = obs.iter().map(|o| o.reference).collect();
+        let pair_weights: Vec<f64> = obs
+            .iter()
+            .map(|o| {
+                let ratio = smallest / o.sigma;
+                ratio * ratio
+            })
+            .collect();
+        let Ok(q_new) = quest(&bodies, &refs, &pair_weights) else {
+            return;
+        };
+        (q_new, p_att)
     } else {
-        // TRIAD: the most precise pair (largest weight, earliest on ties) is
-        // the primary; the first remaining pair that spans a frame in both
-        // coordinate systems completes it.
-        let mut primary = 0usize;
-        for i in 1..n {
-            if pair_weights[i] > pair_weights[primary] {
-                primary = i;
+        // TRIAD: the most precise direction is the primary, and the most
+        // precise direction that spans a frame with it is the secondary.
+        let mut first = 0usize;
+        for k in 1..n {
+            if obs[k].sigma < obs[first].sigma {
+                first = k;
             }
         }
-        for b in 0..n {
-            if b == primary {
+        let mut second: Option<usize> = None;
+        for k in 0..n {
+            if k == first
+                || !spans(obs[first].body, obs[k].body, obs[first].reference, obs[k].reference)
+            {
                 continue;
             }
-            let bc = cross3(bodies[primary], bodies[b]);
-            let rc = cross3(refs_out[primary], refs_out[b]);
-            if dot3(bc, bc) < 1e-16 || dot3(rc, rc) < 1e-16 {
-                continue;
-            }
-            if let Ok(mat) = triad(bodies[primary], bodies[b], refs_out[primary], refs_out[b]) {
-                let q_new = dcm_to_quaternion(mat);
-                if q_new.iter().all(|x| x.is_finite()) {
-                    *q = q_new;
-                }
-                break;
+            if second.map_or(true, |s| obs[k].sigma < obs[s].sigma) {
+                second = Some(k);
             }
         }
+        let Some(second) = second else {
+            return;
+        };
+        let Ok(mat) = triad(
+            obs[first].body,
+            obs[second].body,
+            obs[first].reference,
+            obs[second].reference,
+        ) else {
+            return;
+        };
+        (
+            dcm_to_quaternion(mat),
+            triad_covariance(obs[first].body, obs[second].body, obs[first].sigma, obs[second].sigma),
+        )
+    };
+    if !q_new.iter().all(|x| x.is_finite()) || !p_att.iter().flatten().all(|x| x.is_finite()) {
+        return;
     }
-    // Weighted least-squares (Wahba) attitude covariance from the collected
-    // pairs; the rate block keeps its previous (zero) value.
-    let mut information = [[0.0; 3]; 3];
-    for i in 0..3 {
-        information[i][i] = SOLVE_EPSILON;
-    }
-    for k in 0..n {
-        let rn = norm3(refs_out[k]);
-        let r = [refs_out[k][0] / rn, refs_out[k][1] / rn, refs_out[k][2] / rn];
-        let wt = pair_weights[k];
-        for a in 0..3 {
-            for b in 0..3 {
-                let ident = if a == b { 1.0 } else { 0.0 };
-                information[a][b] += wt * (ident - r[a] * r[b]);
-            }
-        }
-    }
-    let p_att = inverse3(information);
-    if p_att.iter().flatten().all(|x| x.is_finite()) {
-        for a in 0..3 {
-            for b in 0..3 {
-                covariance[a][b] = p_att[a][b];
-            }
+    *q = q_new;
+    for r in 0..3 {
+        for c in 0..3 {
+            covariance[r][c] = p_att[r][c];
         }
     }
 }
