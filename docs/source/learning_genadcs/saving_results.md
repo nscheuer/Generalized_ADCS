@@ -126,10 +126,10 @@ from GenADCS import RunConfig, load_run, save_run
 
 # Save the configuration alone, before or instead of running it
 save_run("run.json", satellite, environment, dynamics, state, solver, backend="Rust", seed=7)
-rerun = load_run("run.json", allow_pickle=True).simulate()
+rerun = load_run("run.json").simulate()
 
 # Or rerun a saved result
-again = RunConfig.from_result("run_output.h5", allow_pickle=True).simulate()
+again = RunConfig.from_result("run_output.h5").simulate()
 ```
 
 The file is one JSON document, `{"schema": "GenADCS.RunConfig", "version": 1,
@@ -150,23 +150,51 @@ Some things to know:
 - **Python objects on a native backend.** `GenADCS.simulate(..., backend="C")`
   runs Python objects on C++. The record notes both (`backend` and
   `object_backend`), and the rerun uses the same classes and backend again.
-- **Pickles.** The satellite block still stores some Python objects (sensors,
-  estimator, state machine) as pickles. Unpickling runs code from the file, so
-  loading a file needs `allow_pickle=True`; pass it only for files you trust.
-  A result in memory needs no flag.
-- **What is not saved yet.** Some satellites cannot be saved exactly yet:
-  one with an ADCS state machine, a controller or an OBC, a C++ estimator, a
-  Rust estimator other than `AttitudeMEKF`, a disabled wheel or
-  magnetorquer, or a C++ or Rust sensor whose bias is a model (random walk,
-  drift, scale factor). `simulate()` then leaves `run_config` as `None`
-  without a warning, and `result.run_config_skipped` says what was missing.
-  `RunConfig.from_objects(...).to_json()` raises `NotSavedYetError`. Only an
-  unexpected recording error raises a `RunConfigWarning`.
+- **No pickles.** The satellite block is JSON too (see below), so loading a
+  file never runs code from it unless you pass `allow_custom=True`.
+- **What is not saved.** A satellite part that the JSON codec cannot rebuild
+  exactly, such as an instance of your own class without the custom-model
+  methods below, is reported instead of dropped. `simulate()` then leaves
+  `run_config` as `None` without a warning, and `result.run_config_skipped`
+  says which part it was. `RunConfig.from_objects(...).to_json()` raises
+  `NotSavedYetError`. Only an unexpected recording error raises a
+  `RunConfigWarning`.
 - **Custom models.** As in 0.2.2, a model class that implements
   `to_json_config()` and a classmethod `from_json_config(config)` is saved as
   `{"kind": "custom", "class": "module:qualname", ...}`. Loading it imports
   that class, so it needs `allow_custom=True` and works on the Python backend
   only.
+
+## Rebuilding the satellite: `to_satellite()`
+
+Each satellite group's `satellite_config` is a versioned JSON block,
+`{"schema": "GenADCS.Satellite", "version": 1, ...}`, taken when `simulate()`
+was called. It holds the geometry, the wheels, magnetorquers and thrusters
+(with their `name` and `enabled` flags), the sensors with their bias models,
+the estimator, the controller, the ADCS state machine, the OBC with its state
+machine and FDIR, and the satellite state machine. Each hardware object is an
+entry `{"kind": "builtin", "name": <class>, "config": {...}}` whose fields are
+the constructor arguments of the class, read from its attributes.
+
+```python
+result = SimulationResult.load("run_output.h5")
+satellite = result.satellites["sat_000"].to_satellite()
+again = simulate(satellite, environment, dynamics, state, solver, backend=result.backend, seed=seed)
+```
+
+The satellite is rebuilt with the classes of the backend that built it, and
+simulating it again from the same initial state and seed gives the same
+samples, bit for bit. Before a block is stored, it is rebuilt and compared
+with the satellite attribute by attribute; a part that would not come back
+exactly is listed under `"unsaved"`, and `to_satellite()` raises
+`NotSavedYetError` naming it (`to_satellite(partial=True)` rebuilds the rest).
+`satellite_to_json(satellite)` and `satellite_from_json(text, backend=None)`
+in `GenADCS.backends.shared.runconfig` write and read the block alone.
+
+Files written by 3.0 pre-releases (HDF5 schema 5) stored some of these parts
+as pickles. GenADCS no longer unpickles them: their samples still load, and
+`to_satellite()` raises `ValueError` saying so. No released GenADCS wrote
+these files.
 
 ## Several runs: `SimulationResults`
 

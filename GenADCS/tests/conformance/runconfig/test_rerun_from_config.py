@@ -75,7 +75,7 @@ def test_rerun_from_saved_file_is_bit_identical(api, case, tmp_path) -> None:
     path = save_run(tmp_path / "run.json", sat, env, dynamics, state, solver, api.backend, fmt, seed=7)
     original = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt, seed=7)
 
-    loaded = load_run(path, allow_pickle=True)
+    loaded = load_run(path)
     assert loaded.backend == api.backend and loaded.seed == 7
     assert type(loaded.environment) is type(env)
     _assert_identical(original, loaded.simulate())
@@ -96,7 +96,7 @@ def test_result_carries_its_config_through_hdf5(api, case, tmp_path) -> None:
     path = original.save(tmp_path / "result.h5")
     loaded = SimulationResult.load(path)
     assert loaded.run_config == original.run_config
-    _assert_identical(original, RunConfig.from_result(path, allow_pickle=True).simulate())
+    _assert_identical(original, RunConfig.from_result(path).simulate())
     _assert_identical(original, RunConfig.from_result(original).simulate())
 
 
@@ -111,12 +111,35 @@ def test_constellation_rerun_is_bit_identical(api, tmp_path) -> None:
     document = original.run_config
     assert document["constellation"] is True
     assert len(document["satellites"]) == 2 and len(document["dynamics"]) == 1
-    rerun = RunConfig.from_json(json.dumps(document), allow_pickle=True)
+    rerun = RunConfig.from_json(json.dumps(document))
     assert rerun.constellation
     _assert_identical(original, rerun.simulate())
 
 
 def test_unsavable_satellite_is_recorded_silently_with_the_reason(api) -> None:
+    """A part with no JSON codec (here a local subclass) is a known gap: no run config, no warning."""
+    sat, env, dynamics, state, solver, fmt = _split_run(api)
+    base = __import__("GenADCS.backends.python.hardware.state_machine", fromlist=["StateMachine"]).StateMachine
+
+    class Local(base):
+        pass
+
+    sat.state_machine = Local("idle")
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RunConfigWarning)
+        result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt)
+    assert result.run_config is None
+    assert "state_machine" in result.run_config_skipped
+    with pytest.raises(ValueError, match="holds no run configuration.*state_machine"):
+        RunConfig.from_result(result)
+    with pytest.raises(NotSavedYetError, match="state_machine"):
+        RunConfig.from_objects(sat, env, dynamics, state, solver, api.backend).to_json()
+
+
+def test_closed_loop_satellite_reruns_identically(api) -> None:
+    """ADCS state machine, controller and goal are saved as JSON and rerun bit for bit."""
     sat, env, dynamics, state, solver, fmt = _split_run(api)
     hw = api.hardware
     goals = __import__(f"GenADCS.backends.{api.name}.hardware.ADCS_subsystem.goals", fromlist=["QuaternionGoal"])
@@ -126,18 +149,9 @@ def test_unsavable_satellite_is_recorded_silently_with_the_reason(api) -> None:
                            feedforward=hw.Passthrough(), allocator=hw.L2Allocator(),
                            desaturation=hw.NoDesaturation()))
     sat.adcs.state_machine = hw.ADCSStateMachine(initial="hold", modes=[hold])
-    import warnings
-
-    with warnings.catch_warnings():
-        # A known gap of the satellite codec is not worth a warning on every closed-loop run.
-        warnings.simplefilter("error", RunConfigWarning)
-        result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt)
-    assert result.run_config is None
-    assert "adcs.state_machine" in result.run_config_skipped
-    with pytest.raises(ValueError, match="holds no run configuration.*adcs.state_machine"):
-        RunConfig.from_result(result)
-    with pytest.raises(NotSavedYetError, match="does not save adcs.state_machine"):
-        RunConfig.from_objects(sat, env, dynamics, state, solver, api.backend).to_json()
+    result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt)
+    assert result.run_config is not None
+    _assert_identical(result, RunConfig.from_result(result).simulate())
 
 
 def test_unexpected_recording_error_warns(api, monkeypatch) -> None:
@@ -167,26 +181,26 @@ def _random_walk_gyro_run(api):
     return sat, env, dynamics, cartesian_state(api), solver, _fmt(api, gyroscope_reading=True)
 
 
-def test_sensor_bias_model_reruns_identically_or_is_not_recorded(api) -> None:
-    """Python pickles the sensor with its model; C++ and Rust save only the bias vector, so they refuse."""
+def test_sensor_bias_model_reruns_identically(api) -> None:
+    """The sensor is saved with its bias model on every backend."""
     sat, env, dynamics, state, solver, fmt = _random_walk_gyro_run(api)
     original = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt, seed=3)
-    if api.name == "python":
-        _assert_identical(original, RunConfig.from_result(original).simulate())
-    else:
-        assert original.run_config is None
-        assert "bias model of adcs.sensors[0] (Gyroscope)" in original.run_config_skipped
+    assert original.run_config is not None
+    _assert_identical(original, RunConfig.from_result(original).simulate())
 
 
-def test_disabled_wheel_is_not_recorded(api) -> None:
-    """The satellite codec saves wheels and magnetorquers without ``enabled``; a rebuilt one would be enabled."""
+def test_disabled_and_named_devices_rerun_identically(api) -> None:
     sat, env, dynamics, state, solver, fmt = _split_run(api)
     sat.adcs.reaction_wheels[1].enabled = False
+    sat.adcs.reaction_wheels[0].name = "rw_a"
     sat.adcs.magnetorquers[2].enabled = False
-    with pytest.raises(NotSavedYetError, match=r"reaction_wheels\[1\].*magnetorquers\[2\]"):
-        RunConfig.from_objects(sat, env, dynamics, state, solver, api.backend).to_json()
     result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=fmt)
-    assert result.run_config is None and "disabled device" in result.run_config_skipped
+    assert result.run_config is not None
+    rerun = RunConfig.from_result(result)
+    wheels = rerun.satellites[0].adcs.reaction_wheels
+    assert [w.enabled for w in wheels] == [True, False, True] and wheels[0].name == "rw_a"
+    assert rerun.satellites[0].adcs.magnetorquers[2].enabled is False
+    _assert_identical(result, rerun.simulate())
 
 
 @pytest.mark.parametrize("backend", ("C", "Rust"))

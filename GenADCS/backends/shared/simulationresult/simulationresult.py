@@ -52,9 +52,19 @@ class SatelliteResult:
     satellite_config: dict
     _backend: str = field(default="", init=False, repr=False)
 
-    def to_satellite(self):
-        """Reconstruct the satellite hardware from its saved configuration."""
-        return rebuild_satellite(self.satellite_config, self._backend)
+    def to_satellite(self, allow_custom: bool = False, partial: bool = False):
+        """Rebuild the satellite hardware that produced these samples.
+
+        The rebuilt satellite has the same geometry, actuators (names and
+        ``enabled`` flags included), sensors, estimator, controller, ADCS state
+        machine, OBC and satellite state machine, built with the same
+        backend's classes, so simulating it again from the same initial state
+        and seed gives the same samples. ``allow_custom`` imports and runs
+        custom classes named in the file; pass it only for files you trust.
+        ``partial=True`` rebuilds what was saved when the run could not save
+        every part (the block's ``"unsaved"`` entry says which).
+        """
+        return rebuild_satellite(self.satellite_config, self._backend, allow_custom=allow_custom, partial=partial)
 
     def __getattr__(self, name):
         if name in RESULT_FIELDS:

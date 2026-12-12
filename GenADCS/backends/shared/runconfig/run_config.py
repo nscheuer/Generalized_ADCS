@@ -18,28 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.simulationresult import satellite_configuration
-from GenADCS.backends.shared.simulationresult.satellite_configuration import from_satellite, to_satellite
-
-from . import codecs
+from . import codecs, satellite_codec
+from .satellite_codec import NotSavedYetError
 
 SCHEMA = "GenADCS.RunConfig"
 VERSION = 1
 
-# Satellite-block entries the current satellite codec stores as pickles.
-_PICKLED_KEYS = ("sensors", "estimator", "state_machine", "adcs_state_machine", "obc")
-
 
 class RunConfigWarning(UserWarning):
     """``simulate()`` could not record its run configuration for an unexpected reason."""
-
-
-class NotSavedYetError(TypeError):
-    """The satellite holds a part that the satellite codec does not save yet.
-
-    ``simulate()`` records such a run silently: ``run_config`` is ``None`` and
-    ``run_config_skipped`` says which parts were not saved.
-    """
 
 
 def _version() -> str:
@@ -51,79 +38,14 @@ def _version() -> str:
         return "unknown"
 
 
-def _plain_bias(sensor) -> bool:
-    """True when a native sensor's bias is the fixed vector the codec saves."""
-    import numpy as np
-
-    model = getattr(sensor, "bias_model", None)
-    if model is None:
-        return True
-    lower, upper = model.bounds
-    return (np.array_equal(np.asarray(model.bias, dtype=float), np.asarray(sensor.bias, dtype=float))
-            and not np.any(np.asarray(model.std_bias, dtype=float))
-            and not np.any(np.asarray(getattr(model, "drift_rate", 0.0), dtype=float))
-            and not np.any(np.asarray(getattr(model, "scale_factor_error", 0.0), dtype=float))
-            and np.all(np.isneginf(np.asarray(lower, dtype=float)))
-            and np.all(np.isposinf(np.asarray(upper, dtype=float))))
-
-
-def _satellite_losses(satellite, backend: str) -> list[str]:
-    """Parts of ``satellite`` that the satellite codec does not save yet."""
-    adcs = satellite.adcs
-    lost = []
-    if getattr(adcs, "controller", None) is not None:
-        lost.append("adcs.controller")
-    if getattr(adcs, "state_machine", None) is not None:
-        lost.append("adcs.state_machine")
-    if getattr(satellite, "obc", None) is not None:
-        lost.append("obc")
-    estimator = getattr(adcs, "estimator", None)
-    if estimator is not None and (backend == "C" or (backend == "Rust" and type(estimator).__name__ != "AttitudeMEKF")):
-        lost.append(f"adcs.estimator ({type(estimator).__name__} on the {backend} backend)")
-    # Wheels and magnetorquers are saved without their ``enabled`` flag.
-    for kind in ("reaction_wheels", "magnetorquers"):
-        for index, device in enumerate(getattr(adcs, kind, None) or ()):
-            if not getattr(device, "enabled", True):
-                lost.append(f"a disabled device (adcs.{kind}[{index}])")
-    # Native sensors are saved by their constructor arguments, which hold the
-    # current bias vector only, not a bias model (random walk, drift, ...).
-    if backend in ("C", "Rust"):
-        for index, sensor in enumerate(getattr(adcs, "sensors", None) or ()):
-            if not _plain_bias(sensor):
-                lost.append(f"the bias model of adcs.sensors[{index}] ({type(sensor).__name__})")
-    return lost
-
-
 def encode_satellite(satellite, backend: str) -> dict:
-    """Return the satellite block, refusing parts the codec would drop."""
-    lost = _satellite_losses(satellite, backend)
-    if lost:
-        raise NotSavedYetError(
-            "the satellite codec does not save " + ", ".join(lost)
-            + " yet, so this run could not be rerun exactly"
-        )
-    config = from_satellite(satellite, backend)
-    json.dumps(config)
-    return config
+    """Return the satellite block, refusing parts that would not rebuild exactly."""
+    return satellite_codec.encode_satellite(satellite, backend)
 
 
-def rebuild_satellite(config: dict, backend: str):
-    """Rebuild a satellite block with ``to_satellite`` for ``backend``.
-
-    The Python ``Satellite`` takes ``obc`` before ``state_machine``, while
-    ``to_satellite`` passes the state machine third, so for Python it is set
-    by name here.
-    """
-    if backend != "Python" or config.get("state_machine") is None:
-        return to_satellite(config, backend)
-    satellite = to_satellite({**config, "state_machine": None}, backend)
-    satellite.state_machine = satellite_configuration._unpacked(config["state_machine"])
-    return satellite
-
-
-def _has_pickles(config: dict) -> bool:
-    return any(isinstance(config.get(key), str) for key in _PICKLED_KEYS) or any(
-        "legacy_rw" in wheel for wheel in config.get("reaction_wheels", ()))
+def rebuild_satellite(config: dict, backend: str, allow_custom: bool = False):
+    """Rebuild a satellite block with ``backend``'s classes."""
+    return satellite_codec.decode_satellite(config, backend, allow_custom)
 
 
 def object_backend(environment, default: str) -> str:
@@ -140,8 +62,12 @@ def object_backend(environment, default: str) -> str:
 
 
 def encode_run(satellites, environment, dynamics, states, solver, backend="Python", resultsformat=None,
-               seed=0, constellation=False) -> dict:
-    """Return the run document for one ``simulate`` argument set."""
+               seed=0, constellation=False, satellite_blocks=None) -> dict:
+    """Return the run document for one ``simulate`` argument set.
+
+    ``satellite_blocks`` are already encoded satellite blocks (one per
+    satellite) to use instead of encoding ``satellites`` again.
+    """
     backend = normalize_backend(backend)
     objects = object_backend(environment, backend)
     satellite_list = list(satellites) if isinstance(satellites, (list, tuple)) else [satellites]
@@ -154,7 +80,8 @@ def encode_run(satellites, environment, dynamics, states, solver, backend="Pytho
         "backend": backend,
         "object_backend": objects,
         "constellation": bool(constellation),
-        "satellites": [encode_satellite(s, objects) for s in satellite_list],
+        "satellites": (list(satellite_blocks) if satellite_blocks is not None
+                       else [encode_satellite(s, objects) for s in satellite_list]),
         "environment": codecs.encode_environment(environment),
         "dynamics": [codecs.encode_dynamics(d, environment) for d in dynamics_list],
         "states": [codecs.encode_state(s, environment) for s in state_list],
@@ -230,8 +157,7 @@ class RunConfig:
         return json.dumps(self.to_document(), indent=indent)
 
     @classmethod
-    def from_document(cls, document: dict, backend: str | None = None, allow_custom: bool = False,
-                      allow_pickle: bool = False) -> RunConfig:
+    def from_document(cls, document: dict, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
         """Rebuild the objects of a run document for ``backend``.
 
         By default the objects are rebuilt with the classes they had and run
@@ -240,9 +166,8 @@ class RunConfig:
         does not promise the same numbers.
 
         ``allow_custom`` lets custom models named in the file be imported and
-        run (Python backend only). ``allow_pickle`` lets the satellite block's
-        pickled sensors, estimator and state machine be unpickled; both run
-        code from the file, so pass them only for files you trust.
+        run (Python backend only); that runs code from the file, so pass it
+        only for files you trust. Nothing in a run document is unpickled.
         """
         document = check_document(document)
         if backend is None:
@@ -251,11 +176,6 @@ class RunConfig:
         else:
             run_backend = target = normalize_backend(backend)
         satellites = document["satellites"]
-        if not allow_pickle and any(_has_pickles(s) for s in satellites):
-            raise ValueError(
-                "the satellite block holds pickled Python objects (sensors, estimator or state machine); "
-                "unpickling runs code from the file, so pass allow_pickle=True only for files you trust"
-            )
         environment = codecs.decode_environment(document["environment"], target, allow_custom)
         cache: dict[str, Any] = {}
         dynamics = []
@@ -266,7 +186,7 @@ class RunConfig:
             dynamics.append(cache[key])
         solver = codecs.decode_solver(document["solver"], environment, target, cache, allow_custom)
         states = [codecs.decode_state(s, environment, target, allow_custom) for s in document["states"]]
-        rebuilt = [rebuild_satellite(s, target) for s in satellites]
+        rebuilt = [rebuild_satellite(s, target, allow_custom) for s in satellites]
         config = cls(rebuilt, environment, dynamics, states, solver, run_backend,
                      codecs.decode_resultsformat(document["resultsformat"]), int(document["seed"]),
                      bool(document["constellation"]), target)
@@ -274,10 +194,9 @@ class RunConfig:
         return config
 
     @classmethod
-    def from_json(cls, text: str, backend: str | None = None, allow_custom: bool = False,
-                  allow_pickle: bool = False) -> RunConfig:
+    def from_json(cls, text: str, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
         """Parse :meth:`to_json` text; see :meth:`from_document`."""
-        return cls.from_document(json.loads(text), backend, allow_custom, allow_pickle)
+        return cls.from_document(json.loads(text), backend, allow_custom)
 
     def save(self, path: str | Path) -> Path:
         """Write :meth:`to_json` to ``path``."""
@@ -286,25 +205,19 @@ class RunConfig:
         return path
 
     @classmethod
-    def load(cls, path: str | Path, backend: str | None = None, allow_custom: bool = False,
-             allow_pickle: bool = False) -> RunConfig:
+    def load(cls, path: str | Path, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
         """Read a file written by :meth:`save` or :func:`save_run`."""
-        return cls.from_json(Path(path).read_text(), backend, allow_custom, allow_pickle)
+        return cls.from_json(Path(path).read_text(), backend, allow_custom)
 
     @classmethod
-    def from_result(cls, result, backend: str | None = None, allow_custom: bool = False,
-                    allow_pickle: bool = False) -> RunConfig:
+    def from_result(cls, result, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
         """Rebuild the run that produced ``result`` (a ``SimulationResult`` or an HDF5 path).
 
-        A result in memory was made in this process, so its pickles are
-        trusted. A file needs ``allow_pickle=True`` like :meth:`load`.
         """
         from GenADCS.backends.shared.simulationresult import SimulationResult
 
         if not isinstance(result, SimulationResult):
             result = SimulationResult.load(result)
-        elif allow_pickle is False:
-            allow_pickle = True
         if result.run_config is None:
             reason = getattr(result, "run_config_skipped", None)
             raise ValueError(
@@ -312,7 +225,7 @@ class RunConfig:
                 + (f"simulate() did not record it because {reason}" if reason else
                    "it was written with HDF5 schema 5, or simulate() could not record it")
             )
-        return cls.from_document(result.run_config, backend, allow_custom, allow_pickle)
+        return cls.from_document(result.run_config, backend, allow_custom)
 
     def objects(self) -> dict:
         """Return the keyword arguments of the matching ``simulate`` call."""
@@ -345,9 +258,9 @@ def save_run(path, satellite, environment, dynamics, state, solver, backend="Pyt
                                   resultsformat, seed).save(path)
 
 
-def load_run(path, backend: str | None = None, allow_custom: bool = False, allow_pickle: bool = False) -> RunConfig:
+def load_run(path, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
     """Read a run file into a :class:`RunConfig`; ``.simulate()`` reruns it."""
-    return RunConfig.load(path, backend, allow_custom, allow_pickle)
+    return RunConfig.load(path, backend, allow_custom)
 
 
 # --------------------------------------------------------------------------
@@ -357,33 +270,63 @@ def load_run(path, backend: str | None = None, allow_custom: bool = False, allow
 _ACTIVE = threading.local()
 
 
-def _snapshot(arguments: dict, constellation: bool) -> dict | str | None:
-    """The run document, or a string saying why it was not recorded."""
+def _satellite_list(arguments: dict, constellation: bool) -> list:
+    satellites = arguments["satellites" if constellation else "satellite"]
+    return list(satellites) if isinstance(satellites, (list, tuple)) else [satellites]
+
+
+def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | str | None, list | None]:
+    """``(run document or why it was not recorded, satellite blocks)``."""
     try:
-        normalize_backend(arguments["backend"])
+        backend = normalize_backend(arguments["backend"])
     except ValueError:
-        return None  # simulate() itself reports the unknown backend
+        return None, None  # simulate() itself reports the unknown backend
+    try:
+        blocks = [satellite_codec.snapshot(s, backend) for s in _satellite_list(arguments, constellation)]
+    except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation
+        warnings.warn(f"simulate() did not record its satellite configuration: {exc}", RunConfigWarning,
+                      stacklevel=4)
+        blocks = None
+    unsaved = [block["unsaved"] for block in blocks or () if "unsaved" in block]
+    if unsaved:
+        # A known gap of the satellite codec: record no run config, silently,
+        # and keep the reason on the result.
+        return f"the satellite codec cannot save {unsaved[0]}", blocks
     try:
         return encode_run(
             arguments["satellites" if constellation else "satellite"], arguments["environment"],
             arguments["dynamics"], arguments["states" if constellation else "state"], arguments["solver"],
             arguments["backend"], arguments["resultsformat"], arguments["seed"], constellation,
-        )
+            satellite_blocks=blocks,
+        ), blocks
     except NotSavedYetError as exc:
-        # A known gap of the satellite codec: record nothing, silently, and
-        # keep the reason on the result.
-        return str(exc)
+        return str(exc), blocks
     except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation
         # Python's default warning filter shows each message once per call site.
         warnings.warn(f"simulate() did not record its run configuration: {exc}", RunConfigWarning, stacklevel=4)
-        return f"unexpected error while recording: {exc}"
+        return f"unexpected error while recording: {exc}", blocks
+
+
+def _attach_satellite_blocks(result, blocks) -> None:
+    """Give each satellite result the block of its satellite as it was passed in."""
+    satellites = getattr(result, "satellites", None)
+    if not blocks or not isinstance(satellites, dict):
+        return
+    for index, satellite_result in enumerate(satellites.values()):
+        block = dict(blocks[index] if len(blocks) > 1 else blocks[0])
+        recorded = getattr(satellite_result, "satellite_config", None) or {}
+        if "residual_dipole" in recorded:
+            block["residual_dipole"] = recorded["residual_dipole"]
+        satellite_result.satellite_config = block
 
 
 def records_run_config(constellation: bool = False):
     """Decorate a ``simulate`` entry point so its result carries ``run_config``.
 
     The configuration is encoded on entry, before anything is integrated, so
-    objects that the run mutates are recorded as they were passed. An outer
+    objects that the run mutates are recorded as they were passed; each
+    satellite result's ``satellite_config`` is that entry-time block too, so
+    ``to_satellite()`` rebuilds the satellite the run started with. An outer
     entry point that dispatches to another backend records it once.
     """
 
@@ -396,12 +339,14 @@ def records_run_config(constellation: bool = False):
                 return function(*args, **kwargs)
             bound = signature.bind(*args, **kwargs)
             bound.apply_defaults()
-            document = _snapshot(bound.arguments, constellation)
+            document, blocks = _snapshot(bound.arguments, constellation)
             _ACTIVE.depth = 1
             try:
                 result = function(*args, **kwargs)
             finally:
                 _ACTIVE.depth = 0
+            if blocks is not None and (len(blocks) == 1 or len(blocks) == len(getattr(result, "satellites", ()))):
+                _attach_satellite_blocks(result, blocks)
             if hasattr(result, "run_config"):
                 if isinstance(document, str):
                     result.run_config, result.run_config_skipped = None, document

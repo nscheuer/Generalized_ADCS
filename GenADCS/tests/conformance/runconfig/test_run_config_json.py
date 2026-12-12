@@ -14,7 +14,7 @@ from dataclasses import fields
 import numpy as np
 import pytest
 
-from GenADCS.backends.shared.runconfig import RunConfig, codecs, run_config
+from GenADCS.backends.shared.runconfig import RunConfig, codecs
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult.simulationresult import RESULT_FIELDS
 
@@ -185,7 +185,7 @@ def test_every_config_object_round_trips_exactly(api, target) -> None:
             config = RunConfig.from_objects(satellite(api, sensors=False), env, dynamics, state, solver,
                                             api.backend, api.ResultsFormat(N=3, magnetic_field=True), 11)
             text = config.to_json()
-            rebuilt = RunConfig.from_json(text, backend=other.backend, allow_pickle=True)
+            rebuilt = RunConfig.from_json(text, backend=other.backend)
             assert rebuilt.backend == other.backend
             # Fixed point: the rebuilt objects write the same document.
             again = json.loads(rebuilt.to_json())
@@ -224,28 +224,24 @@ def test_versions_and_schema_are_checked(api) -> None:
         bad = dict(document, version=version)
         with pytest.raises(ValueError, match=rf"Unsupported GenADCS.RunConfig JSON version {version!r}; "
                                              "this GenADCS reads version 1"):
-            RunConfig.from_json(json.dumps(bad), allow_pickle=True)
+            RunConfig.from_json(json.dumps(bad))
     missing = {k: v for k, v in document.items() if k != "version"}
     with pytest.raises(ValueError, match="Unsupported GenADCS.RunConfig JSON version None"):
-        RunConfig.from_json(json.dumps(missing), allow_pickle=True)
+        RunConfig.from_json(json.dumps(missing))
     with pytest.raises(ValueError, match="not a GenADCS.RunConfig JSON document"):
-        RunConfig.from_json(json.dumps(dict(document, schema="GenADCS.Other")), allow_pickle=True)
+        RunConfig.from_json(json.dumps(dict(document, schema="GenADCS.Other")))
     env_text = json.dumps({"schema": "GenADCS.Environment", "version": 2, **ENVIRONMENT})
     with pytest.raises(ValueError, match="Unsupported Environment JSON version 2"):
         api.env.Environment.from_json(env_text)
 
 
-def test_unknown_types_and_pickles_are_refused(api) -> None:
+def test_unknown_types_are_refused_and_nothing_is_pickled(api) -> None:
     document = _document(api)
     document["dynamics"][0]["torques"][0]["name"] = "WarpDriveTorqueModel"
     with pytest.raises(ValueError, match=f"unknown dynamics type 'WarpDriveTorqueModel' for the {api.backend}"):
-        RunConfig.from_json(json.dumps(document), allow_pickle=True)
-    plain = _document(api)
-    if any(run_config._has_pickles(s) for s in plain["satellites"]):
-        with pytest.raises(ValueError, match="allow_pickle=True"):
-            RunConfig.from_json(json.dumps(plain))
-    else:  # the Rust satellite block is plain JSON already
-        assert RunConfig.from_json(json.dumps(plain)).backend == api.backend
+        RunConfig.from_json(json.dumps(document))
+    plain = _document(api)  # the satellite block is plain JSON on every backend
+    assert RunConfig.from_json(json.dumps(plain)).backend == api.backend
     env_doc = {"schema": "GenADCS.Environment", "version": 1, **ENVIRONMENT,
                "magnetic_field": builtin("IGRF13")}
     with pytest.raises(ValueError, match="unknown magnetic_field type 'IGRF13'"):

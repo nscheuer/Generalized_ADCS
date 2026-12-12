@@ -101,11 +101,9 @@ def _mode_sensor_map(sat_res: SatelliteResult) -> Optional[list[dict[str, bool]]
     if not encoded or "adcs_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        sm = _unpacked(encoded)
+        sm = saved_part(sat_res.satellite_config, "adcs_state_machine")
         return [dict(getattr(m, "sensors", None) or {}) for m in sm.modes]
     except Exception:
         return None
@@ -117,11 +115,9 @@ def _obc_mode_sensor_map(sat_res: SatelliteResult) -> Optional[list[dict[str, bo
     if not encoded or "obc_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        obc = _unpacked(encoded)
+        obc = saved_part(sat_res.satellite_config, "obc")
         sm = getattr(obc, "state_machine", None)
         if sm is None:
             return None
@@ -364,11 +360,9 @@ def _obc_mode_actuator_map(sat_res: SatelliteResult) -> Optional[list[dict[objec
     if not encoded or "obc_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        obc = _unpacked(encoded)
+        obc = saved_part(sat_res.satellite_config, "obc")
         sm = getattr(obc, "state_machine", None)
         if sm is None:
             return None
@@ -436,12 +430,10 @@ def _extract_mode_names(sat_res: SatelliteResult) -> Dict[str, List[str]]:
     out: Dict[str, List[str]] = {"obc": [], "adcs": [], "goal": ["NoGoal"]}
     cfg = sat_res.satellite_config or {}
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        adcs_sm = _unpacked(cfg["adcs_state_machine"]) if cfg.get("adcs_state_machine") else None
-        obc = _unpacked(cfg["obc"]) if cfg.get("obc") else None
+        adcs_sm = saved_part(cfg, "adcs_state_machine") if cfg.get("adcs_state_machine") else None
+        obc = saved_part(cfg, "obc") if cfg.get("obc") else None
     except Exception:
         adcs_sm = None
         obc = None

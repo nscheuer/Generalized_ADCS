@@ -5,7 +5,9 @@
 (`GenADCS.RunConfig`, version 1). The codec is shared Python code, so the
 three backends write the same document and each can rebuild its own objects
 from it. `save_run()` and `load_run()` are thin wrappers. `SimulationResult`
-files embed the document (HDF5 schema 6); see
+files embed the document (HDF5 schema 6). The satellite part is its own
+versioned block (`GenADCS.Satellite`, version 1), which
+`SatelliteResult.to_satellite()` also reads; see
 {doc}`../../learning_genadcs/saving_results`.
 
 ## API Reference
@@ -22,6 +24,10 @@ files embed the document (HDF5 schema 6); see
 
 .. automodule:: GenADCS.backends.shared.runconfig.codecs
    :members: environment_to_json, environment_from_json
+   :undoc-members: false
+
+.. automodule:: GenADCS.backends.shared.runconfig.satellite_codec
+   :members: satellite_to_json, satellite_from_json, encode_satellite, decode_satellite
    :undoc-members: false
 
 .. automodule:: GenADCS.backends.shared.simulationresult.simulation_results
@@ -49,7 +55,8 @@ every backend; the numerics stay native. There is no C++-only serializer.
 The Rust backend exports the same `RunConfig`, `save_run`, `load_run` and
 `SimulationResults` from `GenADCS.backends.rust`. `Environment.to_json()` and
 `Environment.from_json(text, allow_custom=False)` are methods of its Python
-`Environment` class; no Rust changes. As for C++, there is no Rust-only
+`Environment` class. The augmented estimators expose `sensor_bias_psd` as
+it was given (scalar, vector or matrix) so the satellite block can save it. As for C++, there is no Rust-only
 serializer.
 
 :::

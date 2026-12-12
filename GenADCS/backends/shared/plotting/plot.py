@@ -1410,11 +1410,11 @@ def _extract_sm_metadata(sat_res):
     obc = None
     adcs_sm = None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import _unpacked
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
         if cfg.get("adcs_state_machine") is not None:
-            adcs_sm = _unpacked(cfg["adcs_state_machine"])
+            adcs_sm = saved_part(cfg, "adcs_state_machine")
         if cfg.get("obc") is not None:
-            obc = _unpacked(cfg["obc"])
+            obc = saved_part(cfg, "obc")
     except Exception:
         pass
 

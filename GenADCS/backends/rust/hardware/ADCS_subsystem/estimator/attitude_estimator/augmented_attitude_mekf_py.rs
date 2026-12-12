@@ -99,6 +99,16 @@ pub(crate) fn parse_psd_spec(py: Python<'_>, value: Option<&PyAny>) -> PyResult<
     }
 }
 
+/// The PSD as it was given: a float, a vector or a matrix.
+pub(crate) fn psd_spec_to_py(py: Python<'_>, spec: &PsdSpec) -> PyResult<PyObject> {
+    let numpy = py.import("numpy")?;
+    Ok(match spec {
+        PsdSpec::Scalar(value) => value.into_py(py),
+        PsdSpec::Vector(values) => numpy.call_method1("asarray", (values.clone(),))?.into(),
+        PsdSpec::Matrix(rows) => numpy.call_method1("asarray", (rows.clone(),))?.into(),
+    })
+}
+
 pub(crate) fn parse_inertia_vec6(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 6]> {
     let arr = py
         .import("numpy")?
@@ -338,6 +348,10 @@ impl PyAugmentedAttitudeMEKF {
             Some(m) => out(py, m.to_vec()),
             None => Ok(py.None()),
         }
+    }
+    #[getter]
+    fn sensor_bias_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+        psd_spec_to_py(py, &self.inner.sensor_bias_psd)
     }
     #[getter]
     fn initial_sensor_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
