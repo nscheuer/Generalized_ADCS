@@ -17,6 +17,9 @@ from GenADCS.backends.shared.validation import validate_simulation_config
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
+from .hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    prepare_custom_estimator,
+)
 from .propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
@@ -109,6 +112,7 @@ def _integrate_constellation_chunk(
     sensor_bias_maps,
     nom_inertias,
     ukf_paramss,
+    custom_estimators,
     sensor_errorss,
 ) -> None:
     """Advance all satellites synchronously inside a single Numba loop."""
@@ -167,6 +171,7 @@ def _integrate_constellation_chunk(
                 sensor_bias_maps[i],
                 nom_inertias[i],
                 ukf_paramss[i],
+                custom_estimators[i],
                 sensor_errorss[i],
             )
             ys[i][:] = y_next
@@ -216,6 +221,9 @@ def simulate_constellation(
     ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
     """
     backend = normalize_backend(backend)
+    if backend in ("C", "Rust"):
+        for sat in satellites if isinstance(satellites, Sequence) else (satellites,):
+            validate_simulation_config(sat, backend)
     if backend == "C":
         from GenADCS.backends.cpp.simulate_constellation import (
             simulate_constellation as cpp_simulate_constellation,
@@ -341,6 +349,7 @@ def simulate_constellation(
     last_ff_torques, last_ff_qs, last_ff_ws, last_ref_torques = [], [], [], []
     sm_traces, ctrl_logs, cmd_wheel_logs, cmd_dipole_logs = [], [], [], []
     aug_states, aug_psds, aug_metas, sensor_bias_maps, nom_inertias, ukf_paramss = [], [], [], [], [], []
+    custom_estimators = []
     sensor_errorss = []
 
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
@@ -374,6 +383,7 @@ def simulate_constellation(
             sat.adcs.estimator, sat.adcs.sensors, rt.inertia
         )
         ukf_params = prepare_ukf_params(sat.adcs.estimator)
+        custom_estimator = prepare_custom_estimator(sat.adcs.estimator, estimator_flags)
         cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
         estimates = np.full((s_rows, 96 + aug_state.size + cov_extra), np.nan)
 
@@ -481,6 +491,8 @@ def simulate_constellation(
                     estimator_flags, y[:4], y[4:7], estimates[0, 43:],
                     references=attitude_references(y[7:10], epoch_jd, rt, s_cfg),
                     ukf_params=ukf_params,
+                    custom=custom_estimator,
+                    time_s=0.0,
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = est_q
@@ -560,6 +572,7 @@ def simulate_constellation(
         sensor_bias_maps.append(s_bias_map)
         nom_inertias.append(nom_inertia)
         ukf_paramss.append(ukf_params)
+        custom_estimators.append(custom_estimator)
         sensor_errorss.append(s_err)
 
     chunk_args = (
@@ -578,7 +591,7 @@ def simulate_constellation(
         tuple(sm_traces), tuple(ctrl_logs), tuple(cmd_wheel_logs), tuple(cmd_dipole_logs),
         tuple(aug_states), tuple(aug_psds), tuple(aug_metas),
         tuple(sensor_bias_maps), tuple(nom_inertias), tuple(ukf_paramss),
-        tuple(sensor_errorss),
+        tuple(custom_estimators), tuple(sensor_errorss),
     )
 
     if solver.progress and step_count:
@@ -617,6 +630,25 @@ def simulate_constellation(
                         if 0 <= tick < source.shape[0]:
                             values[row_idx] = source[tick, starts[kind] : starts[kind] + width]
                 sensor_rows[name + suffix] = values
+
+        if sat.adcs.estimator is not None:
+            # The RK4 kernel writes these fields on the sensor grid. Match the
+            # single-satellite recorder, including blank rows between ticks.
+            estimates = estimates_all[i]
+            cov_size = estimate_ps[i].size
+            cov_start = 96 + aug_states[i].size if cov_size > 36 else 7
+            valid = (ticks >= 0) & (ticks < len(estimates))
+            for name, start, stop in (
+                ("estimated_attitude", 0, 4),
+                ("estimated_rate", 4, 7),
+                ("estimated_covariance", cov_start, cov_start + cov_size),
+                ("estimated_attitude_covariance", 78, 87),
+                ("estimated_rate_covariance", 87, 96),
+            ):
+                if getattr(resultsformat, name):
+                    values = np.full((len(ticks), stop - start), np.nan)
+                    values[valid] = estimates[ticks[valid], start:stop]
+                    sensor_rows[name] = values
 
         if getattr(resultsformat, "obc_mode", False):
             sensor_rows["obc_mode"] = sm_traces[i][on_grid, 0:1].astype(np.float64)

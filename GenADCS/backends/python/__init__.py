@@ -77,6 +77,10 @@ from .hardware import (
     ADCSSubsystem as ADCSSubsystem,
 )
 from .hardware import (
+    CustomEstimator as CustomEstimator,
+    EstimatorInput as EstimatorInput,
+)
+from .hardware import (
     Magnetorquer as Magnetorquer,
 )
 from .hardware import (
@@ -206,10 +210,12 @@ __all__ = [
     "CoupledDOP853Propagator",
     "CoupledRK4Propagator",
     "CoupledSolver",
+    "CustomEstimator",
     "DynamicsConfig",
     "Earth",
     "Environment",
     "EphemerisModel",
+    "EstimatorInput",
     "FixedBias",
     "FlickerNoise",
     "GaussMarkovNoise",

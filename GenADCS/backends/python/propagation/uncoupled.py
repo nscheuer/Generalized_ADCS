@@ -8,6 +8,10 @@ from numba import njit
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_estimator,
@@ -130,6 +134,7 @@ def _init_uncoupled_step0(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     sensor_errors: SensorErrors,
 ) -> None:
     """Evaluate initial step-0 state machines, hardware masks, sensors, controller, and logs."""
@@ -263,6 +268,8 @@ def _init_uncoupled_step0(
                 estimates[0, 43:],
                 references=attitude_references(y[7:10], initial_jd, runtime, sensor_config),
                 ukf_params=ukf_params,
+                custom=custom_estimator,
+                time_s=0.0,
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -426,6 +433,7 @@ def _simulate_uncoupled_loop(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     sensor_errors: SensorErrors,
 ) -> np.ndarray:
     """Advance consecutive uncoupled steps without returning to Python between them."""
@@ -606,6 +614,8 @@ def _simulate_uncoupled_loop(
                     estimates[index, 43:],
                     references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
                     ukf_params=ukf_params,
+                    custom=custom_estimator,
+                    time_s=completed * dt,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -894,6 +904,7 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+    custom_estimator = prepare_custom_estimator(satellite.adcs.estimator, estimator_flags)
     cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
     estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
     if estimator_flags & EXPECTED_READING_FLAG:
@@ -1023,6 +1034,7 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            custom_estimator,
             sensor_errors,
         )
 
@@ -1080,6 +1092,7 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            custom_estimator,
             sensor_errors,
         )
 

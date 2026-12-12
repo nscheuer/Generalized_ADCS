@@ -15,6 +15,7 @@ sensors
 goals
 controllers/index
 estimator
+custom_estimator
 ```
 
 <!-- Python module pages: generated start -->
