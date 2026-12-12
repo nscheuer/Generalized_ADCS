@@ -318,7 +318,7 @@ fn obc_mode_at_t0(
         truth_q[0], truth_q[1], truth_q[2], truth_q[3], 0.0, 0.0, 0.0, r, 0.0, 0.0, 0.0, v, 0.0,
     ];
     ctx.step_state_machines(0.0, &y, &mut sampler, &mut runtime, true, true);
-    ctx.record(true);
+    ctx.record(0.0, &y);
     ctx.sm_trace[0]
 }
 
