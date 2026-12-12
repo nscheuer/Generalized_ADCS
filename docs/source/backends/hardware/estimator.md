@@ -12,7 +12,13 @@ The rate is a filter state and the gyroscope is a measurement of it, like any ot
 
 ## Unscented filters
 
-`AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and the augmented UKFs use the same left-multiplicative rotation-vector error and the same reset $\boldsymbol{\Gamma}$ as the MEKF. For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf{x}} \pm \gamma\,\mathbf{S}_i$ from the Cholesky factor $\mathbf{S}$ of $\mathbf{P}$, with
+`AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and the augmented UKFs use the same left-multiplicative rotation-vector error as the MEKF. Their covariance reset is exact for an update of any size: the attitude block is transported with the left Jacobian of SO(3),
+
+$$\boldsymbol{\Gamma} = \mathbf{J}_l(\delta\boldsymbol{\theta}) = \mathbf{I} + \frac{1 - \cos\theta}{\theta^2}[\delta\boldsymbol{\theta}\times] + \frac{\theta - \sin\theta}{\theta^3}[\delta\boldsymbol{\theta}\times]^2, \quad \theta = \lVert\delta\boldsymbol{\theta}\rVert,$$
+
+because with $\mathbf{q} = \operatorname{Exp}(\mathbf{e}) \otimes \hat{\mathbf{q}}$ and the estimate moved by $\operatorname{Exp}(\delta\boldsymbol{\theta})$, the error about the new estimate is $\mathbf{J}_l(\delta\boldsymbol{\theta})(\mathbf{e} - \delta\boldsymbol{\theta})$ to first order in $\mathbf{e} - \delta\boldsymbol{\theta}$. The MEKF's $\mathbf{I} + \frac{1}{2}[\delta\boldsymbol{\theta}\times]$ is the first-order form of this; on an isotropic covariance it scales the variance across the update by $1 + \theta^2/4$, where the exact factor is $\sin^2(\theta/2) / (\theta/2)^2$ (1.06 against 0.98 at 0.5 rad, 1.36 against 0.89 at 1.2 rad).
+
+For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf{x}} \pm \gamma\,\mathbf{S}_i$ from the Cholesky factor $\mathbf{S}$ of $\mathbf{P}$, with
 
 $$\lambda = \alpha^2 (n + \kappa) - n, \quad \gamma = \sqrt{n + \lambda}, \quad w^m_0 = \frac{\lambda}{n + \lambda}, \quad w^c_0 = w^m_0 + 1 - \alpha^2 + \beta, \quad w^m_i = w^c_i = \frac{1}{2(n + \lambda)}.$$
 

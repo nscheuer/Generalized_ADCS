@@ -39,7 +39,7 @@ AugmentedState correct_unscented_augmented(
 
   const Eigen::MatrixXd p_raw = p - gain * p_zz * gain.transpose();
   Eigen::MatrixXd reset = Eigen::MatrixXd::Identity(n_total, n_total);
-  reset.topLeftCorner<3, 3>() += 0.5 * detail::skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   const Eigen::MatrixXd p_next = reset * p_raw * reset.transpose();
   return {q_next, w_next, std::move(aug_next),
           0.5 * (p_next + p_next.transpose())};
