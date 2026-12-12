@@ -1,6 +1,19 @@
 use nalgebra::DMatrix;
 
-use super::allocator::{apply_nullspace_desaturation, Allocator, ALLOC_L2};
+use super::allocator::{apply_nullspace_desaturation, check_nullspace_sizes, Allocator, ALLOC_L2};
+
+/// Check the `allocate_l2` input sizes; the kernel itself indexes unchecked.
+pub fn check_l2_sizes(
+    a_pinv: &DMatrix<f64>,
+    null_proj: &DMatrix<f64>,
+    u_0: &[f64],
+    max_torque: &[f64],
+) -> Result<(), String> {
+    if a_pinv.ncols() != 3 {
+        return Err("a_pinv must have 3 columns".to_string());
+    }
+    check_nullspace_sizes(a_pinv.nrows(), null_proj, u_0, max_torque)
+}
 
 pub fn allocate_l2(
     tau_c: [f64; 3],

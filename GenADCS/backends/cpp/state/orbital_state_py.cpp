@@ -3,8 +3,15 @@ using namespace omni::state_bindings;
 
 namespace {
 py::object cached_body_position(py::object self, py::object body) {
-  if (!py::hasattr(self, "_cached_python_positions")) {
+  const OrbitalState &orbit = self.cast<const OrbitalState &>();
+  py::object ephemeris = ephemeris_object(orbit.ephemeris);
+  if (!py::hasattr(self, "_cached_python_positions") ||
+      self.attr("_cached_python_julian_date").cast<double>() !=
+          orbit.julian_date ||
+      !py::object(self.attr("_cached_python_ephemeris")).is(ephemeris)) {
     self.attr("_cached_python_positions") = py::dict();
+    self.attr("_cached_python_julian_date") = orbit.julian_date;
+    self.attr("_cached_python_ephemeris") = ephemeris;
   }
   py::dict cache = self.attr("_cached_python_positions");
   py::str key = py::str(body);
@@ -82,6 +89,8 @@ void bind_orbital_state(py::module_ &m) {
           },
           [](OrbitalState &s, py::dict values) {
             s.body_positions.clear();
+            s.body_positions_julian_date = s.julian_date;
+            s.body_positions_ephemeris = s.ephemeris;
             for (const auto &entry : values) {
               s.body_positions.emplace(py::cast<std::string>(entry.first),
                                        fixed<3>(entry.second, "body position"));

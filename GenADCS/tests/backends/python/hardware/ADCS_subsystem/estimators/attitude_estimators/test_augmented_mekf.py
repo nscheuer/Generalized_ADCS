@@ -3,8 +3,11 @@ from typing import cast
 import numpy as np
 import pytest
 
-from GenADCS.backends.python.environment import Environment
+from GenADCS.backends.python.config import DynamicsConfig
+from GenADCS.backends.python.environment import DE421, Earth, Environment
 from GenADCS.backends.python.environment.ephemeris import EphemerisModel
+from GenADCS.backends.python.hardware import Satellite, SatelliteGeometry
+from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator import (
     AugmentedAttitudeMEKF,
     correct_augmented,
@@ -22,6 +25,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
 )
+from GenADCS.backends.python.propagation import CoupledRK4Propagator
+from GenADCS.backends.python.simulate import ResultsFormat, simulate
+from GenADCS.backends.python.solver import CoupledSolver
+from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 
@@ -178,4 +185,37 @@ def test_augmented_mekf_validation() -> None:
         predict_augmented(
             q, w, aug_state, p, accel_psd, aug_psd, aug_meta, nom_inertia,
             np.zeros(3), np.zeros(3), np.full(3, np.nan), -0.1,
+        )
+
+
+def test_missing_augmented_block_error_names_the_block() -> None:
+    """Asking for an augmented field the filter does not estimate names the missing option."""
+    estimator = AugmentedAttitudeMEKF(
+        IDENTITY, np.zeros(3), np.eye(9) * 0.05, 1e-8,
+        estimate_external_torque=True, external_torque_psd=1e-10,
+    )
+    satellite = Satellite(
+        SatelliteGeometry(10.0, np.diag([1.0, 1.2, 1.5]), []),
+        ADCSSubsystem(
+            sensors=[Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-12, np.zeros(3))],
+            estimator=estimator,
+        ),
+    )
+    state = State(
+        AttitudeState(IDENTITY, np.array([0.01, -0.02, 0.03])),
+        OrbitalState.from_cartesian((6_878_137.0, 0.0, 0.0), (0.0, 7_612.6, 0.0), 2_461_000.5),
+    )
+    with pytest.raises(
+        ValueError,
+        match="estimated_inertia requires an augmented estimator with estimate_inertia=True",
+    ):
+        simulate(
+            satellite,
+            Environment(planetary_body=Earth(), ephemeris=DE421()),
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(CoupledRK4Propagator(dt=0.25), tf=0.5),
+            backend="Python",
+            resultsformat=ResultsFormat(estimated_attitude=True, estimated_inertia=True),
+            seed=7,
         )

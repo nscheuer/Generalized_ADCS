@@ -9,6 +9,9 @@
 #include "../coupled_propagators/sensor_sampling.hpp"
 
 namespace omni::propagation {
+// A fine Sun or Earth sensor reading is expected when the estimate puts the
+// target inside the field of view by this many predicted standard deviations.
+inline constexpr double EXPECTED_READING_MARGIN_SIGMA = 3.0;
 // Owned by one simulation. No Python objects or callbacks enter this runtime.
 /// Per-simulation sensor sampler and attitude estimator runner.
 class SimulationSampler {
@@ -51,5 +54,11 @@ private:
   std::vector<Reading> reading_layout_;
   Eigen::VectorXd readings_;
   SampleRows scratch_;
+  // Consecutive ticks on which each fine Sun or Earth sensor gave no reading
+  // although the estimate, after that tick's update, expected one; empty when
+  // not recorded. The estimate itself is not changed.
+  std::vector<double> expected_missing_;
+  void count_missing_expected_readings(const Eigen::Vector3d &pos,
+                                       const Eigen::Vector3d &sun);
 };
 } // namespace omni::propagation

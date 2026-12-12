@@ -22,6 +22,7 @@ class AttitudeEstimator:
             "normalized_estimation_error_squared",
             "measurement_residual",
             "kalman_gain",
+            "expected_reading_missing",
         )
     )
     COVARIANCE_SIZE: int | None = 6
