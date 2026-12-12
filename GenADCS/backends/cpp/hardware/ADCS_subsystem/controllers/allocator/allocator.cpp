@@ -1,9 +1,47 @@
 #include "allocator.hpp"
 
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 namespace omni::hardware::controllers {
+
+void check_nullspace_sizes(
+    Eigen::Index n_w, const Eigen::Ref<const Eigen::MatrixXd> &null_proj,
+    const Eigen::Ref<const Eigen::VectorXd> &u_0,
+    const Eigen::Ref<const Eigen::VectorXd> &max_torque) {
+  if (null_proj.rows() != n_w) {
+    throw std::invalid_argument("null_proj must have one row per wheel");
+  }
+  if (null_proj.cols() != u_0.size()) {
+    throw std::invalid_argument(
+        "null_proj must have one column per entry of u_0");
+  }
+  if (max_torque.size() != n_w) {
+    throw std::invalid_argument("max_torque must have one entry per wheel");
+  }
+}
+
+void check_combined_sizes(
+    const Eigen::Ref<const Eigen::MatrixXd> &a_rw,
+    const Eigen::Ref<const Eigen::MatrixXd> &a_mtq,
+    const Eigen::Ref<const Eigen::VectorXd> &rw_max_torque,
+    const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole) {
+  if (a_rw.rows() != 3) {
+    throw std::invalid_argument("a_rw must have 3 rows");
+  }
+  if (a_mtq.rows() != 3) {
+    throw std::invalid_argument("a_mtq must have 3 rows");
+  }
+  if (rw_max_torque.size() != a_rw.cols()) {
+    throw std::invalid_argument(
+        "rw_max_torque must have one entry per column of a_rw");
+  }
+  if (mtq_max_dipole.size() != a_mtq.cols()) {
+    throw std::invalid_argument(
+        "mtq_max_dipole must have one entry per column of a_mtq");
+  }
+}
 
 Eigen::VectorXd saturate_wheels(Eigen::VectorXd u_rw,
                                 const Eigen::Ref<const Eigen::VectorXd> &max_torque) {
@@ -57,6 +95,10 @@ Eigen::VectorXd desaturate_nullspace(
     const Eigen::Ref<const Eigen::VectorXd> &u_0,
     const Eigen::Ref<const Eigen::VectorXd> &max_torque) {
   const Eigen::Index n_rw = u_rw.size();
+  if (null_basis.rows() != n_rw) {
+    throw std::invalid_argument("null_basis must have one row per wheel");
+  }
+  check_nullspace_sizes(n_rw, null_proj, u_0, max_torque);
   const Eigen::Index r = null_basis.cols();
   if (n_rw == 0 || r == 0 || u_0.size() == 0) {
     return u_rw;

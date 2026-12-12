@@ -25,7 +25,8 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
   py::class_<sensors::AutonomousStarTracker>(module, "AutonomousStarTracker")
       .def(py::init([](py::handle p, py::handle o, py::handle m,
                        double saturation, py::handle noise, py::handle bias,
-                       double fov, bool estimate_bias, int min_stars,
+                       double fov, bool estimate_bias,
+                       double earth_limb_margin, int min_stars,
                        double star_fov, const py::object &catalogue,
                        double moon_angle) {
              // The tracker applies no bias: a model it would ignore is an
@@ -45,7 +46,7 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                  saturation, sensors::kernels::read_matrix(noise, "noise"),
                  model ? sensors::AutonomousStarTracker::V{}
                        : sensors::kernels::read_vector3(bias, "bias"),
-                 fov, estimate_bias);
+                 fov, estimate_bias, earth_limb_margin);
              tracker.set_star_gates(
                  static_cast<std::size_t>(min_stars), star_fov,
                  catalogue.is_none()
@@ -58,7 +59,8 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
            py::arg("fov_half_angle") = 3.14159265358979323846,
-           py::arg("estimate_bias") = false, py::kw_only(),
+           py::arg("estimate_bias") = false,
+           py::arg("earth_limb_margin") = 0.0, py::kw_only(),
            py::arg("min_stars") = 0,
            py::arg("star_fov_half_angle") = 0.17453292519943295,
            py::arg("star_catalogue") = py::none(),
@@ -92,6 +94,8 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                     &sensors::AutonomousStarTracker::saturation_value)
       .def_readonly("fov_half_angle",
                     &sensors::AutonomousStarTracker::fov_half_angle)
+      .def_readonly("earth_limb_margin",
+                    &sensors::AutonomousStarTracker::earth_limb_margin)
       .def_readonly("min_stars", &sensors::AutonomousStarTracker::min_stars)
       .def_readonly("star_fov_half_angle",
                     &sensors::AutonomousStarTracker::star_fov_half_angle)

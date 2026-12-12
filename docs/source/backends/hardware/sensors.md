@@ -28,11 +28,33 @@ Rust backends.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
 
+## Star tracker exclusion angles
+
+`AutonomousStarTracker` has no solution while either exclusion holds:
+
+- **Sun:** the Sun lies within `fov_half_angle` of the boresight (+Z).
+  This cone applies to the Sun only.
+- **Earth:** the boresight's angle from nadir is at or below
+  $\arcsin(R_E/r)$ plus `earth_limb_margin`, where $r$ is the distance to
+  Earth's center and $R_E = 6{,}378{,}137$ m (spherical Earth). The check is
+  always applied. The default margin `0.0` rejects any boresight that
+  intersects or grazes Earth; a positive margin adds clearance beyond the
+  limb, even if the sum exceeds 90°. Margins must be finite and in
+  $[0,\pi]$.
+
+For example, a tracker with a 30° Sun exclusion and a 15° Earth limb
+clearance uses `fov_half_angle=np.deg2rad(30), earth_limb_margin=np.deg2rad(15)`.
+
+Simulation supplies the spacecraft-to-Earth vector automatically. When
+calling `availability` directly, pass the full inertial vector in metres as
+`earth_inertial` along with the attitude. Its norm gives $r$. A unit vector,
+a nonfinite range or a range at or below the surface gives no solution.
+Omitted directions are skipped.
+
 ## Star tracker gates
 
-`AutonomousStarTracker` reports nothing while the Earth or the Sun centre lies
-within `fov_half_angle` of its +Z axis. Two optional gates, restored from
-GenADCS 0.2.2, are off by default so existing runs do not change:
+On top of the Sun and Earth exclusions above, two optional gates, restored
+from GenADCS 0.2.2, are off by default so existing runs do not change:
 
 - `moon_exclusion_half_angle` blinds the tracker while the Moon centre lies
   within that angle of +Z.

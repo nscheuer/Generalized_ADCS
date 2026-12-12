@@ -18,34 +18,42 @@ from GenADCS.backends.python.environment.star_catalogue.star_catalogue import (
 from GenADCS.backends.python.helpers.random.philox import next_draw
 
 from .kernels import (
+    star_tracker_earth_excluded,
     star_tracker_information,
     star_tracker_measurement,
     star_tracker_mrp_jacobian,
     star_tracker_residual,
+    star_tracker_sun_excluded,
 )
 from .sensor import Sensor
 
 
 class AutonomousStarTracker:
-    """Attitude sensor with a forward (+Z) exclusion cone for bright bodies.
+    """Attitude sensor with Sun and Earth limb exclusions on its +Z boresight.
 
-    Readings are unavailable while Earth or Sun lies within ``fov_half_angle``
-    of the sensor's forward axis. Noise covariance is in the tracker frame.
-    The tracker applies no bias: a constant ``bias`` vector is stored and
-    ignored, and a non-zero bias model is rejected.
+    Readings are unavailable while the Sun lies within ``fov_half_angle`` of
+    the boresight, or while the boresight is within ``earth_limb_margin``
+    radians of Earth's apparent disk (spherical Earth, tangency included).
+    ``earth_inertial`` must point from spacecraft to Earth center in metres.
+    Noise covariance is in the tracker frame. The tracker applies no bias: a
+    constant ``bias`` vector is stored and ignored, and a non-zero bias model
+    is rejected.
 
     Optional star-field gates (all off by default):
 
     - ``moon_exclusion_half_angle > 0``: unavailable while the Moon centre lies
-      within that angle of the forward axis (same cone test as Earth and Sun).
+      within that angle of the boresight (the same cone test as the Sun).
     - ``min_stars > 0``: unavailable while fewer than ``min_stars`` catalogue
-      stars lie within ``star_fov_half_angle`` of the forward axis and outside
+      stars lie within ``star_fov_half_angle`` of the boresight and outside
       the Earth and Moon discs. ``star_catalogue`` defaults to
       :meth:`StarCatalogue.default` (30 bright stars) when ``min_stars > 0``.
 
     Bright-body exclusion cones and minimum star counts follow Liebe (2002),
     "Accuracy performance of star trackers - a tutorial", IEEE TAES 38(2).
     """
+
+    # Older pickled trackers have no limb setting.
+    _earth_limb_margin: float = 0.0
 
     def __init__(
         self,
@@ -57,6 +65,7 @@ class AutonomousStarTracker:
         bias: np.ndarray,
         fov_half_angle: float = np.pi,
         estimate_bias: bool = False,
+        earth_limb_margin: float = 0.0,
         *,
         min_stars: int = 0,
         star_fov_half_angle: float = np.deg2rad(10.0),
@@ -85,6 +94,9 @@ class AutonomousStarTracker:
         if not np.isfinite(fov_half_angle) or not 0 < fov_half_angle <= np.pi:
             raise ValueError("fov_half_angle must be in (0, pi]")
         self.fov_half_angle = float(fov_half_angle)
+        if not 0.0 <= earth_limb_margin <= np.pi:
+            raise ValueError("earth_limb_margin must be in [0, pi]")
+        self._earth_limb_margin = float(earth_limb_margin)
         if isinstance(min_stars, bool) or int(min_stars) != min_stars or min_stars < 0:
             raise ValueError("min_stars must be a nonnegative integer")
         if not np.isfinite(star_fov_half_angle) or not 0 < star_fov_half_angle <= np.pi:
@@ -100,6 +112,10 @@ class AutonomousStarTracker:
         if star_catalogue is None and self.min_stars > 0:
             star_catalogue = StarCatalogue.default()
         self.star_catalogue = star_catalogue
+
+    @property
+    def earth_limb_margin(self) -> float:
+        return self._earth_limb_margin
 
     def noiseless_biasfree_measurement(self, attitude: np.ndarray) -> np.ndarray:
         return star_tracker_measurement(
@@ -155,22 +171,26 @@ class AutonomousStarTracker:
             return False
         if attitude is None:
             return True
+        if earth_inertial is not None and star_tracker_earth_excluded(
+            np.asarray(earth_inertial, dtype=np.float64),
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.earth_limb_margin,
+        ):
+            return False
+        if sun_inertial is not None and star_tracker_sun_excluded(
+            np.asarray(sun_inertial, dtype=np.float64),
+            attitude,
+            self.orientation,
+            self.misalignment,
+            self.fov_half_angle,
+        ):
+            return False
         from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
             rotate_inertial_to_sensor,
         )
 
-        for direction in (earth_inertial, sun_inertial):
-            if direction is None:
-                continue
-            vector = rotate_inertial_to_sensor(
-                direction, attitude, self.orientation, self.misalignment
-            )
-            if (
-                vector[2] > 0
-                and np.arctan2(np.linalg.norm(vector[:2]), vector[2])
-                < self.fov_half_angle
-            ):
-                return False
         attitude = np.asarray(attitude, dtype=np.float64)
         if moon_inertial is not None and self.moon_exclusion_half_angle > 0.0:
             vector = rotate_inertial_to_sensor(

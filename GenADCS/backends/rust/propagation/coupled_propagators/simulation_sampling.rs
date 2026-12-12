@@ -95,6 +95,9 @@ pub fn gate_moon(
     let mp = super::scale3(eph.position_km(2, tdb).map_err(|e| e.to_string())?, 1000.0);
     Ok(super::sub3(mp, pos))
 }
+/// A fine Sun or Earth sensor reading is expected when the estimate puts the
+/// target inside the field of view by this many predicted standard deviations.
+pub const EXPECTED_READING_MARGIN_SIGMA: f64 = 3.0;
 
 #[derive(Clone, Debug)]
 pub struct SensorSpec {
@@ -117,6 +120,21 @@ pub struct SensorSpec {
     pub saturation: f64,
     pub sensitivity: f64,
     pub std: f64,
+}
+
+impl SensorSpec {
+    pub(super) fn tracker_available(&self, earth: [f64; 3], sun: [f64; 3], q: [f64; 4]) -> bool {
+        // For trackers fov[0] is the Sun cone and fov[1] the Earth limb margin.
+        k::star_tracker_available(
+            Some(earth),
+            Some(sun),
+            q,
+            self.ori,
+            self.mis,
+            self.fov[0],
+            self.fov[1],
+        )
+    }
 }
 
 /// Advance each sensor's truth bias by `dt` seconds of drift and random walk.
@@ -340,11 +358,17 @@ pub struct SimulationSampler {
     pub recorded_clean: [Vec<f64>; 8],
     pub recorded_reading: [Vec<f64>; 8],
     pub recorded_estimates: Vec<f64>,
+    /// Consecutive ticks on which each fine Sun or Earth sensor, in sensor
+    /// order, gave no reading although the estimate, after that tick's
+    /// update, expected one. The estimate itself is not changed.
+    pub recorded_expected_missing: Vec<f64>,
+    pub expected_width: usize,
     pub recorded_rows: usize,
     scratch_clean: [Vec<f64>; 8],
     scratch_reading: [Vec<f64>; 8],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
+    expected_missing: Vec<f64>,
 }
 
 impl SimulationSampler {
@@ -397,6 +421,11 @@ impl SimulationSampler {
             Vec::new()
         };
         let scratch_readings_flat = vec![f64::NAN; total_width];
+        let expected_width = if estimate.is_some() {
+            specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+        } else {
+            0
+        };
         Self {
             specs,
             counts,
@@ -414,11 +443,14 @@ impl SimulationSampler {
             recorded_clean: std::array::from_fn(|_| Vec::new()),
             recorded_reading: std::array::from_fn(|_| Vec::new()),
             recorded_estimates: Vec::new(),
+            recorded_expected_missing: Vec::new(),
+            expected_width,
             recorded_rows: 0,
             scratch_clean,
             scratch_reading,
             scratch_estimate,
             scratch_readings_flat,
+            expected_missing: vec![0.0; expected_width],
         }
     }
 
@@ -525,12 +557,7 @@ impl SimulationSampler {
             {
                 continue;
             }
-            if kind == 2
-                && [earth, sun].iter().any(|&v| {
-                    let v = k::rotate_inertial_to_sensor(v, q, ori, mis);
-                    v[2] > 0.0 && v[0].hypot(v[1]).atan2(v[2]) < s.fov[0]
-                })
-            {
+            if kind == 2 && !s.tracker_available(earth, sun, q) {
                 continue;
             }
             if let Some(Some(gate)) = self.star_gates.get(index) {
@@ -665,13 +692,14 @@ impl SimulationSampler {
                     self.scratch_estimate.copy_from_slice(&values);
                 }
                 EstimateState::Ukf(ukf) => {
-                    let values = super::attitude_sequential_ukf::step_diagnostics(
+                    let values = super::attitude_sequential_ukf::step_diagnostics_sun(
                         ukf,
                         dt,
                         &self.scratch_readings_flat,
                         &self.estimator_config,
                         y,
                         self.nees,
+                        visible,
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
@@ -689,13 +717,14 @@ impl SimulationSampler {
                     self.scratch_estimate.copy_from_slice(&values);
                 }
                 EstimateState::Srukf(srukf) => {
-                    let values = super::attitude_sequential_srukf::step_diagnostics(
+                    let values = super::attitude_sequential_srukf::step_diagnostics_sun(
                         srukf,
                         dt,
                         &self.scratch_readings_flat,
                         &self.estimator_config,
                         y,
                         self.nees,
+                        visible,
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
@@ -745,6 +774,42 @@ impl SimulationSampler {
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
                 }
+            }
+        }
+        if self.expected_width > 0 {
+            // The step above leaves the updated quaternion and its 3x3
+            // rotation-error covariance in the estimate row.
+            let e = &self.scratch_estimate;
+            let q_est = [e[0], e[1], e[2], e[3]];
+            let start = if self.is_ekf { 91 } else { 78 };
+            let covariance: k::Mat3 =
+                std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
+            let mut column = 0;
+            for (i, s) in self.specs.iter().enumerate() {
+                if s.kind != 4 && s.kind != 5 {
+                    continue;
+                }
+                let expected = k::fine_direction_expected(
+                    if s.kind == 4 { sun } else { earth },
+                    q_est,
+                    s.ori,
+                    s.mis,
+                    s.fov,
+                    covariance,
+                    EXPECTED_READING_MARGIN_SIGMA,
+                    s.enabled,
+                    s.kind == 5 || visible,
+                );
+                let off = self.estimator_config.offsets[i];
+                let arrived = self.scratch_readings_flat[off..off + 2]
+                    .iter()
+                    .all(|x| x.is_finite());
+                self.expected_missing[column] = if expected && !arrived {
+                    self.expected_missing[column] + 1.0
+                } else {
+                    0.0
+                };
+                column += 1;
             }
         }
         Ok(())
@@ -800,6 +865,8 @@ impl SimulationSampler {
             if self.estimate.is_some() {
                 self.recorded_estimates
                     .extend_from_slice(&self.scratch_estimate);
+                self.recorded_expected_missing
+                    .extend_from_slice(&self.expected_missing);
             }
         } else {
             for k in 0..8 {
@@ -812,6 +879,10 @@ impl SimulationSampler {
                 let w = self.est_width;
                 self.recorded_estimates
                     .resize(self.recorded_estimates.len() + w, f64::NAN);
+                self.recorded_expected_missing.resize(
+                    self.recorded_expected_missing.len() + self.expected_width,
+                    f64::NAN,
+                );
             }
         }
     }
