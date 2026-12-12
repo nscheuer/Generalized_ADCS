@@ -85,8 +85,8 @@ def _attitude_looking(body_axis: np.ndarray, inertial_dir: np.ndarray) -> np.nda
 def _sun_aligned_attitude(jd: float) -> np.ndarray:
     """Attitude whose body +z axis points at the Sun at ``jd``.
 
-    The coarse Sun pair models the Sun along the body normal, so this keeps
-    that pair exact and the reading above the half-sensitivity gate.
+    With a single coarse Sun sensor the fused Sun direction lies along its
+    normal, so this keeps that pair exact (and the sensor lit).
     """
     return _attitude_looking(np.array([0.0, 0.0, 1.0]), _sun_direction(jd))
 
@@ -464,8 +464,8 @@ def test_simulate_quest_holds_in_eclipse() -> None:
 
 
 def test_simulate_quest_holds_when_sun_behind_normal() -> None:
-    # Sunlit but Sun behind the sensor normal: the reading sits below the
-    # half-sensitivity gate, so only the magnetometer pair remains and QUEST
+    # Sunlit but Sun behind the sensor normal: the reading is zero, below the
+    # three-sigma lit gate, so only the magnetometer pair remains and QUEST
     # holds its initial attitude.
     sun = _sun_direction(JD0)
     q_true = _attitude_looking(np.array([0.0, 0.0, -1.0]), sun)

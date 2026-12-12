@@ -41,8 +41,10 @@ measurement-based initializer.
 
 `AttitudeQUEST` and `AttitudeTRIAD` are the non-recursive determinations: they
 re-resolve attitude from one frame of vector observations at every tick instead
-of propagating a state, keep no covariance, and are cheap enough for
-compute-constrained operation such as safe mode. Attach them like any other
+of propagating a state, and are cheap enough for compute-constrained operation
+such as safe mode. Each direction is weighted by its sensor's noise, and the
+Shuster-Oh covariance of the body-frame error is recorded (NaN on ticks
+without a solution). Attach them like any other
 estimator, or select them per state machine mode with
 `ADCSMode(name=..., estimator=AttitudeQUEST())` — a mode change hot-swaps the
 estimator at the next tick, preserving the live attitude and rate to warm-start
