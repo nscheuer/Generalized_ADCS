@@ -136,30 +136,24 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
     apply_obc_state_masks(init_state, obc_rt, sensor_enabled, rw_enabled,
                           mtq_enabled, thruster_enabled);
-  }
-
-  // Step the ADCS state machine first (applying the OBC's initial command) so
-  // the init OBC conditions are evaluated against the goal the ADCS actually
-  // tracks, matching the Python backend's init ordering.
-  if (adcs_sm_every > 0) {
-    const auto [am, ag] = omni::hardware::step_adcs_sm(
-        0.0, adcs_sm_rt, adcs_work, pending_cmd_mode, pending_cmd_goal);
-    active_adcs_mode = am;
-    active_adcs_goal = ag;
-    pending_cmd_mode = -1;
-    pending_cmd_goal = -1;
-    apply_adcs_mode_masks(active_adcs_mode, adcs_sm_rt, sensor_enabled,
-                          rw_enabled, mtq_enabled, thruster_enabled);
-    hw_dirty = true;
-  }
-
-  if (obc_every > 0) {
+    // t=0 runs the same order as every later tick: the OBC (and its masks),
+    // then the ADCS state machine (and its masks), then the sensors and the
+    // controller. The t=0 conditions see the goal the ADCS tracks once it
+    // takes the OBC's initial command: a dry run of the ADCS state machine on
+    // a copy of its work.
+    int init_goal = active_adcs_goal;
+    if (adcs_sm_every > 0) {
+      auto probe = adcs_work;
+      init_goal = omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, probe,
+                                               pending_cmd_mode,
+                                               pending_cmd_goal)
+                      .second;
+    }
     double init_ace = std::numeric_limits<double>::quiet_NaN();
     double init_rate_err = std::numeric_limits<double>::quiet_NaN();
-    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
-        active_adcs_goal > 0) {
+    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && init_goal > 0) {
       const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
+          init_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
       if (obc_rt.has_ace_cond && std::isfinite(gq[0])) {
         const Eigen::Vector4d cq =
             sampler.has_estimator() ? sampler.estimate().quaternion
@@ -216,6 +210,18 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       pending_cmd_mode = cm;
     if (cg >= 0)
       pending_cmd_goal = cg;
+    hw_dirty = true;
+  }
+
+  if (adcs_sm_every > 0) {
+    const auto [am, ag] = omni::hardware::step_adcs_sm(
+        0.0, adcs_sm_rt, adcs_work, pending_cmd_mode, pending_cmd_goal);
+    active_adcs_mode = am;
+    active_adcs_goal = ag;
+    pending_cmd_mode = -1;
+    pending_cmd_goal = -1;
+    apply_adcs_mode_masks(active_adcs_mode, adcs_sm_rt, sensor_enabled,
+                          rw_enabled, mtq_enabled, thruster_enabled);
     hw_dirty = true;
   }
 

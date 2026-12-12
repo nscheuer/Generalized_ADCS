@@ -545,6 +545,9 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            estimator_kind,
+            estimate_q,
+            estimate_p,
         )
         sm_scalars = np.array(
             [
