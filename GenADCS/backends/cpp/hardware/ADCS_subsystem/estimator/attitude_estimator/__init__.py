@@ -13,6 +13,7 @@ from ._attitude_estimator import (
     Sensor,
     State,
 )
+from ._attitude_estimator import AttitudeEstimate, EstimateHandoffReport
 from ._attitude_estimator import predict, correct, correct_gyro, correct_star_tracker, step
 from ._attitude_estimator import batched_ukf_predict, batched_ukf_step, sample_batched_ukf, sample_ekf, sample_srukf, sample_ukf, srukf_predict, srukf_step, ukf_predict, ukf_step
 from ._attitude_estimator import (
@@ -41,6 +42,8 @@ __all__ = [
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeUKF",
     "AugmentedAttitudeSRUKF",
+    "AttitudeEstimate",
+    "EstimateHandoffReport",
     "Sensor",
     "State",
     "predict",

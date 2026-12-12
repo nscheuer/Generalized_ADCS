@@ -17,10 +17,14 @@ inline constexpr double EXPECTED_READING_MARGIN_SIGMA = 3.0;
 /// Per-simulation sensor sampler and attitude estimator runner.
 class SimulationSampler {
 public:
+  // `mode_estimators` are the other estimators the run may switch to (the
+  // ADCS modes'); the recorded columns fit all of them.
   SimulationSampler(
       Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
       const omni::hardware::estimator::AttitudeEstimator *estimator,
-      double epoch, std::uint64_t seed, std::set<std::string> fields);
+      double epoch, std::uint64_t seed, std::set<std::string> fields,
+      std::vector<const omni::hardware::estimator::AttitudeEstimator *>
+          mode_estimators = {});
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick);
   void record(Eigen::Index row);
@@ -28,6 +32,9 @@ public:
   const Eigen::VectorXd &readings() const { return readings_; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
+  // Make `estimator` the live one. It starts from its prior; unless `reset`
+  // is set or no estimator ran before, the live estimate is carried into it
+  // through named blocks (estimator::carry_estimate).
   void switch_estimator(const omni::hardware::estimator::AttitudeEstimator *estimator,
                         bool reset = false);
   // Throws std::invalid_argument when ``estimator`` cannot run on this
@@ -67,6 +74,13 @@ private:
   // Whether an estimator state has been loaded; it survives switches to
   // modes without an estimator.
   bool loaded_ = false;
+  // Estimator diagnostic fields of the run and their recorded widths (the
+  // widest over every estimator the run may switch to).
+  std::set<std::string> est_fields_;
+  std::map<std::string, Eigen::Index> output_widths_;
+  bool any_augmented_ = false;
+  void allocate_estimator_fields();
+  void ensure_magnetic_model();
   // Consecutive ticks on which each fine Sun or Earth sensor gave no reading
   // although the estimate, after that tick's update, expected one; empty when
   // not recorded. The estimate itself is not changed.

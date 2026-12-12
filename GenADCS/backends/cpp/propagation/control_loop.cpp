@@ -252,6 +252,15 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
   }
 }
 
+std::vector<const omni::hardware::estimator::AttitudeEstimator *>
+ControlLoopContext::mode_estimators() const {
+  std::vector<const omni::hardware::estimator::AttitudeEstimator *> out;
+  if (active && adcs_sm_rt.enabled)
+    for (const auto &e : adcs_sm_rt.mode_default_estimator)
+      out.push_back(e.get());
+  return out;
+}
+
 bool ControlLoopContext::on_step_pre_record(
     const Vector &y, std::size_t completed, std::size_t full_steps, double dt,
     double initial_jd, int sensor_every, bool sensor_tick, Runtime &runtime,

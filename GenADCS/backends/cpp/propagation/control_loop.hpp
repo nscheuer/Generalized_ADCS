@@ -65,6 +65,10 @@ struct ControlLoopContext {
   void allocate(Eigen::Index rows, Eigen::Index n_wheels, Eigen::Index n_mtqs,
                 const std::set<std::string> &fields);
 
+  // The estimators of the ADCS modes (null entries: none), for the sampler.
+  std::vector<const omni::hardware::estimator::AttitudeEstimator *>
+  mode_estimators() const;
+
   void on_init(const Vector &y, double initial_jd, double dt, int sensor_every,
                Runtime &runtime, SimulationSampler &sampler);
 
