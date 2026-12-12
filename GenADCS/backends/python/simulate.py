@@ -30,6 +30,10 @@ from .propagation.orbital_propagators.keplerian_orbital_propagator import (
     KeplerianOrbitalPropagator,
 )
 from .propagation.uncoupled import simulate_uncoupled
+from GenADCS.backends.shared.split_solver import (
+    ignore_thruster_force,
+    warn_thruster_force_ignored,
+)
 from .propagation.attitude_propagators.reference_attitude_propagator import ReferenceAttitudePropagator
 from .solver import CoupledSolver, Solver
 from .state import State
@@ -103,6 +107,9 @@ def simulate(
             )
         dt = solver.orbital.dt
         tf = solver.tf
+        ignore_force = ignore_thruster_force(solver)
+        if ignore_force:
+            warn_thruster_force_ignored(satellite)
     else:
         if isinstance(solver, Solver):
             assert solver.coupled is not None
@@ -190,6 +197,7 @@ def simulate(
             progress_chunk_steps=solver.progress_chunk_steps,
             reference_mode=solver.attitude.propagator.mode if isinstance(solver.attitude.propagator, ReferenceAttitudePropagator) else -1,
             ctrl_log_flags=ctrl_log_flags,
+            ignore_thruster_force=ignore_force,
         )
     else:
         integration = solver.propagator.integrate(

@@ -150,6 +150,9 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
     if kind == 2 || kind == 3 {
         c.fov[0] = s.getattr("fov_half_angle")?.extract()?;
     }
+    if kind == 2 {
+        c.fov[1] = s.getattr("earth_limb_margin")?.extract()?;
+    }
     if kind == 4 || kind == 5 {
         c.fov = array(py, s, "fov_half_angles")?;
     }
@@ -229,7 +232,10 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -272,7 +278,10 @@ pub(super) fn build_sampler_and_runtime(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
@@ -603,7 +612,10 @@ pub fn sample_sensors(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AttitudeBatchedUKF" => {
@@ -646,7 +658,10 @@ pub fn sample_sensors(
                         e.getattr("kappa")?.extract()?,
                     )
                     .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?),
+                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
+                    .with_fine_sensor_no_reading_update(
+                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                    ),
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
@@ -861,12 +876,7 @@ pub fn sample_sensors(
                             continue;
                         }
                     }
-                    if kind == 2
-                        && [earth, sun].iter().any(|&v| {
-                            let v = k::rotate_inertial_to_sensor(v, q, ori, mis);
-                            v[2] > 0. && v[0].hypot(v[1]).atan2(v[2]) < s.fov[0]
-                        })
-                    {
+                    if kind == 2 && !s.tracker_available(earth, sun, q) {
                         continue;
                     }
                     let draw =
@@ -997,13 +1007,14 @@ pub fn sample_sensors(
                             }
                         }
                         EstimateState::Ukf(ukf) => {
-                            let values = super::attitude_sequential_ukf::step_diagnostics(
+                            let values = super::attitude_sequential_ukf::step_diagnostics_sun(
                                 ukf,
                                 dt,
                                 &readings,
                                 &estimator_config,
                                 y,
                                 nees,
+                                visible,
                             )
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {
@@ -1025,13 +1036,14 @@ pub fn sample_sensors(
                             }
                         }
                         EstimateState::Srukf(srukf) => {
-                            let values = super::attitude_sequential_srukf::step_diagnostics(
+                            let values = super::attitude_sequential_srukf::step_diagnostics_sun(
                                 srukf,
                                 dt,
                                 &readings,
                                 &estimator_config,
                                 y,
                                 nees,
+                                visible,
                             )
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {
