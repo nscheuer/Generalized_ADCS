@@ -150,6 +150,22 @@ Eigen::Vector3d
 magnetic_field_with_coefficients(const Eigen::Vector3d &position, double jd,
                                  const Eigen::MatrixXd &g,
                                  const Eigen::MatrixXd &h, int nmax) {
+  // eval_field indexes g, h and its scratch vectors without bounds checks.
+  // Same checks and messages as the Rust kernel.
+  if (nmax < 0) {
+    throw std::invalid_argument("nmax must be nonnegative");
+  }
+  bool finite = std::isfinite(jd);
+  for (int i = 0; i < 3; ++i) {
+    finite = finite && std::isfinite(position(i));
+  }
+  if (!finite) {
+    throw std::invalid_argument("position and epoch must be finite");
+  }
+  if (g.rows() <= nmax || g.cols() <= nmax || h.rows() <= nmax ||
+      h.cols() <= nmax) {
+    throw std::invalid_argument("coefficient arrays are too small");
+  }
   return eval_field(position, jd, g, h, nmax);
 }
 std::tuple<std::vector<double>, std::vector<Eigen::MatrixXd>,
