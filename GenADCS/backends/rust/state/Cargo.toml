@@ -10,6 +10,10 @@ path = "lib.rs"
 
 [dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
+math_native = { package = "adcs-omni-rust-math", path = "../helpers/math" }
+
+[dev-dependencies]
+ephemeris_native = { package = "adcs-omni-rust-ephemeris", path = "../environment/ephemeris", default-features = false }
 
 [features]
 python-extension = ["pyo3/extension-module"]

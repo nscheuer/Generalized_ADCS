@@ -57,5 +57,7 @@ fn _subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_class::<ReactionWheel>()?;
     m.add_class::<Thruster>()?;
     m.add_class::<ADCSSubsystem>()?;
+    m.add_function(wrap_pyfunction!(reaction_wheel_axis_py, m)?)?;
+    m.add_function(wrap_pyfunction!(magnetorquer_axis_py, m)?)?;
     Ok(())
 }

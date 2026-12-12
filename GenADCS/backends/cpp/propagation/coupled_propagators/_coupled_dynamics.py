@@ -2,6 +2,8 @@
 from types import SimpleNamespace
 import numpy as np
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
+from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
+from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
 
 SECONDS_PER_DAY = 86400.0
 
@@ -30,7 +32,7 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("geometry.inertia must be symmetric positive definite")
     wheels = satellite.adcs.reaction_wheels
     wheel_axes = np.ascontiguousarray(
-        np.array([w.orientation for w in wheels], dtype=np.float64).reshape((-1, 3))
+        np.array([reaction_wheel_axis(w.orientation) for w in wheels], dtype=np.float64).reshape((-1, 3))
     )
     wheel_inertias = np.ascontiguousarray(
         np.array([w.rotational_inertia for w in wheels], dtype=np.float64)
@@ -38,18 +40,32 @@ def _prepare(satellite, environment, dynamics):
     wheel_max_momentum = np.ascontiguousarray(
         np.array([w.max_momentum for w in wheels], dtype=np.float64)
     )
+    wheel_torque_limits = np.asarray([w.max_torque for w in wheels], dtype=np.float64)
+    if (
+        not np.all(np.isfinite(wheel_inertias))
+        or np.any(wheel_inertias <= 0.0)
+        or not np.all(np.isfinite(wheel_torque_limits))
+        or np.any(wheel_torque_limits <= 0.0)
+        or not np.all(np.isfinite(wheel_max_momentum))
+        or np.any(wheel_max_momentum <= 0.0)
+    ):
+        raise ValueError("wheel axes, inertias and limits must be finite and valid")
     wheel_commands = np.zeros(len(wheels), dtype=np.float64)
     bus_inertia = inertia.copy()
     for i in range(len(wheels)):
         bus_inertia -= wheel_inertias[i] * np.outer(wheel_axes[i], wheel_axes[i])
+    if np.linalg.eigvalsh(bus_inertia).min() <= 0:
+        raise ValueError("inertia excluding wheel rotors must be positive definite")
     inverse_bus_inertia = np.ascontiguousarray(np.linalg.inv(bus_inertia))
     mtqs = satellite.adcs.magnetorquers
     mtq_axes = np.ascontiguousarray(
-        np.array([m.orientation for m in mtqs], dtype=np.float64).reshape((-1, 3))
+        np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape((-1, 3))
     )
     mtq_max_dipole = np.ascontiguousarray(
         np.array([m.max_dipole for m in mtqs], dtype=np.float64)
     )
+    if not np.all(np.isfinite(mtq_max_dipole)) or np.any(mtq_max_dipole <= 0.0):
+        raise ValueError("max_dipole must be finite and positive")
     dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
     thrusters = getattr(satellite.adcs, "thrusters", ()) or ()
     com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)

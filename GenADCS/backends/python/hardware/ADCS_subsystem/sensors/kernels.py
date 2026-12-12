@@ -4,6 +4,9 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import add_bias
+from GenADCS.backends.python.environment.gravity.j_gravity_model import (
+    EARTH_REFERENCE_RADIUS_M,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
@@ -15,6 +18,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     coarse_sun_measurement,
     fine_sun_angles,
+    fine_sun_direction_jacobian,
     mounting_dcm,
     rotate_body_to_sensor,
     rotate_inertial_to_sensor,
@@ -149,6 +153,42 @@ def gnss_measurement(
             else result + noise_cholesky @ noise_draw
         )
     return result
+
+
+@njit(cache=True)
+def star_tracker_sun_excluded(
+    direction: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    fov_half_angle: float,
+) -> bool:
+    """True while ``direction`` lies inside the forward exclusion cone."""
+    v = rotate_inertial_to_sensor(direction, attitude, orientation, misalignment)
+    return v[2] > 0.0 and np.arctan2(np.hypot(v[0], v[1]), v[2]) < fov_half_angle
+
+
+@njit(cache=True)
+def star_tracker_earth_excluded(
+    earth: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    earth_limb_margin: float,
+) -> bool:
+    """True while the boresight is within the margin of Earth's apparent disk.
+
+    ``earth`` is the spacecraft-to-Earth-center vector in metres. A range that
+    is nonfinite or at or below the spherical radius always excludes.
+    """
+    distance = np.sqrt(np.dot(earth, earth))
+    if not np.isfinite(distance) or distance <= EARTH_REFERENCE_RADIUS_M:
+        return True
+    v = rotate_inertial_to_sensor(earth, attitude, orientation, misalignment)
+    separation = np.arctan2(np.hypot(v[0], v[1]), v[2])
+    radius = np.arcsin(EARTH_REFERENCE_RADIUS_M / distance)
+    # Include a tangent ray despite roundoff after mounting rotations.
+    return separation <= radius + earth_limb_margin + 1e-14
 
 
 @njit(cache=True)
@@ -360,3 +400,56 @@ def fine_direction_available(
         return False
     angles = fine_sun_angles(direction_inertial, attitude, orientation, misalignment)
     return abs(angles[0]) <= fov_half_angles[0] and abs(angles[1]) <= fov_half_angles[1]
+
+
+@njit(cache=True)
+def fine_direction_angle_sigma(
+    direction_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    attitude_covariance: np.ndarray,
+) -> np.ndarray:
+    """One-sigma spread of the two predicted angles, to first order.
+
+    ``attitude_covariance`` is the 3x3 covariance of the body-frame rotation
+    vector error of ``attitude`` in rad^2.
+    """
+    s = rotate_inertial_to_sensor(direction_inertial, attitude, orientation, misalignment)
+    norm = np.sqrt(np.dot(s, s))
+    if norm == 0.0:
+        return np.full(2, np.nan)
+    s = s / norm
+    # A body-frame rotation error e moves the sensor-frame direction by s x (C e).
+    h = fine_sun_direction_jacobian(s) @ skew(s) @ mounting_dcm(orientation, misalignment)
+    covariance = h @ np.ascontiguousarray(attitude_covariance) @ h.T
+    return np.sqrt(np.array((max(covariance[0, 0], 0.0), max(covariance[1, 1], 0.0))))
+
+
+@njit(cache=True)
+def fine_direction_expected(
+    direction_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    fov_half_angles: np.ndarray,
+    attitude_covariance: np.ndarray,
+    margin_sigma: float,
+    enabled: bool,
+    visible: bool,
+) -> bool:
+    """Whether the estimate puts the target inside the FOV by ``margin_sigma`` sigma.
+
+    When this is true and the sensor returns no reading, the silence
+    contradicts the estimate.
+    """
+    if not enabled or not visible:
+        return False
+    angles = fine_sun_angles(direction_inertial, attitude, orientation, misalignment)
+    sigma = fine_direction_angle_sigma(
+        direction_inertial, attitude, orientation, misalignment, attitude_covariance
+    )
+    return bool(
+        abs(angles[0]) + margin_sigma * sigma[0] <= fov_half_angles[0]
+        and abs(angles[1]) + margin_sigma * sigma[1] <= fov_half_angles[1]
+    )

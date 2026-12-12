@@ -4,7 +4,10 @@ use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{direction_prediction_ungated, innovation_nis, ldlt_solve};
+use super::direction_correction::{
+    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
+    ldlt_solve, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
+};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -20,6 +23,13 @@ pub struct AttitudeSequentialUKF {
     pub alpha: f64,
     pub beta: f64,
     pub kappa: f64,
+    /// `true`: a fine Sun/Earth update adds to its noise covariance `R` the
+    /// covariance of the angle curvature the sigma points miss, computed from
+    /// the prior by `second_order_noise`. No tuning parameter. Default `false`.
+    pub fine_sensor_underweighting: bool,
+    /// Off by default. When set, a fine Sun or fine Earth sensor that returns
+    /// no reading is used as "target outside the field of view".
+    pub fine_sensor_no_reading_update: bool,
 }
 
 impl AttitudeSequentialUKF {
@@ -37,7 +47,21 @@ impl AttitudeSequentialUKF {
             alpha,
             beta,
             kappa,
+            fine_sensor_underweighting: false,
+            fine_sensor_no_reading_update: false,
         })
+    }
+
+    /// Same estimator with the fine-sensor underweighting switched on or off.
+    pub fn with_fine_sensor_underweighting(mut self, enabled: bool) -> Self {
+        self.fine_sensor_underweighting = enabled;
+        self
+    }
+
+    /// Switch the no-reading update of the fine Sun and fine Earth sensors.
+    pub fn with_fine_sensor_no_reading_update(mut self, enabled: bool) -> Self {
+        self.fine_sensor_no_reading_update = enabled;
+        self
     }
 
     pub fn ukf_params(&self) -> [f64; 3] {
@@ -60,6 +84,84 @@ pub(crate) fn validate_ukf_params(alpha: f64, beta: f64, kappa: f64) -> Result<f
         return Err("alpha and kappa must give a positive UKF scale");
     }
     Ok(scale)
+}
+
+/// Covariance of the fine-sensor angle curvature the sigma points miss
+/// (measurement underweighting by the second-order term; Zanetti, DeMars and
+/// Bishop, "Underweighting Nonlinear Measurements", JGCD 33(5), 2010).
+///
+/// To second order in the attitude error `e` the angles are
+/// `h + H e + (1/2) e^T H_a e`, and for a Gaussian prior `P = C C^T` the last
+/// term has covariance `B_ab = (1/2) tr(H_a P H_b P) = (1/2) sum_ij M_a,ij M_b,ij`
+/// with `M_a = C^T H_a C`. The sigma points `+-gamma c_i` move along one column
+/// of `C` at a time, so the second-order part of their spread `P_zz` is
+/// `(gamma^2 / 4) sum_i M_a,ii M_b,ii + ((beta - alpha^2) / 4) t_a t_b` with
+/// `t_a = tr(M_a)`: the `i = j` terms and a trace term, and none of the
+/// `i != j` terms. Only those are added: `sum_{i<j} M_a,ij M_b,ij`.
+///
+/// With the defaults (`gamma^2 = 6`, `beta - alpha^2 = 1`) the sigma points
+/// hold `1.5 sum_i M_ii^2 + 0.25 t^2` where a Gaussian prior gives
+/// `0.5 sum_i M_ii^2`, so the total is conservative (above the Gaussian
+/// value). For a small `alpha`, which includes a wide prior whose spread the
+/// chart limit shrinks, the `i = j` weight goes to zero and only the trace
+/// term `(beta / 4) t_a t_b` is left: covering the `i = j` terms then relies
+/// on `beta = 2`.
+///
+/// `gamma^2 M_ij` is the four-point second difference of the angles at
+/// `(+-gamma c_i +- gamma c_j) / 2`, half-way between sigma points. The sigma
+/// offsets `gamma c_i` are the attitude part of `dx_pts` and `gamma^2` is
+/// `0.5 / w_m[1]`. The term scales with the fourth power of the prior width and
+/// never reaches exactly zero: for a 1 mrad sensor it is about as large as `R`
+/// at a 0.05 rad prior and below 1% of `R` under about 0.01 rad (a few percent
+/// for a target near the edge of the field of view).
+/// Returns `None` if an angle is not finite. A reference error from
+/// `direction_prediction_ungated` cannot occur first here: the caller's sigma
+/// point loop has already evaluated the same sensor and returned it.
+pub(crate) fn second_order_noise(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    dx_pts: &[[f64; 6]; SIGMA_COUNT],
+    w_m: &[f64; SIGMA_COUNT],
+    z_center: [f64; 3],
+) -> Result<Option<[[f64; 2]; 2]>, &'static str> {
+    let mut extra = [[0.0; 2]; 2];
+    for a in 0..COVARIANCE_SIZE {
+        let u = [dx_pts[1 + a][0], dx_pts[1 + a][1], dx_pts[1 + a][2]];
+        if u == [0.0; 3] {
+            continue;
+        }
+        for b in (a + 1)..COVARIANCE_SIZE {
+            let v = [dx_pts[1 + b][0], dx_pts[1 + b][1], dx_pts[1 + b][2]];
+            if v == [0.0; 3] {
+                continue;
+            }
+            let mut diff = [0.0; 2];
+            for corner in 0..4 {
+                let su = if corner < 2 { 0.5 } else { -0.5 };
+                let sv = if corner % 2 == 0 { 0.5 } else { -0.5 };
+                let offset = [su * u[0] + sv * v[0], su * u[1] + sv * v[1], su * u[2] + sv * v[2]];
+                let (_, z) =
+                    direction_prediction_ungated(config, index, normalize(mul(rotation_to_q(offset), q)))?;
+                for j in 0..2 {
+                    diff[j] += 4.0 * su * sv * wrap_angle(z[j] - z_center[j]);
+                }
+            }
+            for j in 0..2 {
+                diff[j] *= 2.0 * w_m[1];
+            }
+            for j in 0..2 {
+                for k in 0..2 {
+                    extra[j][k] += diff[j] * diff[k];
+                }
+            }
+        }
+    }
+    if extra.iter().flatten().all(|x| x.is_finite()) {
+        Ok(Some(extra))
+    } else {
+        Ok(None)
+    }
 }
 
 fn ukf_weights(alpha: f64, beta: f64, kappa: f64) -> Result<(f64, [f64; SIGMA_COUNT], [f64; SIGMA_COUNT]), &'static str> {
@@ -556,6 +658,56 @@ fn record_measurement_diagnostics(
     Ok(())
 }
 
+/// Non-detection update for a silent fine sensor; see `direction_correction`.
+#[allow(clippy::too_many_arguments)]
+fn correct_non_detection(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    config: &SensorConfig,
+    index: usize,
+    q_pts: &[[f64; 4]; SIGMA_COUNT],
+    dx_pts: &[[f64; 6]; SIGMA_COUNT],
+    w_m: &[f64; SIGMA_COUNT],
+    w_c: &[f64; SIGMA_COUNT],
+) -> ([f64; 4], [f64; 3], Mat6) {
+    let mut dz_pts = [0.0; SIGMA_COUNT];
+    for k in 0..SIGMA_COUNT {
+        dz_pts[k] = outside_fov_angle(config, index, q_pts[k]);
+    }
+    let terms = non_detection_sigma_terms(&mut dz_pts, w_m, w_c);
+    if terms.shift == 0.0 && terms.spread == 0.0 {
+        return (q, w, p);
+    }
+    let mut p_xz = [0.0; 6];
+    for a in 0..6 {
+        for k in 0..SIGMA_COUNT {
+            p_xz[a] += w_c[k] * dx_pts[k][a] * dz_pts[k];
+        }
+    }
+    let delta = p_xz.map(|x| x * terms.shift);
+    let mut reset = identity6();
+    let sk = skew([delta[0], delta[1], delta[2]]);
+    for i in 0..3 {
+        for j in 0..3 {
+            reset[i][j] += 0.5 * sk[i][j];
+        }
+    }
+    let mut p_raw = p;
+    for a in 0..6 {
+        for b in 0..6 {
+            p_raw[a][b] += terms.spread * p_xz[a] * p_xz[b];
+        }
+    }
+    let p_next = sym6(matmul6(matmul6(reset, p_raw), transpose6(reset)));
+    let q_next = normalize(mul(rotation_to_q([delta[0], delta[1], delta[2]]), q));
+    (
+        q_next,
+        [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]],
+        p_next,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn step_impl(
     q_init: [f64; 4],
@@ -568,6 +720,9 @@ fn step_impl(
     alpha: f64,
     beta: f64,
     kappa: f64,
+    fine_sensor_underweighting: bool,
+    no_reading_update: bool,
+    sun_lit: bool,
     mut diagnostics: Option<&mut [f64; 96]>,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let (mut q, mut w, mut p) = predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?;
@@ -588,6 +743,16 @@ fn step_impl(
             continue;
         };
         if observed.iter().any(|x| !x.is_finite()) {
+            if no_reading_update
+                && observed.iter().all(|x| x.is_nan())
+                && non_detection_valid(config, i, sun_lit)
+            {
+                // No reading from a fine sensor: its target is outside the
+                // field of view (non-detection update; see direction_correction).
+                let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
+                let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
+                (q, w, p) = correct_non_detection(q, w, p, config, i, &q_pts, &dx_pts, &w_m, &w_c);
+            }
             continue;
         }
 
@@ -595,7 +760,7 @@ fn step_impl(
         let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
         let meas_width = if matches!(kind, 0 | 1 | 2) { 3 } else { obs_width };
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
-        let r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
+        let mut r = sensor_noise_matrix(kind, meas_width, &config.noise_cholesky[i], scalars_i);
 
         if kind == 0 {
             let mount_q = normalize(mul(config.misalignment[i], config.orientation[i]));
@@ -683,7 +848,7 @@ fn step_impl(
             let mut all_finite = true;
             for k in 0..SIGMA_COUNT {
                 // No field-of-view test on sigma points: the finite reading is the gate.
-                let (_, z_k) = direction_prediction_ungated(config, i, q_pts[k])?;
+                let (_, z_k) = latent_prediction_ungated(config, i, q_pts[k])?;
                 if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
                     all_finite = false;
                     break;
@@ -709,6 +874,16 @@ fn step_impl(
                     }
                     residual[a] = wrap_angle(observed[a] - z_mean[a]);
                 }
+                if fine_sensor_underweighting {
+                    let Some(extra) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {
+                        continue;
+                    };
+                    for j in 0..2 {
+                        for k in 0..2 {
+                            r[j][k] += extra[j][k];
+                        }
+                    }
+                }
             } else {
                 let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
@@ -721,6 +896,20 @@ fn step_impl(
                         dz_pts[k][a] = z_pts[k][a] - z_mean[a];
                     }
                     residual[a] = observed[a] - z_mean[a];
+                }
+                if kind == 3 {
+                    // Coarse Sun sensor: moments of the clipped reading. Far
+                    // from the limits this changes nothing.
+                    let variance: f64 = (0..SIGMA_COUNT)
+                        .map(|k| w_c[k] * dz_pts[k][0] * dz_pts[k][0])
+                        .sum();
+                    let terms =
+                        coarse_sun_censoring(config, i, z_mean[0], variance, observed[0]);
+                    for k in 0..SIGMA_COUNT {
+                        dz_pts[k][0] *= terms.slope;
+                    }
+                    residual[0] = observed[0] - terms.expected;
+                    r[0][0] = terms.noise;
                 }
             }
 
@@ -765,6 +954,7 @@ fn step_impl(
 }
 
 /// Predict and process valid attitude sensor readings from prepared sensor rows.
+/// The fine-sensor underweighting is off.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
@@ -778,6 +968,36 @@ pub fn step(
     beta: f64,
     kappa: f64,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    step_with_underweighting(
+        q,
+        w,
+        p,
+        acceleration_psd,
+        dt,
+        readings,
+        config,
+        alpha,
+        beta,
+        kappa,
+        false,
+    )
+}
+
+/// `step` with the fine-sensor underweighting switched on or off.
+#[allow(clippy::too_many_arguments)]
+pub fn step_with_underweighting(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    fine_sensor_underweighting: bool,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     step_impl(
         q,
         w,
@@ -789,6 +1009,82 @@ pub fn step(
         alpha,
         beta,
         kappa,
+        fine_sensor_underweighting,
+        false,
+        false,
+        None,
+    )
+}
+
+/// `step` with the no-reading update: a fine Sun or fine Earth sensor whose
+/// reading is NaN is used as "target outside the field of view" (see
+/// `direction_correction`); the Sun sensor only while `sun_lit` says that the
+/// Sun is not eclipsed.
+#[allow(clippy::too_many_arguments)]
+pub fn step_no_reading(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    sun_lit: bool,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    step_impl(
+        q,
+        w,
+        p,
+        acceleration_psd,
+        dt,
+        readings,
+        config,
+        alpha,
+        beta,
+        kappa,
+        false,
+        true,
+        sun_lit,
+        None,
+    )
+}
+
+/// `step` with both fine-sensor switches: the underweighting, and the
+/// no-reading update (`no_reading_update`, with the Sun sensor used only while
+/// `sun_lit` says that the Sun is not eclipsed).
+#[allow(clippy::too_many_arguments)]
+pub fn step_with_switches(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    fine_sensor_underweighting: bool,
+    no_reading_update: bool,
+    sun_lit: bool,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    step_impl(
+        q,
+        w,
+        p,
+        acceleration_psd,
+        dt,
+        readings,
+        config,
+        alpha,
+        beta,
+        kappa,
+        fine_sensor_underweighting,
+        no_reading_update,
+        sun_lit,
         None,
     )
 }
@@ -803,6 +1099,21 @@ pub fn step_diagnostics(
     truth: &[f64],
     nees: bool,
 ) -> Result<[f64; 96], &'static str> {
+    step_diagnostics_sun(state, dt, readings, config, truth, nees, false)
+}
+
+/// `step_diagnostics` with the Sun's state: when the estimator has
+/// `fine_sensor_no_reading_update` set, a silent fine Sun sensor is used only
+/// while `sun_lit` says that the Sun is not eclipsed.
+pub fn step_diagnostics_sun(
+    state: &mut AttitudeSequentialUKF,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    sun_lit: bool,
+) -> Result<[f64; 96], &'static str> {
     let mut out = [f64::NAN; 96];
     let (q, w, p) = step_impl(
         state.base.quaternion,
@@ -815,6 +1126,9 @@ pub fn step_diagnostics(
         state.alpha,
         state.beta,
         state.kappa,
+        state.fine_sensor_underweighting,
+        state.fine_sensor_no_reading_update,
+        sun_lit,
         Some(&mut out),
     )?;
 

@@ -19,7 +19,12 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeEstimator
-from .direction_updates import ungated_measurement as direction_measurement
+from .direction_updates import (
+    coarse_sun_censoring,
+    ungated_latent_measurement as latent_measurement,
+    ungated_measurement as direction_measurement,
+    non_detection_sigma_terms,
+)
 
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
@@ -41,6 +46,23 @@ class AttitudeSequentialUKF(AttitudeEstimator):
     A fine Sun or Earth sensor reading is fused whenever it is finite (the
     sensor saw the target). Sigma points are not tested against the sensor's
     field of view.
+
+    ``fine_sensor_underweighting=True`` (default off) underweights such an
+    update from a wide prior: it adds to the sensor noise ``R`` the covariance
+    of the angle curvature that the sigma points cannot see, computed from the
+    prior by ``_second_order_noise``. The added term scales with the fourth
+    power of the prior width and has no tuning parameter. It never reaches
+    exactly zero, so tracking results change slightly with the switch on
+    (with a 1 mrad sensor the term is below 1% of ``R`` for a prior under
+    about 0.01 rad).
+
+    With ``fine_sensor_no_reading_update`` (off by default) a fine Sun or fine
+    Earth sensor that returns no reading is used as "target outside the field
+    of view": a non-detection update on the angle from the nearest side of the
+    field of view, with the moments of the truncated normal distribution (see
+    ``direction_updates.non_detection_sigma_terms``). The Sun sensor is used
+    this way only while the Sun is not eclipsed.
+
     Args:
         quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
             normalized on input.
@@ -57,6 +79,10 @@ class AttitudeSequentialUKF(AttitudeEstimator):
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
             Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
+        fine_sensor_underweighting: Add the computed second-order covariance
+            to the noise of fine Sun/Earth updates (see above). Default False.
+        fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
+            as a non-detection update (see above). Default False.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -71,6 +97,8 @@ class AttitudeSequentialUKF(AttitudeEstimator):
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float = 0.0,
+        fine_sensor_underweighting: bool = False,
+        fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -95,13 +123,23 @@ class AttitudeSequentialUKF(AttitudeEstimator):
         self.beta = beta_f
         self.kappa = kappa_f
         self.ukf_params = np.array([alpha_f, beta_f, kappa_f], dtype=np.float64)
+        self.fine_sensor_underweighting = bool(fine_sensor_underweighting)
+        self.fine_sensor_no_reading_update = bool(fine_sensor_no_reading_update)
 
 
 @njit(cache=True)
 def _ukf_weights(
     alpha: float, beta: float, kappa: float, dimension: int = 6
 ) -> tuple[float, np.ndarray, np.ndarray]:
+    if not np.isfinite(alpha) or alpha <= 0.0:
+        raise ValueError("alpha must be finite and positive")
+    if not np.isfinite(beta):
+        raise ValueError("beta must be finite")
+    if not np.isfinite(kappa):
+        raise ValueError("kappa must be finite")
     scale = alpha * alpha * (dimension + kappa)
+    if scale <= 0.0:
+        raise ValueError("alpha and kappa must give a positive UKF scale")
     lam = scale - dimension
     gamma = np.sqrt(scale)
     count = 2 * dimension + 1
@@ -298,6 +336,75 @@ def _wrap_angles(values: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True)
+def _second_order_noise(
+    q: np.ndarray,
+    i: int,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray,
+    dx_pts: np.ndarray,
+    w_m: np.ndarray,
+    z_center: np.ndarray,
+) -> np.ndarray:
+    """Covariance of the fine-sensor angle curvature the sigma points miss.
+
+    Measurement underweighting by the second-order term (Zanetti, DeMars and
+    Bishop, "Underweighting Nonlinear Measurements", JGCD 33(5), 2010): to
+    second order in the attitude error ``e`` the angles are
+    ``h + H e + (1/2) e^T H_a e``, and for a Gaussian prior ``P = C C^T`` the
+    last term has covariance ``B_ab = (1/2) tr(H_a P H_b P)
+    = (1/2) sum_ij M_a,ij M_b,ij`` with ``M_a = C^T H_a C``.
+
+    The unscented transform already holds part of it. The sigma points
+    ``+-gamma c_i`` move along one column of ``C`` at a time, so the
+    second-order part of their spread ``P_zz`` is
+    ``(gamma^2 / 4) sum_i M_a,ii M_b,ii + ((beta - alpha^2) / 4) t_a t_b``
+    with ``t_a = tr(M_a)``: the ``i = j`` terms and a trace term, and none of
+    the ``i != j`` terms. Only those are added here:
+    ``sum_{i<j} M_a,ij M_b,ij``, positive semidefinite by construction.
+
+    With the defaults (``gamma^2 = 6``, ``beta - alpha^2 = 1``) the sigma
+    points hold ``1.5 sum_i M_ii^2 + 0.25 t^2`` where a Gaussian prior gives
+    ``0.5 sum_i M_ii^2``, so the total is conservative (above the Gaussian
+    value). For a small ``alpha``, which includes a wide prior whose spread
+    the chart limit shrinks, the ``i = j`` weight goes to zero and only the
+    trace term ``(beta / 4) t_a t_b`` is left: covering the ``i = j`` terms
+    then relies on ``beta = 2``.
+
+    ``gamma^2 M_ij`` is the four-point second difference of the angles at
+    ``(+-gamma c_i +- gamma c_j) / 2``, half-way between sigma points, so the
+    angle model is used as it is and no Hessian is coded. The sigma offsets
+    ``gamma c_i`` are the attitude rows of ``dx_pts`` and ``gamma^2`` is
+    ``0.5 / w_m[1]``. The term scales with the fourth power of the prior width
+    and never reaches exactly zero: for a 1 mrad sensor it is about as large
+    as ``R`` at a 0.05 rad prior and below 1% of ``R`` under about 0.01 rad
+    (a few percent for a target near the edge of the field of view).
+    """
+    n = (dx_pts.shape[0] - 1) // 2
+    width = z_center.size
+    extra = np.zeros((width, width))
+    for a in range(n):
+        u = dx_pts[1 + a, :3]
+        if u[0] == 0.0 and u[1] == 0.0 and u[2] == 0.0:
+            continue
+        for b in range(a + 1, n):
+            v = dx_pts[1 + b, :3]
+            if v[0] == 0.0 and v[1] == 0.0 and v[2] == 0.0:
+                continue
+            diff = np.zeros(width)
+            for corner in range(4):
+                su = 0.5 if corner < 2 else -0.5
+                sv = 0.5 if corner % 2 == 0 else -0.5
+                dq = rotation_vector_to_quaternion(su * u + sv * v)
+                z = direction_measurement(
+                    normalize_quaternion(multiply(dq, q)), i, sensor_config, references
+                )
+                diff += (4.0 * su * sv) * _wrap_angles(z - z_center)
+            diff *= 2.0 * w_m[1]
+            extra += np.outer(diff, diff)
+    return extra
+
+
+@njit(cache=True)
 def _record_measurement_diagnostics(
     diagnostics: np.ndarray,
     flags: int,
@@ -345,8 +452,19 @@ def step(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float = 0.0,
+    fine_sensor_underweighting: bool = False,
+    no_reading_update: bool = False,
+    sun_lit: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume all valid attitude sensor readings at one sensor tick."""
+    """Predict and consume all valid attitude sensor readings at one sensor tick.
+
+    With ``no_reading_update`` a fine Sun or fine Earth sensor whose reading is
+    NaN is used as "target outside the field of view"; the Sun sensor only
+    while ``sun_lit`` says that the Sun is not eclipsed. ``sun_lit`` defaults
+    to False: a caller that leaves it out turns off the update of the fine Sun
+    sensor only (the conservative direction); the fine Earth sensor still gets
+    it.
+    """
     q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     (
         code,
@@ -370,6 +488,30 @@ def step(
         obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind in (3, 8) else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
         if not np.all(np.isfinite(observed)):
+            if (
+                no_reading_update
+                and (kind == 4 or kind == 5)
+                and references is not None
+                and np.all(np.isnan(observed))
+            ):
+                # No reading from a fine sensor: its target is outside the
+                # field of view (non-detection update; see direction_updates).
+                q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
+                dz_pts, shift, spread = non_detection_sigma_terms(
+                    q_pts, w_m, w_c, i, sensor_config, references, sun_lit
+                )
+                if shift != 0.0 or spread != 0.0:
+                    dx_pts = _state_deviations(q_pts, w_pts, q, w)
+                    p_xz = (dx_pts.T * w_c) @ dz_pts
+                    delta = p_xz * shift
+                    reset = np.eye(6)
+                    reset[:3, :3] += 0.5 * skew(delta[:3])
+                    p = reset @ (p + spread * np.outer(p_xz, p_xz)) @ reset.T
+                    p = 0.5 * (p + p.T)
+                    q = normalize_quaternion(
+                        multiply(rotation_vector_to_quaternion(delta[:3]), q)
+                    )
+                    w = w + delta[3:]
             continue
 
         q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
@@ -420,7 +562,7 @@ def step(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF star tracker update failed (singular innovation); skipping measurement")
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -440,7 +582,7 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = direction_measurement(q_pts[k], i, sensor_config, references)
+                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
@@ -452,16 +594,33 @@ def step(
                 z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
+                if fine_sensor_underweighting:
+                    extra = _second_order_noise(
+                        q, i, sensor_config, references, dx_pts, w_m, z_pts[0]
+                    )
+                    if not np.all(np.isfinite(extra)):
+                        continue
+                    r = r + extra
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
+                if kind == 3:
+                    # Moments of the clipped reading; no change far from the limits.
+                    z_mean[0], slope, r[0, 0] = coarse_sun_censoring(
+                        z_mean[0],
+                        (w_c * dz_pts[:, 0] ** 2).sum(),
+                        observed[0],
+                        i,
+                        sensor_config,
+                    )
+                    dz_pts *= slope
                 residual = observed - z_mean
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
             except Exception:
-                print("WARNING: sequential UKF gyro update failed (singular innovation); skipping measurement")
+                print("WARNING: sequential UKF direction update failed (singular innovation); skipping measurement")
                 continue
             if diagnostics is not None:
                 post_pred = direction_measurement(q_next, i, sensor_config, references)
