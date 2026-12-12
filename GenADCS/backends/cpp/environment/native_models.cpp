@@ -155,11 +155,12 @@ magnetic_field_with_coefficients(const Eigen::Vector3d &position, double jd,
   if (nmax < 0) {
     throw std::invalid_argument("nmax must be nonnegative");
   }
-  bool finite = std::isfinite(jd);
   for (int i = 0; i < 3; ++i) {
-    finite = finite && std::isfinite(position(i));
+    if (!std::isfinite(position(i))) {
+      throw std::invalid_argument("position must be finite");
+    }
   }
-  if (!finite) {
+  if (!std::isfinite(jd)) {
     throw std::invalid_argument("position and epoch must be finite");
   }
   if (g.rows() <= nmax || g.cols() <= nmax || h.rows() <= nmax ||

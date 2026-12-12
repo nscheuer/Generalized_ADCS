@@ -70,8 +70,9 @@ def magnetic_field_inertial_tesla(
         np.isfinite(position_inertial_m[0])
         and np.isfinite(position_inertial_m[1])
         and np.isfinite(position_inertial_m[2])
-        and np.isfinite(epoch_jd)
     ):
+        raise ValueError("position must be finite")
+    if not np.isfinite(epoch_jd):
         raise ValueError("position and epoch must be finite")
     if (
         g.shape[0] <= nmax

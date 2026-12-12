@@ -95,19 +95,19 @@ def test_negative_nmax_is_rejected(magnetic_api: Any, nmax: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("position", "epoch_jd"),
+    ("position", "epoch_jd", "message"),
     (
-        (np.array([np.nan, 0.0, 7.0e6]), EPOCH_JD),
-        (np.array([0.0, np.inf, 7.0e6]), EPOCH_JD),
-        (POSITION, float("nan")),
+        (np.array([np.nan, 0.0, 7.0e6]), EPOCH_JD, "position must be finite"),
+        (np.array([0.0, np.inf, 7.0e6]), EPOCH_JD, "position must be finite"),
+        (POSITION, float("nan"), "position and epoch must be finite"),
     ),
     ids=("nan_position", "inf_position", "nan_epoch"),
 )
 def test_non_finite_position_or_epoch_is_rejected(
-    magnetic_api: Any, position: np.ndarray, epoch_jd: float
+    magnetic_api: Any, position: np.ndarray, epoch_jd: float, message: str
 ) -> None:
     g, h = _dipole(2)
-    with pytest.raises(ValueError, match="position and epoch must be finite"):
+    with pytest.raises(ValueError, match=f"^{message}$"):
         magnetic_api.magnetic_field_inertial_tesla(position, epoch_jd, g, h, 1)
 
 
