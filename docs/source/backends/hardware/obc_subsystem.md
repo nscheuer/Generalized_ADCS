@@ -8,6 +8,23 @@ Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$
 
+## Timed transitions
+
+`After`, `Completion` and a `Mode` with `duration` and `auto_target` each keep
+their own clock $t_{0,i}$ and fire on the first OBC tick with
+$t \ge t_{0,i} + d_i$. With $S_i$ the set of leaf modes the transition is
+declared on (one leaf, all submodes of a parent, or every mode for `"*"`), a
+switch from leaf $p$ to leaf $q$ sets
+
+$$t_{0,i} \leftarrow \begin{cases} t_{0,i} & p \ne q,\ p \in S_i,\ q \in S_i \\ t & \text{otherwise, if } q \in S_i \end{cases}$$
+
+so a clock on a parent runs across its submode switches and a clock on a leaf
+restarts on each entry. A transition that fires also restarts its own clock.
+`HoldFor` timers and an `After` inside a condition follow the same rule. When
+several timed transitions are due on one tick, the highest priority fires; ties
+go to the earlier deadline, then to the earlier $t_{0,i}$, then to declaration
+order.
+
 ## API Reference
 
 ::::{tab-set}
