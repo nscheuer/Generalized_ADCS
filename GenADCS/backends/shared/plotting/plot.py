@@ -613,7 +613,12 @@ class KalmanGainPlot(Subplot):
 def _quaternion_rotation_error_deg(
     first: np.ndarray, second: np.ndarray, option: str
 ) -> np.ndarray:
-    """Compute rotation-vector error in degrees between two quaternion trajectories."""
+    """Compute rotation-vector error in degrees between two quaternion trajectories.
+
+    Both inputs are scalar-first body-from-GCRF quaternions. The error
+    quaternion is ``first * conj(second)``, the rotation between the two body
+    frames, so the x/y/z components are along the body axes.
+    """
     valid = np.all(np.isfinite(first), axis=1) & np.all(np.isfinite(second), axis=1)
     width = 1 if option == "magnitude" else 3
     out = np.full((first.shape[0], width), np.nan, dtype=np.float64)
@@ -626,8 +631,8 @@ def _quaternion_rotation_error_deg(
     relative = np.empty_like(q1)
     relative[:, 0] = q1[:, 0] * q2[:, 0] + np.sum(q1[:, 1:] * q2[:, 1:], axis=1)
     relative[:, 1:] = (
-        q1[:, 0, None] * q2[:, 1:]
-        - q2[:, 0, None] * q1[:, 1:]
+        q2[:, 0, None] * q1[:, 1:]
+        - q1[:, 0, None] * q2[:, 1:]
         - np.cross(q1[:, 1:], q2[:, 1:])
     )
     relative = np.where(relative[:, :1] < 0.0, -relative, relative)
@@ -684,7 +689,7 @@ def _vector_pointing_error_deg(
 
 
 class AbsoluteKnowledgeErrorQuaternionPlot(Subplot):
-    """Attitude estimation error as a rotation vector or its magnitude."""
+    """Attitude estimation error as a body-frame rotation vector or its magnitude."""
 
     def __init__(self, option="individual", **kwargs):
         if option not in ("individual", "magnitude"):
@@ -705,7 +710,12 @@ class AbsoluteKnowledgeErrorQuaternionPlot(Subplot):
 
 
 class AbsolutePointingErrorPlot(Subplot):
-    """Absolute Pointing Error (APE): truth attitude vs. goal attitude."""
+    """Absolute Pointing Error (APE): truth attitude vs. goal attitude.
+
+    ``option='individual'`` draws the body-frame rotation-vector components,
+    ``'magnitude'`` its norm, and ``'vector'`` the angle between the body
+    ``axis`` under the truth attitude and the same axis under the goal attitude.
+    """
 
     def __init__(self, option="individual", axis=(0.0, 0.0, 1.0), **kwargs):
         if option not in ("individual", "magnitude", "vector"):
@@ -736,7 +746,11 @@ class AbsolutePointingErrorPlot(Subplot):
 
 
 class AttitudeControlErrorPlot(Subplot):
-    """Attitude Control Error (ACE): estimated attitude vs. goal attitude (requires estimator)."""
+    """Attitude Control Error (ACE): estimated attitude vs. goal attitude (requires estimator).
+
+    The options match :class:`AbsolutePointingErrorPlot`, with the estimated
+    attitude in place of the truth attitude.
+    """
 
     def __init__(self, option="individual", axis=(0.0, 0.0, 1.0), **kwargs):
         if option not in ("individual", "magnitude", "vector"):
