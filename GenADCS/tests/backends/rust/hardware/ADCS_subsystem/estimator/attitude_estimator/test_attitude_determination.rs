@@ -212,7 +212,7 @@ fn request_resolves_from_a_magnetometer_once_the_field_has_turned() {
     let rate = [0.02, -0.01, 0.015];
     let axis_norm = (0.3f64 * 0.3 + 0.9 * 0.9 + 0.2 * 0.2).sqrt();
     let axis = [0.3 / axis_norm, 0.9 / axis_norm, -0.2 / axis_norm];
-    let field0 = [2.0e-5, -1.0e-5, 3.0e-5];
+    let field0: [f64; 3] = [2.0e-5, -1.0e-5, 3.0e-5];
     let field_norm = (field0[0] * field0[0] + field0[1] * field0[1] + field0[2] * field0[2]).sqrt();
     let initial = quat_to_dcm(norm4([0.85, -0.25, 0.35, 0.3]));
     let sigma = 1e-6;
