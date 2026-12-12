@@ -89,8 +89,11 @@ def build_release(tag: str, site: Path) -> bool:
                 print(f"{tag}: no docs/source/conf.py, skipped")
                 return False
             # The API pages are generated, exactly as the release's own CI did.
-            run(sys.executable, "-m", "sphinx.ext.apidoc", "-q", "-f", "-e", "--maxdepth", "1",
-                "-o", source, checkout / "ADCS")
+            # 0.2.x releases need apidoc on their ADCS package. Later releases
+            # have no ADCS directory: their conf.py generates the pages itself.
+            if (checkout / "ADCS").is_dir():
+                run(sys.executable, "-m", "sphinx.ext.apidoc", "-q", "-f", "-e", "--maxdepth", "1",
+                    "-o", source, checkout / "ADCS")
             if out.exists():
                 shutil.rmtree(out)
             # conf.py puts the checkout root first on sys.path, so autodoc
