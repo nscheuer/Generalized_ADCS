@@ -47,7 +47,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::control_loop::ControlLoopContext;
-use super::simulation_sampling::SimulationSampler;
+use super::sensor_sampling::estimate_state_from_py;
+use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
 fn vec3_from_py(obj: &PyAny) -> PyResult<[f64; 3]> {
@@ -533,6 +534,11 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
                 .map_err(PyValueError::new_err)?,
             )
         }
+        // The loop builds the runtime state of every mode estimator itself
+        // (build_control_loop_context); the native mode keeps none for these.
+        "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF" => {
+            return Ok(None)
+        }
         _ => {
             return Err(pyo3::exceptions::PyTypeError::new_err(format!(
                 "unsupported ADCSMode estimator: {name}"
@@ -928,7 +934,7 @@ pub(super) fn active_obc(obc: Option<&PyAny>) -> PyResult<Option<&PyAny>> {
 
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
-    sampler: &SimulationSampler,
+    sampler: &mut SimulationSampler,
     runtime: &Runtime,
     adcs_opt: Option<&PyAny>,
     obc_opt: Option<&PyAny>,
@@ -1148,6 +1154,40 @@ pub(super) fn build_control_loop_context(
     )
     .map_err(PyValueError::new_err)?;
 
+    // The runtime state of every mode estimator, one slot per object (slot 0
+    // is the subsystem estimator), and the recorded columns sized for all.
+    let mut mode_states: Vec<Option<EstimateState>> = Vec::new();
+    let mut mode_slot: Vec<usize> = Vec::new();
+    if has_adcs_sm {
+        let subsystem = adcs.getattr("estimator")?;
+        let inertia_py = pyo3::types::PyList::new(
+            _py,
+            runtime.inertia.iter().map(|row| pyo3::types::PyList::new(_py, row)),
+        );
+        let mut objects: Vec<&PyAny> = Vec::new();
+        for item in sm_obj.getattr("modes")?.iter()? {
+            let est = item?.getattr("estimator")?;
+            if est.is_none() || (!subsystem.is_none() && est.is(subsystem)) {
+                mode_slot.push(0);
+            } else if let Some(k) = objects.iter().position(|o| o.is(est)) {
+                mode_slot.push(1 + k);
+            } else {
+                objects.push(est);
+                mode_states.push(estimate_state_from_py(
+                    _py,
+                    est,
+                    sampler.specs.len(),
+                    sensors_py,
+                    inertia_py,
+                )?);
+                mode_slot.push(objects.len());
+            }
+        }
+    }
+    let reserved: Vec<EstimateState> = mode_states.iter().flatten().cloned().collect();
+    sampler
+        .reserve_estimators(&reserved)
+        .map_err(PyValueError::new_err)?;
     let mut ctx = ControlLoopContext::new(
         has_obc,
         obc_rt,
@@ -1167,6 +1207,8 @@ pub(super) fn build_control_loop_context(
         rw_enabled_init,
         mtq_enabled_init,
         thruster_enabled_init,
+        mode_states,
+        mode_slot,
     );
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         let package_file: String = _py.import("GenADCS")?.getattr("__file__")?.extract()?;

@@ -30,6 +30,7 @@ from .sensors import Sensor
 from .estimator.attitude_estimator import (
     AttitudeBatchedUKF,
     AttitudeEKF,
+    AttitudeEstimate,
     AttitudeEstimator,
     AttitudeMEKF,
     AttitudeQUEST,
@@ -39,6 +40,7 @@ from .estimator.attitude_estimator import (
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
+    EstimateHandoffReport,
 )
 
 __all__ = [
@@ -60,6 +62,8 @@ __all__ = [
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeSRUKF",
     "AugmentedAttitudeUKF",
+    "AttitudeEstimate",
+    "EstimateHandoffReport",
     "Controller",
     "NoController",
     "BDot",

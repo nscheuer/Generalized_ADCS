@@ -21,6 +21,8 @@ mod base_py;
 pub mod censored_measurement;
 mod censored_measurement_py;
 pub mod direction_correction;
+pub mod handoff;
+mod handoff_py;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
 pub use attitude_determination::{
@@ -36,6 +38,7 @@ pub use augmented_attitude_ukf::AugmentedAttitudeUKF as NativeAugmentedAttitudeU
 pub use base::AttitudeEstimator;
 pub use base::AttitudeEstimator as NativeAttitudeEstimator;
 pub use base_py::PyAttitudeEstimator;
+pub use handoff::{AttitudeEstimate, EstimateHandoffReport};
 
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_attitude_batched_ukf.rs"]
@@ -73,6 +76,9 @@ mod test_direction_correction;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_fine_sensor_no_reading.rs"]
 mod test_fine_sensor_no_reading;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_handoff.rs"]
+mod test_handoff;
 
 pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_mekf_py::register(module)?;
@@ -84,5 +90,6 @@ pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     augmented_attitude_ukf_py::register(module)?;
     augmented_attitude_srukf_py::register(module)?;
     attitude_determination_py::register(module)?;
-    censored_measurement_py::register(module)
+    censored_measurement_py::register(module)?;
+    handoff_py::register(module)
 }
