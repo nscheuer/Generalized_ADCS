@@ -494,15 +494,16 @@ pub fn predict(
     Ok((q_mean, w_mean, sym6(p_pred)))
 }
 
-struct UnscentedCorrection {
-    q: [f64; 4],
-    w: [f64; 3],
-    p: Mat6,
-    gain: [[f64; 3]; 6],
-    p_zz: Mat3,
+pub(crate) struct UnscentedCorrection {
+    pub(crate) q: [f64; 4],
+    pub(crate) w: [f64; 3],
+    pub(crate) p: Mat6,
+    pub(crate) gain: [[f64; 3]; 6],
+    pub(crate) p_zz: Mat3,
 }
 
-fn correct_unscented(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn correct_unscented(
     q: [f64; 4],
     w: [f64; 3],
     p: Mat6,
@@ -630,7 +631,7 @@ pub(crate) fn wrap_angle(v: f64) -> f64 {
     (v + PI).rem_euclid(2.0 * PI) - PI
 }
 
-fn record_measurement_diagnostics(
+pub(crate) fn record_measurement_diagnostics(
     out: &mut [f64; 96],
     width: usize,
     residual: [f64; 3],
