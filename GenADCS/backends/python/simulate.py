@@ -152,34 +152,7 @@ def simulate(
         and satellite.obc.state_machine is not None
     ):
         record_every = math.gcd(record_every, satellite.obc.N)
-    diagnostic_names = (
-        "estimated_attitude",
-        "estimated_rate",
-        "estimated_attitude_covariance",
-        "estimated_rate_covariance",
-        "measurement_innovation",
-        "measurement_innovation_covariance",
-        "normalized_innovation_squared",
-        "normalized_estimation_error_squared",
-        "measurement_residual",
-        "kalman_gain",
-        "estimated_covariance",
-        "expected_reading_missing",
-    )
-    estimator_flags = sum(
-        1 << i
-        for i, name in enumerate(diagnostic_names)
-        if getattr(resultsformat, name)
-    )
-    ctrl_log_flags = (
-        (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
-        | (2 if resultsformat.feedforward_torque else 0)
-        | (4 if resultsformat.feedforward_attitude else 0)
-        | (8 if resultsformat.feedforward_rate else 0)
-        | (16 if resultsformat.reference_torque else 0)
-        | (32 if resultsformat.commanded_wheel_torque else 0)
-        | (64 if resultsformat.commanded_magnetic_dipole else 0)
-    )
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
     if separate:
         assert tf is not None
         integration = simulate_uncoupled(
@@ -236,70 +209,7 @@ def simulate(
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
     if satellite.adcs.estimator is not None:
-        from .hardware.ADCS_subsystem.estimator.attitude_estimator import (
-            AugmentedAttitudeMEKF,
-            AugmentedAttitudeSRUKF,
-            AugmentedAttitudeUKF,
-        )
-
-        augmented_types = (
-            AugmentedAttitudeMEKF,
-            AugmentedAttitudeUKF,
-            AugmentedAttitudeSRUKF,
-        )
-        estimates = integration[4]
-        is_augmented = isinstance(satellite.adcs.estimator, augmented_types)
-        if is_augmented:
-            _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
-                satellite.adcs.sensors, satellite.geometry.inertia
-            )
-            n_aug = int(aug_meta[7])
-            cov_start = 96 + n_aug
-            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
-        else:
-            # The 7x7 EKF covariance does not fit before the diagnostics at
-            # column 43, so the propagators store it after them.
-            cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
-            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
-        slices_est = [
-            ("estimated_attitude", 0, 4),
-            ("estimated_rate", 4, 7),
-            ("estimated_covariance", cov_start, cov_stop),
-            ("estimated_attitude_covariance", 78, 87),
-            ("estimated_rate_covariance", 87, 96),
-            ("measurement_innovation", 43, 46),
-            ("measurement_innovation_covariance", 46, 55),
-            ("normalized_innovation_squared", 55, 56),
-            ("normalized_estimation_error_squared", 56, 57),
-            ("measurement_residual", 57, 60),
-            ("kalman_gain", 60, 78),
-            # One column per fine Sun or Earth sensor, after everything else.
-            (
-                "expected_reading_missing",
-                estimates.shape[1] - expected_reading_width(config),
-                estimates.shape[1],
-            ),
-        ]
-        if is_augmented:
-            n_bias = int(aug_meta[0])
-            slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
-            if aug_meta[1] == 1:
-                idx_j = int(aug_meta[2])
-                slices_est.append(("estimated_inertia", 96 + idx_j, 96 + idx_j + 6))
-            if aug_meta[3] == 1:
-                idx_d = int(aug_meta[4])
-                slices_est.append(("estimated_residual_dipole", 96 + idx_d, 96 + idx_d + 3))
-            if aug_meta[5] == 1:
-                idx_t = int(aug_meta[6])
-                slices_est.append(("estimated_external_torque", 96 + idx_t, 96 + idx_t + 3))
-        for name, start, stop in slices_est:
-            if not getattr(resultsformat, name, False):
-                continue
-            values = np.full((len(times_s), stop - start), np.nan)
-            for row, tick in enumerate(ticks):
-                if 0 <= tick < estimates.shape[0]:
-                    values[row] = estimates[tick, start:stop]
-            sensor_rows[name] = values
+        _record_estimates(sensor_rows, satellite, resultsformat, integration[4], ticks, config)
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
         if satellite.obc is None or satellite.obc.state_machine is None:
@@ -314,21 +224,7 @@ def simulate(
             raise ValueError("adcs_goal requires an ADCS or OBC state_machine")
         sensor_rows["adcs_goal"] = integration[sm_idx][on_grid, 2:3].astype(np.float64)
     if ctrl_log_flags:
-        ctrl_log, cmd_wheel_log, cmd_dipole_log = integration[-3:]
-        for name, start, stop in (
-            ("goal_attitude", 0, 4),
-            ("goal_rate", 4, 7),
-            ("feedforward_torque", 7, 10),
-            ("feedforward_attitude", 10, 14),
-            ("feedforward_rate", 14, 17),
-            ("reference_torque", 17, 20),
-        ):
-            if getattr(resultsformat, name):
-                sensor_rows[name] = ctrl_log[on_grid, start:stop]
-        if resultsformat.commanded_wheel_torque:
-            sensor_rows["commanded_wheel_torque"] = cmd_wheel_log[on_grid]
-        if resultsformat.commanded_magnetic_dipole:
-            sensor_rows["commanded_magnetic_dipole"] = cmd_dipole_log[on_grid]
+        _record_controls(sensor_rows, resultsformat, on_grid, *integration[-3:])
     return record_samples(
         times_s,
         state_vectors,
@@ -340,3 +236,121 @@ def simulate(
         backend,
         sensor_rows,
     )
+
+
+def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
+    """Select the same estimator diagnostics and control logs for both entry points."""
+    diagnostic_names = (
+        "estimated_attitude",
+        "estimated_rate",
+        "estimated_attitude_covariance",
+        "estimated_rate_covariance",
+        "measurement_innovation",
+        "measurement_innovation_covariance",
+        "normalized_innovation_squared",
+        "normalized_estimation_error_squared",
+        "measurement_residual",
+        "kalman_gain",
+        "estimated_covariance",
+        "expected_reading_missing",
+    )
+    estimator_flags = sum(
+        1 << i
+        for i, name in enumerate(diagnostic_names)
+        if getattr(resultsformat, name)
+    )
+    ctrl_log_flags = (
+        (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
+        | (2 if resultsformat.feedforward_torque else 0)
+        | (4 if resultsformat.feedforward_attitude else 0)
+        | (8 if resultsformat.feedforward_rate else 0)
+        | (16 if resultsformat.reference_torque else 0)
+        | (32 if resultsformat.commanded_wheel_torque else 0)
+        | (64 if resultsformat.commanded_magnetic_dipole else 0)
+    )
+    return estimator_flags, ctrl_log_flags
+
+
+def _record_estimates(sensor_rows, satellite, resultsformat, estimates, ticks, config):
+    """Read the estimator workspace on sensor ticks, leaving intervening samples NaN."""
+    from .hardware.ADCS_subsystem.estimator.attitude_estimator import (
+        AugmentedAttitudeMEKF,
+        AugmentedAttitudeSRUKF,
+        AugmentedAttitudeUKF,
+    )
+
+    augmented_types = (
+        AugmentedAttitudeMEKF,
+        AugmentedAttitudeUKF,
+        AugmentedAttitudeSRUKF,
+    )
+    is_augmented = isinstance(satellite.adcs.estimator, augmented_types)
+    if is_augmented:
+        _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
+            satellite.adcs.sensors, satellite.geometry.inertia
+        )
+        n_aug = int(aug_meta[7])
+        cov_start = 96 + n_aug
+        cov_stop = cov_start + satellite.adcs.estimator.covariance.size
+    else:
+        # The 7x7 EKF covariance does not fit before the diagnostics at
+        # column 43, so the propagators store it after them.
+        cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
+        cov_stop = cov_start + satellite.adcs.estimator.covariance.size
+    slices_est = [
+        ("estimated_attitude", 0, 4),
+        ("estimated_rate", 4, 7),
+        ("estimated_covariance", cov_start, cov_stop),
+        ("estimated_attitude_covariance", 78, 87),
+        ("estimated_rate_covariance", 87, 96),
+        ("measurement_innovation", 43, 46),
+        ("measurement_innovation_covariance", 46, 55),
+        ("normalized_innovation_squared", 55, 56),
+        ("normalized_estimation_error_squared", 56, 57),
+        ("measurement_residual", 57, 60),
+        ("kalman_gain", 60, 78),
+        # One column per fine Sun or Earth sensor, after everything else.
+        (
+            "expected_reading_missing",
+            estimates.shape[1] - expected_reading_width(config),
+            estimates.shape[1],
+        ),
+    ]
+    if is_augmented:
+        n_bias = int(aug_meta[0])
+        slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
+        if aug_meta[1] == 1:
+            idx_j = int(aug_meta[2])
+            slices_est.append(("estimated_inertia", 96 + idx_j, 96 + idx_j + 6))
+        if aug_meta[3] == 1:
+            idx_d = int(aug_meta[4])
+            slices_est.append(("estimated_residual_dipole", 96 + idx_d, 96 + idx_d + 3))
+        if aug_meta[5] == 1:
+            idx_t = int(aug_meta[6])
+            slices_est.append(("estimated_external_torque", 96 + idx_t, 96 + idx_t + 3))
+    for name, start, stop in slices_est:
+        if not getattr(resultsformat, name, False):
+            continue
+        values = np.full((len(ticks), stop - start), np.nan)
+        for row, tick in enumerate(ticks):
+            if 0 <= tick < estimates.shape[0]:
+                values[row] = estimates[tick, start:stop]
+        sensor_rows[name] = values
+
+
+def _record_controls(sensor_rows, resultsformat, on_grid, ctrl_log, cmd_wheel_log, cmd_dipole_log):
+    """Read held control outputs on the requested output grid."""
+    for name, start, stop in (
+        ("goal_attitude", 0, 4),
+        ("goal_rate", 4, 7),
+        ("feedforward_torque", 7, 10),
+        ("feedforward_attitude", 10, 14),
+        ("feedforward_rate", 14, 17),
+        ("reference_torque", 17, 20),
+    ):
+        if getattr(resultsformat, name):
+            sensor_rows[name] = ctrl_log[on_grid, start:stop]
+    if resultsformat.commanded_wheel_torque:
+        sensor_rows["commanded_wheel_torque"] = cmd_wheel_log[on_grid]
+    if resultsformat.commanded_magnetic_dipole:
+        sensor_rows["commanded_magnetic_dipole"] = cmd_dipole_log[on_grid]

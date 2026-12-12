@@ -31,8 +31,11 @@ from .hardware.ADCS_subsystem.estimator.runtime import (
     update_estimator,
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    EXPECTED_READING_FLAG,
     SENSOR_NAMES,
     attitude_references,
+    count_missing_expected_readings,
+    expected_reading_width,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
@@ -49,7 +52,7 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
-from .simulate import recorded_rows
+from .simulate import _log_flags, _record_controls, _record_estimates, recorded_rows
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -214,6 +217,10 @@ def simulate_constellation(
     ``satellites`` and ``dynamics`` may each be a single instance (broadcast to
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
     ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
+
+    Requested estimates and diagnostics are sampled on each member's sensor
+    ticks and are NaN between ticks. Control commands hold their last values
+    on the output grid until the next update.
     """
     backend = normalize_backend(backend)
     if backend == "C":
@@ -298,31 +305,7 @@ def simulate_constellation(
     else:
         elapsed[-1] = tf
 
-    diagnostic_names = (
-        "estimated_attitude",
-        "estimated_rate",
-        "estimated_attitude_covariance",
-        "estimated_rate_covariance",
-        "measurement_innovation",
-        "measurement_innovation_covariance",
-        "normalized_innovation_squared",
-        "normalized_estimation_error_squared",
-        "measurement_residual",
-        "kalman_gain",
-        "estimated_covariance",
-    )
-    estimator_flags = sum(
-        1 << i for i, name in enumerate(diagnostic_names) if getattr(resultsformat, name)
-    )
-    ctrl_log_flags = (
-        (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
-        | (2 if resultsformat.feedforward_torque else 0)
-        | (4 if resultsformat.feedforward_attitude else 0)
-        | (8 if resultsformat.feedforward_rate else 0)
-        | (16 if resultsformat.reference_torque else 0)
-        | (32 if resultsformat.commanded_wheel_torque else 0)
-        | (64 if resultsformat.commanded_magnetic_dipole else 0)
-    )
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
 
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []
@@ -375,7 +358,8 @@ def simulate_constellation(
         )
         ukf_params = prepare_ukf_params(sat.adcs.estimator)
         cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
-        estimates = np.full((s_rows, 96 + aug_state.size + cov_extra), np.nan)
+        missing_width = expected_reading_width(s_cfg) if estimator_flags & EXPECTED_READING_FLAG else 0
+        estimates = np.full((s_rows, 96 + aug_state.size + cov_extra + missing_width), np.nan)
 
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in sat.adcs.reaction_wheels], dtype=np.float64
@@ -491,6 +475,10 @@ def simulate_constellation(
                         estimates[0, 96:145] = est_p.ravel()
                     else:
                         estimates[0, 7:43] = est_p.ravel()
+            if est_kind and estimator_flags & EXPECTED_READING_FLAG:
+                count_missing_expected_readings(
+                    est_kind, est_q, est_p, reading[0], y[7:10], epoch_jd, rt, s_cfg, estimates, 0
+                )
             if ctrl_rt.enabled:
                 cov_tr = np.trace(est_p) if est_kind else np.nan
                 (
@@ -624,6 +612,13 @@ def simulate_constellation(
             sensor_rows["adcs_mode"] = sm_traces[i][on_grid, 1:2].astype(np.float64)
         if getattr(resultsformat, "adcs_goal", False):
             sensor_rows["adcs_goal"] = sm_traces[i][on_grid, 2:3].astype(np.float64)
+
+        if sat.adcs.estimator is not None:
+            _record_estimates(sensor_rows, sat, resultsformat, estimates_all[i], ticks, sensor_configs[i])
+        if ctrl_log_flags:
+            _record_controls(
+                sensor_rows, resultsformat, on_grid, ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i]
+            )
 
         single = record_samples(
             times_out,
