@@ -10,7 +10,11 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
@@ -203,6 +207,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     orbit_estimator = getattr(adcs, "orbit_estimator", None)
     if orbit_estimator is not None and orbit_estimator.record:
         resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    requested_format = resultsformat
+    resultsformat = with_actuator_logs(resultsformat, satellite, environment, "C")
     sensors = getattr(adcs, "sensors", ())
     sensor_every = getattr(adcs, "N", 1)
     if isinstance(sensor_every, bool) or sensor_every < 1:
@@ -230,6 +237,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             "goal_attitude", "goal_rate",
             "feedforward_torque", "feedforward_attitude", "feedforward_rate",
             "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
+            "thruster_enabled",
         ) if getattr(resultsformat, name)
     }
     if separate:
@@ -337,9 +345,12 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         sensor_rows = {name: values[on_grid] for name, values in sensor_rows.items()}
     record_args = (times[on_grid], vectors[on_grid], resultsformat,
                    satellite, environment, dynamics, state.orbit.julian_date, "C")
+    record_kwargs = dict(seed=seed, dt=float(dt), thruster_force_applied=not (separate and ignore_force))
     if sensor_rows is None:
-        return record_samples(*record_args, seed=seed, dt=float(dt))
-    return record_samples(*record_args, sensor_rows, seed=seed, dt=float(dt))
+        result = record_samples(*record_args, **record_kwargs)
+    else:
+        result = record_samples(*record_args, sensor_rows, **record_kwargs)
+    return drop_unrequested_fields(result, requested_format)
 
 
 __all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]

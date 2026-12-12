@@ -34,6 +34,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
+    enabled_bitmask,
     evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
@@ -478,6 +479,8 @@ def record_control_row(
     if adcs_sm_every > 0:
         sm_trace[rec_idx, 1] = active_adcs_mode
         sm_trace[rec_idx, 2] = active_adcs_goal
+    if obc_every > 0 or adcs_sm_every > 0:
+        sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
     if ctrl_log_flags:
         if ctrl_log_flags & 1:
             gq, gw = evaluate_goal(

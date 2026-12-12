@@ -55,6 +55,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
+    enabled_bitmask,
     evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
@@ -175,6 +176,8 @@ def _init_uncoupled_step0(
         if cg >= 0:
             pending_cmd_goal = cg
         sm_trace[0, 0] = active_obc_mode
+    if obc_every > 0 or adcs_sm_every > 0:
+        sm_trace[0, 3] = enabled_bitmask(runtime.thruster_enabled)
     if adcs_sm_every > 0:
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
             0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
@@ -713,6 +716,8 @@ def _simulate_uncoupled_loop(
             if adcs_sm_every > 0:
                 sm_trace[rec_idx, 1] = active_adcs_mode
                 sm_trace[rec_idx, 2] = active_adcs_goal
+            if obc_every > 0 or adcs_sm_every > 0:
+                sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
                 if ctrl_log_flags & 1:
                     cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
@@ -745,6 +750,8 @@ def _simulate_uncoupled_loop(
             if adcs_sm_every > 0:
                 sm_trace[-1, 1] = active_adcs_mode
                 sm_trace[-1, 2] = active_adcs_goal
+            if obc_every > 0 or adcs_sm_every > 0:
+                sm_trace[-1, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
                 if ctrl_log_flags & 1:
                     cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
@@ -996,7 +1003,7 @@ def simulate_uncoupled(
     adcs_sm_every = satellite.adcs.N if (adcs_sm_runtime.enabled or obc_every > 0) else 0
     obc_work = init_obc_work(obc_runtime)
     adcs_work = init_adcs_work(adcs_sm_runtime)
-    sm_trace = np.full((elapsed.size, 3), -1, dtype=np.int64)
+    sm_trace = np.full((elapsed.size, 4), -1, dtype=np.int64)
     ctrl_log = (
         np.full((elapsed.size, 20), np.nan, dtype=np.float64)
         if (ctrl_log_flags & 31)

@@ -8,7 +8,11 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
 
@@ -56,6 +60,12 @@ def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
     steps = np.rint(times_s / dt).astype(np.int64)
     whole = np.abs(times_s - steps * dt) <= 1e-12 * np.maximum(1.0, np.abs(times_s))
     return np.flatnonzero(whole & (steps % every == 0))
+
+
+def thruster_enabled_rows(masks: np.ndarray, count: int) -> np.ndarray:
+    """Unpack the state-machine trace's enable bitmask into one 0/1 column per thruster."""
+    masks = np.asarray(masks, dtype=np.int64)
+    return ((masks[:, None] >> np.arange(count, dtype=np.int64)) & 1).astype(np.float64)
 
 
 def simulate(
@@ -132,6 +142,9 @@ def simulate(
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     seed = int(validate_seed(seed))
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    requested_format = resultsformat
+    resultsformat = with_actuator_logs(resultsformat, satellite, environment, backend)
 
     sensor_every = (
         satellite.adcs.N
@@ -357,7 +370,14 @@ def simulate(
             sensor_rows["commanded_wheel_torque"] = cmd_wheel_log[on_grid]
         if resultsformat.commanded_magnetic_dipole:
             sensor_rows["commanded_magnetic_dipole"] = cmd_dipole_log[on_grid]
-    return record_samples(
+    if resultsformat.thruster_enabled and (
+        satellite.adcs.state_machine is not None
+        or (satellite.obc is not None and satellite.obc.state_machine is not None)
+    ):
+        sensor_rows["thruster_enabled"] = thruster_enabled_rows(
+            integration[sm_idx][on_grid, 3], len(satellite.adcs.thrusters)
+        )
+    result = record_samples(
         times_s,
         state_vectors,
         resultsformat,
@@ -369,4 +389,6 @@ def simulate(
         sensor_rows,
         seed=int(seed),
         dt=float(dt),
+        thruster_force_applied=not (separate and ignore_force),
     )
+    return drop_unrequested_fields(result, requested_format)

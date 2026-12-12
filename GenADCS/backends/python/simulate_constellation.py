@@ -11,7 +11,11 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
 
@@ -56,7 +60,7 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
-from .simulate import recorded_rows
+from .simulate import recorded_rows, thruster_enabled_rows
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -283,6 +287,10 @@ def simulate_constellation(
             resultsformat = replace(
                 resultsformat, **{name: True for name in sat.adcs.estimator.record}
             )
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    requested_format = resultsformat
+    for sat in sat_list:
+        resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
     base_seed = int(validate_seed(seed))
     dt = float(solver.propagator.dt)
@@ -449,9 +457,9 @@ def simulate_constellation(
         last_ff_w = np.full(3, np.nan, dtype=np.float64)
         last_ref_t = np.full(3, np.nan, dtype=np.float64)
         sm_trace = (
-            np.full((len(elapsed), 3), -1, dtype=np.int64)
+            np.full((len(elapsed), 4), -1, dtype=np.int64)
             if (obc_every > 0 or adcs_sm_every > 0)
-            else np.empty((0, 3), dtype=np.int64)
+            else np.empty((0, 4), dtype=np.int64)
         )
         ctrl_log = (
             np.full((len(elapsed), 20), np.nan, dtype=np.float64)
@@ -646,6 +654,14 @@ def simulate_constellation(
             sensor_rows["adcs_mode"] = sm_traces[i][on_grid, 1:2].astype(np.float64)
         if getattr(resultsformat, "adcs_goal", False):
             sensor_rows["adcs_goal"] = sm_traces[i][on_grid, 2:3].astype(np.float64)
+        if resultsformat.commanded_wheel_torque and cmd_wheel_logs[i].shape[0]:
+            sensor_rows["commanded_wheel_torque"] = cmd_wheel_logs[i][on_grid]
+        if resultsformat.commanded_magnetic_dipole and cmd_dipole_logs[i].shape[0]:
+            sensor_rows["commanded_magnetic_dipole"] = cmd_dipole_logs[i][on_grid]
+        if resultsformat.thruster_enabled and sm_traces[i].shape[0]:
+            sensor_rows["thruster_enabled"] = thruster_enabled_rows(
+                sm_traces[i][on_grid, 3], len(sat.adcs.thrusters)
+            )
 
         single = record_samples(
             times_out,
@@ -662,9 +678,12 @@ def simulate_constellation(
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 
-    return SimulationResult(
-        epoch_jd=epoch_jd,
-        N=resultsformat.N,
-        backend="Python",
-        satellites=sat_results,
+    return drop_unrequested_fields(
+        SimulationResult(
+            epoch_jd=epoch_jd,
+            N=resultsformat.N,
+            backend="Python",
+            satellites=sat_results,
+        ),
+        requested_format,
     )

@@ -3,6 +3,7 @@ from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.record import drop_unrequested_fields, with_actuator_logs
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
@@ -18,13 +19,18 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
-    return _rust_simulate(
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    logged_format = resultsformat
+    if resultsformat is not None:
+        logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
+    result = _rust_simulate(
         satellite,
         environment,
         dynamics,
         state,
         solver,
         backend=backend,
-        resultsformat=resultsformat,
+        resultsformat=logged_format,
         seed=seed,
     )
+    return result if resultsformat is None else drop_unrequested_fields(result, resultsformat)

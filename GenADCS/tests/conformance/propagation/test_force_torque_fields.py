@@ -1,0 +1,582 @@
+"""Recorded force and torque fields on every backend, against closed forms.
+
+Every expected value is a numpy formula evaluated here at the recorded states,
+never another backend's output and never the model code under test:
+
+* two-body gravity ``-mu m r / r^3`` and the J2 term of the zonal potential;
+* point-mass third bodies with the indirect term (Sun and Moon positions are
+  environment data, read from DE421);
+* flat-plate drag ``-1/2 rho |v| A C_d (n.v^) v`` and flat-plate solar radiation
+  pressure, summed over the panels, with torques ``sum arm x F``. The recorded
+  density, Sun vector and illumination are inputs of these laws;
+* gravity gradient ``3 mu / r^5 r_b x (J r_b)`` and dipole torque ``m x B``;
+* thruster force ``thrust * axis`` and torque ``arm x F``, magnetorquer torque
+  ``(sum axis_i m_i) x B`` and wheel torque ``sum axis_i u_i`` for the
+  commanded values;
+* Newton's and Euler's equations by finite differences of the trajectory.
+
+Forces are inertial [N]; torques are body-frame [N m] about the centre of
+mass. ``q`` is the scalar-first quaternion body<-inertial.
+"""
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeSolver,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DE421,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    KeplerianOrbitalPropagator,
+    Magnetorquer,
+    OrbitalSolver,
+    OrbitalState,
+    ReactionWheel,
+    ResultsFormat,
+    RK4AttitudePropagator,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    Thruster,
+    simulate,
+    simulate_constellation,
+)
+from GenADCS.backends.python.dynamics import (
+    BodyFixedForceModel,
+    ConstantTorqueModel,
+    LunisolarForceModel,
+    ProjectedAreaDragForceModel,
+    ProjectedAreaDragTorqueModel,
+    ProjectedAreaSRPForceModel,
+    ProjectedAreaSRPTorqueModel,
+    StaticGravityGradientModel,
+    StaticResidualDipoleModel,
+    ZonalForceModel,
+)
+from GenADCS.backends.python.environment import IGRF14, SMADAtmosphere
+from GenADCS.backends.python.environment.ephemeris import BODY_MOON
+from GenADCS.backends.python.hardware import (
+    ADCSMode,
+    ADCSStateMachine,
+    AttitudeController,
+    BDot,
+    L2Allocator,
+    MRPFeedbackLinearized,
+    Mode,
+    OBCStateMachine,
+    OBCSubsystem,
+    SatellitePanel,
+    Telecommand,
+    Transition,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import VelocityGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.python.state import WheelMomentumState
+
+BACKENDS = ("Python", "C", "Rust")
+COUPLED = ("coupled_rk4", "coupled_dop853")
+MU = 3.986004418e14
+RADIUS = 6_378_137.0
+J2 = 1.08262668e-3
+SUN_MU = 1.32712440018e20
+MOON_MU = 4.9048695e12
+AU = 149_597_870_700.0
+SOLAR_PRESSURE = 1361.0 / 299_792_458.0
+EARTH_RATE = 7.2921150e-5
+EPOCH = 2_461_000.5
+MASS = 10.0
+INERTIA = np.array([[0.13, 0.01, -0.005], [0.01, 0.10, 0.003], [-0.005, 0.003, 0.12]])
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+# Panel normals are the local +Z axis turned by (roll, pitch, yaw).
+PANELS = (
+    dict(position=(0.02, 0.0, 0.15), orientation=(0.0, 0.0, 0.0), dimensions=(0.2, 0.3),
+         eta_s=0.3, eta_d=0.2, eta_a=0.5, cd=2.2, normal=(0.0, 0.0, 1.0)),
+    dict(position=(0.15, 0.03, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.1, 0.3),
+         eta_s=0.1, eta_d=0.6, eta_a=0.3, cd=2.4, normal=(1.0, 0.0, 0.0)),
+    dict(position=(0.0, -0.15, 0.01), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.2, 0.1),
+         eta_s=0.0, eta_d=0.0, eta_a=1.0, cd=2.0, normal=(0.0, -1.0, 0.0)),
+)
+DIPOLE = np.array([0.05, -0.02, 0.03])
+CONSTANT_TORQUE = np.array([2e-6, -1e-6, 3e-6])
+LEAK_FORCE = np.array([2e-4, 1e-4, -3e-4])
+LEAK_POINT = np.array([0.05, -0.02, 0.1])
+# One thruster off the centre of mass: (position, direction, thrust, bias).
+THRUSTER = (np.array([0.0, 0.1, 0.05]), np.array([0.6, 0.0, 0.8]), 1.2e-3, -0.2e-3)
+FORCE_PARTS = ("gravity_force", "J2_force", "J3_force", "J4_force", "J5_force", "J6_force", "lunisolar_force",
+               "aerodynamic_force", "solar_radiation_force", "body_fixed_force")
+TORQUE_PARTS = ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
+                "disturbance_torque", "body_fixed_torque")
+AOCS_TORQUE_PARTS = ("thruster_torque", "magnetorquer_torque", "reaction_wheel_torque")
+ALL_FIELDS = (*FORCE_PARTS, *TORQUE_PARTS, *AOCS_TORQUE_PARTS, "thruster_force", "environmental_force",
+              "AOCS_force", "total_force", "environmental_torque", "AOCS_torque", "total_torque",
+              "satellite_position", "satellite_velocity", "relative_sun_vector", "eclipse_state",
+              "atmospheric_density", "magnetic_field")
+
+
+def _dcm(q: np.ndarray) -> np.ndarray:
+    """Inertial-to-body DCM of a scalar-first quaternion q_body<-inertial."""
+    q = q / np.linalg.norm(q)
+    w, v = q[0], q[1:]
+    skew = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    return (w * w - v @ v) * np.eye(3) + 2.0 * np.outer(v, v) + 2.0 * w * skew
+
+
+def _solver(kind: str, dt: float, tf: float, **options: Any) -> Any:
+    if kind == "coupled_rk4":
+        return CoupledSolver(CoupledRK4Propagator(dt), tf=tf, progress=False)
+    if kind == "coupled_dop853":
+        return CoupledSolver(CoupledDOP853Propagator(dt, rtol=1e-12, atol=1e-14), tf=tf, progress=False)
+    return Solver(orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+                  attitude=AttitudeSolver(RK4AttitudePropagator(dt)), tf=tf, progress=False, **options)
+
+
+def _orbit() -> OrbitalState:
+    r0 = RADIUS + 400e3
+    speed = np.sqrt(MU / r0)
+    # On the sunlit side at this epoch (the Sun is near right ascension 237 deg, declination -20 deg).
+    return OrbitalState.from_cartesian((-0.6 * r0, -0.64 * r0, -0.48 * r0),
+                                       (0.8 * speed, -0.48 * speed, -0.36 * speed), EPOCH)
+
+
+def _geometry(panels: bool = True) -> SatelliteGeometry:
+    keys = ("position", "orientation", "dimensions", "eta_s", "eta_d", "eta_a", "cd")
+    return SatelliteGeometry(MASS, INERTIA, [SatellitePanel(**{k: p[k] for k in keys}) for p in PANELS] if panels else [])
+
+
+def _thruster(**options: Any) -> Thruster:
+    position, direction, thrust, bias = THRUSTER
+    return Thruster(tuple(position), tuple(direction), thrust=thrust, isp=220.0, bias=bias, **options)
+
+
+def _fields(result: Any) -> dict:
+    sat = next(iter(result.satellites.values()))
+    return {"t": sat.times_s, **sat.fields}
+
+
+def _gyro() -> Gyroscope:
+    return Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-30 * np.eye(3), np.zeros(3))
+
+
+def _magnetometer() -> Magnetometer:
+    return Magnetometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-30 * np.eye(3), np.zeros(3))
+
+
+def _environment_run(backend: str, kind: str, dt: float = 0.5, tf: float = 10.0) -> dict:
+    """Every environment model and one always-on thruster, tumbling in a 400 km orbit."""
+    geometry = _geometry()
+    environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14(), atmosphere=SMADAtmosphere(),
+                              ephemeris=DE421())
+    dynamics = DynamicsConfig(
+        forces=[ZonalForceModel(geometry, environment, degrees=(2,)),
+                LunisolarForceModel(geometry, environment.ephemeris),
+                ProjectedAreaDragForceModel(geometry), ProjectedAreaSRPForceModel(geometry),
+                BodyFixedForceModel(LEAK_FORCE, LEAK_POINT)],
+        torques=[StaticGravityGradientModel(geometry), StaticResidualDipoleModel(DIPOLE),
+                 ProjectedAreaDragTorqueModel(geometry), ProjectedAreaSRPTorqueModel(geometry),
+                 ConstantTorqueModel(CONSTANT_TORQUE)],
+    )
+    satellite = Satellite(geometry, ADCSSubsystem(thrusters=[_thruster()], N=1))
+    state = State(AttitudeState((0.9, 0.1, -0.3, 0.2), (0.02, -0.03, 0.01)), _orbit())
+    result = simulate(satellite, environment, dynamics, state, _solver(kind, dt, tf), backend=backend,
+                      resultsformat=ResultsFormat(N=1, **{name: True for name in ALL_FIELDS}))
+    return _fields(result)
+
+
+def _panel_forces_b(direction_b: np.ndarray, law: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Force and torque in body axes of a per-panel law ``law(panel, cosine)``."""
+    force, torque = np.zeros(3), np.zeros(3)
+    for panel in PANELS:
+        normal = np.asarray(panel["normal"])
+        cosine = normal @ direction_b
+        if cosine > 0.0:
+            area = panel["dimensions"][0] * panel["dimensions"][1]
+            panel_force = law(panel, normal, area, cosine)
+            force += panel_force
+            torque += np.cross(np.asarray(panel["position"]), panel_force)
+    return force, torque
+
+
+@pytest.mark.parametrize("kind", COUPLED)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_each_environment_field_matches_its_closed_form(backend: str, kind: str) -> None:
+    out = _environment_run(backend, kind)
+    ephemeris = DE421()
+    for k, t in enumerate(out["t"]):
+        r, v, q = out["satellite_position"][k], out["satellite_velocity"][k], out["satellite_attitude"][k]
+        dcm = _dcm(q)
+        radius = np.linalg.norm(r)
+        np.testing.assert_allclose(out["gravity_force"][k], -MU * MASS * r / radius**3, rtol=1e-13)
+        # J2 potential gradient about the inertial z axis (Vallado 2013, eq. 8-25).
+        z2 = (r[2] / radius) ** 2
+        j2 = -1.5 * J2 * MU * RADIUS**2 / radius**5 * r * np.array([1 - 5 * z2, 1 - 5 * z2, 3 - 5 * z2])
+        np.testing.assert_allclose(out["J2_force"][k], MASS * j2, rtol=1e-9)
+        for name in ("J3_force", "J4_force", "J5_force", "J6_force"):
+            np.testing.assert_array_equal(out[name][k], 0.0)
+        # Third bodies as point masses, with the acceleration of the Earth-centred origin.
+        sun = out["relative_sun_vector"][k] + r
+        moon = 1000.0 * np.asarray(ephemeris.position(BODY_MOON, utc_jd_to_tdb_jd(EPOCH + t / 86400.0)))
+        third = sum(mu * ((body - r) / np.linalg.norm(body - r) ** 3 - body / np.linalg.norm(body) ** 3)
+                    for body, mu in ((sun, SUN_MU), (moon, MOON_MU)))
+        np.testing.assert_allclose(out["lunisolar_force"][k], MASS * third, rtol=1e-9)
+        # Flat-plate drag in an atmosphere turning with the Earth.
+        flow_b = dcm @ (v - np.cross([0.0, 0.0, EARTH_RATE], r))
+        speed = np.linalg.norm(flow_b)
+        density = out["atmospheric_density"][k, 0]
+        assert density > 0.0
+        drag, drag_torque = _panel_forces_b(
+            flow_b / speed, lambda p, n, area, c: -0.5 * density * speed * area * p["cd"] * c * flow_b)
+        np.testing.assert_allclose(out["aerodynamic_force"][k], dcm.T @ drag, rtol=1e-9, atol=1e-18)
+        np.testing.assert_allclose(out["aerodynamic_torque"][k], drag_torque, rtol=1e-9, atol=1e-19)
+        # Flat-plate radiation pressure: absorbed + diffuse along the Sun line,
+        # specular and diffuse recoil along the normal (Montenbruck & Gill 2000, eq. 3.73).
+        to_sun = out["relative_sun_vector"][k]
+        sun_b = dcm @ (to_sun / np.linalg.norm(to_sun))
+        pressure = SOLAR_PRESSURE * (AU / np.linalg.norm(to_sun)) ** 2 * out["eclipse_state"][k, 0]
+        assert pressure > 0.0
+        srp, srp_torque = _panel_forces_b(
+            sun_b, lambda p, n, area, c: -pressure * area * c * (
+                (p["eta_a"] + p["eta_d"]) * sun_b + (2 * p["eta_s"] * c + 2 / 3 * p["eta_d"]) * n))
+        np.testing.assert_allclose(out["solar_radiation_force"][k], dcm.T @ srp, rtol=1e-9, atol=1e-20)
+        np.testing.assert_allclose(out["solar_radiation_torque"][k], srp_torque, rtol=1e-9, atol=1e-21)
+        np.testing.assert_allclose(out["body_fixed_force"][k], dcm.T @ LEAK_FORCE, rtol=1e-12)
+        np.testing.assert_allclose(out["body_fixed_torque"][k], np.cross(LEAK_POINT, LEAK_FORCE), rtol=1e-12)
+        r_b = dcm @ r
+        np.testing.assert_allclose(out["gravity_gradient_torque"][k],
+                                   3 * MU / radius**5 * np.cross(r_b, INERTIA @ r_b), rtol=1e-9, atol=1e-20)
+        np.testing.assert_allclose(out["magnetic_torque"][k], np.cross(DIPOLE, dcm @ out["magnetic_field"][k]),
+                                   rtol=1e-9, atol=1e-20)
+        np.testing.assert_array_equal(out["disturbance_torque"][k], CONSTANT_TORQUE)
+    # Each model contributes: no field is zero by omission.
+    for name in ("J2_force", "lunisolar_force", "aerodynamic_force", "solar_radiation_force", *TORQUE_PARTS):
+        assert np.all(np.linalg.norm(out[name], axis=1) > 0.0), name
+
+
+@pytest.mark.parametrize("kind", COUPLED)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_aggregates_are_the_sums_of_their_parts(backend: str, kind: str) -> None:
+    out = _environment_run(backend, kind)
+    np.testing.assert_allclose(out["environmental_force"], sum(out[name] for name in FORCE_PARTS), rtol=1e-14)
+    np.testing.assert_allclose(out["environmental_torque"], sum(out[name] for name in TORQUE_PARTS),
+                               rtol=1e-12, atol=1e-22)
+    np.testing.assert_array_equal(out["AOCS_force"], out["thruster_force"])
+    np.testing.assert_allclose(out["AOCS_torque"], sum(out[name] for name in AOCS_TORQUE_PARTS), rtol=1e-14)
+    np.testing.assert_array_equal(out["total_force"], out["environmental_force"] + out["AOCS_force"])
+    np.testing.assert_array_equal(out["total_torque"], out["environmental_torque"] + out["AOCS_torque"])
+
+
+@pytest.mark.parametrize("kind", COUPLED)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_thruster_fields_match_thrust_times_axis(backend: str, kind: str) -> None:
+    out = _environment_run(backend, kind)
+    position, direction, thrust, bias = THRUSTER
+    force_b = (thrust + bias) * direction / np.linalg.norm(direction)
+    for k in range(out["t"].size):
+        np.testing.assert_allclose(out["thruster_force"][k], _dcm(out["satellite_attitude"][k]).T @ force_b,
+                                   rtol=1e-12)
+    np.testing.assert_allclose(out["thruster_torque"], np.tile(np.cross(position, force_b), (out["t"].size, 1)),
+                               rtol=1e-12, atol=1e-20)
+    np.testing.assert_array_equal(out["magnetorquer_torque"], 0.0)
+    np.testing.assert_array_equal(out["reaction_wheel_torque"], 0.0)
+
+
+@pytest.mark.parametrize("kind", COUPLED)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_trajectory_obeys_newton_and_euler_with_the_total_fields(backend: str, kind: str) -> None:
+    """Central differences of the recorded velocity and rate give the totals.
+
+    ``total_force`` includes two-body gravity, so ``total_force / mass`` is the
+    whole acceleration. The truncation error is ``dt^2 / 6`` times the third
+    derivative: about 5e-7 m/s^2 and 1e-9 N m here.
+    """
+    dt = 0.5
+    out = _environment_run(backend, kind, dt=dt)
+    inner = slice(1, -1)
+    acceleration = (out["satellite_velocity"][2:] - out["satellite_velocity"][:-2]) / (2 * dt)
+    np.testing.assert_allclose(acceleration, out["total_force"][inner] / MASS, rtol=0, atol=2e-6)
+    rate = out["satellite_rate"]
+    rate_dot = (rate[2:] - rate[:-2]) / (2 * dt)
+    euler = rate_dot @ INERTIA.T + np.cross(rate[inner], rate[inner] @ INERTIA.T)
+    np.testing.assert_allclose(euler, out["total_torque"][inner], rtol=0, atol=2e-8)
+    # The actuators matter at this tolerance: the environment alone does not close the balance.
+    thrust = THRUSTER[2] + THRUSTER[3]
+    assert np.all(np.linalg.norm(acceleration - out["environmental_force"][inner] / MASS, axis=1) > 0.9 * thrust / MASS)
+    assert np.all(np.linalg.norm(euler - out["environmental_torque"][inner], axis=1) > 5e-5)
+
+
+def _bdot_run(backend: str, kind: str, n_steps: int = 20, dt: float = 0.5, **options: Any) -> dict:
+    mtqs = [Magnetorquer((0.0, 0.0, 0.0), axis, 0.5) for axis in ((1.0, 0.0, 0.0), (0.0, 2.0, 0.0), (0.6, 0.0, 0.8))]
+    satellite = Satellite(_geometry(False), ADCSSubsystem(sensors=[_magnetometer()], magnetorquers=mtqs,
+                                                          controller=BDot(1e4), N=1))
+    state = State(AttitudeState((0.98, 0.1, -0.1, 0.1), (0.03, -0.02, 0.04)), _orbit())
+    names = ("magnetorquer_torque", "AOCS_torque", "total_torque", "environmental_torque", "magnetic_field",
+             "gravity_gradient_torque", *options.pop("extra", ()))
+    result = simulate(
+        satellite, Environment(planetary_body=Earth(), magnetic_field=IGRF14()),
+        DynamicsConfig(torques=[StaticGravityGradientModel(satellite.geometry)]), state,
+        _solver(kind, dt, n_steps * dt), backend=backend,
+        resultsformat=ResultsFormat(N=1, **{name: True for name in names}, **options))
+    return _fields(result)
+
+
+MTQ_AXES = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8]])
+
+
+@pytest.mark.parametrize("kind", (*COUPLED, "split"))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_magnetorquer_torque_is_commanded_dipole_cross_field(backend: str, kind: str) -> None:
+    dt = 0.5
+    out = _bdot_run(backend, kind, dt=dt, commanded_magnetic_dipole=True)
+    commands = out["commanded_magnetic_dipole"]
+    assert np.all(np.linalg.norm(commands[1:], axis=1) > 1e-3)
+    field_b = np.array([_dcm(q) @ b for q, b in zip(out["satellite_attitude"], out["magnetic_field"])])
+    expected = np.cross(commands @ MTQ_AXES, field_b)
+    np.testing.assert_allclose(out["magnetorquer_torque"], expected, rtol=1e-9, atol=1e-20)
+    np.testing.assert_array_equal(out["AOCS_torque"], out["magnetorquer_torque"])
+    np.testing.assert_array_equal(out["environmental_torque"], out["gravity_gradient_torque"])
+    np.testing.assert_array_equal(out["total_torque"], out["environmental_torque"] + out["AOCS_torque"])
+    # The command of row k is held over the step that starts there: Euler's
+    # equation over each step, with the dipole of row k and the mean of the
+    # end-point fields and gyroscopic terms (trapezoid error ~ dt^2).
+    rate = out["satellite_rate"]
+    momentum = rate @ INERTIA.T
+    gyroscopic = np.cross(rate, momentum)
+    held = 0.5 * (np.cross(commands[:-1] @ MTQ_AXES, field_b[:-1]) + np.cross(commands[:-1] @ MTQ_AXES, field_b[1:]))
+    gradient = out["gravity_gradient_torque"]
+    balance = (np.diff(momentum, axis=0) / dt + 0.5 * (gyroscopic[:-1] + gyroscopic[1:])
+               - 0.5 * (gradient[:-1] + gradient[1:]))
+    scale = np.linalg.norm(held, axis=1).max()
+    np.testing.assert_allclose(balance[1:], held[1:], rtol=0, atol=2e-3 * scale)
+    # A one-step shift of the commands would not close it.
+    shifted = 0.5 * (np.cross(commands[1:] @ MTQ_AXES, field_b[:-1]) + np.cross(commands[1:] @ MTQ_AXES, field_b[1:]))
+    assert np.abs(balance[1:-1] - shifted[1:-1]).max() > 20 * np.abs(balance[1:] - held[1:]).max()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_actuator_logs_are_returned_only_when_requested(backend: str) -> None:
+    out = _bdot_run(backend, "coupled_rk4", n_steps=4)
+    assert "commanded_magnetic_dipole" not in out
+    assert np.all(np.linalg.norm(out["AOCS_torque"][1:], axis=1) > 0.0)
+
+
+WHEEL_AXES = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8]])
+WHEEL_INERTIA = 1e-4
+
+
+def _wheel_run(backend: str, kind: str, *, limit: float = 0.5, momentum=(0.0, 0.0, 0.0), dt: float = 0.5,
+               n_steps: int = 20) -> dict:
+    wheels = [ReactionWheel((0.0, 0.0, 0.0), tuple(axis), WHEEL_INERTIA, 0.02, limit) for axis in WHEEL_AXES]
+    controller = AttitudeController(feedback=MRPFeedbackLinearized(kp=np.diag((0.05,) * 3), kd=np.diag((0.08,) * 3)),
+                                    allocator=L2Allocator())
+    satellite = Satellite(_geometry(False), ADCSSubsystem(sensors=[_gyro()], reaction_wheels=wheels,
+                                                          controller=controller, N=1))
+    state = State(AttitudeState((0.98, 0.1, -0.1, 0.1), (0.03, -0.02, 0.04)), _orbit(),
+                  WheelMomentumState(wheel_momentum=np.asarray(momentum, dtype=float)))
+    result = simulate(
+        satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
+        _solver(kind, dt, n_steps * dt), backend=backend,
+        resultsformat=ResultsFormat(N=1, reaction_wheel_torque=True, AOCS_torque=True, total_torque=True,
+                                    environmental_torque=True, commanded_wheel_torque=True))
+    return _fields(result)
+
+
+@pytest.mark.parametrize("kind", (*COUPLED, "split"))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_wheel_torque_is_the_commanded_motor_torque_on_the_body(backend: str, kind: str) -> None:
+    dt = 0.5
+    out = _wheel_run(backend, kind, dt=dt)
+    commands = out["commanded_wheel_torque"]
+    assert np.all(np.linalg.norm(commands, axis=1) > 1e-4)
+    np.testing.assert_allclose(out["reaction_wheel_torque"], commands @ WHEEL_AXES, rtol=1e-13)
+    np.testing.assert_array_equal(out["AOCS_torque"], out["reaction_wheel_torque"])
+    np.testing.assert_array_equal(out["environmental_torque"], 0.0)
+    np.testing.assert_array_equal(out["total_torque"], out["AOCS_torque"])
+    # Row k's command is held over the step that starts there. Each rotor obeys
+    # d/dt (h + I_w a.w) = -u exactly, so the change over a step is -u_k dt.
+    rotor = out["satellite_wheel_momenta"] + WHEEL_INERTIA * out["satellite_rate"] @ WHEEL_AXES.T
+    np.testing.assert_allclose(np.diff(rotor, axis=0) / dt, -commands[:-1], rtol=1e-9, atol=1e-12)
+    # Euler's equation with the wheels: d/dt (J w) = total_torque - w x (J w + sum a h),
+    # to the trapezoid error of the gyroscopic term.
+    rate = out["satellite_rate"]
+    momentum = rate @ INERTIA.T
+    gyroscopic = np.cross(rate, momentum + out["satellite_wheel_momenta"] @ WHEEL_AXES)
+    bus_momentum = momentum - WHEEL_INERTIA * (rate @ WHEEL_AXES.T) @ WHEEL_AXES
+    balance = np.diff(bus_momentum, axis=0) / dt + 0.5 * (gyroscopic[:-1] + gyroscopic[1:])
+    np.testing.assert_allclose(balance, out["total_torque"][:-1], rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_wheel_held_at_its_momentum_limit_applies_no_torque(backend: str) -> None:
+    """Wheels start at -limit and +limit: whichever is pushed outward is held."""
+    limit = 0.02
+    out = _wheel_run(backend, "coupled_rk4", limit=limit, momentum=(-limit, limit, 0.0), n_steps=6)
+    commands = out["commanded_wheel_torque"]
+    momenta = out["satellite_wheel_momenta"]
+    expected = np.zeros_like(out["reaction_wheel_torque"])
+    held_rows = 0
+    for k in range(out["t"].size):
+        # hdot = -u - I_w a.wdot: a wheel at its limit with -u pointing outward
+        # stays there (the rotor term is 1e-4 of u here and cannot change the sign).
+        held = (np.abs(momenta[k]) >= limit) & (-commands[k] * np.sign(momenta[k]) > 1e-6)
+        held_rows += int(held.any())
+        expected[k] = (commands[k] * ~held) @ WHEEL_AXES
+    assert held_rows >= 3
+    np.testing.assert_allclose(out["reaction_wheel_torque"], expected, rtol=1e-13, atol=1e-20)
+
+
+def _burn_run(backend: str, kind: str, dt: float = 1.0, **options: Any) -> dict:
+    """A thruster along body +z, off until a telecommand at 3 s and on until 7 s."""
+    thruster = Thruster((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), thrust=0.5, isp=220.0, enabled=False, name="main")
+    wheels = [ReactionWheel((0.0, 0.0, 0.0), tuple(axis), WHEEL_INERTIA, 0.02, 0.5) for axis in np.eye(3)]
+    # Weak gains: the body barely turns within a step, so the thrust direction is nearly constant over it.
+    controller = AttitudeController(feedback=MRPFeedbackLinearized(kp=1e-4, kd=1e-3), allocator=L2Allocator())
+    adcs_sm = ADCSStateMachine(modes=[ADCSMode("PROGRADE", goal=VelocityGoal(), controller=controller)],
+                               initial="PROGRADE")
+    obc_sm = OBCStateMachine(
+        modes=[Mode("COAST", bindings={"adcs": "PROGRADE", "actuators": {"main": False}}),
+               Mode("BURN", bindings={"adcs": "PROGRADE", "actuators": {"main": True}})],
+        initial="COAST",
+        transitions=[Transition("COAST", "BURN", trigger=Telecommand("START", actuators={"main": True})),
+                     Transition("BURN", "COAST", trigger=Telecommand("END", actuators={"main": False}))],
+        timeline=[(3.0, "START"), (7.0, "END")],
+    )
+    satellite = Satellite(_geometry(False), ADCSSubsystem(reaction_wheels=wheels, thrusters=[thruster],
+                                                          state_machine=adcs_sm, N=1),
+                          obc=OBCSubsystem(state_machine=obc_sm, N=1))
+    state = State(AttitudeState(IDENTITY, (0.0, 0.0, 0.0)), _orbit(), WheelMomentumState(wheel_momentum=np.zeros(3)))
+    result = simulate(
+        satellite, Environment(planetary_body=Earth(), ephemeris=DE421()), DynamicsConfig(), state,
+        _solver(kind, dt, 10.0), backend=backend,
+        resultsformat=ResultsFormat(N=1, satellite_position=True, satellite_velocity=True, thruster_force=True,
+                                    AOCS_force=True, total_force=True, gravity_force=True, **options))
+    return _fields(result)
+
+
+@pytest.mark.parametrize("kind", COUPLED)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_thruster_force_follows_the_state_machine(backend: str, kind: str) -> None:
+    dt = 1.0
+    out = _burn_run(backend, kind, dt=dt, thruster_enabled=True)
+    t = out["t"]
+    firing = out["thruster_enabled"][:, 0]
+    assert set(np.unique(firing)) == {0.0, 1.0} and 3 <= firing.sum() <= 5
+    axis_i = np.array([_dcm(q).T @ [0.0, 0.0, 1.0] for q in out["satellite_attitude"]])
+    np.testing.assert_allclose(out["thruster_force"], 0.5 * firing[:, None] * axis_i, rtol=1e-12, atol=1e-20)
+    np.testing.assert_array_equal(out["AOCS_force"], out["thruster_force"])
+    np.testing.assert_array_equal(out["total_force"], out["gravity_force"] + out["thruster_force"])
+    # The flag of row k acts over the step that starts there: the velocity
+    # change over each step, less gravity (trapezoid), is the thrust of row k.
+    gravity = out["gravity_force"] / MASS
+    kick = np.diff(out["satellite_velocity"], axis=0) / dt - 0.5 * (gravity[:-1] + gravity[1:])
+    mean_axis = 0.5 * (axis_i[:-1] + axis_i[1:])
+    np.testing.assert_allclose(kick, firing[:-1, None] * 0.5 / MASS * mean_axis, rtol=0, atol=2e-5)
+    assert t.size == 11
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_thruster_log_is_dropped_unless_requested_and_static_without_a_state_machine(backend: str) -> None:
+    assert "thruster_enabled" not in _burn_run(backend, "coupled_rk4")
+    satellite = Satellite(_geometry(False), ADCSSubsystem(thrusters=[_thruster(), _thruster(enabled=False)], N=1))
+    state = State(AttitudeState(IDENTITY, (0.0, 0.0, 0.0)), _orbit())
+    result = simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
+                      _solver("coupled_rk4", 1.0, 3.0), backend=backend,
+                      resultsformat=ResultsFormat(N=1, thruster_enabled=True, thruster_force=True))
+    out = _fields(result)
+    np.testing.assert_array_equal(out["thruster_enabled"], np.tile([1.0, 0.0], (4, 1)))
+    position, direction, thrust, bias = THRUSTER
+    # The disabled thruster adds nothing; the enabled one is off-centre, so the body turns.
+    expected = np.array([_dcm(q).T @ ((thrust + bias) * direction) for q in out["satellite_attitude"]])
+    np.testing.assert_allclose(out["thruster_force"], expected, rtol=1e-12)
+    assert np.abs(out["satellite_rate"][-1]).max() > 0.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_split_solver_reports_the_thruster_torque_and_no_thruster_force(backend: str) -> None:
+    """With ``ignore_thruster_force=True`` the thrust turns the body and leaves the orbit alone."""
+    dt = 0.5
+    satellite = Satellite(_geometry(False), ADCSSubsystem(thrusters=[_thruster()], N=1))
+    state = State(AttitudeState((0.9, 0.1, -0.3, 0.2), (0.02, -0.03, 0.01)), _orbit())
+    names = ("thruster_force", "thruster_torque", "AOCS_force", "AOCS_torque", "total_force", "total_torque",
+             "gravity_force", "environmental_force", "gravity_gradient_torque", "satellite_position",
+             "satellite_velocity")
+    with pytest.warns(UserWarning):
+        result = simulate(satellite, Environment(planetary_body=Earth()),
+                          DynamicsConfig(torques=[StaticGravityGradientModel(satellite.geometry)]), state,
+                          _solver("split", dt, 10.0, ignore_thruster_force=True), backend=backend,
+                          resultsformat=ResultsFormat(N=1, **{name: True for name in names}))
+    out = _fields(result)
+    position, direction, thrust, bias = THRUSTER
+    force_b = (thrust + bias) * direction
+    np.testing.assert_array_equal(out["thruster_force"], 0.0)
+    np.testing.assert_array_equal(out["AOCS_force"], 0.0)
+    r = out["satellite_position"]
+    central = -MU * MASS * r / np.linalg.norm(r, axis=1, keepdims=True) ** 3
+    np.testing.assert_allclose(out["total_force"], central, rtol=1e-13)
+    np.testing.assert_allclose(out["thruster_torque"], np.tile(np.cross(position, force_b), (r.shape[0], 1)),
+                               rtol=1e-12, atol=1e-20)
+    np.testing.assert_array_equal(out["total_torque"], out["gravity_gradient_torque"] + out["thruster_torque"])
+    # The Keplerian orbit feels gravity only; the attitude feels the thruster torque.
+    inner = slice(1, -1)
+    acceleration = (out["satellite_velocity"][2:] - out["satellite_velocity"][:-2]) / (2 * dt)
+    np.testing.assert_allclose(acceleration, out["total_force"][inner] / MASS, rtol=0, atol=2e-6)
+    rate = out["satellite_rate"]
+    euler = (rate[2:] - rate[:-2]) / (2 * dt) @ INERTIA.T + np.cross(rate[inner], rate[inner] @ INERTIA.T)
+    np.testing.assert_allclose(euler, out["total_torque"][inner], rtol=0, atol=2e-8)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_magnetorquer_torque_without_a_magnetic_model_raises_before_integrating(backend: str) -> None:
+    mtqs = [Magnetorquer((0.0, 0.0, 0.0), tuple(axis), 0.5) for axis in np.eye(3)]
+    satellite = Satellite(_geometry(False), ADCSSubsystem(sensors=[_magnetometer()], magnetorquers=mtqs,
+                                                          controller=BDot(1e4), N=1))
+    state = State(AttitudeState(IDENTITY, (0.01, 0.0, 0.0)), _orbit())
+    # A year of 0.1 s steps: this returns at once only if it raises before the run.
+    with pytest.raises(ValueError, match="magnetic model"):
+        simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
+                 _solver("coupled_rk4", 0.1, 3.2e7), backend=backend,
+                 resultsformat=ResultsFormat(N=1, total_torque=True))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_totals_include_each_satellites_actuators(backend: str) -> None:
+    mtqs = [Magnetorquer((0.0, 0.0, 0.0), tuple(axis), 0.5) for axis in MTQ_AXES]
+    satellite = Satellite(_geometry(False), ADCSSubsystem(sensors=[_magnetometer()], magnetorquers=mtqs,
+                                                          thrusters=[_thruster()], controller=BDot(1e4), N=1))
+    r0 = RADIUS + 400e3
+    speed = np.sqrt(MU / r0)
+    states = [
+        State(AttitudeState((0.98, 0.1, -0.1, 0.1), (0.03, -0.02, 0.04)), _orbit()),
+        State(AttitudeState(IDENTITY, (-0.02, 0.03, 0.01)),
+              OrbitalState.from_cartesian((0.0, r0, 0.0), (-speed, 0.0, 0.0), EPOCH)),
+    ]
+    names = ("magnetorquer_torque", "thruster_torque", "thruster_force", "AOCS_torque", "AOCS_force",
+             "total_torque", "total_force", "environmental_torque", "environmental_force", "gravity_force",
+             "magnetic_field", "commanded_magnetic_dipole", "satellite_position")
+    result = simulate_constellation(
+        satellite, Environment(planetary_body=Earth(), magnetic_field=IGRF14()), DynamicsConfig(), states,
+        _solver("coupled_rk4", 0.5, 5.0), backend=backend,
+        resultsformat=ResultsFormat(N=1, **{name: True for name in names}))
+    position, direction, thrust, bias = THRUSTER
+    force_b = (thrust + bias) * direction
+    torques = []
+    for sat in result.satellites.values():
+        out = sat.fields
+        dcms = np.array([_dcm(q) for q in out["satellite_attitude"]])
+        field_b = np.einsum("kij,kj->ki", dcms, out["magnetic_field"])
+        mtq = np.cross(out["commanded_magnetic_dipole"] @ MTQ_AXES, field_b)
+        assert np.all(np.linalg.norm(mtq[1:], axis=1) > 0.0)
+        np.testing.assert_allclose(out["magnetorquer_torque"], mtq, rtol=1e-9, atol=1e-20)
+        np.testing.assert_allclose(out["total_torque"], mtq + np.cross(position, force_b), rtol=1e-9, atol=1e-20)
+        np.testing.assert_allclose(out["thruster_force"], np.einsum("kji,j->ki", dcms, force_b), rtol=1e-12)
+        np.testing.assert_array_equal(out["total_force"], out["gravity_force"] + out["thruster_force"])
+        torques.append(out["magnetorquer_torque"])
+    assert not np.array_equal(torques[0], torques[1])

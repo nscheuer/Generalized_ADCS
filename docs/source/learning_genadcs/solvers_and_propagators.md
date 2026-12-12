@@ -87,7 +87,9 @@ backend: Rust  (Python times include Numba compilation on the first run)
 - Thrusters used for attitude control can run on the split path with
   `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`:
   their torque acts on the attitude, their net force is not applied to the
-  orbit, and `simulate()` emits one `ThrusterForceIgnoredWarning`.
+  orbit, and `simulate()` emits one `ThrusterForceIgnoredWarning`. The recorded
+  `thruster_force` and `AOCS_force` are then zero, and `thruster_torque` holds
+  the torque.
 - A `CoupledSolver` can be passed to `simulate()` directly, or wrapped as
   `Solver(coupled=...)`.
 

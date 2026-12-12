@@ -10,7 +10,11 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
@@ -93,6 +97,10 @@ def simulate_constellation(
 
         dt = float(coupled_solver.propagator.dt)
         tf = float(coupled_solver.tf)
+        # The AOCS force and torque fields are rebuilt from the actuator logs.
+        requested_format = resultsformat
+        for sat in sat_list:
+            resultsformat = with_actuator_logs(resultsformat, sat, environment, "Rust")
         ctrl_log_flags = 0
         for attr, bit in (
             ("goal_attitude", 1),
@@ -104,6 +112,7 @@ def simulate_constellation(
             ("commanded_wheel_torque", 64),
             ("commanded_magnetic_dipole", 128),
             ("mode_transitions", 256),
+            ("thruster_enabled", 512),
         ):
             if getattr(resultsformat, attr, False):
                 ctrl_log_flags |= bit
@@ -178,11 +187,14 @@ def simulate_constellation(
             )
             sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 
-        return SimulationResult(
-            epoch_jd=epoch_jd,
-            N=resultsformat.N,
-            backend="Rust",
-            satellites=sat_results,
+        return drop_unrequested_fields(
+            SimulationResult(
+                epoch_jd=epoch_jd,
+                N=resultsformat.N,
+                backend="Rust",
+                satellites=sat_results,
+            ),
+            requested_format,
         )
 
     # Fallback for adaptive DOP853 or split Solver
