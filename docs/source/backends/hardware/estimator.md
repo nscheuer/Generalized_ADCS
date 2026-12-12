@@ -34,7 +34,7 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 
 Both also serve offline as warm starts: `AttitudeQUEST.resolve(bodies, references)` and `AttitudeTRIAD.resolve(b1, b2, r1, r2)` return a scalar-first quaternion that initializes a recursive filter such as `AttitudeMEKF`.
 
-Estimators selected per state machine mode hot-swap like controllers: when the active mode changes, the next sensor tick preserves the live attitude and rate (warm-starting the new estimator) while loading the new estimator's covariance and process noise; pass `ADCSMode(..., reset_estimator=True)` to cold-reset the state instead. A mode without an estimator (when the subsystem has none) records NaN estimates, and the next estimator warm-starts from the attitude and rate held through it. All estimators in one runtime table must share a covariance size, so the 7×7 EKF and the augmented states cannot mix with the six-state filters and the determinations.
+Estimators selected per state machine mode switch on the sensor tick on which the mode changes, in all three backends: the state machines step first, then the new estimator is loaded, updated with that tick's readings, and handed to the controller. It starts from its own prior, and the live estimate is carried into it through the named blocks below (see *Handing an estimate between estimators*): blocks both estimators have carry their means and covariance, with cross terms; blocks only the new one has (a sensor bias, say) start at its prior; the rest are dropped; the 7×7 EKF covariance converts at the mean. A block whose covariance is not finite, as the attitude block on a QUEST or TRIAD tick without a solution, keeps the new estimator's prior covariance; its mean still carries. QUEST and TRIAD have no rate covariance, so the rate block also keeps the new estimator's prior when leaving them (the rate itself carries). Entering QUEST or TRIAD carries the attitude and rate only: they write their own attitude covariance each tick. `ADCSMode(..., reset_estimator=True)` takes the new estimator's prior instead, also when the mode keeps the same estimator. A mode without an estimator (when the subsystem has none) records NaN estimates and holds the attitude and rate; the next estimator starts from them with its own prior covariance. Plain and augmented estimators, and the EKF, can share one state machine; augmented estimators in one run must share one augmented layout (the same estimated blocks and sensor biases). The recorded `estimated_covariance` is as wide as the largest covariance of the run: a smaller one fills its first $n^2$ entries (row-major) and leaves NaN after them, and the augmented fields are NaN while a plain filter runs.
 
 References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control* 4(1):70–77, 1981; G. Wahba, "A Least Squares Estimate of Satellite Attitude," *SIAM Review* 7(3):409, 1965; H. D. Black, "A Passive System for Determining the Attitude of a Satellite," *AIAA Journal* 2(7):1350–1351, 1964.
 
@@ -150,6 +150,14 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. cpp:class:: AugmentedAttitudeSRUKF
 
    Augmented square-root UKF with optional sensor bias, inertia, residual dipole and external torque states.
+
+.. cpp:class:: AttitudeEstimate
+
+   Quaternion, named blocks, block means and joint covariance handed between estimators.
+
+.. cpp:class:: EstimateHandoffReport
+
+   Block names copied, kept and dropped by ``import_estimate``.
 ```
 
 :::
@@ -203,11 +211,83 @@ References: M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from 
 .. describe:: struct AugmentedAttitudeSRUKF
 
    Augmented square-root UKF with optional sensor bias, inertia, residual dipole and external torque states.
+
+.. describe:: struct AttitudeEstimate
+
+   Quaternion, named blocks, block means and joint covariance handed between estimators.
+
+.. describe:: struct EstimateHandoffReport
+
+   Block names copied, kept and dropped by ``import_estimate``.
 ```
 
 :::
 
 ::::
+
+## Handing an estimate between estimators
+
+Every estimator can export its estimate to an `AttitudeEstimate` and start a
+copy of itself from one. This lets you switch filters, or reset one, without
+losing the mean and covariance. The format is the same in all three backends.
+
+An `AttitudeEstimate` holds a quaternion (scalar-first Hamilton, inertial to
+body) and an ordered list of named blocks, their means, and one joint
+covariance over all blocks, including cross terms.
+
+| Block | Size | Meaning |
+|---|---|---|
+| `attitude` | 3 | Attitude error. Its mean is always zero; the quaternion carries the attitude. |
+| `rate` | 3 | Body rate [rad/s] |
+| `sensor_bias:<i>` | sensor bias width | Bias of sensor `i`, its position in `ADCSSubsystem.sensors` |
+| `inertia` | 6 | $[J_{xx}, J_{yy}, J_{zz}, J_{xy}, J_{xz}, J_{yz}]$ [kg m²] |
+| `residual_dipole` | 3 | Body residual dipole [A m²] |
+| `external_torque` | 3 | Body external torque [N m] |
+
+The attitude error $\delta\boldsymbol{\theta}$ is the left (body-frame)
+rotation vector of the multiplicative EKF (F. L. Markley, "Attitude Error
+Representations for Kalman Filtering," JGCD 26(2), 2003,
+[doi:10.2514/2.5048](https://doi.org/10.2514/2.5048); see
+{doc}`../../contributing/citations`):
+
+$$\mathbf{q}_\text{true} = \operatorname{Exp}(\delta\boldsymbol{\theta}) \otimes \hat{\mathbf{q}}, \qquad
+\operatorname{Exp}(\mathbf{v}) = \begin{bmatrix} \cos(\lVert\mathbf{v}\rVert/2) \\ \sin(\lVert\mathbf{v}\rVert/2)\,\mathbf{v}/\lVert\mathbf{v}\rVert \end{bmatrix}.$$
+
+The MEKF, UKF and SRUKF filters already use this error. `AttitudeEKF` keeps the
+full quaternion with a 7×7 covariance and converts at the mean with
+
+$$\mathbf{J}(\mathbf{q}) = 2\begin{bmatrix} -\mathbf{q}_v & q_0\mathbf{I} + [\mathbf{q}_v]_\times \end{bmatrix}\ \text{(export)}, \qquad
+\mathbf{G}(\mathbf{q}) = \tfrac{1}{2}\begin{bmatrix} -\mathbf{q}_v^\mathsf{T} \\ q_0\mathbf{I} - [\mathbf{q}_v]_\times \end{bmatrix}\ \text{(import)},$$
+
+with $\mathbf{J}\mathbf{G} = \mathbf{I}$. An EKF covariance that is not tangent to the
+unit sphere loses its radial part on export; every EKF step removes it anyway.
+
+`import_estimate` follows three rules:
+
+- blocks that both the estimate and the target have are copied, with their cross-covariance;
+- blocks only the target has keep the target's own mean and covariance, with zero cross-covariance to the copied blocks;
+- blocks only the estimate has are dropped.
+
+It returns a new estimator with the same settings (noise PSDs, UKF parameters,
+diagnostics) and a report of the copied, kept and dropped block names. A
+`sensor_bias` block whose width differs from the target's raises `ValueError`.
+Augmented filters that estimate sensor biases need `sensors` (a sensor list or
+the `ADCSSubsystem`) to name their bias blocks.
+
+```python
+estimate = mekf.export_estimate()
+ukf, report = AttitudeSequentialUKF(q0, w0, P0, 1e-6).import_estimate(estimate)
+aug, report = augmented.import_estimate(estimate, sensors=adcs)  # report.kept lists the bias blocks
+```
+
+The compiled loops use the same rules on their runtime state: the Numba
+kernels `export_estimate_arrays` and `import_estimate_arrays` in Python, the
+`export_estimate`/`import_estimate` overloads on `State` and `AugmentedState`
+in C++, and the `EstimateHandoff` trait in Rust. A mode switch in a simulation
+goes through `carry_estimate_arrays` (Python), `carry_estimate` (C++ and
+Rust), which apply them directly from the live state of one filter to the
+prior of the next and leave non-finite blocks at the prior. Process noise is
+not part of the estimate: the target keeps its own.
 
 <!-- Python module pages: generated start -->
 
@@ -227,6 +307,7 @@ Augmented Attitude SRUKF <../python_reference/hardware/ADCS_subsystem/estimator/
 Augmented Attitude UKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf>
 Base <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/base>
 Direction Updates <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/direction_updates>
+Handoff <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/handoff>
 Runtime <../python_reference/hardware/ADCS_subsystem/estimator/runtime>
 ```
 
