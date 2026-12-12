@@ -1,4 +1,4 @@
-"""Model selection rules of ``simulate()`` on every backend.
+"""Model selection and requested-field rules of ``simulate()`` on every backend.
 
 - ``dynamics.forces`` and ``dynamics.torques`` take one instance per model
   type. Constant torques and body-fixed forces are the exception: they sum.
@@ -6,11 +6,14 @@
   is the two-body one.
 - A model built from another geometry, inertia or mass is refused.
 - A subclass of a built-in model is refused.
+- A requested result field that cannot be recorded raises before the
+  integration starts.
 
 Expected values are closed forms computed in the tests.
 """
 
 import math
+import time
 import warnings
 from typing import Any
 
@@ -250,3 +253,48 @@ def test_subclass_of_a_builtin_torque_model_is_rejected(backend: str, kind: str)
 def test_subclass_of_a_builtin_force_model_is_rejected(backend: str) -> None:
     with pytest.raises(TypeError, match="unsupported"):
         _run(backend, DynamicsConfig(forces=[_RenamedZonal(GEOMETRY, ENVIRONMENT)]))
+
+
+# --- requested fields are checked before the integration ------------------------
+
+MISSING = {
+    "magnetic_field": "magnetic_field requires an environment magnetic model",
+    "relative_sun_vector": "Sun diagnostics require an ephemeris",
+    "eclipse_state": "Sun diagnostics require an ephemeris",
+    "atmospheric_density": "atmospheric diagnostics require an atmosphere",
+    "relative_atmospheric_velocity": "atmospheric diagnostics require an atmosphere",
+    "estimated_attitude": "estimated_attitude requires an estimator",
+    "kalman_gain": "kalman_gain requires an estimator",
+    "expected_reading_missing": "expected_reading_missing requires an estimator",
+    "estimated_position": "estimated_position requires an estimator",
+    "estimated_inertia": "estimated_inertia requires an augmented estimator with estimate_inertia=True",
+    "obc_mode": "obc_mode requires an OBCSubsystem with a state_machine",
+    "adcs_mode": "adcs_mode requires an ADCS or OBC state_machine",
+    "adcs_goal": "adcs_goal requires an ADCS or OBC state_machine",
+}
+# Ten million one-second steps take from half a minute (Rust) to several
+# minutes (Python) to integrate; the check must answer long before that.
+LONG_TF_S = 1.0e7
+FAIL_FAST_S = 10.0
+
+
+@pytest.mark.parametrize("field", MISSING)
+@pytest.mark.parametrize("kind", ("rk4", "split"))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unavailable_field_raises_before_integrating(backend: str, kind: str, field: str) -> None:
+    resultsformat = ResultsFormat(N=1_000_000, **{field: True})
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match=MISSING[field]):
+        _run(backend, DynamicsConfig(), kind, environment=Environment(), tf=LONG_TF_S,
+             resultsformat=resultsformat)
+    assert time.perf_counter() - start < FAIL_FAST_S
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_duplicate_models_raise_before_integrating(backend: str) -> None:
+    dipoles = [StaticResidualDipoleModel([0.1, 0.0, 0.0]), StaticResidualDipoleModel([0.0, 0.1, 0.0])]
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="at most one StaticResidualDipoleModel"):
+        _run(backend, DynamicsConfig(torques=dipoles), tf=LONG_TF_S,
+             resultsformat=ResultsFormat(N=1_000_000, magnetic_torque=True))
+    assert time.perf_counter() - start < FAIL_FAST_S

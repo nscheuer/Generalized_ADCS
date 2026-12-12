@@ -8,7 +8,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 from GenADCS.backends.shared.simulationresult import SimulationResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
 
@@ -133,6 +133,8 @@ def simulate(
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     seed = int(validate_seed(seed))
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     sensor_every = (
         satellite.adcs.N

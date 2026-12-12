@@ -10,7 +10,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
@@ -212,6 +212,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         raise ValueError("seed must be an unsigned 64-bit integer")
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
 
     is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"
     separate = is_solver and getattr(solver, "coupled", None) is None

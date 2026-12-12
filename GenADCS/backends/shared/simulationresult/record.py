@@ -16,6 +16,75 @@ _DRAG_FORCE_MODELS = ("ProjectedAreaDragForceModel", "SentmanDragForceModel")
 _DRAG_TORQUE_MODELS = ("ProjectedAreaDragTorqueModel", "SentmanDragTorqueModel")
 
 
+_ORBIT_ESTIMATE_FIELDS = ("estimated_position", "estimated_velocity", "estimated_orbit_covariance")
+_ESTIMATE_FIELDS = frozenset({
+    "estimated_attitude", "estimated_rate", "estimated_covariance",
+    "estimated_attitude_covariance", "estimated_rate_covariance",
+    "estimated_sensor_biases", "estimated_inertia",
+    "estimated_residual_dipole", "estimated_external_torque",
+    "expected_reading_missing", *_ORBIT_ESTIMATE_FIELDS,
+    "measurement_innovation", "measurement_innovation_covariance",
+    "normalized_innovation_squared", "normalized_estimation_error_squared",
+    "measurement_residual", "kalman_gain",
+})
+_AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
+                     "estimated_inertia": "estimate_inertia=True",
+                     "estimated_residual_dipole": "estimate_residual_dipole=True",
+                     "estimated_external_torque": "estimate_external_torque=True"}
+_SUN_FIELDS = frozenset({"relative_sun_vector", "eclipse_state"})
+_ATMOSPHERE_FIELDS = frozenset({"atmospheric_density", "relative_atmospheric_velocity"})
+
+
+def _estimator_error(name: str) -> ValueError:
+    if name in _AUGMENTED_BLOCKS:
+        return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
+    return ValueError(f"{name} requires an estimator")
+
+
+def check_requested_fields(
+    format: Any, satellite: Any, environment: Any, dynamics: Any, *, hardware: bool = True
+) -> None:
+    """Raise for a requested field that this configuration cannot record.
+
+    ``simulate`` calls this before integrating, so a missing model, estimator
+    or state machine is reported at once and not after the whole run. The
+    messages are those ``record_samples`` and ``simulate`` gave afterwards.
+    ``format`` may be ``None`` (the default fields). Fields listed in an
+    estimator's ``record`` count as requested.
+
+    ``hardware=False`` skips the estimator and state-machine checks. The
+    constellation entry points use it because they share one format between
+    satellites with different hardware.
+    """
+    requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
+    adcs = getattr(satellite, "adcs", None)
+    estimator = getattr(adcs, "estimator", None)
+    orbit_estimator = getattr(adcs, "orbit_estimator", None)
+    if hardware:
+        for source in (estimator, orbit_estimator):
+            requested |= set(getattr(source, "record", None) or ())
+        for name in RESULT_FIELDS:
+            if name not in requested or name not in _ESTIMATE_FIELDS:
+                continue
+            needed = orbit_estimator if name in _ORBIT_ESTIMATE_FIELDS else estimator
+            if needed is None:
+                raise _estimator_error(name)
+        obc = getattr(satellite, "obc", None)
+        obc_machine = getattr(obc, "state_machine", None)
+        if "obc_mode" in requested and obc_machine is None:
+            raise ValueError("obc_mode requires an OBCSubsystem with a state_machine")
+        for name in ("adcs_mode", "adcs_goal"):
+            if name in requested and obc_machine is None and getattr(adcs, "state_machine", None) is None:
+                raise ValueError(f"{name} requires an ADCS or OBC state_machine")
+    if requested & _SUN_FIELDS and getattr(environment, "ephemeris", None) is None:
+        raise ValueError("Sun diagnostics require an ephemeris")
+    if requested & _ATMOSPHERE_FIELDS and getattr(environment, "atmosphere", None) is None:
+        raise ValueError("atmospheric diagnostics require an atmosphere")
+    if "magnetic_field" in requested and getattr(environment, "magnetic_field", None) is None:
+        raise ValueError("magnetic_field requires an environment magnetic model")
+    check_single_models(dynamics)
+
+
 def check_single_models(dynamics: Any) -> None:
     """Raise ``ValueError`` if a model type appears twice in ``dynamics``.
 
@@ -66,26 +135,10 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-    estimate_fields = {"estimated_attitude", "estimated_rate", "estimated_covariance",
-                       "estimated_attitude_covariance", "estimated_rate_covariance",
-                       "estimated_sensor_biases", "estimated_inertia",
-                       "estimated_residual_dipole", "estimated_external_torque",
-                       "expected_reading_missing",
-                       "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
-                       "measurement_innovation", "measurement_innovation_covariance",
-                       "normalized_innovation_squared", "normalized_estimation_error_squared",
-                       "measurement_residual", "kalman_gain"}
-    augmented_blocks = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
-                        "estimated_inertia": "estimate_inertia=True",
-                        "estimated_residual_dipole": "estimate_residual_dipole=True",
-                        "estimated_external_torque": "estimate_external_torque=True"}
+    estimate_fields = _ESTIMATE_FIELDS
     for name in requested & estimate_fields:
         if sensor_samples is None or name not in sensor_samples:
-            if name in augmented_blocks:
-                raise ValueError(
-                    f"{name} requires an augmented estimator with {augmented_blocks[name]}"
-                )
-            raise ValueError(f"{name} requires an estimator")
+            raise _estimator_error(name)
         fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
     requested -= estimate_fields
     for name in (
@@ -124,8 +177,8 @@ def record_samples(
         mu = float(body.gravitational_parameter)
         radius = float(body.reference_radius)
         output = {name: [] for name in diagnostics}
-        sun_fields = {"relative_sun_vector", "eclipse_state"}
-        atmosphere_fields = {"atmospheric_density", "relative_atmospheric_velocity"}
+        sun_fields = _SUN_FIELDS
+        atmosphere_fields = _ATMOSPHERE_FIELDS
         zonal_fields = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force")
         force_fields = {"gravity_force", *zonal_fields, "lunisolar_force", "aerodynamic_force", "solar_radiation_force", "body_fixed_force", "total_force"}
         torque_fields = {"gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
