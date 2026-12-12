@@ -83,7 +83,12 @@ inline double innovation_nis(const Eigen::Ref<const Eigen::MatrixXd> &s,
   const auto x = innovation_solve(s, residual);
   if (!x)
     return std::numeric_limits<double>::quiet_NaN();
-  return residual.dot(x->col(0));
+  // Plain loop: Eigen's packet dot on a 1- or 2-element residual trips GCC's
+  // -Warray-bounds once inlined (a false positive, fatal under -Werror).
+  double nis = 0.0;
+  for (Eigen::Index i = 0; i < residual.size(); ++i)
+    nis += residual[i] * (*x)(i, 0);
+  return nis;
 }
 
 // Shared test for S = s_z s_z^T given its lower-triangular factor s_z:
