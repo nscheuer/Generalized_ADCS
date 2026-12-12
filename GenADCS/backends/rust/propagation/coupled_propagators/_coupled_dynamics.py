@@ -97,6 +97,12 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("dynamics.forces may contain at most one drag force model")
     if sum(type(m).__name__ in _DRAG_TORQUE_NAMES for m in torques)>1:
         raise ValueError("dynamics.torques may contain at most one drag torque model")
+    # The native kernels apply one instance of each model type, so a second
+    # one would be dropped. Constant torques and body-fixed forces are summed.
+    for label,models,single_names in (("forces",forces,_SINGLE_FORCE_NAMES),("torques",torques,_SINGLE_TORQUE_NAMES)):
+        for name in single_names:
+            if sum(type(m).__name__==name for m in models)>1:
+                raise ValueError(f"dynamics.{label} may contain at most one {name}")
     df=next((m for m in forces if type(m).__name__ in _DRAG_FORCE_NAMES),None)
     dt=next((m for m in torques if type(m).__name__ in _DRAG_TORQUE_NAMES),None)
     if (df is not None or dt is not None) and environment.atmosphere is None:
@@ -169,6 +175,8 @@ def _prepare(satellite, environment, dynamics):
     )
 
 
+_SINGLE_FORCE_NAMES=("ZonalForceModel","LunisolarForceModel","ProjectedAreaSRPForceModel")
+_SINGLE_TORQUE_NAMES=("StaticGravityGradientModel","StaticResidualDipoleModel","ProjectedAreaSRPTorqueModel")
 _DRAG_FORCE_NAMES=("ProjectedAreaDragForceModel","SentmanDragForceModel")
 _DRAG_TORQUE_NAMES=("ProjectedAreaDragTorqueModel","SentmanDragTorqueModel")
 

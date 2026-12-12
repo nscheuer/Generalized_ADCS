@@ -1,0 +1,152 @@
+"""Model selection rules of ``simulate()`` on every backend.
+
+- ``dynamics.forces`` and ``dynamics.torques`` take one instance per model
+  type. Constant torques and body-fixed forces are the exception: they sum.
+
+Expected values are closed forms computed in the tests.
+"""
+
+import math
+from typing import Any
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    DE421,
+    IGRF14,
+    NRLMSISE00,
+    AttitudeSolver,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DynamicsConfig,
+    Environment,
+    KeplerianOrbitalPropagator,
+    OrbitalSolver,
+    OrbitalState,
+    ResultsFormat,
+    RK4AttitudePropagator,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import (
+    ConstantTorqueModel,
+    LunisolarForceModel,
+    ProjectedAreaDragForceModel,
+    ProjectedAreaDragTorqueModel,
+    ProjectedAreaSRPForceModel,
+    ProjectedAreaSRPTorqueModel,
+    StaticGravityGradientModel,
+    StaticResidualDipoleModel,
+    ZonalForceModel,
+)
+from GenADCS.backends.python.hardware.satellite_geometry import SatellitePanel
+from GenADCS.backends.shared.simulationresult.record import record_samples
+
+BACKENDS = ("Python", "C", "Rust")
+SOLVERS = ("rk4", "dop853", "split")
+EPOCH_JD = 2_461_000.5
+RADIUS_M = 6_778_137.0
+INCLINATION_RAD = math.radians(51.6)
+ENVIRONMENT = Environment(atmosphere=NRLMSISE00(), ephemeris=DE421(), magnetic_field=IGRF14())
+
+
+def _geometry(width: float = 0.1, mass: float = 4.0, inertia: Any = (0.03, 0.035, 0.02)) -> SatelliteGeometry:
+    h = math.pi / 2
+    faces = [((0.05, 0, 0), (0, h, 0), (width, 0.2)), ((0, 0.05, 0), (-h, 0, 0), (0.1, 0.2)),
+             ((0.0, 0.3, 0.1), (0.3, 0.2, 0.1), (0.3, 0.1))]
+    return SatelliteGeometry(mass=mass, inertia=np.diag(inertia),
+                             panels=[SatellitePanel(p, o, d) for p, o, d in faces])
+
+
+GEOMETRY = _geometry()
+
+
+def _state(rate: Any = (0.01, -0.02, 0.03)) -> State:
+    speed = math.sqrt(Environment().planetary_body.gravitational_parameter / RADIUS_M)
+    return State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], rate),
+        OrbitalState.from_cartesian(
+            [RADIUS_M, 0.0, 0.0],
+            [0.0, speed * math.cos(INCLINATION_RAD), speed * math.sin(INCLINATION_RAD)],
+            EPOCH_JD,
+        ),
+    )
+
+
+def _solver(kind: str, tf: float = 20.0, dt: float = 1.0) -> Any:
+    if kind == "dop853":
+        return CoupledSolver(CoupledDOP853Propagator(dt, rtol=1e-10, atol=1e-12), tf=tf, progress=False)
+    if kind == "split":
+        return Solver(orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt)),
+                      attitude=AttitudeSolver(RK4AttitudePropagator(dt)), tf=tf, progress=False)
+    return CoupledSolver(CoupledRK4Propagator(dt), tf=tf, progress=False)
+
+
+def _run(backend: str, dynamics: DynamicsConfig, kind: str = "rk4", *, environment: Environment = ENVIRONMENT,
+         geometry: SatelliteGeometry = GEOMETRY, state: State | None = None, tf: float = 20.0,
+         resultsformat: ResultsFormat | None = None) -> Any:
+    result = simulate(Satellite(geometry), environment, dynamics, state or _state(), _solver(kind, tf),
+                      backend=backend, resultsformat=resultsformat)
+    return result.satellites["sat_000"]
+
+
+# --- one instance per model type ---------------------------------------------
+
+DUPLICATES = {
+    "ZonalForceModel": ("forces", lambda: ZonalForceModel(GEOMETRY, ENVIRONMENT)),
+    "LunisolarForceModel": ("forces", lambda: LunisolarForceModel(GEOMETRY, ENVIRONMENT.ephemeris)),
+    "ProjectedAreaSRPForceModel": ("forces", lambda: ProjectedAreaSRPForceModel(GEOMETRY)),
+    "StaticGravityGradientModel": ("torques", lambda: StaticGravityGradientModel(GEOMETRY)),
+    "ProjectedAreaSRPTorqueModel": ("torques", lambda: ProjectedAreaSRPTorqueModel(GEOMETRY)),
+    "StaticResidualDipoleModel": ("torques", lambda: StaticResidualDipoleModel([0.1, 0.0, 0.0])),
+}
+
+
+@pytest.mark.parametrize("name", DUPLICATES)
+@pytest.mark.parametrize("kind", SOLVERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_models_of_one_type_are_rejected(backend: str, kind: str, name: str) -> None:
+    label, build = DUPLICATES[name]
+    if kind == "split" and label == "forces":
+        pytest.skip("the split solver takes no orbit forces")
+    dynamics = DynamicsConfig(**{label: [build(), build()]})
+    with pytest.raises(ValueError, match=f"dynamics.{label} may contain at most one {name}"):
+        _run(backend, dynamics, kind)
+    # One instance is still accepted.
+    _run(backend, DynamicsConfig(**{label: [build()]}), kind, tf=2.0)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_drag_models_are_rejected_like_two_of_any_other_type(backend: str) -> None:
+    with pytest.raises(ValueError, match="dynamics.forces may contain at most one drag force model"):
+        _run(backend, DynamicsConfig(forces=[ProjectedAreaDragForceModel(GEOMETRY)] * 2))
+    with pytest.raises(ValueError, match="dynamics.torques may contain at most one drag torque model"):
+        _run(backend, DynamicsConfig(torques=[ProjectedAreaDragTorqueModel(GEOMETRY)] * 2))
+
+
+@pytest.mark.parametrize("kind", SOLVERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constant_torques_still_sum(backend: str, kind: str) -> None:
+    # Spherical inertia J and zero initial rate: omega(t) = (tau_1 + tau_2) t / J.
+    inertia = 0.05
+    first, second = np.array([2e-5, 0.0, -1e-5]), np.array([0.0, 3e-5, 4e-5])
+    sat = _run(backend, DynamicsConfig(torques=[ConstantTorqueModel(first), ConstantTorqueModel(second)]), kind,
+               geometry=_geometry(inertia=(inertia,) * 3), state=_state(rate=(0.0, 0.0, 0.0)),
+               resultsformat=ResultsFormat(satellite_rate=True, disturbance_torque=True))
+    expected = np.outer(sat.times_s, (first + second) / inertia)
+    np.testing.assert_allclose(sat.satellite_rate, expected, rtol=1e-9, atol=1e-13)
+    np.testing.assert_allclose(sat.disturbance_torque, np.tile(first + second, (len(sat.times_s), 1)), rtol=1e-14)
+
+
+def test_recorded_diagnostics_reject_two_models_of_one_type() -> None:
+    dipoles = [StaticResidualDipoleModel([0.1, 0.0, 0.0]), StaticResidualDipoleModel([0.0, 0.1, 0.0])]
+    vectors = np.array([[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, RADIUS_M, 0.0, 0.0, 0.0, 7600.0, 0.0]])
+    with pytest.raises(ValueError, match="dynamics.torques may contain at most one StaticResidualDipoleModel"):
+        record_samples(np.zeros(1), vectors, ResultsFormat(magnetic_torque=True), Satellite(GEOMETRY),
+                       ENVIRONMENT, DynamicsConfig(torques=dipoles), EPOCH_JD, "Python", {})

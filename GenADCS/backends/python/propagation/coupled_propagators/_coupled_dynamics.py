@@ -580,6 +580,29 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError("dynamics.forces may contain at most one drag force model")
     if sum(isinstance(m, drag_torque_types) for m in torque_models) > 1:
         raise ValueError("dynamics.torques may contain at most one drag torque model")
+    # The kernels apply one instance of each model type, so a second one
+    # would be dropped. Constant torques and body-fixed forces are summed.
+    for label, models, single_types in (
+        (
+            "forces",
+            force_models,
+            (ZonalForceModel, LunisolarForceModel, ProjectedAreaSRPForceModel),
+        ),
+        (
+            "torques",
+            torque_models,
+            (
+                StaticGravityGradientModel,
+                StaticResidualDipoleModel,
+                ProjectedAreaSRPTorqueModel,
+            ),
+        ),
+    ):
+        for single_type in single_types:
+            if sum(isinstance(m, single_type) for m in models) > 1:
+                raise ValueError(
+                    f"dynamics.{label} may contain at most one {single_type.__name__}"
+                )
     drag_force_model = next(
         (m for m in force_models if isinstance(m, drag_force_types)), None
     )

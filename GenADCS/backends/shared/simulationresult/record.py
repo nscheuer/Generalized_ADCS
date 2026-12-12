@@ -7,6 +7,34 @@ from .satellite_configuration import from_satellite
 from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
 
 
+# Model types that take one instance per list. Constant torques and
+# body-fixed forces are summed instead, and drag is one model of either kind.
+_SINGLE_FORCE_MODELS = ("ZonalForceModel", "LunisolarForceModel", "ProjectedAreaSRPForceModel")
+_SINGLE_TORQUE_MODELS = ("StaticGravityGradientModel", "StaticResidualDipoleModel",
+                         "ProjectedAreaSRPTorqueModel")
+_DRAG_FORCE_MODELS = ("ProjectedAreaDragForceModel", "SentmanDragForceModel")
+_DRAG_TORQUE_MODELS = ("ProjectedAreaDragTorqueModel", "SentmanDragTorqueModel")
+
+
+def check_single_models(dynamics: Any) -> None:
+    """Raise ``ValueError`` if a model type appears twice in ``dynamics``.
+
+    The propagators apply one instance of each type and the diagnostics
+    evaluate one, so a second instance would be dropped. The rule and the
+    messages are those of the backends' ``_prepare``.
+    """
+    for label, single, drag, kind in (
+        ("forces", _SINGLE_FORCE_MODELS, _DRAG_FORCE_MODELS, "force"),
+        ("torques", _SINGLE_TORQUE_MODELS, _DRAG_TORQUE_MODELS, "torque"),
+    ):
+        names = [type(model).__name__ for model in getattr(dynamics, label, ())]
+        if sum(name in drag for name in names) > 1:
+            raise ValueError(f"dynamics.{label} may contain at most one drag {kind} model")
+        for name in single:
+            if names.count(name) > 1:
+                raise ValueError(f"dynamics.{label} may contain at most one {name}")
+
+
 def record_samples(
     times: Any,
     vectors: Any,
@@ -84,6 +112,7 @@ def record_samples(
         from GenADCS.backends.python.environment.atmosphere.atmospheric_model import co_rotating_atmosphere_velocity
         from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
         from GenADCS.backends.python.environment.gravity.j_gravity_model import gravity_acceleration_inertial_m_s2
+        check_single_models(dynamics)
         model_by_name = {type(model).__name__: model for model in dynamics.forces + dynamics.torques}
         # Sentman drag fills the same aerodynamic fields as projected-area drag.
         for kind in ("Force", "Torque"):

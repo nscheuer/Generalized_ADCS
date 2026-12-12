@@ -6,6 +6,8 @@ $$
 \mathbf{F}_{\text{total}} = \sum_{i} \mathbf{F}_i, \qquad \boldsymbol{\tau}_{\text{total}} = \sum_{j} \boldsymbol{\tau}_j
 $$
 
+Each list takes at most one model of each type and at most one drag model (projected-area or Sentman). The propagators apply a single instance of a type, so `simulate` raises `ValueError` for a second one. `ConstantTorqueModel` and `BodyFixedForceModel` are the exception: any number of them is summed.
+
 ## API Reference
 
 ::::{tab-set}
