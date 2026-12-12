@@ -1,4 +1,4 @@
-use crate::{integrate_rk4_native, rk4_vec, Runtime};
+use crate::{integrate_rk4_native, integrate_rk4_observed, rk4_vec, tick_index, Runtime};
 
 fn torque_free_runtime() -> Runtime {
     let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -66,4 +66,67 @@ fn coupled_rk4_step_and_short_integration_advance_attitude_and_orbit() {
     assert!((states[2][0] - 0.055_f64.cos()).abs() < 1e-9);
     assert!((states[2][3] + 0.055_f64.sin()).abs() < 1e-9);
     assert!(states[2][8] > 0.0);
+}
+
+// Expected ticks are integer arithmetic: a schedule that ticks every `every`
+// steps ticks at whole step k exactly when k % every == 0, as tick k / every.
+#[test]
+fn tick_index_follows_the_step_count_past_2_23_ticks() {
+    let dt = 0.1;
+    for every in [1_usize, 3] {
+        // At dt = 0.1 s, tick 10,485,762's time over the tick interval misses a
+        // whole number by more than 1e-9, so the time-based rule skipped it.
+        let tick = 10_485_762_u64;
+        let step = tick as usize * every;
+        let ratio = step as f64 * dt / (dt * every as f64);
+        assert!((ratio - ratio.round()).abs() >= 1e-9);
+        assert_eq!(tick_index(Some(step), every), Some(tick));
+        assert_eq!(
+            tick_index(Some(step + 1), every),
+            (every == 1).then_some(tick + 1)
+        );
+    }
+    let steps = 10_485_000..=10_600_000_usize;
+    let skipped_by_time = steps
+        .clone()
+        .filter(|&k| {
+            let ratio = k as f64 * dt / dt;
+            (ratio - ratio.round()).abs() >= 1e-9
+        })
+        .count();
+    assert!(skipped_by_time > 0);
+    assert!(steps
+        .into_iter()
+        .all(|k| tick_index(Some(k), 1) == Some(k as u64)));
+    assert_eq!(tick_index(Some(0), 4), Some(0));
+    assert_eq!(tick_index(Some(6), 4), None);
+    assert_eq!(tick_index(Some(8), 0), None);
+    assert_eq!(tick_index(None, 1), None);
+}
+
+#[test]
+fn coupled_rk4_observer_gets_the_whole_step_count() {
+    let mut runtime = torque_free_runtime();
+    let initial = vec![
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0,
+    ];
+    let mut seen = Vec::new();
+    integrate_rk4_observed(
+        initial,
+        2_451_545.0,
+        0.25,
+        1.1,
+        &mut runtime,
+        false,
+        500,
+        3,
+        || Ok::<(), ()>(()),
+        |_, _, _, step, _| {
+            seen.push(step);
+            Ok(false)
+        },
+    )
+    .unwrap();
+    // Four whole 0.25 s steps, then a 0.1 s remainder step to tf off the grid.
+    assert_eq!(seen, [Some(0), Some(1), Some(2), Some(3), Some(4), None]);
 }

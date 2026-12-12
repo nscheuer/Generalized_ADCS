@@ -8,7 +8,12 @@ from typing import ClassVar
 import numpy as np
 from numba import njit
 
-from .allocator import ALLOC_L2, Allocator, apply_nullspace_desaturation
+from .allocator import (
+    ALLOC_L2,
+    Allocator,
+    apply_nullspace_desaturation,
+    check_nullspace_sizes,
+)
 
 
 @njit(cache=True)
@@ -20,6 +25,11 @@ def allocate_l2(
     max_torque: np.ndarray,
 ) -> np.ndarray:
     """L2 minimum-norm torque allocation with constraint-aware nullspace desaturation."""
+    if tau_c.size != 3:
+        raise ValueError("tau_c must have 3 entries")
+    if a_pinv.shape[1] != 3:
+        raise ValueError("a_pinv must have 3 columns")
+    check_nullspace_sizes(a_pinv.shape[0], null_proj, u_0, max_torque)
     u_ctrl = a_pinv @ tau_c
     u_null = null_proj @ u_0
     return apply_nullspace_desaturation(u_ctrl, u_null, max_torque)
