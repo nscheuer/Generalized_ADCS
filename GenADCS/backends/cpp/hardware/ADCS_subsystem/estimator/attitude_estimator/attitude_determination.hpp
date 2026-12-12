@@ -39,10 +39,12 @@ public:
 };
 
 void step_determination(int kind, Eigen::Vector4d &q, Eigen::Vector3d &w,
+                        Eigen::MatrixXd &covariance,
                         const Eigen::VectorXd &readings,
                         const std::vector<Sensor> &sensors,
                         const Eigen::Vector3d &mag_ref,
                         const Eigen::Vector3d &sun_ref,
-                        const Eigen::Vector3d &earth_ref);
+                        const Eigen::Vector3d &earth_ref,
+                        const Eigen::VectorXd &weights);
 
 } // namespace omni::hardware::estimator

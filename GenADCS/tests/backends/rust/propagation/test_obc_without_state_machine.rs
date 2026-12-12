@@ -112,7 +112,7 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
         1.0, 0.0, 0.0, 0.0, RATE[0], RATE[1], RATE[2], r, 0.0, 0.0, 0.0, v, 0.0,
     ];
     for t in [0.0, dt_obc] {
-        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true);
+        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true).unwrap();
         ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
         ctx.record(t, &y);
     }

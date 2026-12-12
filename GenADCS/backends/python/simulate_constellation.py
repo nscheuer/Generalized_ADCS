@@ -21,18 +21,22 @@ from .propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
     record_control_row,
-    step_control_and_sm,
+    step_ctrl,
 )
 from .hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
+    prepare_determination_weights,
     prepare_estimator,
     prepare_ukf_params,
     update_augmented_estimator,
     update_estimator,
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    EXPECTED_READING_FLAG,
     SENSOR_NAMES,
     attitude_references,
+    count_missing_expected_readings,
+    expected_reading_width,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
@@ -312,6 +316,7 @@ def simulate_constellation(
         "measurement_residual",
         "kalman_gain",
         "estimated_covariance",
+        "expected_reading_missing",
     )
     estimator_flags = sum(
         1 << i for i, name in enumerate(diagnostic_names) if getattr(resultsformat, name)
@@ -378,6 +383,15 @@ def simulate_constellation(
         ukf_params = prepare_ukf_params(sat.adcs.estimator)
         cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
         estimates = np.full((s_rows, 96 + aug_state.size + cov_extra), np.nan)
+        if estimator_flags & EXPECTED_READING_FLAG:
+            # One more column per fine Sun or Earth sensor, after everything
+            # else, matching the single-satellite propagators.
+            estimates = np.hstack(
+                (
+                    estimates,
+                    np.full((s_rows, expected_reading_width(s_cfg)), np.nan),
+                )
+            )
 
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in sat.adcs.reaction_wheels], dtype=np.float64
@@ -497,6 +511,7 @@ def simulate_constellation(
                     estimator_flags, y[:4], y[4:7], estimates[0, 43:],
                     references=attitude_references(y[7:10], epoch_jd, rt, s_cfg),
                     ukf_params=ukf_params,
+                    weights=prepare_determination_weights(sat.adcs.estimator),
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = est_q
@@ -507,21 +522,19 @@ def simulate_constellation(
                         estimates[0, 96:145] = est_p.ravel()
                     else:
                         estimates[0, 7:43] = est_p.ravel()
+            if est_kind and estimator_flags & EXPECTED_READING_FLAG:
+                count_missing_expected_readings(
+                    est_kind, est_q, est_p, reading[0], y[7:10], epoch_jd,
+                    rt, s_cfg, estimates, 0,
+                )
             if ctrl_rt.enabled:
-                cov_tr = np.trace(est_p) if est_kind else np.nan
                 (
-                    sm_scalars[0], sm_scalars[1], sm_scalars[2], sm_scalars[3],
-                    sm_scalars[4], sm_scalars[5], ff_t, ff_q, ff_w, ref_t,
-                ) = step_control_and_sm(
-                    y, 0.0, epoch_jd, dt * s_every,
-                    dt * obc_every if obc_every > 0 else dt,
-                    False, False, True, rt, s_cfg, reading[0], est_kind, est_q, est_w,
-                    ctrl_rt, adcs_sm_rt, obc_rt, obc_work, adcs_work, ctrl_work,
-                    def_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[1]), int(sm_scalars[2]),
-                    int(sm_scalars[3]), int(sm_scalars[4]), int(sm_scalars[5]),
-                    rw_en, mtq_en, base_w_max, base_m_max,
+                    sm_scalars[0], ff_t, ff_q, ff_w, ref_t,
+                ) = step_ctrl(
+                    y, 0.0, epoch_jd, dt * s_every, True, rt, s_cfg, reading[0],
+                    est_kind, est_q, est_w, ctrl_rt, adcs_sm_rt, ctrl_work,
+                    def_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[2]), int(sm_scalars[3]),
                     last_ff_t, last_ff_q, last_ff_w, last_ref_t,
-                    cov_tr,
                 )
                 last_ff_t[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -632,6 +645,102 @@ def simulate_constellation(
                         if 0 <= tick < source.shape[0]:
                             values[row_idx] = source[tick, starts[kind] : starts[kind] + width]
                 sensor_rows[name + suffix] = values
+
+        # Estimate diagnostics, sliced like the single-satellite Python, C++
+        # and Rust backends record them.
+        est_kind_i = prepare_estimator(sat.adcs.estimator)[0]
+        if sat.adcs.estimator is not None:
+            est_p_i = estimate_ps[i]
+            aug_state_i = aug_states[i]
+            if est_kind_i in (6, 7, 8):
+                # Augmented: the full covariance follows the augmented state.
+                cov_start = 96 + aug_state_i.size
+                cov_stop = cov_start + est_p_i.size
+            elif est_kind_i == 2:
+                # EKF: the 7x7 quaternion covariance sits after the
+                # diagnostics, which start at column 43.
+                cov_start, cov_stop = 96, 96 + est_p_i.size
+            else:
+                cov_start, cov_stop = 7, 7 + est_p_i.size
+            est_all = estimates_all[i]
+            slices_est = [
+                ("estimated_attitude", 0, 4),
+                ("estimated_rate", 4, 7),
+                ("estimated_covariance", cov_start, cov_stop),
+                ("estimated_attitude_covariance", 78, 87),
+                ("estimated_rate_covariance", 87, 96),
+                ("measurement_innovation", 43, 46),
+                ("measurement_innovation_covariance", 46, 55),
+                ("normalized_innovation_squared", 55, 56),
+                ("normalized_estimation_error_squared", 56, 57),
+                ("measurement_residual", 57, 60),
+                ("kalman_gain", 60, 78),
+                # One column per fine Sun or Earth sensor, after everything else.
+                (
+                    "expected_reading_missing",
+                    est_all.shape[1] - expected_reading_width(sensor_configs[i]),
+                    est_all.shape[1],
+                ),
+            ]
+            if est_kind_i in (6, 7, 8):
+                aug_meta_i = aug_metas[i]
+                n_bias = int(aug_meta_i[0])
+                slices_est.append(("estimated_sensor_biases", 96, 96 + n_bias))
+                if aug_meta_i[1] == 1:
+                    idx_j = int(aug_meta_i[2])
+                    slices_est.append(("estimated_inertia", 96 + idx_j, 96 + idx_j + 6))
+                if aug_meta_i[3] == 1:
+                    idx_d = int(aug_meta_i[4])
+                    slices_est.append(
+                        ("estimated_residual_dipole", 96 + idx_d, 96 + idx_d + 3)
+                    )
+                if aug_meta_i[5] == 1:
+                    idx_t = int(aug_meta_i[6])
+                    slices_est.append(
+                        ("estimated_external_torque", 96 + idx_t, 96 + idx_t + 3)
+                    )
+            for name, start, stop in slices_est:
+                if not getattr(resultsformat, name, False):
+                    continue
+                values = np.full((len(times_out), stop - start), np.nan)
+                for row_idx, tick in enumerate(ticks):
+                    if 0 <= tick < est_all.shape[0]:
+                        values[row_idx] = est_all[tick, start:stop]
+                sensor_rows[name] = values
+        else:
+            # No estimator at all: record the requested estimate diagnostics
+            # as NaN at the standard (MEKF) widths, but only when a core
+            # estimate field is requested. This mirrors the C++ backend,
+            # whose sampler allocates the estimate columns only when one of
+            # the five core fields is present (otherwise record() raises
+            # "requires an estimator").
+            core_estimate_fields = (
+                "estimated_attitude",
+                "estimated_rate",
+                "estimated_covariance",
+                "estimated_attitude_covariance",
+                "estimated_rate_covariance",
+            )
+            if any(getattr(resultsformat, name, False) for name in core_estimate_fields):
+                for name, width in (
+                    ("estimated_attitude", 4),
+                    ("estimated_rate", 3),
+                    ("estimated_covariance", 36),
+                    ("estimated_attitude_covariance", 9),
+                    ("estimated_rate_covariance", 9),
+                    ("measurement_innovation", 3),
+                    ("measurement_innovation_covariance", 9),
+                    ("normalized_innovation_squared", 1),
+                    ("normalized_estimation_error_squared", 1),
+                    ("measurement_residual", 3),
+                    ("kalman_gain", 18),
+                ):
+                    if getattr(resultsformat, name, False):
+                        sensor_rows[name] = np.full((len(times_out), width), np.nan)
+                if getattr(resultsformat, "expected_reading_missing", False):
+                    sensor_rows["expected_reading_missing"] = np.full(
+                        (len(times_out), expected_reading_width(sensor_configs[i])), np.nan
+                    )
 
         if getattr(resultsformat, "obc_mode", False):
             sensor_rows["obc_mode"] = sm_traces[i][on_grid, 0:1].astype(np.float64)

@@ -329,9 +329,15 @@ void SimulationSampler::sample(const Vector &state, double time,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
           srukf_->kappa, srukf_->fine_sensor_underweighting);
     else if (quest_ || triad_) {
+      Eigen::VectorXd det_weights = Eigen::VectorXd::Ones(8);
+      if (quest_ && quest_->weights.has_value()) {
+        const Eigen::VectorXd &src = *quest_->weights;
+        const Eigen::Index keep = src.size() < 8 ? src.size() : 8;
+        det_weights.head(keep) = src.head(keep);
+      }
       est::step_determination(quest_ ? 9 : 10, estimate_.quaternion,
-                              estimate_.rate, readings_, devices_, field, sun,
-                              -pos);
+                              estimate_.rate, estimate_.covariance, readings_,
+                              devices_, field, sun, -pos, det_weights);
       if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
         it->second.row(0) = estimate_.quaternion.transpose();
       if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())

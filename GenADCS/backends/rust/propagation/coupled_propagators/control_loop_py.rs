@@ -435,13 +435,20 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
     }
     let name = obj.get_type().name()?;
     let est = match name {
-        "AttitudeQUEST" => ModeEstimator::Quest(
-            adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeQUEST::new(
-                None,
-                Vec::new(),
+        "AttitudeQUEST" => {
+            let weights = if obj.getattr("weights")?.is_none() {
+                None
+            } else {
+                Some(extract_f64_vec(py, obj, "weights")?)
+            };
+            ModeEstimator::Quest(
+                adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeQUEST::new(
+                    weights,
+                    Vec::new(),
+                )
+                .map_err(PyValueError::new_err)?,
             )
-            .map_err(PyValueError::new_err)?,
-        ),
+        }
         "AttitudeTRIAD" => ModeEstimator::Triad(
             adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeTRIAD::new(
                 Vec::new(),

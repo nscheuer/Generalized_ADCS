@@ -389,6 +389,61 @@ pub fn simulate(
             }
         }
     }
+    // No estimator anywhere (neither a subsystem estimator nor a mode-selected
+    // one) but a core estimate field requested: record NaN rows at the
+    // standard MEKF widths, matching the C++ backend (whose sampler allocates
+    // the estimate columns whenever one of the five core fields is present).
+    // The samples dict already carries the estimate keys whenever the sampler
+    // holds an estimate, so its absence is the exact signal. Without a core
+    // field the keys stay absent and record() raises "requires an estimator".
+    if !selected.contains("estimated_attitude")? {
+        let wants = |name: &str| -> bool {
+            fmt_ref
+                .getattr(name)
+                .ok()
+                .and_then(|v| v.extract::<bool>().ok())
+                .unwrap_or(false)
+        };
+        let core = [
+            "estimated_attitude",
+            "estimated_rate",
+            "estimated_covariance",
+            "estimated_attitude_covariance",
+            "estimated_rate_covariance",
+        ];
+        if core.iter().any(|name| wants(name)) {
+            let n_rows = if all_rows { time_values.len() } else { rows.len() };
+            let mut n_fine = 0usize;
+            let sensors = adcs.getattr("sensors")?;
+            for sensor in sensors.iter()? {
+                let name = sensor?.get_type().name()?;
+                if name == "FineSunSensor" || name == "FineEarthSensor" {
+                    n_fine += 1;
+                }
+            }
+            let widths: [(&str, usize); 12] = [
+                ("estimated_attitude", 4),
+                ("estimated_rate", 3),
+                ("estimated_covariance", 36),
+                ("estimated_attitude_covariance", 9),
+                ("estimated_rate_covariance", 9),
+                ("measurement_innovation", 3),
+                ("measurement_innovation_covariance", 9),
+                ("normalized_innovation_squared", 1),
+                ("normalized_estimation_error_squared", 1),
+                ("measurement_residual", 3),
+                ("kalman_gain", 18),
+                ("expected_reading_missing", n_fine),
+            ];
+            for (name, width) in widths {
+                if wants(name) {
+                    let arr =
+                        numpy::ndarray::Array2::<f64>::from_elem((n_rows, width), f64::NAN);
+                    selected.set_item(name, arr.into_pyarray(py))?;
+                }
+            }
+        }
+    }
     let result = py
         .import("GenADCS.backends.shared.simulationresult.record")?
         .getattr("record_samples")?

@@ -180,9 +180,9 @@ def test_simulate_quest_to_mekf_switching_matches_across_backends(
             seed=3,
         ).satellites["sat_000"]
 
-    # C++ and Rust step the ADCS state machine before sampling, whereas Python
-    # steps it inside step_control_and_sm after the estimator update (so the
-    # mode switch takes effect one tick later in Python).
+    # All three backends step the OBC/ADCS state machine, switch the estimator,
+    # and run the estimator update in the same per-tick order, so the mode
+    # switch and the warm-start handoff line up row for row.
     c_sat, r_sat, py_sat = results["C"], results["Rust"], results["Python"]
     for q_c, q_r in zip(
         c_sat.fields["estimated_attitude"], r_sat.fields["estimated_attitude"]
@@ -195,12 +195,19 @@ def test_simulate_quest_to_mekf_switching_matches_across_backends(
         rtol=1e-9,
     )
 
-    # Before the switch (t < 10 s), all three backends match identically.
+    # Python tracks C++ and Rust across the whole timeline, before and after
+    # the switch, in both attitude and covariance.
     for q_b, q_py in zip(
-        c_sat.fields["estimated_attitude"][:10],
-        py_sat.fields["estimated_attitude"][:10],
+        c_sat.fields["estimated_attitude"],
+        py_sat.fields["estimated_attitude"],
     ):
         assert _error_rad(q_b, q_py) < 1e-7
+    np.testing.assert_allclose(
+        c_sat.fields["estimated_covariance"],
+        py_sat.fields["estimated_covariance"],
+        atol=1e-12,
+        rtol=1e-9,
+    )
 
     # After the switch (t >= 11 s), all three exhibit the same warm-start vs
     # cold-reset behavior.

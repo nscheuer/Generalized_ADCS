@@ -78,6 +78,21 @@ fn triad_resolve_and_validation() {
 }
 
 #[test]
+fn quest_resolve_rejects_degenerate_references() {
+    let est = AttitudeQUEST::new(None, Vec::new()).unwrap();
+    let bodies = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    // Both references along x: the roll about that direction is unobservable.
+    let refs = [[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]];
+    assert!(est.resolve(&bodies, &refs).is_err());
+    // Distinct references span a plane and resolve to a unit quaternion.
+    let q = est
+        .resolve(&bodies, &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+        .unwrap();
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    assert!((n - 1.0).abs() < 1e-12);
+}
+
+#[test]
 fn step_determination_resolves_and_holds_in_eclipse() {
     let q_true = norm4([0.85, -0.25, 0.35, 0.3]);
     let a_true = quat_to_dcm(q_true);
@@ -104,12 +119,26 @@ fn step_determination_resolves_and_holds_in_eclipse() {
     let mut readings = [0.01, -0.02, 0.03, mag_body[0], mag_body[1], mag_body[2], 0.9];
     let mut q = [1.0, 0.0, 0.0, 0.0];
     let mut w = [0.0; 3];
-    step_determination(true, &mut q, &mut w, &readings, &cfg, mag_ref, sun_ref, [0.0; 3]);
+    let mut covariance = [[0.0; 6]; 6];
+    let weights = [1.0; 8];
+    step_determination(true, &mut q, &mut w, &mut covariance, &readings, &cfg, mag_ref, sun_ref, [0.0; 3], &weights);
     assert!(error_rad(q, q_true) < 1e-7);
     assert!((w[0] - 0.01).abs() < 1e-12);
+    // The Wahba attitude covariance lands in the top-left 3x3 block.
+    let p_att = [
+        [covariance[0][0], covariance[0][1], covariance[0][2]],
+        [covariance[1][0], covariance[1][1], covariance[1][2]],
+        [covariance[2][0], covariance[2][1], covariance[2][2]],
+    ];
+    assert!(p_att.iter().flatten().all(|x| x.is_finite()));
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((p_att[i][j] - p_att[j][i]).abs() < 1e-12);
+        }
+    }
 
     q = [1.0, 0.0, 0.0, 0.0];
     readings[6] = f64::NAN;
-    step_determination(true, &mut q, &mut w, &readings, &cfg, mag_ref, sun_ref, [0.0; 3]);
+    step_determination(true, &mut q, &mut w, &mut covariance, &readings, &cfg, mag_ref, sun_ref, [0.0; 3], &weights);
     assert_eq!(q, [1.0, 0.0, 0.0, 0.0]);
 }

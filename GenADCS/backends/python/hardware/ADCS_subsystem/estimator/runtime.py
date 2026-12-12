@@ -19,7 +19,10 @@ from .attitude_estimator import (
     AugmentedAttitudeUKF,
 )
 from .attitude_estimator.attitude_batched_ukf import step as batched_ukf_step
-from .attitude_estimator.attitude_determination import step_determination
+from .attitude_estimator.attitude_determination import (
+    _MAX_PAIRS,
+    step_determination,
+)
 from .attitude_estimator.attitude_ekf import step as ekf_step
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
@@ -86,6 +89,7 @@ class EstimatorRuntime(NamedTuple):
     covariances: np.ndarray
     psds: np.ndarray
     ukf_params: np.ndarray
+    weights: np.ndarray
 
 
 def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
@@ -100,6 +104,22 @@ def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     ):
         return np.append(estimator.ukf_params, 0.0)
     return np.array([1.0, 2.0, 0.0, 0.0], dtype=np.float64)
+
+
+def _entry_determination_weights(estimator: AttitudeEstimator | None) -> np.ndarray:
+    """Per-pair weights for one table entry, padded or truncated to ``_MAX_PAIRS``.
+
+    The weights index the direction pairs collected at a sensor tick in
+    sensor-list order (magnetometer and fine sensors first, then the single
+    fused coarse Sun pair). An ``AttitudeQUEST`` with explicit weights keeps
+    its first ``_MAX_PAIRS`` entries; every other entry (and any pair beyond
+    the given weights) uses 1.0.
+    """
+    row = np.ones(_MAX_PAIRS, dtype=np.float64)
+    if isinstance(estimator, AttitudeQUEST) and estimator.weights is not None:
+        keep = min(_MAX_PAIRS, estimator.weights.size)
+        row[:keep] = estimator.weights[:keep]
+    return row
 
 
 class EstimatorTable:
@@ -120,6 +140,7 @@ class EstimatorTable:
         self.covariances: list[np.ndarray] = [np.zeros((covariance_size, covariance_size))]
         self.psds: list[np.ndarray] = [np.zeros((3, 3))]
         self.ukf_params: list[np.ndarray] = [np.array([1.0, 2.0, 0.0, 0.0])]
+        self.weights: list[np.ndarray] = [_entry_determination_weights(None)]
         self.objects: list[AttitudeEstimator | None] = [None]
         self.covariance_size: int = covariance_size
 
@@ -143,6 +164,7 @@ class EstimatorTable:
         self.covariances.append(np.ascontiguousarray(p))
         self.psds.append(np.ascontiguousarray(psd))
         self.ukf_params.append(_entry_ukf_params(estimator))
+        self.weights.append(_entry_determination_weights(estimator))
         self.objects.append(estimator)
         return idx
 
@@ -154,6 +176,7 @@ class EstimatorTable:
             covariances=np.ascontiguousarray(np.stack(self.covariances)),
             psds=np.ascontiguousarray(np.stack(self.psds)),
             ukf_params=np.ascontiguousarray(np.vstack(self.ukf_params)),
+            weights=np.ascontiguousarray(np.vstack(self.weights)),
         )
 
 
@@ -229,6 +252,16 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     return np.array([1.0, 2.0, 0.0], dtype=np.float64)
 
 
+def prepare_determination_weights(estimator: AttitudeEstimator | None) -> np.ndarray:
+    """Return the per-pair weight row for one attached estimator.
+
+    Mirrors the padded/truncated weights an ``EstimatorTable`` entry stores,
+    for the attached-estimator path that has no table (see
+    ``_entry_determination_weights``).
+    """
+    return _entry_determination_weights(estimator)
+
+
 @njit(cache=True)
 def update_estimator(
     kind: int,
@@ -245,6 +278,7 @@ def update_estimator(
     diagnostics: np.ndarray | None = None,
     references=None,
     ukf_params: np.ndarray | None = None,
+    weights: np.ndarray | None = None,
 ) -> None:
     if kind == 1:
         if flags & 1020:
@@ -357,11 +391,14 @@ def update_estimator(
     elif kind == EST_QUEST or kind == EST_TRIAD:
         # Non-recursive: re-resolve attitude from this tick's directions and
         # hold the previous estimate when a determination is not available.
-        # The covariance is not part of these estimators and stays untouched.
+        # On success the step also writes the weighted least-squares
+        # attitude covariance into the top-left block of ``covariance``.
         if references is None:
             return
-        q_new, w_new = step_determination(
-            kind, q, w, readings, sensor_config, references
+        if weights is None:
+            weights = np.ones(_MAX_PAIRS)
+        q_new, w_new, _ = step_determination(
+            kind, q, w, covariance, readings, sensor_config, references, weights
         )
         q[:] = q_new
         w[:] = w_new

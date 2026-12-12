@@ -11,10 +11,12 @@ from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
     record_control_row,
-    step_control_and_sm,
+    step_ctrl,
+    step_obc_and_sm,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
+    prepare_determination_weights,
     prepare_estimator,
     prepare_ukf_params,
     switch_estimator,
@@ -356,6 +358,57 @@ def _integrate_adaptive_chunk(
                     else est_inherit
                 )
                 kind = est_rt.kinds[est_idx] if est_rt is not None else 0
+                obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
+                adcs_sm_interval = (
+                    dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
+                )
+                on_obc = (
+                    obc_interval > 0.0
+                    and abs(t - np.round(t / obc_interval) * obc_interval)
+                    < 1e-9 * max(1.0, t)
+                )
+                on_adcs_sm = (
+                    adcs_sm_interval > 0.0
+                    and abs(t - np.round(t / adcs_sm_interval) * adcs_sm_interval)
+                    < 1e-9 * max(1.0, t)
+                )
+                stepped = False
+                if on_obc or on_adcs_sm:
+                    stepped = True
+                    cov_tr = np.trace(estimate_p) if kind else np.nan
+                    (
+                        sm_scalars[1],
+                        sm_scalars[2],
+                        sm_scalars[3],
+                        sm_scalars[4],
+                        sm_scalars[5],
+                    ) = step_obc_and_sm(
+                        y,
+                        t,
+                        initial_jd + t / SECONDS_PER_DAY,
+                        obc_interval,
+                        on_obc,
+                        on_adcs_sm,
+                        p,
+                        sensor_config,
+                        adcs_sm_runtime,
+                        obc_runtime,
+                        obc_work,
+                        adcs_work,
+                        kind,
+                        estimate_q,
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        int(sm_scalars[4]),
+                        int(sm_scalars[5]),
+                        rw_enabled,
+                        mtq_enabled,
+                        base_wheel_max,
+                        base_mtq_max,
+                        ctrl_rt,
+                        cov_tr,
+                    )
                 if sensor_interval > 0.0:
                     assert clean is not None and reading is not None
                     assert sensor_config is not None
@@ -376,6 +429,18 @@ def _integrate_adaptive_chunk(
                             sensor_errors,
                         )
                         assert est_rt is not None and est_work is not None
+                        # The state machine may have switched mode above, so
+                        # re-read the estimator for the new mode before the
+                        # switch and update.
+                        est_idx = (
+                            adcs_sm_runtime.mode_default_estimator[int(sm_scalars[2])]
+                            if (
+                                adcs_sm_runtime is not None
+                                and adcs_sm_runtime.enabled
+                                and sm_scalars is not None
+                            )
+                            else est_inherit
+                        )
                         reset_est = (
                             bool(adcs_sm_runtime.mode_reset_estimator[int(sm_scalars[2])])
                             if (
@@ -464,6 +529,7 @@ def _integrate_adaptive_chunk(
                                 estimates[sensor_index, 43:],
                                 references=attitude_references(y[7:10], initial_jd + t / SECONDS_PER_DAY, p, sensor_config),
                                 ukf_params=est_rt.ukf_params[est_idx],
+                                weights=est_rt.weights[est_idx],
                             )
                             if estimator_flags & 1:
                                 estimates[sensor_index, :4] = estimate_q
@@ -489,46 +555,24 @@ def _integrate_adaptive_chunk(
                                 estimates,
                                 sensor_index,
                             )
-                obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
-                adcs_sm_interval = (
-                    dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
-                )
-                on_obc = (
-                    obc_interval > 0.0
-                    and abs(t - np.round(t / obc_interval) * obc_interval)
-                    < 1e-9 * max(1.0, t)
-                )
-                on_adcs_sm = (
-                    adcs_sm_interval > 0.0
-                    and abs(t - np.round(t / adcs_sm_interval) * adcs_sm_interval)
-                    < 1e-9 * max(1.0, t)
-                )
-                if on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled):
+                if on_ctrl and ctrl_rt.enabled:
+                    stepped = True
                     reading_row = (
                         reading[sensor_index]
                         if (sensor_interval > 0.0 and sensor_index < reading.shape[0])
                         else reading[0]
                     )
-                    cov_tr = np.trace(estimate_p) if kind else np.nan
                     (
                         sm_scalars[0],
-                        sm_scalars[1],
-                        sm_scalars[2],
-                        sm_scalars[3],
-                        sm_scalars[4],
-                        sm_scalars[5],
                         ff_t,
                         ff_q,
                         ff_w,
                         ref_t,
-                    ) = step_control_and_sm(
+                    ) = step_ctrl(
                         y,
                         t,
                         initial_jd + t / SECONDS_PER_DAY,
                         sensor_interval,
-                        obc_interval,
-                        on_obc,
-                        on_adcs_sm,
                         on_ctrl,
                         p,
                         sensor_config,
@@ -538,33 +582,22 @@ def _integrate_adaptive_chunk(
                         estimate_w,
                         ctrl_rt,
                         adcs_sm_runtime,
-                        obc_runtime,
-                        obc_work,
-                        adcs_work,
                         ctrl_work,
                         default_ctrl_idx,
                         int(sm_scalars[0]),
-                        int(sm_scalars[1]),
                         int(sm_scalars[2]),
                         int(sm_scalars[3]),
-                        int(sm_scalars[4]),
-                        int(sm_scalars[5]),
-                        rw_enabled,
-                        mtq_enabled,
-                        base_wheel_max,
-                        base_mtq_max,
                         last_ff_torque,
                         last_ff_q,
                         last_ff_w,
                         last_ref_torque,
-                        cov_tr,
                     )
                     last_ff_torque[:] = ff_t
                     last_ff_q[:] = ff_q
                     last_ff_w[:] = ff_w
                     last_ref_torque[:] = ref_t
-                    if t < tf:
-                        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
+                if stepped and t < tf:
+                    f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
                 record_control_row(
                     count,
                     y,
@@ -804,6 +837,7 @@ class CoupledDOP853Propagator:
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, p, sensor_config),
                     ukf_params=ukf_params,
+                    weights=prepare_determination_weights(satellite.adcs.estimator),
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -934,6 +968,7 @@ class CoupledDOP853Propagator:
                         estimates[0, 43:],
                         references=attitude_references(y[7:10], state.orbit.julian_date, p, sensor_config),
                         ukf_params=est_rt.ukf_params[est_idx],
+                        weights=est_rt.weights[est_idx],
                     )
                     if estimator_flags & 1:
                         estimates[0, :4] = estimate_q
@@ -975,41 +1010,28 @@ class CoupledDOP853Propagator:
 
         dt_ctrl = self.dt * sensor_every if sensor_every else 0.0
         dt_obc = self.dt * obc_every if obc_every else 0.0
-        if obc_every > 0 or adcs_sm_every > 0 or ctrl_rt.enabled:
+        if obc_every > 0 or adcs_sm_every > 0:
             (
-                sm_scalars[0],
                 sm_scalars[1],
                 sm_scalars[2],
                 sm_scalars[3],
                 sm_scalars[4],
                 sm_scalars[5],
-                ff_t,
-                ff_q,
-                ff_w,
-                ref_t,
-            ) = step_control_and_sm(
+            ) = step_obc_and_sm(
                 y,
                 0.0,
                 state.orbit.julian_date,
-                dt_ctrl,
                 dt_obc,
                 obc_every > 0,
                 adcs_sm_every > 0,
-                sensor_every > 0,
                 p,
                 sensor_config,
-                reading[0],
-                kind,
-                estimate_q,
-                estimate_w,
-                ctrl_rt,
                 adcs_sm_runtime,
                 obc_runtime,
                 obc_work,
                 adcs_work,
-                ctrl_work,
-                default_ctrl_idx,
-                int(sm_scalars[0]),
+                kind,
+                estimate_q,
                 int(sm_scalars[1]),
                 int(sm_scalars[2]),
                 int(sm_scalars[3]),
@@ -1019,6 +1041,34 @@ class CoupledDOP853Propagator:
                 mtq_enabled,
                 base_wheel_max,
                 base_mtq_max,
+                ctrl_rt,
+            )
+        if ctrl_rt.enabled and sensor_every > 0:
+            (
+                sm_scalars[0],
+                ff_t,
+                ff_q,
+                ff_w,
+                ref_t,
+            ) = step_ctrl(
+                y,
+                0.0,
+                state.orbit.julian_date,
+                dt_ctrl,
+                True,
+                p,
+                sensor_config,
+                reading[0],
+                kind,
+                estimate_q,
+                estimate_w,
+                ctrl_rt,
+                adcs_sm_runtime,
+                ctrl_work,
+                default_ctrl_idx,
+                int(sm_scalars[0]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
                 last_ff_torque,
                 last_ff_q,
                 last_ff_w,

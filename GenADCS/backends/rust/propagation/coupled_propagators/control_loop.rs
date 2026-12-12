@@ -149,14 +149,17 @@ fn mode_estimator_to_state(m: &ModeEstimator) -> EstimateState {
             .expect("validated ModeEstimator"),
         ),
         ModeEstimator::Quest(q) => EstimateState::Quest(
-            super::base::AttitudeEstimator::new(
-                q.base.quaternion,
-                q.base.rate,
-                q.base.covariance,
-                q.base.acceleration_psd,
-                q.base.record.clone(),
-            )
-            .expect("validated ModeEstimator"),
+            super::attitude_determination::AttitudeQUEST {
+                base: super::base::AttitudeEstimator::new(
+                    q.base.quaternion,
+                    q.base.rate,
+                    q.base.covariance,
+                    q.base.acceleration_psd,
+                    q.base.record.clone(),
+                )
+                .expect("validated ModeEstimator"),
+                weights: q.weights.clone(),
+            },
         ),
         ModeEstimator::Triad(t) => EstimateState::Triad(
             super::base::AttitudeEstimator::new(
@@ -425,7 +428,7 @@ impl ControlLoopContext {
         runtime: &mut Runtime,
         on_obc: bool,
         on_adcs: bool,
-    ) {
+    ) -> Result<(), String> {
         let jd = self.epoch_jd + t / 86400.0;
         let mut hw_dirty = false;
 
@@ -635,10 +638,10 @@ impl ControlLoopContext {
                 .unwrap_or(false);
             if let Some(m) = mode_est {
                 let next = mode_estimator_to_state(m);
-                let _ = sampler.switch_estimator(Some(next), reset_est);
+                sampler.switch_estimator(Some(next), reset_est)?;
                 self.using_mode_estimator = true;
             } else if self.using_mode_estimator || self.prev_est_mode < 0 || reset_est {
-                let _ = sampler.switch_estimator(self.default_estimator.clone(), reset_est);
+                sampler.switch_estimator(self.default_estimator.clone(), reset_est)?;
                 self.using_mode_estimator = false;
             }
             self.prev_est_mode = self.active_adcs_mode;
@@ -649,6 +652,7 @@ impl ControlLoopContext {
             if self.has_adcs_sm { self.active_adcs_mode } else { -1 },
             if self.has_adcs_sm { self.active_adcs_goal } else { -1 },
         ];
+        Ok(())
     }
 
     pub fn step_control(

@@ -178,7 +178,7 @@ pub enum EstimateState {
     Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
     BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
     Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
-    Quest(super::base::AttitudeEstimator),
+    Quest(super::attitude_determination::AttitudeQUEST),
     Triad(super::base::AttitudeEstimator),
     AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
     AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
@@ -216,9 +216,8 @@ impl EstimateState {
 
     pub fn quaternion_and_rate(&self) -> ([f64; 4], [f64; 3]) {
         match self {
-            EstimateState::Mekf(b)
-            | EstimateState::Quest(b)
-            | EstimateState::Triad(b) => (b.quaternion, b.rate),
+            EstimateState::Mekf(b) | EstimateState::Triad(b) => (b.quaternion, b.rate),
+            EstimateState::Quest(q) => (q.base.quaternion, q.base.rate),
             EstimateState::Ekf(e) => (e.quaternion, e.rate),
             EstimateState::Ukf(u) => (u.base.quaternion, u.base.rate),
             EstimateState::BatchedUkf(u) => (u.base.quaternion, u.base.rate),
@@ -231,11 +230,13 @@ impl EstimateState {
 
     pub fn set_quaternion_and_rate(&mut self, q: [f64; 4], w: [f64; 3]) {
         match self {
-            EstimateState::Mekf(b)
-            | EstimateState::Quest(b)
-            | EstimateState::Triad(b) => {
+            EstimateState::Mekf(b) | EstimateState::Triad(b) => {
                 b.quaternion = q;
                 b.rate = w;
+            }
+            EstimateState::Quest(est) => {
+                est.base.quaternion = q;
+                est.base.rate = w;
             }
             EstimateState::Ekf(e) => {
                 e.quaternion = q;
@@ -705,37 +706,54 @@ impl SimulationSampler {
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
                 }
-                EstimateState::Quest(base) => {
+                EstimateState::Quest(est) => {
+                    let mut det_weights = [1.0f64; 8];
+                    if let Some(ref w) = est.weights {
+                        let keep = w.len().min(8);
+                        det_weights[..keep].copy_from_slice(&w[..keep]);
+                    }
                     super::attitude_determination::step_determination(
                         true,
-                        &mut base.quaternion,
-                        &mut base.rate,
+                        &mut est.base.quaternion,
+                        &mut est.base.rate,
+                        &mut est.base.covariance,
                         &self.scratch_readings_flat,
                         &self.estimator_config,
                         field,
                         sun,
                         earth,
+                        &det_weights,
                     );
                     self.scratch_estimate.fill(f64::NAN);
-                    self.scratch_estimate[0..4].copy_from_slice(&base.quaternion);
-                    self.scratch_estimate[4..7].copy_from_slice(&base.rate);
-                    self.scratch_estimate[7..43].fill(0.0);
+                    self.scratch_estimate[0..4].copy_from_slice(&est.base.quaternion);
+                    self.scratch_estimate[4..7].copy_from_slice(&est.base.rate);
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            self.scratch_estimate[7 + 6 * i + j] = est.base.covariance[i][j];
+                        }
+                    }
                 }
                 EstimateState::Triad(base) => {
                     super::attitude_determination::step_determination(
                         false,
                         &mut base.quaternion,
                         &mut base.rate,
+                        &mut base.covariance,
                         &self.scratch_readings_flat,
                         &self.estimator_config,
                         field,
                         sun,
                         earth,
+                        &[1.0; 8],
                     );
                     self.scratch_estimate.fill(f64::NAN);
                     self.scratch_estimate[0..4].copy_from_slice(&base.quaternion);
                     self.scratch_estimate[4..7].copy_from_slice(&base.rate);
-                    self.scratch_estimate[7..43].fill(0.0);
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            self.scratch_estimate[7 + 6 * i + j] = base.covariance[i][j];
+                        }
+                    }
                 }
                 EstimateState::AugmentedMekf(aug) => {
                     let (applied_torque, wheel_momentum) =

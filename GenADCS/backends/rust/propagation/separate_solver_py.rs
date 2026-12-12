@@ -155,7 +155,7 @@ pub(super) fn simulate_uncoupled(
                 let on_sensor = sensor_tick.is_some();
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
-                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor);
+                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
                     }
                 }
                 if let Some(tick) = sensor_tick {

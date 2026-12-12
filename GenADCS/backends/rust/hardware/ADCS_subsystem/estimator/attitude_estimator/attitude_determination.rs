@@ -3,10 +3,13 @@
 use super::attitude_mekf::SensorConfig;
 use super::base::AttitudeEstimator;
 
-const QUEST_ITERATIONS: usize = 30;
 const DEGENERATE: f64 = 1e-12;
 const MAX_PAIRS: usize = 8;
 const SUN_FACING_FRACTION: f64 = 0.5;
+// Tikhonov floor for the two small linear solves below (Sun-direction fit and
+// Wahba covariance), so a rank-deficient stack still yields a deterministic
+// minimum-norm answer instead of failing.
+const SOLVE_EPSILON: f64 = 1e-10;
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -96,14 +99,6 @@ fn dcm_to_quaternion(m: [[f64; 3]; 3]) -> [f64; 4] {
     norm4(q)
 }
 
-fn mat3_mul_vec(a: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
-    [
-        a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
-        a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
-        a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
-    ]
-}
-
 fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let mut out = [[0.0; 3]; 3];
     for i in 0..3 {
@@ -114,10 +109,56 @@ fn mat3_mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
-fn det3(s: [[f64; 3]; 3]) -> f64 {
-    s[0][0] * (s[1][1] * s[2][2] - s[1][2] * s[2][1])
-        - s[0][1] * (s[1][0] * s[2][2] - s[1][2] * s[2][0])
-        + s[0][2] * (s[1][0] * s[2][1] - s[1][1] * s[2][0])
+/// Solve the 3x3 system ``a x = b`` by cofactors (Cramer's rule); zeros when
+/// singular.
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if det == 0.0 {
+        return [0.0; 3];
+    }
+    [
+        ((a[1][1] * a[2][2] - a[1][2] * a[2][1]) * b[0]
+            + (a[0][2] * a[2][1] - a[0][1] * a[2][2]) * b[1]
+            + (a[0][1] * a[1][2] - a[0][2] * a[1][1]) * b[2])
+            / det,
+        ((a[1][2] * a[2][0] - a[1][0] * a[2][2]) * b[0]
+            + (a[0][0] * a[2][2] - a[0][2] * a[2][0]) * b[1]
+            + (a[0][2] * a[1][0] - a[0][0] * a[1][2]) * b[2])
+            / det,
+        ((a[1][0] * a[2][1] - a[1][1] * a[2][0]) * b[0]
+            + (a[0][1] * a[2][0] - a[0][0] * a[2][1]) * b[1]
+            + (a[0][0] * a[1][1] - a[0][1] * a[1][0]) * b[2])
+            / det,
+    ]
+}
+
+/// Invert the 3x3 matrix ``a`` by cofactors; zeros when singular.
+fn inverse3(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if det == 0.0 {
+        return [[0.0; 3]; 3];
+    }
+    [
+        [
+            (a[1][1] * a[2][2] - a[1][2] * a[2][1]) / det,
+            (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / det,
+            (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / det,
+        ],
+        [
+            (a[1][2] * a[2][0] - a[1][0] * a[2][2]) / det,
+            (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / det,
+            (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / det,
+        ],
+        [
+            (a[1][0] * a[2][1] - a[1][1] * a[2][0]) / det,
+            (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / det,
+            (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / det,
+        ],
+    ]
 }
 
 pub fn quest(
@@ -161,6 +202,30 @@ pub fn quest(
     if total <= 0.0 {
         return Err("quest weights must sum to a positive value");
     }
+    // The references must span at least a plane; a common direction leaves
+    // the roll about it unobservable.
+    let mut span: f64 = 0.0;
+    for i in 0..bodies.len() {
+        let rn = norm3(references[i]);
+        let r_i = [
+            references[i][0] / rn,
+            references[i][1] / rn,
+            references[i][2] / rn,
+        ];
+        for j in i + 1..bodies.len() {
+            let rj = norm3(references[j]);
+            let r_j = [
+                references[j][0] / rj,
+                references[j][1] / rj,
+                references[j][2] / rj,
+            ];
+            let cr = cross3(r_i, r_j);
+            span = span.max(norm3(cr));
+        }
+    }
+    if span < DEGENERATE {
+        return Err("quest found no attitude; observations are degenerate");
+    }
     let mut s = [[0.0; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
@@ -168,61 +233,112 @@ pub fn quest(
         }
     }
     let sigma = b_mat[0][0] + b_mat[1][1] + b_mat[2][2];
-    let kappa = (s[0][0] * s[1][1] - s[0][1] * s[0][1])
-        + (s[0][0] * s[2][2] - s[0][2] * s[0][2])
-        + (s[1][1] * s[2][2] - s[1][2] * s[1][2]);
-    let delta = det3(s);
-    let a = sigma * sigma - kappa;
-    let b = sigma * sigma + dot3(z, z);
-    let sz = mat3_mul_vec(s, z);
-    let s2z = mat3_mul_vec(s, sz);
-    let c = delta + dot3(z, sz);
-    let d = dot3(z, s2z);
-
-    let mut lam = total;
-    for _ in 0..QUEST_ITERATIONS {
-        let f = lam.powi(4) - (a + b) * lam.powi(2) - c * lam + (a * b + c * sigma - d);
-        let df = 4.0 * lam.powi(3) - 2.0 * (a + b) * lam - c;
-        if df == 0.0 {
-            break;
-        }
-        let step = f / df;
-        lam -= step;
-        if step.abs() <= 1e-14 * lam.abs().max(1.0) {
-            break;
+    // Davenport's 4x4 matrix. The attitude is the unit eigenvector of its
+    // largest eigenvalue, computed with the Jacobi eigenvalue algorithm, which
+    // stays accurate at 180 degrees from the reference and for extreme weight
+    // ratios, where the quartic-Newton root with closed-form eigenvector loses
+    // precision.
+    let mut a = [[0.0; 4]; 4];
+    a[0][0] = sigma;
+    for i in 1..4 {
+        a[0][i] = z[i - 1];
+        a[i][0] = z[i - 1];
+    }
+    for i in 1..4 {
+        for j in 1..4 {
+            a[i][j] = s[i - 1][j - 1] - if i == j { sigma } else { 0.0 };
         }
     }
-    let alpha = lam * lam - sigma * sigma + kappa;
-    let gamma = (lam + sigma) * alpha - delta;
-    let s2 = mat3_mul(s, s);
-    let mut m_x = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            let ident = if i == j { alpha } else { 0.0 };
-            m_x[i][j] = ident + (lam - sigma) * s[i][j] + s2[i][j];
+    let mut v = [[0.0; 4]; 4];
+    for i in 0..4 {
+        v[i][i] = 1.0;
+    }
+    for _ in 0..100 {
+        let mut off: f64 = 0.0;
+        let mut scale: f64 = 0.0;
+        for p in 0..4 {
+            for q in 0..4 {
+                scale = scale.max(a[p][q].abs());
+                if q > p {
+                    off = off.max(a[p][q].abs());
+                }
+            }
+        }
+        if off <= 1e-15 * scale.max(1.0) {
+            break;
+        }
+        // Largest off-diagonal entry first; the ascending scan makes the
+        // choice deterministic under ties.
+        let (mut pi, mut pj) = (0usize, 1usize);
+        let mut best = a[0][1].abs();
+        for p in 0..4 {
+            for q in p + 1..4 {
+                if a[p][q].abs() > best {
+                    best = a[p][q].abs();
+                    pi = p;
+                    pj = q;
+                }
+            }
+        }
+        let theta = if a[pi][pi] == a[pj][pj] {
+            if a[pi][pj] > 0.0 {
+                std::f64::consts::FRAC_PI_4
+            } else {
+                -std::f64::consts::FRAC_PI_4
+            }
+        } else {
+            0.5 * (2.0 * a[pi][pj]).atan2(a[pi][pi] - a[pj][pj])
+        };
+        let c = theta.cos();
+        let s_rot = theta.sin();
+        let a_ii = a[pi][pi];
+        let a_jj = a[pj][pj];
+        let a_ij = a[pi][pj];
+        let new_ii = c * c * a_ii + s_rot * s_rot * a_jj + 2.0 * c * s_rot * a_ij;
+        let new_jj = s_rot * s_rot * a_ii + c * c * a_jj - 2.0 * c * s_rot * a_ij;
+        for k in 0..4 {
+            if k != pi && k != pj {
+                let a_ki = a[k][pi];
+                let a_kj = a[k][pj];
+                a[pi][k] = c * a_ki + s_rot * a_kj;
+                a[k][pi] = a[pi][k];
+                a[pj][k] = -s_rot * a_ki + c * a_kj;
+                a[k][pj] = a[pj][k];
+            }
+        }
+        a[pi][pi] = new_ii;
+        a[pj][pj] = new_jj;
+        a[pi][pj] = 0.0;
+        a[pj][pi] = 0.0;
+        for k in 0..4 {
+            let v_ki = v[k][pi];
+            let v_kj = v[k][pj];
+            v[k][pi] = c * v_ki + s_rot * v_kj;
+            v[k][pj] = -s_rot * v_ki + c * v_kj;
         }
     }
-    let x = mat3_mul_vec(m_x, z);
-    let norm = gamma.hypot(norm3(x));
-    if norm == 0.0 {
+    let mut best = 0usize;
+    for k in 1..4 {
+        if a[k][k] > a[best][best] {
+            best = k;
+        }
+    }
+    let vcol = [v[0][best], v[1][best], v[2][best], v[3][best]];
+    let norm = (vcol[0] * vcol[0] + vcol[1] * vcol[1] + vcol[2] * vcol[2]
+        + vcol[3] * vcol[3])
+        .sqrt();
+    if norm == 0.0 || !vcol.iter().all(|x| x.is_finite()) {
         return Err("quest found no attitude; observations are degenerate");
     }
-    let q_vec = [x[0] / norm, x[1] / norm, x[2] / norm];
-    let q_s = gamma / norm;
-    let qv2 = dot3(q_vec, q_vec);
-    let skew = [
-        [0.0, -q_vec[2], q_vec[1]],
-        [q_vec[2], 0.0, -q_vec[0]],
-        [-q_vec[1], q_vec[0], 0.0],
-    ];
-    let mut matrix = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            let ident = if i == j { q_s * q_s - qv2 } else { 0.0 };
-            matrix[i][j] = ident + 2.0 * q_vec[i] * q_vec[j] - 2.0 * q_s * skew[i][j];
-        }
-    }
-    Ok(dcm_to_quaternion(matrix))
+    // The Davenport eigenvector is Shuster's attitude quaternion in the
+    // (scalar, vector) frame that the DCM conversion conjugates, so return
+    // the conjugate to match ``body = dcm(q) @ reference``.
+    Ok([
+        vcol[0] / norm,
+        -vcol[1] / norm,
+        -vcol[2] / norm,
+        -vcol[3] / norm,
+    ])
 }
 
 pub fn triad(
@@ -355,14 +471,20 @@ pub fn step_determination(
     use_quest: bool,
     q: &mut [f64; 4],
     w: &mut [f64; 3],
+    covariance: &mut super::base::Mat6,
     readings: &[f64],
     config: &SensorConfig,
     mag_ref: [f64; 3],
     sun_ref: [f64; 3],
     earth_ref: [f64; 3],
+    weights: &[f64],
 ) {
     let mut bodies = [[0.0; 3]; MAX_PAIRS];
     let mut refs_out = [[0.0; 3]; MAX_PAIRS];
+    let mut pair_weights = [0.0f64; MAX_PAIRS];
+    let mut css_normals = [[0.0; 3]; MAX_PAIRS];
+    let mut css_cosines = [0.0f64; MAX_PAIRS];
+    let mut n_css = 0usize;
     let mut n = 0usize;
 
     for i in 0..config.code.len() {
@@ -382,10 +504,10 @@ pub fn step_determination(
             }
             continue;
         }
-        if n >= MAX_PAIRS {
-            continue;
-        }
         if kind_i == 1 {
+            if n >= MAX_PAIRS {
+                continue;
+            }
             if off + 3 > readings.len() {
                 continue;
             }
@@ -404,23 +526,40 @@ pub fn step_determination(
             }
             bodies[n] = rotate_vector(back, [val[0] / vn, val[1] / vn, val[2] / vn]);
             refs_out[n] = mag_ref;
+            pair_weights[n] = weights[n];
             n += 1;
         } else if kind_i == 3 {
+            if n_css >= MAX_PAIRS {
+                continue;
+            }
             if off >= readings.len() {
                 continue;
             }
             let val = readings[off] - config.bias[i][0];
             let sensitivity = config.scalars[i][1];
-            if !val.is_finite() || val <= SUN_FACING_FRACTION * sensitivity || sensitivity <= 0.0 {
+            if !val.is_finite() || sensitivity <= 0.0 {
                 continue;
             }
-            if dot3(sun_ref, sun_ref) <= 0.0 {
+            let panel = rotate_vector(back, config.normal[i]);
+            let panel_norm = norm3(panel);
+            if panel_norm <= 0.0 {
                 continue;
             }
-            bodies[n] = rotate_vector(back, config.normal[i]);
-            refs_out[n] = sun_ref;
-            n += 1;
+            let cosine = val / (sensitivity * panel_norm);
+            if cosine <= SUN_FACING_FRACTION {
+                continue;
+            }
+            css_normals[n_css] = [
+                panel[0] / panel_norm,
+                panel[1] / panel_norm,
+                panel[2] / panel_norm,
+            ];
+            css_cosines[n_css] = cosine.min(1.0);
+            n_css += 1;
         } else if kind_i == 4 || kind_i == 5 {
+            if n >= MAX_PAIRS {
+                continue;
+            }
             if off + 2 > readings.len() {
                 continue;
             }
@@ -443,35 +582,96 @@ pub fn step_determination(
             }
             bodies[n] = rotate_vector(back, sf);
             refs_out[n] = reference;
+            pair_weights[n] = weights[n];
             n += 1;
         }
     }
-
+    if n_css > 0 && n < MAX_PAIRS && dot3(sun_ref, sun_ref) > 0.0 {
+        // Fuse all lit coarse Sun panels into one body-frame Sun direction by
+        // least squares, so panels away from the boresight no longer
+        // masquerade as boresight pointing.
+        let mut gram = [[0.0; 3]; 3];
+        for i in 0..3 {
+            gram[i][i] = SOLVE_EPSILON;
+        }
+        let mut rhs = [0.0; 3];
+        for k in 0..n_css {
+            let p = css_normals[k];
+            for r in 0..3 {
+                for c in 0..3 {
+                    gram[r][c] += p[r] * p[c];
+                }
+                rhs[r] += css_cosines[k] * p[r];
+            }
+        }
+        let sun_body = solve3(gram, rhs);
+        let norm = norm3(sun_body);
+        if norm > 0.0 {
+            bodies[n] = [sun_body[0] / norm, sun_body[1] / norm, sun_body[2] / norm];
+            refs_out[n] = sun_ref;
+            pair_weights[n] = weights[n];
+            n += 1;
+        }
+    }
     if n < 2 {
         return;
     }
     if use_quest {
-        let weights = [1.0; MAX_PAIRS];
-        if let Ok(q_new) = quest(&bodies[..n], &refs_out[..n], &weights[..n]) {
+        if let Ok(q_new) = quest(&bodies[..n], &refs_out[..n], &pair_weights[..n]) {
             if q_new.iter().all(|x| x.is_finite()) {
                 *q = q_new;
             }
         }
-        return;
-    }
-    for a in 0..(n - 1) {
-        for b in (a + 1)..n {
-            let bc = cross3(bodies[a], bodies[b]);
-            let rc = cross3(refs_out[a], refs_out[b]);
+    } else {
+        // TRIAD: the most precise pair (largest weight, earliest on ties) is
+        // the primary; the first remaining pair that spans a frame in both
+        // coordinate systems completes it.
+        let mut primary = 0usize;
+        for i in 1..n {
+            if pair_weights[i] > pair_weights[primary] {
+                primary = i;
+            }
+        }
+        for b in 0..n {
+            if b == primary {
+                continue;
+            }
+            let bc = cross3(bodies[primary], bodies[b]);
+            let rc = cross3(refs_out[primary], refs_out[b]);
             if dot3(bc, bc) < 1e-16 || dot3(rc, rc) < 1e-16 {
                 continue;
             }
-            if let Ok(mat) = triad(bodies[a], bodies[b], refs_out[a], refs_out[b]) {
+            if let Ok(mat) = triad(bodies[primary], bodies[b], refs_out[primary], refs_out[b]) {
                 let q_new = dcm_to_quaternion(mat);
                 if q_new.iter().all(|x| x.is_finite()) {
                     *q = q_new;
                 }
-                return;
+                break;
+            }
+        }
+    }
+    // Weighted least-squares (Wahba) attitude covariance from the collected
+    // pairs; the rate block keeps its previous (zero) value.
+    let mut information = [[0.0; 3]; 3];
+    for i in 0..3 {
+        information[i][i] = SOLVE_EPSILON;
+    }
+    for k in 0..n {
+        let rn = norm3(refs_out[k]);
+        let r = [refs_out[k][0] / rn, refs_out[k][1] / rn, refs_out[k][2] / rn];
+        let wt = pair_weights[k];
+        for a in 0..3 {
+            for b in 0..3 {
+                let ident = if a == b { 1.0 } else { 0.0 };
+                information[a][b] += wt * (ident - r[a] * r[b]);
+            }
+        }
+    }
+    let p_att = inverse3(information);
+    if p_att.iter().flatten().all(|x| x.is_finite()) {
+        for a in 0..3 {
+            for b in 0..3 {
+                covariance[a][b] = p_att[a][b];
             }
         }
     }

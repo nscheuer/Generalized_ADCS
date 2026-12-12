@@ -1,9 +1,9 @@
 """Non-recursive attitude determination: QUEST and TRIAD.
 
 Both estimators resolve attitude from a single frame of vector observations.
-They keep no covariance and do not propagate between measurements, so they
-are cheap enough for compute-constrained operation such as safe mode. They
-serve two roles:
+They keep no state to propagate between measurements, so they are cheap
+enough for compute-constrained operation such as safe mode. They serve two
+roles:
 
 * attached to an :class:`~GenADCS.backends.python.hardware.ADCS_subsystem.ADCSSubsystem`
   (or selected per ADCS state machine mode) they run inside the simulation
@@ -15,6 +15,18 @@ serve two roles:
   ``AttitudeMEKF``.
 
 All numeric work stays in Numba kernels.
+
+References
+----------
+G. Wahba, "A Least Squares Estimate of Satellite Attitude," SIAM Review
+7(3), 1965, doi:10.1137/1007077.
+
+H. D. Black, "A Passive System for Determining the Attitude of a Satellite,"
+AIAA Journal 2(7), 1964, doi:10.2514/3.2555 (the TRIAD algorithm).
+
+M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector
+Observations," Journal of Guidance and Control 4(1), 1981,
+doi:10.2514/3.19717 (QUEST).
 """
 
 import numpy as np
@@ -32,27 +44,101 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 
 from .base import AttitudeEstimator
 
-_QUEST_ITERATIONS = 30
 _DEGENERATE = 1e-12
 _MAX_PAIRS = 8
 _SUN_FACING_FRACTION = 0.5
+# Tikhonov floor for the two small linear solves below (Sun-direction fit and
+# Wahba covariance), so a rank-deficient stack still yields a deterministic
+# minimum-norm answer instead of failing.
+_SOLVE_EPSILON = 1e-10
+
+
+@njit(cache=True)
+def _solve3(a, b):
+    """Solve the 3x3 system ``a x = b`` by cofactors (Cramer's rule)."""
+    det = (
+        a[0, 0] * (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1])
+        - a[0, 1] * (a[1, 0] * a[2, 2] - a[1, 2] * a[2, 0])
+        + a[0, 2] * (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0])
+    )
+    if det == 0.0:
+        return np.zeros(3)
+    return np.array(
+        [
+            (
+                (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]) * b[0]
+                + (a[0, 2] * a[2, 1] - a[0, 1] * a[2, 2]) * b[1]
+                + (a[0, 1] * a[1, 2] - a[0, 2] * a[1, 1]) * b[2]
+            )
+            / det,
+            (
+                (a[1, 2] * a[2, 0] - a[1, 0] * a[2, 2]) * b[0]
+                + (a[0, 0] * a[2, 2] - a[0, 2] * a[2, 0]) * b[1]
+                + (a[0, 2] * a[1, 0] - a[0, 0] * a[1, 2]) * b[2]
+            )
+            / det,
+            (
+                (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]) * b[0]
+                + (a[0, 1] * a[2, 0] - a[0, 0] * a[2, 1]) * b[1]
+                + (a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0]) * b[2]
+            )
+            / det,
+        ]
+    )
+
+
+@njit(cache=True)
+def _inverse3(a):
+    """Invert the 3x3 matrix ``a`` by cofactors; zeros when singular."""
+    det = (
+        a[0, 0] * (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1])
+        - a[0, 1] * (a[1, 0] * a[2, 2] - a[1, 2] * a[2, 0])
+        + a[0, 2] * (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0])
+    )
+    if det == 0.0:
+        return np.zeros((3, 3))
+    return np.array(
+        [
+            [
+                (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]) / det,
+                (a[0, 2] * a[2, 1] - a[0, 1] * a[2, 2]) / det,
+                (a[0, 1] * a[1, 2] - a[0, 2] * a[1, 1]) / det,
+            ],
+            [
+                (a[1, 2] * a[2, 0] - a[1, 0] * a[2, 2]) / det,
+                (a[0, 0] * a[2, 2] - a[0, 2] * a[2, 0]) / det,
+                (a[0, 2] * a[1, 0] - a[0, 0] * a[1, 2]) / det,
+            ],
+            [
+                (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]) / det,
+                (a[0, 1] * a[2, 0] - a[0, 0] * a[2, 1]) / det,
+                (a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0]) / det,
+            ],
+        ]
+    )
 
 
 @njit(cache=True)
 def quest(bodies, references, weights):
-    """QUEST (Shuster-Oh): the maximum-likelihood attitude from vector pairs.
+    """QUEST (Shuster-Oh 1981): the maximum-likelihood attitude from vector pairs.
 
     ``bodies`` and ``references`` hold (n, 3) direction measurements in the
     body frame and the reference frame, ``weights`` holds (n,) positive
-    weights that are normalized internally. Returns the scalar-first Hamilton
-    quaternion ``q`` with ``body = quaternion_to_dcm(q) @ reference``: the
-    quaternion minimizing the weighted Wahba loss
-    ``sum w_i |b_i - A(q) r_i|^2`` over unit directions.
+    weights that enter the weighted Wahba loss
+    ``sum w_i |b_i - A(q) r_i|^2`` directly (the loss, and thus the attitude,
+    is invariant to a common scale). Returns the scalar-first Hamilton
+    quaternion ``q`` with ``body = quaternion_to_dcm(q) @ reference``.
 
-    The largest root of the QUEST characteristic equation is found with
-    Newton's method from the sum of the weights; the eigenvector is then
-    assembled in closed form. Directions are normalized per pair, so the
-    input need not be unit length.
+    The attitude is the unit eigenvector of the largest eigenvalue of the
+    4x4 Davenport matrix ``K = [[sigma, z^T], [z, S - sigma I]]`` with
+    ``B = sum w_i b_i r_i^T``, ``S = B + B^T``, ``z = sum w_i b_i x r_i``
+    and ``sigma = tr B``. The eigenvector is computed with the Jacobi
+    eigenvalue algorithm, which stays accurate at 180 degrees from the
+    reference and for extreme weight ratios, where the classical
+    quartic-Newton root with closed-form eigenvector loses precision.
+    Directions are normalized per pair, so the input need not be unit
+    length. Raises ``ValueError`` when the references do not span at least
+    a plane, where the rotation about their common direction is unobservable.
     """
     n = bodies.shape[0]
     B = np.zeros((3, 3))
@@ -69,56 +155,87 @@ def quest(bodies, references, weights):
         total += w
     if total <= 0.0:
         raise ValueError("quest weights must sum to a positive value")
+    # The references must span at least a plane; a common direction leaves
+    # the roll about it unobservable.
+    span = 0.0
+    for i in range(n):
+        r_i = references[i]
+        r_i = r_i / np.sqrt(np.dot(r_i, r_i))
+        for j in range(i + 1, n):
+            r_j = references[j]
+            r_j = r_j / np.sqrt(np.dot(r_j, r_j))
+            cross = np.cross(r_i, r_j)
+            span = max(span, np.sqrt(np.dot(cross, cross)))
+    if span < _DEGENERATE:
+        raise ValueError("quest found no attitude; observations are degenerate")
     S = B + B.T
     sigma = np.trace(B)
-    # Trace of the adjugate, written with principal minors so a singular S
-    # (for example one dominant pair) cannot make it fail.
-    kappa = (
-        (S[0, 0] * S[1, 1] - S[0, 1] * S[0, 1])
-        + (S[0, 0] * S[2, 2] - S[0, 2] * S[0, 2])
-        + (S[1, 1] * S[2, 2] - S[1, 2] * S[1, 2])
-    )
-    delta = np.linalg.det(S)
-    a, b = sigma**2 - kappa, sigma**2 + np.dot(z, z)
-    c, d = delta + z @ S @ z, z @ S @ S @ z
-    lam = total
-    for _ in range(_QUEST_ITERATIONS):
-        f = lam**4 - (a + b) * lam**2 - c * lam + (a * b + c * sigma - d)
-        df = 4.0 * lam**3 - 2.0 * (a + b) * lam - c
-        if df == 0.0:
+    A = np.empty((4, 4))
+    A[0, 0] = sigma
+    A[0, 1:] = z
+    A[1:, 0] = z
+    A[1:, 1:] = S - sigma * np.eye(3)
+    V = np.eye(4)
+    for _ in range(100):
+        off = 0.0
+        scale = 0.0
+        for p in range(4):
+            for q in range(4):
+                scale = max(scale, abs(A[p, q]))
+            for q in range(p + 1, 4):
+                off = max(off, abs(A[p, q]))
+        if off <= 1e-15 * max(1.0, scale):
             break
-        step = f / df
-        lam -= step
-        if abs(step) <= 1e-14 * max(1.0, abs(lam)):
-            break
-    alpha = lam**2 - sigma**2 + kappa
-    gamma = (lam + sigma) * alpha - delta
-    x = (alpha * np.eye(3) + (lam - sigma) * S + S @ S) @ z
-    norm = np.hypot(gamma, np.linalg.norm(x))
-    if norm == 0.0:
+        # Largest off-diagonal entry first; the ascending scan makes the
+        # choice deterministic under ties.
+        i, j = 0, 1
+        best = abs(A[0, 1])
+        for p in range(4):
+            for q in range(p + 1, 4):
+                if abs(A[p, q]) > best:
+                    best = abs(A[p, q])
+                    i, j = p, q
+        if A[i, i] == A[j, j]:
+            theta = np.pi / 4 if A[i, j] > 0 else -np.pi / 4
+        else:
+            theta = 0.5 * np.arctan2(2.0 * A[i, j], A[i, i] - A[j, j])
+        c = np.cos(theta)
+        s = np.sin(theta)
+        a_ii, a_jj, a_ij = A[i, i], A[j, j], A[i, j]
+        new_ii = c * c * a_ii + s * s * a_jj + 2.0 * c * s * a_ij
+        new_jj = s * s * a_ii + c * c * a_jj - 2.0 * c * s * a_ij
+        for k in range(4):
+            if k != i and k != j:
+                a_ki, a_kj = A[k, i], A[k, j]
+                A[i, k] = A[k, i] = c * a_ki + s * a_kj
+                A[j, k] = A[k, j] = -s * a_ki + c * a_kj
+        A[i, i] = new_ii
+        A[j, j] = new_jj
+        A[i, j] = 0.0
+        A[j, i] = 0.0
+        for k in range(4):
+            v_ki, v_kj = V[k, i], V[k, j]
+            V[k, i] = c * v_ki + s * v_kj
+            V[k, j] = -s * v_ki + c * v_kj
+    best = 0
+    for k in range(1, 4):
+        if A[k, k] > A[best, best]:
+            best = k
+    v = V[:, best]
+    norm = np.sqrt(np.dot(v, v))
+    if norm == 0.0 or not np.all(np.isfinite(v)):
         raise ValueError("quest found no attitude; observations are degenerate")
-    q_vec, q_s = x / norm, gamma / norm
-    # Shuster's attitude matrix for the (vector, scalar) quaternion, converted
-    # to GenADCS's scalar-first convention.
-    matrix = (
-        (q_s**2 - q_vec @ q_vec) * np.eye(3)
-        + 2.0 * np.outer(q_vec, q_vec)
-        - 2.0
-        * q_s
-        * np.array(
-            [
-                [0.0, -q_vec[2], q_vec[1]],
-                [q_vec[2], 0.0, -q_vec[0]],
-                [-q_vec[1], q_vec[0], 0.0],
-            ]
-        )
+    # The Davenport eigenvector is Shuster's attitude quaternion in the
+    # (scalar, vector) frame that ``quaternion_to_dcm`` conjugates, so return
+    # the conjugate to match ``body = quaternion_to_dcm(q) @ reference``.
+    return np.array(
+        [v[0] / norm, -v[1] / norm, -v[2] / norm, -v[3] / norm]
     )
-    return dcm_to_quaternion(matrix)
 
 
 @njit(cache=True)
 def triad(b1, b2, r1, r2):
-    """TRIAD: the rotation matrix ``A`` with ``b = A r``, trusting the first pair.
+    """TRIAD (Black 1964): the rotation matrix ``A`` with ``b = A r``.
 
     Builds orthonormal frames from the two direction pairs — first direction,
     then the normalized cross product, then their cross product — and maps one
@@ -148,16 +265,28 @@ def triad(b1, b2, r1, r2):
 
 
 @njit(cache=True)
-def step_determination(kind, q, w, readings, config, references):
+def step_determination(kind, q, w, covariance, readings, config, references, weights):
     """Resolve attitude from one tick of sensor readings, in compiled code.
 
     ``kind`` selects QUEST (9) or TRIAD (10). Enabled magnetometer, coarse
     Sun, fine Sun and fine Earth sensors contribute (body, reference)
     direction pairs; an enabled gyroscope sets the rate estimate directly.
-    Pairs are collected in sensor-list order with equal weights, and the
-    attitude is replaced only when the determination succeeds; otherwise the
-    previous estimate is held. ``readings`` entries that are not finite (for
-    example a coarse Sun sensor in eclipse) are skipped.
+    ``weights`` holds one positive weight per collected pair (padded to
+    ``_MAX_PAIRS`` with 1.0 for pairs the estimator did not weight). The
+    magnetometer and fine sensors contribute one pair each in sensor-list
+    order; the coarse Sun panels are instead fused by least squares into a
+    single body-frame Sun direction, appended as one pair after them: every
+    lit panel constrains ``n_i . s = (reading_i - bias_i) / (sensitivity_i *
+    |n_i|)``, and the stack is solved with a small Tikhonov floor, so panels
+    away from the boresight no longer masquerade as boresight pointing.
+
+    The attitude is replaced only when the determination succeeds; otherwise
+    the previous estimate is held. ``readings`` entries that are not finite
+    (for example a coarse Sun sensor in eclipse) are skipped. On success the
+    weighted least-squares (Wahba) attitude covariance
+    ``(sum w_i (I - r_i r_i^T) + eps I)^-1`` over all collected pairs is
+    written into the top-left 3x3 block of ``covariance`` (the body-frame
+    error-rotation covariance); the rate block is untouched and stays zero.
     """
     (
         code,
@@ -175,7 +304,10 @@ def step_determination(kind, q, w, readings, config, references):
     ) = config
     bodies = np.empty((_MAX_PAIRS, 3))
     references_out = np.empty((_MAX_PAIRS, 3))
-    weights = np.zeros(_MAX_PAIRS)
+    pair_weights = np.zeros(_MAX_PAIRS)
+    css_normals = np.empty((_MAX_PAIRS, 3))
+    css_cosines = np.empty(_MAX_PAIRS)
+    n_css = 0
     n = 0
     for i in range(code.size):
         if not enabled[i]:
@@ -187,9 +319,9 @@ def step_determination(kind, q, w, readings, config, references):
             if np.all(np.isfinite(value)):
                 w = rotate_vector(back, value - bias[i, :3])
             continue
-        if n >= _MAX_PAIRS:
-            continue
         if kind_i == 1:
+            if n >= _MAX_PAIRS:
+                continue
             value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
             if not np.all(np.isfinite(value)):
                 continue
@@ -199,22 +331,28 @@ def step_determination(kind, q, w, readings, config, references):
                 continue
             bodies[n] = rotate_vector(back, value / norm)
             references_out[n] = reference
-            weights[n] = 1.0
+            pair_weights[n] = weights[n]
             n += 1
         elif kind_i == 3:
+            if n_css >= _MAX_PAIRS:
+                continue
             value = readings[offsets[i]] - bias[i, 0]
-            if not np.isfinite(value):
+            sensitivity = scalars[i, 1]
+            if not np.isfinite(value) or sensitivity <= 0.0:
                 continue
-            if value <= _SUN_FACING_FRACTION * scalars[i, 1] or scalars[i, 1] <= 0.0:
+            panel = rotate_vector(back, normal[i])
+            panel_norm = np.sqrt(np.dot(panel, panel))
+            if panel_norm <= 0.0:
                 continue
-            reference = references[1]
-            if np.dot(reference, reference) <= 0.0:
+            cosine = value / (sensitivity * panel_norm)
+            if cosine <= _SUN_FACING_FRACTION:
                 continue
-            bodies[n] = rotate_vector(back, normal[i])
-            references_out[n] = reference
-            weights[n] = 1.0
-            n += 1
+            css_normals[n_css] = panel / panel_norm
+            css_cosines[n_css] = min(cosine, 1.0)
+            n_css += 1
         elif kind_i == 4 or kind_i == 5:
+            if n >= _MAX_PAIRS:
+                continue
             value = readings[offsets[i] : offsets[i] + 2]
             if not np.all(np.isfinite(value)):
                 continue
@@ -232,23 +370,45 @@ def step_determination(kind, q, w, readings, config, references):
                 continue
             bodies[n] = rotate_vector(back, sensor_frame)
             references_out[n] = reference
-            weights[n] = 1.0
+            pair_weights[n] = weights[n]
+            n += 1
+    if n_css > 0 and n < _MAX_PAIRS and np.dot(references[1], references[1]) > 0.0:
+        # Least squares Sun direction from all lit coarse Sun panels.
+        gram = np.eye(3) * _SOLVE_EPSILON
+        rhs = np.zeros(3)
+        for i in range(n_css):
+            panel = css_normals[i]
+            gram += np.outer(panel, panel)
+            rhs += css_cosines[i] * panel
+        sun_body = _solve3(gram, rhs)
+        norm = np.sqrt(np.dot(sun_body, sun_body))
+        if norm > 0.0:
+            bodies[n] = sun_body / norm
+            references_out[n] = references[1]
+            pair_weights[n] = weights[n]
             n += 1
     if n < 2:
-        return q, w
+        return q, w, covariance
     if kind == 9:
         try:
-            q_new = quest(bodies[:n], references_out[:n], weights[:n])
+            q_new = quest(bodies[:n], references_out[:n], pair_weights[:n])
         except Exception:
-            return q, w
+            return q, w, covariance
         if np.all(np.isfinite(q_new)):
             q = q_new
-        return q, w
-    # TRIAD: the first two pairs that span a frame in both coordinate systems.
-    for a in range(n - 1):
-        for b in range(a + 1, n):
-            body_cross = np.cross(bodies[a], bodies[b])
-            reference_cross = np.cross(references_out[a], references_out[b])
+    else:
+        # TRIAD: the most precise pair (largest weight, earliest on ties) is
+        # the primary; the first remaining pair that spans a frame in both
+        # coordinate systems completes it.
+        primary = 0
+        for i in range(1, n):
+            if pair_weights[i] > pair_weights[primary]:
+                primary = i
+        for b in range(n):
+            if b == primary:
+                continue
+            body_cross = np.cross(bodies[primary], bodies[b])
+            reference_cross = np.cross(references_out[primary], references_out[b])
             if (
                 np.dot(body_cross, body_cross) < 1e-16
                 or np.dot(reference_cross, reference_cross) < 1e-16
@@ -256,14 +416,26 @@ def step_determination(kind, q, w, readings, config, references):
                 continue
             try:
                 q_new = dcm_to_quaternion(
-                    triad(bodies[a], bodies[b], references_out[a], references_out[b])
+                    triad(
+                        bodies[primary], bodies[b], references_out[primary], references_out[b]
+                    )
                 )
             except Exception:
                 continue
             if np.all(np.isfinite(q_new)):
                 q = q_new
-            return q, w
-    return q, w
+            break
+    # Weighted least-squares (Wahba) attitude covariance from the collected
+    # pairs; the rate block keeps its previous (zero) value.
+    information = np.eye(3) * _SOLVE_EPSILON
+    for i in range(n):
+        r_i = references_out[i]
+        r_i = r_i / np.sqrt(np.dot(r_i, r_i))
+        information += pair_weights[i] * (np.eye(3) - np.outer(r_i, r_i))
+    p_att = _inverse3(information)
+    if np.all(np.isfinite(p_att)):
+        covariance[0:3, 0:3] = p_att
+    return q, w, covariance
 
 
 class AttitudeQUEST(AttitudeEstimator):
@@ -271,11 +443,20 @@ class AttitudeQUEST(AttitudeEstimator):
 
     Resolves attitude from pairs of body-frame and reference-frame directions
     with optional positive weights (for example inverse squared direction
-    noise). There is no state propagation and no covariance: attached to an
-    ADCS subsystem it re-resolves attitude at every sensor tick, and offline
-    :meth:`resolve` hands a quaternion to a recursive estimator to warm-start
-    it. The initial quaternion, rate and covariance only seed the loop before
-    the first tick; the recorded covariance stays zero.
+    noise). The weights enter the Wahba loss directly; the resolved attitude
+    is invariant to a common scale. There is no state propagation: attached
+    to an ADCS subsystem it re-resolves attitude at every sensor tick, and
+    offline :meth:`resolve` hands a quaternion to a recursive estimator to
+    warm-start it. In the loop the weighted least-squares attitude covariance
+    replaces the attitude block of the recorded covariance each tick (the
+    rate block stays zero); the initial quaternion, rate and covariance only
+    seed the loop before the first tick.
+
+    When switched through an ADCS state machine, ``weights`` indexes the
+    collected direction pairs in sensor-list order (magnetometer and fine
+    sensors first, then the single fused coarse Sun pair): it is padded with
+    1.0 to eight entries or truncated to eight, and pairs beyond the given
+    weights use 1.0.
     """
 
     COVARIANCE_SIZE = 6
@@ -336,10 +517,12 @@ class AttitudeTRIAD(AttitudeEstimator):
     """Non-recursive TRIAD attitude determination from two direction pairs.
 
     Simpler and cheaper than QUEST and exact for consistent pairs, but it
-    weights the measurements very unequally: the first pair is trusted
-    exactly and the second only partially. Like ``AttitudeQUEST`` it can run
-    at every sensor tick of an ADCS subsystem or warm-start a recursive
-    filter through :meth:`resolve`; it records no covariance.
+    weights the measurements very unequally: the primary pair is trusted
+    exactly and the secondary only partially. Like ``AttitudeQUEST`` it can
+    run at every sensor tick of an ADCS subsystem or warm-start a recursive
+    filter through :meth:`resolve`. In the loop it resolves from the
+    highest-weight pair available and records the same weighted
+    least-squares attitude covariance as ``AttitudeQUEST``.
     """
 
     COVARIANCE_SIZE = 6

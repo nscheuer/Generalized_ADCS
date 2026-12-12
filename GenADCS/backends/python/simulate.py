@@ -311,6 +311,40 @@ def simulate(
                 if 0 <= tick < estimates.shape[0]:
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
+    else:
+        # No estimator at all: record the requested estimate diagnostics as
+        # NaN at the standard (MEKF) widths, but only when a core estimate
+        # field is requested. This mirrors the C++ backend, whose sampler
+        # allocates the estimate columns only when one of the five core
+        # fields is present (otherwise the keys stay out of sensor_samples
+        # and record() raises "requires an estimator").
+        core_estimate_fields = (
+            "estimated_attitude",
+            "estimated_rate",
+            "estimated_covariance",
+            "estimated_attitude_covariance",
+            "estimated_rate_covariance",
+        )
+        if any(getattr(resultsformat, name, False) for name in core_estimate_fields):
+            for name, width in (
+                ("estimated_attitude", 4),
+                ("estimated_rate", 3),
+                ("estimated_covariance", 36),
+                ("estimated_attitude_covariance", 9),
+                ("estimated_rate_covariance", 9),
+                ("measurement_innovation", 3),
+                ("measurement_innovation_covariance", 9),
+                ("normalized_innovation_squared", 1),
+                ("normalized_estimation_error_squared", 1),
+                ("measurement_residual", 3),
+                ("kalman_gain", 18),
+            ):
+                if getattr(resultsformat, name, False):
+                    sensor_rows[name] = np.full((len(times_s), width), np.nan)
+            if getattr(resultsformat, "expected_reading_missing", False):
+                sensor_rows["expected_reading_missing"] = np.full(
+                    (len(times_s), expected_reading_width(config)), np.nan
+                )
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
         if satellite.obc is None or satellite.obc.state_machine is None:

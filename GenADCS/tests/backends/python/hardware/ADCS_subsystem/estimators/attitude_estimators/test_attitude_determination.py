@@ -300,6 +300,23 @@ def test_quest_class_validates():
         estimator.resolve(nan_bodies, references)
 
 
+def test_quest_resolve_raises_on_degenerate_references():
+    # Every reference along one direction: the roll about it is unobservable,
+    # so the Wahba problem is rank-deficient and QUEST reports it.
+    estimator = AttitudeQUEST()
+    with pytest.raises(ValueError, match="degenerate"):
+        estimator.resolve(
+            np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+            np.array([[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]]),
+        )
+    # Two distinct references still span a plane and resolve normally.
+    q = estimator.resolve(
+        np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+    )
+    np.testing.assert_allclose(np.linalg.norm(q), 1.0, atol=1e-12)
+
+
 # ---------------------------------------------------------------------------
 # TRIAD determination through AttitudeTRIAD.resolve
 # ---------------------------------------------------------------------------
@@ -415,8 +432,16 @@ def test_simulate_quest_resolves_when_pairs_available() -> None:
     # The magnetometer plus coarse Sun pairs resolve the attitude exactly.
     for q_est, q_true in zip(estimated, attitude):
         assert _error_rad(q_est, q_true) < np.radians(2.0)
-    # QUEST records no covariance, and the gyro noise sets the rate directly.
-    np.testing.assert_allclose(covariance, 0.0, atol=0.0)
+    # QUEST writes the weighted least-squares (Wahba) attitude covariance into
+    # the top-left 3x3 block each tick; the rate and coupling blocks stay zero,
+    # and the gyro noise sets the rate directly.
+    for row in covariance:
+        cov = np.asarray(row).reshape(6, 6)
+        np.testing.assert_allclose(cov[:, 3:], 0.0, atol=0.0)
+        np.testing.assert_allclose(cov[3:, :], 0.0, atol=0.0)
+        p_att = cov[:3, :3]
+        assert np.all(np.isfinite(p_att))
+        np.testing.assert_allclose(p_att, p_att.T, atol=0.0)
     assert np.all(np.abs(rate) < 1e-3)
 
 
@@ -494,10 +519,13 @@ def test_simulate_switches_estimator_with_state_machine() -> None:
     # QUEST keeps the estimate near the truth ...
     for q_est, q_true in zip(estimated[safe], attitude[safe]):
         assert _error_rad(q_est, q_true) < np.radians(2.0)
-    # ... its covariance stays zero, and the MEKF seeds its P0 after the
-    # switch (the mode change lands at the end of a tick, so the first nominal
-    # row can still come from QUEST).
-    np.testing.assert_allclose(covariance[safe], 0.0, atol=0.0)
+    # ... and records the Wahba attitude covariance in its top-left block while
+    # the MEKF seeds its P0 after the switch (the mode change lands at the end
+    # of a tick, so the first nominal row can still come from QUEST).
+    for row in covariance[safe]:
+        cov = np.asarray(row).reshape(6, 6)
+        np.testing.assert_allclose(cov[:, 3:], 0.0, atol=0.0)
+        np.testing.assert_allclose(cov[3:, :], 0.0, atol=0.0)
     after = covariance[nominal]
     assert np.any(np.trace(after.reshape(after.shape[0], 6, 6), axis1=1, axis2=2) > 0.0)
     assert np.all(np.isfinite(after))

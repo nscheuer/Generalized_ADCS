@@ -105,7 +105,21 @@ int main() {
     }
   }
 
-  // 5. step_determination resolves from gyro + mag + coarse sun, and holds when <2 pairs.
+  // 5. QUEST rejects rank-deficient references (roll about the common
+  // direction is unobservable).
+  {
+    const AttitudeQUEST est;
+    Eigen::MatrixXd b(2, 3), r(2, 3);
+    b << 1, 0, 0, 0, 1, 0;
+    r << 1, 0, 0, 3, 0, 0;
+    try {
+      est.resolve(b, r);
+      CHECK(false);
+    } catch (const std::invalid_argument &) {
+    }
+  }
+
+  // 6. step_determination resolves from gyro + mag + coarse sun, and holds when <2 pairs.
   {
     const Eigen::Vector4d q_true =
         Eigen::Vector4d(0.85, -0.25, 0.35, 0.3).normalized();
@@ -131,17 +145,23 @@ int main() {
 
     Eigen::Vector4d q(1, 0, 0, 0);
     Eigen::Vector3d w = Eigen::Vector3d::Zero();
-    step_determination(9, q, w, readings, {gyro, mag, css}, mag_ref, sun_ref,
-                       Eigen::Vector3d::Zero());
+    Eigen::MatrixXd covariance = Eigen::MatrixXd::Zero(6, 6);
+    const Eigen::VectorXd weights = Eigen::VectorXd::Ones(8);
+    step_determination(9, q, w, covariance, readings, {gyro, mag, css}, mag_ref,
+                       sun_ref, Eigen::Vector3d::Zero(), weights);
     CHECK(quat_error_rad(q, q_true) < 1e-7);
     CHECK((w - Eigen::Vector3d(0.01, -0.02, 0.03)).norm() < 1e-12);
+    // The Wahba attitude covariance lands in the top-left 3x3 block.
+    const Eigen::Matrix3d p_att = covariance.topLeftCorner<3, 3>();
+    CHECK(p_att.allFinite());
+    CHECK(p_att.isApprox(p_att.transpose(), 1e-12));
 
     // Eclipse (NaN coarse sun) holds previous q.
     const Eigen::Vector4d q_prev(1, 0, 0, 0);
     q = q_prev;
     readings[6] = std::numeric_limits<double>::quiet_NaN();
-    step_determination(9, q, w, readings, {gyro, mag, css}, mag_ref, sun_ref,
-                       Eigen::Vector3d::Zero());
+    step_determination(9, q, w, covariance, readings, {gyro, mag, css}, mag_ref,
+                       sun_ref, Eigen::Vector3d::Zero(), weights);
     CHECK((q - q_prev).norm() < 1e-12);
   }
 

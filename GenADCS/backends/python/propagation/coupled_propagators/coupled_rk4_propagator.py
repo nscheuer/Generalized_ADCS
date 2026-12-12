@@ -40,7 +40,8 @@ from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
     record_control_row,
-    step_control_and_sm,
+    step_ctrl,
+    step_obc_and_sm,
 )
 from GenADCS.backends.python.state import State
 
@@ -190,17 +191,59 @@ def _integrate_chunk(
         step_dt = remainder if row == full_steps else dt
         y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
         completed = row + 1
+        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+        on_adcs = (
+            adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+        )
+        on_ctrl = (
+            sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
+        )
+        # Estimator kind before this tick's state-machine step, so the OBC
+        # condition inputs (ACE angle, covariance trace) see the pre-update
+        # estimator state, matching the C++ control loop.
         est_idx = (
             adcs_sm_runtime.mode_default_estimator[int(sm_scalars[2])]
             if adcs_sm_runtime.enabled
             else est_inherit
         )
         kind = est_rt.kinds[est_idx]
-        if (
-            sensor_every > 0
-            and completed <= full_steps
-            and completed % sensor_every == 0
-        ):
+        if on_obc or on_adcs:
+            dt_obc = dt * obc_every if obc_every > 0 else dt
+            cov_tr = np.trace(estimate_p) if kind else np.nan
+            (
+                sm_scalars[1],
+                sm_scalars[2],
+                sm_scalars[3],
+                sm_scalars[4],
+                sm_scalars[5],
+            ) = step_obc_and_sm(
+                y,
+                completed * dt,
+                initial_jd + completed * dt / SECONDS_PER_DAY,
+                dt_obc,
+                on_obc,
+                on_adcs,
+                p,
+                sensor_config,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                kind,
+                estimate_q,
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                int(sm_scalars[4]),
+                int(sm_scalars[5]),
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                ctrl_rt,
+                cov_tr,
+            )
+        if on_ctrl:
             index = completed // sensor_every
             sample_sensors(
                 y,
@@ -212,6 +255,13 @@ def _integrate_chunk(
                 seed,
                 index,
                 sensor_errors,
+            )
+            # The state machine may have switched mode above, so re-read the
+            # estimator for the new mode before switching and updating.
+            est_idx = (
+                adcs_sm_runtime.mode_default_estimator[int(sm_scalars[2])]
+                if adcs_sm_runtime.enabled
+                else est_inherit
             )
             reset_est = (
                 bool(adcs_sm_runtime.mode_reset_estimator[int(sm_scalars[2])])
@@ -280,6 +330,7 @@ def _integrate_chunk(
                     estimates[index, 43:],
                     references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config),
                     ukf_params=est_rt.ukf_params[est_idx],
+                    weights=est_rt.weights[est_idx],
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -303,37 +354,20 @@ def _integrate_chunk(
                     estimates,
                     index,
                 )
-        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
-        on_adcs = (
-            adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
-        )
-        on_ctrl = (
-            sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
-        )
-        if on_obc or on_adcs or (on_ctrl and ctrl_rt.enabled):
-            r_idx = completed // sensor_every if sensor_every > 0 else 0
-            dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
-            dt_obc = dt * obc_every if obc_every > 0 else dt
-            cov_tr = np.trace(estimate_p) if kind else np.nan
+        if on_ctrl and ctrl_rt.enabled:
+            r_idx = completed // sensor_every
+            dt_ctrl = dt * sensor_every
             (
                 sm_scalars[0],
-                sm_scalars[1],
-                sm_scalars[2],
-                sm_scalars[3],
-                sm_scalars[4],
-                sm_scalars[5],
                 ff_t,
                 ff_q,
                 ff_w,
                 ref_t,
-            ) = step_control_and_sm(
+            ) = step_ctrl(
                 y,
                 completed * dt,
                 initial_jd + completed * dt / SECONDS_PER_DAY,
                 dt_ctrl,
-                dt_obc,
-                on_obc,
-                on_adcs,
                 on_ctrl,
                 p,
                 sensor_config,
@@ -343,26 +377,15 @@ def _integrate_chunk(
                 estimate_w,
                 ctrl_rt,
                 adcs_sm_runtime,
-                obc_runtime,
-                obc_work,
-                adcs_work,
                 ctrl_work,
                 default_ctrl_idx,
                 int(sm_scalars[0]),
-                int(sm_scalars[1]),
                 int(sm_scalars[2]),
                 int(sm_scalars[3]),
-                int(sm_scalars[4]),
-                int(sm_scalars[5]),
-                rw_enabled,
-                mtq_enabled,
-                base_wheel_max,
-                base_mtq_max,
                 last_ff_torque,
                 last_ff_q,
                 last_ff_w,
                 last_ref_torque,
-                cov_tr,
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -691,6 +714,7 @@ class CoupledRK4Propagator:
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, runtime, sensor_config),
                     ukf_params=est_rt.ukf_params[est_idx],
+                    weights=est_rt.weights[est_idx],
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -715,26 +739,17 @@ class CoupledRK4Propagator:
                     0,
                 )
             if ctrl_rt.enabled:
-                cov_tr = np.trace(estimate_p) if kind else np.nan
                 (
                     sm_scalars[0],
-                    sm_scalars[1],
-                    sm_scalars[2],
-                    sm_scalars[3],
-                    sm_scalars[4],
-                    sm_scalars[5],
                     ff_t,
                     ff_q,
                     ff_w,
                     ref_t,
-                ) = step_control_and_sm(
+                ) = step_ctrl(
                     y,
                     0.0,
                     state.orbit.julian_date,
                     self.dt * sensor_every,
-                    self.dt * obc_every if obc_every > 0 else self.dt,
-                    False,
-                    False,
                     True,
                     runtime,
                     sensor_config,
@@ -744,21 +759,11 @@ class CoupledRK4Propagator:
                     estimate_w,
                     ctrl_rt,
                     adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work,
-                    adcs_work,
                     ctrl_work,
                     default_ctrl_idx,
                     int(sm_scalars[0]),
-                    int(sm_scalars[1]),
                     int(sm_scalars[2]),
                     int(sm_scalars[3]),
-                    int(sm_scalars[4]),
-                    int(sm_scalars[5]),
-                    rw_enabled,
-                    mtq_enabled,
-                    base_wheel_max,
-                    base_mtq_max,
                     last_ff_torque,
                     last_ff_q,
                     last_ff_w,
