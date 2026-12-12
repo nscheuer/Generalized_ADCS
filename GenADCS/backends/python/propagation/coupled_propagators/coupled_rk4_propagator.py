@@ -14,6 +14,10 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_inertial_tesla,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_estimator,
@@ -181,6 +185,7 @@ def _integrate_chunk(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     sensor_errors: SensorErrors,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
@@ -258,6 +263,8 @@ def _integrate_chunk(
                     estimates[index, 43:],
                     references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config),
                     ukf_params=ukf_params,
+                    custom=custom_estimator,
+                    time_s=completed * dt,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -492,6 +499,7 @@ class CoupledRK4Propagator:
             )
         )
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+        custom_estimator = prepare_custom_estimator(satellite.adcs.estimator, estimator_flags)
         cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
         estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
         if estimator_flags & EXPECTED_READING_FLAG:
@@ -644,6 +652,8 @@ class CoupledRK4Propagator:
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, runtime, sensor_config),
                     ukf_params=ukf_params,
+                    custom=custom_estimator,
+                    time_s=0.0,
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -800,6 +810,7 @@ class CoupledRK4Propagator:
                     sensor_bias_map,
                     nom_inertia,
                     ukf_params,
+                    custom_estimator,
                     sensor_errors,
                 )
                 bar.update(1)
@@ -858,6 +869,7 @@ class CoupledRK4Propagator:
                         sensor_bias_map,
                         nom_inertia,
                         ukf_params,
+                        custom_estimator,
                         sensor_errors,
                     )
                     bar.update(count)
@@ -914,6 +926,7 @@ class CoupledRK4Propagator:
                 sensor_bias_map,
                 nom_inertia,
                 ukf_params,
+                custom_estimator,
                 sensor_errors,
             )
         base_out = (

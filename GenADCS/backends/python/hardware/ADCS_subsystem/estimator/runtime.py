@@ -23,6 +23,12 @@ from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
 from .attitude_estimator.augmented_attitude_mekf import step_augmented
 from .attitude_estimator.augmented_attitude_srukf import step_augmented_srukf
 from .attitude_estimator.augmented_attitude_ukf import step_augmented_ukf
+from .attitude_estimator.custom import (
+    CUSTOM_ESTIMATOR,
+    CustomEstimator,
+    CustomEstimatorRuntime,
+    step_custom_estimator,
+)
 
 
 def prepare_estimator(
@@ -36,6 +42,8 @@ def prepare_estimator(
             np.zeros((6, 6)),
             np.zeros((3, 3)),
         )
+    if isinstance(estimator, CustomEstimator):
+        return (CUSTOM_ESTIMATOR, *estimator.prepare())
     if isinstance(estimator, AttitudeMEKF):
         return (1, *estimator.prepare())
     if isinstance(estimator, AttitudeEKF):
@@ -117,8 +125,17 @@ def update_estimator(
     diagnostics: np.ndarray | None = None,
     references=None,
     ukf_params: np.ndarray | None = None,
+    custom: CustomEstimatorRuntime | None = None,
+    time_s: float = 0.0,
 ) -> None:
-    if kind == 1:
+    if kind == CUSTOM_ESTIMATOR:
+        if custom is None or references is None or diagnostics is None:
+            raise ValueError("CustomEstimator requires a prepared sensor update")
+        step_custom_estimator(
+            custom, time_s, dt, readings, sensor_config, references,
+            q, w, covariance, flags, diagnostics,
+        )
+    elif kind == 1:
         if flags & 1020:
             if truth_q is None or truth_w is None or diagnostics is None:
                 raise ValueError("diagnostic updates require truth state and storage")

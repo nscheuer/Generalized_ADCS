@@ -13,6 +13,10 @@ from GenADCS.backends.python.propagation._control_loop import (
     record_control_row,
     step_control_and_sm,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_estimator,
@@ -216,6 +220,7 @@ def _integrate_adaptive_chunk(
     sensor_bias_map: np.ndarray | None = None,
     nom_inertia: np.ndarray | None = None,
     ukf_params: np.ndarray | None = None,
+    custom_estimator: CustomEstimatorRuntime | None = None,
     sensor_errors: SensorErrors | None = None,
     sample_idx: int = 0,
 ) -> tuple[
@@ -432,6 +437,8 @@ def _integrate_adaptive_chunk(
                                 estimates[sensor_index, 43:],
                                 references=attitude_references(y[7:10], initial_jd + t / SECONDS_PER_DAY, p, sensor_config),
                                 ukf_params=ukf_params,
+                                custom=custom_estimator,
+                                time_s=t,
                             )
                             if estimator_flags & 1:
                                 estimates[sensor_index, :4] = estimate_q
@@ -698,6 +705,7 @@ class CoupledDOP853Propagator:
             )
         )
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+        custom_estimator = prepare_custom_estimator(satellite.adcs.estimator, estimator_flags)
         cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
         estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
         if estimator_flags & EXPECTED_READING_FLAG:
@@ -772,6 +780,8 @@ class CoupledDOP853Propagator:
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, p, sensor_config),
                     ukf_params=ukf_params,
+                    custom=custom_estimator,
+                    time_s=0.0,
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q
@@ -1039,6 +1049,7 @@ class CoupledDOP853Propagator:
                     sensor_bias_map,
                     nom_inertia,
                     ukf_params,
+                    custom_estimator,
                     sensor_errors,
                     0,
                 )
@@ -1125,6 +1136,7 @@ class CoupledDOP853Propagator:
                         sensor_bias_map,
                         nom_inertia,
                         ukf_params,
+                        custom_estimator,
                         sensor_errors,
                         sample_idx,
                     )
@@ -1238,6 +1250,7 @@ class CoupledDOP853Propagator:
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            custom_estimator,
             sensor_errors,
             0,
         )

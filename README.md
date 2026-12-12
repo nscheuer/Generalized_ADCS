@@ -97,7 +97,8 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     <td valign="top">
       <b>Estimate attitude</b><br>
       EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF, with augmented variants that also estimate sensor bias, residual dipole, external torque or inertia.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py">Example</a>
+      Bring a regular Python estimator with <code>CustomEstimator.from_python(fn, ...)</code> or compile your update with <code>CustomEstimator(fn, ...)</code>.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="docs/source/backends/hardware/custom_estimator.md">Custom estimator guide</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_custom_estimator.py">Gyro example</a>
     </td>
     <td valign="top">
       <b>Run a mission</b><br>
@@ -127,6 +128,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 | **Sensors** | gyroscope, magnetometer, accelerometer, star tracker, coarse and fine sun sensors, fine Earth sensor, GNSS | ✅ |
 | **Actuators** | reaction wheels, magnetorquers | ✅ |
 | **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF | ✅ |
+| **Custom estimators** | User-defined Numba updates and ordinary Python callbacks | Python backend only |
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |

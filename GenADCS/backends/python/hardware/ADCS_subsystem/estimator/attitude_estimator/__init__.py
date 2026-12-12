@@ -27,6 +27,7 @@ from .augmented_attitude_ukf import (
     step_augmented_ukf,
 )
 from .base import AttitudeEstimator
+from .custom import CustomEstimator, EstimatorInput
 
 __all__ = [
     "AttitudeBatchedUKF",
@@ -38,6 +39,8 @@ __all__ = [
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeSRUKF",
     "AugmentedAttitudeUKF",
+    "CustomEstimator",
+    "EstimatorInput",
     "correct",
     "correct_augmented",
     "correct_gyro",

@@ -1,0 +1,214 @@
+"""User-supplied attitude estimators for the Python simulation backend."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import NamedTuple
+
+import numpy as np
+from numba import config, njit, objmode, typed, types
+from numba.extending import is_jitted
+
+from .base import AttitudeEstimator
+
+CUSTOM_ESTIMATOR = 11
+
+
+class EstimatorInput(NamedTuple):
+    """Snapshot of a sensor tick, excluding true attitude, rate and clean readings."""
+
+    time_s: float
+    dt: float
+    readings: np.ndarray
+    sensor_offsets: np.ndarray
+    sensor_enabled: np.ndarray
+    sensor_orientations: np.ndarray
+    references: np.ndarray
+    params: np.ndarray
+
+
+EstimatorLaw = Callable[
+    [EstimatorInput, np.ndarray, np.ndarray, np.ndarray, np.ndarray], None
+]
+_vector = types.float64[::1]
+_matrix = types.float64[:, ::1]
+_inputs = types.NamedTuple(
+    (
+        types.float64,
+        types.float64,
+        _vector,
+        types.int64[::1],
+        types.boolean[::1],
+        _matrix,
+        _matrix,
+        _vector,
+    ),
+    EstimatorInput,
+)
+_signature = types.void(_inputs, _vector, _vector, _vector, _matrix)
+
+
+class CustomEstimator(AttitudeEstimator):
+    """Run a Numba-compatible estimator at each ADCS sensor tick.
+
+    Define ``kernel(inputs, state, attitude, rate, covariance)`` to update the
+    previous estimate in place and return None. The quaternion is scalar first,
+    angular rates are in rad/s, and the 6x6 error covariance orders rotation
+    before rate. Use ``from_python`` for an ordinary Python callable.
+    """
+
+    DIAGNOSTIC_FIELDS = frozenset(
+        (
+            "estimated_attitude",
+            "estimated_rate",
+            "estimated_covariance",
+            "estimated_attitude_covariance",
+            "estimated_rate_covariance",
+            "expected_reading_missing",
+        )
+    )
+
+    def __init__(
+        self,
+        kernel: EstimatorLaw,
+        quaternion: np.ndarray,
+        rate: np.ndarray,
+        covariance: np.ndarray,
+        *,
+        params: Sequence[float] | np.ndarray = (),
+        state_size: int = 0,
+        record: tuple[str, ...] = (),
+    ) -> None:
+        # The user law owns the process model. No built-in process noise is applied.
+        super().__init__(quaternion, rate, covariance, 0.0, record=record)
+        if not callable(kernel):
+            raise TypeError("CustomEstimator requires a callable kernel")
+        if (
+            isinstance(state_size, bool)
+            or not isinstance(state_size, (int, np.integer))
+            or state_size < 0
+        ):
+            raise ValueError("state_size must be a non-negative integer")
+        self.state_size = int(state_size)
+        self.params = np.array(params, dtype=np.float64, copy=True)
+        if self.params.ndim != 1 or not np.all(np.isfinite(self.params)):
+            raise ValueError("params must be a finite one-dimensional vector")
+        self.kernel = kernel if is_jitted(kernel) else njit(boundscheck=True)(kernel)
+
+    @classmethod
+    def from_python(
+        cls,
+        callback: EstimatorLaw,
+        quaternion: np.ndarray,
+        rate: np.ndarray,
+        covariance: np.ndarray,
+        *,
+        params: Sequence[float] | np.ndarray = (),
+        state_size: int = 0,
+        record: tuple[str, ...] = (),
+    ) -> CustomEstimator:
+        """Call regular Python only for the estimate update, keeping propagation compiled.
+
+        Use the supplied state vector for memory that resets between runs.
+        Python object attributes and closures retain their own lifetimes.
+        """
+        if not callable(callback):
+            raise TypeError("CustomEstimator.from_python requires a callable")
+
+        def invoke(inputs, state, attitude, rate, covariance):
+            if callback(inputs, state, attitude, rate, covariance) is not None:
+                raise TypeError(
+                    "CustomEstimator callbacks must update in place and return None"
+                )
+
+        # Capture this callback only. A cached wrapper could retain another law.
+        @njit
+        def bridge(inputs, state, attitude, rate, covariance):
+            with objmode():
+                invoke(inputs, state, attitude, rate, covariance)
+
+        return cls(
+            bridge,
+            quaternion,
+            rate,
+            covariance,
+            params=params,
+            state_size=state_size,
+            record=record,
+        )
+
+
+class CustomEstimatorRuntime(NamedTuple):
+    kernels: typed.List
+    state: np.ndarray
+    params: np.ndarray
+
+
+def prepare_custom_estimator(estimator, flags: int) -> CustomEstimatorRuntime:
+    """Keep one solver signature across user laws and built-ins, with fresh memory."""
+    kernels = typed.List.empty_list(types.FunctionType(_signature))
+    if not isinstance(estimator, CustomEstimator):
+        return CustomEstimatorRuntime(kernels, np.empty(0), np.empty(0))
+    # Bits 4 to 9 request innovations, NIS, NEES, residuals or Kalman gain.
+    if flags & 0x3F0:
+        raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")
+    kernel = estimator.kernel
+    if not config.DISABLE_JIT:
+        if _signature.args not in kernel.signatures:
+            kernel.compile(_signature.args)
+        if _signature not in kernel.nopython_signatures:
+            raise TypeError(
+                "CustomEstimator kernels must update in place and return None"
+            )
+    kernels.append(kernel)
+    return CustomEstimatorRuntime(
+        kernels, np.zeros(estimator.state_size), estimator.params.copy()
+    )
+
+
+@njit(cache=True)
+def step_custom_estimator(
+    runtime,
+    time_s,
+    dt,
+    readings,
+    sensor_config,
+    references,
+    q,
+    w,
+    covariance,
+    flags,
+    diagnostics,
+):
+    """Expose copies of measurement data and validate the posterior before feedback."""
+    offsets = sensor_config[9]
+    inputs = EstimatorInput(
+        float(time_s),
+        float(dt),
+        readings.copy() if offsets.size else readings[:0].copy(),
+        offsets.copy(),
+        sensor_config[8].copy(),
+        sensor_config[1].copy(),
+        references.copy(),
+        runtime.params.copy(),
+    )
+    result = runtime.kernels[0](inputs, runtime.state, q, w, covariance)
+    if result is not None:
+        raise TypeError("CustomEstimator kernels must update in place and return None")
+    norm = np.linalg.norm(q)
+    if not np.isfinite(norm) or norm == 0.0:
+        raise ValueError("CustomEstimator quaternion must be finite and nonzero")
+    q[:] /= norm
+    if not np.all(np.isfinite(w)):
+        raise ValueError("CustomEstimator rate must be finite")
+    if not np.all(np.isfinite(covariance)) or not np.allclose(
+        covariance, covariance.T, rtol=1e-10, atol=1e-12
+    ):
+        raise ValueError("CustomEstimator covariance must be finite and symmetric")
+    if np.linalg.eigvalsh(covariance)[0] < -1e-12:
+        raise ValueError("CustomEstimator covariance must be positive semidefinite")
+    # The shared diagnostic view starts at column 43 of the estimates buffer.
+    if flags & 4:
+        diagnostics[35:44] = covariance[:3, :3].ravel()
+    if flags & 8:
+        diagnostics[44:53] = covariance[3:, 3:].ravel()

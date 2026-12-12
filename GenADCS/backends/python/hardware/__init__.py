@@ -23,6 +23,10 @@ from .ADCS_subsystem import (
     Wisniewski as Wisniewski,
 )
 from .ADCS_subsystem import (
+    CustomEstimator as CustomEstimator,
+    EstimatorInput as EstimatorInput,
+)
+from .ADCS_subsystem import (
     Magnetorquer as Magnetorquer,
 )
 from .ADCS_subsystem import (

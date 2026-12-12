@@ -12,6 +12,8 @@ from .estimator import AttitudeSequentialUKF as AttitudeSequentialUKF
 from .estimator import AugmentedAttitudeMEKF as AugmentedAttitudeMEKF
 from .estimator import AugmentedAttitudeSRUKF as AugmentedAttitudeSRUKF
 from .estimator import AugmentedAttitudeUKF as AugmentedAttitudeUKF
+from .estimator import CustomEstimator as CustomEstimator
+from .estimator import EstimatorInput as EstimatorInput
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
 from .actuators import Thruster as Thruster

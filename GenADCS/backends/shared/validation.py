@@ -205,6 +205,10 @@ def validate_simulation_config(
     _validate_magnetorquers(adcs, backend)
 
     if backend in ("C", "Rust"):
+        from GenADCS.backends.python.hardware import CustomEstimator
+
+        if isinstance(getattr(adcs, "estimator", None), CustomEstimator):
+            raise NotImplementedError("CustomEstimator is supported only on the Python backend")
         for ctrl in _iter_controllers_from_adcs(adcs):
             _validate_native_controller(ctrl, backend)
         obc = getattr(satellite, "obc", None)

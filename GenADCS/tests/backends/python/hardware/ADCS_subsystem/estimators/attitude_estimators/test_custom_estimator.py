@@ -1,0 +1,261 @@
+"""Custom estimates through the public simulator, including closed-loop feedback."""
+
+from threading import Lock
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeSolver,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    CustomEstimator,
+    DynamicsConfig,
+    Environment,
+    KeplerianOrbitalPropagator,
+    OrbitalSolver,
+    OrbitalState,
+    ReactionWheel,
+    ResultsFormat,
+    RK4AttitudePropagator,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    WheelMomentumState,
+    simulate,
+    simulate_constellation,
+)
+from GenADCS.backends.python.hardware import AttitudeController, QuaternionPD
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+
+DT = 0.25
+Q = np.array([1.0, 0.0, 0.0, 0.0])
+ZERO = (0.0, 0.0, 0.0)
+BUILDERS = [CustomEstimator, CustomEstimator.from_python]
+RK4 = CoupledSolver(CoupledRK4Propagator(DT), tf=1.5, progress=False)
+
+
+def _run(estimator, solver=RK4, backend="Python", **fields):
+    adcs = ADCSSubsystem(
+        N=2,
+        sensors=[Gyroscope(np.zeros(3), Q, Q, 1.0, np.eye(3) * 1e-8, np.zeros(3))],
+        estimator=estimator,
+        controller=AttitudeController(QuaternionPD(kp=1.0, kd=0.5)),
+        reaction_wheels=[ReactionWheel(ZERO, (0.0, 0.0, 1.0), 0.001, 0.1, 1.0)],
+    )
+    initial = State(
+        AttitudeState(Q, ZERO),
+        OrbitalState.from_cartesian(
+            (6_878_137.0, 0.0, 0.0), (0.0, 7612.6, 0.0), 2461000.5
+        ),
+        WheelMomentumState(wheel_momentum=np.zeros(1)),
+    )
+    result = simulate(
+        Satellite(SatelliteGeometry(10.0, np.eye(3)), adcs),
+        Environment(),
+        DynamicsConfig(),
+        initial,
+        solver,
+        backend=backend,
+        resultsformat=ResultsFormat(**fields),
+    )
+    return result.satellites["sat_000"]
+
+
+def _update(inputs, state, attitude, rate, covariance):
+    state[0] += inputs.params[0]
+    rate[2] = inputs.readings[inputs.sensor_offsets[0] + 2] + state[0]
+    attitude[:] *= 2.0  # The simulator must renormalize every update.
+    covariance[0, 0] += inputs.dt
+    covariance[5, 5] = 2.0 + inputs.time_s
+    inputs.readings[:] = np.nan  # Writes to the snapshot must not corrupt telemetry.
+
+
+@pytest.mark.parametrize("build", BUILDERS)
+@pytest.mark.parametrize(
+    "solver",
+    [
+        RK4,
+        CoupledSolver(CoupledDOP853Propagator(DT), tf=1.5, progress=False),
+        Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(DT)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(DT)),
+            tf=1.5,
+            progress=False,
+        ),
+    ],
+    ids=["rk4", "dop853", "split"],
+)
+def test_updates_precede_feedback_and_reset_on_each_run(build, solver):
+    estimator = build(
+        _update,
+        Q,
+        ZERO,
+        np.eye(6),
+        params=(0.01,),
+        state_size=1,
+        record=("estimated_rate",),
+    )
+    for _ in range(2):
+        result = _run(
+            estimator,
+            solver,
+            gyroscope_reading=True,
+            commanded_wheel_torque=True,
+            estimated_attitude=True,
+            estimated_covariance=True,
+            estimated_attitude_covariance=True,
+            estimated_rate_covariance=True,
+        )
+        expected = result.gyroscope_reading[::2, 2] + 0.01 * np.arange(1, 5)
+        assert np.isfinite(expected).all()
+        np.testing.assert_allclose(result.estimated_rate[::2, 2], expected)
+        assert np.isnan(result.estimated_rate[1::2]).all()
+        # With the goal unset, PD feedback damps the latest estimated z rate.
+        np.testing.assert_allclose(
+            result.commanded_wheel_torque[:, 0], -0.5 * np.repeat(expected, 2)[:7]
+        )
+        np.testing.assert_allclose(result.estimated_attitude[::2], np.tile(Q, (4, 1)))
+        cov = result.estimated_covariance[::2].reshape(4, 6, 6)
+        np.testing.assert_allclose(cov[:, 0, 0], [1.0, 1.5, 2.0, 2.5])
+        np.testing.assert_allclose(cov[:, 5, 5], [2.0, 2.5, 3.0, 3.5])
+        np.testing.assert_allclose(
+            result.estimated_attitude_covariance[::2], cov[:, :3, :3].reshape(4, 9)
+        )
+        np.testing.assert_allclose(
+            result.estimated_rate_covariance[::2], cov[:, 3:, 3:].reshape(4, 9)
+        )
+
+
+def test_python_closure_runs_only_on_sensor_ticks_even_with_sparse_results():
+    ticks = []
+    lock = Lock()  # Local functions and resources need not be serializable.
+
+    def log(inputs, state, attitude, rate, covariance):
+        with lock:
+            ticks.append((inputs.time_s, inputs.dt))
+        assert inputs.sensor_enabled[0]
+        np.testing.assert_array_equal(inputs.sensor_orientations[0], Q)
+
+    estimator = CustomEstimator.from_python(log, Q, ZERO, np.eye(6))
+    _run(estimator, N=3)
+    assert ticks == [(0.0, 0.0), (0.5, 0.5), (1.0, 0.5), (1.5, 0.5)]
+
+
+def test_callback_errors_reach_the_caller():
+    def fail(inputs, state, attitude, rate, covariance):
+        if inputs.time_s >= 0.5:
+            raise RuntimeError("filter failed")
+
+    with pytest.raises(RuntimeError, match="filter failed"):
+        _run(CustomEstimator.from_python(fail, Q, ZERO, np.eye(6)))
+
+
+def test_constellation_allocates_independent_memory_for_each_spacecraft():
+    def counter(inputs, state, attitude, rate, covariance):
+        if inputs.readings.size or inputs.sensor_offsets.size:
+            raise ValueError("expected an empty measurement snapshot")
+        state[0] += 1.0
+        rate[2] = state[0]
+
+    estimator = CustomEstimator.from_python(counter, Q, ZERO, np.eye(6), state_size=1)
+    satellite = Satellite(
+        SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(estimator=estimator, N=2)
+    )
+    state = State(
+        AttitudeState(Q, ZERO),
+        OrbitalState.from_cartesian(
+            (6_878_137.0, 0.0, 0.0), (0.0, 7612.6, 0.0), 2461000.5
+        ),
+    )
+    result = simulate_constellation(
+        satellite,
+        Environment(),
+        DynamicsConfig(),
+        [state, state],
+        RK4,
+        resultsformat=ResultsFormat(estimated_rate=True),
+    )
+    for run in result.satellites.values():
+        np.testing.assert_array_equal(run.estimated_rate[::2, 2], [1, 2, 3, 4])
+        assert np.isnan(run.estimated_rate[1::2]).all()
+
+
+def test_saved_satellite_keeps_initial_configuration_but_requires_the_user_law():
+    estimator = CustomEstimator.from_python(
+        _update,
+        Q,
+        ZERO,
+        np.eye(6),
+        params=(0.01,),
+        state_size=1,
+        record=("estimated_rate",),
+    )
+    result = _run(estimator)
+    restored = result.to_satellite().adcs.estimator
+    assert isinstance(restored, CustomEstimator)
+    for field in ("quaternion", "rate", "covariance", "params"):
+        np.testing.assert_array_equal(
+            getattr(restored, field), getattr(estimator, field)
+        )
+    assert restored.state_size == 1
+    assert restored.record == estimator.record
+    with pytest.raises(ValueError, match="Reattach"):
+        _run(restored)
+    np.testing.assert_array_equal(_run(estimator).estimated_rate, result.estimated_rate)
+
+
+@pytest.mark.parametrize("build", BUILDERS)
+def test_returned_estimates_are_not_silently_ignored(build):
+    def returns_rate(inputs, state, attitude, rate, covariance):
+        return rate
+
+    with pytest.raises(TypeError, match="return None"):
+        _run(build(returns_rate, Q, ZERO, np.eye(6)))
+
+
+@pytest.mark.parametrize("field", ["quaternion", "rate", "asymmetry", "negative"])
+def test_invalid_outputs_are_rejected(field):
+    def invalid(inputs, state, attitude, rate, covariance):
+        if field == "quaternion":
+            attitude[:] = 0.0
+        elif field == "rate":
+            rate[1] = np.nan
+        elif field == "asymmetry":
+            covariance[0, 1] = 0.1
+        else:
+            covariance[0, 0] = -1.0
+
+    with pytest.raises(ValueError, match="quaternion|rate|covariance"):
+        _run(CustomEstimator.from_python(invalid, Q, ZERO, np.eye(6)))
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"params": [np.nan]}, {"params": [[1]]}, {"state_size": -1}]
+)
+def test_invalid_configuration_is_rejected(kwargs):
+    with pytest.raises(ValueError, match="params|state_size"):
+        CustomEstimator(_update, Q, ZERO, np.eye(6), **kwargs)
+
+
+@pytest.mark.parametrize("field", ["measurement_innovation", "kalman_gain"])
+def test_missing_filter_diagnostics_are_rejected_before_the_first_tick(field):
+    def unexpected(*args):
+        pytest.fail("unsupported output request reached the callback")
+
+    with pytest.raises(ValueError, match="diagnostic"):
+        _run(
+            CustomEstimator.from_python(unexpected, Q, ZERO, np.eye(6)),
+            **{field: True},
+        )
+
+
+@pytest.mark.parametrize("backend", ["cpp", "Rust"])
+@pytest.mark.parametrize("build", BUILDERS)
+def test_native_backends_reject_custom_estimates_at_setup(backend, build):
+    with pytest.raises(NotImplementedError, match="CustomEstimator"):
+        _run(build(_update, Q, ZERO, np.eye(6)), backend=backend)
