@@ -537,6 +537,9 @@ pub fn step_augmented_srukf(
             sensor_config,
             sensor_bias_map,
         ) else {
+            eprintln!(
+                "WARNING: augmented SRUKF sensor {i} update skipped (predicted measurement is not finite)"
+            );
             continue;
         };
 

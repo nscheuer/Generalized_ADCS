@@ -446,6 +446,9 @@ inline Eigen::MatrixXd build_process_noise_augmented(
   return noise;
 }
 
+// Sigma-point prediction for the augmented UKF and SRUKF: no field-of-view
+// test on fine Sun/Earth angles (the finite reading is the gate, as in the
+// sequential UKF).
 inline Eigen::VectorXd direction_prediction_aug(
     const Sensor &sensor, const Eigen::Vector4d &q,
     const Eigen::VectorXd &bias_override, bool use_override) {
@@ -460,7 +463,7 @@ inline Eigen::VectorXd direction_prediction_aug(
       s.bias[1] = bias_override[1];
     }
   }
-  return direction_prediction(s, q);
+  return direction_prediction(s, q, true, false);
 }
 
 inline int sensor_bias_width(int code) {

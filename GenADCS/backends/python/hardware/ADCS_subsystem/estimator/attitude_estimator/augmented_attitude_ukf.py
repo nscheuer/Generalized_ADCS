@@ -18,6 +18,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
+from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
     _CHART_LIMIT_ANGLE,
     _cholesky_psd,
@@ -336,6 +337,12 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     The constructor takes the same arguments as ``AugmentedAttitudeMEKF``
     (see its Args), plus the sigma-point parameters below.
 
+    Sensors are applied one at a time, in sensor order. A fine Sun or Earth
+    sensor reading is fused whenever it is finite (the sensor saw the
+    target). Sigma points are not tested against the sensor's field of view.
+    A sensor with a finite reading whose predicted measurement is not finite
+    is skipped with a printed warning.
+
     Args:
         alpha: Spread of the sigma points in the scaled unscented
             transform; must be positive. Default 1.0.
@@ -345,6 +352,31 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
             Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
             ``n`` is the size of the error state.
     """
+
+
+@njit(cache=True)
+def _ungated_direction_measurement(q, i, config, references, bias_override, use_override):
+    """``_direction_measurement`` with no field-of-view test on fine Sun/Earth angles.
+
+    The augmented UKF and SRUKF use this for sigma points: a sigma point is a
+    hypothesis about the attitude, not a statement that the sensor saw the
+    target. They gate on the reading instead, like the sequential UKF.
+    """
+    kind = config[0][i]
+    if kind == 4 or kind == 5:
+        direction = references[1] if kind == 4 else references[2]
+        b2 = bias_override[:2] if use_override else config[3][i, :2]
+        return fine_direction_measurement(
+            direction,
+            q,
+            config[1][i],
+            config[2][i],
+            b2,
+            config[4][i, :2, :2],
+            True,
+            False,
+        )
+    return _direction_measurement(q, i, config, references, bias_override, use_override)
 
 
 @njit(cache=True)
@@ -678,7 +710,8 @@ def step_augmented_ukf(
                     if use_override
                     else np.zeros(meas_width)
                 )
-                z_k = _direction_measurement(
+                # No field-of-view test on sigma points: the finite reading is the gate.
+                z_k = _ungated_direction_measurement(
                     q_pts[k], i, sensor_config, references, b_k, use_override
                 )
                 if not np.all(np.isfinite(z_k)):
@@ -686,6 +719,11 @@ def step_augmented_ukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
+                print(
+                    "WARNING: augmented UKF sensor",
+                    i,
+                    "update skipped (predicted measurement is not finite)",
+                )
                 continue
             if kind == 4 or kind == 5:
                 wrapped_deltas = _wrap_angles(z_pts - z_pts[0])

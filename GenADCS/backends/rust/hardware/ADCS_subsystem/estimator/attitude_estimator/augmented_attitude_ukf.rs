@@ -6,7 +6,7 @@ use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{sensor_noise_matrix, wrap_angle};
 use super::augmented_attitude_mekf::{
-    conjugate, dcm, direction_measurement_with_bias, dot3, identity_dyn, matmul_dyn,
+    conjugate, dcm, direction_measurement_with_bias_ungated, dot3, identity_dyn, matmul_dyn,
     matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
     rotation_to_q, skew, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
     AugmentedRuntimeState, PsdSpec,
@@ -789,9 +789,14 @@ pub(crate) fn compute_measurement_sigma_points(
             } else {
                 vec![0.0; meas_width]
             };
-            let Ok((_, z_k)) =
-                direction_measurement_with_bias(pts.q_pts[k], i, sensor_config, &b_k, use_override)
-            else {
+            // No field-of-view test on sigma points: the finite reading is the gate.
+            let Ok((_, z_k)) = direction_measurement_with_bias_ungated(
+                pts.q_pts[k],
+                i,
+                sensor_config,
+                &b_k,
+                use_override,
+            ) else {
                 return None;
             };
             if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
@@ -941,6 +946,9 @@ pub fn step_augmented_ukf(
             sensor_config,
             sensor_bias_map,
         ) else {
+            eprintln!(
+                "WARNING: augmented UKF sensor {i} update skipped (predicted measurement is not finite)"
+            );
             continue;
         };
 

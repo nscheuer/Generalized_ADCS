@@ -20,7 +20,6 @@ from GenADCS.backends.python.helpers.math.vector import skew
 
 from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
 from .attitude_sequential_ukf import _cholesky_psd, _wrap_angles
-from .augmented_attitude_mekf import _direction_measurement
 from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
@@ -29,6 +28,7 @@ from .augmented_attitude_ukf import (
     _propagate_sigma_points_augmented,
     _sigma_points_from_factor_augmented,
     _state_deviations_augmented,
+    _ungated_direction_measurement,
 )
 
 
@@ -41,6 +41,10 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
 
     The constructor takes the same arguments as ``AugmentedAttitudeMEKF``
     (see its Args), plus the sigma-point parameters below.
+
+    As in ``AugmentedAttitudeUKF``, a fine Sun or Earth sensor reading is
+    fused whenever it is finite; sigma points are not tested against the
+    sensor's field of view.
 
     Args:
         alpha: Spread of the sigma points in the scaled unscented
@@ -326,7 +330,8 @@ def step_augmented_srukf(
                     if use_override
                     else np.zeros(meas_width)
                 )
-                z_k = _direction_measurement(
+                # No field-of-view test on sigma points: the finite reading is the gate.
+                z_k = _ungated_direction_measurement(
                     q_pts[k], i, sensor_config, references, b_k, use_override
                 )
                 if not np.all(np.isfinite(z_k)):
@@ -334,6 +339,11 @@ def step_augmented_srukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
+                print(
+                    "WARNING: augmented SRUKF sensor",
+                    i,
+                    "update skipped (predicted measurement is not finite)",
+                )
                 continue
             if kind == 4 or kind == 5:
                 wrapped_deltas = _wrap_angles(z_pts - z_pts[0])

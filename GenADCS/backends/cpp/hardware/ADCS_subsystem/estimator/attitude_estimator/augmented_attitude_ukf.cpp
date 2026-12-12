@@ -274,6 +274,8 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
     }
     if ((kind == 1 || kind == 3 || kind == 4 || kind == 5) &&
         !local_sensor.reference.allFinite()) {
+      std::cerr << "WARNING: augmented UKF sensor " << i
+                << " update skipped (predicted measurement is not finite)\n";
       continue;
     }
 
@@ -358,6 +360,8 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
         z_pts.row(k) = z_k.transpose();
       }
       if (!all_finite) {
+        std::cerr << "WARNING: augmented UKF sensor " << i
+                  << " update skipped (predicted measurement is not finite)\n";
         continue;
       }
       if (kind == 4 || kind == 5) {

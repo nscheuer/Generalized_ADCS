@@ -31,9 +31,13 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
 }
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
+// With fov_gate = false the two angles of a fine Sun or Earth sensor are
+// returned for any attitude: the augmented UKF and SRUKF use this for sigma
+// points, which are hypotheses about the attitude, and gate on the reading.
 inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
                                             const Eigen::Vector4d &q,
-                                            bool clipped = true) {
+                                            bool clipped = true,
+                                            bool fov_gate = true) {
   const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
   const auto mount =
       (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
@@ -68,8 +72,8 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   const double angle_y = std::atan2(direction[1], direction[2]);
   // Match fine_direction_available(): unavailable directions produce no
   // predicted measurement, so the caller skips this correction.
-  if (std::abs(angle_x) > sensor.fov[0] ||
-      std::abs(angle_y) > sensor.fov[1]) {
+  if (fov_gate && (std::abs(angle_x) > sensor.fov[0] ||
+                   std::abs(angle_y) > sensor.fov[1])) {
     return Eigen::Vector2d::Constant(
         std::numeric_limits<double>::quiet_NaN());
   }
