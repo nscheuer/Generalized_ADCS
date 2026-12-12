@@ -27,6 +27,8 @@ from GenADCS.backends.shared.simulationresult import SimulationResult
 from .conftest import IDENTITY, ZERO, cartesian_state, environment, geometry, load_backend
 
 ESTIMATORS = ("AttitudeMEKF", "AttitudeSequentialUKF", "AugmentedAttitudeMEKF", "AugmentedAttitudeSRUKF")
+SEQUENTIAL = ("AttitudeSequentialUKF", "AttitudeSequentialSRUKF")
+LIMB_MARGIN = float(np.radians(5.0))
 
 
 def _module(api, path):
@@ -51,7 +53,10 @@ def _estimator(api, kind):
         return getattr(est, kind)(q, rate, cov, 1e-10, record=_record(api, "estimated_sensor_biases"), **extra)
     # The EKF keeps the full quaternion (7 states); the others an attitude error (6).
     cov = np.diag([1e-2] * (4 if kind == "AttitudeEKF" else 3) + [1e-4] * 3)
-    return getattr(est, kind)(q, rate, cov, 1e-10, record=_record(api, "estimated_attitude"))
+    # Both fine-sensor options are off by default: save them switched on.
+    options = (dict(fine_sensor_underweighting=True, fine_sensor_no_reading_update=True)
+               if kind in SEQUENTIAL else {})
+    return getattr(est, kind)(q, rate, cov, 1e-10, record=_record(api, "estimated_attitude"), **options)
 
 
 def rich_satellite(api, estimator="AttitudeMEKF"):
@@ -73,7 +78,7 @@ def rich_satellite(api, estimator="AttitudeMEKF"):
                                  estimate_bias=estimator.startswith("Augmented"))
     magnetometer = api.sensors.Magnetometer(ZERO, IDENTITY, IDENTITY, 1e-3, np.eye(3) * 1e-16, np.zeros(3))
     tracker = api.sensors.AutonomousStarTracker(ZERO, IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-8, np.zeros(3),
-                                                fov_half_angle=np.radians(10.0))
+                                                fov_half_angle=np.radians(10.0), earth_limb_margin=LIMB_MARGIN)
     spare = api.sensors.Magnetometer(ZERO, IDENTITY, IDENTITY, 1e-3, np.eye(3) * 1e-14, np.zeros(3))
     spare.enabled = False
     adcs.sensors = [gyro, magnetometer, tracker, spare]
@@ -162,6 +167,10 @@ def test_to_satellite_then_simulate_is_bit_identical(api, estimator, tmp_path) -
     assert type(rebuilt.adcs.controller).__name__ == "AttitudeController"
     assert [m.name for m in rebuilt.adcs.state_machine.modes] == ["detumble", "point", "safe"]
     assert rebuilt.obc.fdir.monitors[0].name == "spin"
+    assert rebuilt.adcs.sensors[2].earth_limb_margin == LIMB_MARGIN
+    if estimator in SEQUENTIAL:
+        assert rebuilt.adcs.estimator.fine_sensor_underweighting is True
+        assert rebuilt.adcs.estimator.fine_sensor_no_reading_update is True
     assert rebuilt.state_machine.mode == "science"
     assert satellite_codec._differences(sat, rebuilt, "satellite") == []
     _assert_identical(original, _run(api, rebuilt))
@@ -237,6 +246,18 @@ def test_whole_satellite_rebuilds_on_every_backend(api) -> None:
         assert again["object_backend"] == target
         assert _class_names(again) == _class_names(block)
         assert again["geometry"] == block["geometry"] and again["adcs_N"] == block["adcs_N"]
+
+
+def test_options_added_after_a_block_was_written_take_their_defaults(api) -> None:
+    """A block without the star tracker's limb margin or the fine-sensor options rebuilds with them off."""
+    block = json.loads(json.dumps(satellite_codec.encode_satellite(rich_satellite(api, "AttitudeSequentialUKF"))))
+    assert block["sensors"][2]["config"].pop("earth_limb_margin") == LIMB_MARGIN
+    assert block["estimator"]["config"].pop("fine_sensor_underweighting") is True
+    assert block["estimator"]["config"].pop("fine_sensor_no_reading_update") is True
+    rebuilt = satellite_codec.decode_satellite(block)
+    assert rebuilt.adcs.sensors[2].earth_limb_margin == 0.0
+    assert rebuilt.adcs.estimator.fine_sensor_underweighting is False
+    assert rebuilt.adcs.estimator.fine_sensor_no_reading_update is False
 
 
 class _Payload:
