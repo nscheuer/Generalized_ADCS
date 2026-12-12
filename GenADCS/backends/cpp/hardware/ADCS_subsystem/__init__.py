@@ -23,6 +23,8 @@ from .estimator import (
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
+    AttitudeEstimate,
+    EstimateHandoffReport,
 )
 __all__ += [
     "AttitudeEstimator",
@@ -36,6 +38,8 @@ __all__ += [
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeUKF",
     "AugmentedAttitudeSRUKF",
+    "AttitudeEstimate",
+    "EstimateHandoffReport",
 ]
 
 from .controllers import (

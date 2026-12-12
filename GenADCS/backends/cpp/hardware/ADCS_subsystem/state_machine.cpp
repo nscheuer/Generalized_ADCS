@@ -292,8 +292,6 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
   rt.mode_default_controller.resize(n_modes);
   rt.mode_default_estimator.assign(n_modes, default_estimator);
   rt.mode_reset_estimator.assign(n_modes, false);
-  const Eigen::Index cov_size =
-      default_estimator ? default_estimator->covariance.rows() : 6;
   rt.mode_sensor_mask.assign(n_modes,
                              std::vector<std::int8_t>(sensor_names.size(), -1));
   rt.mode_rw_mask.assign(n_modes, std::vector<std::int8_t>(rw_names.size(), -1));
@@ -310,10 +308,6 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
     rt.mode_default_controller[idx] =
         static_cast<int>(ct.register_controller(m.controller));
     if (m.estimator) {
-      if (m.estimator->covariance.rows() != cov_size) {
-        throw std::invalid_argument(
-            "estimators switched at runtime must all share one covariance size");
-      }
       rt.mode_default_estimator[idx] = m.estimator;
     }
     rt.mode_reset_estimator[idx] = m.reset_estimator;
