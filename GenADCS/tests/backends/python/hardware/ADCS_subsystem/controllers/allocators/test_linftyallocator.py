@@ -48,3 +48,11 @@ def test_linfinity_allocator_general_5_wheel_nullspace() -> None:
     u_linf = allocate_linfinity(tau_c, a_pinv, null_basis, null_proj, np.zeros(5), max_t)
     assert np.allclose(a_mat @ u_linf, tau_c, atol=1e-8)
     assert np.max(np.abs(u_linf)) <= np.max(np.abs(u_l2)) + 1e-9
+
+    # [1, 1, -1, 1, -1] mN m realizes this command below every limit.
+    target = np.array([0.002, 0.001, -0.001])
+    bounded = allocate_linfinity(
+        target, a_pinv, null_basis, null_proj, np.zeros(5), np.full(5, 0.001002)
+    )
+    assert np.max(np.abs(bounded)) <= 0.001 + 1e-12
+    np.testing.assert_allclose(a_mat @ bounded, target, rtol=0, atol=1e-12)

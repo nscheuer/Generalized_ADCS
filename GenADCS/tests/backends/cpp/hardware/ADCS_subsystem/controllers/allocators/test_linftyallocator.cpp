@@ -48,6 +48,15 @@ int main() {
   const Eigen::MatrixXd null_proj5 =
       Eigen::MatrixXd::Identity(5, 5) - a_pinv5 * a5;
   const Eigen::MatrixXd null_basis5 = svd5.matrixV().rightCols(2);
+  // [1, 1, -1, 1, -1] mN m realizes this command below every limit.
+  const Eigen::Vector3d tight_target(0.002, 0.001, -0.001);
+  const auto tight_command = allocate_linfinity(
+      tight_target, a_pinv5, null_basis5, null_proj5, Eigen::VectorXd::Zero(5),
+      Eigen::VectorXd::Constant(5, 0.001002));
+  CHECK(tight_command.allFinite());
+  CHECK(tight_command.cwiseAbs().maxCoeff() <= 0.001 + 1e-12);
+  CHECK((a5 * tight_command - tight_target).norm() < 1e-12);
+
   const Eigen::Vector3d tau5(0.4, 0.1, -0.1);
   const Eigen::VectorXd max_t5 = Eigen::VectorXd::Ones(5);
 
