@@ -527,6 +527,12 @@ class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
         ]
         if torque_parts:
             return sum(torque_parts)
+        # Without actuators total_torque is the environmental torque.
+        config = sat.satellite_config
+        if sat.total_torque is not None and not any(
+            config.get(name) for name in ("reaction_wheels", "magnetorquers", "thrusters")
+        ):
+            return np.asarray(sat.total_torque, dtype=float)
         return None
 
 
