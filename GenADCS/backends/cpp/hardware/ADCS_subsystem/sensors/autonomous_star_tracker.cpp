@@ -150,7 +150,7 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
                                          std::optional<V> earth,
                                          std::optional<V> sun,
                                          std::optional<V> moon,
-                                         std::optional<V> position,
+                                         std::optional<V> spacecraft_position,
                                          double earth_radius) const {
   if (!enabled) {
     return false;
@@ -193,8 +193,8 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
   if (min_stars > 0 && star_catalogue) {
     const std::size_t count = star_catalogue->count_visible_stars(
         boresight_inertial(*attitude), star_fov_half_angle,
-        position ? *position : V{}, earth_radius, moon ? *moon : V{},
-        min_stars);
+        spacecraft_position ? *spacecraft_position : V{}, earth_radius,
+        moon ? *moon : V{}, min_stars);
     if (count < min_stars) {
       return false;
     }
