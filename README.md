@@ -140,7 +140,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 
 ## Research
 
-Generalized ADCS is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)) and is described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite Conference. See the [papers page](https://nscheuer.github.io/Generalized_ADCS/papers/index.html) for the papers and posters, and the [citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html) for the sources behind the package's algorithms and models.
+Generalized ADCS is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)) and is described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite Conference. The papers describe the 0.2.x `ADCS` package ([v0.2.2 tag](https://github.com/nscheuer/Generalized_ADCS/tree/v0.2.2), [0.2.2 documentation](https://nscheuer.github.io/Generalized_ADCS/v0.2.2/index.html)); its planner, hardware-in-the-loop support and `PipelineController` are not part of 3.0. See the [papers page](https://nscheuer.github.io/Generalized_ADCS/papers/index.html) for the papers and posters, and the [citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html) for the sources behind the package's algorithms and models.
 
 <details>
 <summary>BibTeX</summary>
