@@ -103,27 +103,40 @@ void test_scalar_and_broadcast_vector_are_bitwise_equal() {
   Eigen::MatrixXd axes(4, 3);
   axes << 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, s3, s3, s3;
   const Eigen::VectorXd t = HoganSchaubManagement(0.37, 0.021).target_vector(4);
-  CHECK(t == Eigen::VectorXd::Constant(4, 0.021));
+  const Eigen::VectorXd targets = Eigen::VectorXd::Constant(4, 0.021);
+  const Eigen::VectorXd per_wheel =
+      HoganSchaubManagement(0.37, targets).target_vector(4);
+  CHECK(t == targets);
+  CHECK(t == per_wheel);
+  const Eigen::VectorXd u0 = hogan_schaub_u0(h, 0.37, t);
+  CHECK(u0 == hogan_schaub_u0(h, 0.37, per_wheel));
 
   // Reference: the scalar formula gain * (h_i - t) written out per wheel.
   for (Eigen::Index i = 0; i < 4; ++i) {
-    CHECK(hogan_schaub_u0(h, 0.37, t)[i] == 0.37 * (h[i] - 0.021));
+    CHECK(u0[i] == 0.37 * (h[i] - 0.021));
   }
 
   SensorConfig sc;
   sc.push_back(SensorEntry{1, Eigen::Vector4d(1.0, 0.0, 0.0, 0.0), true, 0});
   const Eigen::Vector3d readings(1.3e-5, -2.1e-5, 0.7e-5);
-  Eigen::VectorXd dip_vec = Eigen::VectorXd::Zero(3);
-  hogan_schaub_mtq_dump(h, axes, 1e-5, t, readings, sc,
-                        Eigen::Matrix3d::Identity(),
-                        Eigen::VectorXd::Constant(3, 10.0), dip_vec);
+  const auto dump = [&](const Eigen::VectorXd &target) {
+    Eigen::VectorXd dipole = Eigen::VectorXd::Zero(3);
+    hogan_schaub_mtq_dump(h, axes, 1e-5, target, readings, sc,
+                          Eigen::Matrix3d::Identity(),
+                          Eigen::VectorXd::Constant(3, 10.0), dipole);
+    return dipole;
+  };
+  const Eigen::VectorXd dip_scalar = dump(t);
+  CHECK(dip_scalar == dump(per_wheel));
+
+  // The independent reference can round differently under fused arithmetic.
   Eigen::Vector3d h_err = Eigen::Vector3d::Zero();
   for (Eigen::Index w = 0; w < 4; ++w) {
     h_err += axes.row(w).transpose() * (h[w] - 0.021);
   }
   const Eigen::Vector3d expected =
       (1e-5 / readings.squaredNorm()) * h_err.cross(readings);
-  CHECK(dip_vec == Eigen::VectorXd(expected));
+  CHECK(dip_scalar.isApprox(expected, 8.0 * std::numeric_limits<double>::epsilon()));
 }
 
 } // namespace
