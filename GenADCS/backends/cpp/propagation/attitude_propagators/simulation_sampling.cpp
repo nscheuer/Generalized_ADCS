@@ -260,6 +260,16 @@ void SimulationSampler::sample(const Vector &state, double time,
     sun = 1000.0 * runtime_.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(jd)) -
           pos;
+  // The no-reading update of the sequential UKF and SRUKF uses a silent fine
+  // Sun sensor only while the Sun is not eclipsed: the condition under which
+  // SensorSampler samples the Sun sensors.
+  const bool no_reading_update =
+      (ukf_ && ukf_->fine_sensor_no_reading_update) ||
+      (srukf_ && srukf_->fine_sensor_no_reading_update);
+  bool sun_lit = false;
+  if (no_reading_update && runtime_.ephemeris)
+    sun_lit = std::get<0>(omni::environment::eclipse_state(
+                  pos, sun + pos, runtime_.radius, 696340000.)) > 0;
   for (auto &device : devices_) {
     if (device.code == 1)
       device.reference = field;
@@ -322,7 +332,8 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
-          ukf_->kappa, ukf_->fine_sensor_underweighting);
+          ukf_->kappa, ukf_->fine_sensor_underweighting, no_reading_update,
+          sun_lit);
     else if (batched_ukf_)
       est::AttitudeBatchedUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
@@ -332,7 +343,8 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialSRUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
-          srukf_->kappa, srukf_->fine_sensor_underweighting);
+          srukf_->kappa, srukf_->fine_sensor_underweighting, no_reading_update,
+          sun_lit);
     else
       est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                        time - previous_time_, state, readings_,

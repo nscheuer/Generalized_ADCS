@@ -83,8 +83,8 @@ def _solvers(api, dynamics):
         "rk4": (s.Solver(dynamics=dynamics, coupled=s.CoupledSolver(p.CoupledRK4Propagator(0.25), tf=2.0)),
                 builtin("Solver", dynamics=DYNAMICS, coupled={
                     "propagator": builtin("CoupledRK4Propagator", dt=0.25), "tf": 2.0, "progress": True,
-                    "progress_chunk_steps": 500}, orbital=None, attitude=None, tf=None, progress=True,
-                    progress_chunk_steps=500)),
+                    "progress_chunk_steps": 500}, orbital=None, attitude=None, tf=None,
+                    ignore_thruster_force=False, progress=True, progress_chunk_steps=500)),
         "dop853_scalar_atol": (
             s.CoupledSolver(p.CoupledDOP853Propagator(1.0, rtol=1e-10, atol=1e-11, max_step=0.75), tf=3.0,
                             progress=False, progress_chunk_steps=7),
@@ -101,15 +101,23 @@ def _solvers(api, dynamics):
                      attitude=s.AttitudeSolver(p.RK4AttitudePropagator(0.5)), tf=4.0),
             builtin("Solver", dynamics=DYNAMICS, coupled=None,
                     orbital=builtin("KeplerianOrbitalPropagator", dt=0.5),
-                    attitude=builtin("RK4AttitudePropagator", dt=0.5), tf=4.0, progress=True,
-                    progress_chunk_steps=500)),
+                    attitude=builtin("RK4AttitudePropagator", dt=0.5), tf=4.0,
+                    ignore_thruster_force=False, progress=True, progress_chunk_steps=500)),
+        "split_ignore_thruster_force": (
+            s.Solver(dynamics=dynamics, orbital=s.OrbitalSolver(p.KeplerianOrbitalPropagator(0.5)),
+                     attitude=s.AttitudeSolver(p.RK4AttitudePropagator(0.5)), tf=4.0,
+                     ignore_thruster_force=True),
+            builtin("Solver", dynamics=DYNAMICS, coupled=None,
+                    orbital=builtin("KeplerianOrbitalPropagator", dt=0.5),
+                    attitude=builtin("RK4AttitudePropagator", dt=0.5), tf=4.0,
+                    ignore_thruster_force=True, progress=True, progress_chunk_steps=500)),
         "reference_sun": (
             s.Solver(dynamics=dynamics, orbital=s.OrbitalSolver(p.KeplerianOrbitalPropagator(2.0)),
                      attitude=s.AttitudeSolver(p.ReferenceAttitudePropagator(2.0, "sun")), tf=8.0),
             builtin("Solver", dynamics=DYNAMICS, coupled=None,
                     orbital=builtin("KeplerianOrbitalPropagator", dt=2.0),
                     attitude=builtin("ReferenceAttitudePropagator", dt=2.0, mode="sun"), tf=8.0,
-                    progress=True, progress_chunk_steps=500)),
+                    ignore_thruster_force=False, progress=True, progress_chunk_steps=500)),
     }
 
 

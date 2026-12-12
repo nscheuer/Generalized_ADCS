@@ -77,7 +77,7 @@ impl PyAttitudeSequentialSRUKF {
     const COVARIANCE_SIZE: usize = AttitudeSequentialSRUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=false))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=false, fine_sensor_no_reading_update=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -90,6 +90,7 @@ impl PyAttitudeSequentialSRUKF {
         kappa: f64,
         record: Option<&PyAny>,
         fine_sensor_underweighting: bool,
+        fine_sensor_no_reading_update: bool,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
@@ -101,7 +102,11 @@ impl PyAttitudeSequentialSRUKF {
         };
         let base = AttitudeEstimator::new(q, w, p, a, record).map_err(PyValueError::new_err)?;
         let inner = AttitudeSequentialSRUKF::new(base.clone(), alpha, beta, kappa)
-            .map(|filter| filter.with_fine_sensor_underweighting(fine_sensor_underweighting))
+            .map(|filter| {
+                filter
+                    .with_fine_sensor_underweighting(fine_sensor_underweighting)
+                    .with_fine_sensor_no_reading_update(fine_sensor_no_reading_update)
+            })
             .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyAttitudeEstimator { inner: base }))
     }
@@ -124,6 +129,11 @@ impl PyAttitudeSequentialSRUKF {
     #[getter]
     fn fine_sensor_underweighting(&self) -> bool {
         self.inner.fine_sensor_underweighting
+    }
+
+    #[getter]
+    fn fine_sensor_no_reading_update(&self) -> bool {
+        self.inner.fine_sensor_no_reading_update
     }
 
     #[getter]
@@ -160,8 +170,11 @@ fn srukf_predict(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// One filter step. With `no_reading_update` a silent fine Sun or fine Earth
+/// sensor is used as "target outside the field of view"; `sun_lit` defaults
+/// to false, which turns off the update of the fine Sun sensor only.
 #[pyfunction]
-#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=false))]
+#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=false, no_reading_update=false, sun_lit=false))]
 #[allow(clippy::too_many_arguments)]
 fn srukf_step(
     py: Python<'_>,
@@ -177,13 +190,15 @@ fn srukf_step(
     beta: f64,
     kappa: f64,
     fine_sensor_underweighting: bool,
+    no_reading_update: bool,
+    sun_lit: bool,
 ) -> PyResult<PyObject> {
     let reading: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
-    let state = attitude_sequential_srukf::step_with_underweighting(
+    let state = attitude_sequential_srukf::step_with_switches(
         vector(py, q, "quaternion")?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
@@ -195,6 +210,8 @@ fn srukf_step(
         beta,
         kappa,
         fine_sensor_underweighting,
+        no_reading_update,
+        sun_lit,
     )
     .map_err(PyValueError::new_err)?;
     tuple3(py, state.0, state.1, state.2)
