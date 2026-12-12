@@ -356,6 +356,7 @@ if(BUILD_TESTING)
         state/internal_state.cpp
         state/orbital_state.cpp
         state/state.cpp
+        helpers/math/time/conversions.cpp
     )
     target_compile_features(state_native_core PUBLIC cxx_std_17)
     target_include_directories(state_native_core PUBLIC state)
@@ -368,6 +369,9 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/state/test_${component}.cpp
         )
         target_link_libraries(cpp_test_${component} PRIVATE state_native_core)
+        if(component STREQUAL "orbital_state")
+            target_link_libraries(cpp_test_${component} PRIVATE environment_native_test_core)
+        endif()
         set_target_properties(cpp_test_${component} PROPERTIES
             CXX_VISIBILITY_PRESET hidden
             VISIBILITY_INLINES_HIDDEN ON)
@@ -447,6 +451,7 @@ pybind11_add_module(_state ${GENADCS_PYBIND_OPTIONS}
     state/attitude_state.cpp
     state/internal_state.cpp
     state/orbital_state.cpp
+    helpers/math/time/conversions.cpp
 )
 target_compile_features(_state PRIVATE cxx_std_17)
 target_link_libraries(_state PRIVATE Eigen3::Eigen)
@@ -594,6 +599,7 @@ if(BUILD_TESTING)
         allocators/test_linftyallocator
         allocators/test_lpallocator
         allocators/test_qpallocator
+        allocators/test_allocator_sizes
     )
         string(REPLACE "/" "_" ctrl_test_name "${ctrl_test}")
         add_executable(cpp_controllers_${ctrl_test_name}
@@ -913,6 +919,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/attitude_propagators/test_rk4_attitude_propagator.cpp")
     target_link_libraries(cpp_test_rk4_attitude_propagator PRIVATE separate_propagation_native)
     add_test(NAME cpp_rk4_attitude_propagator COMMAND cpp_test_rk4_attitude_propagator)
+    add_executable(cpp_test_sensor_sampling_noise
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_noise.cpp")
+    target_link_libraries(cpp_test_sensor_sampling_noise PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_sampling_noise COMMAND cpp_test_sensor_sampling_noise)
     add_executable(cpp_test_uncoupled
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_uncoupled.cpp")
     target_link_libraries(cpp_test_uncoupled PRIVATE separate_propagation_native)
@@ -925,6 +935,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_bias.cpp")
     target_link_libraries(cpp_test_sensor_sampling_bias PRIVATE separate_propagation_native)
     add_test(NAME cpp_sensor_sampling_bias COMMAND cpp_test_sensor_sampling_bias)
+    add_executable(cpp_test_expected_reading_missing
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_expected_reading_missing.cpp")
+    target_link_libraries(cpp_test_expected_reading_missing PRIVATE separate_propagation_native)
+    add_test(NAME cpp_expected_reading_missing COMMAND cpp_test_expected_reading_missing)
     add_executable(cpp_test_recorded_rows
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_recorded_rows.cpp")
     target_link_libraries(cpp_test_recorded_rows PRIVATE separate_propagation_native)
@@ -980,6 +994,7 @@ set_target_properties(_satellite PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_
 set(ATTITUDE_ESTIMATOR_DIR hardware/ADCS_subsystem/estimator/attitude_estimator)
 add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/base.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/censored_measurement.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_ekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf.cpp
@@ -994,6 +1009,7 @@ set_target_properties(attitude_estimator_native PROPERTIES POSITION_INDEPENDENT_
 pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
     ${ATTITUDE_ESTIMATOR_DIR}/module_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/base_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/censored_measurement_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_mekf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_ekf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf_py.cpp
@@ -1005,7 +1021,7 @@ pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
 target_link_libraries(_attitude_estimator PRIVATE attitude_estimator_native)
 set_target_properties(_attitude_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ATTITUDE_ESTIMATOR_DIR}")
 if(BUILD_TESTING)
-    foreach(component base attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf augmented_validation)
+    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf augmented_validation)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)
