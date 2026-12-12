@@ -100,6 +100,100 @@ def _epoch_iso_utc(utc_jd: float) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
+def _unit_rows(q: np.ndarray) -> np.ndarray:
+    q = np.asarray(q, dtype=float)
+    return q / np.linalg.norm(q, axis=1, keepdims=True)
+
+
+def _unit_axes(devices: List[Any]) -> np.ndarray:
+    """Unit body axes of wheels or magnetorquers, one row each, as the simulation uses them."""
+    axes = np.array([np.asarray(device.orientation, dtype=float).reshape(3) for device in devices])
+    return axes / np.linalg.norm(axes, axis=1, keepdims=True)
+
+
+def _pointing_error(q_body: np.ndarray, q_goal: np.ndarray) -> np.ndarray:
+    """Rotation angle [rad] between the attitude and the goal attitude, ``(n, 1)``; NaN without a goal."""
+    q1, q2 = _unit_rows(q_body), _unit_rows(q_goal)
+    sign = np.where(np.sum(q1 * q2, axis=1, keepdims=True) < 0.0, -1.0, 1.0)
+    # For unit quaternions |q1 - q2| = 2 sin(angle / 4) and |q1 + q2| = 2 cos(angle / 4).
+    angle = 4.0 * np.arctan2(np.linalg.norm(q1 - sign * q2, axis=1), np.linalg.norm(q1 + sign * q2, axis=1))
+    return angle.reshape(-1, 1)
+
+
+def _inertial_to_body(q_body_inertial: np.ndarray, vectors: np.ndarray) -> np.ndarray:
+    """Rotate inertial row vectors into the body frame with scalar-first ``q_body_inertial`` rows."""
+    q = _unit_rows(q_body_inertial)
+    w, u = q[:, :1], q[:, 1:]
+    cross = np.cross(u, vectors)
+    return vectors + 2.0 * w * cross + 2.0 * np.cross(u, cross)
+
+
+_ACTUATOR_TORQUE_PROVENANCE = (
+    "recomputed from the recorded commands: wheel torque commands along the wheel axes plus "
+    "commanded dipole x recorded magnetic field; no actuator noise, bias or misalignment"
+)
+
+
+def _actuator_torque(fields: Dict[str, np.ndarray], adcs: Any, n: int) -> Optional[np.ndarray]:
+    """Total commanded actuator torque on the body [N m], or ``None`` when it cannot be rebuilt.
+
+    Uses the same sum as the simulation: each wheel command acts along its
+    axis and the magnetorquers give ``m x B``. Thruster firings are not
+    recorded, so a satellite with thrusters gets no channel.
+    """
+    wheels = list(getattr(adcs, "reaction_wheels", None) or ())
+    mtqs = list(getattr(adcs, "magnetorquers", None) or ())
+    if list(getattr(adcs, "thrusters", None) or ()) or not (wheels or mtqs):
+        return None
+    torque = np.zeros((n, 3), dtype=float)
+    if wheels:
+        commands = fields.get("commanded_wheel_torque")
+        if commands is None or commands.shape[1] != len(wheels):
+            return None
+        torque += np.asarray(commands, dtype=float) @ _unit_axes(wheels)
+    if mtqs:
+        commands = fields.get("commanded_magnetic_dipole")
+        if (commands is None or commands.shape[1] != len(mtqs)
+                or "magnetic_field" not in fields or "satellite_attitude" not in fields):
+            return None
+        dipole_body = np.asarray(commands, dtype=float) @ _unit_axes(mtqs)
+        field_body = _inertial_to_body(fields["satellite_attitude"], np.asarray(fields["magnetic_field"], dtype=float))
+        torque += np.cross(dipole_body, field_body)
+    return torque
+
+
+def _goal_boresight(goal: Any) -> np.ndarray:
+    """Body axis a goal points; +Z for goals that set a full attitude or none."""
+    for name in ("boresight", "_boresight", "body_axis"):
+        value = getattr(goal, name, None)
+        if value is not None:
+            axis = np.asarray(value, dtype=float).reshape(-1)
+            if axis.shape == (3,) and np.all(np.isfinite(axis)) and np.linalg.norm(axis) > 0.0:
+                return axis / np.linalg.norm(axis)
+    return np.array([0.0, 0.0, 1.0])
+
+
+def _boresight_columns(sat_res: SatelliteResult, n: int) -> Optional[np.ndarray]:
+    """Boresight of the active goal per row, ``(n, 3)`` in the body frame.
+
+    Goals are numbered in the order :func:`_extract_mode_names` lists them
+    (index 0 is no goal). Without a recorded ``adcs_goal`` the channel is only
+    written when every goal shares one boresight.
+    """
+    goals: List[Any] = [None]
+    _extract_mode_names(sat_res, goals)
+    axes = np.array([_goal_boresight(goal) for goal in goals])
+    if "adcs_goal" in sat_res.fields:
+        raw = np.asarray(sat_res.fields["adcs_goal"], dtype=float).reshape(-1)
+        index = np.where(np.isfinite(raw), raw, 0.0).astype(int)
+        index = np.where((index >= 0) & (index < len(axes)), index, 0)
+        return axes[index]
+    used = axes[1:] if len(axes) > 1 else axes
+    if np.allclose(used, used[0]):
+        return np.tile(used[0], (n, 1))
+    return None
+
+
 def _quat_conjugate(q: np.ndarray) -> np.ndarray:
     out = np.array(q, dtype=float, copy=True)
     out[..., 1:] = -out[..., 1:]
@@ -318,6 +412,13 @@ def _sat_columns(
             inertias = np.array([float(rw.rotational_inertia) for rw in wheels], dtype=float)
             cols["wheel_speed"] = h_wheel / np.where(inertias > 0.0, inertias, 1.0)
             specs["wheel_speed"] = channel_spec("wheel_speed", width=h_wheel.shape[1])
+            cols["h_rw_body"] = h_wheel @ _unit_axes(wheels)
+            specs["h_rw_body"] = channel_spec("h_rw_body")
+
+    tau_act = _actuator_torque(fields, adcs, n)
+    if tau_act is not None:
+        cols["tau_act_body"] = tau_act
+        specs["tau_act_body"] = channel_spec("tau_act_body", provenance=_ACTUATOR_TORQUE_PROVENANCE)
 
     if "commanded_magnetic_dipole" in fields and fields["commanded_magnetic_dipole"].shape[1] > 0:
         cmd_mtq = np.asarray(fields["commanded_magnetic_dipole"], dtype=float)
@@ -329,6 +430,13 @@ def _sat_columns(
         cols["target"] = quat_continuity(_quat_conjugate(fields["goal_attitude"]))
         specs["target_kind"] = channel_spec("target_kind")
         specs["target"] = channel_spec("target")
+        if "satellite_attitude" in fields:
+            cols["pointing_err"] = _pointing_error(fields["satellite_attitude"], fields["goal_attitude"])
+            specs["pointing_err"] = channel_spec("pointing_err")
+        boresight = _boresight_columns(sat_res, n)
+        if boresight is not None:
+            cols["boresight_body"] = boresight
+            specs["boresight_body"] = channel_spec("boresight_body")
 
     if "estimated_attitude" in fields:
         cols["q_est"] = quat_continuity(_quat_conjugate(fields["estimated_attitude"]))
@@ -442,8 +550,11 @@ def _compute_thruster_active(
     return active
 
 
-def _extract_mode_names(sat_res: SatelliteResult) -> Dict[str, List[str]]:
-    """Extract ordered OBC mode, ADCS mode, and goal class names from saved config."""
+def _extract_mode_names(sat_res: SatelliteResult, goals: Optional[List[Any]] = None) -> Dict[str, List[str]]:
+    """Extract ordered OBC mode, ADCS mode, and goal class names from saved config.
+
+    When ``goals`` is given, each goal object is appended to it in the same order as its name.
+    """
     out: Dict[str, List[str]] = {"obc": [], "adcs": [], "goal": ["NoGoal"]}
     cfg = sat_res.satellite_config or {}
     try:
@@ -460,6 +571,8 @@ def _extract_mode_names(sat_res: SatelliteResult) -> Dict[str, List[str]]:
     def _reg_goal(g: Any) -> None:
         if g is not None and type(g).__name__ != "NoGoal":
             out["goal"].append(type(g).__name__)
+            if goals is not None:
+                goals.append(g)
 
     if adcs_sm is not None:
         out["adcs"] = [m.name for m in adcs_sm.modes]
