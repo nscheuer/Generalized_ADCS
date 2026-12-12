@@ -84,8 +84,14 @@ def with_actuator_logs(format: Any, satellite: Any, environment: Any, backend: s
     return replace(format, **extra) if extra else format
 
 
-def drop_unrequested_fields(result: SimulationResult, format: Any) -> SimulationResult:
-    """Remove the actuator logs that were recorded only to rebuild other fields."""
+def drop_unrequested_fields(result: SimulationResult, format: Any, logged_format: Any) -> SimulationResult:
+    """Remove the actuator logs that were recorded only to rebuild other fields.
+
+    ``format`` is the user's format and ``logged_format`` the one returned by
+    :func:`with_actuator_logs`.
+    """
+    if logged_format is format:
+        return result
     for satellite in result.satellites.values():
         for name in ACTUATOR_LOG_FIELDS:
             if not getattr(format, name, False):

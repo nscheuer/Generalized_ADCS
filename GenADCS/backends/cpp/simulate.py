@@ -350,7 +350,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         result = record_samples(*record_args, **record_kwargs)
     else:
         result = record_samples(*record_args, sensor_rows, **record_kwargs)
-    return drop_unrequested_fields(result, requested_format)
+    return drop_unrequested_fields(result, requested_format, resultsformat)
 
 
 __all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]

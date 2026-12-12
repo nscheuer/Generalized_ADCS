@@ -686,4 +686,5 @@ def simulate_constellation(
             satellites=sat_results,
         ),
         requested_format,
+        resultsformat,
     )

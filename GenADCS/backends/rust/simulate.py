@@ -33,4 +33,4 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
         resultsformat=logged_format,
         seed=seed,
     )
-    return result if resultsformat is None else drop_unrequested_fields(result, resultsformat)
+    return result if resultsformat is None else drop_unrequested_fields(result, resultsformat, logged_format)

@@ -391,4 +391,4 @@ def simulate(
         dt=float(dt),
         thruster_force_applied=not (separate and ignore_force),
     )
-    return drop_unrequested_fields(result, requested_format)
+    return drop_unrequested_fields(result, requested_format, resultsformat)
