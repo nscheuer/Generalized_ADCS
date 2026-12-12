@@ -165,3 +165,35 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
 
 ``AttitudeEKF`` is a standard extended Kalman filter on the full quaternion
 and body-rate state, with no single source.
+
+Reference data used by tests
+----------------------------
+
+The tests compare the environment models and the orbit propagation with
+values produced outside GenADCS. None of these packages is a GenADCS
+dependency; reference values are stored in the test files.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Reference
+     - Checks
+     - Source
+     - Link
+   * - NRLMSISE-00 official test output (17 cases)
+     - ``NRLMSISE00`` core
+     - D\. Brodowski, C release of NRLMSISE-00 (release 20151122), ``DOCUMENTATION`` section 7 "Testing Output", the output of ``nrlmsise-00_test.c``; stated there to equal the output of the official NRL Fortran package.
+     - `NRLMSISE-00 C release <https://www.brodo.de/space/nrlmsise/>`__
+   * - NRL Fortran NRLMSISE-00 through pymsis
+     - ``NRLMSISE00`` on all backends
+     - G\. Lucas, *pymsis* 0.13.0, a Python wrapper of the NRL MSIS Fortran models (``version=0`` is NRLMSISE-00).
+     - `pymsis <https://github.com/SWxTREC/pymsis>`__
+   * - CHAOS-8.7 through chaosmagpy
+     - ``CHAOS8`` on all backends
+     - C\. Kloss, *ChaosMagPy* 0.16, the DTU Space package for evaluating the CHAOS model, with the official ``CHAOS-8.7.mat``.
+     - `ChaosMagPy <https://chaosmagpy.readthedocs.io/en/master/>`__; `CHAOS-8 model files <https://www.spacecenter.dk/files/magnetic-models/CHAOS-8/>`__
+   * - EGM96 degree-2 zonal coefficient
+     - Orbit propagation with ``ZonalForceModel``
+     - F\. G. Lemoine et al., "The Development of the Joint NASA GSFC and the National Imagery and Mapping Agency (NIMA) Geopotential Model EGM96," NASA/TP-1998-206861 (1998): normalized C20 = -0.484165371736e-3.
+     - `ICGEM model table <https://icgem.gfz.de/tom_longtime>`__
