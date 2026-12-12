@@ -21,12 +21,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     update_estimator,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    EXPECTED_READING_FLAG,
     SensorConfig,
     SensorErrors,
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
     attitude_references,
+    count_missing_expected_readings,
+    expected_reading_width,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
@@ -457,9 +460,28 @@ def _integrate_adaptive_chunk(
                                 estimates[sensor_index, 4:7] = estimate_w
                             if estimator_flags & 1024:
                                 if estimator_kind == 2:
-                                    estimates[sensor_index, 7:56] = estimate_p.ravel()
+                                    estimates[sensor_index, 96:145] = estimate_p.ravel()
                                 else:
                                     estimates[sensor_index, 7:43] = estimate_p.ravel()
+                        if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                            assert estimate_q is not None and estimate_p is not None
+                            assert estimates is not None
+                            # The orbit estimate keeps the last columns.
+                            orbit_columns = (
+                                0 if orbit_rt is None else orbit_record_width(orbit_rt)
+                            )
+                            count_missing_expected_readings(
+                                estimator_kind,
+                                estimate_q,
+                                estimate_p,
+                                reading[sensor_index],
+                                y[7:10],
+                                initial_jd + t / SECONDS_PER_DAY,
+                                p,
+                                sensor_config,
+                                estimates[:, : estimates.shape[1] - orbit_columns],
+                                sensor_index,
+                            )
                 obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
                 adcs_sm_interval = (
                     dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
@@ -488,10 +510,10 @@ def _integrate_adaptive_chunk(
                         sm_scalars[3],
                         sm_scalars[4],
                         sm_scalars[5],
-                        last_ff_torque,
-                        last_ff_q,
-                        last_ff_w,
-                        last_ref_torque,
+                        ff_t,
+                        ff_q,
+                        ff_w,
+                        ref_t,
                     ) = step_control_and_sm(
                         y,
                         t,
@@ -531,6 +553,10 @@ def _integrate_adaptive_chunk(
                         cov_tr,
                         goal_y,
                     )
+                    last_ff_torque[:] = ff_t
+                    last_ff_q[:] = ff_q
+                    last_ff_w[:] = ff_w
+                    last_ref_torque[:] = ref_t
                     if t < tf:
                         f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
                 record_control_row(
@@ -698,14 +724,24 @@ class CoupledDOP853Propagator:
             )
         )
         ukf_params = prepare_ukf_params(satellite.adcs.estimator)
-        cov_extra = estimate_p.size if estimator_kind in (6, 7, 8) else 0
+        cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
             satellite.adcs.sensors,
         )
+        # One column per fine Sun or Earth sensor when recorded, then the orbit
+        # estimate, which always takes the last columns.
+        expected_width = (
+            expected_reading_width(sensor_config)
+            if estimator_flags & EXPECTED_READING_FLAG
+            else 0
+        )
         estimates = np.full(
-            (sensor_rows, 96 + aug_state.size + cov_extra + orbit_record_width(orbit_rt)),
+            (
+                sensor_rows,
+                96 + aug_state.size + cov_extra + expected_width + orbit_record_width(orbit_rt),
+            ),
             np.nan,
         )
         has_estimates = bool(estimator_kind or orbit_rt.kind)
@@ -792,10 +828,24 @@ class CoupledDOP853Propagator:
                     estimates[0, 4:7] = estimate_w
                 if estimator_flags & 1024:
                     if estimator_kind == 2:
-                        estimates[0, 7:56] = estimate_p.ravel()
+                        estimates[0, 96:145] = estimate_p.ravel()
                     else:
                         estimates[0, 7:43] = estimate_p.ravel()
 
+            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                count_missing_expected_readings(
+                    estimator_kind,
+                    estimate_q,
+                    estimate_p,
+                    reading[0],
+                    y[7:10],
+                    state.orbit.julian_date,
+                    p,
+                    sensor_config,
+                    # The orbit estimate keeps the last columns.
+                    estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
+                    0,
+                )
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -876,10 +926,10 @@ class CoupledDOP853Propagator:
                 sm_scalars[3],
                 sm_scalars[4],
                 sm_scalars[5],
-                last_ff_torque,
-                last_ff_q,
-                last_ff_w,
-                last_ref_torque,
+                ff_t,
+                ff_q,
+                ff_w,
+                ref_t,
             ) = step_control_and_sm(
                 y,
                 0.0,
@@ -918,6 +968,10 @@ class CoupledDOP853Propagator:
                 last_ref_torque,
                 goal_y=goal_state(y, orbit),
             )
+            last_ff_torque[:] = ff_t
+            last_ff_q[:] = ff_q
+            last_ff_w[:] = ff_w
+            last_ref_torque[:] = ref_t
 
         has_sm = obc_every > 0 or adcs_sm_every > 0
         init_sm_trace = (

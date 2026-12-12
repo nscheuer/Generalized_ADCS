@@ -16,7 +16,9 @@ from .environment import Environment
 from .hardware import Satellite
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
+    expected_reading_width,
     prepare_sensors,
+    sensor_ticks,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
@@ -28,6 +30,10 @@ from .propagation.orbital_propagators.keplerian_orbital_propagator import (
     KeplerianOrbitalPropagator,
 )
 from .propagation.uncoupled import simulate_uncoupled
+from GenADCS.backends.shared.split_solver import (
+    ignore_thruster_force,
+    warn_thruster_force_ignored,
+)
 from .propagation.attitude_propagators.reference_attitude_propagator import ReferenceAttitudePropagator
 from .solver import CoupledSolver, Solver
 from .state import State
@@ -101,6 +107,9 @@ def simulate(
             )
         dt = solver.orbital.dt
         tf = solver.tf
+        ignore_force = ignore_thruster_force(solver)
+        if ignore_force:
+            warn_thruster_force_ignored(satellite)
     else:
         if isinstance(solver, Solver):
             assert solver.coupled is not None
@@ -139,6 +148,15 @@ def simulate(
         and not isinstance(solver.propagator, CoupledRK4Propagator)
         else resultsformat.N
     )
+    # The OBC state machine ticks every obc.N steps, which DOP853 only reaches
+    # if they are stops too. The ADCS state machine ticks with the sensors.
+    if (
+        not separate
+        and not isinstance(solver.propagator, CoupledRK4Propagator)
+        and satellite.obc is not None
+        and satellite.obc.state_machine is not None
+    ):
+        record_every = math.gcd(record_every, satellite.obc.N)
     diagnostic_names = (
         "estimated_attitude",
         "estimated_rate",
@@ -151,6 +169,7 @@ def simulate(
         "measurement_residual",
         "kalman_gain",
         "estimated_covariance",
+        "expected_reading_missing",
     )
     estimator_flags = sum(
         1 << i
@@ -183,6 +202,7 @@ def simulate(
             progress_chunk_steps=solver.progress_chunk_steps,
             reference_mode=solver.attitude.propagator.mode if isinstance(solver.attitude.propagator, ReferenceAttitudePropagator) else -1,
             ctrl_log_flags=ctrl_log_flags,
+            ignore_thruster_force=ignore_force,
         )
     else:
         integration = solver.propagator.integrate(
@@ -207,6 +227,7 @@ def simulate(
     config = prepare_sensors(satellite.adcs.sensors, environment)
     counts, starts = config[-2:]
     sensor_rows: dict[str, np.ndarray] = {}
+    ticks = sensor_ticks(times_s, dt, sensor_every)
     for kind, name in enumerate(SENSOR_NAMES):
         width = counts[kind]
         for suffix, source in (
@@ -215,12 +236,8 @@ def simulate(
         ):
             values = np.full((len(times_s), width), np.nan)
             if source is not None:
-                for row, time in enumerate(times_s):
-                    tick = round(time / (dt * sensor_every))
-                    if (
-                        tick < source.shape[0]
-                        and abs(time - tick * dt * sensor_every) < 1e-9
-                    ):
+                for row, tick in enumerate(ticks):
+                    if 0 <= tick < source.shape[0]:
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
     if satellite.adcs.estimator is not None:
@@ -245,8 +262,11 @@ def simulate(
             cov_start = 96 + n_aug
             cov_stop = cov_start + satellite.adcs.estimator.covariance.size
         else:
-            cov_start = 7
-            cov_stop = 7 + satellite.adcs.estimator.covariance.size
+            # The 7x7 EKF covariance does not fit before the diagnostics at
+            # column 43, so the propagators store it after them.
+            cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
+            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
+        expected_stop = estimates.shape[1] - (42 if orbit_estimator is not None else 0)
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
@@ -259,6 +279,13 @@ def simulate(
             ("normalized_estimation_error_squared", 56, 57),
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
+            # One column per fine Sun or Earth sensor, after everything else
+            # except the orbit estimate, which keeps the last 42 columns.
+            (
+                "expected_reading_missing",
+                expected_stop - expected_reading_width(config),
+                expected_stop,
+            ),
         ]
         if is_augmented:
             n_bias = int(aug_meta[0])
@@ -276,12 +303,8 @@ def simulate(
             if not getattr(resultsformat, name, False):
                 continue
             values = np.full((len(times_s), stop - start), np.nan)
-            for row, time in enumerate(times_s):
-                tick = round(time / (dt * sensor_every))
-                if (
-                    tick < estimates.shape[0]
-                    and abs(time - tick * dt * sensor_every) < 1e-9
-                ):
+            for row, tick in enumerate(ticks):
+                if 0 <= tick < estimates.shape[0]:
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
     if orbit_estimator is not None:

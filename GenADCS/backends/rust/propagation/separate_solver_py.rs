@@ -8,7 +8,7 @@ use super::control_loop_py::{
 use super::dynamics_py::numbers;
 use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
 use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_observed};
-use super::Runtime;
+use super::{tick_index, Runtime};
 
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,reference_mode=-1,progress=false,progress_chunk_steps=500,record_every=1))]
@@ -82,7 +82,7 @@ pub(super) fn integrate_uncoupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14,ignore_thruster_force=false))]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
     y: &PyAny,
@@ -104,6 +104,7 @@ pub(super) fn simulate_uncoupled(
     obc: Option<&PyAny>,
     ctrl_log_flags: u32,
     mu: f64,
+    ignore_thruster_force: bool,
 ) -> PyResult<PyObject> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
@@ -144,18 +145,22 @@ pub(super) fn simulate_uncoupled(
     let (result, signal_error) = py.allow_threads(move || {
         let mut signal_error = None;
         let mut observe =
-            |t: f64, state: &[f64], recorded: bool, rt: &mut Runtime| -> Result<(), String> {
-                let on_obc = obc_every > 0
-                    && (t / obc_interval - (t / obc_interval).round()).abs() < 1e-9;
-                let on_sensor = sensor_every > 0
-                    && (t / sensor_interval - (t / sensor_interval).round()).abs() < 1e-9;
+            |t: f64,
+             state: &[f64],
+             recorded: bool,
+             step: Option<usize>,
+             rt: &mut Runtime|
+             -> Result<(), String> {
+                // Ticks follow the whole step count, never t over the tick interval.
+                let on_obc = tick_index(step, obc_every).is_some();
+                let sensor_tick = tick_index(step, sensor_every);
+                let on_sensor = sensor_tick.is_some();
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
                         ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor);
                     }
                 }
-                if on_sensor {
-                    let tick = (t / sensor_interval).round() as u64;
+                if let Some(tick) = sensor_tick {
                     sampler.sample(state, t, tick, rt)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
@@ -164,7 +169,7 @@ pub(super) fn simulate_uncoupled(
                 if recorded {
                     sampler.record(on_sensor);
                     if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.record(on_sensor);
+                        ctx.record(t, state);
                     }
                 }
                 Ok(())
@@ -179,6 +184,7 @@ pub(super) fn simulate_uncoupled(
             progress,
             progress_chunk_steps,
             record_every,
+            ignore_thruster_force,
             || {
                 Python::with_gil(|py| match py.check_signals() {
                     Ok(()) => true,

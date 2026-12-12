@@ -69,8 +69,13 @@ def prepare_orbit_runtime(
     )
 
 
+@njit(cache=True)
 def orbit_record_width(runtime: OrbitRuntime) -> int:
-    """Columns the orbit estimate adds at the end of the estimates array."""
+    """Columns the orbit estimate adds at the end of the estimates array.
+
+    The fine-sensor expected-reading columns, when recorded, sit just before
+    them.
+    """
     return ORBIT_RECORD_WIDTH if runtime.kind != ORBIT_NONE else 0
 
 

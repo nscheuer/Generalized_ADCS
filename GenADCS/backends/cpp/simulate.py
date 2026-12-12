@@ -11,6 +11,7 @@ from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 
@@ -63,6 +64,7 @@ def _to_cpp_sensor(sensor, sensors_mod):
             sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
             fov_half_angle=sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+            earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
         )
     else:
         raise TypeError(f"unsupported sensor {name!r}")
@@ -87,11 +89,13 @@ def _to_cpp_estimator(estimator, est_mod):
             estimator.acceleration_psd, record=record,
         )
     if name in ("AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF"):
+        kwargs = dict(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
+        if name != "AttitudeBatchedUKF":
+            kwargs["fine_sensor_underweighting"] = estimator.fine_sensor_underweighting
+            kwargs["fine_sensor_no_reading_update"] = estimator.fine_sensor_no_reading_update
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
-            estimator.acceleration_psd,
-            alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa,
-            record=record,
+            estimator.acceleration_psd, record=record, **kwargs,
         )
     if name in ("AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"):
         kwargs = dict(
@@ -219,7 +223,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
             "measurement_innovation", "measurement_innovation_covariance",
             "normalized_innovation_squared", "normalized_estimation_error_squared",
-            "measurement_residual", "kalman_gain",
+            "measurement_residual", "kalman_gain", "expected_reading_missing",
             "obc_mode", "adcs_mode", "adcs_goal",
             "goal_attitude", "goal_rate",
             "feedforward_torque", "feedforward_attitude", "feedforward_rate",
@@ -237,6 +241,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             raise ValueError("separate solvers require a finite nonnegative tf")
         if float(attitude_source.dt) != dt:
             raise ValueError("separate propagators require matching dt")
+        ignore_force = ignore_thruster_force(solver)
+        if ignore_force:
+            warn_thruster_force_ignored(satellite)
         from .propagation.orbital_propagators import KeplerianOrbitalPropagator
         from .propagation.attitude_propagators import (
             RK4AttitudePropagator,
@@ -286,7 +293,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             initial, mu, epoch, dt, tf, resultsformat.N, runtime,
             native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
-            getattr(satellite, "obc", None),
+            getattr(satellite, "obc", None), ignore_force,
         )
         dt = orbital.dt
     else:

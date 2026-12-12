@@ -21,7 +21,7 @@ RESULT_FIELDS = (
     "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
     "measurement_innovation", "measurement_innovation_covariance",
     "normalized_innovation_squared", "normalized_estimation_error_squared",
-    "measurement_residual", "kalman_gain",
+    "measurement_residual", "kalman_gain", "expected_reading_missing",
     "satellite_position", "satellite_velocity", "relative_sun_vector",
     "relative_earth_vector", "atmospheric_density", "relative_atmospheric_velocity",
     "magnetic_field", "eclipse_state", "gravity_force", "aerodynamic_force",
@@ -72,7 +72,7 @@ class SatelliteResult:
             if name not in RESULT_FIELDS:
                 raise ValueError(f"unknown result field: {name}")
             width = (None if name in SENSOR_FIELDS else 1 if name in ("atmospheric_density", "eclipse_state", "normalized_innovation_squared", "normalized_estimation_error_squared", "obc_mode", "adcs_mode", "adcs_goal")
-                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "estimated_sensor_biases")
+                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "estimated_sensor_biases", "expected_reading_missing")
                      else 6 if name == "estimated_inertia"
                      else 36 if name == "estimated_orbit_covariance"
                      else 4 if name in ("satellite_attitude", "estimated_attitude", "goal_attitude", "feedforward_attitude")

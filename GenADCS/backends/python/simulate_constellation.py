@@ -36,6 +36,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
+    sensor_ticks,
 )
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     goal_state,
@@ -382,7 +383,7 @@ def simulate_constellation(
             sat.adcs.estimator, sat.adcs.sensors, rt.inertia
         )
         ukf_params = prepare_ukf_params(sat.adcs.estimator)
-        cov_extra = est_p.size if est_kind in (6, 7, 8) else 0
+        cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),
@@ -504,7 +505,7 @@ def simulate_constellation(
                     estimates[0, 4:7] = est_w
                 if estimator_flags & 1024:
                     if est_kind == 2:
-                        estimates[0, 7:56] = est_p.ravel()
+                        estimates[0, 96:145] = est_p.ravel()
                     else:
                         estimates[0, 7:43] = est_p.ravel()
             if ctrl_rt.enabled:
@@ -623,6 +624,7 @@ def simulate_constellation(
         s_every = int(sensor_everys[i])
         counts, starts = sensor_configs[i][-2:]
         sensor_rows: dict[str, np.ndarray] = {}
+        ticks = sensor_ticks(times_out, dt, s_every)
         for kind, name in enumerate(SENSOR_NAMES):
             width = counts[kind]
             for suffix, source in (
@@ -631,9 +633,8 @@ def simulate_constellation(
             ):
                 values = np.full((len(times_out), width), np.nan)
                 if source is not None:
-                    for row_idx, time in enumerate(times_out):
-                        tick = round(time / (dt * s_every))
-                        if tick < source.shape[0] and abs(time - tick * dt * s_every) < 1e-9:
+                    for row_idx, tick in enumerate(ticks):
+                        if 0 <= tick < source.shape[0]:
                             values[row_idx] = source[tick, starts[kind] : starts[kind] + width]
                 sensor_rows[name + suffix] = values
 

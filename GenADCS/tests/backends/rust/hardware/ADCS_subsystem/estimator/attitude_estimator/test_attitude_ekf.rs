@@ -139,3 +139,112 @@ fn ekf_step_and_diagnostics_fuse_gyro_and_tracker_and_skip_nan() {
     assert_eq!(w2, w);
     assert!(q2.iter().all(|x| x.is_finite()));
 }
+
+// One tick with sensors listed gyro, star tracker, magnetometer and a prior
+// 0.1 rad off. Expected values come from an independent numpy MEKF/EKF built
+// from the textbook equations (analytic Jacobians, one Joseph update per
+// sensor in list order). Applying the magnetometer first instead moves the
+// estimate by 1.28e-3 rad, so the tolerances below separate the two orders.
+// Readings are packed by sensor kind: gyro [0:3], magnetometer [3:6],
+// tracker [6:10].
+fn list_order_config() -> SensorConfig {
+    fn diag6(d: [f64; 3]) -> [[f64; 6]; 6] {
+        let mut m = [[0.0; 6]; 6];
+        for i in 0..3 {
+            m[i][i] = d[i];
+        }
+        m
+    }
+    SensorConfig {
+        code: vec![0, 2, 1],
+        orientation: vec![
+            [0.05f64.cos(), 0.05f64.sin(), 0.0, 0.0],
+            [0.1f64.cos(), 0.0, 0.1f64.sin(), 0.0],
+            [0.15f64.cos(), 0.0, 0.0, 0.15f64.sin()],
+        ],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+        bias: vec![[0.001, -0.002, 0.0005, 0.0, 0.0, 0.0], [0.0; 6], [0.0; 6]],
+        noise_cholesky: vec![
+            diag6([1e-3, 1.5e-3, 2e-3]),
+            diag6([2e-3, 2e-3, 3e-3]),
+            diag6([1e-3, 1e-3, 1e-3]),
+        ],
+        scalars: vec![[10.0, 0.0, 0.0]; 3],
+        enabled: vec![true; 3],
+        offsets: vec![0, 6, 3],
+        reference: vec![[0.0; 3], [0.0; 3], [0.6, -0.3, 0.74]],
+        ..Default::default()
+    }
+}
+
+const LIST_ORDER_READINGS: [f64; 10] = [
+    0.021,
+    -0.03684179579068218,
+    0.04725520576449645,
+    0.6238788249633964,
+    -0.04992839233550095,
+    0.7783844598918224,
+    0.9587113820413231,
+    0.17038712646171833,
+    -0.00141304951309995,
+    0.2276811726331547,
+];
+const LIST_ORDER_Q0: [f64; 4] = [
+    0.9376994914431197,
+    0.1815042670839172,
+    -0.12176030238400204,
+    0.2700931201289684,
+];
+const LIST_ORDER_W0: [f64; 3] = [0.022, -0.028, 0.052];
+const LIST_ORDER_PSD: [[f64; 3]; 3] = [[1e-6, 0.0, 0.0], [0.0, 1e-6, 0.0], [0.0, 0.0, 1e-6]];
+
+#[test]
+fn step_applies_sensors_in_list_order() {
+    let mut p0 = [[0.0; 7]; 7];
+    for i in 0..7 {
+        p0[i][i] = if i < 4 { 2.5e-3 } else { 1e-4 };
+    }
+    let (q, w, p) = step(
+        LIST_ORDER_Q0,
+        LIST_ORDER_W0,
+        p0,
+        LIST_ORDER_PSD,
+        0.1,
+        &LIST_ORDER_READINGS,
+        &list_order_config(),
+    )
+    .unwrap();
+    let q_ref = [
+        0.9537605285971003,
+        0.14684497734966417,
+        -0.0971361540507271,
+        0.2436020818744986,
+    ];
+    let w_ref = [
+        0.020020532280159934,
+        -0.029953195586628335,
+        0.050081751541525846,
+    ];
+    let p_ref = [
+        1.1921933243277586e-07,
+        5.198099847818516e-07,
+        2.542252598022861e-07,
+        8.543871006678435e-07,
+        9.90107824033846e-07,
+        2.2169352925355387e-06,
+        3.829884101647457e-06,
+    ];
+    for i in 0..4 {
+        assert!((q[i] - q_ref[i]).abs() < 1e-8, "q[{i}] = {}", q[i]);
+    }
+    for i in 0..3 {
+        assert!((w[i] - w_ref[i]).abs() < 1e-10, "w[{i}] = {}", w[i]);
+    }
+    for i in 0..7 {
+        assert!(
+            (p[i][i] / p_ref[i] - 1.0).abs() < 1e-6,
+            "p[{i}][{i}] = {}",
+            p[i][i]
+        );
+    }
+}

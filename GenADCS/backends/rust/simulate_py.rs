@@ -306,6 +306,11 @@ pub fn simulate(
                 "Rust split simulation requires RK4AttitudePropagator or ReferenceAttitudePropagator",
             ));
         };
+        let ignore_thruster_force: bool = if solver_ref.hasattr("ignore_thruster_force")? {
+            solver_ref.getattr("ignore_thruster_force")?.extract()?
+        } else {
+            false
+        };
         let args = PyTuple::new(
             py,
             [
@@ -328,6 +333,7 @@ pub fn simulate(
                 obc.into_py(py),
                 ctrl_log_flags.into_py(py),
                 mu.into_py(py),
+                ignore_thruster_force.into_py(py),
             ],
         );
         let res = coupled_mod.getattr("simulate_uncoupled")?.call1(args)?;

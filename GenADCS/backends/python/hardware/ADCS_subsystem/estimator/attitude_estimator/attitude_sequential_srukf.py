@@ -24,10 +24,16 @@ from .attitude_sequential_ukf import (
     _record_measurement_diagnostics,
     _state_deviations,
     _ukf_weights,
+    _second_order_noise,
     _wrap_angles,
 )
 from .base import AttitudeEstimator
-from .direction_updates import ungated_measurement as direction_measurement
+from .direction_updates import (
+    coarse_sun_censoring,
+    ungated_latent_measurement as latent_measurement,
+    ungated_measurement as direction_measurement,
+    non_detection_sigma_terms,
+)
 
 
 class AttitudeSequentialSRUKF(AttitudeEstimator):
@@ -47,6 +53,19 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
     A fine Sun or Earth sensor reading is fused whenever it is finite (the
     sensor saw the target). Sigma points are not tested against the sensor's
     field of view.
+
+    ``fine_sensor_underweighting=True`` (default off) underweights such an
+    update from a wide prior, as in ``AttitudeSequentialUKF``: the computed
+    second-order covariance is added to ``R`` and the square-root noise factor
+    is refactored.
+
+    With ``fine_sensor_no_reading_update`` (off by default) a fine Sun or fine
+    Earth sensor that returns no reading is used as "target outside the field
+    of view": a non-detection update on the angle from the nearest side of the
+    field of view, with the moments of the truncated normal distribution (see
+    ``direction_updates.non_detection_sigma_terms``). The Sun sensor is used
+    this way only while the Sun is not eclipsed.
+
     Args:
         quaternion: Initial attitude estimate q_B←I (Hamilton, scalar first);
             normalized on input.
@@ -63,6 +82,10 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
             Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
+        fine_sensor_underweighting: Add the computed second-order covariance
+            to the noise of fine Sun/Earth updates (see above). Default False.
+        fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
+            as a non-detection update (see above). Default False.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -77,6 +100,8 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float = 0.0,
+        fine_sensor_underweighting: bool = False,
+        fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -101,6 +126,8 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
         self.beta = beta_f
         self.kappa = kappa_f
         self.ukf_params = np.array([alpha_f, beta_f, kappa_f], dtype=np.float64)
+        self.fine_sensor_underweighting = bool(fine_sensor_underweighting)
+        self.fine_sensor_no_reading_update = bool(fine_sensor_no_reading_update)
 
 
 @njit(cache=True)
@@ -240,6 +267,18 @@ def _sensor_noise_sqrt(
 
 
 @njit(cache=True)
+def _noise_sqrt_plus(s_r: np.ndarray, extra: np.ndarray) -> np.ndarray:
+    """Lower Cholesky factor of ``s_r @ s_r.T + extra`` for a 2x2 noise factor."""
+    r = s_r @ s_r.T + extra
+    out = np.zeros((2, 2))
+    out[0, 0] = np.sqrt(max(r[0, 0], 0.0))
+    if out[0, 0] > 0.0:
+        out[1, 0] = 0.5 * (r[1, 0] + r[0, 1]) / out[0, 0]
+    out[1, 1] = np.sqrt(max(r[1, 1] - out[1, 0] * out[1, 0], 0.0))
+    return out
+
+
+@njit(cache=True)
 def _correct_srukf(
     q: np.ndarray,
     w: np.ndarray,
@@ -312,8 +351,19 @@ def step(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float = 0.0,
+    fine_sensor_underweighting: bool = False,
+    no_reading_update: bool = False,
+    sun_lit: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume all valid attitude sensor readings in square-root form."""
+    """Predict and consume all valid attitude sensor readings in square-root form.
+
+    With ``no_reading_update`` a fine Sun or fine Earth sensor whose reading is
+    NaN is used as "target outside the field of view"; the Sun sensor only
+    while ``sun_lit`` says that the Sun is not eclipsed. ``sun_lit`` defaults
+    to False: a caller that leaves it out turns off the update of the fine Sun
+    sensor only (the conservative direction); the fine Earth sensor still gets
+    it.
+    """
     s_mat = _cholesky_psd(p)
     q, w, s_mat = _predict_sqrt(
         q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa
@@ -340,6 +390,38 @@ def step(
         obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
         if not np.all(np.isfinite(observed)):
+            if (
+                no_reading_update
+                and (kind == 4 or kind == 5)
+                and references is not None
+                and np.all(np.isnan(observed))
+            ):
+                # No reading from a fine sensor: its target is outside the
+                # field of view (non-detection update; see direction_updates).
+                q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(
+                    q, w, s_mat, alpha, beta, kappa
+                )
+                dz_pts, shift, spread = non_detection_sigma_terms(
+                    q_pts, w_m, w_c, i, sensor_config, references, sun_lit
+                )
+                if shift != 0.0 or spread != 0.0:
+                    dx_pts = _state_deviations(q_pts, w_pts, q, w)
+                    p_xz = (dx_pts.T * w_c) @ dz_pts
+                    delta = p_xz * shift
+                    s_raw = _cholupdate(
+                        s_mat, np.sqrt(abs(spread)) * p_xz, 1.0 if spread > 0.0 else -1.0
+                    )
+                    reset = np.eye(6)
+                    reset[:3, :3] += 0.5 * skew(delta[:3])
+                    _, r_post = np.linalg.qr((reset @ s_raw).T)
+                    s_mat = r_post.T
+                    for a in range(6):
+                        if s_mat[a, a] < 0.0:
+                            s_mat[:, a] = -s_mat[:, a]
+                    q = normalize_quaternion(
+                        multiply(rotation_vector_to_quaternion(delta[:3]), q)
+                    )
+                    w = w + delta[3:]
             continue
 
         q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(
@@ -412,7 +494,7 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = direction_measurement(q_pts[k], i, sensor_config, references)
+                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
@@ -424,9 +506,27 @@ def step(
                 z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
+                if fine_sensor_underweighting:
+                    extra = _second_order_noise(
+                        q, i, sensor_config, references, dx_pts, w_m, z_pts[0]
+                    )
+                    if not np.all(np.isfinite(extra)):
+                        continue
+                    s_r = _noise_sqrt_plus(s_r, extra)
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
+                if kind == 3:
+                    # Moments of the clipped reading; no change far from the limits.
+                    z_mean[0], slope, noise = coarse_sun_censoring(
+                        z_mean[0],
+                        (w_c * dz_pts[:, 0] ** 2).sum(),
+                        observed[0],
+                        i,
+                        sensor_config,
+                    )
+                    dz_pts *= slope
+                    s_r[0, 0] = np.sqrt(noise)
                 residual = observed - z_mean
             try:
                 q_next, w_next, s_next, gain, innovation = _correct_srukf(

@@ -12,6 +12,7 @@ from .allocator import (
     ALLOC_LINFINITY,
     Allocator,
     apply_nullspace_desaturation,
+    check_nullspace_sizes,
     saturate_wheels,
 )
 
@@ -26,6 +27,13 @@ def allocate_linfinity(
     max_torque: np.ndarray,
 ) -> np.ndarray:
     """Fast L-infinity (min-max) torque allocation + nullspace desaturation."""
+    if tau_c.size != 3:
+        raise ValueError("tau_c must have 3 entries")
+    if a_pinv.shape[1] != 3:
+        raise ValueError("a_pinv must have 3 columns")
+    if null_basis.shape[0] != a_pinv.shape[0]:
+        raise ValueError("null_basis must have one row per wheel")
+    check_nullspace_sizes(a_pinv.shape[0], null_proj, u_0, max_torque)
     u_base = a_pinv @ tau_c
     r = null_basis.shape[1]
     if r == 0:
