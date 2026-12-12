@@ -114,7 +114,11 @@ class SimulationResults:
         return self._joined(recorded[0], satellite)
 
     def save(self, path: str | Path) -> Path:
-        """Write every run to one HDF5 file (groups ``run_000``, ``run_001``, ...)."""
+        """Write every run to one HDF5 file (groups ``run_000``, ``run_001``, ...).
+
+        The file carries ``schema_version`` 5 and the root attribute
+        ``layout = "SimulationResults"``, which is what :meth:`load` checks.
+        """
         import h5py
 
         path = Path(path)
@@ -132,7 +136,7 @@ class SimulationResults:
 
     @classmethod
     def load(cls, path: str | Path) -> SimulationResults:
-        """Read a file written by :meth:`save`."""
+        """Read a file written by :meth:`save` (root attribute ``layout = "SimulationResults"``)."""
         import h5py
 
         with h5py.File(path, "r") as file:

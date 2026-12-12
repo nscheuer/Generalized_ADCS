@@ -149,7 +149,7 @@ class SimulationResult:
 
     @classmethod
     def load(cls, path: str | Path) -> SimulationResult:
-        """Read run metadata and all satellite groups (schema 5 or 6)."""
+        """Read run metadata and all satellite groups; ``run_config`` is ``None`` when the file has none."""
         import h5py
 
         with h5py.File(path, "r") as file:
@@ -171,17 +171,17 @@ class SimulationResult:
                    run_config=None if run_config is None else json.loads(run_config))
 
 
-#: HDF5 layout written by ``save``: schema 6 adds the ``run_config`` attribute.
-SCHEMA_VERSION = 6
-READABLE_SCHEMA_VERSIONS = (5, 6)
+#: HDF5 schema written and read by ``save``/``load``. The ``run_config`` root
+#: attribute is an optional addition to it; readers that do not know it skip it.
+SCHEMA_VERSION = 5
 
 
 def check_schema_version(version) -> None:
-    """Raise ``ValueError`` unless ``version`` is a schema this GenADCS reads."""
+    """Raise ``ValueError`` unless ``version`` is the schema this GenADCS reads."""
     if hasattr(version, "item"):
         version = version.item()
-    if version not in READABLE_SCHEMA_VERSIONS:
+    if version != SCHEMA_VERSION:
         raise ValueError(
             f"Unsupported SimulationResult HDF5 schema version {version!r}; "
-            f"this GenADCS reads versions {READABLE_SCHEMA_VERSIONS}"
+            f"this GenADCS reads version {SCHEMA_VERSION}"
         )

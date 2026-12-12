@@ -5,7 +5,7 @@
 (`GenADCS.RunConfig`, version 1). The codec is shared Python code, so the
 three backends write the same document and each can rebuild its own objects
 from it. `save_run()` and `load_run()` are thin wrappers. `SimulationResult`
-files embed the document (HDF5 schema 6); see
+files embed the document as an optional attribute; see
 {doc}`../../learning_genadcs/saving_results`.
 
 ## API Reference
