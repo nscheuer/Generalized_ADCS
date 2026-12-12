@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 namespace omni::propagation {
@@ -14,7 +15,8 @@ SimulationSampler::SimulationSampler(
     const est::AttitudeEstimator *estimator, double epoch, std::uint64_t seed,
     std::set<std::string> fields)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
-      estimator_(estimator), scratch_(sensors_.allocate(1)) {
+      estimator_(estimator), scratch_(sensors_.allocate(1)),
+      sensor_count_(sensors.size()) {
   if (estimator_) {
     switch_estimator(estimator_, true);
     fields.insert(estimator_->record.begin(), estimator_->record.end());
@@ -329,12 +331,11 @@ void SimulationSampler::sample(const Vector &state, double time,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
           srukf_->kappa, srukf_->fine_sensor_underweighting);
     else if (quest_ || triad_) {
-      Eigen::VectorXd det_weights = Eigen::VectorXd::Ones(8);
-      if (quest_ && quest_->weights.has_value()) {
-        const Eigen::VectorXd &src = *quest_->weights;
-        const Eigen::Index keep = src.size() < 8 ? src.size() : 8;
-        det_weights.head(keep) = src.head(keep);
-      }
+      // One weight per ADCS sensor (validated in switch_estimator); empty
+      // weights count as 1.0 for every sensor.
+      const Eigen::VectorXd det_weights =
+          (quest_ && quest_->weights.has_value()) ? *quest_->weights
+                                                  : Eigen::VectorXd();
       est::step_determination(quest_ ? 9 : 10, estimate_.quaternion,
                               estimate_.rate, estimate_.covariance, readings_,
                               devices_, field, sun, -pos, det_weights);
@@ -371,9 +372,25 @@ void SimulationSampler::record(Eigen::Index row) {
   for (const auto &[name, values] : scratch_)
     output.at(name).row(row) = values.row(0);
 }
+void SimulationSampler::validate_estimator(
+    const est::AttitudeEstimator *candidate) const {
+  const auto *quest = dynamic_cast<const est::AttitudeQUEST *>(candidate);
+  if (quest && quest->weights.has_value() &&
+      static_cast<std::size_t>(quest->weights->size()) != sensor_count_) {
+    throw std::invalid_argument(
+        "AttitudeQUEST weights in a simulation need one weight per ADCS "
+        "sensor (" +
+        std::to_string(sensor_count_) + "), got " +
+        std::to_string(quest->weights->size()));
+  }
+}
+
 void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estimator,
                                          bool reset) {
-  const bool first_load = (estimator_ == nullptr);
+  // The first estimator loaded takes its own initial state; later switches
+  // keep the live attitude and rate (held through modes without an
+  // estimator) unless reset, matching the Python runtime table.
+  const bool first_load = !loaded_;
   estimator_ = new_estimator;
   if (!estimator_) {
     ekf_ = false;
@@ -387,6 +404,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
     triad_ = nullptr;
     return;
   }
+  validate_estimator(estimator_);
   ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
   ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);
   batched_ukf_ = dynamic_cast<const est::AttitudeBatchedUKF *>(estimator_);
@@ -412,6 +430,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
     }
     estimate_.covariance = std::move(next_state.covariance);
   }
+  loaded_ = true;
 }
 
 void SimulationSampler::set_sensor_enabled(const std::vector<bool> &enabled) {

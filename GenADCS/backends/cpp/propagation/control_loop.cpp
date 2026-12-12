@@ -197,14 +197,15 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
 
   if (sensor_every > 0) {
     if (adcs_sm_rt.enabled && !adcs_sm_rt.mode_default_estimator.empty()) {
+      for (const auto &mode_est : adcs_sm_rt.mode_default_estimator) {
+        sampler.validate_estimator(mode_est.get());
+      }
       const auto &est_ptr =
           adcs_sm_rt.mode_default_estimator[static_cast<std::size_t>(
               active_adcs_mode)];
-      const bool reset_est =
-          adcs_sm_rt.mode_reset_estimator[static_cast<std::size_t>(
-              active_adcs_mode)];
-      if (est_ptr.get() != prev_est_ptr || reset_est) {
-        sampler.switch_estimator(est_ptr.get(), reset_est);
+      // The initial mode's estimator starts from its own initial state.
+      if (est_ptr.get() != prev_est_ptr) {
+        sampler.switch_estimator(est_ptr.get(), true);
         prev_est_ptr = est_ptr.get();
       }
       prev_est_mode = active_adcs_mode;
