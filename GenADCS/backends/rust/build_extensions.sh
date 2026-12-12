@@ -31,6 +31,25 @@ if [[ -z "$ext_suffix" ]]; then
     exit 1
 fi
 
+macos_link_arg="link-arg=-Wl,-undefined,dynamic_lookup"
+if [[ "$is_macos" == true ]]; then
+    # Python provides its symbols when it loads an extension module, so the
+    # macOS link must allow undefined symbols. Cargo reads rustflags from one
+    # source only: CARGO_ENCODED_RUSTFLAGS, then RUSTFLAGS, then the
+    # target.<triple>.rustflags config passed below. If the caller set either
+    # variable (for example RUSTFLAGS="-D warnings"), the config entry is
+    # ignored, so the link argument is appended to that variable instead.
+    if [[ -n "${CARGO_ENCODED_RUSTFLAGS+set}" ]]; then
+        if [[ -n "$CARGO_ENCODED_RUSTFLAGS" ]]; then
+            CARGO_ENCODED_RUSTFLAGS+=$'\x1f'
+        fi
+        CARGO_ENCODED_RUSTFLAGS+="-C"$'\x1f'"$macos_link_arg"
+        export CARGO_ENCODED_RUSTFLAGS
+    elif [[ -n "${RUSTFLAGS+set}" ]]; then
+        export RUSTFLAGS="$RUSTFLAGS -C $macos_link_arg"
+    fi
+fi
+
 packages=(
     "bias:_bias"
     "state:_state"
@@ -71,12 +90,9 @@ for entry in "${packages[@]}"; do
         options+=(--release)
     fi
     if [[ "$is_macos" == true ]]; then
-        # Python provides these symbols when it loads an extension module.
-        # Passing this through Cargo config avoids an inherited
-        # CARGO_ENCODED_RUSTFLAGS value silently taking precedence over
-        # RUSTFLAGS on hosted runners.
-        options+=(--config 'target.aarch64-apple-darwin.rustflags=["-C", "link-arg=-Wl,-undefined,dynamic_lookup"]')
-        options+=(--config 'target.x86_64-apple-darwin.rustflags=["-C", "link-arg=-Wl,-undefined,dynamic_lookup"]')
+        # Used when neither rustflags variable is set (see above).
+        options+=(--config "target.aarch64-apple-darwin.rustflags=[\"-C\", \"$macos_link_arg\"]")
+        options+=(--config "target.x86_64-apple-darwin.rustflags=[\"-C\", \"$macos_link_arg\"]")
     fi
     cargo "${options[@]}"
     case "$(uname -s)" in

@@ -8,11 +8,26 @@ builds: `cargo test` does not install the extension modules used by pytest.
 source venv/bin/activate
 export PYO3_PYTHON="$PWD/venv/bin/python"
 export PYTHONPATH="$PWD/venv/lib/python3.12/site-packages:$PWD"
-export RUSTFLAGS="-D warnings"
 ```
 
 Adjust `python3.12` in `PYTHONPATH` to match the virtual environment's Python
 version if needed.
+
+Do not export `RUSTFLAGS` for these steps; neither Linux nor macOS needs it.
+Cargo takes its compiler flags from one place only: when `RUSTFLAGS` is set,
+even to an empty string, the flags from a `--config` or `.cargo/config.toml`
+entry are dropped.
+
+- **macOS:** the extension modules need the link argument
+  `-C link-arg=-Wl,-undefined,dynamic_lookup`. `build_extensions.sh` passes it
+  through `--config`, and appends it to `RUSTFLAGS` (or
+  `CARGO_ENCODED_RUSTFLAGS`) if you have set one. If you run
+  `cargo build --features python-extension` yourself with `RUSTFLAGS` set, add
+  that argument, or the link fails with undefined `_Py...` symbols.
+- **Linux:** no extra argument is needed, with or without `RUSTFLAGS`.
+
+`RUSTFLAGS="-D warnings"` turns every compiler warning into an error on both
+systems, so the build then stops at the first warning in the workspace.
 
 ## Clean Rust build and unit tests
 
