@@ -50,23 +50,42 @@ pub struct WheelMomentumState;
 #[pymethods]
 impl WheelMomentumState {
     #[new]
-    #[pyo3(signature = (subsystem=None, *, wheel_momentum=None))]
+    #[pyo3(signature = (subsystem=None, *, wheel_momentum=None, wheel_speed=None))]
     fn new(
         py: Python<'_>,
         subsystem: Option<&PyAny>,
         wheel_momentum: Option<&PyAny>,
+        wheel_speed: Option<&PyAny>,
     ) -> PyResult<PyClassInitializer<Self>> {
         if subsystem.is_some() && wheel_momentum.is_some() {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "provide subsystem or wheel_momentum, not both",
             ));
         }
+        if wheel_speed.is_some() && subsystem.is_none() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "wheel_speed requires a subsystem",
+            ));
+        }
         let values = if let Some(source) = subsystem {
-            let mut result = Vec::new();
+            // A ReactionWheel holds parameters only: wheels start at rest
+            // unless speeds are given, then h = rotational_inertia * speed.
+            let mut inertia = Vec::new();
             for wheel in source.getattr("reaction_wheels")?.iter()? {
-                result.push(wheel?.getattr("h")?.extract::<f64>()?);
+                inertia.push(wheel?.getattr("rotational_inertia")?.extract::<f64>()?);
             }
-            result
+            match wheel_speed {
+                None => vec![0.0; inertia.len()],
+                Some(speed) => {
+                    let speed = values(py, speed, "wheel_speed", None)?;
+                    if speed.len() != inertia.len() {
+                        return Err(pyo3::exceptions::PyValueError::new_err(
+                            "wheel_speed must have one value per reaction wheel",
+                        ));
+                    }
+                    inertia.iter().zip(&speed).map(|(j, w)| j * w).collect()
+                }
+            }
         } else if let Some(momentum) = wheel_momentum {
             values(py, momentum, "wheel_momentum", None)?
         } else {
