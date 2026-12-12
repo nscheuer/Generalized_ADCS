@@ -37,6 +37,26 @@ void bind_estimator_determination(py::module_ &m) {
             return py::cast(*self.weights);
           });
 
+  py::class_<AttitudeREQUEST, AttitudeEstimator>(m, "AttitudeREQUEST")
+      .def(py::init([](double rho, const py::object &weights,
+                       std::set<std::string> record) {
+             std::optional<Eigen::VectorXd> w;
+             if (!weights.is_none()) {
+               w = weights.cast<Eigen::VectorXd>();
+             }
+             return AttitudeREQUEST(rho, std::move(w), std::move(record));
+           }),
+           py::arg("rho") = 1.0, py::arg("weights") = py::none(),
+           py::kw_only(), py::arg("record") = std::set<std::string>{})
+      .def_readonly("rho", &AttitudeREQUEST::rho)
+      .def_property_readonly(
+          "weights", [](const AttitudeREQUEST &self) -> py::object {
+            if (!self.weights.has_value()) {
+              return py::none();
+            }
+            return py::cast(*self.weights);
+          });
+
   py::class_<AttitudeTRIAD, AttitudeEstimator>(m, "AttitudeTRIAD")
       .def(py::init<std::set<std::string>>(), py::kw_only(),
            py::arg("record") = std::set<std::string>{})

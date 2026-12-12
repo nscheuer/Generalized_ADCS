@@ -87,6 +87,8 @@ def _to_cpp_estimator(estimator, est_mod):
         return cls(weights=estimator.weights, record=record)
     if name == "AttitudeTRIAD":
         return cls(record=record)
+    if name == "AttitudeREQUEST":
+        return cls(rho=estimator.rho, weights=estimator.weights, record=record)
     if name in ("AttitudeMEKF", "AttitudeEKF"):
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,

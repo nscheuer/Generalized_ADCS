@@ -57,6 +57,10 @@ private:
   const omni::hardware::estimator::AugmentedAttitudeSRUKF *aug_srukf_ = nullptr;
   const omni::hardware::estimator::AttitudeQUEST *quest_ = nullptr;
   const omni::hardware::estimator::AttitudeTRIAD *triad_ = nullptr;
+  const omni::hardware::estimator::AttitudeREQUEST *request_ = nullptr;
+  // REQUEST memory of the live estimator; empty whenever one is loaded.
+  Eigen::VectorXd request_memory_ = Eigen::VectorXd::Zero(
+      omni::hardware::estimator::REQUEST_MEMORY_SIZE);
   omni::hardware::estimator::State estimate_;
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;

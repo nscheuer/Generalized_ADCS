@@ -167,5 +167,82 @@ int main() {
     CHECK((q - q_prev).norm() < 1e-12);
   }
 
+  // 7. REQUEST: a magnetometer alone resolves the attitude once its inertial
+  // field has turned, and the covariance is the Shuster-Oh covariance of
+  // every direction so far, turned into the current body frame.
+  {
+    for (double bad : {0.0, -0.5, 1.5}) {
+      bool threw = false;
+      try {
+        const AttitudeREQUEST invalid(bad);
+      } catch (const std::invalid_argument &) {
+        threw = true;
+      }
+      CHECK(threw);
+    }
+    const AttitudeREQUEST request(0.9);
+    CHECK(request.rho == 0.9);
+    CHECK(!request.weights.has_value());
+
+    const Eigen::Vector3d rate(0.02, -0.01, 0.015);
+    const Eigen::Vector3d field_axis =
+        Eigen::Vector3d(0.3, 0.9, -0.2).normalized();
+    const Eigen::Vector3d field0(2.0e-5, -1.0e-5, 3.0e-5);
+    const Eigen::Matrix3d initial =
+        quat_to_dcm(Eigen::Vector4d(0.85, -0.25, 0.35, 0.3).normalized());
+    Sensor gyro;
+    gyro.code = 0;
+    gyro.offset = 0;
+    Sensor mag;
+    mag.code = 1;
+    mag.offset = 3;
+    const double sigma = 1e-6; // the floor: the sensors are noise-free
+    Eigen::Vector4d q(1, 0, 0, 0);
+    Eigen::Vector3d w = Eigen::Vector3d::Zero();
+    Eigen::MatrixXd covariance = Eigen::MatrixXd::Zero(6, 6);
+    Eigen::VectorXd memory = Eigen::VectorXd::Zero(REQUEST_MEMORY_SIZE);
+    std::vector<Eigen::Vector3d> fields;
+    for (int tick = 0; tick < 20; ++tick) {
+      // A(t + dt) = exp(-[w x] dt) A(t), and the field turns in inertial space.
+      const Eigen::Matrix3d attitude =
+          Eigen::AngleAxisd(-rate.norm() * tick, rate.normalized())
+              .toRotationMatrix() *
+          initial;
+      const Eigen::Vector3d field =
+          Eigen::AngleAxisd(4e-3 * tick, field_axis).toRotationMatrix() *
+          field0;
+      fields.push_back(field.normalized());
+      Eigen::VectorXd readings(6);
+      readings << rate, attitude * field;
+      step_request(q, w, covariance, memory, 1.0, tick == 0 ? 0.0 : 1.0,
+                   readings, {gyro, mag}, field, Eigen::Vector3d::Zero(),
+                   Eigen::Vector3d::Zero(), Eigen::VectorXd());
+      CHECK((w - rate).norm() < 1e-15);
+      const Eigen::Matrix3d p_att = covariance.topLeftCorner<3, 3>();
+      if (tick == 0) {
+        // One direction: no solution, the attitude is held.
+        CHECK(p_att.array().isNaN().all());
+        CHECK((q - Eigen::Vector4d(1, 0, 0, 0)).norm() == 0.0);
+        continue;
+      }
+      CHECK(p_att.allFinite());
+      CHECK((quat_to_dcm(q) * attitude.transpose() -
+             Eigen::Matrix3d::Identity())
+                .norm() < 1e-7);
+      Eigen::Matrix3d information = Eigen::Matrix3d::Zero();
+      for (const auto &r : fields) {
+        const Eigen::Vector3d b = attitude * r;
+        information +=
+            (Eigen::Matrix3d::Identity() - b * b.transpose()) / (sigma * sigma);
+      }
+      const Eigen::Matrix3d expected = information.inverse();
+      CHECK((p_att - expected).norm() < 1e-5 * expected.norm());
+      // The rate block and the cross terms are not touched.
+      CHECK(covariance.bottomRows(3).norm() == 0.0);
+      CHECK(covariance.rightCols(3).norm() == 0.0);
+    }
+    CHECK(memory[1] == 20.0);
+  }
+
   return 0;
 }
