@@ -167,9 +167,13 @@ template <class T>
 T rebuild_augmented(const T &src, const AugmentedState &s,
                     const AugmentedConfig &config) {
   const auto &meta = config.aug_meta;
-  std::optional<Eigen::VectorXd> bias = src.initial_sensor_bias;
+  // Built in place: GCC 13 reports copy-then-assign of this optional as
+  // -Wmaybe-uninitialized (a false positive, fatal under -Werror).
+  std::optional<Eigen::VectorXd> bias;
   if (meta[0] > 0) {
-    bias = Eigen::VectorXd(s.aug_state.head(meta[0]));
+    bias.emplace(s.aug_state.head(meta[0]));
+  } else if (src.initial_sensor_bias) {
+    bias.emplace(*src.initial_sensor_bias);
   }
   std::optional<Eigen::Matrix<double, 6, 1>> inertia0;
   if (src.estimate_inertia) {
