@@ -21,7 +21,11 @@ inline Eigen::MatrixXd torque_columns(const Eigen::MatrixXd &a_rw,
   }
   for (Eigen::Index j = 0; j < a_mtq.cols(); ++j) {
     const Eigen::Vector3d a = a_mtq.col(j);
-    m.col(a_rw.cols() + j) = a.cross(b_body);
+    // Keep the copy three scalars wide even when Eigen enables AVX.
+    const Eigen::Vector3d torque = a.cross(b_body);
+    for (Eigen::Index i = 0; i < 3; ++i) {
+      m(i, a_rw.cols() + j) = torque[i];
+    }
   }
   return m;
 }
