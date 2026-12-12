@@ -4,6 +4,7 @@
   type. Constant torques and body-fixed forces are the exception: they sum.
 - ``Environment.j_gravity`` without a ``ZonalForceModel`` warns, and the orbit
   is the two-body one.
+- A model built from another geometry, inertia or mass is refused.
 
 Expected values are closed forms computed in the tests.
 """
@@ -45,6 +46,8 @@ from GenADCS.backends.python.dynamics import (
     ProjectedAreaDragTorqueModel,
     ProjectedAreaSRPForceModel,
     ProjectedAreaSRPTorqueModel,
+    SentmanDragForceModel,
+    SentmanDragTorqueModel,
     StaticGravityGradientModel,
     StaticResidualDipoleModel,
     ZonalForceModel,
@@ -181,3 +184,42 @@ def test_j_gravity_without_a_zonal_model_warns_and_stays_two_body(backend: str) 
         _run(backend, DynamicsConfig(), "split", environment=environment, tf=2.0)
     # J2 moves the satellite by more than 100 m in 600 s.
     assert np.abs(applied.satellite_position - _circular_two_body(applied.times_s)).max() > 100.0
+
+
+# --- model geometry against the satellite --------------------------------------
+
+OTHER = _geometry(width=0.2, mass=9.0, inertia=(0.06, 0.07, 0.04))
+MISMATCHES = {
+    "drag_force": ("forces", lambda g: ProjectedAreaDragForceModel(g), "drag_force_model geometry differs from satellite.geometry"),
+    "drag_torque": ("torques", lambda g: ProjectedAreaDragTorqueModel(g), "drag_torque_model geometry differs from satellite.geometry"),
+    "sentman_force": ("forces", lambda g: SentmanDragForceModel(g), "drag_force_model geometry differs from satellite.geometry"),
+    "sentman_torque": ("torques", lambda g: SentmanDragTorqueModel(g), "drag_torque_model geometry differs from satellite.geometry"),
+    "srp_force": ("forces", lambda g: ProjectedAreaSRPForceModel(g), "srp_force_model geometry differs from satellite.geometry"),
+    "srp_torque": ("torques", lambda g: ProjectedAreaSRPTorqueModel(g), "srp_torque_model geometry differs from satellite.geometry"),
+    "gravity_gradient": ("torques", lambda g: StaticGravityGradientModel(g), "gravity_gradient_model inertia differs from satellite.geometry"),
+    "third_body": ("forces", lambda g: LunisolarForceModel(g, ENVIRONMENT.ephemeris), "third_body_model mass or ephemeris differs from the simulation configuration"),
+}
+
+
+@pytest.mark.parametrize("case", MISMATCHES)
+@pytest.mark.parametrize("kind", ("rk4", "split"))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_model_built_from_another_geometry_is_rejected(backend: str, kind: str, case: str) -> None:
+    label, build, message = MISMATCHES[case]
+    if kind == "split" and label == "forces":
+        pytest.skip("the split solver takes no orbit forces")
+    with pytest.raises(ValueError, match=message):
+        _run(backend, DynamicsConfig(**{label: [build(OTHER)]}), kind)
+    # A model built from an equal copy of the satellite geometry is accepted.
+    _run(backend, DynamicsConfig(**{label: [build(_geometry())]}), kind, tf=2.0)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_changed_panel_coefficient_is_rejected(backend: str) -> None:
+    # Same panel shapes, different drag coefficient: the drag model no longer matches.
+    geometry = _geometry()
+    model = ProjectedAreaDragTorqueModel(geometry)
+    changed = _geometry()
+    changed.panels = [SatellitePanel(p.position, p.orientation, p.dimensions, cd=3.0) for p in changed.panels]
+    with pytest.raises(ValueError, match="drag_torque_model geometry differs from satellite.geometry"):
+        _run(backend, DynamicsConfig(torques=[model]), geometry=changed)

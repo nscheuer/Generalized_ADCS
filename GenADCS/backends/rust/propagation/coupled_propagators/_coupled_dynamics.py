@@ -51,6 +51,49 @@ def _thruster_direction_with_misalignment(orientation, misalignment):
     return np.ascontiguousarray(direction / np.linalg.norm(direction))
 
 
+def _same_array(actual, expected):
+    """Equal up to rounding, so a model prepared by another backend's helper still matches."""
+    actual = np.asarray(actual, dtype=np.float64)
+    return actual.shape == expected.shape and bool(np.allclose(actual, expected, rtol=1e-12, atol=1e-15))
+
+
+def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, inertia, mass, ephemeris):
+    """Refuse models built from another geometry than ``satellite.geometry``.
+
+    The native kernels use the satellite's panels, inertia and mass, while the
+    recorded diagnostics evaluate the models themselves, so the two must
+    agree. The checks and messages are those of the Python backend.
+    """
+    normals, arms, areas, coefficients = panels
+    for flag, model in panel_models:
+        if model is None:
+            continue
+        same = (
+            _same_array(model.normals_b, normals)
+            and _same_array(model.arms_b, arms)
+            and _same_array(model.areas, areas)
+        )
+        # Sentman computes its coefficients; only the panels must match.
+        if same and not type(model).__name__.startswith("Sentman"):
+            if flag.startswith("drag"):
+                same = _same_array(model.drag_coefficients, coefficients[:, 0])
+            else:
+                same = _same_array(model.optical_coefficients, coefficients[:, 1:4])
+        if not same:
+            raise ValueError(f"{flag}_model geometry differs from satellite.geometry")
+    if gravity_gradient is not None and not _same_array(gravity_gradient.inertia_b, inertia):
+        raise ValueError("gravity_gradient_model inertia differs from satellite.geometry")
+    if third_body is not None:
+        model_ephemeris = getattr(third_body, "ephemeris", None)
+        if third_body.mass != mass or (
+            model_ephemeris is not None
+            and type(model_ephemeris).__name__ != type(ephemeris).__name__
+        ):
+            raise ValueError(
+                "third_body_model mass or ephemeris differs from the simulation configuration"
+            )
+
+
 def _prepare(satellite, environment, dynamics):
     geometry=satellite.geometry
     mass=float(geometry.mass)
@@ -112,12 +155,15 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("SRP and third-body models require environment.ephemeris")
     if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
         raise ValueError("residual dipole requires environment.magnetic_field")
-    if any(type(m).__name__=="StaticGravityGradientModel" and not np.array_equal(m.inertia_b,inertia) for m in torques):
-        raise ValueError("gravity gradient inertia differs from satellite.geometry")
     pick=lambda models,name:next((m for m in models if type(m).__name__==name),None)
     zm=pick(forces,"ZonalForceModel")
     rd=pick(torques,"StaticResidualDipoleModel")
     normals,arms,areas,coefficients=prepare_panels(geometry)
+    _check_model_geometry(
+        (("drag_force",df),("drag_torque",dt),("srp_force",pick(forces,"ProjectedAreaSRPForceModel")),("srp_torque",pick(torques,"ProjectedAreaSRPTorqueModel"))),
+        pick(torques,"StaticGravityGradientModel"),pick(forces,"LunisolarForceModel"),
+        (normals,arms,areas,coefficients),inertia,mass,environment.ephemeris,
+    )
     magnetic=environment.magnetic_field
     mtqs = satellite.adcs.magnetorquers
     mtq_axes = np.ascontiguousarray(np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape((-1, 3)))
