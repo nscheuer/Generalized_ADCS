@@ -42,7 +42,6 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
-    AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
     AttitudeTRIAD,
@@ -419,6 +418,7 @@ def test_estimator_resumes_after_a_mode_without_one(backend: str) -> None:
     assert idle.sum() >= 2 and resumed.sum() >= 2
     assert np.all(np.isnan(fields["estimated_attitude"][idle]))
     errors = [_angle(q, t) for q, t in zip(fields["estimated_attitude"][resumed], fields["satellite_attitude"][resumed])]
+<<<<<<< HEAD
     # The first resumed tick still carries the attitude held through the idle
     # mode (the satellite tumbles about 6 degrees in 3 s), and the censored
     # coarse Sun readings (#305) only pull it partly back on the first update.
@@ -442,3 +442,6 @@ def test_mode_estimator_must_share_the_covariance_size(backend: str) -> None:
     )
     with pytest.raises(ValueError, match="covariance size"):
         _run(satellite, _state(Q0), 4.0, backend)
+=======
+    assert max(errors) < math.radians(1.0)
+>>>>>>> fa377946a (Tests for the estimate carried across estimator switches)
