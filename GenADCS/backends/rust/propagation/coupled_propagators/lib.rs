@@ -25,6 +25,9 @@ mod separate_solver_py;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/base.rs"]
 mod base;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/censored_measurement.rs"]
+mod censored_measurement;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.rs"]
 mod direction_correction;
 #[allow(dead_code)]

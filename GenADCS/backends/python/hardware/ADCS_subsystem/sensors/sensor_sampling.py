@@ -40,9 +40,10 @@ from .kernels import (
     fine_direction_measurement,
     gnss_measurement,
     rate_measurement,
-    rotate_inertial_to_sensor,
     scalar_sun_measurement,
+    star_tracker_earth_excluded,
     star_tracker_measurement,
+    star_tracker_sun_excluded,
     vector_measurement,
 )
 
@@ -134,6 +135,7 @@ def prepare_sensors(
             fov[i, 0] = sensor.fov_half_angle
         elif kind == 2:
             fov[i, 0] = sensor.fov_half_angle
+            fov[i, 1] = sensor.earth_limb_margin
             noise = sensor.noise_cholesky
             chol[i, :3, :3] = noise
         else:
@@ -390,33 +392,11 @@ def sample_sensors(
                 field, q, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw
             )
         elif kind == 2:
-            a = star_tracker_measurement(q, ori, mis, c[:3, :3], False)
-            earth = -pos
-            earth_sensor = rotate_inertial_to_sensor(earth, q, ori, mis)
-            sun_sensor = (
-                rotate_inertial_to_sensor(sun, q, ori, mis)
-                if p.ephemeris_segments.size
-                else np.zeros(3)
-            )
-            earth_occulted = (
-                np.dot(earth_sensor, earth_sensor) > 0.0
-                and earth_sensor[2] > 0.0
-                and np.arctan2(
-                    np.sqrt(earth_sensor[0] ** 2 + earth_sensor[1] ** 2),
-                    earth_sensor[2],
-                )
-                < fov[i, 0]
-            )
-            sun_occulted = (
-                np.dot(sun_sensor, sun_sensor) > 0.0
-                and sun_sensor[2] > 0.0
-                and np.arctan2(
-                    np.sqrt(sun_sensor[0] ** 2 + sun_sensor[1] ** 2), sun_sensor[2]
-                )
-                < fov[i, 0]
-            )
-            if earth_occulted or sun_occulted:
+            if star_tracker_earth_excluded(
+                -pos, q, ori, mis, fov[i, 1]
+            ) or star_tracker_sun_excluded(sun, q, ori, mis, fov[i, 0]):
                 continue
+            a = star_tracker_measurement(q, ori, mis, c[:3, :3], False)
             v = star_tracker_measurement(q, ori, mis, c[:3, :3], True, draw)
         elif kind == 3:
             if illumination <= 0.0:
@@ -607,7 +587,11 @@ def count_missing_expected_readings(
 
 @njit(cache=True)
 def attitude_references(pos, jd, p, config):
-    """Inertial magnetic, Sun and Earth references at a measurement epoch."""
+    """Inertial magnetic, Sun and Earth references at a measurement epoch.
+
+    Row 3 holds the Sun illumination fraction in its first element: zero in
+    eclipse, when the Sun sensors are not sampled.
+    """
     code = config[0]
     sun = np.zeros(3)
     sun_dir = np.zeros(3)
@@ -647,7 +631,7 @@ def attitude_references(pos, jd, p, config):
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
-    return np.vstack((field, sun, -pos))
+    return np.vstack((field, sun, -pos, np.array((illumination, 0.0, 0.0))))
 
 
 @njit(cache=True)

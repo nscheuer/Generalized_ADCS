@@ -1,6 +1,7 @@
 #pragma once
 #include "attitude_mekf.hpp"
 #include "innovation.hpp"
+#include "censored_measurement.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
@@ -14,8 +15,25 @@ struct DirectionCorrection {
   Eigen::MatrixXd gain;
   Eigen::VectorXd residual;
 };
+// Clipped-reading terms for a coarse Sun sensor whose unclipped prediction
+// sensitivity * cos(incidence) + bias has this mean and variance under the
+// state uncertainty. The sensor holds the bias below the cosine cut-off, adds
+// its noise, and clips the result to [0, saturation]. The unclipped value lies
+// within bias +/- sensitivity; the update uses that range to stay stable when
+// the prior is wide (about 1 rad).
+inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
+                                          double variance, double reading) {
+  const double reach = std::abs(sensor.sensitivity);
+  return censored_measurement_update(
+      reading, mean, variance, sensor.noise_std * sensor.noise_std,
+      sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
+      sensor.bias[0] + reach);
+}
+// With clipped = false the coarse Sun sensor prediction is left before the
+// cosine cut-off and the output clip (negative with the Sun behind the sensor).
 inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
-                                            const Eigen::Vector4d &q) {
+                                            const Eigen::Vector4d &q,
+                                            bool clipped = true) {
   const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
   const auto mount =
       (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
@@ -34,6 +52,11 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   if (sensor.code == 3) {
     // The cosine law needs the Sun direction, not the vector in metres.
     Eigen::VectorXd result(1);
+    if (!clipped) {
+      result[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
+                  sensor.bias[0];
+      return result;
+    }
     result[0] = std::clamp(
         sensor.sensitivity *
                 std::max(0.0, sensor.normal.dot(direction.normalized())) +
@@ -54,12 +77,78 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   result << angle_x + sensor.bias[0], angle_y + sensor.bias[1];
   return result;
 }
+// Angle by which the target of a fine Sun or fine Earth sensor is outside its
+// field of view; direction is the target in the sensor frame.
+//
+// The sensor reads while |atan2(x, z)| and |atan2(y, z)| are within its two
+// half-angles: a rectangular pyramid bounded by four planes through the
+// sensor. This is the largest of the angles from those planes to the target,
+// positive outside: the sensor reads exactly while it is not positive. It
+// changes one for one with a rotation towards the nearest side and, unlike the
+// two atan2 angles, has no jump behind the sensor.
+inline double outside_fov_angle(const Sensor &sensor,
+                                const Eigen::Vector3d &direction) {
+  const Eigen::Vector3d s = direction.normalized();
+  const double side_x = std::abs(s[0]) * std::cos(sensor.fov[0]) -
+                        s[2] * std::sin(sensor.fov[0]);
+  const double side_y = std::abs(s[1]) * std::cos(sensor.fov[1]) -
+                        s[2] * std::sin(sensor.fov[1]);
+  return std::asin(std::clamp(std::max(side_x, side_y), -1.0, 1.0));
+}
+// Whether a missing reading from this sensor can only mean "target out of
+// view": an enabled fine Sun or fine Earth sensor with a finite, non-zero
+// target reference and both half-angles in (0, 90) degrees. The Sun sensor
+// also needs sun_lit: the caller states that the Sun is not eclipsed, the
+// condition under which the Sun sensors are sampled. The Earth sensor has no
+// such condition: it is silent only when the Earth is out of view.
+inline bool non_detection_valid(const Sensor &sensor, bool sun_lit) {
+  if ((sensor.code != 4 && sensor.code != 5) || !sensor.enabled)
+    return false;
+  if (sensor.code == 4 && !sun_lit)
+    return false;
+  if (!sensor.reference.allFinite() || !(sensor.reference.squaredNorm() > 0.0))
+    return false;
+  for (int axis = 0; axis < 2; ++axis)
+    if (!(sensor.fov[axis] > 0.0 && sensor.fov[axis] < 0.5 * 3.14159265358979323846))
+      return false;
+  return true;
+}
+struct NonDetectionTerms {
+  double shift;  // change of the mean of the angle, over its variance
+  double spread; // change of its variance, over its variance squared
+};
+// Unscented terms for a silent fine sensor: a negative-information
+// (non-detection) update. outside_fov_angle is treated as a scalar
+// measurement known only to be positive. On entry dz_pts holds that angle at
+// each sigma point; on return its deviations, with variance
+// v = sum(w_c * dz_pts^2). non_detection_moments gives the mean and variance
+// after the silence (the moments of the truncated normal distribution: the
+// fully censored case of the Tobit Kalman filter, Allik et al., IEEE Trans.
+// Control Systems Technology 24(1), 2016). With p_xz the cross-covariance
+// with the state, the state moves by p_xz * shift and its covariance changes
+// by p_xz * p_xz^T * spread. Both are zero when the filter already has the
+// target out of view.
+template <typename Angles, typename Weights>
+inline NonDetectionTerms non_detection_sigma_terms(Angles &dz_pts,
+                                                   const Weights &w_m,
+                                                   const Weights &w_c) {
+  const double mean = w_m.dot(dz_pts);
+  dz_pts.array() -= mean;
+  const double variance = (w_c.array() * dz_pts.array().square()).sum();
+  if (!(variance > 0.0))
+    return {0.0, 0.0};
+  const TruncatedMoments after = non_detection_moments(mean, variance, 0.0);
+  return {(after.expected - mean) / variance,
+          (after.variance - variance) / (variance * variance)};
+}
 inline DirectionCorrection correct_direction(const State &prior,
                                              const Sensor &sensor,
                                              const Eigen::VectorXd &observed) {
   const bool full = prior.covariance.rows() == 7;
   const int n = full ? 7 : 6;
   const Eigen::Index width = observed.size();
+  // The coarse Sun sensor is linearised before its clip; see below.
+  const bool clipped = sensor.code != 3;
   const double epsilon = 1e-7;
   Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n);
   for (int j = 0; j < (full ? 4 : 3); ++j) {
@@ -80,16 +169,27 @@ inline DirectionCorrection correct_direction(const State &prior,
       plus = {p.w(), p.x(), p.y(), p.z()};
       minus = {m.w(), m.x(), m.y(), m.z()};
     }
-    h.col(j) = (direction_prediction(sensor, plus) -
-                direction_prediction(sensor, minus)) /
+    h.col(j) = (direction_prediction(sensor, plus, clipped) -
+                direction_prediction(sensor, minus, clipped)) /
                (2 * epsilon);
   }
   if (!h.allFinite())
     throw std::invalid_argument("direction Jacobian is non-finite");
-  const Eigen::VectorXd expected =
-      direction_prediction(sensor, prior.quaternion);
+  Eigen::VectorXd expected =
+      direction_prediction(sensor, prior.quaternion, clipped);
   if (!expected.allFinite() || !observed.allFinite())
     throw std::invalid_argument("direction prediction or observation is non-finite");
+  double coarse_sun_noise = sensor.noise_std * sensor.noise_std;
+  if (sensor.code == 3) {
+    // A clipped reading is not a point on the cosine law: use the moments of
+    // the clipped reading. Far from the limits this changes nothing.
+    const CensoredTerms terms = coarse_sun_censoring(
+        sensor, expected[0], (h * prior.covariance * h.transpose())(0, 0),
+        observed[0]);
+    expected[0] = terms.expected;
+    h *= terms.slope;
+    coarse_sun_noise = terms.noise;
+  }
   Eigen::VectorXd residual = observed - expected;
   if (sensor.code == 4 || sensor.code == 5)
     for (Eigen::Index i = 0; i < width; ++i)
@@ -98,7 +198,7 @@ inline DirectionCorrection correct_direction(const State &prior,
       sensor.noise_cholesky.topLeftCorner(width, width) *
       sensor.noise_cholesky.topLeftCorner(width, width).transpose();
   if (sensor.code == 3)
-    r(0, 0) = sensor.noise_std * sensor.noise_std;
+    r(0, 0) = coarse_sun_noise;
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
   // A magnetometer cannot see a rotation about the field: add the
   // null-direction term (innovation.hpp) to the S used for the gain.

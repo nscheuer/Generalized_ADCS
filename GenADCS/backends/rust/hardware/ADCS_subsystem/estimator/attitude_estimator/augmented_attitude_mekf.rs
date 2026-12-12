@@ -1403,4 +1403,3 @@ pub(crate) fn matmul_nt_dyn(a: &[f64], rows_a: usize, cols_a: usize, b: &[f64], 
     }
     out
 }
-

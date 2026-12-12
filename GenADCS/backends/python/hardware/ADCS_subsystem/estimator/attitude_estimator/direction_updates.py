@@ -8,6 +8,11 @@ from ...sensors.kernels import (
     fine_direction_measurement,
     fine_direction_available,
 )
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    mounting_dcm,
+    rotate_inertial_to_sensor,
+    sun_in_body,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     multiply,
     normalize_quaternion,
@@ -16,6 +21,8 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     rotation_vector_to_quaternion,
 )
 from .innovation import innovation_nis, innovation_solve, null_direction_covariance
+
+from .censored_measurement import censored_measurement_update, non_detection_moments
 
 
 @njit(cache=True)
@@ -74,6 +81,139 @@ def measurement(q, i, config, references):
 
 
 @njit(cache=True)
+def coarse_sun_latent(q, i, config, references):
+    """Coarse Sun sensor ``i`` before the cosine cut-off and the output clip.
+
+    ``sensitivity * cos(incidence) + bias``: negative when the Sun is behind
+    the sensor. Equal to ``measurement`` wherever that is not clipped.
+    """
+    sun = references[1]
+    sun_norm = np.sqrt(np.dot(sun, sun))
+    if sun_norm <= 0.0:
+        return config[3][i, 0]
+    normal_body = mounting_dcm(config[1][i], config[2][i]).T @ config[5][i]
+    cosine = np.dot(normal_body, sun_in_body(sun, q)) / sun_norm
+    return config[7][i, 1] * cosine + config[3][i, 0]
+
+
+@njit(cache=True)
+def coarse_sun_censoring(mean, variance, reading, i, config):
+    """Clipped-reading terms ``(expected, slope, noise)`` for coarse Sun sensor ``i``.
+
+    ``mean`` and ``variance`` describe ``coarse_sun_latent`` under the state
+    uncertainty. The sensor holds the bias below the cosine cut-off, adds its
+    noise, and clips the result to ``[0, saturation]``.
+
+    The unclipped value lies within ``bias +/- sensitivity``; the update uses
+    that range to stay stable when the prior is wide (about 1 rad).
+    """
+    bias = config[3][i, 0]
+    reach = abs(config[7][i, 1])
+    return censored_measurement_update(
+        reading,
+        mean,
+        variance,
+        config[7][i, 2] ** 2,
+        bias,
+        0.0,
+        config[7][i, 0],
+        bias - reach,
+        bias + reach,
+    )
+
+
+@njit(cache=True)
+def latent_measurement(q, i, config, references):
+    """``measurement`` with the coarse Sun sensor left unclipped."""
+    if config[0][i] == 3:
+        return np.array([coarse_sun_latent(q, i, config, references)])
+    return measurement(q, i, config, references)
+
+
+@njit(cache=True)
+def outside_fov_angle(q, i, config, references):
+    """Angle by which the target of fine sensor ``i`` is outside its field of view.
+
+    A fine Sun or fine Earth sensor reads while ``|atan2(x, z)|`` and
+    ``|atan2(y, z)|`` of the target direction in the sensor frame are within
+    its two half-angles: a rectangular pyramid bounded by four planes through
+    the sensor. This is the largest of the angles from those planes to the
+    target, positive outside: the sensor reads exactly while it is not
+    positive. It changes one for one with a rotation towards the nearest side
+    and, unlike the two ``atan2`` angles, has no jump behind the sensor.
+    """
+    direction = references[1] if config[0][i] == 4 else references[2]
+    s = rotate_inertial_to_sensor(direction, q, config[1][i], config[2][i])
+    s = s / np.sqrt(np.dot(s, s))
+    half_x = config[6][i, 0]
+    half_y = config[6][i, 1]
+    side_x = abs(s[0]) * np.cos(half_x) - s[2] * np.sin(half_x)
+    side_y = abs(s[1]) * np.cos(half_y) - s[2] * np.sin(half_y)
+    return np.arcsin(min(max(max(side_x, side_y), -1.0), 1.0))
+
+
+@njit(cache=True)
+def non_detection_valid(i, config, references, sun_lit):
+    """Whether a missing reading from sensor ``i`` can only mean "target out of view".
+
+    True for an enabled fine Sun or fine Earth sensor with a finite, non-zero
+    target reference and both half-angles in (0, 90) degrees. The Sun sensor
+    also needs ``sun_lit``: the caller states that the Sun is not eclipsed,
+    the condition under which the Sun sensors are sampled. The Earth sensor
+    has no such condition: it is silent only when the Earth is out of view.
+    """
+    kind = config[0][i]
+    if (kind != 4 and kind != 5) or not config[8][i]:
+        return False
+    if kind == 4 and not sun_lit:
+        return False
+    direction = references[1] if kind == 4 else references[2]
+    if not np.all(np.isfinite(direction)) or not np.dot(direction, direction) > 0.0:
+        return False
+    for axis in range(2):
+        if not (config[6][i, axis] > 0.0 and config[6][i, axis] < 0.5 * np.pi):
+            return False
+    return True
+
+
+@njit(cache=True)
+def non_detection_sigma_terms(q_pts, w_m, w_c, i, config, references, sun_lit):
+    """Unscented terms ``(dz_pts, shift, spread)`` for a silent fine sensor ``i``.
+
+    A negative-information (non-detection) update: ``outside_fov_angle`` is
+    treated as a scalar measurement known only to be positive. ``dz_pts`` are
+    its sigma-point deviations, with variance ``v = sum(w_c * dz_pts**2)``.
+    ``non_detection_moments`` gives its mean and variance after the silence
+    (the moments of the truncated normal distribution: the fully censored case
+    of the Tobit Kalman filter, Allik et al., IEEE Trans. Control Systems
+    Technology 24(1), 2016). ``shift`` is the change of the mean and
+    ``spread`` the change of the variance, each divided by ``v``: with
+    ``p_xz`` the cross-covariance with the state, the state moves by
+    ``p_xz * shift`` and its covariance changes by
+    ``outer(p_xz, p_xz) * spread``.
+
+    Both are zero when there is nothing to use: ``non_detection_valid`` is
+    false, or the filter already has the target out of view.
+    """
+    count = q_pts.shape[0]
+    dz_pts = np.zeros(count)
+    if not non_detection_valid(i, config, references, sun_lit):
+        return dz_pts, 0.0, 0.0
+    mean = 0.0
+    for k in range(count):
+        dz_pts[k] = outside_fov_angle(q_pts[k], i, config, references)
+        mean += w_m[k] * dz_pts[k]
+    variance = 0.0
+    for k in range(count):
+        dz_pts[k] -= mean
+        variance += w_c[k] * dz_pts[k] * dz_pts[k]
+    if not variance > 0.0:
+        return dz_pts, 0.0, 0.0
+    expected, remaining = non_detection_moments(mean, variance, 0.0)
+    return dz_pts, (expected - mean) / variance, (remaining - variance) / (variance * variance)
+
+
+@njit(cache=True)
 def ungated_measurement(q, i, config, references):
     """Like ``measurement``, but fine Sun/Earth angles carry no field-of-view test.
 
@@ -98,6 +238,19 @@ def ungated_measurement(q, i, config, references):
 
 
 @njit(cache=True)
+def ungated_latent_measurement(q, i, config, references):
+    """``ungated_measurement`` with the coarse Sun sensor left unclipped.
+
+    The sequential UKF and SRUKF use this for sigma points: fine Sun/Earth
+    angles carry no field-of-view test, and the coarse Sun sensor is left
+    before its cosine cut-off and output clip (see ``coarse_sun_censoring``).
+    """
+    if config[0][i] == 3:
+        return np.array([coarse_sun_latent(q, i, config, references)])
+    return ungated_measurement(q, i, config, references)
+
+
+@njit(cache=True)
 def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
     for i in range(config[0].size):
         kind = config[0][i]
@@ -111,7 +264,7 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
             raise ValueError(
                 "magnetic and optical corrections require inertial references"
             )
-        expected = measurement(q, i, config, references)
+        expected = latent_measurement(q, i, config, references)
         if not np.all(np.isfinite(expected)):
             continue
         h = np.zeros((width, p.shape[0]))
@@ -128,14 +281,20 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
                 qp = multiply(rotation_vector_to_quaternion(d), q)
                 qm = multiply(rotation_vector_to_quaternion(-d), q)
             h[:, j] = (
-                measurement(qp, i, config, references)
-                - measurement(qm, i, config, references)
+                latent_measurement(qp, i, config, references)
+                - latent_measurement(qm, i, config, references)
             ) / (2 * eps)
         if not np.all(np.isfinite(h)):
             continue
         r = config[4][i, :width, :width] @ config[4][i, :width, :width].T
         if kind == 3:
-            r[0, 0] = config[7][i, 2] ** 2
+            # A clipped reading is not a point on the cosine law: use the
+            # moments of the clipped reading. Far from the limits this
+            # returns (expected, 1, noise variance) and changes nothing.
+            expected[0], slope, r[0, 0] = coarse_sun_censoring(
+                expected[0], (h @ p @ h.T)[0, 0], observed[0], i, config
+            )
+            h *= slope
         residual = observed - expected
         if kind == 4 or kind == 5:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi

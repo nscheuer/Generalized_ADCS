@@ -139,6 +139,26 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 .. cpp:class:: AugmentedAttitudeSRUKF
 
    Augmented square-root UKF with optional sensor bias, inertia, residual dipole and external torque states.
+
+.. cpp:function:: CensoredMoments censored_gaussian_moments(double mean, double variance, double lower, double upper)
+
+   Moments of a clipped Gaussian.
+
+.. cpp:function:: CensoredTerms censored_measurement_terms(double mean, double variance, double noise_variance, double lower, double floor, double ceiling)
+
+   Predicted reading, slope and noise variance for a clipped scalar measurement.
+
+.. cpp:function:: CensoredTerms censored_measurement_update(double reading, double mean, double variance, double noise_variance, double lower, double floor, double ceiling, double least, double greatest)
+
+   The same terms for one reading, with the step of the prediction bounded.
+
+.. cpp:function:: TruncatedMoments truncated_gaussian_moments(double mean, double variance, double lower)
+
+   Mean and variance of a Gaussian known to be at or above a limit.
+
+.. cpp:function:: TruncatedMoments non_detection_moments(double mean, double variance, double lower)
+
+   The same after a reading that did not arrive, with a surprising silence bounded.
 ```
 
 :::
@@ -192,11 +212,91 @@ References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Non
 .. describe:: struct AugmentedAttitudeSRUKF
 
    Augmented square-root UKF with optional sensor bias, inertia, residual dipole and external torque states.
+
+.. describe:: fn censored_gaussian_moments(mean, variance, lower, upper) -> CensoredMoments
+
+   Moments of a clipped Gaussian.
+
+.. describe:: fn censored_measurement_terms(mean, variance, noise_variance, lower, floor, ceiling) -> CensoredTerms
+
+   Predicted reading, slope and noise variance for a clipped scalar measurement.
+
+.. describe:: fn censored_measurement_update(reading, mean, variance, noise_variance, lower, floor, ceiling, least, greatest) -> CensoredTerms
+
+   The same terms for one reading, with the step of the prediction bounded.
+
+.. describe:: fn truncated_gaussian_moments(mean, variance, lower) -> TruncatedMoments
+
+   Mean and variance of a Gaussian known to be at or above a limit.
+
+.. describe:: fn non_detection_moments(mean, variance, lower) -> TruncatedMoments
+
+   The same after a reading that did not arrive, with a surprising silence bounded.
 ```
 
 :::
 
 ::::
+
+## Clipped coarse Sun sensor readings
+
+A coarse Sun sensor reads
+
+$$y = \operatorname{clip}\big(k \max(0, \mathbf{n}\cdot\hat{\mathbf{s}}) + b + v,\; 0,\; y_\text{sat}\big), \qquad v \sim \mathcal{N}(0, \sigma_v^2).$$
+
+A reading at a limit is not a point on the cosine law: it says only that the Sun is at or beyond that limit. `AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeSequentialSRUKF` and `AttitudeBatchedUKF` therefore update on the moments of the clipped reading, in the manner of the Tobit Kalman filter. With $u = k\,\mathbf{n}\cdot\hat{\mathbf{s}} + b$ the unclipped prediction, of mean $\bar u$ and variance $S_u$ under the state uncertainty, `censored_measurement_terms` returns
+
+- the predicted reading $\mathrm{E}[y]$;
+- the slope $\lambda = \mathrm{Cov}(u, y) / S_u$, the probability that the reading follows $u$. The filters scale the measurement Jacobian, or the sigma-point deviations of $u$, by $\lambda$;
+- the noise variance $\mathrm{Var}[y] - \lambda^2 S_u$ that replaces $\sigma_v^2$.
+
+The gain is then $\mathbf{K} = \lambda\,\mathbf{P}_{xu} / \mathrm{Var}[y]$ and the covariance update removes $\mathbf{K}\,\mathrm{Var}[y]\,\mathbf{K}^\mathsf{T}$.
+
+What this means in use:
+
+- **Far from both limits nothing changes.** When $\bar u$ is more than 8.5 standard deviations (state and noise together) inside $(\max(b, 0),\, y_\text{sat})$ the result is exactly $(\bar u, 1, \sigma_v^2)$, and the update is the same arithmetic as without this step.
+- **Near the day/night edge or saturation** the gain fades with the probability that the sensor is unclipped. A reading of zero pulls the estimate towards the dark side instead of onto the cosine law. A valid reading still corrects an estimate that had the sensor in the dark or in saturation, where the EKF and MEKF Jacobian used to be zero.
+- **In the dark** the predicted reading is the dark reading $\max(0, b + v)$ and the gain is zero.
+
+These terms give the best *linear* update over all readings, under a Gaussian $u$. Two bounds, applied by `censored_measurement_update`, keep one reading from moving the estimate further than it can justify:
+
+- **An unclipped reading is not overshot.** A reading below saturation and more than 5 $\sigma_v$ above the dark level is $u + v$. The step of $\bar u$ is then no longer than the plain Kalman step $S_u / (S_u + \sigma_v^2)\,(y - \bar u)$: the noise variance is raised until it is. Without this, an estimate 1 standard deviation in the dark moves almost twice too far on a clearly lit reading.
+- **A wide prior stays stable.** $u$ lies within $b \pm k$, so the terms are computed with $S_u$ capped at $k^2/3$, the variance of the cosine for an attitude that is not known at all. With a prior near 1 rad the linearised $S_u$ exceeds that, a clipped reading would look uninformative, and the MEKF covariance would grow without limit.
+
+The cap is inactive for a prior below 0.57 rad.
+
+The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` and `censored_measurement_update` take their limits as arguments, so other saturating channels can use them; only the coarse Sun sensor does.
+
+## Fine sensor that returns no reading
+
+A fine Sun or fine Earth sensor returns a reading only while its target is inside the field of view: both angles $\operatorname{atan2}(x, z)$ and $\operatorname{atan2}(y, z)$ of the target in the sensor frame must be within the two half-angles. By default the filters skip a sensor that returns nothing.
+
+`AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` take `fine_sensor_no_reading_update` (default `False`). When it is set, a missing reading is used as "the target is outside the field of view": a negative-information, or non-detection, update.
+
+The field of view is a rectangular pyramid bounded by four planes through the sensor. Let $d$ be the largest of the angles from those planes to the target, positive outside. The sensor reads exactly while $d \le 0$, so silence says $d > 0$ and nothing else. The filter passes its sigma points through $d$, giving a mean $\bar d$, a variance $S_d$ and a cross-covariance $\mathbf{P}_{xd}$ with the state, and conditions on $d > 0$ with the moments of the truncated normal distribution, the fully censored case of the Tobit Kalman filter:
+
+$$\hat{\mathbf{x}}^+ = \hat{\mathbf{x}} + \mathbf{P}_{xd}\,\frac{\mathrm{E}[d \mid d > 0] - \bar d}{S_d}, \qquad \mathbf{P}^+ = \mathbf{P} + \mathbf{P}_{xd}\,\frac{\mathrm{Var}[d \mid d > 0] - S_d}{S_d^2}\,\mathbf{P}_{xd}^\mathsf{T}.$$
+
+What this means in use:
+
+- **Off by default.** With the switch off nothing changes.
+- **Nothing happens when the silence is expected.** With the target predicted more than 8.5 standard deviations outside the field of view the update is skipped exactly.
+- **Near the edge** the estimate is pushed outwards and the covariance shrinks along that direction, by the truncated normal moments.
+- **A surprising silence is bounded.** If the filter had the target more than 3 standard deviations inside, its prediction was wrong. The standard deviation of $d$ is first widened to a third of the distance to the edge (`non_detection_moments`). The estimate then moves to just outside the edge, and its spread along that direction is set by the distance it had to move (about 9 % of it) instead of collapsing; beyond about 11 standard deviations that is more than the prior spread.
+
+The silence is used only when it can have no other cause:
+
+- the sensor is enabled, and both half-angles are below 90 degrees;
+- for the Sun sensor, the Sun is not eclipsed. The simulation passes the same eclipse test that decides whether the Sun sensors are sampled; in eclipse the update is skipped;
+- the Earth sensor has no such condition: it is silent only when the Earth is out of view;
+- the reading is entirely NaN. A partly finite reading is skipped as before.
+
+Limits:
+
+- **It does not find the attitude.** It moves the estimate until the silence is no longer surprising. In a 36-seed test of a confident estimate that was 70 to 180 degrees wrong (gyro, fine Sun and fine Earth sensors, tumbling body) it did not raise the number of runs that recovered, and with a magnetometer it lowered it from 35 to 32, because the filters ignore a later reading that the estimate has out of view.
+- **Crude for a wide prior.** From about 0.5 rad the sigma points span the whole field of view; the correction is then several times too small. It is not worse than no update.
+- **Blind on the sensor axis.** With the target predicted exactly on the axis every direction out is equally likely and the estimate does not move.
+- The batched UKF, the EKF, the MEKF and the augmented estimators do not have this update. The offline C++ `sample` replay has no eclipse information and never applies it.
 
 <!-- Python module pages: generated start -->
 
@@ -214,6 +314,7 @@ Augmented Attitude Mekf <../python_reference/hardware/ADCS_subsystem/estimator/a
 Augmented Attitude SRUKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf>
 Augmented Attitude UKF <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf>
 Base <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/base>
+Censored Measurement <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/censored_measurement>
 Direction Updates <../python_reference/hardware/ADCS_subsystem/estimator/attitude_estimator/direction_updates>
 Runtime <../python_reference/hardware/ADCS_subsystem/estimator/runtime>
 ```
