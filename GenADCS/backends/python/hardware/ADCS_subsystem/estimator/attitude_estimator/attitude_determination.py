@@ -14,6 +14,15 @@ roles:
   :meth:`AttitudeTRIAD.resolve`, they warm-start a recursive filter such as
   ``AttitudeMEKF``.
 
+In the loop every direction carries an angular standard deviation ``sigma``
+taken from its sensor's noise model (see :func:`determination_observations`).
+QUEST weights each direction by ``1 / sigma^2`` and records the Shuster-Oh
+covariance ``P = [sum_i sigma_i^-2 (I - b_i b_i^T)]^-1`` of the body-frame
+rotation-vector error, the error ``AttitudeMEKF`` uses
+(``q_true = dq (x) q``). TRIAD takes the most precise direction as its
+primary and records the Shuster-Oh TRIAD covariance. A tick without a
+solution holds the attitude and records a NaN attitude covariance.
+
 All numeric work stays in Numba kernels.
 
 References
@@ -25,8 +34,8 @@ H. D. Black, "A Passive System for Determining the Attitude of a Satellite,"
 AIAA Journal 2(7), 1964, doi:10.2514/3.2555 (the TRIAD algorithm).
 
 M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector
-Observations," Journal of Guidance and Control 4(1), 1981,
-doi:10.2514/3.19717 (QUEST).
+Observations," Journal of Guidance and Control 4(1), 1981, pp. 70-77,
+doi:10.2514/3.19717 (QUEST, and the QUEST and TRIAD covariances).
 """
 
 import numpy as np
@@ -44,79 +53,62 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 
 from .base import AttitudeEstimator
 
-_DEGENERATE = 1e-12
-_MAX_PAIRS = 8
-_SUN_FACING_FRACTION = 0.5
-# Tikhonov floor for the two small linear solves below (Sun-direction fit and
-# Wahba covariance), so a rank-deficient stack still yields a deterministic
-# minimum-norm answer instead of failing.
-_SOLVE_EPSILON = 1e-10
-
-
-@njit(cache=True)
-def _solve3(a, b):
-    """Solve the 3x3 system ``a x = b`` by cofactors (Cramer's rule)."""
-    det = (
-        a[0, 0] * (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1])
-        - a[0, 1] * (a[1, 0] * a[2, 2] - a[1, 2] * a[2, 0])
-        + a[0, 2] * (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0])
-    )
-    if det == 0.0:
-        return np.zeros(3)
-    return np.array(
-        [
-            (
-                (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]) * b[0]
-                + (a[0, 2] * a[2, 1] - a[0, 1] * a[2, 2]) * b[1]
-                + (a[0, 1] * a[1, 2] - a[0, 2] * a[1, 1]) * b[2]
-            )
-            / det,
-            (
-                (a[1, 2] * a[2, 0] - a[1, 0] * a[2, 2]) * b[0]
-                + (a[0, 0] * a[2, 2] - a[0, 2] * a[2, 0]) * b[1]
-                + (a[0, 2] * a[1, 0] - a[0, 0] * a[1, 2]) * b[2]
-            )
-            / det,
-            (
-                (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]) * b[0]
-                + (a[0, 1] * a[2, 0] - a[0, 0] * a[2, 1]) * b[1]
-                + (a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0]) * b[2]
-            )
-            / det,
-        ]
-    )
+# Two directions count as parallel when the sine of the angle between them is
+# below this, in either frame. The rotation about a common direction is then
+# unobservable, and closer to it the eigenvector solve loses accuracy
+# (1e-7 rad apart gave a 0.29 rad error on exact data). The sensor noise
+# enters through the covariance, which grows as sigma / sin(angle).
+PARALLEL_SINE = 1e-3
+# Smallest angular standard deviation of one direction, in rad, so a
+# noise-free sensor keeps a finite weight.
+SIGMA_FLOOR = 1e-6
+# A coarse Sun sensor counts as lit when its reading minus bias exceeds this
+# many noise standard deviations (any positive signal when the noise is zero).
+CSS_LIT_SIGMAS = 3.0
+# Relative ridge on the coarse Sun least squares: with fewer than three lit,
+# non-coplanar normals the Sun component along the unseen axes is set to zero
+# (the minimum-norm solution) rather than left undefined.
+CSS_RIDGE = 1e-8
+# The fused Sun direction counts only when the lit sensors see at least this
+# much of the unit Sun vector (beyond noise): with less, the unseen part is the
+# larger one and the direction is unknown (for example one panel lit by noise).
+CSS_MIN_SEEN = 0.7071067811865476
 
 
 @njit(cache=True)
 def _inverse3(a):
-    """Invert the 3x3 matrix ``a`` by cofactors; zeros when singular."""
-    det = (
-        a[0, 0] * (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1])
-        - a[0, 1] * (a[1, 0] * a[2, 2] - a[1, 2] * a[2, 0])
-        + a[0, 2] * (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0])
-    )
-    if det == 0.0:
-        return np.zeros((3, 3))
-    return np.array(
-        [
-            [
-                (a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]) / det,
-                (a[0, 2] * a[2, 1] - a[0, 1] * a[2, 2]) / det,
-                (a[0, 1] * a[1, 2] - a[0, 2] * a[1, 1]) / det,
-            ],
-            [
-                (a[1, 2] * a[2, 0] - a[1, 0] * a[2, 2]) / det,
-                (a[0, 0] * a[2, 2] - a[0, 2] * a[2, 0]) / det,
-                (a[0, 2] * a[1, 0] - a[0, 0] * a[1, 2]) / det,
-            ],
-            [
-                (a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]) / det,
-                (a[0, 1] * a[2, 0] - a[0, 0] * a[2, 1]) / det,
-                (a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0]) / det,
-            ],
-        ]
-    )
+    """Inverse of a 3x3 matrix by its adjugate, and whether it exists.
 
+    Written out (rather than ``np.linalg.inv``) so all three backends evaluate
+    the same expression.
+    """
+    adj = np.empty((3, 3))
+    adj[0, 0] = a[1, 1] * a[2, 2] - a[1, 2] * a[2, 1]
+    adj[0, 1] = a[0, 2] * a[2, 1] - a[0, 1] * a[2, 2]
+    adj[0, 2] = a[0, 1] * a[1, 2] - a[0, 2] * a[1, 1]
+    adj[1, 0] = a[1, 2] * a[2, 0] - a[1, 0] * a[2, 2]
+    adj[1, 1] = a[0, 0] * a[2, 2] - a[0, 2] * a[2, 0]
+    adj[1, 2] = a[0, 2] * a[1, 0] - a[0, 0] * a[1, 2]
+    adj[2, 0] = a[1, 0] * a[2, 1] - a[1, 1] * a[2, 0]
+    adj[2, 1] = a[0, 1] * a[2, 0] - a[0, 0] * a[2, 1]
+    adj[2, 2] = a[0, 0] * a[1, 1] - a[0, 1] * a[1, 0]
+    det = a[0, 0] * adj[0, 0] + a[0, 1] * adj[1, 0] + a[0, 2] * adj[2, 0]
+    if not np.isfinite(det) or det == 0.0:
+        return np.zeros((3, 3)), False
+    return adj / det, True
+
+
+@njit(cache=True)
+def _sine(a, b):
+    """``|a x b| / (|a| |b|)``: the sine of the angle between two directions."""
+    c = np.cross(a, b)
+    return np.sqrt(np.dot(c, c) / (np.dot(a, a) * np.dot(b, b)))
+
+
+@njit(cache=True)
+def _spans(b1, b2, r1, r2):
+    """Whether two pairs fix a frame: non-parallel in both frames."""
+    return _sine(b1, b2) >= PARALLEL_SINE and _sine(r1, r2) >= PARALLEL_SINE
 
 @njit(cache=True)
 def quest(bodies, references, weights):
@@ -137,8 +129,9 @@ def quest(bodies, references, weights):
     reference and for extreme weight ratios, where the classical
     quartic-Newton root with closed-form eigenvector loses precision.
     Directions are normalized per pair, so the input need not be unit
-    length. Raises ``ValueError`` when the references do not span at least
-    a plane, where the rotation about their common direction is unobservable.
+    length. Raises ``ValueError`` when no two pairs are non-parallel in both
+    frames (sine of their angle at least ``PARALLEL_SINE``), where the
+    rotation about their common direction is unobservable.
     """
     n = bodies.shape[0]
     B = np.zeros((3, 3))
@@ -155,18 +148,15 @@ def quest(bodies, references, weights):
         total += w
     if total <= 0.0:
         raise ValueError("quest weights must sum to a positive value")
-    # The references must span at least a plane; a common direction leaves
-    # the roll about it unobservable.
-    span = 0.0
+    # Some pair must span a frame: not parallel in either frame (see
+    # ``PARALLEL_SINE``); a common direction leaves the roll about it
+    # unobservable.
+    spans = False
     for i in range(n):
-        r_i = references[i]
-        r_i = r_i / np.sqrt(np.dot(r_i, r_i))
         for j in range(i + 1, n):
-            r_j = references[j]
-            r_j = r_j / np.sqrt(np.dot(r_j, r_j))
-            cross = np.cross(r_i, r_j)
-            span = max(span, np.sqrt(np.dot(cross, cross)))
-    if span < _DEGENERATE:
+            if _spans(bodies[i], bodies[j], references[i], references[j]):
+                spans = True
+    if not spans:
         raise ValueError("quest found no attitude; observations are degenerate")
     S = B + B.T
     sigma = np.trace(B)
@@ -242,8 +232,8 @@ def triad(b1, b2, r1, r2):
     onto the other. ``b1`` and ``r1`` are reproduced exactly; the second pair
     is matched only when it is consistent with a single rotation.
 
-    Raises ``ValueError`` when either pair of directions is (nearly) parallel,
-    where the frame is undefined.
+    Raises ``ValueError`` when either pair of directions is parallel to within
+    ``PARALLEL_SINE``, where the frame is undefined.
     """
     b1 = b1 / np.sqrt(np.dot(b1, b1))
     r1 = r1 / np.sqrt(np.dot(r1, r1))
@@ -251,7 +241,7 @@ def triad(b1, b2, r1, r2):
     r_cross = np.cross(r1, r2)
     b_norm = np.sqrt(np.dot(b_cross, b_cross))
     r_norm = np.sqrt(np.dot(r_cross, r_cross))
-    if b_norm < _DEGENERATE or r_norm < _DEGENERATE:
+    if _sine(b1, b2) < PARALLEL_SINE or _sine(r1, r2) < PARALLEL_SINE:
         raise ValueError("triad needs two non-parallel directions in each frame")
     b_second = b_cross / b_norm
     r_second = r_cross / r_norm
@@ -265,28 +255,168 @@ def triad(b1, b2, r1, r2):
 
 
 @njit(cache=True)
-def step_determination(kind, q, w, covariance, readings, config, references, weights):
-    """Resolve attitude from one tick of sensor readings, in compiled code.
+def _sensor_weight(weights, i):
+    """Weight of sensor ``i`` (1.0 when ``weights`` does not cover it)."""
+    if i < weights.size:
+        return weights[i]
+    return 1.0
 
-    ``kind`` selects QUEST (9) or TRIAD (10). Enabled magnetometer, coarse
-    Sun, fine Sun and fine Earth sensors contribute (body, reference)
-    direction pairs; an enabled gyroscope sets the rate estimate directly.
-    ``weights`` holds one positive weight per collected pair (padded to
-    ``_MAX_PAIRS`` with 1.0 for pairs the estimator did not weight). The
-    magnetometer and fine sensors contribute one pair each in sensor-list
-    order; the coarse Sun panels are instead fused by least squares into a
-    single body-frame Sun direction, appended as one pair after them: every
-    lit panel constrains ``n_i . s = (reading_i - bias_i) / (sensitivity_i *
-    |n_i|)``, and the stack is solved with a small Tikhonov floor, so panels
-    away from the boresight no longer masquerade as boresight pointing.
 
-    The attitude is replaced only when the determination succeeds; otherwise
-    the previous estimate is held. ``readings`` entries that are not finite
-    (for example a coarse Sun sensor in eclipse) are skipped. On success the
-    weighted least-squares (Wahba) attitude covariance
-    ``(sum w_i (I - r_i r_i^T) + eps I)^-1`` over all collected pairs is
-    written into the top-left 3x3 block of ``covariance`` (the body-frame
-    error-rotation covariance); the rate block is untouched and stays zero.
+@njit(cache=True)
+def _angular_sigma(vector, covariance):
+    """Per-axis angular standard deviation of the direction of ``vector``.
+
+    ``sqrt(0.5 tr(T C T)) / |v|`` with ``T = I - u u^T``, ``u = v / |v|``:
+    the noise of ``v`` perpendicular to it, averaged over the two
+    perpendicular axes. Rotation invariant, so ``vector`` and ``covariance``
+    may be in any one frame.
+    """
+    length2 = np.dot(vector, vector)
+    unit = vector / np.sqrt(length2)
+    tangent = np.eye(3) - np.outer(unit, unit)
+    variance = 0.5 * np.trace(tangent @ covariance @ tangent) / length2
+    return np.sqrt(max(variance, 0.0))
+
+
+@njit(cache=True)
+def _css_solve(axes, cosines, infos, gates, use, count):
+    """Ridge least-squares Sun direction over the rows marked in ``use``.
+
+    Returns ``(found, sun, unit direction, angular sigma)``; see
+    :func:`coarse_sun_direction`.
+    """
+    information = np.zeros((3, 3))
+    right = np.zeros(3)
+    gate = 0.0
+    for k in range(count):
+        if use[k]:
+            information += infos[k] * np.outer(axes[k], axes[k])
+            right += infos[k] * cosines[k] * axes[k]
+            gate = max(gate, gates[k])
+    ridge = CSS_RIDGE * np.trace(information)
+    inverse, ok = _inverse3(information + ridge * np.eye(3))
+    if not ok:
+        return False, np.zeros(3), np.zeros(3), 0.0
+    sun = inverse @ right
+    length = np.sqrt(np.dot(sun, sun))
+    if not np.isfinite(length) or length <= 0.0:
+        return False, np.zeros(3), np.zeros(3), 0.0
+    noise_covariance = inverse @ information @ inverse
+    unit = sun / length
+    length_sigma = np.sqrt(max(unit @ noise_covariance @ unit, 0.0))
+    shortfall = max(0.0, 1.0 - length - CSS_LIT_SIGMAS * length_sigma)
+    if 1.0 - shortfall < CSS_MIN_SEEN:
+        # Most of the Sun vector is unseen: no usable direction.
+        return False, np.zeros(3), np.zeros(3), 0.0
+    unseen = gate * gate + shortfall * (2.0 - shortfall)
+    covariance = noise_covariance + unseen * ridge * inverse
+    sigma = max(_angular_sigma(sun, covariance), SIGMA_FLOOR)
+    return True, sun, unit, sigma
+
+
+@njit(cache=True)
+def coarse_sun_direction(readings, config, weights):
+    """One body-frame Sun direction from all lit coarse Sun sensors.
+
+    Each lit sensor ``i`` (finite reading whose value minus bias exceeds
+    ``CSS_LIT_SIGMAS`` noise standard deviations, or is positive when the
+    noise is zero) gives one row of the cosine model ``a_i . s = c_i`` with
+    ``a_i`` its unit normal in the body frame, ``c_i = (y_i - bias_i) /
+    (k_i |n_i|)`` and standard deviation ``sigma_i = noise_i / (k_i |n_i|)``.
+    Weighted least squares with information ``N = sum w_i a_i a_i^T /
+    sigma_i^2`` (``w_i`` the sensor's weight) and a ridge ``d = CSS_RIDGE tr
+    N`` gives ``s = M sum w_i c_i a_i / sigma_i^2`` with ``M = (N + d I)^-1``.
+    Its covariance is ``M N M`` from the noise, plus ``v d M`` along the axes
+    no lit normal sees (``d M`` projects onto them), where ``v`` is the
+    variance of the unseen Sun component: the squared lit gate, plus the
+    shortfall of ``|s|`` below one beyond ``CSS_LIT_SIGMAS`` noise
+    deviations (the Sun is a unit vector, so a short ``s`` means a Sun
+    component the lit panels cannot see). When the seen part is below
+    ``CSS_MIN_SEEN`` there is no direction.
+
+    A sensor whose normal points away from that solution cannot be lit (its
+    reading is noise above the gate), so such sensors are dropped and the
+    least squares solved once more.
+
+    Returns ``(found, unit direction, angular sigma)``.
+    """
+    (
+        code,
+        ori,
+        mis,
+        bias,
+        _chol,
+        normal,
+        _fov,
+        scalars,
+        enabled,
+        offsets,
+        _counts,
+        _starts,
+    ) = config
+    n = code.size
+    axes = np.zeros((n, 3))
+    cosines = np.zeros(n)
+    infos = np.zeros(n)
+    gates = np.zeros(n)
+    count = 0
+    for i in range(n):
+        if not enabled[i] or code[i] != 3:
+            continue
+        sensitivity = scalars[i, 1]
+        noise = scalars[i, 2]
+        value = readings[offsets[i]]
+        if not np.isfinite(value) or sensitivity <= 0.0:
+            continue
+        back = conjugate(normalize_quaternion(multiply(mis[i], ori[i])))
+        panel = rotate_vector(back, normal[i])
+        panel_norm = np.sqrt(np.dot(panel, panel))
+        if panel_norm <= 0.0:
+            continue
+        signal = value - bias[i, 0]
+        if not signal > CSS_LIT_SIGMAS * noise:
+            continue
+        scale = sensitivity * panel_norm
+        sigma = max(noise / scale, SIGMA_FLOOR)
+        axes[count] = panel / panel_norm
+        cosines[count] = min(signal / scale, 1.0)
+        infos[count] = _sensor_weight(weights, i) / (sigma * sigma)
+        gates[count] = CSS_LIT_SIGMAS * noise / scale
+        count += 1
+    if count == 0:
+        return False, np.zeros(3), 0.0
+    use = np.ones(count, dtype=np.bool_)
+    found, sun, unit, sigma = _css_solve(axes, cosines, infos, gates, use, count)
+    if not found:
+        return False, np.zeros(3), 0.0
+    dropped = False
+    for k in range(count):
+        if np.dot(axes[k], sun) <= 0.0:
+            use[k] = False
+            dropped = True
+    if dropped:
+        found, sun, unit, sigma = _css_solve(axes, cosines, infos, gates, use, count)
+        if not found:
+            return False, np.zeros(3), 0.0
+    return True, unit, sigma
+
+
+@njit(cache=True)
+def determination_observations(readings, config, references, weights):
+    """Body directions, reference directions and angular sigmas of one tick.
+
+    * each magnetometer gives its field direction, with sigma
+      ``sqrt(0.5 tr(T C T)) / |m|`` from its noise covariance ``C``;
+    * each fine Sun or fine Earth sensor gives ``unit([tan a0, tan a1, 1])``
+      of its two angles, with the angle noise mapped through that function;
+    * the lit coarse Sun sensors give one fused direction
+      (:func:`coarse_sun_direction`).
+
+    ``weights`` holds one weight per sensor in the ADCS sensor list (entries
+    beyond it count as 1.0); a weight multiplies that sensor's information,
+    so each sigma is divided by the square root of its weight. Sigmas are at
+    least ``SIGMA_FLOOR``. Also returns the body rate of the last enabled
+    gyroscope with a finite reading.
     """
     (
         code,
@@ -294,169 +424,215 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
         mis,
         bias,
         chol,
-        normal,
-        fov,
-        scalars,
+        _normal,
+        _fov,
+        _scalars,
         enabled,
         offsets,
-        counts,
-        starts,
+        _counts,
+        _starts,
     ) = config
-    bodies = np.empty((_MAX_PAIRS, 3))
-    references_out = np.empty((_MAX_PAIRS, 3))
-    pair_weights = np.zeros(_MAX_PAIRS)
-    css_normals = np.empty((_MAX_PAIRS, 3))
-    css_cosines = np.empty(_MAX_PAIRS)
-    n_css = 0
-    n = 0
-    for i in range(code.size):
+    n = code.size
+    bodies = np.zeros((n + 1, 3))
+    refs = np.zeros((n + 1, 3))
+    sigmas = np.zeros(n + 1)
+    count = 0
+    has_rate = False
+    rate = np.zeros(3)
+    for i in range(n):
         if not enabled[i]:
             continue
         kind_i = code[i]
         back = conjugate(normalize_quaternion(multiply(mis[i], ori[i])))
         if kind_i == 0:
-            value = readings[offsets[i] : offsets[i] + 3]
+            value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
             if np.all(np.isfinite(value)):
-                w = rotate_vector(back, value - bias[i, :3])
-            continue
-        if kind_i == 1:
-            if n >= _MAX_PAIRS:
-                continue
+                rate = rotate_vector(back, value)
+                has_rate = True
+        elif kind_i == 1:
             value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
             if not np.all(np.isfinite(value)):
                 continue
-            norm = np.sqrt(np.dot(value, value))
+            length = np.sqrt(np.dot(value, value))
             reference = references[0]
-            if norm <= 0.0 or np.dot(reference, reference) <= 0.0:
+            ref_length = np.sqrt(np.dot(reference, reference))
+            if length <= 0.0 or not ref_length > 0.0:
                 continue
-            bodies[n] = rotate_vector(back, value / norm)
-            references_out[n] = reference
-            pair_weights[n] = weights[n]
-            n += 1
-        elif kind_i == 3:
-            if n_css >= _MAX_PAIRS:
-                continue
-            value = readings[offsets[i]] - bias[i, 0]
-            sensitivity = scalars[i, 1]
-            if not np.isfinite(value) or sensitivity <= 0.0:
-                continue
-            panel = rotate_vector(back, normal[i])
-            panel_norm = np.sqrt(np.dot(panel, panel))
-            if panel_norm <= 0.0:
-                continue
-            cosine = value / (sensitivity * panel_norm)
-            if cosine <= _SUN_FACING_FRACTION:
-                continue
-            css_normals[n_css] = panel / panel_norm
-            css_cosines[n_css] = min(cosine, 1.0)
-            n_css += 1
+            factor = np.ascontiguousarray(chol[i, :3, :3])
+            sigma = max(_angular_sigma(value, factor @ factor.T), SIGMA_FLOOR)
+            bodies[count] = rotate_vector(back, value / length)
+            refs[count] = reference / ref_length
+            sigmas[count] = sigma / np.sqrt(_sensor_weight(weights, i))
+            count += 1
         elif kind_i == 4 or kind_i == 5:
-            if n >= _MAX_PAIRS:
+            angles = readings[offsets[i] : offsets[i] + 2] - bias[i, :2]
+            if not np.all(np.isfinite(angles)):
                 continue
-            value = readings[offsets[i] : offsets[i] + 2]
-            if not np.all(np.isfinite(value)):
-                continue
-            sensor_frame = np.array(
-                [
-                    np.tan(value[0] - bias[i, 0]),
-                    np.tan(value[1] - bias[i, 1]),
-                    1.0,
-                ]
-            )
-            if not np.all(np.isfinite(sensor_frame)):
+            if abs(angles[0]) >= 0.5 * np.pi or abs(angles[1]) >= 0.5 * np.pi:
                 continue
             reference = references[1] if kind_i == 4 else references[2]
-            if np.dot(reference, reference) <= 0.0:
+            ref_length = np.sqrt(np.dot(reference, reference))
+            if not ref_length > 0.0:
                 continue
-            bodies[n] = rotate_vector(back, sensor_frame)
-            references_out[n] = reference
-            pair_weights[n] = weights[n]
-            n += 1
-    if n_css > 0 and n < _MAX_PAIRS and np.dot(references[1], references[1]) > 0.0:
-        # Least squares Sun direction from all lit coarse Sun panels.
-        gram = np.eye(3) * _SOLVE_EPSILON
-        rhs = np.zeros(3)
-        for i in range(n_css):
-            panel = css_normals[i]
-            gram += np.outer(panel, panel)
-            rhs += css_cosines[i] * panel
-        sun_body = _solve3(gram, rhs)
-        norm = np.sqrt(np.dot(sun_body, sun_body))
-        if norm > 0.0:
-            bodies[n] = sun_body / norm
-            references_out[n] = references[1]
-            pair_weights[n] = weights[n]
-            n += 1
-    if n < 2:
+            tangents = np.array([np.tan(angles[0]), np.tan(angles[1]), 1.0])
+            length = np.sqrt(np.dot(tangents, tangents))
+            direction = tangents / length
+            # d direction / d angles = (I - d d^T) diag(sec^2 a0, sec^2 a1) / |u|
+            slope = np.zeros((3, 2))
+            slope[0, 0] = 1.0 / np.cos(angles[0]) ** 2
+            slope[1, 1] = 1.0 / np.cos(angles[1]) ** 2
+            jacobian = (np.eye(3) - np.outer(direction, direction)) @ slope / length
+            factor = np.ascontiguousarray(chol[i, :2, :2])
+            spread = jacobian @ (factor @ factor.T) @ np.ascontiguousarray(jacobian.T)
+            sigma = max(np.sqrt(max(0.5 * np.trace(spread), 0.0)), SIGMA_FLOOR)
+            bodies[count] = rotate_vector(back, direction)
+            refs[count] = reference / ref_length
+            sigmas[count] = sigma / np.sqrt(_sensor_weight(weights, i))
+            count += 1
+    reference = references[1]
+    ref_length = np.sqrt(np.dot(reference, reference))
+    if ref_length > 0.0:
+        found, sun, sigma = coarse_sun_direction(readings, config, weights)
+        if found:
+            bodies[count] = sun
+            refs[count] = reference / ref_length
+            sigmas[count] = sigma
+            count += 1
+    return bodies, refs, sigmas, count, has_rate, rate
+
+
+@njit(cache=True)
+def wahba_covariance_kernel(bodies, sigmas, n):
+    """``[sum_i sigma_i^-2 (I - b_i b_i^T)]^-1`` over the first ``n`` rows.
+
+    Shuster and Oh's covariance of the optimal (QUEST) attitude, as the
+    body-frame rotation-vector error; ``bodies`` rows are unit body-frame
+    directions. Returns the symmetric covariance and whether the information
+    matrix is invertible.
+    """
+    information = np.zeros((3, 3))
+    for i in range(n):
+        b = bodies[i]
+        information += (np.eye(3) - np.outer(b, b)) / (sigmas[i] * sigmas[i])
+    covariance, ok = _inverse3(information)
+    return 0.5 * (covariance + covariance.T), ok
+
+
+@njit(cache=True)
+def triad_covariance_kernel(b1, b2, sigma1, sigma2):
+    """Shuster and Oh's TRIAD covariance for unit body directions ``b1``, ``b2``.
+
+    ``sigma1^2 I + |b1 x b2|^-2 [(sigma2^2 - sigma1^2) b1 b1^T
+    + sigma1^2 (b1 . b2)(b1 b2^T + b2 b1^T)]``: the primary ``b1`` fixes the
+    two axes perpendicular to it and ``b2`` the rotation about it.
+    """
+    cross = np.cross(b1, b2)
+    s2 = np.dot(cross, cross)
+    c = np.dot(b1, b2)
+    v1 = sigma1 * sigma1
+    v2 = sigma2 * sigma2
+    covariance = v1 * np.eye(3) + (
+        (v2 - v1) * np.outer(b1, b1) + v1 * c * (np.outer(b1, b2) + np.outer(b2, b1))
+    ) / s2
+    return 0.5 * (covariance + covariance.T)
+
+
+@njit(cache=True)
+def step_determination(kind, q, w, covariance, readings, config, references, weights):
+    """Resolve attitude and its covariance from one tick of sensor readings.
+
+    ``kind`` selects QUEST (9) or TRIAD (10); ``weights`` holds one weight per
+    sensor of the ADCS subsystem (see :func:`determination_observations`).
+    A gyroscope reading sets the rate. The attitude needs two directions that
+    are not parallel in either frame (sine of their angle at least
+    ``PARALLEL_SINE``):
+
+    * QUEST weights every direction by ``1 / sigma^2`` and writes the
+      Shuster-Oh covariance ``[sum_i sigma_i^-2 (I - b_i b_i^T)]^-1`` of the
+      body-frame error into the attitude block of ``covariance``;
+    * TRIAD takes the most precise direction as its primary and the most
+      precise direction that spans a frame with it as its secondary, and
+      writes the Shuster-Oh TRIAD covariance.
+
+    Without a solution the attitude is held and the attitude block is NaN, so
+    covariance conditions cannot fire on it. The other blocks are untouched.
+    Returns ``(q, w, covariance)``; ``covariance`` is updated in place.
+    """
+    bodies, refs, sigmas, n, has_rate, rate = determination_observations(
+        readings, config, references, weights
+    )
+    if has_rate:
+        w = rate
+    covariance[0:3, 0:3] = np.nan
+    spans = False
+    for a in range(n - 1):
+        for b in range(a + 1, n):
+            if _spans(bodies[a], bodies[b], refs[a], refs[b]):
+                spans = True
+    if not spans:
         return q, w, covariance
     if kind == 9:
+        p_att, ok = wahba_covariance_kernel(bodies, sigmas, n)
+        if not ok:
+            return q, w, covariance
+        smallest = sigmas[0]
+        for k in range(1, n):
+            smallest = min(smallest, sigmas[k])
+        pair_weights = np.empty(n)
+        for k in range(n):
+            pair_weights[k] = (smallest / sigmas[k]) ** 2
         try:
-            q_new = quest(bodies[:n], references_out[:n], pair_weights[:n])
+            q_new = quest(bodies[:n], refs[:n], pair_weights)
         except Exception:
             return q, w, covariance
-        if np.all(np.isfinite(q_new)):
-            q = q_new
     else:
-        # TRIAD: the most precise pair (largest weight, earliest on ties) is
-        # the primary; the first remaining pair that spans a frame in both
-        # coordinate systems completes it.
-        primary = 0
-        for i in range(1, n):
-            if pair_weights[i] > pair_weights[primary]:
-                primary = i
-        for b in range(n):
-            if b == primary:
+        first = 0
+        for k in range(1, n):
+            if sigmas[k] < sigmas[first]:
+                first = k
+        second = -1
+        for k in range(n):
+            if k == first or not _spans(bodies[first], bodies[k], refs[first], refs[k]):
                 continue
-            body_cross = np.cross(bodies[primary], bodies[b])
-            reference_cross = np.cross(references_out[primary], references_out[b])
-            if (
-                np.dot(body_cross, body_cross) < 1e-16
-                or np.dot(reference_cross, reference_cross) < 1e-16
-            ):
-                continue
-            try:
-                q_new = dcm_to_quaternion(
-                    triad(
-                        bodies[primary], bodies[b], references_out[primary], references_out[b]
-                    )
-                )
-            except Exception:
-                continue
-            if np.all(np.isfinite(q_new)):
-                q = q_new
-            break
-    # Weighted least-squares (Wahba) attitude covariance from the collected
-    # pairs; the rate block keeps its previous (zero) value.
-    information = np.eye(3) * _SOLVE_EPSILON
-    for i in range(n):
-        r_i = references_out[i]
-        r_i = r_i / np.sqrt(np.dot(r_i, r_i))
-        information += pair_weights[i] * (np.eye(3) - np.outer(r_i, r_i))
-    p_att = _inverse3(information)
-    if np.all(np.isfinite(p_att)):
-        covariance[0:3, 0:3] = p_att
-    return q, w, covariance
+            if second < 0 or sigmas[k] < sigmas[second]:
+                second = k
+        if second < 0:
+            return q, w, covariance
+        try:
+            q_new = dcm_to_quaternion(
+                triad(bodies[first], bodies[second], refs[first], refs[second])
+            )
+        except Exception:
+            return q, w, covariance
+        p_att = triad_covariance_kernel(
+            bodies[first], bodies[second], sigmas[first], sigmas[second]
+        )
+    if not np.all(np.isfinite(q_new)) or not np.all(np.isfinite(p_att)):
+        return q, w, covariance
+    covariance[0:3, 0:3] = p_att
+    return q_new, w, covariance
 
 
 class AttitudeQUEST(AttitudeEstimator):
     """Non-recursive QUEST attitude determination (Shuster-Oh 1981).
 
     Resolves attitude from pairs of body-frame and reference-frame directions
-    with optional positive weights (for example inverse squared direction
-    noise). The weights enter the Wahba loss directly; the resolved attitude
-    is invariant to a common scale. There is no state propagation: attached
-    to an ADCS subsystem it re-resolves attitude at every sensor tick, and
-    offline :meth:`resolve` hands a quaternion to a recursive estimator to
-    warm-start it. In the loop the weighted least-squares attitude covariance
-    replaces the attitude block of the recorded covariance each tick (the
-    rate block stays zero); the initial quaternion, rate and covariance only
-    seed the loop before the first tick.
+    with optional positive weights. The weights enter the Wahba loss
+    directly; the resolved attitude is invariant to a common scale. There is
+    no state propagation: attached to an ADCS subsystem it re-resolves
+    attitude at every sensor tick, and offline :meth:`resolve` hands a
+    quaternion to a recursive estimator to warm-start it. The initial
+    quaternion and rate only seed the loop before the first tick.
 
-    When switched through an ADCS state machine, ``weights`` indexes the
-    collected direction pairs in sensor-list order (magnetometer and fine
-    sensors first, then the single fused coarse Sun pair): it is padded with
-    1.0 to eight entries or truncated to eight, and pairs beyond the given
-    weights use 1.0.
+    In the loop each direction is weighted by ``1 / sigma^2`` from its
+    sensor's noise, and the Shuster-Oh covariance of the body-frame error
+    replaces the attitude block of the recorded covariance each tick (NaN on
+    ticks without a solution; the rate block stays zero). ``weights`` means
+    one weight per direction pair in :meth:`resolve`, but one weight per
+    sensor of the ADCS subsystem, in sensor-list order, in a simulation:
+    each multiplies that sensor's information ``1 / sigma^2`` (gyroscope
+    entries are unused), so the recorded covariance uses ``sigma /
+    sqrt(weight)``.
     """
 
     COVARIANCE_SIZE = 6
@@ -518,11 +694,11 @@ class AttitudeTRIAD(AttitudeEstimator):
 
     Simpler and cheaper than QUEST and exact for consistent pairs, but it
     weights the measurements very unequally: the primary pair is trusted
-    exactly and the secondary only partially. Like ``AttitudeQUEST`` it can
-    run at every sensor tick of an ADCS subsystem or warm-start a recursive
-    filter through :meth:`resolve`. In the loop it resolves from the
-    highest-weight pair available and records the same weighted
-    least-squares attitude covariance as ``AttitudeQUEST``.
+    exactly and the secondary only fixes the rotation about it. Like
+    ``AttitudeQUEST`` it can run at every sensor tick of an ADCS subsystem or
+    warm-start a recursive filter through :meth:`resolve`. In the loop the
+    most precise direction (smallest noise sigma) is the primary, and the
+    Shuster-Oh TRIAD covariance is recorded in the attitude block.
     """
 
     COVARIANCE_SIZE = 6
@@ -553,3 +729,23 @@ class AttitudeTRIAD(AttitudeEstimator):
             if np.dot(v, v) == 0.0:
                 raise ValueError("TRIAD directions must be nonzero")
         return dcm_to_quaternion(triad(*vectors))
+
+
+
+def determination_sensor_weights(
+    estimator: AttitudeEstimator | None, sensor_count: int
+) -> np.ndarray:
+    """Per-sensor weights the simulation loop hands to ``step_determination``.
+
+    All ones, except for an :class:`AttitudeQUEST` built with ``weights``,
+    which must then hold one weight per ADCS sensor.
+    """
+    weights = getattr(estimator, "weights", None)
+    if not isinstance(estimator, AttitudeQUEST) or weights is None:
+        return np.ones(sensor_count)
+    if weights.shape[0] != sensor_count:
+        raise ValueError(
+            "AttitudeQUEST weights in a simulation need one weight per ADCS "
+            f"sensor ({sensor_count}), got {weights.shape[0]}"
+        )
+    return np.ascontiguousarray(weights, dtype=np.float64)

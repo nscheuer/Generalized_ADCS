@@ -511,7 +511,9 @@ def simulate_constellation(
                     estimator_flags, y[:4], y[4:7], estimates[0, 43:],
                     references=attitude_references(y[7:10], epoch_jd, rt, s_cfg),
                     ukf_params=ukf_params,
-                    weights=prepare_determination_weights(sat.adcs.estimator),
+                    weights=prepare_determination_weights(
+                        sat.adcs.estimator, len(sat.adcs.sensors)
+                    ),
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = est_q
