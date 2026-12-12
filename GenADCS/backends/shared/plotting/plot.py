@@ -1769,6 +1769,10 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
          sharex=True, figure_kwargs=None, subplot_kwargs=None, show=False):
     """Arrange panels in one figure and return ``(figure, axes)``.
 
+    With ``show=False`` (the default) nothing is displayed and no other figure
+    is created. With ``show=True`` on a GUI backend the figures are shown
+    without blocking, next to a small "Close All" control window.
+
     ``sim`` accepts one SimulationResult or several runs for ensemble modes.
     Matplotlib figure options go in ``figure_kwargs``; subplot options go in
     ``subplot_kwargs``. Each panel also accepts Matplotlib line and axes options.
@@ -1787,8 +1791,13 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
         raise ValueError("layout is too small for the panels")
     fig, axes = plt.subplots(rows, columns, sharex=sharex,
                              **(figure_kwargs or {}), **(subplot_kwargs or {}))
-    from .close_all import ensure_close_all_button
-    ensure_close_all_button()
+    # The "Close All" control window is only for figures shown in a GUI.
+    # Without show=True, or on a backend with no windows (Agg, inline), plot()
+    # creates the returned figure and nothing else.
+    if show and getattr(fig.canvas, "required_interactive_framework", None):
+        from .close_all import ensure_close_all_button
+        ensure_close_all_button()
+        plt.figure(fig.number)  # keep the returned figure current for plt.savefig()
     flat = np.atleast_1d(axes).ravel()
     for ax, panel in zip(flat, subplots):
         try:
