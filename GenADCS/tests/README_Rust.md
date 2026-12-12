@@ -39,8 +39,12 @@ python -c 'from GenADCS.backends.rust.state import State; from GenADCS.backends.
 ```
 
 The script uses Cargo's release profile and copies each shared library beside
-its Python package. Use `bash` because the script may not have its executable
-bit set. If a module beginning with `_` cannot be imported, check the build
+its Python package, named with the extension suffix of the interpreter it was
+built for (`PYO3_PYTHON`, otherwise the `python` on `PATH`), for example
+`_state.cpython-312-darwin.so`. Another Python version will not import these
+files; rebuild with that interpreter instead. Untagged `_*.so` files left by
+older versions of the script are removed. Use `bash` because the script may not
+have its executable bit set. If a module beginning with `_` cannot be imported, check the build
 output and run the script again.
 
 ## Python tests

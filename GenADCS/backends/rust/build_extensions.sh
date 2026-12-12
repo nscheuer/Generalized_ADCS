@@ -13,6 +13,24 @@ if [[ "$(uname -s)" == Darwin ]]; then
     is_macos=true
 fi
 
+# The extensions are built for one interpreter (PYO3_PYTHON, else the python on
+# PATH) and installed with its extension suffix, e.g.
+# _state.cpython-312-darwin.so, as the C++ modules are. A different Python
+# then fails to import them instead of loading a binary built for another ABI.
+python_bin="${PYO3_PYTHON:-}"
+if [[ -z "$python_bin" ]]; then
+    python_bin="$(command -v python || command -v python3 || true)"
+fi
+if [[ -z "$python_bin" ]]; then
+    echo "No Python interpreter found; set PYO3_PYTHON" >&2
+    exit 1
+fi
+ext_suffix="$("$python_bin" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX") or "")')"
+if [[ -z "$ext_suffix" ]]; then
+    echo "Could not read EXT_SUFFIX from $python_bin" >&2
+    exit 1
+fi
+
 packages=(
     "bias:_bias"
     "state:_state"
@@ -64,17 +82,23 @@ for entry in "${packages[@]}"; do
     case "$(uname -s)" in
         MINGW*|MSYS*|CYGWIN*)
             built_module="$rust_root/target/$profile/${module}.dll"
-            installed_module="$package_dir/${module}.pyd"
+            untagged_module="$package_dir/${module}.pyd"
             ;;
         Darwin*)
             built_module="$rust_root/target/$profile/lib${module}.dylib"
-            installed_module="$package_dir/${module}.so"
+            untagged_module="$package_dir/${module}.so"
             ;;
         *)
             built_module="$rust_root/target/$profile/lib${module}.so"
-            installed_module="$package_dir/${module}.so"
+            untagged_module="$package_dir/${module}.so"
             ;;
     esac
+    installed_module="$package_dir/${module}${ext_suffix}"
     cp "$built_module" "$installed_module"
+    # Earlier versions of this script installed an untagged ${module}.so, which
+    # any Python imports. Remove it so only the tagged module is left.
+    if [[ "$untagged_module" != "$installed_module" ]]; then
+        rm -f "$untagged_module"
+    fi
     echo "Built $directory/$module"
 done
