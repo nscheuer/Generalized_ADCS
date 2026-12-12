@@ -1,4 +1,6 @@
 #include "_coupled_dynamics.hpp"
+#include "../../dynamics/body_fixed_force_model/body_fixed.hpp"
+#include "../../dynamics/constant_torque_model/constant.hpp"
 #include "../../dynamics/drag_model/projected_area.hpp"
 #include "../../dynamics/drag_model/sentman.hpp"
 #include "../../dynamics/gravity_gradient_model/static.hpp"
@@ -44,6 +46,28 @@ void project(Vector &y, const Runtime &r) {
     clipped += r.wheel_axes.row(i).transpose() * (momentum - y[13 + i]);
   }
   y.segment<3>(4) += r.inverse_inertia * clipped;
+}
+void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
+  if (r.disturbance_factors.empty()) {
+    return;
+  }
+  V torque = r.disturbance_torque_nominal, force = r.disturbance_force_nominal;
+  for (std::size_t k = 0; k < r.disturbance_factors.size(); ++k) {
+    // The model kernels with a zero nominal value return the noise alone.
+    if (r.disturbance_is_force[k]) {
+      const V draw = omni::dynamics::body_fixed_force_body(
+          V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
+          r.disturbance_streams[k]);
+      force += draw;
+      torque += r.disturbance_arms[k].cross(draw);
+    } else {
+      torque += omni::dynamics::constant_torque(
+          V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
+          r.disturbance_streams[k]);
+    }
+  }
+  r.disturbance_torque_b = torque;
+  r.disturbance_force_b = force;
 }
 Vector derivative(const Vector &y, double jd, const Runtime &r) {
 
@@ -129,6 +153,10 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   }
   for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
     torque += r.wheel_axes.row(i).transpose() * r.wheel_commands[i];
+  }
+  torque += r.disturbance_torque_b;
+  if (r.body_fixed_force) {
+    force += omni::dynamics::rotation(q).transpose() * r.disturbance_force_b;
   }
   if (r.thruster_thrust.size() > 0) {
     V force_body = V::Zero();

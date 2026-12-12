@@ -117,6 +117,9 @@ if(BUILD_TESTING)
     add_test(NAME cpp_bias COMMAND cpp_test_bias)
 
     add_library(dynamics_native_test_core STATIC
+        dynamics/body_fixed_force_model/body_fixed.cpp
+        dynamics/constant_torque_model/constant.cpp
+        helpers/random/philox.cpp
         dynamics/drag_model/projected_area.cpp
         dynamics/drag_model/sentman.cpp
         dynamics/gravity_gradient_model/static.cpp
@@ -138,6 +141,13 @@ if(BUILD_TESTING)
     foreach(component drag_model gravity_gradient_model residual_dipole_model srp_model third_body_model zonal_model)
         add_executable(cpp_test_dynamics_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics/${component}/test_$<IF:$<STREQUAL:${component},gravity_gradient_model>,static,$<IF:$<STREQUAL:${component},residual_dipole_model>,static,$<IF:$<STREQUAL:${component},third_body_model>,lunisolar,$<IF:$<STREQUAL:${component},zonal_model>,zonal,projected_area>>>>.cpp")
+        target_include_directories(cpp_test_dynamics_${component} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics")
+        target_link_libraries(cpp_test_dynamics_${component} PRIVATE dynamics_native_test_core)
+        add_test(NAME cpp_dynamics_${component} COMMAND cpp_test_dynamics_${component})
+    endforeach()
+    foreach(component constant_torque_model body_fixed_force_model)
+        add_executable(cpp_test_dynamics_${component}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics/${component}/test_$<IF:$<STREQUAL:${component},constant_torque_model>,constant,body_fixed>.cpp")
         target_include_directories(cpp_test_dynamics_${component} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics")
         target_link_libraries(cpp_test_dynamics_${component} PRIVATE dynamics_native_test_core)
         add_test(NAME cpp_dynamics_${component} COMMAND cpp_test_dynamics_${component})
@@ -783,9 +793,12 @@ pybind11_add_module(_dynamics ${GENADCS_PYBIND_OPTIONS}
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
+    dynamics/constant_torque_model/constant.cpp
+    dynamics/body_fixed_force_model/body_fixed.cpp
     dynamics/third_body_model/lunisolar.cpp
     dynamics/zonal_model/zonal.cpp
     environment/gravity/j_gravity_model.cpp
+    helpers/random/philox.cpp
 )
 target_link_libraries(_dynamics PRIVATE Eigen3::Eigen)
 set_target_properties(_dynamics PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/dynamics")
@@ -839,6 +852,8 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
+    dynamics/constant_torque_model/constant.cpp
+    dynamics/body_fixed_force_model/body_fixed.cpp
     dynamics/third_body_model/lunisolar.cpp
     environment/native_models.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00.cpp
@@ -897,6 +912,8 @@ add_library(separate_propagation_native STATIC
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
+    dynamics/constant_torque_model/constant.cpp
+    dynamics/body_fixed_force_model/body_fixed.cpp
     dynamics/third_body_model/lunisolar.cpp
     environment/native_models.cpp
     environment/atmosphere/NRMLSISE00/nrlmsise00.cpp
@@ -981,6 +998,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_wheel_saturation.cpp")
     target_link_libraries(cpp_test_coupled_wheel_saturation PRIVATE separate_propagation_native)
     add_test(NAME cpp_coupled_wheel_saturation COMMAND cpp_test_coupled_wheel_saturation)
+    add_executable(cpp_test_coupled_body_disturbances
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_body_disturbances.cpp")
+    target_link_libraries(cpp_test_coupled_body_disturbances PRIVATE separate_propagation_native)
+    add_test(NAME cpp_coupled_body_disturbances COMMAND cpp_test_coupled_body_disturbances)
 endif()
 
 pybind11_add_module(_separate ${GENADCS_PYBIND_OPTIONS}

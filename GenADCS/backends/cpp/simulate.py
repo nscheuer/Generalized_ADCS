@@ -309,8 +309,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     record_args = (times[on_grid], vectors[on_grid], resultsformat,
                    satellite, environment, dynamics, state.orbit.julian_date, "C")
     if sensor_rows is None:
-        return record_samples(*record_args)
-    return record_samples(*record_args, sensor_rows)
+        return record_samples(*record_args, seed=seed, dt=float(dt))
+    return record_samples(*record_args, sensor_rows, seed=seed, dt=float(dt))
 
 
 __all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]

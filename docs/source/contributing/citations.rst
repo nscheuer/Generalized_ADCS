@@ -124,6 +124,26 @@ Environment models
      - K\. F. Tapping, "The 10.7 cm solar radio flux (F10.7)," *Space Weather*, 11(7), 394-406 (2013). Measured by the National Research Council Canada and Natural Resources Canada.
      - `doi:10.1002/swe.20064 <https://doi.org/10.1002/swe.20064>`__
 
+Dynamics models and test references
+-----------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Reference
+   * - Constant torque and body-fixed force (Euler's equation, torque about the center of mass)
+     - :doc:`Constant torque <../backends/dynamics/constant_torque_model>`, :doc:`Body-fixed force <../backends/dynamics/body_fixed_force_model>`
+     - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014, Chapter 3 (attitude kinematics and dynamics).
+     - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
+   * - Relative motion under constant thrust (test reference for the leak force)
+     - :doc:`Body-fixed force <../backends/dynamics/body_fixed_force_model>`
+     - W\. H. Clohessy and R. S. Wiltshire, "Terminal Guidance System for Satellite Rendezvous," *Journal of the Aerospace Sciences*, Vol. 27, No. 9, 1960, pp. 653-658.
+     - `doi:10.2514/8.8704 <https://doi.org/10.2514/8.8704>`__
+
 Single-frame attitude determination
 -----------------------------------
 

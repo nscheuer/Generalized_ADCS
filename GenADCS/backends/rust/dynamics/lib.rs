@@ -19,6 +19,18 @@ pub mod residual_dipole_model {
     pub use static_model::static_residual_dipole_torque;
 }
 include!("residual_dipole_model/static_py.rs");
+pub mod constant_torque_model {
+    #[path = "constant.rs"]
+    mod constant;
+    pub use constant::{constant_torque, DISTURBANCE_STREAM};
+}
+include!("constant_torque_model/constant_py.rs");
+pub mod body_fixed_force_model {
+    #[path = "body_fixed.rs"]
+    mod body_fixed;
+    pub use body_fixed::{body_fixed_force, body_fixed_force_body};
+}
+include!("body_fixed_force_model/body_fixed_py.rs");
 include!("third_body_model/lunisolar.rs");
 include!("zonal_model/zonal.rs");
 
@@ -29,6 +41,12 @@ pub use gravity_gradient_model::static_gravity_gradient_torque;
 include!("third_body_model/lunisolar_py.rs");
 include!("zonal_model/zonal_py.rs");
 
+#[cfg(test)]
+#[path = "../../../tests/backends/rust/dynamics/constant_torque_model/test_constant.rs"]
+mod test_constant_torque_model;
+#[cfg(test)]
+#[path = "../../../tests/backends/rust/dynamics/body_fixed_force_model/test_body_fixed.rs"]
+mod test_body_fixed_force_model;
 #[cfg(test)]
 #[path = "../../../tests/backends/rust/dynamics/drag_model/test_projected_area.rs"]
 mod test_drag_model;
@@ -71,5 +89,8 @@ fn _dynamics(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(lunisolar_acceleration, m)?)?;
     m.add_function(wrap_pyfunction!(zonal_gravity_force, m)?)?;
+    m.add_function(wrap_pyfunction!(constant_torque, m)?)?;
+    m.add_function(wrap_pyfunction!(body_fixed_force, m)?)?;
+    m.add("DISTURBANCE_STREAM", constant_torque_model::DISTURBANCE_STREAM)?;
     Ok(())
 }

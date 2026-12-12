@@ -4,6 +4,7 @@
 #include "../../environment/atmosphere/space_weather/space_weather.hpp"
 #include "../../dynamics/drag_model/sentman.hpp"
 #include <Eigen/Dense>
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -34,6 +35,19 @@ struct Runtime {
   int magnetic_kind = 0;
   // NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
   omni::environment::SpaceWeatherIndices space_weather;
+  // Constant torques and body-fixed forces: noise-free sums, one noise row
+  // per noisy model, and the body torque and body force held over the
+  // current plant step (mutable so a const runtime can be refreshed).
+  Eigen::Vector3d disturbance_torque_nominal = Eigen::Vector3d::Zero(),
+                  disturbance_force_nominal = Eigen::Vector3d::Zero();
+  std::vector<Eigen::Matrix3d> disturbance_factors;
+  std::vector<Eigen::Vector3d> disturbance_arms;
+  std::vector<bool> disturbance_is_force;
+  std::vector<std::uint32_t> disturbance_streams;
+  std::uint64_t disturbance_seed = 0;
+  bool body_fixed_force = false;
+  mutable Eigen::Vector3d disturbance_torque_b = Eigen::Vector3d::Zero(),
+                          disturbance_force_b = Eigen::Vector3d::Zero();
   std::unique_ptr<omni::environment::DE421> ephemeris;
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;
@@ -43,4 +57,9 @@ struct Runtime {
 };
 Vector derivative(const Vector &y, double jd, const Runtime &runtime);
 void project(Vector &y, const Runtime &runtime);
+/// Draw the constant-torque and body-fixed force noise for plant step @p tick
+/// with the runtime's disturbance_seed. The held values stay fixed until the
+/// next call, so every stage of the step sees the same draw. Without noisy
+/// models nothing changes.
+void refresh_body_disturbances(const Runtime &runtime, std::uint64_t tick);
 } // namespace omni::propagation

@@ -44,6 +44,19 @@ void require_two_body_orbit(const Runtime &runtime,
   }
 }
 
+namespace {
+// The split solver flies a two-body Keplerian orbit, so it cannot apply a
+// body-fixed force. Its torque alone can be given as a ConstantTorqueModel.
+void reject_body_fixed_force(const Runtime &runtime) {
+  if (runtime.body_fixed_force) {
+    throw std::invalid_argument(
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply "
+        "a body-fixed force; use a CoupledSolver, or a ConstantTorqueModel for "
+        "its torque alone");
+  }
+}
+} // namespace
+
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
@@ -55,7 +68,10 @@ SeparateTrajectory integrate_uncoupled(
   const bool rk4 = mode == "rk4";
   if (rk4 && !runtime)
     throw std::invalid_argument("RK4 requires a prepared runtime");
-  if (runtime) require_two_body_orbit(*runtime, ignore_thruster_force);
+  if (runtime) {
+    require_two_body_orbit(*runtime, ignore_thruster_force);
+    reject_body_fixed_force(*runtime);
+  }
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
@@ -131,6 +147,7 @@ SeparateTrajectory integrate_uncoupled(
 
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
+    if (runtime) refresh_body_disturbances(*runtime, step);
     Eigen::Vector3d next_velocity;
     const Eigen::Vector3d next_position = keplerian_position_velocity_step(
         state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
@@ -208,6 +225,7 @@ SeparateTrajectory integrate_separate_rk4(
   if (initial.size() != 13 + runtime.wheel_commands.size()) {
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
+  reject_body_fixed_force(runtime);
   Vector state = initial;
   const double norm = state.head<4>().norm();
   if (!std::isfinite(norm) || norm <= 0.0) {
@@ -246,6 +264,7 @@ SeparateTrajectory integrate_separate_rk4(
   }
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
+    refresh_body_disturbances(runtime, step);
     // Match the Python split step: Keplerian propagation advances the orbit,
     // and each attitude RK4 stage sees that orbit at its own stage time.
     Eigen::Vector3d next_velocity;
@@ -546,6 +565,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
 
     for (std::size_t s = 0; s < n_sats; ++s) {
       auto &m = members[s];
+      refresh_body_disturbances(m.runtime, step);
       states[s] = rk4_step(states[s], jd_step, h, m.runtime);
 
       long long tick = 0;

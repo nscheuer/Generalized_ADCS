@@ -25,7 +25,7 @@ The diagram below shows the full object hierarchy from top-level inputs on the l
 | `Satellite` | `SatelliteGeometry` (`mass`, `inertia`) | `SatellitePanel` list, `ADCSSubsystem` (sensors, actuators, estimator, controller, `ADCSStateMachine`), `OBCSubsystem` |
 | `State` | `AttitudeState` + `OrbitalState` | `InternalState` (initial reaction wheel momenta) |
 | `Environment` | `PlanetaryBody` (defaults to `Earth()`) | `MagneticFieldModel` (`IGRF14`, `WMM`, `CHAOS8`), `AtmosphericModel` (`NRLMSISE00`, `SMADAtmosphere`), `JGravityModel` (`J2`..`J6`), `EphemerisModel` (`DE421`) |
-| `DynamicsConfig` | `DynamicsConfig()` (point-mass gravity + rigid-body kinematics) | `forces=[...]` (`ZonalForceModel`, `LunisolarForceModel`, `ProjectedAreaDragForceModel`, `ProjectedAreaSRPForceModel`), `torques=[...]` (`StaticGravityGradientModel`, `StaticResidualDipoleModel`, `ProjectedAreaDragTorqueModel`, `ProjectedAreaSRPTorqueModel`) |
+| `DynamicsConfig` | `DynamicsConfig()` (point-mass gravity + rigid-body kinematics) | `forces=[...]` (`ZonalForceModel`, `LunisolarForceModel`, `ProjectedAreaDragForceModel`, `ProjectedAreaSRPForceModel`, `BodyFixedForceModel`), `torques=[...]` (`StaticGravityGradientModel`, `StaticResidualDipoleModel`, `ProjectedAreaDragTorqueModel`, `ProjectedAreaSRPTorqueModel`, `ConstantTorqueModel`) |
 | `CoupledSolver` / `Solver` | `CoupledSolver` with `CoupledRK4Propagator` or `CoupledDOP853Propagator`, or split `Solver` with `OrbitalSolver` + `AttitudeSolver` | — |
 | `ResultsFormat` | Omitted (`None` records default state history) | Custom recording cadence `N` and diagnostic flags (`estimated_*`, `commanded_*`, etc.) |
 

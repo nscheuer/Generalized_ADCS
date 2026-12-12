@@ -2,13 +2,14 @@
 from types import SimpleNamespace
 from pathlib import Path
 import numpy as np
+from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 from GenADCS.backends.shared.space_weather import space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
 SECONDS_PER_DAY=86400.0
-_FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","SentmanDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel"})
-_TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","SentmanDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel"})
+_FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","SentmanDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel","BodyFixedForceModel"})
+_TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","SentmanDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel","ConstantTorqueModel"})
 
 _ATMOSPHERE_KINDS={"NRLMSISE00":1,"SMADAtmosphere":2}
 
@@ -138,7 +139,10 @@ def _prepare(satellite, environment, dynamics):
         thruster_arms = np.zeros((0, 3), dtype=np.float64)
         thruster_thrust = np.zeros(0, dtype=np.float64)
         thruster_enabled = np.zeros(0, dtype=np.bool_)
+    disturbances=prepare_body_disturbances(forces,torques,com)
     return SimpleNamespace(
+        **disturbances,
+        disturbance_seed=0,
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
         zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
         normals=normals,arms=arms,areas=areas,

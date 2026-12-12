@@ -48,6 +48,7 @@ fn wheel_runtime() -> Runtime {
         drag_coefficients: Vec::new(),
         optical_coefficients: Vec::new(),
         dipole: [0.0; 3],
+        body_disturbances: crate::BodyDisturbances::default(),
         drag_force: false,
         drag_torque: false,
         sentman: None,

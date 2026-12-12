@@ -83,6 +83,7 @@ fn wheel_runtime(
         thruster_arms: Vec::new(),
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
+        body_disturbances: crate::BodyDisturbances::default(),
     }
 }
 
