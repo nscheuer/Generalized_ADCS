@@ -29,7 +29,17 @@ class AttitudeMEKF(AttitudeEstimator):
 
     ``acceleration_psd`` is continuous white angular-acceleration spectral
     density in rad²/s³. Tracker noise is a rotation-vector covariance in its
-    sensor frame; gyro noise is a rate covariance in its sensor frame.
+    sensor frame. Gyro noise is a rate covariance in its sensor frame.
+
+    The state transition includes the finite rotation over the prediction
+    interval. The added process covariance uses the zero-rate approximation.
+    For a step of length h and acceleration density S, its attitude,
+    attitude–rate and rate blocks are respectively S h³/3, −S h²/2 and S h.
+    The minus sign follows from the left/body attitude error convention.
+
+    This integral is exact at zero angular rate. At finite rates the error
+    depends on the angle turned per prediction. For rapid spins or long
+    prediction intervals, check sensitivity to the estimator update period.
     """
 
 
