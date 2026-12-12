@@ -1184,6 +1184,7 @@ fn extract_combined_args(
         .extract::<PyReadonlyArray1<f64>>()?
         .as_slice()?
         .to_vec();
+    check_combined_sizes(&arw, &amtq, &rw_max, &mtq_max).map_err(PyValueError::new_err)?;
     Ok((tr, arw, amtq, bb, rw_max, mtq_max))
 }
 

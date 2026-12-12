@@ -168,3 +168,25 @@ def test_weighted_qp_allocator_classes_conformance(adcs_api: Any) -> None:
         adcs_api.QPWAllocator(parallel_weight=0.0)
     with pytest.raises(ValueError):
         adcs_api.QPGAllocator(math.nan)
+
+
+@pytest.mark.parametrize("tau", [np.array([1e-4, -2e-4, 3e-4]), np.zeros(3)], ids=("tau", "zero"))
+@pytest.mark.parametrize("name", ["allocate_qpw", "allocate_qpg"])
+def test_weighted_qp_allocators_reject_mismatched_sizes_conformance(
+    adcs_api: Any, name: str, tau: np.ndarray
+) -> None:
+    allocate = getattr(_alloc_module(adcs_api), name)
+    extra = (1.0, 100.0) if name == "allocate_qpw" else (np.array([0.0, 0.0, 0.1]), 0.5)
+    a = np.eye(3)
+    rw_max = np.full(3, 1e-3)
+    mtq_max = np.full(3, 0.2)
+    a_2x3 = np.eye(3)[:2].copy()
+    cases = (
+        ((a, a, rw_max[:1].copy(), mtq_max), "rw_max_torque"),
+        ((a, a, rw_max, np.zeros(0)), "mtq_max_dipole"),
+        ((a_2x3, a, rw_max, mtq_max), "a_rw"),
+        ((a, a_2x3, rw_max, mtq_max), "a_mtq"),
+    )
+    for (a_rw, a_mtq, rw, mtq), arg in cases:
+        with pytest.raises(ValueError, match=arg):
+            allocate(tau, a_rw, a_mtq, _B, rw, mtq, *extra)

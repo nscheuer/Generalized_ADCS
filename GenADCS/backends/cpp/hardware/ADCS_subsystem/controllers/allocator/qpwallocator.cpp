@@ -21,6 +21,7 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_weighted_qp(
     const Eigen::Ref<const Eigen::Vector3d> &b_body,
     const Eigen::Ref<const Eigen::VectorXd> &rw_max_torque,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole) {
+  check_combined_sizes(a_rw, a_mtq, rw_max_torque, mtq_max_dipole);
   const Eigen::Index n_rw = a_rw.cols();
   const Eigen::Index n_mtq = a_mtq.cols();
   const Eigen::Index n_u = n_rw + n_mtq;
@@ -74,6 +75,7 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qpw(
     const Eigen::Ref<const Eigen::VectorXd> &rw_max_torque,
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     double parallel_weight, double perpendicular_weight) {
+  check_combined_sizes(a_rw, a_mtq, rw_max_torque, mtq_max_dipole);
   const double tau_norm =
       std::sqrt(tau_ref[0] * tau_ref[0] + tau_ref[1] * tau_ref[1] +
                 tau_ref[2] * tau_ref[2]);
