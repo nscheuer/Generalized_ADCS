@@ -13,6 +13,8 @@ python -m pip install -e .
 python GenADCS/examples/quickstart.py
 ```
 
+The first simulation on the Python backend compiles its Numba kernels before it starts, under a progress bar labelled "Compiling Numba kernels". The compiled code is cached, so this happens once per solver configuration. Measured on an Apple M5 Pro laptop (Python 3.12, Numba 0.68): the first quickstart run took 158 s and the second 1 s.
+
 For a pinned development/CI environment (including docs and C++ build tooling), use Python 3.12 or newer and install `requirements.txt` first:
 
 ```bash

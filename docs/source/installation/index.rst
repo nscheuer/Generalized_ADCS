@@ -53,6 +53,12 @@ Verify the installation in the activated environment:
 
    import GenADCS
 
+The first simulation on the Python backend compiles its Numba kernels before
+it starts, under a progress bar labelled "Compiling Numba kernels". The
+compiled code is cached, so this happens once per solver configuration.
+Measured on an Apple M5 Pro laptop (Python 3.12, Numba 0.68), the first run of
+``GenADCS/examples/quickstart.py`` took 158 s and the second 1 s.
+
 Build a simulation with ``from GenADCS import ...`` and select
 ``backend="Python"``, ``backend="C"``, or ``backend="Rust"`` when calling
 ``simulate()``. The latter two require the local build.
