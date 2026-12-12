@@ -32,6 +32,17 @@ from GenADCS.backends.python.hardware import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import VectorGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeMEKF
+from GenADCS.backends.python.hardware.satellite_geometry.satellite_panel import SatellitePanel
+from GenADCS.backends.python.dynamics.drag_model.projected_area import ProjectedAreaDragForceModel
+from GenADCS.backends.python.dynamics.srp_model.projected_area import ProjectedAreaSRPForceModel
+from GenADCS.backends.python.dynamics.gravity_gradient_model.static import StaticGravityGradientModel
+from GenADCS.backends.python.dynamics.residual_dipole_model.static import StaticResidualDipoleModel
+from GenADCS.backends.python.dynamics.third_body_model.lunisolar import LunisolarForceModel
+from GenADCS.backends.python.environment.atmosphere import NRLMSISE00
+from GenADCS.backends.python.environment.ephemeris import DE421
+from GenADCS.backends.python.environment.magnetic_field_model import IGRF14
 
 
 def _normalize(v: np.ndarray) -> np.ndarray:
@@ -273,3 +284,196 @@ def test_simulate_mc_np_int64_indexing() -> None:
     assert res[np.int64(0)] is res[0]
     assert res[np.int64(1)] is res[1]
     assert res["run_000"] is res[0]
+
+
+def _make_rich_setup():
+    """Setup exercising every MCConfig field: geometry models, sensors, MEKF."""
+    panel = SatellitePanel(
+        position=(0.5, 0.0, 0.0), orientation=(0.0, 0.0, 0.0), dimensions=(1.0, 1.0), cd=2.2
+    )
+    geom = SatelliteGeometry(
+        mass=10.0,
+        inertia=np.diag([0.25, 0.22, 0.18]),
+        panels=[panel],
+        center_of_mass=(0.1, 0.0, 0.0),
+    )
+    wheels = [
+        ReactionWheel(
+            position=(0.0, 0.0, 0.0), orientation=(1.0, 0.0, 0.0), rotational_inertia=5e-6,
+            max_momentum=0.5, max_torque=0.05,
+        ),
+        ReactionWheel(
+            position=(0.0, 0.0, 0.0), orientation=(0.0, 1.0, 0.0), rotational_inertia=5e-6,
+            max_momentum=0.5, max_torque=0.05,
+        ),
+        ReactionWheel(
+            position=(0.0, 0.0, 0.0), orientation=(0.0, 0.0, 1.0), rotational_inertia=5e-6,
+            max_momentum=0.5, max_torque=0.05,
+        ),
+    ]
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    mags = [
+        Magnetometer(
+            position=np.zeros(3), orientation=identity, misalignment=identity,
+            saturation_value=1.0, noise=1e-30 * np.eye(3), bias=np.zeros(3),
+        )
+    ]
+    gyros = [
+        Gyroscope(
+            position=np.zeros(3), orientation=identity, misalignment=identity,
+            saturation_value=1.0, noise=1e-30 * np.eye(3), bias=np.zeros(3),
+        )
+    ]
+    est = AttitudeMEKF(
+        identity, np.zeros(3), np.eye(6) * 1e-6, 1e-12,
+        record=("estimated_attitude", "estimated_rate"),
+    )
+    ctrl = AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=0.01, kd=0.2),
+        feedforward=Passthrough(),
+        allocator=L2Allocator(),
+    )
+    sm = ADCSStateMachine(
+        initial="point",
+        modes=[ADCSMode("point", goal=VectorGoal((1.0, 0.0, 0.0)), controller=ctrl)],
+    )
+    sat = Satellite(
+        geometry=geom,
+        adcs=ADCSSubsystem(N=1, reaction_wheels=wheels, sensors=mags + gyros,
+                           estimator=est, state_machine=sm),
+    )
+    ephemeris = DE421()
+    env = Environment(
+        planetary_body=Earth(), ephemeris=ephemeris,
+        magnetic_field=IGRF14(), atmosphere=NRLMSISE00(),
+    )
+    dyn = DynamicsConfig(
+        forces=[
+            LunisolarForceModel(geom, ephemeris),
+            ProjectedAreaDragForceModel(geom),
+            ProjectedAreaSRPForceModel(geom),
+        ],
+        torques=[
+            StaticGravityGradientModel(geom),
+            StaticResidualDipoleModel(np.array([1e-4, 0.0, 0.0])),
+        ],
+    )
+    state = State(
+        attitude=AttitudeState(orientation=identity, rates=np.zeros(3)),
+        orbit=OrbitalState.from_cartesian(
+            position=np.array([7000e3, 0.0, 0.0]),
+            velocity=np.array([0.0, 7546.0, 0.0]),
+            julian_date=2460000.5,
+        ),
+        internal=WheelMomentumState(wheel_momentum=np.zeros(3)),
+    )
+    solver = CoupledSolver(propagator=CoupledRK4Propagator(dt=0.5), tf=5.0, progress=False)
+    rf = ResultsFormat(
+        satellite_attitude=True, satellite_rate=True,
+        satellite_wheel_momenta=True, satellite_position=True,
+    )
+    return sat, env, dyn, state, solver, rf
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_simulate_mc_every_field_draw_reaches_the_run(backend: str) -> None:
+    """One draw per MCConfig field; each recorded value lands in the run.
+
+    Geometry draws rebuild the models that capture them (drag/SRP/GG/lunisolar),
+    so the rebuilt models must hold the drawn values, not the originals.
+    """
+    sat, env, dyn, state, solver, rf = _make_rich_setup()
+    captured: dict[str, object] = {}
+
+    def capture(rng, s, d, st):
+        captured["sat"] = s
+        captured["dyn"] = d
+        captured["state"] = st
+        return s, d, st
+
+    drawn_mass = 11.0
+    drawn_inertia = np.diag([0.30, 0.26, 0.21])
+    drawn_com = np.array([0.05, 0.02, -0.01])
+    drawn_cd = 2.35
+    drawn_dipole = np.array([-5e-5, 8e-5, 3e-5])
+    drawn_mag_bias = np.array([1.5e-3, -2.0e-3, 4.0e-4])
+    drawn_gyro_bias = np.array([-1.0e-3, 2.5e-3, 0.5e-3])
+    drawn_q = _normalize(np.array([0.3, 0.5, 0.6, 0.7]))
+    drawn_w = np.array([0.002, -0.003, 0.001])
+    drawn_h = np.array([1e-4, -2e-4, 5e-5])
+    drawn_pos = np.array([7050e3, 100e3, 0.0])
+    drawn_vel = np.array([0.0, 7500.0, 50.0])
+    drawn_jd = 2460001.25
+    drawn_eq = _normalize(np.array([0.4, 0.4, 0.6, 0.5]))
+    drawn_ew = np.array([0.001, 0.002, -0.001])
+    drawn_p = np.eye(6) * 2e-7
+
+    mc_cfg = MCConfig(
+        q=lambda rng: drawn_q,
+        w=lambda rng: drawn_w,
+        h=lambda rng: drawn_h,
+        position=lambda rng: drawn_pos,
+        velocity=lambda rng: drawn_vel,
+        julian_date=lambda rng: drawn_jd,
+        mass=lambda rng: drawn_mass,
+        inertia=lambda rng: drawn_inertia,
+        center_of_mass=lambda rng: drawn_com,
+        cd=lambda rng: drawn_cd,
+        residual_dipole=lambda rng: drawn_dipole,
+        sensor_biases={
+            0: lambda rng: drawn_mag_bias,
+            1: lambda rng: drawn_gyro_bias,
+        },
+        estimator_quaternion=lambda rng: drawn_eq,
+        estimator_rate=lambda rng: drawn_ew,
+        estimator_covariance=lambda rng: drawn_p,
+        custom=capture,
+    )
+    res = simulate_mc(
+        sat, env, dyn, state, solver, mc_cfg,
+        n_runs=1, backend=backend, resultsformat=rf, seed=17, max_workers=1,
+    )
+    assert res.failures is None or not res.failures
+    params = res.parameters["run_000"]
+    np.testing.assert_allclose(params["mass"], drawn_mass)
+    np.testing.assert_allclose(params["inertia"], drawn_inertia)
+    np.testing.assert_allclose(params["center_of_mass"], drawn_com)
+    np.testing.assert_allclose(params["cd"], drawn_cd)
+    np.testing.assert_allclose(params["residual_dipole"], drawn_dipole)
+    np.testing.assert_allclose(params["sensor_biases"]["0"], drawn_mag_bias)
+    np.testing.assert_allclose(params["sensor_biases"]["1"], drawn_gyro_bias)
+    np.testing.assert_allclose(params["estimator_quaternion"], drawn_eq)
+    np.testing.assert_allclose(params["estimator_rate"], drawn_ew)
+    np.testing.assert_allclose(params["estimator_covariance"], drawn_p)
+    np.testing.assert_allclose(params["position"], drawn_pos)
+    np.testing.assert_allclose(params["velocity"], drawn_vel)
+    np.testing.assert_allclose(params["julian_date"], drawn_jd)
+
+    # The rebuilt geometry-capturing models hold the drawn values, not the ones
+    # baked in at construction.
+    new_sat = captured["sat"]
+    new_dyn = captured["dyn"]
+    new_state = captured["state"]
+    np.testing.assert_allclose(new_sat.geometry.mass, drawn_mass)
+    np.testing.assert_allclose(new_sat.geometry.inertia, drawn_inertia)
+    np.testing.assert_allclose(new_sat.geometry.center_of_mass, drawn_com)
+    mag, gyro = new_sat.adcs.sensors
+    np.testing.assert_allclose(mag.bias, drawn_mag_bias)
+    np.testing.assert_allclose(gyro.bias, drawn_gyro_bias)
+    gg = next(m for m in new_dyn.torques if type(m).__name__ == "StaticGravityGradientModel")
+    np.testing.assert_allclose(gg.inertia_b, drawn_inertia)
+    dipole = next(
+        m for m in new_dyn.torques if type(m).__name__ == "StaticResidualDipoleModel"
+    )
+    np.testing.assert_allclose(dipole.dipole_b, drawn_dipole)
+    drag = next(
+        m for m in new_dyn.forces if type(m).__name__ == "ProjectedAreaDragForceModel"
+    )
+    np.testing.assert_allclose(drag.drag_coefficients, np.full_like(drag.drag_coefficients, drawn_cd))
+    # Initial conditions land on the state the run integrates.
+    np.testing.assert_allclose(new_state.attitude.orientation, drawn_q)
+    np.testing.assert_allclose(new_state.attitude.rates, drawn_w)
+    np.testing.assert_allclose(new_state.internal.wheel_momentum, drawn_h)
+    np.testing.assert_allclose(new_state.orbit.position, drawn_pos)
+    np.testing.assert_allclose(new_state.orbit.velocity, drawn_vel)
+    np.testing.assert_allclose(new_state.orbit.julian_date, drawn_jd)
