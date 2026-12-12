@@ -56,6 +56,9 @@ mod test_autonomous_star_tracker;
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/sensors/test_coarse_sun_sensor.rs"]
 mod test_coarse_sun_sensor;
 #[cfg(test)]
+#[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/sensors/test_expected_reading.rs"]
+mod test_expected_reading;
+#[cfg(test)]
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/sensors/test_fine_earth_sensor.rs"]
 mod test_fine_earth_sensor;
 #[cfg(test)]

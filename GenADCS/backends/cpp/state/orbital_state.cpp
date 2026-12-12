@@ -1,6 +1,7 @@
 #include "orbital_state.hpp"
 
 #include "state_validation.hpp"
+#include "../helpers/math/time/conversions.hpp"
 
 #include <Eigen/Geometry>
 
@@ -10,6 +11,8 @@
 
 namespace omni {
 namespace {
+constexpr double kKmToM = 1000.0;
+
 // Tolerance on the eccentricity (dimensionless) and on |n|/|h| below which an
 // orbit is treated as circular or equatorial (same values as GenADCS 0.2.2).
 constexpr double kSingularTolerance = 1e-12;
@@ -148,7 +151,8 @@ OrbitalState::OrbitalState(
     std::shared_ptr<const EphemerisProvider> ephemeris_value)
     : position(position_value), velocity(velocity_value),
       julian_date(julian_date_value), ephemeris(std::move(ephemeris_value)),
-      keplerian_elements(elements) {
+      body_positions_julian_date(julian_date),
+      body_positions_ephemeris(ephemeris), keplerian_elements(elements) {
   if (!std::isfinite(julian_date)) {
     throw std::invalid_argument("julian_date must be finite");
   }
@@ -181,6 +185,12 @@ KeplerianElements OrbitalState::to_keplerian(double mu) const {
 }
 
 Vector3 OrbitalState::body_position(const std::string &cache_key, int body_id) {
+  if (body_positions_julian_date != julian_date ||
+      body_positions_ephemeris != ephemeris) {
+    body_positions.clear();
+    body_positions_julian_date = julian_date;
+    body_positions_ephemeris = ephemeris;
+  }
   const auto cached = body_positions.find(cache_key);
   if (cached != body_positions.end()) {
     return cached->second;
@@ -188,7 +198,8 @@ Vector3 OrbitalState::body_position(const std::string &cache_key, int body_id) {
   if (!ephemeris) {
     throw std::logic_error("an ephemeris must be configured");
   }
-  Vector3 result = ephemeris->position(body_id, julian_date);
+  Vector3 result =
+      kKmToM * ephemeris->position(body_id, time::utc_jd_to_tdb_jd(julian_date));
   detail::require_finite(result, "body position");
   body_positions.emplace(cache_key, result);
   return result;
