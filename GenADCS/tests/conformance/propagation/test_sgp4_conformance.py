@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    ADCSSubsystem,
     NRLMSISE00,
     AttitudeSolver,
     AttitudeState,
@@ -28,6 +29,7 @@ from GenADCS import (
     SGP4OrbitalPropagator,
     Solver,
     State,
+    Thruster,
     simulate,
 )
 from GenADCS.backends.python.dynamics import (
@@ -36,6 +38,7 @@ from GenADCS.backends.python.dynamics import (
     ZonalForceModel,
 )
 from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
+from GenADCS.backends.shared.split_solver import ThrusterForceIgnoredWarning
 from GenADCS.tests.conformance.propagation.sgp4_reference import GCRF_CASES, TEME_CASES
 
 BACKENDS = ("Python", "C", "Rust")
@@ -129,6 +132,43 @@ def test_orbit_forces_are_rejected_and_drag_sets_bstar(backend: str, drag: str) 
     assert propagator.bstar == pytest.approx(0.5 * 0.15696615 * 2.2 * 0.04 / 4 / 10.0, rel=1e-12)
     assert propagator.tle[0][53:61] == " 17266-3"
     assert propagator.fit_residual_m <= 20.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_thrusters_follow_the_split_solver_opt_in(backend: str) -> None:
+    # SGP4 cannot apply thrust either; Solver(ignore_thruster_force=True)
+    # accepts the thruster as on the Keplerian split solver, and the orbit
+    # stays the SGP4 orbit (same Skyfield rows as without a thruster).
+    state, _ = _setup()
+    thruster = Thruster(
+        position=(0.0, 0.0, 0.0), orientation=(1.0, 0.0, 0.0),
+        thrust=0.5, isp=220.0, enabled=True,
+    )
+    satellite = Satellite(
+        SatelliteGeometry(10.0, np.diag([0.1, 0.12, 0.08])),
+        adcs=ADCSSubsystem(thrusters=[thruster]),
+    )
+    with pytest.raises(ValueError, match="cannot apply thruster thrust") as error:
+        simulate(
+            satellite, Environment(), DynamicsConfig(), state,
+            _solver(RK4AttitudePropagator(60.0), tf=120.0), backend=backend,
+        )
+    assert "ignore_thruster_force=True" in str(error.value)
+    solver = Solver(
+        orbital=OrbitalSolver(SGP4OrbitalPropagator(60.0, (LINE1, LINE2))),
+        attitude=AttitudeSolver(RK4AttitudePropagator(60.0)),
+        tf=TF,
+        ignore_thruster_force=True,
+    )
+    with pytest.warns(ThrusterForceIgnoredWarning):
+        result = simulate(
+            satellite, Environment(), DynamicsConfig(), state, solver,
+            backend=backend,
+            resultsformat=ResultsFormat(N=1800, satellite_position=True),
+        )
+    position = result.satellites["sat_000"].fields["satellite_position"]
+    assert _close(position[0], np.asarray(R0), 1.0)
+    assert _close(position[-1], np.asarray(R1), 1.0)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

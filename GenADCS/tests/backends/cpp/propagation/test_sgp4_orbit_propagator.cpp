@@ -362,7 +362,7 @@ void test_split_loop() {
   y << 1, 0, 0, 0, 0, 0, 0.1, 7.0e6, 0, 0, 0, 7500, 0;
   const auto [times, rows] = prop::integrate_uncoupled(
       y, runtime.mu, jd, 10.0, 95.0, 3, "rk4", {}, &runtime, nullptr, 1,
-      nullptr, &leo);
+      nullptr, false, &leo);
   CHECK(times.size() == 5 && times.back() == 95.0);
   for (std::size_t k = 0; k < times.size(); ++k) {
     Eigen::Vector3d r, v;
@@ -382,7 +382,7 @@ void test_split_loop() {
   bool threw = false;
   try {
     prop::integrate_uncoupled(y, zonal.mu, jd, 10.0, 20.0, 1, "rk4", {}, &zonal,
-                              nullptr, 1, nullptr, &leo);
+                              nullptr, 1, nullptr, false, &leo);
   } catch (const std::invalid_argument &error) {
     threw = std::string(error.what()).find("cannot apply zonal gravity terms") !=
             std::string::npos;
@@ -396,7 +396,7 @@ void test_split_loop() {
   drag.drag_force = true;
   drag.wheel_commands.resize(0);
   const auto with_drag = prop::integrate_uncoupled(
-      y, drag.mu, jd, 10.0, 20.0, 1, "rk4", {}, &drag, nullptr, 1, nullptr, &leo);
+      y, drag.mu, jd, 10.0, 20.0, 1, "rk4", {}, &drag, nullptr, 1, nullptr, false, &leo);
   CHECK(with_drag.first.size() == 3);
 }
 } // namespace

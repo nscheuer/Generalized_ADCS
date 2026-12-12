@@ -38,7 +38,7 @@ Magnetometer::V Magnetometer::measure(const V &field, const Q &attitude,
   V draw{};
   if (with_noise) {
     const auto values = omni::helpers::random::standard_normals(
-        seed, random_tick++, 0x40000000U, 3);
+        seed, random_tick++, random_stream, 3);
     for (std::size_t i = 0; i < 3; ++i) {
       draw[i] = values[i];
     }

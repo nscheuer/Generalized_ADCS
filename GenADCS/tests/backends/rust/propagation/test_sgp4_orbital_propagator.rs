@@ -576,8 +576,9 @@ fn split_loop_flies_sgp4_and_rejects_orbit_forces() {
         false,
         500,
         3,
+        false,
         || true,
-        |_, _, _, _| Ok(()),
+        |_, _, _, _, _| Ok(()),
         Some(&leo),
     )
     .unwrap();
@@ -595,14 +596,14 @@ fn split_loop_flies_sgp4_and_rejects_orbit_forces() {
     let mut zonal = torque_free_runtime();
     zonal.zonals = vec![0.0, 0.0, 1.08262668e-3, 0.0, 0.0];
     let error = integrate_uncoupled_on_orbit(
-        y.clone(), jd, 10.0, 20.0, &mut zonal, -1, false, 500, 1, || true, |_, _, _, _| Ok(()), Some(&leo),
+        y.clone(), jd, 10.0, 20.0, &mut zonal, -1, false, 500, 1, false, || true, |_, _, _, _, _| Ok(()), Some(&leo),
     )
     .unwrap_err();
     assert!(error.contains("cannot apply zonal gravity terms"));
     let mut drag = torque_free_runtime();
     drag.drag_force = true;
     assert!(integrate_uncoupled_on_orbit(
-        y, jd, 10.0, 20.0, &mut drag, -1, false, 500, 1, || true, |_, _, _, _| Ok(()), Some(&leo),
+        y, jd, 10.0, 20.0, &mut drag, -1, false, 500, 1, false, || true, |_, _, _, _, _| Ok(()), Some(&leo),
     )
     .is_ok());
 }

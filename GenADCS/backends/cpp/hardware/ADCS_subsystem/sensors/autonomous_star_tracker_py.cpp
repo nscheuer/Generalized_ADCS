@@ -24,7 +24,8 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
   py::class_<sensors::AutonomousStarTracker>(module, "AutonomousStarTracker")
       .def(py::init([](py::handle p, py::handle o, py::handle m,
                        double saturation, py::handle noise, py::handle bias,
-                       double fov, bool estimate_bias) {
+                       double fov, bool estimate_bias,
+                       double earth_limb_margin) {
              // The tracker applies no bias: a model it would ignore is an
              // error, a constant vector is stored and ignored as before.
              const bool model = py::hasattr(bias, "std_bias");
@@ -39,12 +40,13 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                  saturation, sensors::kernels::read_matrix(noise, "noise"),
                  model ? sensors::AutonomousStarTracker::V{}
                        : sensors::kernels::read_vector3(bias, "bias"),
-                 fov, estimate_bias);
+                 fov, estimate_bias, earth_limb_margin);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("saturation_value"), py::arg("noise"), py::arg("bias"),
            py::arg("fov_half_angle") = 3.14159265358979323846,
-           py::arg("estimate_bias") = false)
+           py::arg("estimate_bias") = false,
+           py::arg("earth_limb_margin") = 0.0)
       .def_property_readonly("position",
                              [](const sensors::AutonomousStarTracker &s) {
                                return vector_array(s.position);
@@ -74,6 +76,8 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                     &sensors::AutonomousStarTracker::saturation_value)
       .def_readonly("fov_half_angle",
                     &sensors::AutonomousStarTracker::fov_half_angle)
+      .def_readonly("earth_limb_margin",
+                    &sensors::AutonomousStarTracker::earth_limb_margin)
       .def_readwrite("enabled", &sensors::AutonomousStarTracker::enabled)
       .def_readwrite("estimate_bias", &sensors::AutonomousStarTracker::estimate_bias)
       .def_readwrite("seed", &sensors::AutonomousStarTracker::seed)

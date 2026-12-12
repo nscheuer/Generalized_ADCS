@@ -1,7 +1,19 @@
 use crate::state_types::{KeplerianElements, Vector3};
+use math_native::utc_jd_to_tdb_jd_native;
 
 /// Standard Earth gravitational parameter $\mu$ in $\text{m}^3/\text{s}^2$.
 pub const EARTH_MU: f64 = 3.986_004_418e14;
+/// Conversion factor from kilometers to meters.
+pub const KM_TO_M: f64 = 1000.0;
+
+/// Error from [`OrbitalState::body_position`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum BodyPositionError<E> {
+    /// The UTC epoch could not be converted to TDB.
+    Epoch(&'static str),
+    /// The ephemeris query failed.
+    Ephemeris(E),
+}
 
 /// Convert classical Keplerian elements `[a, e, i, raan, argp, nu]` to Cartesian `(position, velocity)`.
 pub fn keplerian_to_cartesian(
@@ -67,7 +79,7 @@ pub struct OrbitalState {
     pub position: Option<Vector3>,
     /// Optional Cartesian velocity vector in m/s.
     pub velocity: Option<Vector3>,
-    /// Epoch Julian date.
+    /// Epoch Julian date (UTC).
     pub julian_date: f64,
     /// Optional classical Keplerian elements `[a, e, i, raan, argp, nu]`.
     pub keplerian_elements: Option<KeplerianElements>,
@@ -142,5 +154,19 @@ impl OrbitalState {
     pub fn to_tle(&self, satellite_number: i64, classification: char) -> Result<(String, String), String> {
         let (position, velocity) = self.cartesian().map_err(str::to_owned)?;
         crate::tle::osculating_tle(position, velocity, self.julian_date, satellite_number, classification)
+    }
+
+    /// Return the Earth-centered position (in meters) of a celestial body at the state epoch.
+    ///
+    /// `ephemeris(body_id, julian_date)` takes a TDB Julian date and returns km; the UTC
+    /// epoch is converted to TDB for the query.
+    pub fn body_position<E>(
+        &self,
+        body_id: i32,
+        ephemeris: impl FnOnce(i32, f64) -> Result<Vector3, E>,
+    ) -> Result<Vector3, BodyPositionError<E>> {
+        let tdb_jd = utc_jd_to_tdb_jd_native(self.julian_date).map_err(BodyPositionError::Epoch)?;
+        let km = ephemeris(body_id, tdb_jd).map_err(BodyPositionError::Ephemeris)?;
+        Ok([KM_TO_M * km[0], KM_TO_M * km[1], KM_TO_M * km[2]])
     }
 }

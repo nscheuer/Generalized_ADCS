@@ -1,4 +1,6 @@
-use crate::{derivative_vec, dop853_vec, integrate_dop853_native, Runtime};
+use crate::{
+    derivative_vec, dop853_vec, integrate_dop853_native, integrate_dop853_observed, Runtime,
+};
 
 fn torque_free_runtime() -> Runtime {
     let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -36,6 +38,46 @@ fn torque_free_runtime() -> Runtime {
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
     }
+}
+
+#[test]
+fn coupled_dop853_observer_gets_the_whole_step_count_at_stops() {
+    // Stops every 1,048,577 steps of 10 us; stop 10 ends step 10,485,770, past
+    // 2^23, where elapsed time over dt is a whole number only to within an ulp.
+    let every = 1_048_577_usize;
+    let dt = 1e-5;
+    let mut runtime = torque_free_runtime();
+    let initial = vec![
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0,
+    ];
+    let mut seen = Vec::new();
+    integrate_dop853_observed(
+        initial,
+        2_451_545.0,
+        dt,
+        10.0 * every as f64 * dt,
+        &mut runtime,
+        1e-9,
+        vec![1e-12; 13],
+        1.0,
+        1e-6,
+        false,
+        500,
+        every,
+        || Ok::<(), ()>(()),
+        |_, _, recorded, step, _| {
+            seen.push((recorded, step));
+            Ok(false)
+        },
+    )
+    .unwrap();
+    let stops: Vec<usize> = seen.iter().filter_map(|&(_, step)| step).collect();
+    assert_eq!(stops, (0..=10).map(|k| k * every).collect::<Vec<_>>());
+    // Steps between stops end off the step grid and are not recorded.
+    assert!(seen.len() > stops.len());
+    assert!(seen
+        .iter()
+        .all(|&(recorded, step)| recorded == step.is_some()));
 }
 
 #[test]

@@ -1,5 +1,34 @@
 use super::{normalize_q, project_wheel_momentum, NativeProgress, Runtime};
 
+/// Reject a runtime whose orbit forces or thrust the split solver would drop.
+///
+/// The split solver advances the orbit with the two-body Keplerian step only.
+/// Torque models are unaffected. With `ignore_thruster_force`, thrusters are
+/// accepted: their torque acts on the attitude and their force is not applied.
+pub(super) fn require_two_body_orbit(
+    runtime: &Runtime,
+    ignore_thruster_force: bool,
+) -> Result<(), String> {
+    let mut hint = "";
+    let dropped = if runtime.zonals.iter().any(|v| *v != 0.0) {
+        "zonal gravity terms"
+    } else if runtime.drag_force {
+        "a drag force"
+    } else if runtime.srp_force {
+        "an SRP force"
+    } else if runtime.third_body {
+        "a third-body force"
+    } else if !ignore_thruster_force && runtime.thruster_thrust.iter().any(|v| *v != 0.0) {
+        hint = ", or set Solver(ignore_thruster_force=True) to apply thruster torque only";
+        "thruster thrust"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply {dropped}; use a CoupledSolver{hint}"
+    ))
+}
+
 pub(super) fn integrate_uncoupled_native(
     y: Vec<f64>,
     jd: f64,
@@ -22,11 +51,18 @@ pub(super) fn integrate_uncoupled_native(
         progress,
         progress_chunk_steps,
         record_every,
+        false,
         poll,
-        |_, _, _, _| Ok(()),
+        |_, _, _, _, _| Ok(()),
     )
 }
 
+/// Keplerian split-solver loop.
+///
+/// The observer gets the elapsed time, the state, whether the row is recorded,
+/// and the whole number of `dt` steps completed (`None` on a `tf` remainder
+/// step that ends off the step grid).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn integrate_uncoupled_observed(
     y: Vec<f64>,
     jd: f64,
@@ -37,8 +73,9 @@ pub(super) fn integrate_uncoupled_observed(
     progress: bool,
     progress_chunk_steps: usize,
     record_every: usize,
+    ignore_thruster_force: bool,
     poll: impl FnMut() -> bool,
-    observe: impl FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+    observe: impl FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<(), String>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     integrate_uncoupled_on_orbit(
         y,
@@ -50,6 +87,7 @@ pub(super) fn integrate_uncoupled_observed(
         progress,
         progress_chunk_steps,
         record_every,
+        ignore_thruster_force,
         poll,
         observe,
         None,
@@ -59,21 +97,25 @@ pub(super) fn integrate_uncoupled_observed(
 /// Reject orbit forces that SGP4 cannot apply.
 ///
 /// SGP4 has its own WGS-72 J2-J4 gravity and B* drag; a drag force or
-/// torque is the B* source and torque models are unaffected.
-pub(super) fn require_sgp4_orbit(runtime: &Runtime) -> Result<(), String> {
+/// torque is the B* source and torque models are unaffected. With
+/// `ignore_thruster_force`, thrusters are accepted as in
+/// [`require_two_body_orbit`].
+pub(super) fn require_sgp4_orbit(runtime: &Runtime, ignore_thruster_force: bool) -> Result<(), String> {
+    let mut hint = "";
     let dropped = if runtime.zonals.iter().any(|v| *v != 0.0) {
         "zonal gravity terms"
     } else if runtime.srp_force {
         "an SRP force"
     } else if runtime.third_body {
         "a third-body force"
-    } else if runtime.thruster_thrust.iter().any(|v| *v != 0.0) {
+    } else if !ignore_thruster_force && runtime.thruster_thrust.iter().any(|v| *v != 0.0) {
+        hint = ", or set Solver(ignore_thruster_force=True) to apply thruster torque only";
         "thruster thrust"
     } else {
         return Ok(());
     };
     Err(format!(
-        "SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; it cannot apply {dropped}"
+        "SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; it cannot apply {dropped}{hint}"
     ))
 }
 
@@ -90,12 +132,15 @@ pub(super) fn integrate_uncoupled_on_orbit(
     progress: bool,
     progress_chunk_steps: usize,
     record_every: usize,
+    ignore_thruster_force: bool,
     mut poll: impl FnMut() -> bool,
-    mut observe: impl FnMut(f64, &[f64], bool, &mut Runtime) -> Result<(), String>,
+    mut observe: impl FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<(), String>,
     sgp4: Option<&super::orbital_propagators::sgp4_orbital_propagator::Sgp4Record>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     if sgp4.is_some() {
-        require_sgp4_orbit(runtime)?;
+        require_sgp4_orbit(runtime, ignore_thruster_force)?;
+    } else {
+        require_two_body_orbit(runtime, ignore_thruster_force)?;
     }
     // The orbit advances with its independent Keplerian or SGP4 model.
     let orbit_after = |y: &[f64], elapsed: f64, h: f64, mu: f64| -> Result<([f64; 3], [f64; 3]), String> {
@@ -153,7 +198,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
         remainder = 0.0;
     }
     let total = full + usize::from(remainder > 0.0);
-    observe(0.0, &y, true, runtime)?;
+    observe(0.0, &y, true, Some(0), runtime)?;
     let mut times = vec![0.0];
     let mut states = vec![y.clone()];
     let mut bar = if progress {
@@ -206,7 +251,8 @@ pub(super) fn integrate_uncoupled_on_orbit(
         } else {
             (completed as f64 * dt).min(tf)
         };
-        observe(t_now, &y, recorded, runtime)?;
+        let step = (row < full).then_some(completed);
+        observe(t_now, &y, recorded, step, runtime)?;
         if recorded {
             times.push(t_now);
             states.push(y.clone());
