@@ -101,8 +101,8 @@ pub struct OBCRuntime {
     pub state_rw_mask: Vec<Vec<i8>>,
     pub state_mtq_mask: Vec<Vec<i8>>,
     pub state_thruster_mask: Vec<Vec<i8>>,
-    /// Top-level mode index per OBC state; submodes of one mode share a root so
-    /// a HoldFor timer survives a submode switch inside the same parent mode.
+    /// Top-level mode index per OBC state; an ACE debounce timer resets when the
+    /// top-level mode changes.
     pub state_root: Vec<usize>,
     pub tc_trans_sensor_mask: Vec<Vec<i8>>,
     pub tc_trans_rw_mask: Vec<Vec<i8>>,
@@ -142,6 +142,11 @@ pub struct OBCRuntime {
     pub cond_sun_cos: Vec<f64>,
     pub rw_max_momentum: Vec<f64>,
     pub n_hold_timers: usize,
+    /// `hold_src_mask[i * n_states + s]` is true when HoldFor timer `i` belongs to
+    /// a transition whose source set contains leaf state `s`. Entering a state
+    /// restarts every timer except those whose transition is active in both the
+    /// old and the new state (a parent-level HoldFor across a submode switch).
+    pub hold_src_mask: Vec<bool>,
     pub has_ace_cond: bool,
     pub has_eclipse_cond: bool,
     pub has_sun_cond: bool,
@@ -210,6 +215,7 @@ fn disabled_runtime() -> OBCRuntime {
         cond_sun_cos: Vec::new(),
         rw_max_momentum: Vec::new(),
         n_hold_timers: 0,
+        hold_src_mask: Vec::new(),
         has_ace_cond: false,
         has_eclipse_cond: false,
         has_sun_cond: false,
@@ -554,6 +560,7 @@ pub fn prepare_obc_with_rw_limits(
         has_rate_err_cond: bool,
     }
     let mut cctx = CondCompileCtx::default();
+    let mut hold_sources: Vec<Vec<usize>> = Vec::new();
 
     fn compile_cond(trig: &Trigger, c: &mut CondCompileCtx) -> Result<(), String> {
         match trig {
@@ -882,8 +889,12 @@ pub fn prepare_obc_with_rw_limits(
             }
             other => {
                 let op_start = cctx.op_kind.len();
+                let hold_start = cctx.n_hold_timers;
                 compile_cond(other, &mut cctx)?;
                 let op_end = cctx.op_kind.len();
+                for _ in hold_start..cctx.n_hold_timers {
+                    hold_sources.push(sources.clone());
+                }
                 for src in sources {
                     per_state_cond[src].push(CondRec {
                         priority: tr.priority,
@@ -1097,6 +1108,13 @@ pub fn prepare_obc_with_rw_limits(
         )
     };
 
+    let mut hold_src_mask = vec![false; hold_sources.len() * n_states];
+    for (h, srcs) in hold_sources.iter().enumerate() {
+        for &src in srcs {
+            hold_src_mask[h * n_states + src] = true;
+        }
+    }
+
     Ok(OBCRuntime {
         enabled: true,
         initial_state,
@@ -1157,6 +1175,7 @@ pub fn prepare_obc_with_rw_limits(
         cond_sun_cos: cctx.sun_cos,
         rw_max_momentum: rw_max_momentum.to_vec(),
         n_hold_timers: cctx.n_hold_timers,
+        hold_src_mask,
         has_ace_cond: cctx.has_ace_cond,
         has_eclipse_cond: cctx.has_eclipse_cond,
         has_sun_cond: cctx.has_sun_cond,
@@ -1190,7 +1209,7 @@ fn enter_state(
     work: &mut [f64],
     goal_override: i64,
 ) -> (usize, i64, i64) {
-    let same_root = obc.state_root[work[0] as usize] == obc.state_root[target];
+    let prev = work[0] as usize;
     work[0] = target as f64;
     let dur = obc.state_duration[target];
     work[2] = if dur > 0.0 {
@@ -1200,11 +1219,22 @@ fn enter_state(
     };
     work[4] = elapsed_s;
     work[5] = elapsed_s;
-    // A HoldFor timer belongs to the transition's source mode path, so it keeps
-    // counting across a submode switch inside the same parent mode and only
-    // resets when the top-level mode changes.
-    if !same_root {
-        for slot in work.iter_mut().skip(OBC_WORK_BASE) {
+    // Entering a state restarts the HoldFor timers of its transitions. A timer
+    // whose transition is active in both the old and the new state (a
+    // parent-level HoldFor across a submode switch) keeps running.
+    let ns = obc.n_states;
+    let n_hold = obc.n_hold_timers;
+    for i in 0..n_hold {
+        let keep = prev != target
+            && obc.hold_src_mask[i * ns + prev]
+            && obc.hold_src_mask[i * ns + target];
+        if !keep {
+            work[OBC_WORK_BASE + i] = -1.0;
+        }
+    }
+    // ACE debounce timers restart when the top-level mode changes.
+    if obc.state_root[prev] != obc.state_root[target] {
+        for slot in work.iter_mut().skip(OBC_WORK_BASE + n_hold) {
             *slot = -1.0;
         }
     }

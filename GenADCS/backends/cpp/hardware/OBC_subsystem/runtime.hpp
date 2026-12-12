@@ -93,8 +93,8 @@ struct OBCRuntime {
   std::vector<std::vector<std::int8_t>> state_rw_mask;
   std::vector<std::vector<std::int8_t>> state_mtq_mask;
   std::vector<std::vector<std::int8_t>> state_thruster_mask;
-  // Top-level mode index per OBC state; submodes of one mode share a root so a
-  // HoldFor timer survives a submode switch inside the same parent mode:
+  // Top-level mode index per OBC state; an ACE debounce timer resets when the
+  // top-level mode changes:
   std::vector<int> state_root;
   std::vector<std::vector<std::int8_t>> tc_trans_sensor_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_rw_mask;
@@ -141,6 +141,11 @@ struct OBCRuntime {
   std::vector<double> cond_sun_cos;
   std::vector<double> rw_max_momentum;
   int n_hold_timers = 0;
+  // hold_src_mask[i * n_states + s] != 0 when HoldFor timer i belongs to a
+  // transition whose source set contains leaf state s. Entering a state
+  // restarts every timer except those whose transition is active in both the
+  // old and the new state (a parent-level HoldFor across a submode switch).
+  std::vector<std::uint8_t> hold_src_mask;
   bool has_ace_cond = false;
   bool has_eclipse_cond = false;
   bool has_sun_cond = false;

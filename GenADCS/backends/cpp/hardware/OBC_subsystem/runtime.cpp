@@ -138,19 +138,29 @@ std::tuple<int, int, int> enter_state(int target, double elapsed_s,
                                       const OBCRuntime &obc,
                                       std::vector<double> &work,
                                       int goal_override) {
-  const bool same_root = obc.state_root[static_cast<std::size_t>(static_cast<int>(work[0]))] ==
-                         obc.state_root[static_cast<std::size_t>(target)];
+  const auto prev = static_cast<std::size_t>(static_cast<int>(work[0]));
+  const auto tgt = static_cast<std::size_t>(target);
   work[0] = static_cast<double>(target);
-  const double dur = obc.state_duration[static_cast<std::size_t>(target)];
+  const double dur = obc.state_duration[tgt];
   work[2] =
       (dur > 0.0) ? (elapsed_s + dur) : std::numeric_limits<double>::infinity();
   work[4] = elapsed_s;
   work[5] = elapsed_s;
-  // A HoldFor timer belongs to the transition's source mode path, so it keeps
-  // counting across a submode switch inside the same parent mode and only
-  // resets when the top-level mode changes.
-  if (!same_root) {
-    for (std::size_t i = OBC_WORK_BASE; i < work.size(); ++i) {
+  // Entering a state restarts the HoldFor timers of its transitions. A timer
+  // whose transition is active in both the old and the new state (a
+  // parent-level HoldFor across a submode switch) keeps running.
+  const auto ns = static_cast<std::size_t>(obc.n_states);
+  const auto n_hold = static_cast<std::size_t>(obc.n_hold_timers);
+  for (std::size_t i = 0; i < n_hold; ++i) {
+    const bool keep = prev != tgt && obc.hold_src_mask[i * ns + prev] != 0 &&
+                      obc.hold_src_mask[i * ns + tgt] != 0;
+    if (!keep) {
+      work[OBC_WORK_BASE + i] = -1.0;
+    }
+  }
+  // ACE debounce timers restart when the top-level mode changes.
+  if (obc.state_root[prev] != obc.state_root[tgt]) {
+    for (std::size_t i = OBC_WORK_BASE + n_hold; i < work.size(); ++i) {
       work[i] = -1.0;
     }
   }
@@ -418,6 +428,7 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
   std::vector<std::vector<FOVEntry>> per_state_fov(ns);
   std::vector<std::vector<FDIREntry>> per_state_fdir(ns);
   std::vector<std::vector<CondEntry>> per_state_cond(ns);
+  std::vector<std::vector<int>> hold_sources;
 
   std::function<void(const Trigger *)> compile_cond = [&](const Trigger *trig) {
     if (const auto *a = dynamic_cast<const And *>(trig)) {
@@ -672,8 +683,12 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       }
     } else if (tr.trigger != nullptr) {
       const int op_start = static_cast<int>(rt.cond_op_kind.size());
+      const int hold_start = rt.n_hold_timers;
       compile_cond(tr.trigger.get());
       const int op_end = static_cast<int>(rt.cond_op_kind.size());
+      for (int h = hold_start; h < rt.n_hold_timers; ++h) {
+        hold_sources.push_back(sources);
+      }
       for (int src : sources) {
         per_state_cond[static_cast<std::size_t>(src)].push_back(
             CondEntry{tr.priority, op_start, op_end, target_id});
@@ -840,6 +855,13 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
           tm.has_value() ? resolve_target(*tm, modes_by_name, leaf_ids)
                          : rt.fdir_safe_state);
       ++mon_idx;
+    }
+  }
+
+  rt.hold_src_mask.assign(hold_sources.size() * ns, 0);
+  for (std::size_t h = 0; h < hold_sources.size(); ++h) {
+    for (int src : hold_sources[h]) {
+      rt.hold_src_mask[h * ns + static_cast<std::size_t>(src)] = 1;
     }
   }
 
