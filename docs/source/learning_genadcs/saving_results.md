@@ -73,12 +73,12 @@ satellite group holds `satellite_config` (JSON) as a group attribute, a 1-D
 ```text
 run_output.h5
 ├── attrs:
-│   ├── schema_version = 6
+│   ├── schema_version = 5
 │   ├── backend        = "Python" | "C" | "Rust"
 │   ├── N              = 4
 │   ├── epoch_jd       = 2461000.5
 │   ├── sampling       = "initial and every Nth full dt interval"
-│   └── run_config     = "<GenADCS.RunConfig JSON string>"  (when recorded)
+│   └── run_config     = "<GenADCS.RunConfig JSON string>"  (optional)
 └── sat_000/
     ├── attrs:
     │   └── satellite_config = "<JSON string>"
@@ -109,8 +109,10 @@ with h5py.File("run_output.h5", "r") as f:
     config = json.loads(sat_group.attrs["satellite_config"])
 ```
 
-`SimulationResult.load()` reads schema 6 files and the older schema 5 files
-(their `run_config` is `None`); any other version raises `ValueError`.
+`SimulationResult.load()` reads schema 5 files; any other version raises
+`ValueError`. The `run_config` attribute is optional: a file without it loads
+with `run_config` set to `None`, and a reader that does not know the attribute
+skips it.
 
 ## Saving and rerunning a run configuration
 
@@ -191,7 +193,7 @@ exactly is listed under `"unsaved"`, and `to_satellite()` raises
 `satellite_to_json(satellite)` and `satellite_from_json(text, backend=None)`
 in `GenADCS.backends.shared.runconfig` write and read the block alone.
 
-Files written by 3.0 pre-releases (HDF5 schema 5) stored some of these parts
+Files written by earlier 3.0 pre-releases stored some of these parts
 as pickles. GenADCS no longer unpickles them: their samples still load, and
 `to_satellite()` raises `ValueError` saying so. No released GenADCS wrote
 these files.
@@ -214,6 +216,9 @@ satellite's fields as `(runs, samples, width)` arrays:
 Runs with different sample counts, or a field that a run did not record, raise
 `ValueError`. `save(path)` writes one HDF5 file with groups `run_000`,
 `run_001`, ... (each laid out like a single result) and `load(path)` reads it.
+The file has `schema_version = 5` and the root attribute
+`layout = "SimulationResults"`; `SimulationResult.load()` refuses it and points
+to `SimulationResults.load()`.
 `plot()` accepts the container directly.
 
 ```python

@@ -33,7 +33,7 @@
 <title>h5</title>
 <path fill="#fff1db" stroke="#d97706" stroke-width="1.4" d="M596,-173.5C596,-173.5 488,-173.5 488,-173.5 482,-173.5 476,-167.5 476,-161.5 476,-161.5 476,-144.5 476,-144.5 476,-138.5 482,-132.5 488,-132.5 488,-132.5 596,-132.5 596,-132.5 602,-132.5 608,-138.5 608,-144.5 608,-144.5 608,-161.5 608,-161.5 608,-167.5 602,-173.5 596,-173.5"/>
 <text text-anchor="start" x="495" y="-159.7" font-family="DejaVu Sans" font-weight="bold" font-size="11.00" fill="#78350f">HDF5 File (.h5)</text>
-<text text-anchor="start" x="499" y="-150.3" font-family="DejaVu Sans" font-size="9.00" fill="#78350f">schema_version=6</text>
+<text text-anchor="start" x="499" y="-150.3" font-family="DejaVu Sans" font-size="9.00" fill="#78350f">schema_version=5</text>
 <text text-anchor="start" x="486" y="-141.3" font-family="DejaVu Sans" font-size="9.00" fill="#78350f">sat_000/times_s, fields...</text>
 </g>
 <!-- res&#45;&gt;h5 -->

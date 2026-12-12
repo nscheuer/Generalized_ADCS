@@ -223,7 +223,7 @@ class RunConfig:
             raise ValueError(
                 "this result holds no run configuration: "
                 + (f"simulate() did not record it because {reason}" if reason else
-                   "it was written with HDF5 schema 5, or simulate() could not record it")
+                   "the file was saved without one, or simulate() could not record it")
             )
         return cls.from_document(result.run_config, backend, allow_custom)
 
