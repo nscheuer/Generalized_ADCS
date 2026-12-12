@@ -48,7 +48,7 @@ double CoarseSunSensorPair::measure(const V &sun, const Q &attitude,
   double draw = 0;
   if (with_noise) {
     const auto values = omni::helpers::random::standard_normals(
-        seed, random_tick++, 0x40000000U, 1);
+        seed, random_tick++, random_stream, 1);
     draw = values[0];
   }
   double applied = bias;
