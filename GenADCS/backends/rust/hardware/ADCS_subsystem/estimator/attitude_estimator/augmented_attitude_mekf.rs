@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::base::{close, min_eigenvalue, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
+use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::direction_prediction;
 
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
@@ -167,26 +167,11 @@ impl AugmentedAttitudeMEKF {
         if cov_dim == 0 || covariance.iter().any(|r| r.len() != cov_dim) {
             return Err("covariance must be a finite symmetric square matrix".to_owned());
         }
-        if covariance.iter().flatten().any(|x| !x.is_finite()) {
-            return Err("covariance must be a finite symmetric square matrix".to_owned());
+        if !is_psd(&covariance) {
+            return Err("covariance must be finite, symmetric and positive semidefinite".to_owned());
         }
-        for i in 0..cov_dim {
-            for j in 0..cov_dim {
-                if !close(covariance[i][j], covariance[j][i]) {
-                    return Err("covariance must be a finite symmetric square matrix".to_owned());
-                }
-            }
-        }
-        if min_eigenvalue(covariance.clone()) < -1e-12 {
-            return Err("covariance must be positive semidefinite".to_owned());
-        }
-        if acceleration_psd.iter().flatten().any(|x| !x.is_finite())
-            || !symmetric3(acceleration_psd)
-        {
-            return Err("acceleration_psd must be a finite symmetric 3x3 matrix".to_owned());
-        }
-        if super::base::min_eigenvalue3(acceleration_psd) < -1e-12 {
-            return Err("acceleration_psd must be positive semidefinite".to_owned());
+        if !is_psd(&acceleration_psd) {
+            return Err("acceleration_psd must be finite, symmetric and positive semidefinite".to_owned());
         }
         if record.iter().any(|name| {
             !DIAGNOSTIC_FIELDS.contains(&name.as_str())
