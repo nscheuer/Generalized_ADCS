@@ -27,7 +27,7 @@ from GenADCS import (
 
 
 def _run(backend: str):
-    mu, radius = 3.986004418e14, 6.9e6
+    mu, radius = 3.986004415e14, 6.9e6
     speed = np.sqrt(mu / radius)
     state = State(
         AttitudeState([1.0, 0.0, 0.0, 0.0], [0.01, 0.0, 0.02]),

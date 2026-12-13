@@ -42,6 +42,8 @@ void require_sgp4_orbit(const Runtime &runtime,
 /// With @p sgp4 the orbit is SGP4 at the absolute time of every stage and
 /// the initial orbit is replaced by SGP4 at the initial epoch; otherwise it
 /// is the Keplerian two-body step with @p mu.
+/// @p sgp4_residual_s restores signed seconds lost when rounding the initial
+/// Julian date. Only the SGP4 orbit uses it, never the simulation clock.
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
@@ -49,7 +51,7 @@ SeparateTrajectory integrate_uncoupled(
     SimulationSampler *sampler = nullptr, int sensor_every = 1,
     ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false,
     const Sgp4Record *sgp4 = nullptr,
-    const SignalCheck &check_signal = {});
+    const SignalCheck &check_signal = {}, double sgp4_residual_s = 0.0);
 
 /// Integrate separate Keplerian orbit and RK4 attitude dynamics.
 SeparateTrajectory integrate_separate_rk4(
@@ -73,7 +75,7 @@ SeparateSimulation simulate_uncoupled(
     const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
         nullptr,
     bool use_estimated_orbit = true,
-    const SignalCheck &check_signal = {});
+    const SignalCheck &check_signal = {}, double sgp4_residual_s = 0.0);
 /// Run a coupled 6-DOF simulation (RK4 or adaptive DOP853) with sensors, estimator, and optional control loop.
 SeparateSimulation simulate_coupled(
     const Eigen::VectorXd &initial, double epoch, double dt, double tf,
