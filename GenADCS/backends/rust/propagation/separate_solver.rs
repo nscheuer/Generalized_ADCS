@@ -135,7 +135,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
     ignore_thruster_force: bool,
     mut poll: impl FnMut() -> bool,
     mut observe: impl FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<(), String>,
-    sgp4: Option<&super::orbital_propagators::sgp4_orbital_propagator::Sgp4Record>,
+    sgp4: Option<(&super::orbital_propagators::sgp4_orbital_propagator::Sgp4Record, f64)>,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
     if sgp4.is_some() {
         require_sgp4_orbit(runtime, ignore_thruster_force)?;
@@ -145,10 +145,10 @@ pub(super) fn integrate_uncoupled_on_orbit(
     // The orbit advances with its independent Keplerian or SGP4 model.
     let orbit_after = |y: &[f64], elapsed: f64, h: f64, mu: f64| -> Result<([f64; 3], [f64; 3]), String> {
         match sgp4 {
-            Some(record) => super::orbital_propagators::sgp4_orbital_propagator::sgp4_orbit_at(
+            Some((record, residual_s)) => super::orbital_propagators::sgp4_orbital_propagator::sgp4_orbit_at(
                 record,
                 jd,
-                elapsed + h,
+                residual_s + elapsed + h,
             ),
             None => super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
                 [y[7], y[8], y[9]],

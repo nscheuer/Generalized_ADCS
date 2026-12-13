@@ -174,7 +174,7 @@ fn average_bstar(areas: Vec<f64>, drag_coefficients: Vec<f64>, mass: f64) -> PyR
 }
 
 #[pyfunction]
-#[pyo3(signature=(position, velocity, julian_date, bstar=0.0, fit_iterations=20, fit_tol_m=20.0))]
+#[pyo3(signature=(position, velocity, julian_date, bstar=0.0, fit_iterations=20, fit_tol_m=20.0, residual_s=0.0))]
 fn fit_tle(
     position: Vec<f64>,
     velocity: Vec<f64>,
@@ -182,14 +182,16 @@ fn fit_tle(
     bstar: f64,
     fit_iterations: usize,
     fit_tol_m: f64,
+    residual_s: f64,
 ) -> PyResult<((String, String), f64, usize)> {
-    let fit = tle::fit_tle(
+    let fit = tle::fit_tle_from_epoch(
         vec3(position, "position")?,
         vec3(velocity, "velocity")?,
         julian_date,
         bstar,
         fit_iterations,
         fit_tol_m,
+        residual_s,
     )
     .map_err(value_error)?;
     Ok((fit.lines, fit.residual_m, fit.passes))

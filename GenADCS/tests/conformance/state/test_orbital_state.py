@@ -84,6 +84,23 @@ def _angle_error(actual: float, expected: float) -> float:
     return abs(math.remainder(actual - expected, TWO_PI))
 
 
+@pytest.mark.parametrize("angle", (-5e-10, -1e-17, 0.0, 5e-10))
+def test_circular_longitude_at_wrap(state_backend: Any, angle: float) -> None:
+    # For a prograde circular equatorial orbit the true longitude is atan2(y, x).
+    radius = 7.0e6
+    speed = math.sqrt(MU / radius)
+    c, s = math.cos(angle), math.sin(angle)
+    position = [radius * c, radius * s, 0.0]
+    velocity = [-speed * s, speed * c, 0.0]
+    orbit = state_backend.OrbitalState.from_cartesian(position, velocity, JD)
+    elements = orbit.to_keplerian()
+    assert 0.0 <= elements[5] < TWO_PI
+    assert _angle_error(elements[5], angle) < 1e-14
+    restored = state_backend.OrbitalState.from_keplerian(*elements, JD)
+    np.testing.assert_allclose(restored.position, position, rtol=0.0, atol=1e-6)
+    np.testing.assert_allclose(restored.velocity, velocity, rtol=0.0, atol=1e-9)
+
+
 def test_keplerian_state_converts_to_cartesian(state_backend: Any) -> None:
     a, e, inc = 7.0e6, 0.01, 0.2
     orbit = state_backend.OrbitalState.from_keplerian(a, e, inc, 0.3, 0.4, 0.5, JD)
@@ -181,14 +198,8 @@ def test_singular_and_near_singular_orbits_round_trip_the_state(
     start = state_backend.OrbitalState.from_keplerian(a, e, i, node, argp, nu, JD)
     elements = start.to_keplerian()
     again = state_backend.OrbitalState.from_keplerian(*elements, JD)
-    # A near-circular orbit recovers its true anomaly only to ~eps/e rad,
-    # which moves the position by ~a*eps/e metres and the velocity by
-    # ~|v|*eps/e; the exactly circular and 1e-10 cases take the dedicated
-    # circular branch and stay at the tight tolerances.
-    pos_atol = 1e-6 if e >= 1e-3 else 2e-3
-    vel_atol = 1e-9 if e >= 1e-3 else 2e-6
-    np.testing.assert_allclose(again.position, start.position, rtol=0, atol=pos_atol)
-    np.testing.assert_allclose(again.velocity, start.velocity, rtol=0, atol=vel_atol)
+    np.testing.assert_allclose(again.position, start.position, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(again.velocity, start.velocity, rtol=0, atol=1e-9)
     assert elements[0] == pytest.approx(a, rel=1e-12)
     assert _angle_error(elements[2], i) < 1e-9
     expected = _expected_singular(e, i, node, argp, nu)

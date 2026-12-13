@@ -134,7 +134,7 @@ def test_fit_recovers_the_original_tle(index: int) -> None:
 
 
 def test_fit_equatorial_circular_orbit_is_regular() -> None:
-    mu, radius = 3.986004418e14, 7.0e6
+    mu, radius = 3.986004415e14, 7.0e6
     orbit = OrbitalState.from_cartesian([radius, 0, 0], [0, math.sqrt(mu / radius), 0], 2461000.5)
     _, residual, _ = fit_tle(orbit)
     assert residual <= 20.0
