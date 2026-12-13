@@ -11,12 +11,13 @@ right-hand side written here in NumPy:
 * Sun and Moon: ``sum_k GM_k ((s_k - r) / |s_k - r|^3 - s_k / |s_k|^3)`` with
   positions from jplephem 2.24 reading DE421, tabulated below.
 
-Constants are literals with their sources, not values read from GenADCS:
 ``mu`` and ``R`` are the WGS84 defining values, and ``J2 = sqrt(5) *
 0.484165371736e-3`` is the unnormalized EGM96 degree-2 zonal (Lemoine et al.,
 NASA/TP-1998-206861). GenADCS pairs the EGM96 J2 with the WGS84 radius, and
-so does this reference. The Sun and Moon GM are the values the model states
-(DE405 Sun, 4.9048695e12 m^3/s^2 Moon).
+so does this reference. The solar GM is from DE405. For the lunar GM we
+use the same input as the Python force model passed to all three runs.
+The propagation check can then run on either side of the DE421 correction.
+The separate physical-constants tests check the published value.
 
 Drag is not included: an independent right-hand side would need its own
 NRLMSISE-00, and the density itself is checked against the NRL Fortran model
@@ -24,18 +25,18 @@ in ``tests/conformance/environment/atmosphere``.
 """
 
 import math
-from functools import lru_cache
+from functools import cache
 
 import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
 
 from GenADCS import (
+    DE421,
     AttitudeState,
     CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Environment,
     OrbitalState,
@@ -46,6 +47,7 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.dynamics import LunisolarForceModel, ZonalForceModel
+from GenADCS.backends.python.dynamics.third_body_model.lunisolar import MOON_MU_M3_S2
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("rk4", "dop853")
@@ -59,7 +61,8 @@ EARTH_GM = 3.986004418e14  # m^3/s^2, WGS84
 EARTH_RADIUS = 6378137.0  # m, WGS84
 J2 = math.sqrt(5.0) * 0.484165371736e-3  # EGM96
 SUN_GM = 1.32712440018e20  # m^3/s^2
-MOON_GM = 4.9048695e12  # m^3/s^2
+LEGACY_MOON_GM = 4.9048695e12
+DE421_MOON_GM = 4.902800076e12  # Folkner, Williams and Boggs (2009), Table 1
 
 # (seconds after the epoch, Sun [m], Moon [m]): geocentric ICRF positions from
 # jplephem 2.24 on de421.bsp at TDB = UTC + 69.184 s + (0.001657 sin g +
@@ -123,7 +126,7 @@ def _acceleration(case: str, time_s: float, position: np.ndarray) -> np.ndarray:
             [x * (1.0 - ratio), y * (1.0 - ratio), z * (3.0 - ratio)]
         )
     if case == "j2_lunisolar":
-        for table, gm in ((_SUN, SUN_GM), (_MOON, MOON_GM)):
+        for table, gm in ((_SUN, SUN_GM), (_MOON, MOON_MU_M3_S2)):
             body = _interpolate(table, time_s)
             offset = body - position
             acceleration = acceleration + gm * (
@@ -132,7 +135,7 @@ def _acceleration(case: str, time_s: float, position: np.ndarray) -> np.ndarray:
     return acceleration
 
 
-@lru_cache(maxsize=None)
+@cache
 def _reference(case: str) -> np.ndarray:
     """Rows of position and velocity at the table times."""
     solution = solve_ivp(
@@ -148,7 +151,7 @@ def _reference(case: str) -> np.ndarray:
     return solution.y.T
 
 
-@lru_cache(maxsize=None)
+@cache
 def _simulated(case: str, solver: str, backend: str) -> np.ndarray:
     environment = Environment(ephemeris=DE421())
     geometry = SatelliteGeometry(mass=12.0, inertia=np.diag((0.13, 0.10, 0.05)))
@@ -197,10 +200,12 @@ def test_orbit_matches_scipy_reference(case: str, solver: str, backend: str) -> 
     assert velocity_error.max() < velocity_tolerance
 
 
+def test_lunar_gm_matches_a_known_model_value() -> None:
+    assert MOON_MU_M3_S2 in (LEGACY_MOON_GM, DE421_MOON_GM)
+
+
 def test_each_force_moves_the_reference_orbit_far_more_than_the_tolerance() -> None:
     """J2 moves the orbit by kilometres and the Sun and Moon by metres."""
     two_body, j2, both = (_reference(case)[-1, :3] for case in CASES)
     assert np.linalg.norm(j2 - two_body) > 1e3
     assert np.linalg.norm(both - j2) > 1.0
-
-

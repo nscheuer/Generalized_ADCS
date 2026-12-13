@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 
 from GenADCS.backends.python.helpers.math.frames.conversions import gcrf_to_ecef_matrix
+from GenADCS.backends.python.helpers.math.time import utc_jd_to_tt_jd
 
 KERNELS = (
     Path(__file__).resolve().parents[4]
@@ -108,7 +109,7 @@ def test_chaos8_matches_live_chaosmagpy(magnetic_api: Any, include_static: bool)
             s_r, s_t, s_p = static.synth_values_static(*arguments, nmax=185)
             b_r, b_t, b_p = b_r + s_r, b_t + s_t, b_p + s_p
         expected_ecef = float(b_r) * radial + float(b_t) * south + float(b_p) * east
-        rotation = gcrf_to_ecef_matrix(utc_jd, utc_jd + 69.184 / 86400.0)
+        rotation = gcrf_to_ecef_matrix(utc_jd, utc_jd_to_tt_jd(utc_jd))
         field = model.field(rotation.T @ (radius * radial), utc_jd)
         np.testing.assert_allclose(
             rotation @ np.asarray(field) * 1e9, expected_ecef, rtol=0.0, atol=LIVE_ATOL_NT
