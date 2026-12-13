@@ -319,3 +319,31 @@ The orbit estimators are described in :doc:`../backends/hardware/orbit_estimator
      - ``OrbitGNSS``, ``OrbitEKF`` (``measurement_noise_frame="ecef"``)
      - G\. Petit and B. Luzum (eds.), *IERS Conventions (2010)*, IERS Technical Note No. 36, Verlag des Bundesamts für Kartographie und Geodäsie, Frankfurt am Main, 2010, eq. 5.14.
      - `IERS Conventions Centre <https://iers-conventions.obspm.fr/>`__
+
+Reference data used by tests
+----------------------------
+
+The tests use stored atmosphere and magnetic field values from the sources
+below. The orbit tests integrate a separate force model with SciPy using
+the tide-free EGM2008 coefficients and model radius cited above.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Reference
+     - Checks
+     - Source
+     - Link
+   * - NRLMSISE-00 official test output (17 cases)
+     - ``NRLMSISE00`` core
+     - D\. Brodowski, C release of NRLMSISE-00 (release 20151122), ``DOCUMENTATION`` section 7 "Testing Output", the output of ``nrlmsise-00_test.c``. The release notes report agreement with the official NRL Fortran package.
+     - `NRLMSISE-00 C release <https://www.brodo.de/space/nrlmsise/>`__
+   * - NRL Fortran NRLMSISE-00 through pymsis
+     - ``NRLMSISE00`` on all backends
+     - G\. Lucas, *pymsis* 0.13.0, a Python wrapper of the NRL MSIS Fortran models (``version=0`` is NRLMSISE-00).
+     - `pymsis <https://github.com/SWxTREC/pymsis>`__
+   * - CHAOS-8.7 through chaosmagpy
+     - ``CHAOS8`` on all backends
+     - C\. Kloss, *ChaosMagPy* 0.16, the DTU Space package for evaluating the CHAOS model, with the official ``CHAOS-8.7.mat``.
+     - `ChaosMagPy <https://chaosmagpy.readthedocs.io/en/master/>`__, `CHAOS-8 model files <https://www.spacecenter.dk/files/magnetic-models/CHAOS-8/>`__

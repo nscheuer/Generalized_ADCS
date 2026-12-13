@@ -1,19 +1,44 @@
 #include "base.hpp"
 #include <Eigen/Eigenvalues>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace omni::hardware::estimator {
 namespace {
 template <typename Matrix>
 void validate_psd(const Matrix &value, const char *name) {
-  if (!value.allFinite() || !value.isApprox(value.transpose(), 1e-8) ||
-      Eigen::SelfAdjointEigenSolver<Matrix>(value).eigenvalues().minCoeff() <
-          -1e-12) {
+  const auto invalid = [name]() {
     throw std::invalid_argument(
         std::string(name) +
         " must be finite, symmetric and positive semidefinite");
+  };
+  if (!value.allFinite() || (value.diagonal().array() < 0.0).any())
+    invalid();
+
+  // Congruence scaling preserves PSD and makes the tolerance dimensionless.
+  const double tol =
+      64.0 * value.rows() * std::numeric_limits<double>::epsilon();
+  const auto scale = value.diagonal().cwiseSqrt().eval();
+  Matrix corr = value;
+  for (Eigen::Index i = 0; i < value.rows(); ++i) {
+    for (Eigen::Index j = 0; j < value.cols(); ++j) {
+      if (scale(i) == 0.0 || scale(j) == 0.0) {
+        if (value(i, j) != 0.0)
+          invalid();
+      } else {
+        corr(i, j) = value(i, j) / scale(i) / scale(j);
+        if (std::abs(corr(i, j)) > 1.0 + tol)
+          invalid();
+      }
+    }
   }
+  if ((corr - corr.transpose()).cwiseAbs().maxCoeff() > tol)
+    invalid();
+  Eigen::SelfAdjointEigenSolver<Matrix> eig((corr + corr.transpose()) * 0.5,
+                                            Eigen::EigenvaluesOnly);
+  if (eig.info() != Eigen::Success || eig.eigenvalues().minCoeff() < -tol)
+    invalid();
 }
 std::set<std::string> validate_record(std::set<std::string> record) {
   static const std::set<std::string> allowed = {

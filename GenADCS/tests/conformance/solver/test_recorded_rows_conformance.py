@@ -16,9 +16,18 @@ _ROW_SELECTION = {
     "rust": "GenADCS.backends.rust._simulate",
 }
 CASES = pytest.mark.parametrize(
-    ("tf", "whole_steps"),
-    [(3.0, 12), (3.1, 12), (2.5, 10)],
-    ids=("tf-on-a-row", "tf-off-the-steps", "tf-between-rows"),
+    ("dt", "tf", "whole_steps"),
+    [
+        (0.25, 3.0, 12),
+        (0.25, 3.1, 12),
+        (0.25, 2.5, 10),
+        # Six 100 ms steps reach the sixth-step gyroscope sample, even
+        # though binary64 division gives 0.6 / 0.1 just below six.
+        (0.1, 0.6, 6),
+        # A real partial step must not generate that sample.
+        (0.1, 0.6 - 1e-13, 5),
+    ],
+    ids=("on-row", "partial", "between-rows", "decimal-tick", "before-tick"),
 )
 
 
@@ -42,17 +51,16 @@ def _solver(backend: SimpleNamespace, kind: str, dt: float, tf: float):
     return backend.solver.CoupledSolver(propagator, tf=tf)
 
 
-def _satellite_and_state(backend: SimpleNamespace, spin: float):
+def _satellite_and_state(backend: SimpleNamespace, spin: float, sensor_every: int = 2):
     adcs = import_module(f"GenADCS.backends.{backend.name}.hardware.ADCS_subsystem")
     identity = np.array([1.0, 0.0, 0.0, 0.0])
-    # A gyroscope sampled every second step: the adaptive solver then also
-    # stops between recorded rows.
+    # A sensor can tick between recorded rows.
     gyroscope = adcs.sensors.Gyroscope(
         np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-12, np.zeros(3)
     )
     satellite = backend.hardware.Satellite(
         backend.hardware.SatelliteGeometry(10.0, np.eye(3)),
-        adcs.ADCSSubsystem(sensors=[gyroscope], N=2),
+        adcs.ADCSSubsystem(sensors=[gyroscope], N=sensor_every),
     )
     environment = backend.environment.Environment()
     mu = environment.planetary_body.gravitational_parameter
@@ -96,9 +104,9 @@ def test_row_selection_keeps_every_row_of_a_twelve_day_run(
 @pytest.mark.parametrize("kind", ("split", "rk4", "dop853"))
 @CASES
 def test_simulate_records_every_third_step(
-    solver_backend: SimpleNamespace, kind: str, tf: float, whole_steps: int
+    solver_backend: SimpleNamespace, kind: str, dt: float, tf: float, whole_steps: int
 ) -> None:
-    dt, every, spin = 0.25, 3, 0.1
+    every, spin = 3, 0.1
     satellite, environment, state = _satellite_and_state(solver_backend, spin)
     result = solver_backend.simulate(
         satellite,
@@ -113,9 +121,9 @@ def test_simulate_records_every_third_step(
 
 @CASES
 def test_simulate_constellation_records_every_third_step(
-    solver_backend: SimpleNamespace, tf: float, whole_steps: int
+    solver_backend: SimpleNamespace, dt: float, tf: float, whole_steps: int
 ) -> None:
-    dt, every, spins = 0.25, 3, (0.1, 0.2)
+    every, spins = 3, (0.1, 0.2)
     simulate_constellation = import_module(
         f"GenADCS.backends.{solver_backend.name}.simulate_constellation"
     ).simulate_constellation
@@ -130,3 +138,24 @@ def test_simulate_constellation_records_every_third_step(
     )
     for name, spin in zip(("sat_000", "sat_001"), spins):
         _check_rows(result.satellites[name], dt, every, whole_steps, spin)
+
+
+@pytest.mark.parametrize(("dt", "steps"), [(0.3, 45), (0.1, 57)])
+def test_dop853_final_sensor_tick_at_recording_stride(
+    solver_backend: SimpleNamespace, dt: float, steps: int
+) -> None:
+    # Repeated addition lands within four epsilons of steps * dt. Grouping
+    # the factors as (steps // 3) * (3 * dt) can move it outside that bound.
+    tf = float(np.cumsum(np.full(steps, dt))[-1])
+    satellite, environment, state = _satellite_and_state(solver_backend, 0.1, sensor_every=3)
+    result = solver_backend.simulate(
+        satellite,
+        environment,
+        solver_backend.config.DynamicsConfig(),
+        state,
+        _solver(solver_backend, "dop853", dt, tf),
+        resultsformat=solver_backend.ResultsFormat(gyroscope_clean=True, N=3),
+    )
+    samples = result.satellites["sat_000"]
+    np.testing.assert_allclose(samples.times_s, np.arange(0, steps + 1, 3) * dt, rtol=1e-14)
+    np.testing.assert_allclose(samples.fields["gyroscope_clean"][-1], [0, 0, 0.1], atol=1e-12)

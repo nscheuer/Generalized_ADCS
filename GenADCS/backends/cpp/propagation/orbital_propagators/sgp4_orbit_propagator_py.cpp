@@ -98,12 +98,14 @@ void bind_sgp4_orbit_propagator(py::module_ &m) {
         py::arg("drag_coefficients"), py::arg("mass"));
   m.def("fit_tle",
         [](const Eigen::Vector3d &position, const Eigen::Vector3d &velocity,
-           double julian_date, double bstar, int fit_iterations, double fit_tol_m) {
+           double julian_date, double bstar, int fit_iterations, double fit_tol_m,
+           double residual_s) {
           const auto fit = omni::propagation::fit_tle(
-              position, velocity, julian_date, bstar, fit_iterations, fit_tol_m);
+              position, velocity, julian_date, bstar, fit_iterations, fit_tol_m,
+              omni::propagation::kTleEarthMu, residual_s);
           return std::make_tuple(fit.lines, fit.residual_m, fit.passes);
         },
         py::arg("position"), py::arg("velocity"), py::arg("julian_date"),
         py::arg("bstar") = 0.0, py::arg("fit_iterations") = 20,
-        py::arg("fit_tol_m") = 20.0);
+        py::arg("fit_tol_m") = 20.0, py::arg("residual_s") = 0.0);
 }

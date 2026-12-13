@@ -14,17 +14,24 @@ inline bool time_reached(double now, double deadline) {
   return now >= deadline || deadline - now <= grid_rtol * std::abs(now);
 }
 
+// Compare against the rounded grid time used by the integrator. Fusing
+// time - tick * interval can otherwise change the decision at the boundary.
+inline bool matches_tick(double time, double tick, double interval) {
+  const volatile double target = tick * interval;
+  return std::abs(time - target) <= grid_rtol * std::abs(time);
+}
+
 // Supplied trajectory times can fall between samples.
 inline bool on_grid(double time, double interval) {
   const double tick = std::round(time / interval);
-  return std::abs(time - tick * interval) <= grid_rtol * std::abs(time);
+  return matches_tick(time, tick, interval);
 }
 
 // Keep the final tick when binary rounding puts tf / dt just below it.
 inline std::pair<std::size_t, double> split_duration(double tf, double dt) {
   const double steps = tf / dt;
   const double nearest = std::round(steps);
-  if (std::abs(tf - nearest * dt) <= grid_rtol * tf)
+  if (matches_tick(tf, nearest, dt))
     return {static_cast<std::size_t>(nearest), 0.0};
   const auto full = static_cast<std::size_t>(std::floor(steps));
   return {full, tf - static_cast<double>(full) * dt};

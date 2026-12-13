@@ -16,6 +16,7 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
+    CTRL_CUSTOM,
     CTRL_LOVERA,
     CTRL_MAGSPIN,
     CTRL_WISNIEWSKI,
@@ -257,7 +258,7 @@ def init_control_loop_state(
     """
     obc_work = init_obc_work(obc_runtime)
     adcs_work = init_adcs_work(adcs_sm_runtime)
-    ctrl_work = init_controller_work()
+    ctrl_work = init_controller_work(ctrl_rt)
     active_obc_mode = int(obc_work[0]) if obc_every > 0 else -1
     active_adcs_mode = int(adcs_work[0]) if adcs_sm_every > 0 else -1
     active_adcs_goal = int(adcs_work[1]) if adcs_sm_every > 0 else 0
@@ -488,7 +489,7 @@ def step_ctrl(
         if ctrl_idx != prev_ctrl_idx:
             ctrl_work[:] = 0.0
             prev_ctrl_idx = ctrl_idx
-        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN):
+        if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
             if (
                 ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
                 and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
@@ -533,6 +534,7 @@ def step_ctrl(
             ctrl_work,
             runtime.wheel_commands,
             runtime.dipole_commands,
+            elapsed_s,
         )
     return (
         prev_ctrl_idx,

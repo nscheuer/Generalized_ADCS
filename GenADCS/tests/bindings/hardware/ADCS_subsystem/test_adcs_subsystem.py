@@ -65,6 +65,47 @@ def test_device_and_subsystem_keep_references_and_release_on_replacement(
     assert position_ref() is None
 
 
+@pytest.mark.parametrize("subsystem_backend_name", ("cpp",), indirect=True)
+def test_mode_estimator_survives_state_machine_copies(subsystem_backend: Any) -> None:
+    api = subsystem_backend
+    estimator = api.AttitudeQUEST()
+    ref = weakref.ref(estimator)
+    mode = api.ADCSMode("safe", estimator=estimator)
+    machine = api.ADCSStateMachine(initial="safe", modes=[mode])
+    del estimator, mode
+    gc.collect()
+    assert ref() is not None
+    assert machine.modes[0].estimator is ref()
+    del machine
+    gc.collect()
+    assert ref() is None
+
+
+@pytest.mark.parametrize("subsystem_backend_name", ("cpp",), indirect=True)
+def test_mode_estimator_replacement_and_release(subsystem_backend: Any) -> None:
+    api = subsystem_backend
+    first, second = api.AttitudeQUEST(), api.AttitudeTRIAD()
+    first_ref, second_ref = weakref.ref(first), weakref.ref(second)
+    mode = api.ADCSMode("safe", estimator=first)
+    mode.estimator = second
+    with pytest.raises(TypeError, match="AttitudeEstimator"):
+        mode.estimator = object()
+    machine = api.ADCSStateMachine(initial="safe", modes=[mode])
+    del first, second, mode
+    gc.collect()
+    assert first_ref() is None
+    assert second_ref() is not None
+    copy = machine.modes[0]
+    del machine
+    gc.collect()
+    assert second_ref() is not None
+    assert copy.estimator is second_ref()
+    copy.estimator = None
+    gc.collect()
+    assert copy.estimator is None
+    assert second_ref() is None
+
+
 @pytest.mark.parametrize("bad", (0.0, -1.0, float("nan"), float("inf")))
 def test_wheel_limit_setters_reject_what_the_constructor_rejects(
     subsystem_backend: Any, bad: float
