@@ -17,7 +17,7 @@ requires-python = ">=3.10"
 # PEP 639 SPDX form. The old `{ text = "MIT" }` table is deprecated and emits
 # no License-Expression, which is why the 0.1.5 listing showed no license facet.
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 
 keywords = [
     "ADCS", "attitude control", "attitude determination", "spacecraft",
