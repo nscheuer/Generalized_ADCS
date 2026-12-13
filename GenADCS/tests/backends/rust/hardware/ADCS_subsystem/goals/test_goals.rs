@@ -529,7 +529,7 @@ fn test_nadir_rate_and_target_geometry() {
     for (actual, expected) in target.target_ecef_m.iter().zip([0.0, 6379637.0, 0.0]) {
         assert!((actual - expected).abs() < 1e-8);
     }
-    let fmc = CoordinateFMCGoal::new(0.0, 90.0, Some(1.5), Some(10)).unwrap();
+    let fmc = CoordinateFMCGoal::new(0.0, 90.0, Some(1.5), Some(10.0), None).unwrap();
     let (q, w) = fmc.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
     assert!(w.unwrap().iter().all(|v| v.is_finite()));
     assert!((body_axis_in_inertial(q.unwrap(), [0.0, 0.0, 1.0])[0] + 0.1).abs() < 2e-14);
