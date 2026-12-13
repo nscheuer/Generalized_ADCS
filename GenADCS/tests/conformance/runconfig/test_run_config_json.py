@@ -135,6 +135,30 @@ KEPLERIAN_STATE = {
 }
 
 
+def test_default_earth_keeps_its_compact_entry(api) -> None:
+    assert codecs.encode_model(api.env.Earth(), "planetary_body") == builtin("Earth")
+    body = codecs.decode_model(builtin("Earth"), "planetary_body", api.backend)
+    assert isinstance(body, api.env.Earth)
+    assert (body.name, body.gravitational_parameter, body.reference_radius) == ("Earth", MU, RADIUS)
+
+
+@pytest.mark.parametrize("change", [
+    {"name": "Test Earth"},
+    {"gravitational_parameter": MU + 1.0},
+    {"reference_radius": RADIUS + 1000.0},
+])
+def test_modified_earth_preserves_planetary_body_parameters(api, change) -> None:
+    earth = api.env.Earth()
+    for field, value in change.items():
+        setattr(earth, field, value)
+    expected = {"name": "Earth", "gravitational_parameter": MU, "reference_radius": RADIUS, **change}
+    document = api.env.Environment(planetary_body=earth).to_json()
+    assert json.loads(document)["planetary_body"] == builtin("PlanetaryBody", **expected)
+    restored = api.env.Environment.from_json(document).planetary_body
+    for field, value in expected.items():
+        assert getattr(restored, field) == value
+
+
 def test_environment_document_matches_hand_written(api) -> None:
     document = json.loads(_environment(api).to_json())
     assert document == {"schema": "GenADCS.Environment", "version": 1, **ENVIRONMENT}

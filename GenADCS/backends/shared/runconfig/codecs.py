@@ -228,6 +228,10 @@ def encode_model(model, role: str) -> dict | None:
     if model is None:
         return None
     name = type(model).__name__
+    # The compact Earth entry reconstructs the defaults. Save overrides
+    # through the existing PlanetaryBody codec so replay keeps all three fields.
+    if role == "planetary_body" and name == "Earth" and model != type(model)():
+        name = "PlanetaryBody"
     spec = _ENV_MODELS.get(name)
     if spec is None or spec[0] != role:
         return _custom_entry(model, role)
