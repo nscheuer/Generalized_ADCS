@@ -46,6 +46,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     FineSunSensor,
     Gyroscope,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 BACKENDS = ("Python", "C", "Rust")
@@ -140,6 +141,7 @@ def _run(
     sun: bool = False,
     position: np.ndarray = SUNLIT,
     solver: str = "rk4",
+    by_mode: bool = False,
 ) -> dict[str, np.ndarray]:
     sensor_type = FineSunSensor if sun else FineEarthSensor
     name = "fine_sun_sensor_reading" if sun else "fine_earth_sensor_reading"
@@ -156,9 +158,19 @@ def _run(
         1e-12,
         **({} if switch is None else {"fine_sensor_no_reading_update": switch}),
     )
+    if by_mode:
+        first = ESTIMATORS[estimator](*filter_.prepare())
+        machine = ADCSStateMachine(
+            initial="first",
+            modes=[ADCSMode("first", estimator=first), ADCSMode("second", estimator=filter_)],
+            timeline=[(0.5, "second")],
+        )
+        adcs = ADCSSubsystem(sensors=sensors, state_machine=machine, N=1)
+    else:
+        adcs = ADCSSubsystem(sensors=sensors, estimator=filter_, N=1)
     satellite = Satellite(
         geometry=SatelliteGeometry(mass=4.0, inertia=np.eye(3) * 0.03, panels=[]),
-        adcs=ADCSSubsystem(sensors=sensors, estimator=filter_, N=1),
+        adcs=adcs,
     )
     state = State(
         attitude=AttitudeState(orientation=tuple(q_true), rates=(0.0, 0.0, 0.0)),
@@ -183,6 +195,26 @@ def _run(
     out = {field: np.asarray(run.fields[field], dtype=float) for field in fields}
     out["reading"] = out[name]
     return out
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("estimator", tuple(ESTIMATORS))
+@pytest.mark.parametrize("solver", ("rk4", "dop853"))
+def test_no_reading_update_follows_the_active_mode(backend: str, estimator: str, solver: str) -> None:
+    # Earth is outside the real sensor's 30 degree cone, but the estimate
+    # puts it 5 degrees off axis. Only the second filter uses this absence.
+    nadir = -SUNLIT
+    q_true = _pointing(nadir, np.deg2rad(50.0))
+    q_estimate = _pointing(nadir, np.deg2rad(5.0))
+    off = _run(backend, estimator, q_true, q_estimate, switch=False, solver=solver, by_mode=True)
+    on = _run(backend, estimator, q_true, q_estimate, switch=True, solver=solver, by_mode=True)
+    assert np.isnan(on["reading"]).all()
+    before, after = off["estimated_attitude"], on["estimated_attitude"]
+    np.testing.assert_array_equal(before[:5], after[:5])
+    assert not np.array_equal(before[5], after[5])
+    final_nadir = -on["satellite_position"][-1]
+    assert _outside_angle(before[-1], final_nadir) < -np.deg2rad(20.0)
+    assert _outside_angle(after[-1], final_nadir) > -np.deg2rad(0.5)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

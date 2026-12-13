@@ -703,9 +703,9 @@ class CoupledDOP853Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            estimator_kind,
-            estimate_q0,
-            estimate_p0,
+            est_table.kinds[est_inherit],
+            est_table.quaternions[est_inherit],
+            est_table.covariances[est_inherit],
         )
         sm_scalars = np.array(
             [

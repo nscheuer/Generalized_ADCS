@@ -34,6 +34,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     outside_fov_angle,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EstimatorTable,
     prepare_ukf_params,
     update_estimator,
 )
@@ -218,6 +219,19 @@ def test_sigma_terms_are_the_normalised_change_of_mean_and_variance() -> None:
     # Nothing to use: both terms are exactly zero.
     for config, lit in ((_config(4), False), (_config(5, enabled=False), True)):
         assert non_detection_sigma_terms(q_pts, w_m, w_c, 0, config, references, lit)[1:] == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("cls", [AttitudeSequentialUKF, AttitudeSequentialSRUKF])
+def test_mode_table_keeps_the_two_fine_sensor_options_independent(cls) -> None:
+    table = EstimatorTable()
+    args = (IDENTITY, np.zeros(3), np.eye(6) * 1e-4, 1e-10)
+    underweight = table.register(cls(*args, alpha=0.5, fine_sensor_underweighting=True))
+    missing = table.register(cls(*args, kappa=1.0, fine_sensor_no_reading_update=True))
+
+    rows = table.to_runtime().ukf_params
+    np.testing.assert_array_equal(rows[0], [1.0, 2.0, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(rows[underweight], [0.5, 2.0, 0.0, 1.0, 0.0])
+    np.testing.assert_array_equal(rows[missing], [1.0, 2.0, 1.0, 0.0, 1.0])
 
 
 @pytest.mark.parametrize("cls", [AttitudeSequentialUKF, AttitudeSequentialSRUKF])
