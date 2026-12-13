@@ -22,6 +22,7 @@ from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 
 from .fdir import (
     ACEMonitor,
@@ -1150,19 +1151,19 @@ def _eval_cond_rpn(
         elif kind == _COND_AFTER:
             # The clock of this transition, started when its source set was entered.
             start_t = work[_OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
-            stack[sp] = start_t >= 0.0 and (elapsed_s - start_t) >= param
+            stack[sp] = start_t >= 0.0 and time_reached(elapsed_s, start_t + param)
             sp += 1
         elif kind == _COND_HOLD_FOR:
             slot = _OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
             if stack[sp - 1]:
                 if work[slot] < 0.0:
                     work[slot] = elapsed_s
-                stack[sp - 1] = (elapsed_s - work[slot]) >= param
+                stack[sp - 1] = time_reached(elapsed_s, work[slot] + param)
             else:
                 work[slot] = -1.0
                 stack[sp - 1] = False
         elif kind == _COND_MISSION_TIME_AFTER:
-            stack[sp] = elapsed_s >= param
+            stack[sp] = time_reached(elapsed_s, param)
             sp += 1
         elif kind == _COND_IN_FOV:
             fidx = obc.cond_op_fov_idx[op_i]
@@ -1357,7 +1358,9 @@ def _step_obc_core(
                         if above:
                             if work[ace_slot] < 0.0:
                                 work[ace_slot] = elapsed_s
-                            tripped = (elapsed_s - work[ace_slot]) >= obc.fdir_monitor_durations[i]
+                            tripped = time_reached(
+                                elapsed_s, work[ace_slot] + obc.fdir_monitor_durations[i]
+                            )
                         else:
                             work[ace_slot] = -1.0
                     else:
@@ -1385,8 +1388,8 @@ def _step_obc_core(
     tc_idx = int(work[1])
     next_tc_t = obc.tc_times[tc_idx]
     auto_t = work[2]
-    if elapsed_s >= next_tc_t or elapsed_s >= auto_t:
-        while elapsed_s >= obc.tc_times[tc_idx]:
+    if time_reached(elapsed_s, next_tc_t) or time_reached(elapsed_s, auto_t):
+        while time_reached(elapsed_s, obc.tc_times[tc_idx]):
             cmd = obc.tc_codes[tc_idx]
             tl_goal = obc.tc_goals[tc_idx]
             tc_idx += 1
@@ -1414,7 +1417,7 @@ def _step_obc_core(
         # earlier deadline, then to the clock that started first (the outer
         # mode), then to declaration order. None fires on a tick a telecommand
         # already switched the state.
-        if entered_state < 0 and elapsed_s >= work[2]:
+        if entered_state < 0 and time_reached(elapsed_s, work[2]):
             after_base = _OBC_WORK_BASE + obc.n_hold_timers
             best = -1
             best_prio = 0
@@ -1425,7 +1428,7 @@ def _step_obc_core(
                     continue
                 start_t = work[after_base + i]
                 deadline = start_t + obc.after_duration[i]
-                if start_t < 0.0 or elapsed_s < deadline:
+                if start_t < 0.0 or not time_reached(elapsed_s, deadline):
                     continue
                 prio = obc.after_priority[i]
                 if (
@@ -1434,8 +1437,9 @@ def _step_obc_core(
                     or (
                         prio == best_prio
                         and (
-                            deadline < best_deadline
-                            or (deadline == best_deadline and start_t < best_start)
+                            # Treat roundoff in the sum as a tie, e.g. 0.3 + 0.6 vs 0.9.
+                            not time_reached(deadline, best_deadline)
+                            or (time_reached(best_deadline, deadline) and start_t < best_start)
                         )
                     )
                 ):
@@ -1462,7 +1466,7 @@ def _step_obc_core(
     # 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state]
-    if fov_start < fov_end and elapsed_s >= work[4]:
+    if fov_start < fov_end and time_reached(elapsed_s, work[4]):
         r_sat = y[7:10]
         v_sat = y[10:13]
         r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])

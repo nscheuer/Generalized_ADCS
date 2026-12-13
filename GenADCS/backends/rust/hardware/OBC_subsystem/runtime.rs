@@ -9,6 +9,10 @@ use super::fdir::FdirMonitorSpec;
 use super::obc_subsystem::OBCSubsystem;
 use super::state_machine::{ADCSBinding, HardwareMaskSpec, Mode, Trigger};
 
+#[path = "../../helpers/math/time/time_grid.rs"]
+mod time_grid;
+use self::time_grid::time_reached;
+
 pub const FDIR_ANGULAR_RATE: i64 = 1;
 pub const FDIR_WHEEL_SAT: i64 = 2;
 pub const FDIR_ACE: i64 = 3;
@@ -1514,7 +1518,7 @@ fn eval_cond_rpn(
                 // The clock of this transition, started when its source set was entered.
                 let start_t =
                     work[OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[idx] as usize];
-                stack[sp] = start_t >= 0.0 && (elapsed_s - start_t) >= param;
+                stack[sp] = start_t >= 0.0 && time_reached(elapsed_s, start_t + param);
                 sp += 1;
             }
             COND_HOLD_FOR => {
@@ -1523,14 +1527,14 @@ fn eval_cond_rpn(
                     if work[slot] < 0.0 {
                         work[slot] = elapsed_s;
                     }
-                    stack[sp - 1] = (elapsed_s - work[slot]) >= param;
+                    stack[sp - 1] = time_reached(elapsed_s, work[slot] + param);
                 } else {
                     work[slot] = -1.0;
                     stack[sp - 1] = false;
                 }
             }
             COND_MISSION_TIME_AFTER => {
-                stack[sp] = elapsed_s >= param;
+                stack[sp] = time_reached(elapsed_s, param);
                 sp += 1;
             }
             COND_IN_FOV => {
@@ -1753,8 +1757,10 @@ pub fn step_obc_core(
                                 if work[ace_slot as usize] < 0.0 {
                                     work[ace_slot as usize] = elapsed_s;
                                 }
-                                (elapsed_s - work[ace_slot as usize])
-                                    >= obc.fdir_monitor_durations[i]
+                                time_reached(
+                                    elapsed_s,
+                                    work[ace_slot as usize] + obc.fdir_monitor_durations[i],
+                                )
                             } else {
                                 work[ace_slot as usize] = -1.0;
                                 false
@@ -1792,8 +1798,8 @@ pub fn step_obc_core(
     let mut tc_idx = work[1] as usize;
     let next_tc_t = obc.tc_times[tc_idx];
     let auto_t = work[2];
-    if elapsed_s >= next_tc_t || elapsed_s >= auto_t {
-        while elapsed_s >= obc.tc_times[tc_idx] {
+    if time_reached(elapsed_s, next_tc_t) || time_reached(elapsed_s, auto_t) {
+        while time_reached(elapsed_s, obc.tc_times[tc_idx]) {
             let cmd = obc.tc_codes[tc_idx];
             let tl_goal = obc.tc_goals[tc_idx];
             tc_idx += 1;
@@ -1828,7 +1834,7 @@ pub fn step_obc_core(
         // earlier deadline, then to the clock that started first (the outer
         // mode), then to declaration order. None fires on a tick a telecommand
         // already switched the state.
-        if entered_state < 0 && elapsed_s >= work[2] {
+        if entered_state < 0 && time_reached(elapsed_s, work[2]) {
             let ns = obc.n_states;
             let after_base = OBC_WORK_BASE + obc.n_hold_timers;
             // (timer, priority, deadline, start)
@@ -1839,7 +1845,7 @@ pub fn step_obc_core(
                 }
                 let start_t = work[after_base + i];
                 let deadline = start_t + obc.after_duration[i];
-                if start_t < 0.0 || elapsed_s < deadline {
+                if start_t < 0.0 || !time_reached(elapsed_s, deadline) {
                     continue;
                 }
                 let prio = obc.after_priority[i];
@@ -1847,7 +1853,9 @@ pub fn step_obc_core(
                     None => true,
                     Some((_, bp, bd, bs)) => {
                         prio > bp
-                            || (prio == bp && (deadline < bd || (deadline == bd && start_t < bs)))
+                            || (prio == bp
+                                && (!time_reached(deadline, bd)
+                                    || (time_reached(bd, deadline) && start_t < bs)))
                     }
                 };
                 if better {
@@ -1880,7 +1888,7 @@ pub fn step_obc_core(
 
     let fov_start = obc.fov_trans_start[state];
     let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end && elapsed_s >= work[4] {
+    if fov_start < fov_end && time_reached(elapsed_s, work[4]) {
         let r_sat = [y[7], y[8], y[9]];
         let v_sat = [y[10], y[11], y[12]];
         let r_norm = (r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2]).sqrt();

@@ -124,10 +124,18 @@ Timed transitions (`After`, `Completion`, and a `Mode` with `duration` and
   `duration` and each counts from its own entry.
 - When several are due on the same tick, the highest `priority` fires. Ties go
   to the earlier deadline, then to the clock that started first (the outer
-  mode), then to the order of declaration, with `auto_target` last. So a
-  `Completion()` on a mode takes the place of that mode's `auto_target`.
+  mode), then to the order of declaration, with `auto_target` last.
+  An `auto_target` has priority zero. On the same mode, a `Completion()` with
+  default priority wins the tie. Giving it negative priority lets the
+  `auto_target` win.
 - At most one fires per tick, and none on a tick a telecommand already switched
   the mode.
+
+Each subsystem checks deadlines on its own ticks. With 0.3 s between ticks,
+an event at 0.9 s is due on the third tick after startup, even though
+`3 * 0.3` is slightly less than `0.9` in floating-point arithmetic. An event
+at 0.9004 s waits until 1.2 s. This applies to ADCS timelines, OBC commands
+and timers, including `HoldFor` and the duration of an `ACEMonitor`.
 
 `HoldFor` timing:
 

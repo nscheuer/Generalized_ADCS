@@ -6,6 +6,7 @@
 #include "hardware/ADCS_subsystem/goals/two_vector_goal.hpp"
 #include "hardware/ADCS_subsystem/goals/vector_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
+#include "helpers/math/time/time_grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,8 @@
 #include <utility>
 
 namespace omni::hardware::obc {
+
+using omni::propagation::time_reached;
 
 namespace {
 
@@ -1101,7 +1104,7 @@ static bool eval_cond_rpn(int op_start, int op_end,
       const double start_t =
           work[OBC_WORK_BASE + static_cast<std::size_t>(obc.n_hold_timers) +
                static_cast<std::size_t>(obc.cond_op_fov_idx[idx])];
-      stack[sp++] = start_t >= 0.0 && (elapsed_s - start_t) >= param;
+      stack[sp++] = start_t >= 0.0 && time_reached(elapsed_s, start_t + param);
       break;
     }
     case COND_HOLD_FOR: {
@@ -1111,7 +1114,7 @@ static bool eval_cond_rpn(int op_start, int op_end,
         if (work[slot] < 0.0) {
           work[slot] = elapsed_s;
         }
-        stack[sp - 1] = (elapsed_s - work[slot]) >= param;
+        stack[sp - 1] = time_reached(elapsed_s, work[slot] + param);
       } else {
         work[slot] = -1.0;
         stack[sp - 1] = false;
@@ -1119,7 +1122,7 @@ static bool eval_cond_rpn(int op_start, int op_end,
       break;
     }
     case COND_MISSION_TIME_AFTER:
-      stack[sp++] = elapsed_s >= param;
+      stack[sp++] = time_reached(elapsed_s, param);
       break;
     case COND_IN_FOV: {
       const auto fidx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
@@ -1291,7 +1294,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               if (slot < 0.0) {
                 slot = elapsed_s;
               }
-              tripped = (elapsed_s - slot) >= obc.fdir_monitor_durations[i];
+              tripped = time_reached(
+                  elapsed_s, slot + obc.fdir_monitor_durations[i]);
             } else {
               slot = -1.0;
             }
@@ -1331,8 +1335,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
   auto tc_idx = static_cast<std::size_t>(work[1]);
   const double next_tc_t = obc.tc_times[tc_idx];
   const double auto_t = work[2];
-  if (elapsed_s >= next_tc_t || elapsed_s >= auto_t) {
-    while (elapsed_s >= obc.tc_times[tc_idx]) {
+  if (time_reached(elapsed_s, next_tc_t) || time_reached(elapsed_s, auto_t)) {
+    while (time_reached(elapsed_s, obc.tc_times[tc_idx])) {
       const int cmd = obc.tc_codes[tc_idx];
       const int tl_goal = obc.tc_goals[tc_idx];
       ++tc_idx;
@@ -1369,7 +1373,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
     // earlier deadline, then to the clock that started first (the outer mode),
     // then to declaration order. None fires on a tick a telecommand already
     // switched the state.
-    if (entered_state < 0 && elapsed_s >= work[2]) {
+    if (entered_state < 0 && time_reached(elapsed_s, work[2])) {
       const auto ns = static_cast<std::size_t>(obc.n_states);
       const auto n_after = static_cast<std::size_t>(obc.n_after_timers);
       const std::size_t after_base =
@@ -1386,14 +1390,14 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
         }
         const double start_t = work[after_base + i];
         const double deadline = start_t + obc.after_duration[i];
-        if (start_t < 0.0 || elapsed_s < deadline) {
+        if (start_t < 0.0 || !time_reached(elapsed_s, deadline)) {
           continue;
         }
         const int prio = obc.after_priority[i];
         if (!found || prio > best_prio ||
             (prio == best_prio &&
-             (deadline < best_deadline ||
-              (deadline == best_deadline && start_t < best_start)))) {
+             (!time_reached(deadline, best_deadline) ||
+              (time_reached(best_deadline, deadline) && start_t < best_start)))) {
           found = true;
           best = i;
           best_prio = prio;
@@ -1430,7 +1434,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
   // 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
   const int fov_start = obc.fov_trans_start[static_cast<std::size_t>(state)];
   const int fov_end = obc.fov_trans_end[static_cast<std::size_t>(state)];
-  if (fov_start < fov_end && elapsed_s >= work[4]) {
+  if (fov_start < fov_end && time_reached(elapsed_s, work[4])) {
     const Eigen::Vector3d r_sat = y.segment<3>(7);
     const Eigen::Vector3d v_sat = y.segment<3>(10);
     const double r_norm = r_sat.norm();

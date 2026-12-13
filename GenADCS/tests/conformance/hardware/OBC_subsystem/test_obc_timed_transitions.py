@@ -2,7 +2,7 @@
 
 ``After``, ``Completion`` and ``Mode.duration`` with ``auto_target`` each keep
 their own clock. Every case runs in Python, C++ and Rust with the split,
-coupled RK4 and coupled DOP853 solvers (dt = 0.5 s, OBC every step). The
+coupled RK4 and coupled DOP853 solvers (default dt = 0.5 s, OBC every step). The
 expected switch times are derived by hand from the rules below; none is taken
 from a backend.
 
@@ -227,6 +227,27 @@ def test_timed_transition_switch_times(case: str, kind: str):
         assert len(switches) == len(expected), f"{backend}: {switches}"
         for (t, s), (t_exp, s_exp) in zip(switches, expected):
             assert s == s_exp and abs(t - t_exp) < 1e-9, f"{backend}: {switches}"
+
+
+@pytest.mark.parametrize("kind", _SOLVERS)
+@pytest.mark.parametrize(
+    ("leaf_duration", "priority", "winner"),
+    [(0.6, 0, _SAFE), (0.5996, 0, _X), (0.6, 1, _X)],
+)
+def test_decimal_timed_tie(kind: str, leaf_duration: float, priority: int, winner: int):
+    # Parent starts at 0, leaf y at 300 ms. The parent wins the 900 ms tie
+    # unless the leaf has higher priority. A deadline at 899.6 ms wins outright.
+    machine = StateMachine(
+        initial="n", modes=_parent(),
+        transitions=[
+            Transition("n.x", "n.y", After(0.3)),
+            Transition("n.y", "n.x", After(leaf_duration), priority=priority),
+            Transition("n", "safe", After(0.9)),
+        ],
+    )
+    sat = _sat(OBCSubsystem(state_machine=machine))
+    for backend, (_, leaf) in _obc_modes(sat, _state(), kind, 1.2, dt=0.3).items():
+        assert leaf.tolist() == [_X, _Y, _Y, winner, _SAFE], backend
 
 
 # Completion needs a duration on the mode it is declared on (or, for a parent
