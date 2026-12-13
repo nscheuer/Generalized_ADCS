@@ -128,7 +128,7 @@ pub(crate) fn is_psd<Row: AsRef<[f64]>>(rows: &[Row]) -> bool {
     min_eigenvalue(corr) >= -tol
 }
 
-fn min_eigenvalue(mut a: Vec<Vec<f64>>) -> f64 {
+pub(crate) fn min_eigenvalue(mut a: Vec<Vec<f64>>) -> f64 {
     let n = a.len();
     for _ in 0..(64 * n * n) {
         let mut p = 0;
