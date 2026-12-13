@@ -74,6 +74,11 @@ def record_samples(
         from GenADCS.backends.python.environment.atmosphere.atmospheric_model import co_rotating_atmosphere_velocity
         from GenADCS.backends.python.environment.gravity.j_gravity_model import gravity_acceleration_inertial_m_s2
         model_by_name = {type(model).__name__: model for model in dynamics.forces + dynamics.torques}
+        # Sentman drag fills the same aerodynamic fields as projected-area drag.
+        for kind in ("Force", "Torque"):
+            sentman = model_by_name.get(f"SentmanDrag{kind}Model")
+            if sentman is not None:
+                model_by_name.setdefault(f"ProjectedAreaDrag{kind}Model", sentman)
         body = environment.planetary_body
         mass = float(satellite.geometry.mass)
         mu = float(body.gravitational_parameter)

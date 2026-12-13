@@ -19,6 +19,7 @@ fn torque_free_runtime() -> Runtime {
         dipole: [0.0; 3],
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,

@@ -10,6 +10,10 @@ from GenADCS.backends.python.dynamics.drag_model.projected_area import (
     projected_area_drag_force,
     projected_area_drag_torque,
 )
+from GenADCS.backends.python.dynamics.drag_model.sentman import (
+    sentman_drag_force,
+    sentman_drag_torque,
+)
 from GenADCS.backends.python.dynamics.gravity_gradient_model.static import (
     static_gravity_gradient_torque,
 )
@@ -89,6 +93,12 @@ class _Runtime(NamedTuple):
     zonals: np.ndarray
     drag_force: bool
     drag_torque: bool
+    # Which drag model drag_force/drag_torque use: Sentman when set, else
+    # projected-area. Parameters: gas and wall temperature [K], energy
+    # accommodation, molecular mass [amu].
+    sentman_force: bool
+    sentman_torque: bool
+    sentman_parameters: np.ndarray
     srp_force: bool
     srp_torque: bool
     gravity_gradient: bool
@@ -198,7 +208,19 @@ def _force_acceleration(
         position, epoch_jd, p.mu, p.radius, p.zonals
     )
     force = np.zeros(3)
-    if p.drag_force:
+    if p.drag_force and p.sentman_force:
+        force += sentman_drag_force(
+            relative_velocity,
+            q,
+            density,
+            p.normals,
+            p.areas,
+            p.sentman_parameters[0],
+            p.sentman_parameters[1],
+            p.sentman_parameters[2],
+            p.sentman_parameters[3],
+        )
+    elif p.drag_force:
         force += projected_area_drag_force(
             relative_velocity, q, density, p.normals, p.areas, p.drag_coefficients
         )
@@ -227,7 +249,20 @@ def _body_torque(
     """Sum environmental and actuator torques in body coordinates."""
     density, relative_velocity, sun, _, illumination, field = conditions
     torque = np.zeros(3)
-    if p.drag_torque:
+    if p.drag_torque and p.sentman_torque:
+        torque += sentman_drag_torque(
+            relative_velocity,
+            q,
+            density,
+            p.normals,
+            p.arms,
+            p.areas,
+            p.sentman_parameters[0],
+            p.sentman_parameters[1],
+            p.sentman_parameters[2],
+            p.sentman_parameters[3],
+        )
+    elif p.drag_torque:
         torque += projected_area_drag_torque(
             relative_velocity,
             q,
@@ -446,6 +481,8 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         ProjectedAreaDragTorqueModel,
         ProjectedAreaSRPForceModel,
         ProjectedAreaSRPTorqueModel,
+        SentmanDragForceModel,
+        SentmanDragTorqueModel,
         StaticGravityGradientModel,
         StaticResidualDipoleModel,
         ZonalForceModel,
@@ -455,12 +492,41 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     force_models = dynamics.forces
     torque_models = dynamics.torques
     all_models = force_models + torque_models
+    drag_force_types = (ProjectedAreaDragForceModel, SentmanDragForceModel)
+    drag_torque_types = (ProjectedAreaDragTorqueModel, SentmanDragTorqueModel)
+    if sum(isinstance(m, drag_force_types) for m in force_models) > 1:
+        raise ValueError("dynamics.forces may contain at most one drag force model")
+    if sum(isinstance(m, drag_torque_types) for m in torque_models) > 1:
+        raise ValueError("dynamics.torques may contain at most one drag torque model")
     drag_force_model = next(
-        (m for m in force_models if isinstance(m, ProjectedAreaDragForceModel)), None
+        (m for m in force_models if isinstance(m, drag_force_types)), None
     )
     drag_torque_model = next(
-        (m for m in torque_models if isinstance(m, ProjectedAreaDragTorqueModel)), None
+        (m for m in torque_models if isinstance(m, drag_torque_types)), None
     )
+    sentman_force = isinstance(drag_force_model, SentmanDragForceModel)
+    sentman_torque = isinstance(drag_torque_model, SentmanDragTorqueModel)
+    sentman_models = [
+        m for m in (drag_force_model, drag_torque_model)
+        if isinstance(m, (SentmanDragForceModel, SentmanDragTorqueModel))
+    ]
+    sentman_parameters = np.zeros(4)
+    for model in sentman_models:
+        values = np.array(
+            [
+                model.gas_temperature,
+                model.wall_temperature,
+                model.accommodation,
+                model.molecular_mass_amu,
+            ],
+            dtype=np.float64,
+        )
+        if model is sentman_models[0]:
+            sentman_parameters = values
+        elif not np.array_equal(values, sentman_parameters):
+            raise ValueError(
+                "Sentman drag force and torque models must share gas-surface parameters"
+            )
     srp_force_model = next(
         (m for m in force_models if isinstance(m, ProjectedAreaSRPForceModel)), None
     )
@@ -557,6 +623,8 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         ProjectedAreaDragTorqueModel,
         ProjectedAreaSRPForceModel,
         ProjectedAreaSRPTorqueModel,
+        SentmanDragForceModel,
+        SentmanDragTorqueModel,
         StaticGravityGradientModel,
         StaticResidualDipoleModel,
         LunisolarForceModel,
@@ -569,6 +637,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             model,
             (
                 ProjectedAreaDragForceModel,
+                SentmanDragForceModel,
                 ProjectedAreaSRPForceModel,
                 LunisolarForceModel,
                 ZonalForceModel,
@@ -582,6 +651,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             model,
             (
                 ProjectedAreaDragTorqueModel,
+                SentmanDragTorqueModel,
                 ProjectedAreaSRPTorqueModel,
                 StaticGravityGradientModel,
                 StaticResidualDipoleModel,
@@ -611,6 +681,17 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         ("srp_torque", srp_torque_model),
     ):
         if model is not None:
+            if isinstance(model, (SentmanDragForceModel, SentmanDragTorqueModel)):
+                # Sentman computes its coefficients; only the panels must match.
+                if (
+                    not np.array_equal(_prepared_array(model, "normals_b"), normals)
+                    or not np.array_equal(_prepared_array(model, "arms_b"), arms)
+                    or not np.array_equal(_prepared_array(model, "areas"), areas)
+                ):
+                    raise ValueError(
+                        f"{flag}_model geometry differs from satellite.geometry"
+                    )
+                continue
             expected = (
                 coefficients[:, 0] if flag.startswith("drag") else coefficients[:, 1:4]
             )
@@ -739,6 +820,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         np.ascontiguousarray(zonals),
         drag_force,
         drag_torque,
+        sentman_force,
+        sentman_torque,
+        np.ascontiguousarray(sentman_parameters),
         srp_force,
         srp_torque,
         gravity_gradient,

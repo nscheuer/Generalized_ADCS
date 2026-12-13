@@ -118,6 +118,7 @@ if(BUILD_TESTING)
 
     add_library(dynamics_native_test_core STATIC
         dynamics/drag_model/projected_area.cpp
+        dynamics/drag_model/sentman.cpp
         dynamics/gravity_gradient_model/static.cpp
         dynamics/residual_dipole_model/static.cpp
         dynamics/srp_model/projected_area.cpp
@@ -129,6 +130,11 @@ if(BUILD_TESTING)
     target_compile_features(dynamics_native_test_core PUBLIC cxx_std_17)
     target_include_directories(dynamics_native_test_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(dynamics_native_test_core PUBLIC Eigen3::Eigen)
+    add_executable(cpp_test_dynamics_drag_model_sentman
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics/drag_model/test_sentman.cpp")
+    target_include_directories(cpp_test_dynamics_drag_model_sentman PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics")
+    target_link_libraries(cpp_test_dynamics_drag_model_sentman PRIVATE dynamics_native_test_core)
+    add_test(NAME cpp_dynamics_drag_model_sentman COMMAND cpp_test_dynamics_drag_model_sentman)
     foreach(component drag_model gravity_gradient_model residual_dipole_model srp_model third_body_model zonal_model)
         add_executable(cpp_test_dynamics_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics/${component}/test_$<IF:$<STREQUAL:${component},gravity_gradient_model>,static,$<IF:$<STREQUAL:${component},residual_dipole_model>,static,$<IF:$<STREQUAL:${component},third_body_model>,lunisolar,$<IF:$<STREQUAL:${component},zonal_model>,zonal,projected_area>>>>.cpp")
@@ -779,6 +785,7 @@ pybind11_add_module(_dynamics ${GENADCS_PYBIND_OPTIONS}
     ${DYNAMICS_PYBIND_SOURCES}
     dynamics/_geometry.cpp
     dynamics/drag_model/projected_area.cpp
+    dynamics/drag_model/sentman.cpp
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
@@ -834,6 +841,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     propagation/coupled_propagators/integrate.cpp
     dynamics/_geometry.cpp
     dynamics/drag_model/projected_area.cpp
+    dynamics/drag_model/sentman.cpp
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
@@ -889,6 +897,7 @@ add_library(separate_propagation_native STATIC
     propagation/coupled_propagators/_coupled_dynamics.cpp
     dynamics/_geometry.cpp
     dynamics/drag_model/projected_area.cpp
+    dynamics/drag_model/sentman.cpp
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
@@ -962,6 +971,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_dop853_propagator.cpp")
     target_link_libraries(cpp_test_coupled_dop853_propagator PRIVATE separate_propagation_native)
     add_test(NAME cpp_coupled_dop853_propagator COMMAND cpp_test_coupled_dop853_propagator)
+    add_executable(cpp_test_coupled_sentman_drag
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_sentman_drag.cpp")
+    target_link_libraries(cpp_test_coupled_sentman_drag PRIVATE separate_propagation_native)
+    add_test(NAME cpp_coupled_sentman_drag COMMAND cpp_test_coupled_sentman_drag)
     add_executable(cpp_test_coupled_wheel_saturation
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_wheel_saturation.cpp")
     target_link_libraries(cpp_test_coupled_wheel_saturation PRIVATE separate_propagation_native)
