@@ -40,15 +40,16 @@ def test_ap_history_density_matches_pymsis(atmosphere_api: ModuleType, case: tup
     model = atmosphere_api.NRLMSISE00()
     position = np.array(position)
     with_history = model.density(position, jd, F107, F107A, AP, True, np.array(history))
-    assert with_history == pytest.approx(storm, rel=INERTIAL_TOLERANCE)
+    assert with_history == pytest.approx(storm, rel=INERTIAL_TOLERANCE, abs=0.0)
     # A negative first entry means "no history": daily Ap is used.
-    assert model.density(position, jd, F107, F107A, AP, True) == pytest.approx(quiet, rel=INERTIAL_TOLERANCE)
+    daily = model.density(position, jd, F107, F107A, AP, True)
+    assert daily == pytest.approx(quiet, rel=INERTIAL_TOLERANCE, abs=0.0)
     no_history = model.density(position, jd, F107, F107A, AP, True, np.full(7, -1.0))
-    assert no_history == model.density(position, jd, F107, F107A, AP, True)
+    assert no_history == daily
 
 
 def test_ap_history_keyword_reaches_the_model(atmosphere_api: ModuleType) -> None:
     jd, _, _, _, _, _, history, position, storm, _ = PYMSIS_AP_HISTORY[0]
     model = atmosphere_api.NRLMSISE00(f107=F107, f107a=F107A, ap=AP)
     value = model.density(np.array(position), jd, ap_array=list(history))
-    assert value == pytest.approx(storm, rel=INERTIAL_TOLERANCE)
+    assert value == pytest.approx(storm, rel=INERTIAL_TOLERANCE, abs=0.0)

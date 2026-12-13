@@ -59,5 +59,5 @@ def test_ap_history_density_matches_pymsis_storm_time_mode() -> None:
             doy, seconds, altitude, lat, lon, lst, 150.0, 150.0, 4.0, np.full(7, -1.0), True
         ).d[5]
         # The C-derived port differs from pymsis's Fortran by about 2e-6.
-        assert with_history == pytest.approx(storm, rel=1e-5)
-        assert daily == pytest.approx(quiet, rel=1e-5)
+        assert with_history == pytest.approx(storm, rel=1e-5, abs=0.0)
+        assert daily == pytest.approx(quiet, rel=1e-5, abs=0.0)
