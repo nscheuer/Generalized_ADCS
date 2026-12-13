@@ -138,7 +138,7 @@ def test_constellation_samples_each_member_on_its_own_grid(progress, backend):
         seed=17,
     )
     for i, satellite in enumerate(satellites):
-        seed = (17 + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF
+        seed = (17 + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
         expected = simulate(
             satellite,
             env,

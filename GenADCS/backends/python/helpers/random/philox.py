@@ -12,7 +12,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _philox4x32(
     seed: int | np.integer, tick: int, sensor: int, block: int
 ) -> tuple[int, int, int, int]:
@@ -37,7 +37,7 @@ def _philox4x32(
     return int(c0), int(c1), int(c2), int(c3)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def standard_normals(
     seed: int | np.integer, tick: int, sensor: int, count: int
 ) -> np.ndarray:

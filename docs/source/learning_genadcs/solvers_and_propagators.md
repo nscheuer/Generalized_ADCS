@@ -8,19 +8,19 @@ two integration paths:
   orbit + attitude + wheel momentum** state vector together, including
   **thruster forces and torques** (using spacecraft mass and center of mass).
 - **`Solver(orbital=..., attitude=...)`** (split path): pairs an
-  `OrbitalSolver` and an `AttitudeSolver` and steps a Keplerian two-body orbit
-  and the attitude side by side. The orbit is two-body only: `simulate()`
-  raises a `ValueError` if the configuration has orbit forces or thrusters
-  (see *Rules the solvers check* below).
+  `OrbitalSolver` and an `AttitudeSolver` and steps a Keplerian two-body or
+  SGP4 orbit and the attitude side by side. The orbit takes no other forces:
+  `simulate()` raises a `ValueError` if the configuration has orbit forces or
+  thrusters the orbit cannot apply (see *Rules the solvers check* below).
 
 ```{image} /_static/diagrams/solvers_propagators-light.svg
 :class: only-light
-:alt: Solver holds either a CoupledSolver with a CoupledRK4Propagator or CoupledDOP853Propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses KeplerianOrbitalPropagator (SGP4OrbitalPropagator is not implemented); the attitude solver uses RK4AttitudePropagator or ReferenceAttitudePropagator (AdaptiveRK45AttitudePropagator is not implemented).
+:alt: Solver holds either a CoupledSolver with a CoupledRK4Propagator or CoupledDOP853Propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses KeplerianOrbitalPropagator or SGP4OrbitalPropagator; the attitude solver uses RK4AttitudePropagator or ReferenceAttitudePropagator (AdaptiveRK45AttitudePropagator is not implemented).
 ```
 
 ```{image} /_static/diagrams/solvers_propagators-dark.svg
 :class: only-dark
-:alt: Solver holds either a CoupledSolver with a CoupledRK4Propagator or CoupledDOP853Propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses KeplerianOrbitalPropagator (SGP4OrbitalPropagator is not implemented); the attitude solver uses RK4AttitudePropagator or ReferenceAttitudePropagator (AdaptiveRK45AttitudePropagator is not implemented).
+:alt: Solver holds either a CoupledSolver with a CoupledRK4Propagator or CoupledDOP853Propagator, or an OrbitalSolver and an AttitudeSolver. The orbital solver uses KeplerianOrbitalPropagator or SGP4OrbitalPropagator; the attitude solver uses RK4AttitudePropagator or ReferenceAttitudePropagator (AdaptiveRK45AttitudePropagator is not implemented).
 ```
 
 ## Available propagators
@@ -30,11 +30,12 @@ two integration paths:
 | `CoupledRK4Propagator(dt)` | coupled | Fixed-step 4th-order Runge-Kutta on the full 6-DOF + wheel-momentum state. Predictable cost; the default for general missions. |
 | `CoupledDOP853Propagator(dt, rtol, atol)` | coupled | Adaptive 8(5,3) Dormand-Prince integrator on the same coupled state. Chooses internal substeps to meet `rtol`/`atol` while stopping on every `adcs.N`, `obc.N`, and `ResultsFormat.N` tick. |
 | `KeplerianOrbitalPropagator(dt)` | split, orbit | Exact, fast two-body Keplerian propagation when orbital perturbations (`J2`, drag, SRP, thrusters) are not needed. |
+| `SGP4OrbitalPropagator(dt, tle=None)` | split, orbit | SGP4/SDP4 from a two-line element set, or from a TLE fitted to the initial state. Includes WGS-72 `J2`-`J4` and B* drag, evaluated at absolute time; other orbit forces are rejected. |
 | `RK4AttitudePropagator(dt)` | split, attitude | Fixed-step RK4 for attitude and reaction-wheel momentum alongside a Keplerian orbit. |
 | `ReferenceAttitudePropagator(dt, mode)` | split, attitude | Prescribed attitude (`"nadir"`, `"along-track"`, or `"sun"`) without integrating Euler's equations — useful for orbit, power, or sensor-geometry studies. |
 
-`SGP4OrbitalPropagator` and `AdaptiveRK45AttitudePropagator` exist in the API
-but raise `NotImplementedError` in 0.3.0.
+`AdaptiveRK45AttitudePropagator` exists in the API but raises
+`NotImplementedError` in 0.3.0.
 
 ## Choosing between `Solver` (split) and `CoupledSolver`
 
@@ -77,13 +78,15 @@ backend: Rust  (Python times include Numba compilation on the first run)
 
 - A `Solver` takes either `coupled=` or both `orbital=` and `attitude=`, never
   a mix. Both halves of a split solver must use the same `dt`.
-- The split path supports a Keplerian orbit with RK4 or Reference attitude.
+- The split path supports a Keplerian or SGP4 orbit with RK4 or Reference
+  attitude.
 - The split path cannot apply a force to the orbit. On every backend,
   `simulate()` raises a `ValueError` before propagating if a split solver is
   given zonal gravity terms, a drag, SRP, or third-body force model, or a
   thruster with non-zero thrust (enabled or not, because a state machine could
-  enable it). Models in `DynamicsConfig.torques` are accepted. Use a
-  `CoupledSolver` for those cases.
+  enable it). With SGP4 a drag force or torque model is accepted as the B\*
+  source, since SGP4 carries its own drag. Models in `DynamicsConfig.torques`
+  are accepted. Use a `CoupledSolver` for those cases.
 - Thrusters used for attitude control can run on the split path with
   `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`:
   their torque acts on the attitude, their net force is not applied to the

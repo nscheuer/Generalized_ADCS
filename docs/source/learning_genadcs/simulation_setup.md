@@ -24,10 +24,12 @@ The diagram below shows the full object hierarchy from top-level inputs on the l
 |---|---|---|
 | `Satellite` | `SatelliteGeometry` (`mass`, `inertia`) | `SatellitePanel` list, `ADCSSubsystem` (sensors, actuators, estimator, controller, `ADCSStateMachine`), `OBCSubsystem` |
 | `State` | `AttitudeState` + `OrbitalState` | `InternalState` (initial reaction wheel momenta) |
-| `Environment` | `PlanetaryBody` (defaults to `Earth()`) | `MagneticFieldModel` (`IGRF14`, `WMM`, `CHAOS8`), `AtmosphericModel` (`NRLMSISE00`), `JGravityModel` (`J2`..`J6`), `EphemerisModel` (`DE421`) |
-| `DynamicsConfig` | `DynamicsConfig()` (point-mass gravity + rigid-body kinematics) | `forces=[...]` (`ZonalForceModel`, `LunisolarForceModel`, `ProjectedAreaDragForceModel`, `ProjectedAreaSRPForceModel`), `torques=[...]` (`StaticGravityGradientModel`, `StaticResidualDipoleModel`, `ProjectedAreaDragTorqueModel`, `ProjectedAreaSRPTorqueModel`) |
+| `Environment` | `PlanetaryBody` (defaults to `Earth()`) | `MagneticFieldModel` (`IGRF14`, `WMM`, `CHAOS8`), `AtmosphericModel` (`NRLMSISE00`, `SMADAtmosphere`), `JGravityModel` (`J2`..`J6`), `EphemerisModel` (`DE421`) |
+| `DynamicsConfig` | `DynamicsConfig()` (point-mass gravity + rigid-body kinematics) | `forces=[...]` (`ZonalForceModel`, `LunisolarForceModel`, `ProjectedAreaDragForceModel`, `ProjectedAreaSRPForceModel`, `BodyFixedForceModel`), `torques=[...]` (`StaticGravityGradientModel`, `StaticResidualDipoleModel`, `ProjectedAreaDragTorqueModel`, `ProjectedAreaSRPTorqueModel`, `ConstantTorqueModel`) |
 | `CoupledSolver` / `Solver` | `CoupledSolver` with `CoupledRK4Propagator` or `CoupledDOP853Propagator`, or split `Solver` with `OrbitalSolver` + `AttitudeSolver` | — |
 | `ResultsFormat` | Omitted (`None` records default state history) | Custom recording cadence `N` and diagnostic flags (`estimated_*`, `commanded_*`, etc.) |
+
+`SentmanDragForceModel` and `SentmanDragTorqueModel` can take the place of the projected-area drag models; see {doc}`/backends/dynamics/drag_model`.
 
 ## Minimal runnable example
 
@@ -72,5 +74,19 @@ print(f"{result.backend}: {len(run.times_s)} samples, final q = {np.round(run.sa
 ```console
 Python: 1201 samples, final q = [ 0.466789  0.124644  0.627695 -0.610386]
 ```
+
+## Which Earth radius should I use?
+
+Keep `Earth()` for a standard run. The example starts 6,878,137 m from Earth's centre, 500 km above the equator. The radius to use elsewhere depends on what the model measures.
+
+| Calculation | Radius and purpose |
+|---|---|
+| Eclipses | `environment.planetary_body.reference_radius` defaults to 6,378,137 m. The recorded `eclipse_state` is the visible fraction of the Sun. Sun sensors and solar radiation pressure use that fraction. The OBC condition `InEclipse` is true in both penumbra and umbra. |
+| {doc}`Zonal gravity <../backends/dynamics/zonal_model>` | `ZonalForceModel` uses $J_n(R/r)^n$. Keep the coefficients paired with their reference radius. If a model rescales $J_n$ to the body radius, the product $J_n R^n$ stays constant. Point-mass acceleration needs only position and $\mu$. |
+| Geodetic altitude and `CoordinateGoal` | `helpers/math/frames` and `hardware/ADCS_subsystem/goals` use the WGS84 ellipsoid, 6,378.137 km at the equator and about 6,356.752 km at the poles. Height is measured along the surface normal. |
+| Magnetic field | `environment/magnetic_field_model/_spherical_harmonics` uses 6,371.2 km to scale the magnetic field coefficients. |
+| Star tracker and viewer | `AutonomousStarTracker` uses a fixed 6,378.137 km sphere for limb clearance. The viewer independently uses that radius for shadows in `shared/viewer/shadow.py`. |
+
+To try a different radius, set `environment.planetary_body.reference_radius = 6_379_137.0` before calling `simulate()` for a sphere 1 km larger than the default. For zonal gravity, check `ZonalForceModel.reference_radius` against the source of your coefficients. The ellipsoid, magnetic field, star tracker and viewer keep their own radii. Use `eclipse_state` to check the simulated shadow.
 
 From here, see {doc}`building_a_satellite` to add panels, sensors, actuators, estimators, controllers, and an OBC, or {doc}`solvers_and_propagators` to choose between coupled and split integration.
