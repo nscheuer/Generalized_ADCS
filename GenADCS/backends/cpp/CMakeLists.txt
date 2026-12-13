@@ -674,6 +674,22 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cpp_test_obc_and_adcs_state_machine PRIVATE obc_subsystem_native_core)
     add_test(NAME cpp_obc_and_adcs_state_machine COMMAND cpp_test_obc_and_adcs_state_machine)
+    add_executable(cpp_test_obc_conditions
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/OBC_subsystem/test_obc_conditions.cpp"
+    )
+    target_include_directories(cpp_test_obc_conditions PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_obc_conditions PRIVATE obc_subsystem_native_core)
+    add_test(NAME cpp_obc_conditions COMMAND cpp_test_obc_conditions)
+    add_executable(cpp_test_obc_timed_transitions
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/OBC_subsystem/test_obc_timed_transitions.cpp"
+    )
+    target_include_directories(cpp_test_obc_timed_transitions PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_obc_timed_transitions PRIVATE obc_subsystem_native_core)
+    add_test(NAME cpp_obc_timed_transitions COMMAND cpp_test_obc_timed_transitions)
     add_executable(cpp_test_adcs_state_machine
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/test_adcs_state_machine.cpp"
         hardware/ADCS_subsystem/state_machine.cpp
@@ -991,9 +1007,11 @@ add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf.cpp
-    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf.cpp)
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/handoff.cpp)
 target_link_libraries(attitude_estimator_native PUBLIC Eigen3::Eigen)
 target_include_directories(attitude_estimator_native PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(attitude_estimator_native PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -1006,13 +1024,15 @@ pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf_py.cpp
-    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf_py.cpp)
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/handoff_py.cpp)
 target_link_libraries(_attitude_estimator PRIVATE attitude_estimator_native)
 set_target_properties(_attitude_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ATTITUDE_ESTIMATOR_DIR}")
 if(BUILD_TESTING)
-    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf augmented_validation)
+    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation handoff)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)

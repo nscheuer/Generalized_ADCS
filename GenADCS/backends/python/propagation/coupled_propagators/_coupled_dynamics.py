@@ -17,7 +17,6 @@ from GenADCS.backends.python.dynamics.residual_dipole_model.static import (
     static_residual_dipole_torque,
 )
 from GenADCS.backends.python.dynamics.srp_model.projected_area import (
-    SUN_RADIUS_M,
     projected_area_srp_force,
     projected_area_srp_torque,
 )
@@ -37,6 +36,7 @@ from GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00 import
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_MOON,
     BODY_SUN,
+    SUN_RADIUS_M,
     eclipse_state,
     ephemeris_position,
 )

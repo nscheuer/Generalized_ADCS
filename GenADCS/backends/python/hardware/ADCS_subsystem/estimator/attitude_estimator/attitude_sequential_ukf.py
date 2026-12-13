@@ -18,7 +18,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -29,7 +29,7 @@ from .direction_updates import (
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
 
-class AttitudeSequentialUKF(AttitudeEstimator):
+class AttitudeSequentialUKF(AttitudeFilter):
     """Multiplicative unscented Kalman attitude estimator, one sensor at a time.
 
     The state is the Hamilton quaternion (scalar first) q_B←I, which maps

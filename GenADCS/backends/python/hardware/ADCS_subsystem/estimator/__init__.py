@@ -1,23 +1,33 @@
 from .attitude_estimator import (
     AttitudeBatchedUKF,
     AttitudeEKF,
+    AttitudeEstimate,
     AttitudeEstimator,
     AttitudeMEKF,
+    AttitudeQUEST,
+    AttitudeREQUEST,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
+    AttitudeTRIAD,
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
+    EstimateHandoffReport,
 )
 
 __all__ = [
     "AttitudeBatchedUKF",
     "AttitudeEKF",
+    "AttitudeEstimate",
     "AttitudeEstimator",
     "AttitudeMEKF",
+    "AttitudeQUEST",
+    "AttitudeREQUEST",
     "AttitudeSequentialSRUKF",
     "AttitudeSequentialUKF",
+    "AttitudeTRIAD",
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeSRUKF",
     "AugmentedAttitudeUKF",
+    "EstimateHandoffReport",
 ]

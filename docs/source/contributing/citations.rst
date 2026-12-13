@@ -87,6 +87,10 @@ Environment models
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__
+   * - Solar radius of the eclipse and Sun-visibility tests
+     - ``SUN_RADIUS_M``
+     - International Astronomical Union, "Resolution B3 on Recommended Nominal Conversion Constants for Selected Solar and Planetary Properties," XXIXth General Assembly (2015): nominal solar radius :math:`6.957 \times 10^8` m.
+     - `arXiv:1510.07674 <https://arxiv.org/abs/1510.07674>`__
 
 Single-frame attitude determination
 -----------------------------------
@@ -113,6 +117,9 @@ derived and implemented in the Learning ADCS lessons.
    * - QUEST and the optimal attitude covariance
      - M\. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control*, Vol. 4, No. 1, 1981, pp. 70-77.
      - `doi:10.2514/3.19717 <https://doi.org/10.2514/3.19717>`__
+   * - Recursive QUEST (REQUEST), ``AttitudeREQUEST``
+     - I\. Y. Bar-Itzhack, "REQUEST: A Recursive QUEST Algorithm for Sequential Attitude Determination," *Journal of Guidance, Control, and Dynamics*, Vol. 19, No. 5, 1996, pp. 1034-1038. GenADCS fades the weight sum with the memory (``m <- rho m + dm``), where the paper's summary stores ``m + dm``; the two agree for ``rho = 1``.
+     - `doi:10.2514/3.21742 <https://doi.org/10.2514/3.21742>`__
    * - Survey of single-frame attitude estimators
      - F\. L. Markley and D. Mortari, "Quaternion Attitude Estimation Using Vector Observations," *Journal of the Astronautical Sciences*, Vol. 48, No. 2-3, 2000, pp. 359-380.
      - (journal article)
@@ -135,7 +142,7 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - E\. J. Lefferts, F. L. Markley and M. D. Shuster, "Kalman Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 5, No. 5, 1982, pp. 417-429. GenADCS's MEKF differs from this formulation: it keeps the body rate as a state and treats the gyro as a measurement, instead of driving the propagation with the gyro and estimating its bias.
      - `doi:10.2514/3.56190 <https://doi.org/10.2514/3.56190>`__
    * - Attitude error representations (multiplicative error state)
-     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
+     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``; the attitude block of ``AttitudeEstimate`` (estimate handoff between estimators)
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
    * - Residual dipole estimation

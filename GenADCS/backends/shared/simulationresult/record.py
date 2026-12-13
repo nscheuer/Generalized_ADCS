@@ -70,9 +70,8 @@ def record_samples(
     diagnostics = requested - slices.keys()
     if diagnostics:
         from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
-        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, eclipse_state
+        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
         from GenADCS.backends.python.environment.atmosphere.atmospheric_model import co_rotating_atmosphere_velocity
-        from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
         from GenADCS.backends.python.environment.gravity.j_gravity_model import gravity_acceleration_inertial_m_s2
         model_by_name = {type(model).__name__: model for model in dynamics.forces + dynamics.torques}
         body = environment.planetary_body

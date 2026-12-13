@@ -205,6 +205,8 @@ fn context(runtime: &Runtime, sampler: &SimulationSampler) -> ControlLoopContext
         vec![true; 3],
         Vec::new(),
         Vec::new(),
+        Vec::new(),
+        Vec::new(),
     )
 }
 
@@ -238,7 +240,7 @@ fn run() -> ControlLoopContext {
         let t = k as f64 * DT;
         let y = state_at(k);
         let on_sensor = k % ADCS_EVERY == 0;
-        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, on_sensor);
+        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, on_sensor).unwrap();
         if on_sensor {
             ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
         }
