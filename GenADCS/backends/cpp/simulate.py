@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
@@ -316,13 +317,15 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         runtime = _prepare(satellite, environment, dynamics)
         native_adcs = _as_cpp_adcs(satellite.adcs)
         sgp4_tle = None
+        sgp4_residual_s = 0.0
         if sgp4_source is not None:
+            epoch, sgp4_residual_s = start_epoch(state.orbit)
             sgp4_tle = _bind_sgp4(sgp4_source, state.orbit, runtime)
         times, vectors, sensor_rows = simulate_uncoupled(
             initial, mu, epoch, dt, tf, resultsformat.N, runtime,
             native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
-            getattr(satellite, "obc", None), ignore_force, sgp4_tle,
+            getattr(satellite, "obc", None), ignore_force, sgp4_tle, sgp4_residual_s,
         )
         dt = orbital.dt
     else:

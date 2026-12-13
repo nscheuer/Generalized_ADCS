@@ -213,6 +213,7 @@ class SGP4OrbitalPropagator:
         lines, residual, passes = fit_tle_lines(
             orbit.position, orbit.velocity, orbit.julian_date, value,
             self.fit_iterations, self.fit_tol_m, EARTH_MU,
+            residual_s=start_epoch(orbit)[1],
         )
         warn_if_fit_failed(residual, passes, orbit.position, self.fit_tol_m)
         self.tle = lines
@@ -359,6 +360,7 @@ def fit_tle(
     return fit_tle_lines(
         orbit.position, orbit.velocity, orbit.julian_date, float(bstar),
         fit_iterations, float(fit_tol_m), EARTH_MU,
+        residual_s=start_epoch(orbit)[1],
     )
 
 

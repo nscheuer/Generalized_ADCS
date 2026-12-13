@@ -372,12 +372,13 @@ void test_split_loop() {
   y << 1, 0, 0, 0, 0, 0, 0.1, 7.0e6, 0, 0, 0, 7500, 0;
   const auto [times, rows] = prop::integrate_uncoupled(
       y, runtime.mu, jd, 10.0, 95.0, 3, "rk4", {}, &runtime, nullptr, 1,
-      nullptr, false, &leo);
+      nullptr, false, &leo, 1e-5);
   CHECK(times.size() == 5 && times.back() == 95.0);
   for (std::size_t k = 0; k < times.size(); ++k) {
     Eigen::Vector3d r, v;
-    prop::sgp4_gcrf_tsince(leo, (jd - leo.elements.epoch_jd) * 1440.0 + times[k] / 60.0,
-                           jd + times[k] / 86400.0, r, v);
+    const double elapsed = 1e-5 + times[k];
+    prop::sgp4_gcrf_tsince(leo, (jd - leo.elements.epoch_jd) * 1440.0 + elapsed / 60.0,
+                           jd + elapsed / 86400.0, r, v);
     const auto row = static_cast<Eigen::Index>(k);
     CHECK((rows.row(row).segment<3>(7).transpose() - r).norm() < 1e-6);
     CHECK((rows.row(row).segment<3>(10).transpose() - v).norm() < 1e-9);

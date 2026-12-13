@@ -6,7 +6,7 @@
 
 use std::f64::consts::PI;
 
-use super::sgp4_orbital_propagator::{sgp4_error_message, sgp4_gcrf, sgp4_init, Sgp4Elements, Sgp4Record};
+use super::sgp4_orbital_propagator::{sgp4_error_message, sgp4_gcrf_tsince, sgp4_init, Sgp4Elements, Sgp4Record};
 
 const TWO_PI: f64 = 2.0 * PI;
 const XPDOTP: f64 = 1440.0 / TWO_PI;
@@ -439,6 +439,18 @@ pub fn fit_tle(
     fit_iterations: usize,
     fit_tol_m: f64,
 ) -> Result<TleFit, String> {
+    fit_tle_from_epoch(position, velocity, julian_date, bstar, fit_iterations, fit_tol_m, 0.0)
+}
+
+pub(crate) fn fit_tle_from_epoch(
+    position: [f64; 3],
+    velocity: [f64; 3],
+    julian_date: f64,
+    bstar: f64,
+    fit_iterations: usize,
+    fit_tol_m: f64,
+    residual_s: f64,
+) -> Result<TleFit, String> {
     let mu = TLE_EARTH_MU;
     if !bstar.is_finite() {
         return Err("bstar must be finite".into());
@@ -466,7 +478,8 @@ pub fn fit_tle(
         let mean_motion = (mu / (c[0] * c[0] * c[0])).sqrt() * 86400.0 / TWO_PI;
         let lines = format_tle(julian_date, c[2], c[3], c[1], c[4], c[5], mean_motion, bstar, 99999, 'U')?;
         let record = tle_record(&lines.0, &lines.1, true)?;
-        let (code, r, v) = sgp4_gcrf(&record, julian_date)?;
+        let tsince = (julian_date - record.elements.epoch_jd) * 1440.0 + residual_s / 60.0;
+        let (code, r, v) = sgp4_gcrf_tsince(&record, tsince, julian_date)?;
         if code != 0 {
             return Err(format!("TLE fit failed: {}", sgp4_error_message(code)));
         }
