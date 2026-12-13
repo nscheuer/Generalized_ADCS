@@ -10,7 +10,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 from .simulate import _as_cpp_adcs, simulate as _cpp_simulate
@@ -87,10 +87,9 @@ def simulate_constellation(
     if resultsformat is None:
         resultsformat = ResultsFormat()
     for sat in sat_list:
-        for attr in ("estimator", "orbit_estimator"):
-            est = getattr(getattr(sat, "adcs", None), attr, None)
-            if est is not None and est.record:
-                resultsformat = replace(resultsformat, **{name: True for name in est.record})
+        est = getattr(getattr(sat, "adcs", None), "estimator", None)
+        if est is not None and est.record:
+            resultsformat = replace(resultsformat, **{name: True for name in est.record})
 
     base_seed = int(seed)
     is_solver = type(solver).__name__ == "Solver"
@@ -133,14 +132,15 @@ def simulate_constellation(
         from .propagation._separate import recorded_rows
         sat_results: dict[str, SatelliteResult] = {}
         for i, ((sat, dyn), (times, vectors, sensor_rows)) in enumerate(zip(zip(sat_list, dyn_list), raw_results)):
+            member_format = with_orbit_record(resultsformat, sat)
             times_arr = np.asarray(times, dtype=float)
             vectors_arr = np.asarray(vectors, dtype=float)
             on_grid = recorded_rows(times_arr, dt, resultsformat.N)
             s_rows = {name: values[on_grid] for name, values in sensor_rows.items()} if sensor_rows else None
             single = (
-                record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "C")
+                record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "C")
                 if s_rows is None
-                else record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "C", s_rows)
+                else record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "C", s_rows)
             )
             sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 
@@ -156,7 +156,8 @@ def simulate_constellation(
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
         sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF
         single = _cpp_simulate(
-            sat, environment, dyn, st, solver, backend="C", resultsformat=resultsformat, seed=sat_seed,
+            sat, environment, dyn, st, solver, backend="C",
+            resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 

@@ -34,6 +34,7 @@ from GenADCS import (
     SatelliteGeometry,
     State,
     simulate,
+    simulate_constellation,
 )
 from GenADCS.backends.python.hardware import (
     ADCSMode,
@@ -232,3 +233,52 @@ def test_controller_goal_uses_the_estimated_orbit(backend: str) -> None:
         np.arccos(np.clip(np.dot(reading, true_position) / np.linalg.norm(reading) / np.linalg.norm(true_position), -1, 1))
     )
     assert angle > 0.1
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
+@pytest.mark.parametrize("mixed", [False, True], ids=["both", "one"])
+def test_constellation_orbit_fields_follow_each_receiver(backend: str, mixed: bool) -> None:
+    """Per-estimator requests stay local. Explicit fields apply to every member."""
+    members = []
+    for i, every in enumerate((2, 3)):
+        estimator = None if mixed and i else OrbitGNSS(record=("estimated_position",))
+        adcs = ADCSSubsystem(
+            N=every,
+            sensors=[GNSS(GNSS_NOISE, np.zeros(6))],
+            orbit_estimator=estimator,
+        )
+        members.append(Satellite(SatelliteGeometry(10.0, np.eye(3), []), adcs))
+    result = simulate_constellation(
+        members,
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        [_state(), _state()],
+        CoupledSolver(CoupledRK4Propagator(dt=0.25), tf=1.625, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1,
+            gnss_reading=True,
+            estimated_velocity=not mixed,
+            estimated_orbit_covariance=not mixed,
+        ),
+        seed=7,
+    )
+    for i, every in enumerate((2, 3)):
+        member = result.satellites[f"sat_{i:03d}"]
+        np.testing.assert_array_equal(member.times_s, np.arange(7) * 0.25)
+        fields = member.fields
+        if mixed and i:
+            assert not set(ALL_FIELDS).intersection(fields)
+            continue
+        reading = fields["gnss_reading"]
+        ticks = np.arange(7) % every == 0
+        assert np.isfinite(reading[ticks]).all()
+        assert np.isnan(reading[~ticks]).all()
+        np.testing.assert_array_equal(fields["estimated_position"], reading[:, :3])
+        if not mixed:
+            np.testing.assert_array_equal(fields["estimated_velocity"], reading[:, 3:])
+            covariance = fields["estimated_orbit_covariance"]
+            assert np.isnan(covariance[~ticks]).all()
+            np.testing.assert_allclose(
+                covariance[ticks], np.tile(GNSS_NOISE.ravel(), (ticks.sum(), 1))
+            )

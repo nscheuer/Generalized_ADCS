@@ -14,6 +14,7 @@ from GenADCS.backends.shared.validation import validate_simulation_config
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
+from .hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_RECORD_WIDTH
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
     expected_reading_width,
@@ -55,6 +56,26 @@ def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
     steps = np.rint(times_s / dt).astype(np.int64)
     whole = np.abs(times_s - steps * dt) <= 1e-12 * np.maximum(1.0, np.abs(times_s))
     return np.flatnonzero(whole & (steps % every == 0))
+
+
+def _record_orbit_estimates(
+    sensor_rows: dict[str, np.ndarray],
+    resultsformat: ResultsFormat,
+    estimates: np.ndarray,
+    ticks: np.ndarray,
+) -> None:
+    """Sample the trailing orbit-estimate columns on this member's sensor ticks."""
+    start = estimates.shape[1] - ORBIT_RECORD_WIDTH
+    valid = (ticks >= 0) & (ticks < estimates.shape[0])
+    for name, first, last in (
+        ("estimated_position", 0, 3),
+        ("estimated_velocity", 3, 6),
+        ("estimated_orbit_covariance", 6, ORBIT_RECORD_WIDTH),
+    ):
+        if getattr(resultsformat, name):
+            values = np.full((len(ticks), last - first), np.nan)
+            values[valid] = estimates[ticks[valid], start + first : start + last]
+            sensor_rows[name] = values
 
 
 def simulate(
@@ -266,7 +287,9 @@ def simulate(
             # column 43, so the propagators store it after them.
             cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
             cov_stop = cov_start + satellite.adcs.estimator.covariance.size
-        expected_stop = estimates.shape[1] - (42 if orbit_estimator is not None else 0)
+        expected_stop = estimates.shape[1] - (
+            ORBIT_RECORD_WIDTH if orbit_estimator is not None else 0
+        )
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
@@ -308,24 +331,7 @@ def simulate(
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
     if orbit_estimator is not None:
-        estimates = integration[4]
-        orbit_start = estimates.shape[1] - 42
-        for name, start, stop in (
-            ("estimated_position", orbit_start, orbit_start + 3),
-            ("estimated_velocity", orbit_start + 3, orbit_start + 6),
-            ("estimated_orbit_covariance", orbit_start + 6, orbit_start + 42),
-        ):
-            if not getattr(resultsformat, name, False):
-                continue
-            values = np.full((len(times_s), stop - start), np.nan)
-            for row, time in enumerate(times_s):
-                tick = round(time / (dt * sensor_every))
-                if (
-                    tick < estimates.shape[0]
-                    and abs(time - tick * dt * sensor_every) < 1e-9
-                ):
-                    values[row] = estimates[tick, start:stop]
-            sensor_rows[name] = values
+        _record_orbit_estimates(sensor_rows, resultsformat, integration[4], ticks)
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
         if satellite.obc is None or satellite.obc.state_machine is None:

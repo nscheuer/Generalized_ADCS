@@ -84,7 +84,10 @@ readings, OBC conditions (eclipse, ground station) and the recorded
 `estimated_position` (3), `estimated_velocity` (3) and
 `estimated_orbit_covariance` (36, row-major) are recorded at sensor ticks and
 NaN before the first estimate. The `record` argument of an estimator turns
-them on, like the attitude estimators. Each estimator also has
+them on, like the attitude estimators. In a constellation the orbit estimator's
+`record` applies only to its own satellite. A field selected on `ResultsFormat`
+applies to every member and requires an orbit estimator on each one. Samples
+between a member's sensor ticks contain NaN. Each estimator also has
 `prepare()` and `update(estimate, measurements, measurement_noises, dt,
 julian_date)` for use outside `simulate()`, and an `OrbitEstimate` has
 `to_dict()` with `position`, `velocity`, `covariance` and `julian_date`.

@@ -12,6 +12,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 from .config import DynamicsConfig
@@ -44,7 +45,6 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     orbit_tick,
     prepare_orbit_runtime,
 )
-from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
@@ -55,7 +55,7 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
-from .simulate import recorded_rows
+from .simulate import _record_orbit_estimates, recorded_rows
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -645,10 +645,13 @@ def simulate_constellation(
         if getattr(resultsformat, "adcs_goal", False):
             sensor_rows["adcs_goal"] = sm_traces[i][on_grid, 2:3].astype(np.float64)
 
+        member_format = with_orbit_record(resultsformat, sat)
+        if getattr(sat.adcs, "orbit_estimator", None) is not None:
+            _record_orbit_estimates(sensor_rows, member_format, estimates_all[i], ticks)
         single = record_samples(
             times_out,
             outputs[i][on_grid],
-            resultsformat,
+            member_format,
             sat,
             environment,
             dyn,
