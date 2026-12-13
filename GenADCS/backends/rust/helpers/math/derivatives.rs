@@ -62,11 +62,15 @@ pub fn rotated_vector_quaternion_jacobian_native(q: [f64; 4], v: [f64; 3]) -> [[
     })
 }
 
-/// Convert an attitude quaternion `[w, x, y, z]` to ZYX (3-2-1) Euler angles `[roll, pitch, yaw]`.
+/// Convert a unit body-from-inertial attitude quaternion `[w, x, y, z]` to ZYX (3-2-1) Euler
+/// angles `[roll, pitch, yaw]` of the body frame relative to the inertial frame:
+/// `C_body<-inertial = R1(roll) R2(pitch) R3(yaw)`.
+///
+/// Pitch lies in `[-pi/2, pi/2]`; at pitch `= +-pi/2` roll and yaw are not separately defined.
 pub fn quaternion_to_euler321_native([w, x, y, z]: [f64; 4]) -> [f64; 3] {
     [
-        f64::atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y)),
-        (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin(),
-        f64::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)),
+        f64::atan2(2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)),
+        (-2.0 * (w * y + z * x)).clamp(-1.0, 1.0).asin(),
+        f64::atan2(2.0 * (x * y - w * z), 1.0 - 2.0 * (y * y + z * z)),
     ]
 }

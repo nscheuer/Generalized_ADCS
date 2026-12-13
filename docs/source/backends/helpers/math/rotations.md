@@ -10,6 +10,16 @@ $$
 \mathbf{r}' = \mathbf{r} + 2w(\mathbf{v} \times \mathbf{r}) + 2\,\mathbf{v} \times (\mathbf{v} \times \mathbf{r}).
 $$
 
+:::{note}
+**Sign conventions of the attitude parameters.**
+
+- The stored attitude quaternion is body-from-inertial (`q_body_from_gcrf`), Hamilton, scalar first: with $\mathbf{r}$ the inertial components of a vector, $\mathbf{r}'$ above are its body components, and `quaternion_to_dcm(q)` is the inertial-to-body matrix.
+- `MRPPlot` and the `MRPFeedbackLinearized` controller use $\boldsymbol{\sigma} = -\mathrm{MRP}(\mathbf{q})$. This is the MRP of the body relative to the inertial frame, $\boldsymbol{\sigma} = \mathbf{e}\tan(\Phi/4)$, the same quantity as `sigma_BN` in [Basilisk](https://avslab.github.io/basilisk/Support/Developer/CodingGuidlines.html); it satisfies $\dot{\boldsymbol{\sigma}} = \tfrac{1}{4} B(\boldsymbol{\sigma})\,\boldsymbol{\omega}$. `RodriguezPlot` likewise plots $-\mathbf{v}/w$.
+- The library conversions `quaternion_to_mrp` / `Modified_Rodriguez_Parameters.from_quaternion` and `quaternion_to_rodrigues` return the parameters of the stored quaternion itself, $\mathbf{v}/(1+w)$ and $\mathbf{v}/w$. These have the opposite sign: they are the parameters of the inverse attitude (inertial relative to body).
+- The library conversions are self-consistent: `mrp_to_quaternion(quaternion_to_mrp(q))` and `rodrigues_to_quaternion(quaternion_to_rodrigues(q))` return `q` (up to the overall sign of the quaternion).
+- `quaternion_to_euler321` and `EulerAnglePlot` return the 3-2-1 angles of the body relative to the inertial frame ([derivatives](derivatives.md)).
+:::
+
 ## API Reference
 
 ::::{tab-set}

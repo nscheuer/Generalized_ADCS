@@ -1,14 +1,18 @@
 """Numerical and field parity for SatellitePanel across backends."""
 
 
+import math
 from typing import Any
+
+# Extrinsic XYZ Euler angles (roll, pitch, yaw) in radians, not a normal vector.
+EULER_ANGLES = (math.pi / 6, 0.0, math.pi / 2)
 
 
 def test_panel_fields_match_pairwise(geometry_backends: Any) -> None:
     results: dict[str, Any] = {
         name: api.SatellitePanel(
             position=(1.0, -2.0, 3.5),
-            orientation=(0.0, 0.6, 0.8),
+            orientation=EULER_ANGLES,
             dimensions=(2.5, 1.25),
             eta_s=0.15,
             eta_d=0.25,
