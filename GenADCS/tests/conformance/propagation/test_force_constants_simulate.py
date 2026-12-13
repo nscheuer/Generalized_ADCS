@@ -19,7 +19,7 @@ constants. Nothing is read from GenADCS, so a wrong constant in any backend's
   ``a = -(S / c) (au / d)^2 (A / m) (|s_x| + |s_y| + |s_z|) s`` with ``s`` the
   unit vector to the Sun at distance ``d``, ``S = 1361 W/m^2`` (IAU 2015
   Resolution B3), ``c = 299792458 m/s`` and ``au = 149597870700 m``. The Sun's
-  position is read from DE421 with jplephem, not through GenADCS.
+  position is tabulated from DE421 using jplephem.
 
 Sources and the values copied from them are listed in
 ``tests/conformance/environment/test_physical_constants.py``.
@@ -30,7 +30,7 @@ kept with that finding.
 """
 
 import math
-from functools import lru_cache
+from functools import cache
 
 import numpy as np
 import pytest
@@ -38,10 +38,10 @@ from numpy.polynomial import legendre
 from scipy.integrate import solve_ivp
 
 from GenADCS import (
+    DE421,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
@@ -99,8 +99,20 @@ TOLERANCE = {"J2": 1e-8, "J3": 1e-6, "J4": 1e-6, "J5": 1e-6, "J6": 1e-6, "srp": 
 FLOOR_M = 2e-8
 
 
-def _sun_positions() -> np.ndarray:
-    """Geocentric Sun at 0, 300 and 600 s [m], from DE421 through jplephem."""
+# Geocentric Sun [m] at 0, 300, 600 s from UTC JD 2461000.5.
+# jplephem 2.24 on de421.bsp at TDB = UTC + 69.184 s + the two
+# periodic terms below. Keep the arc test independent of jplephem.
+SUN_POSITIONS_M = np.array(
+    [
+        (-77081974688.484, -115708519915.241, -50157599770.741),
+        (-77074201095.462, -115712766227.907, -50159440563.938),
+        (-77066427216.263, -115717012110.392, -50161281170.408),
+    ]
+)
+
+
+def test_sun_table_matches_jplephem() -> None:
+    """Regenerate the independent solar positions when jplephem is installed."""
     spk = pytest.importorskip("jplephem.spk")
     kernel = spk.SPK.open(str(DE421._packaged_ephemeris_path()))
     try:
@@ -116,7 +128,7 @@ def _sun_positions() -> np.ndarray:
                 EPOCH_UTC_JD, fraction
             )
             rows.append(1e3 * (sun - earth))
-        return np.array(rows)
+        np.testing.assert_allclose(rows, SUN_POSITIONS_M, rtol=0.0, atol=2e-3)
     finally:
         kernel.close()
 
@@ -134,10 +146,9 @@ def _zonal_acceleration(degree: int, position: np.ndarray) -> np.ndarray:
     return scale * (dp * grad_u / r ** (degree + 1) - (degree + 1) * p * position / r ** (degree + 3))
 
 
-@lru_cache(maxsize=None)
+@cache
 def _reference(force: str) -> np.ndarray:
     """Positions at ``TIMES`` from the independent integration."""
-    sun = _sun_positions() if force == "srp" else None
 
     def acceleration(time_s: float, position: np.ndarray) -> np.ndarray:
         total = -GM_EARTH * position / np.linalg.norm(position) ** 3
@@ -150,7 +161,7 @@ def _reference(force: str) -> np.ndarray:
             weights = np.array(
                 [0.5 * (x - 1.0) * (x - 2.0), -x * (x - 2.0), 0.5 * x * (x - 1.0)]
             )
-            to_sun = weights @ sun - position
+            to_sun = weights @ SUN_POSITIONS_M - position
             distance = float(np.linalg.norm(to_sun))
             s = to_sun / distance
             pressure = SOLAR_IRRADIANCE / SPEED_OF_LIGHT * (AU / distance) ** 2
@@ -188,7 +199,7 @@ def _cube() -> list[SatellitePanel]:
     ]
 
 
-@lru_cache(maxsize=None)
+@cache
 def _simulated(force: str, backend: str) -> np.ndarray:
     environment = Environment(planetary_body=Earth(), ephemeris=DE421())
     geometry = SatelliteGeometry(

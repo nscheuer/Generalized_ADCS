@@ -24,7 +24,7 @@ to that run's own recorded state, so no backend is the reference for another.
   recorded goal attitude turns.
 """
 
-from functools import lru_cache
+from functools import cache
 from typing import Any
 
 import numpy as np
@@ -42,8 +42,8 @@ from GenADCS import (
     KeplerianOrbitalPropagator,
     OrbitalSolver,
     OrbitalState,
-    RK4AttitudePropagator,
     ResultsFormat,
+    RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
     Solver,
@@ -145,7 +145,7 @@ def _case(name: str) -> tuple[Any, Any, np.ndarray, tuple, tuple]:
     )
 
 
-@lru_cache(maxsize=None)
+@cache
 def _run(case: str, solver_name: str, backend: str) -> dict[str, np.ndarray]:
     goal, feedback, attitude, rate, momenta = _case(case)
     wheels = [
@@ -250,7 +250,7 @@ def test_reference_torque_follows_the_quaternion_pd_law(
     momentum = rate @ INERTIA.T + fields["satellite_wheel_momenta"] @ WHEEL_AXES
     expected = -error @ KP.T - (rate - goal_rate) @ KD.T + np.cross(rate, momentum)
     torque = fields["reference_torque"]
-    assert torque.shape == (int(round(TF / DT)) + 1, 3)
+    assert torque.shape == (round(TF / DT) + 1, 3)
     # The law is far above the tolerance on every axis, and so is the
     # gyroscopic term where the body turns with momentum in the wheels.
     assert np.abs(expected).max(axis=0).min() > 1e-5
@@ -311,15 +311,86 @@ def test_single_axis_rate_error_shrinks_by_the_closed_form_factor(
     assert abs(rate[-1, 2] - AXIS_RATE_GOAL) < 1e-6
 
 
-def _target_inertial(times_s: np.ndarray) -> np.ndarray:
-    """Target position in GCRS [m] from Skyfield, with UT1 = UTC."""
+# Kourou in GCRS, 5.2° N, 52.8° W, 300 m above WGS84. Skyfield 1.55
+# at UTC JD 2461000.5 + t/86400 with UT1 = UTC and no polar motion.
+# Keep every 0.5 s sample so CI tests the full pass without Skyfield.
+TARGET_TIMES_S = np.arange(0.0, 30.5, 0.5)
+TARGET_GCRS_M = np.array(
+    [
+        (6304836.418, 787117.635, 558318.794),
+        (6304807.715, 787347.468, 558318.858),
+        (6304779.006, 787577.282, 558318.923),
+        (6304750.286, 787807.113, 558318.988),
+        (6304721.560, 788036.925, 558319.052),
+        (6304692.823, 788266.754, 558319.117),
+        (6304664.080, 788496.564, 558319.182),
+        (6304635.327, 788726.391, 558319.247),
+        (6304606.565, 788956.217, 558319.311),
+        (6304577.797, 789186.024, 558319.376),
+        (6304549.019, 789415.848, 558319.441),
+        (6304520.234, 789645.652, 558319.506),
+        (6304491.439, 789875.474, 558319.571),
+        (6304462.637, 790105.276, 558319.636),
+        (6304433.825, 790335.096, 558319.700),
+        (6304405.005, 790564.915, 558319.765),
+        (6304376.178, 790794.714, 558319.830),
+        (6304347.341, 791024.530, 558319.895),
+        (6304318.498, 791254.327, 558319.960),
+        (6304289.644, 791484.142, 558320.025),
+        (6304260.783, 791713.937, 558320.090),
+        (6304231.913, 791943.749, 558320.155),
+        (6304203.036, 792173.542, 558320.221),
+        (6304174.148, 792403.352, 558320.286),
+        (6304145.252, 792633.162, 558320.351),
+        (6304116.351, 792862.951, 558320.416),
+        (6304087.438, 793092.758, 558320.481),
+        (6304058.519, 793322.546, 558320.546),
+        (6304029.590, 793552.351, 558320.611),
+        (6304000.654, 793782.136, 558320.677),
+        (6303971.708, 794011.939, 558320.742),
+        (6303942.754, 794241.741, 558320.807),
+        (6303913.793, 794471.524, 558320.873),
+        (6303884.822, 794701.323, 558320.938),
+        (6303855.844, 794931.103, 558321.003),
+        (6303826.856, 795160.901, 558321.069),
+        (6303797.862, 795390.679, 558321.134),
+        (6303768.857, 795620.475, 558321.199),
+        (6303739.844, 795850.269, 558321.265),
+        (6303710.825, 796080.044, 558321.330),
+        (6303681.795, 796309.836, 558321.396),
+        (6303652.759, 796539.609, 558321.461),
+        (6303623.712, 796769.399, 558321.527),
+        (6303594.659, 796999.170, 558321.592),
+        (6303565.596, 797228.958, 558321.658),
+        (6303536.524, 797458.745, 558321.723),
+        (6303507.446, 797688.513, 558321.789),
+        (6303478.358, 797918.298, 558321.854),
+        (6303449.263, 798148.063, 558321.920),
+        (6303420.158, 798377.846, 558321.986),
+        (6303391.046, 798607.609, 558322.051),
+        (6303361.924, 798837.390, 558322.117),
+        (6303332.794, 799067.169, 558322.183),
+        (6303303.657, 799296.929, 558322.249),
+        (6303274.510, 799526.707, 558322.314),
+        (6303245.356, 799756.465, 558322.380),
+        (6303216.192, 799986.240, 558322.446),
+        (6303187.022, 800215.996, 558322.512),
+        (6303157.842, 800445.769, 558322.578),
+        (6303128.655, 800675.523, 558322.643),
+        (6303099.457, 800905.294, 558322.709),
+    ]
+)
+
+
+def test_target_table_matches_skyfield() -> None:
+    """Regenerate the independent target positions when Skyfield is installed."""
     api = pytest.importorskip("skyfield.api")
     timescale = api.load.timescale(builtin=True)
     target = api.wgs84.latlon(
         TARGET_LAT_DEG, TARGET_LON_DEG, elevation_m=1e3 * TARGET_ALT_KM
     )
-    time = timescale.ut1_jd(EPOCH_UTC_JD + times_s / 86400.0)
-    return target.at(time).position.m.T
+    time = timescale.ut1_jd(EPOCH_UTC_JD + TARGET_TIMES_S / 86400.0)
+    np.testing.assert_allclose(target.at(time).position.m.T, TARGET_GCRS_M, rtol=0.0, atol=2e-3)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -330,7 +401,8 @@ def test_coordinate_goal_points_body_z_at_the_target(solver_name: str, backend: 
     frames = _dcm(fields["goal_attitude"])
     x_axis, z_axis = frames[:, 0, :], frames[:, 2, :]
 
-    line_of_sight = _target_inertial(fields["times_s"]) - position
+    np.testing.assert_allclose(fields["times_s"], TARGET_TIMES_S, rtol=0.0, atol=1e-9)
+    line_of_sight = TARGET_GCRS_M - position
     line_of_sight /= np.linalg.norm(line_of_sight, axis=1, keepdims=True)
     angle = np.linalg.norm(np.cross(z_axis, line_of_sight), axis=1)
     assert np.all(np.sum(z_axis * line_of_sight, axis=1) > 0.0)
