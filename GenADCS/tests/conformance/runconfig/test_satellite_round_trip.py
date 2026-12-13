@@ -247,6 +247,28 @@ def test_every_hardware_object_round_trips(api, target) -> None:
         assert satellite_codec._differences(rebuilt, twice, name) == []
 
 
+def test_coarse_sun_sensors_keep_bias_model_and_enabled_state(api) -> None:
+    bias = _module(api, "bias").RandomWalkBias(3e-6, 0.03)
+    axis = np.array([1.0, 0.0, 0.0])
+    sensors = [api.sensors.CoarseSunSensor(
+        ZERO, IDENTITY, IDENTITY, axis, 0.3, 1.0, 9e-8, bias, np.pi / 2, estimate_bias=True
+    )]
+    if hasattr(api.sensors, "CoarseSunSensorPair"):
+        sensors.append(api.sensors.CoarseSunSensorPair(
+            ZERO, IDENTITY, IDENTITY, axis, (0.3, 0.2), 9e-8, bias, estimate_bias=True
+        ))
+    for sensor in sensors:
+        sensor.enabled = False
+    sat = api.hardware.Satellite(geometry(api), api.hardware.ADCSSubsystem(sensors=sensors))
+    restored = satellite_codec.satellite_from_json(satellite_codec.satellite_to_json(sat))
+    for original, sensor in zip(sensors, restored.adcs.sensors, strict=True):
+        assert type(sensor) is type(original)
+        assert not sensor.enabled and sensor.estimate_bias
+        np.testing.assert_array_equal(sensor.sensitivity, original.sensitivity)
+        np.testing.assert_array_equal(sensor.bias_model.std_bias, [3e-6])
+        assert sensor.bias == 0.03
+
+
 def test_unlimited_gyro_saturation_round_trips_through_standard_json(api) -> None:
     gyro = api.sensors.Gyroscope(ZERO, IDENTITY, IDENTITY, np.inf, np.eye(3), ZERO)
     adcs = api.hardware.ADCSSubsystem(sensors=[gyro])

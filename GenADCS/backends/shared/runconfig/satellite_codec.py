@@ -130,8 +130,8 @@ def _sensor_bias(sensor):
 # A sensor is built from its bias model; ``bias`` (the current value, which a
 # Monte Carlo run may have changed), ``enabled`` and the C++ ``seed`` are set
 # afterwards.
-for _name in ("Gyroscope", "Magnetometer", "Accelerometer", "CoarseSunSensor", "FineSunSensor",
-              "FineEarthSensor", "GNSS", "AutonomousStarTracker"):
+for _name in ("Gyroscope", "Magnetometer", "Accelerometer", "CoarseSunSensor",
+              "CoarseSunSensorPair", "FineSunSensor", "FineEarthSensor", "GNSS", "AutonomousStarTracker"):
     _OVERRIDES[_name] = {"rename": {"bias": _sensor_bias},
                          "extra": [("current_bias", "bias"), "enabled", "seed"]}
 
