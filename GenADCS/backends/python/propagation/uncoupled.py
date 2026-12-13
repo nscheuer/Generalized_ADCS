@@ -191,6 +191,16 @@ def _init_uncoupled_step0(
         )
         if entered_obc_0 < 0:
             entered_obc_0 = init_state
+        # The OBC's masks go on before the ADCS state machine steps, so the
+        # ADCS mode masks applied below take precedence (as in C++ and Rust).
+        if entered_obc_0 >= 0:
+            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
+        if fired_tc_0 >= 0:
+            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
         if cm >= 0:
             pending_cmd_mode = cm
         if cg >= 0:
@@ -208,15 +218,6 @@ def _init_uncoupled_step0(
             apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
-    if obc_every > 0:
-        if entered_obc_0 >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
-        if fired_tc_0 >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
     sync_actuator_enable(
         rw_enabled,
         mtq_enabled,
@@ -566,6 +567,18 @@ def _simulate_uncoupled_loop(
                 sun_z,
                 est_valid,
             )
+            # OBC masks before the ADCS state machine steps, so the ADCS mode
+            # masks take precedence (as in C++ and Rust).
+            if entered_obc >= 0:
+                apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
+                apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
+                apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
+                hw_changed = True
+            if fired_tc >= 0:
+                apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
+                apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
+                apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
+                hw_changed = True
             if cm >= 0:
                 pending_cmd_mode = cm
             if cg >= 0:
@@ -586,16 +599,6 @@ def _simulate_uncoupled_loop(
                 apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
                 apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
                 hw_changed = True
-        if entered_obc >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
-            hw_changed = True
-        if fired_tc >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
-            hw_changed = True
         if hw_changed:
             sync_actuator_enable(
                 rw_enabled,
