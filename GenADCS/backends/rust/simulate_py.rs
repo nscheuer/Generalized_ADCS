@@ -271,7 +271,9 @@ pub fn simulate(
             ));
         }
         // SGP4: fit or reuse the propagator's TLE (B* from a drag force or
-        // torque if any) before the native loop; only the TLE lines cross over.
+        // torque if any) before the native loop. Keep the signed seconds lost
+        // to Julian date rounding separate from the simulation clock.
+        let mut sgp4_residual_s = 0.0_f64;
         let sgp4_tle: PyObject = if orbital_type == "SGP4OrbitalPropagator" {
             let has_drag = prepared.getattr("drag_force")?.is_true()?
                 || prepared.getattr("drag_torque")?.is_true()?;
@@ -287,6 +289,11 @@ pub fn simulate(
             } else {
                 py.None()
             };
+            let (_, residual_s): (f64, f64) = py
+                .import("GenADCS.backends.shared._sgp4_time")?
+                .call_method1("start_epoch", (initial_orbit,))?
+                .extract()?;
+            sgp4_residual_s = residual_s;
             orbital_propagator.call_method1("bind", (initial_orbit, bstar))?;
             let lines: (String, String) = orbital_propagator.getattr("tle")?.extract()?;
             lines.into_py(py)
@@ -348,6 +355,7 @@ pub fn simulate(
                 mu.into_py(py),
                 ignore_thruster_force.into_py(py),
                 sgp4_tle,
+                sgp4_residual_s.into_py(py),
             ],
         );
         let res = coupled_mod.getattr("simulate_uncoupled")?.call1(args)?;

@@ -172,6 +172,51 @@ def test_thrusters_follow_the_split_solver_opt_in(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("shift", [1e-5, 3e-5])
+def test_simulate_resumes_a_stepped_sgp4_orbit(backend: str, shift: float) -> None:
+    # The two shifts round down and up at this Julian date. The time axis
+    # restarts at zero, but the TLE must keep the full time since its epoch.
+    state, satellite = _setup()
+    env, dyn = Environment(), DynamicsConfig()
+    previous = SGP4OrbitalPropagator(shift, (LINE1, LINE2)).step(state, env, dyn)
+    result = simulate(
+        satellite, env, dyn, previous,
+        _solver(RK4AttitudePropagator(0.5), dt=0.5, tf=1.0),
+        backend=backend, resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True),
+    ).satellites["sat_000"]
+    np.testing.assert_array_equal(result.times_s, [0.0, 0.5, 1.0])
+    pos, vel = result.satellite_position, result.satellite_velocity
+    np.testing.assert_allclose(pos[0], previous.orbit.position, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(vel[0], previous.orbit.velocity, rtol=0, atol=1e-9)
+    # Displacements from epoch in TEME, sgp4 2.27 Satrec.sgp4_tsince.
+    # Allow for the small rotation into GCRF over the one-second run.
+    expected = (
+        [0.074658118, 3732.980965098, 7465.889205835] if shift == 1e-5
+        else [0.223974322, 3733.130281398, 7466.038522194]
+    )
+    epoch = OrbitalState.from_tle(LINE1, LINE2)
+    np.testing.assert_allclose(np.linalg.norm(pos - epoch.position, axis=1), expected, rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+def test_fit_uses_the_stepped_epoch(backend: str) -> None:
+    from importlib import import_module
+
+    cls = import_module(f"GenADCS.backends.{backend}.propagation").SGP4OrbitalPropagator
+    state, _ = _setup()
+    if backend == "rust":
+        from GenADCS.backends.rust.state import State as RustState
+
+        state = RustState.from_python(state)
+    env, dyn = Environment(), DynamicsConfig()
+    previous = cls(1e-5, (LINE1, LINE2)).step(state, env, dyn)
+    fitted = cls(0.5, bstar=0.0)
+    _, rows = fitted.integrate(previous, env, dyn, 0.0)
+    distance = np.linalg.norm(rows[0, 7:10] - previous.orbit.position)
+    assert fitted.fit_residual_m == pytest.approx(distance, rel=0, abs=1e-6)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_sgp4_error_mid_run_raises(backend: str) -> None:
     # SGP4-VER case 29141 decays (SGP4 error 6) between 220 and 440 minutes.
     line1, line2, rows = TEME_CASES[9]

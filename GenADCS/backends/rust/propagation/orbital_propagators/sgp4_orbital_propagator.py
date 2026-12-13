@@ -37,7 +37,9 @@ def fit_tle(orbit, bstar=0.0, fit_iterations=20, fit_tol_m=20.0):
     lines, residual, passes = _fit_tle(
         np.asarray(orbit.position, dtype=float).tolist(),
         np.asarray(orbit.velocity, dtype=float).tolist(),
-        float(orbit.julian_date), float(bstar), fit_iterations, float(fit_tol_m))
+        float(orbit.julian_date), float(bstar), fit_iterations, float(fit_tol_m),
+        start_epoch(orbit)[1],
+    )
     return tuple(lines), float(residual), int(passes)
 
 

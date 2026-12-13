@@ -12,7 +12,7 @@ import warnings
 import numpy as np
 from numba import njit
 
-from ._sgp4_kernel import TWOPI, sgp4_gcrf, sgp4_init
+from ._sgp4_kernel import TWOPI, sgp4_gcrf_tsince, sgp4_init
 
 #: Standard Earth gravitational parameter, m^3/s^2 (as ``OrbitalState`` uses).
 EARTH_MU = 3.986004418e14
@@ -377,6 +377,7 @@ def fit_tle_lines(
     mu: float = EARTH_MU,
     satellite_number: int = 99999,
     classification: str = "U",
+    residual_s: float = 0.0,
 ) -> tuple[tuple[str, str], float, int]:
     """Fit SGP4 mean elements to a GCRF state at its epoch (0.2.2 ``_fit_tle``).
 
@@ -401,8 +402,9 @@ def fit_tle_lines(
     best_lines, best_residual, best_pass = None, math.inf, 0
     for k in range(1, int(fit_iterations) + 1):
         lines = _lines_from_mean(mean, julian_date, mu, bstar, satellite_number, classification)
-        record, _ = tle_record(*lines)
-        err, r, v = sgp4_gcrf(record, julian_date)
+        record, epoch = tle_record(*lines)
+        tsince = (julian_date - epoch) * 1440.0 + residual_s / 60.0
+        err, r, v = sgp4_gcrf_tsince(record, tsince, julian_date)
         if err != 0:
             from ._sgp4_kernel import error_message
 

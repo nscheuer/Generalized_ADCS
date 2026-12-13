@@ -72,7 +72,7 @@ SeparateTrajectory integrate_uncoupled(
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler, int sensor_every,
     ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
-    const Sgp4Record *sgp4) {
+    const Sgp4Record *sgp4, double sgp4_residual_s) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   const bool rk4 = mode == "rk4";
@@ -127,7 +127,7 @@ SeparateTrajectory integrate_uncoupled(
           from.segment<3>(7), from.segment<3>(10), mu, h, next_velocity);
     }
     Eigen::Vector3d next_position;
-    const double t = elapsed + h;
+    const double t = sgp4_residual_s + elapsed + h;
     throw_if_sgp4_error(sgp4_gcrf_tsince(*sgp4, sgp4_offset + t / 60.0,
                                          initial_julian_date + t / 86400.0,
                                          next_position, next_velocity));
@@ -346,7 +346,7 @@ SeparateSimulation simulate_uncoupled(
     const std::string &attitude_mode,
     bool progress, std::size_t chunk_steps,
     ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
-    const Sgp4Record *sgp4) {
+    const Sgp4Record *sgp4, double sgp4_residual_s) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid separate simulation time or sampling interval");
@@ -382,7 +382,7 @@ SeparateSimulation simulate_uncoupled(
   };
   auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf,
       record_every, attitude_mode, update, &runtime, &sampler, sensor_every,
-      ctrl_ctx, ignore_thruster_force, sgp4);
+      ctrl_ctx, ignore_thruster_force, sgp4, sgp4_residual_s);
   if (progress) std::cerr << '\n';
   if (ctrl_ctx && ctrl_ctx->active) {
     for (auto &[k, v] : ctrl_ctx->output) {
