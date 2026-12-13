@@ -228,3 +228,27 @@ fn test_qpg_controller_step_matches_hand_solution() {
         assert!(u[2].abs() <= 1e-10, "{u:?}");
     }
 }
+
+#[test]
+fn test_qpg_singular_projection() {
+    let spin = [0.01_f64, 0.02, 0.03];
+    let norm = spin.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let empty = DMatrix::zeros(3, 0);
+    let mut axis = DMatrix::from_column_slice(3, 1, &spin) / norm;
+    let (wheel, _) = allocate_qpg(
+        [1e-7, 0., 0.], &axis, &empty, [0.; 3], &[0.01], &[], spin, -1.,
+    );
+    assert_eq!(wheel[0], 0.);
+    // The coil axis is transverse but its torque is parallel to the spin.
+    axis = DMatrix::from_column_slice(3, 1, &[1., 0., 0.]);
+    let (_, coil) = allocate_qpg(
+        [0., 1e-9, -1e-9], &empty, &axis, [0., 3e-5, -2e-5],
+        &[], &[1.], [0., 0.02, 0.03], -1.,
+    );
+    assert_eq!(coil[0], 0.);
+    axis[(1, 0)] = 1e-10;
+    let (small, _) = allocate_qpg(
+        [0., 4e-13, 0.], &axis, &empty, [0.; 3], &[0.01], &[], [1., 0., 0.], -1.,
+    );
+    assert!((small[0] - 0.004).abs() < 1e-12);
+}

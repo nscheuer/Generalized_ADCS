@@ -244,5 +244,27 @@ int main() {
     }
   }
 
+  // The singular projection removes a parallel wheel and a parallel
+  // magnetic torque, while leaving a small transverse component usable.
+  {
+    const Eigen::Vector3d spin(0.01, 0.02, 0.03);
+    Eigen::MatrixXd axis(3, 1);
+    axis.col(0) = spin.normalized();
+    const Eigen::VectorXd limit = Eigen::VectorXd::Constant(1, 0.01);
+    const auto wheel = allocate_qpg(Eigen::Vector3d(1e-7, 0, 0), axis, no_mtq,
+                                    no_b, limit, no_max, spin, -1.0);
+    CHECK(wheel.first[0] == 0.0);
+    axis.col(0) = Eigen::Vector3d::UnitX();
+    const auto coil = allocate_qpg(
+        Eigen::Vector3d(0, 1e-9, -1e-9), no_mtq, axis,
+        Eigen::Vector3d(0, 3e-5, -2e-5), no_max, Eigen::VectorXd::Ones(1),
+        Eigen::Vector3d(0, 0.02, 0.03), -1.0);
+    CHECK(coil.second[0] == 0.0);
+    axis(1, 0) = 1e-10;
+    const auto small = allocate_qpg(Eigen::Vector3d(0, 4e-13, 0), axis, no_mtq,
+                                    no_b, limit, no_max, Eigen::Vector3d::UnitX(), -1.0);
+    CHECK(std::abs(small.first[0] - 0.004) < 1e-12);
+  }
+
   return 0;
 }

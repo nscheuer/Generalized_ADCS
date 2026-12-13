@@ -49,7 +49,8 @@ def allocate_qpg(
             for j in range(3):
                 w[i, j] += gamma * omega[i] * omega[j] / om2
     return allocate_weighted_qp(
-        w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole
+        w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole,
+        om2 >= 1e-12 and gamma == -1.0,
     )
 
 

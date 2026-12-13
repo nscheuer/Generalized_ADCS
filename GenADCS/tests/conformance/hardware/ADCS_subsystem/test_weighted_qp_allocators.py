@@ -221,3 +221,54 @@ def test_weighted_qp_allocators_reject_mismatched_sizes_conformance(
     for (a_rw, a_mtq, rw, mtq), arg in cases:
         with pytest.raises(ValueError, match=arg):
             allocate(tau, a_rw, a_mtq, _B, rw, mtq, *extra)
+
+
+def test_qpg_singular_projection_ignores_parallel_torque(adcs_api: Any) -> None:
+    allocate = _alloc_module(adcs_api).allocate_qpg
+    omega = np.array([0.01, 0.02, 0.03])
+    wheel = (omega / np.linalg.norm(omega)).reshape(3, 1)
+    empty = np.empty((3, 0))
+    for sign in (1.0, -1.0):
+        u, _ = allocate(
+            np.array([1e-7, 0.0, 0.0]), sign * wheel, empty, np.zeros(3),
+            np.array([0.01]), np.empty(0), omega, -1.0,
+        )
+        assert u[0] == 0.0
+
+    # x cross (0, 3, -2) is parallel to (0, 2, 3), so this coil is also null.
+    x = np.array([1.0, 0.0, 0.0])
+    _, m = allocate(
+        np.array([0.0, 1e-9, -1e-9]), empty, x[:, None], np.array([0.0, 3e-5, -2e-5]),
+        np.empty(0), np.ones(1), np.array([0.0, 0.02, 0.03]), -1.0,
+    )
+    assert m[0] == 0.0
+
+    # A parallel request has no weighted component, even at large scale.
+    u, _ = allocate(
+        1e7 * omega, np.eye(3), empty, np.zeros(3), np.ones(3), np.empty(0), omega, -1.0,
+    )
+    np.testing.assert_array_equal(u, np.zeros(3))
+
+
+def test_qpg_singular_projection_keeps_transverse_authority(adcs_api: Any) -> None:
+    allocate = _alloc_module(adcs_api).allocate_qpg
+    x = np.array([1.0, 0.0, 0.0])
+    empty = np.empty((3, 0))
+    # A 1e-10 transverse component provides 4e-13 N m at 0.004 N m.
+    u, _ = allocate(
+        np.array([0.0, 4e-13, 0.0]), np.array([[1.0], [1e-10], [0.0]]), empty,
+        np.zeros(3), np.array([0.01]), np.empty(0), x, -1.0,
+    )
+    assert u[0] == pytest.approx(0.004, abs=1e-12)
+    # A tiny magnetic field gives a tiny but fully transverse torque.
+    _, m = allocate(
+        np.array([0.0, 2.5e-13, 0.0]), empty, x[:, None], np.array([0.0, 0.0, -1e-12]),
+        np.empty(0), np.ones(1), x, -1.0,
+    )
+    assert m[0] == pytest.approx(0.25, abs=1e-10)
+    # Nearby nonsingular settings retain the parallel component.
+    u, _ = allocate(
+        0.004 * x, x[:, None], empty, np.zeros(3), np.array([0.01]), np.empty(0),
+        x, -1.0 + 1e-10,
+    )
+    assert u[0] == pytest.approx(0.004, abs=1e-12)

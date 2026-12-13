@@ -24,6 +24,14 @@ from .qpallocator import allocate_qp
 
 
 @njit(cache=True)
+def _clear_projection_roundoff(v: np.ndarray, x: float, y: float, z: float) -> None:
+    """Remove only projection residue relative to this unprojected vector."""
+    bound = 16.0 * np.finfo(np.float64).eps * max(abs(x), abs(y), abs(z))
+    if max(abs(v[0]), abs(v[1]), abs(v[2])) <= bound:
+        v[:] = 0.0
+
+
+@njit(cache=True)
 def allocate_weighted_qp(
     weight_sqrt: np.ndarray,
     tau_ref: np.ndarray,
@@ -32,6 +40,7 @@ def allocate_weighted_qp(
     b_body: np.ndarray,
     rw_max_torque: np.ndarray,
     mtq_max_dipole: np.ndarray,
+    projection: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Allocate RW and MTQ commands minimizing a weighted torque error.
 
@@ -39,7 +48,8 @@ def allocate_weighted_qp(
     ``|u_rw| <= rw_max_torque`` and ``|u_mtq| <= mtq_max_dipole``, where ``W`` is the
     3x3 square-root weight ``weight_sqrt``. The weighted columns ``W A`` and target
     ``W tau_ref`` are passed to :func:`allocate_qp` with no magnetorquers, so the
-    same active-set solver handles the weighted problem.
+    same active-set solver handles the weighted problem. For the singular QPG
+    projection, clear roundoff before that solver normalizes its inputs.
 
     Returns ``(u_rw, u_mtq)``.
     """
@@ -57,6 +67,8 @@ def allocate_weighted_qp(
                 + weight_sqrt[i, 1] * a_rw[1, j]
                 + weight_sqrt[i, 2] * a_rw[2, j]
             )
+        if projection:
+            _clear_projection_roundoff(cols[:, j], a_rw[0, j], a_rw[1, j], a_rw[2, j])
     bx = b_body[0]
     by = b_body[1]
     bz = b_body[2]
@@ -74,6 +86,8 @@ def allocate_weighted_qp(
             cols[i, col] = (
                 weight_sqrt[i, 0] * cx + weight_sqrt[i, 1] * cy + weight_sqrt[i, 2] * cz
             )
+        if projection:
+            _clear_projection_roundoff(cols[:, col], cx, cy, cz)
     tau_w = np.empty(3, dtype=np.float64)
     for i in range(3):
         tau_w[i] = (
@@ -81,6 +95,8 @@ def allocate_weighted_qp(
             + weight_sqrt[i, 1] * tau_ref[1]
             + weight_sqrt[i, 2] * tau_ref[2]
         )
+    if projection:
+        _clear_projection_roundoff(tau_w, tau_ref[0], tau_ref[1], tau_ref[2])
     u_all, _ = allocate_qp(
         tau_w,
         cols,

@@ -18,7 +18,8 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_weighted_qp(
     const Eigen::Ref<const Eigen::MatrixXd> &a_mtq,
     const Eigen::Ref<const Eigen::Vector3d> &b_body,
     const Eigen::Ref<const Eigen::VectorXd> &rw_max_torque,
-    const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole);
+    const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
+    bool projection = false);
 
 // Direction-weighted QP (QPW): W = sqrt(parallel_weight) P_par +
 // sqrt(perpendicular_weight) P_perp about the requested torque direction.

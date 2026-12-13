@@ -6,7 +6,7 @@
 use nalgebra::DMatrix;
 
 use super::allocator::{Allocator, ALLOC_QPG};
-use super::qpwallocator::allocate_weighted_qp;
+use super::qpwallocator::solve_weighted_qp;
 
 /// Body-rate-weighted QP (QPG): `W = I + gamma * omega omega^T / |omega|^2`, or `W = I` when
 /// `|omega|^2 < 1e-12` or `|gamma| < 1e-15`. Returns `(u_rw, u_mtq)`.
@@ -30,7 +30,10 @@ pub fn allocate_qpg(
             }
         }
     }
-    allocate_weighted_qp(&w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole)
+    solve_weighted_qp(
+        &w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole,
+        om2 >= 1e-12 && gamma == -1.0,
+    )
 }
 
 /// Body-rate-weighted QP combined RW + MTQ torque allocator (0.2.2's `MTQ_w_RW_QPG`).

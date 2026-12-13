@@ -24,7 +24,30 @@ pub fn allocate_weighted_qp(
     rw_max_torque: &[f64],
     mtq_max_dipole: &[f64],
 ) -> (Vec<f64>, Vec<f64>) {
-    let w = weight_sqrt;
+    solve_weighted_qp(
+        weight_sqrt, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole, false,
+    )
+}
+
+// Each projection is compared with its own input before the QP is normalized.
+fn clear_projection_roundoff(v: &mut [f64], x: f64, y: f64, z: f64) {
+    let bound = 16.0 * f64::EPSILON * x.abs().max(y.abs()).max(z.abs());
+    if v.iter().all(|a| a.abs() <= bound) {
+        v.fill(0.0);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn solve_weighted_qp(
+    w: &[[f64; 3]; 3],
+    tau_ref: [f64; 3],
+    a_rw: &DMatrix<f64>,
+    a_mtq: &DMatrix<f64>,
+    b_body: [f64; 3],
+    rw_max_torque: &[f64],
+    mtq_max_dipole: &[f64],
+    projection: bool,
+) -> (Vec<f64>, Vec<f64>) {
     let n_rw = a_rw.ncols();
     let n_mtq = a_mtq.ncols();
     let n_u = n_rw + n_mtq;
@@ -35,6 +58,11 @@ pub fn allocate_weighted_qp(
         for i in 0..3 {
             cols[(i, j)] =
                 w[i][0] * a_rw[(0, j)] + w[i][1] * a_rw[(1, j)] + w[i][2] * a_rw[(2, j)];
+        }
+        if projection {
+            clear_projection_roundoff(
+                cols.column_mut(j).as_mut_slice(), a_rw[(0, j)], a_rw[(1, j)], a_rw[(2, j)],
+            );
         }
     }
     let [bx, by, bz] = b_body;
@@ -51,10 +79,16 @@ pub fn allocate_weighted_qp(
         for i in 0..3 {
             cols[(i, col)] = w[i][0] * cx + w[i][1] * cy + w[i][2] * cz;
         }
+        if projection {
+            clear_projection_roundoff(cols.column_mut(col).as_mut_slice(), cx, cy, cz);
+        }
     }
     let mut tau_w = [0.0; 3];
     for i in 0..3 {
         tau_w[i] = w[i][0] * tau_ref[0] + w[i][1] * tau_ref[1] + w[i][2] * tau_ref[2];
+    }
+    if projection {
+        clear_projection_roundoff(&mut tau_w, tau_ref[0], tau_ref[1], tau_ref[2]);
     }
     let (u_all, _) = allocate_qp(
         tau_w,

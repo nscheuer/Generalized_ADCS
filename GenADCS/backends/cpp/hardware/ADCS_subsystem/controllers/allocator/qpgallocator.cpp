@@ -28,7 +28,7 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qpg(
     }
   }
   return allocate_weighted_qp(w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque,
-                              mtq_max_dipole);
+                              mtq_max_dipole, om2 >= 1e-12 && gamma == -1.0);
 }
 
 QPGAllocator::QPGAllocator(double gamma) : gamma_(gamma) {
