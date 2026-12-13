@@ -11,8 +11,9 @@ Two checks:
 
 - The goal moves the orbit to other times with a two-body step, but this orbit
   is not two-body. The recorded goal boresight is compared with the definition
-  evaluated on the recorded orbit. The difference grows roughly with the
-  square of the time from closest approach and stays below 0.01 deg here.
+  evaluated on the recorded orbit. The difference grows with the time from
+  closest approach. J2 moves the satellite 190 m off the two-body orbit over
+  the run, and the difference reaches 0.0008 deg; the bound is 0.002 deg.
 - The achieved footprint (recorded attitude, ray to the ellipsoid) moves at
   the ground speed over 5.
 """
@@ -140,13 +141,13 @@ def tracked_pass(request, earth_orientation):
 
 
 def test_orbit_is_perturbed(tracked_pass) -> None:
-    """J2 moves the satellite tens of metres off the two-body orbit within the run."""
+    """J2 moves the satellite about 190 m off the two-body orbit within the run."""
     final = tracked_pass["positions"][-1]
     two_body, _ = geo.circular_orbit(LEAD_S)
     assert 50.0 < np.linalg.norm(final - two_body) < 2000.0
 
 
-def test_two_body_step_error_is_below_a_hundredth_of_a_degree(tracked_pass) -> None:
+def test_two_body_step_error_bound(tracked_pass) -> None:
     data = tracked_pass
     errors = []
     for t, q_goal in zip(data["times"], data["goal_attitude"]):
@@ -157,10 +158,10 @@ def test_two_body_step_error_is_below_a_hundredth_of_a_degree(tracked_pass) -> N
         errors.append(np.arcsin(np.linalg.norm(np.cross(boresight, expected))))
     errors = np.rad2deg(errors)
     centre = np.abs(data["times"] - data["t_closest"]) < 5.0
-    # Small at closest approach, largest at the ends, and never above 0.01 deg.
+    # Small at closest approach, largest at the ends, and never above 0.002 deg.
     assert errors[centre].max() < 2e-4
     assert errors.max() > 5.0 * errors[centre].max()
-    assert errors.max() < 0.01
+    assert errors.max() < 0.002
 
 
 def test_achieved_footprint_moves_at_ground_speed_over_level(tracked_pass) -> None:

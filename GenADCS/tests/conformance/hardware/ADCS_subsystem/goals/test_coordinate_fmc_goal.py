@@ -135,8 +135,8 @@ def test_footprint_moves_at_ground_speed_over_level(
 
     Speeds are one-second chords on the ellipsoid in the Earth-fixed frame. The
     footprint speed equals the sub-point speed at the slowed time over ``n`` to
-    1e-4, and the current sub-point speed over ``n`` to 0.2 %: the ground speed
-    changes by that much between the two places on the rotating ellipsoid.
+    1e-4, and the current sub-point speed over ``n`` to 0.05 %: the ground speed
+    differs by up to 0.01 % between the two places on the rotating ellipsoid.
     """
     lat, lon, _ = _on_track_target(earth_orientation)
     goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level)
@@ -154,7 +154,7 @@ def test_footprint_moves_at_ground_speed_over_level(
             ) / (2.0 * half)
 
         assert 6000.0 < ground_speed(t) < 7500.0
-        assert footprint_speed == pytest.approx(ground_speed(t) / level, rel=2e-3)
+        assert footprint_speed == pytest.approx(ground_speed(t) / level, rel=5e-4)
         assert footprint_speed == pytest.approx(
             ground_speed(t / level) / level, rel=1e-4
         )

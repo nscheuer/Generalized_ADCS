@@ -27,7 +27,7 @@ The sub-satellite point moves from its place at $t_c$ to its place at $\tau$ by 
 
 Outside the window the goal returns nadir pointing, with the nadir-pointing rate. The reference steps between the two at the window edges, so the controller sees a slew command there. The test uses only the current position, velocity and time. The goal keeps no memory of the pass.
 
-**Two-body step.** The orbit at $t_c$ and $\tau$ comes from a two-body Kepler step of the current position and velocity, in every backend. On a 500 km orbit with $J_2$ the resulting pointing error is below 0.01° within 90 s of closest approach. It grows roughly with the square of the time from closest approach.
+**Two-body step.** The orbit at $t_c$ and $\tau$ comes from a two-body Kepler step of the current position and velocity, in every backend. On a 500 km orbit with $J_2$, at level 5, the resulting pointing error is about 0.001° at 90 s from closest approach and smaller nearer to it. It grows with the time from closest approach, so a wide window (small $n$ or a large `max_off_nadir_deg`) has a larger error at its edges.
 
 ```python
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
