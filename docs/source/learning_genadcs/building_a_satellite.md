@@ -66,7 +66,9 @@ estimated final rate: 0.0085 rad/s
 - **Sensor arguments** are, in order: position, orientation (quaternion),
   misalignment (quaternion), saturation value, noise covariance (3×3) and bias.
 - **Imports.** The model classes come from `from GenADCS import ...`. Sensors,
-  estimators, controllers, goals, and OBC classes are imported from their
-  subpackages under `GenADCS.backends.python.hardware`, as in the example.
+  estimators, controllers and goals can also be imported from there (for
+  example `from GenADCS import MRPFeedbackLinearized, NadirGoal`). OBC classes
+  are imported from their subpackages under `GenADCS.backends.python.hardware`,
+  as in the example.
 
 For every constructor argument, see the {doc}`hardware API reference </backends/hardware/index>`.

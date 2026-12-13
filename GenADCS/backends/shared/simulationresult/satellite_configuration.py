@@ -33,7 +33,9 @@ def _to_py_goal(goal):
     if name == "NoGoal":
         return py_goals.NoGoal()
     if name == "CoordinateGoal":
-        return py_goals.CoordinateGoal(goal.lat_deg, goal.lon_deg, goal.alt_km)
+        return py_goals.CoordinateGoal(
+            goal.lat_deg, goal.lon_deg, goal.alt_km, getattr(goal, "_boresight", None)
+        )
     if name == "CoordinateFMCGoal":
         return py_goals.CoordinateFMCGoal(goal.lat_deg, goal.lon_deg, goal.alt_km, goal.fmc_level)
     if name == "QuaternionGoal":

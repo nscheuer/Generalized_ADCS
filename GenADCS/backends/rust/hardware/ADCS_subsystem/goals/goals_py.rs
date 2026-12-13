@@ -654,10 +654,31 @@ pub struct PyCoordinateGoal {
 #[pymethods]
 impl PyCoordinateGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0))]
-    fn new(lat: f64, lon: f64, alt: f64) -> PyResult<(Self, PyGoal)> {
-        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt)).map_err(PyValueError::new_err)?;
+    #[pyo3(signature = (lat, lon, alt=0.0, boresight=None))]
+    fn new(
+        py: Python<'_>,
+        lat: f64,
+        lon: f64,
+        alt: f64,
+        boresight: Option<&PyAny>,
+    ) -> PyResult<(Self, PyGoal)> {
+        let b = match boresight {
+            Some(val) => Some(extract_vec::<3>(
+                py,
+                val,
+                "boresight must be a finite 3-element vector",
+            )?),
+            None => None,
+        };
+        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt))
+            .and_then(|g| g.with_boresight(b))
+            .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
+    }
+
+    #[getter]
+    fn _boresight(&self, py: Python<'_>) -> PyObject {
+        self.inner.boresight().to_pyarray(py).into_py(py)
     }
 
     #[getter]

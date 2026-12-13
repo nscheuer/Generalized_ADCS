@@ -195,7 +195,10 @@ fn extract_goal(
             let lat: f64 = obj.getattr("lat_deg")?.extract()?;
             let lon: f64 = obj.getattr("lon_deg")?.extract()?;
             let alt: f64 = obj.getattr("alt_km")?.extract()?;
-            let g = CoordinateGoal::new(lat, lon, Some(alt)).map_err(PyValueError::new_err)?;
+            let boresight = extract_boresight(obj)?;
+            let g = CoordinateGoal::new(lat, lon, Some(alt))
+                .and_then(|g| g.with_boresight(boresight))
+                .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE,

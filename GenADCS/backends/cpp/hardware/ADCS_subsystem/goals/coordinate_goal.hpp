@@ -5,13 +5,18 @@
 #include "helpers/math/rotations/rotation_types.hpp"
 
 #include <Eigen/Geometry>
+#include <optional>
 #include <stdexcept>
 
 namespace omni::hardware::goals {
 
 class CoordinateGoal : public Goal {
 public:
-  CoordinateGoal(double lat, double lon, double alt = 0.0);
+  /// @param boresight Body axis pointed at the coordinate (normalized;
+  /// default +Z). The +Z pointing frame is rotated by the minimal rotation
+  /// taking +Z to this axis, as in the orbit-relative goals.
+  CoordinateGoal(double lat, double lon, double alt = 0.0,
+                 std::optional<Vector3> boresight = std::nullopt);
 
   GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                           double epoch_jd,
@@ -21,6 +26,7 @@ public:
   double lon_deg() const { return lon_deg_; }
   double alt_km() const { return alt_km_; }
   const Vector3 &target_ecef_m() const { return target_ecef_m_; }
+  const Vector3 &boresight() const { return boresight_; }
 
   static Vector3 geodetic_to_ecef(double lat_deg, double lon_deg, double alt_km);
 
@@ -29,6 +35,7 @@ private:
   double lon_deg_;
   double alt_km_;
   Vector3 target_ecef_m_;
+  Vector3 boresight_;
 };
 
 namespace detail {

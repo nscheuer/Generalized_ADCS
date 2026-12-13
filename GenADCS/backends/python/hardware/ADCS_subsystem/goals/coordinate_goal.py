@@ -15,7 +15,8 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     dcm_to_quaternion,
 )
 
-from .goal import Goal, validate_reference_state
+from ._orbital_kernels import _boresight_rotation
+from .goal import Goal, validate_reference_state, validate_vector
 
 
 @njit(cache=True, nogil=True)
@@ -99,12 +100,14 @@ def _coordinate_fmc_dcm(position, velocity, epoch_jd, target_ecef, fmc_level):
 
 
 @njit(cache=True, nogil=True)
-def _coordinate_reference(state, epoch_jd, target_ecef, mu):
+def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight):
     """Return full frame attitude and feed-forward body rate.
 
     The body +Z axis points from the spacecraft to the target. Body +X follows
     projected velocity to resolve roll. A central difference of the complete
-    frame includes both line-of-sight motion and roll-frame motion.
+    frame includes both line-of-sight motion and roll-frame motion. A
+    boresight other than +Z rotates that frame by the minimal rotation taking
+    +Z to the boresight, as the orbit-relative goals do.
     """
     position = state[7:10]
     velocity = state[10:13]
@@ -139,6 +142,10 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu):
             0.5 * (omega_skew_body[1, 0] - omega_skew_body[0, 1]),
         ]
     )
+    if boresight[2] < 1.0 - 1e-12:
+        rot = _boresight_rotation(boresight)
+        quaternion = dcm_to_quaternion(rot @ dcm)
+        body_rate = rot @ body_rate
     return quaternion, body_rate
 
 
@@ -192,11 +199,17 @@ class CoordinateGoal(Goal):
     alt : float
         Altitude above the WGS84 ellipsoid in kilometers, matching the
         upstream ``Coordinate_Goal`` constructor.
+    boresight : array_like, optional
+        Body-frame axis to point at the coordinate (normalized; default
+        ``[0, 0, 1]``). The pointing frame is rotated by the minimal rotation
+        taking +Z to this axis, as in the orbit-relative goals.
     """
 
     kernel = staticmethod(_coordinate_reference)
 
-    def __init__(self, lat: float, lon: float, alt: float = 0.0) -> None:
+    def __init__(
+        self, lat: float, lon: float, alt: float = 0.0, boresight=None
+    ) -> None:
         lat, lon, alt = float(lat), float(lon), float(alt)
         if not all(map(math.isfinite, (lat, lon, alt))):
             raise ValueError("latitude, longitude, and altitude must be finite")
@@ -210,6 +223,10 @@ class CoordinateGoal(Goal):
         self.lon_deg = lon
         self.alt_km = alt
         self.target_ecef_m = self._geodetic_to_ecef(lat, lon, alt)
+        if boresight is None:
+            self._boresight = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        else:
+            self._boresight = validate_vector(boresight, "boresight")
 
     @staticmethod
     def _geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
@@ -238,7 +255,9 @@ class CoordinateGoal(Goal):
         state = validate_reference_state(state)
         if not math.isfinite(float(epoch_jd)):
             raise ValueError("epoch_jd must be finite")
-        return self.kernel(state, float(epoch_jd), self.target_ecef_m, runtime.mu)
+        return self.kernel(
+            state, float(epoch_jd), self.target_ecef_m, runtime.mu, self._boresight
+        )
 
 
 coordinategoal = CoordinateGoal

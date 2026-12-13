@@ -129,6 +129,7 @@ class GoalTable:
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
             p[0:3] = goal.target_ecef_m
+            p[3:6] = goal._boresight
             label = f"CoordinateGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f})"
         elif isinstance(goal, QuaternionGoal):
             kind = GOAL_QUATERNION
@@ -556,7 +557,11 @@ def evaluate_goal(
         )
     if kind == GOAL_COORDINATE:
         return _coordinate_reference(
-            state, epoch_jd, goal_params[goal_idx, :3], runtime.mu
+            state,
+            epoch_jd,
+            goal_params[goal_idx, :3],
+            runtime.mu,
+            goal_params[goal_idx, 3:6],
         )
     if kind == GOAL_COORDINATE_FMC:
         return _coordinate_fmc_rate(
