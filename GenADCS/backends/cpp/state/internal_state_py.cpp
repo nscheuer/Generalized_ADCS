@@ -1,6 +1,7 @@
 #include "python_conversions.hpp"
 
-#include <vector>
+#include <cstddef>
+
 using namespace omni::state_bindings;
 
 void bind_internal_state(py::module_ &m) {
@@ -33,28 +34,27 @@ void bind_internal_state(py::module_ &m) {
                throw py::value_error("wheel_speed requires a subsystem");
              }
              if (!subsystem.is_none()) {
-               // A ReactionWheel holds parameters only: wheels start at rest
-               // unless speeds are given, then h = rotational_inertia * speed.
-               std::vector<double> inertia;
-               for (py::handle wheel : subsystem.attr("reaction_wheels")) {
-                 inertia.push_back(
-                     wheel.attr("rotational_inertia").cast<double>());
-               }
+               py::list wheels(subsystem.attr("reaction_wheels"));
                Eigen::VectorXd speeds;
                if (!speed.is_none()) {
                  speeds = variable(speed, "wheel_speed");
-                 if (static_cast<std::size_t>(speeds.size()) !=
-                     inertia.size()) {
+                 if (static_cast<std::size_t>(speeds.size()) != wheels.size()) {
                    throw py::value_error(
                        "wheel_speed must have one value per reaction wheel");
                  }
                }
+               // Copy legacy momentum unless explicit speeds override it.
                py::list values;
-               for (std::size_t i = 0; i < inertia.size(); ++i) {
-                 values.append(speed.is_none()
-                                   ? 0.0
-                                   : inertia[i] *
-                                         speeds[static_cast<Eigen::Index>(i)]);
+               for (std::size_t i = 0; i < wheels.size(); ++i) {
+                 py::handle wheel = wheels[i];
+                 if (speed.is_none() && py::hasattr(wheel, "h")) {
+                   values.append(wheel.attr("h").cast<double>());
+                 } else {
+                   const double inertia =
+                       wheel.attr("rotational_inertia").cast<double>();
+                   const auto index = static_cast<Eigen::Index>(i);
+                   values.append(speed.is_none() ? 0.0 : inertia * speeds[index]);
+                 }
                }
                momentum = values;
              }
