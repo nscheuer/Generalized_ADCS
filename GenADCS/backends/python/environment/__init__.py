@@ -8,6 +8,7 @@ from .atmosphere import (
     AtmosphericModel as AtmosphericModel,
 )
 from .atmosphere import (
+    SMADAtmosphere as SMADAtmosphere,
     SpaceWeather as SpaceWeather,
 )
 from .environment import Environment as Environment

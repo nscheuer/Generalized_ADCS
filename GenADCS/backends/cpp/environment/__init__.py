@@ -2,7 +2,7 @@
 from ._environment import (
     BODY_EARTH, BODY_MOON, BODY_SUN, CHAOS8, DE421, Earth, Environment,
     IGRF14, J2, J3, J4, J5, J6, JGravityModel, NRLMSISE00, NRMLSISE,
-    PlanetaryBody, WMM, co_rotating_atmosphere_velocity,
+    PlanetaryBody, SMADAtmosphere, WMM, co_rotating_atmosphere_velocity,
     gravity_acceleration_inertial_m_s2,
 )
 from .atmosphere import AtmosphericModel, SpaceWeather, atmospheric_density

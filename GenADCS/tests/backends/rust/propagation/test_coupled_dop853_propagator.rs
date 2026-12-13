@@ -19,11 +19,13 @@ fn torque_free_runtime() -> Runtime {
         dipole: [0.0; 3],
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
         space_weather: Default::default(),
+        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),
@@ -38,6 +40,7 @@ fn torque_free_runtime() -> Runtime {
         thruster_arms: Vec::new(),
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
+        body_disturbances: crate::BodyDisturbances::default(),
     }
 }
 

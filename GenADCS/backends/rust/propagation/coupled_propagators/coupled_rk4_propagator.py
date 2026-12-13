@@ -17,8 +17,9 @@ class CoupledRK4Propagator:
         self._runtime=None
         self._configuration=None
 
-    def integrate(self,state,satellite,environment,dynamics,tf,progress=False,progress_chunk_steps=500,record_every=1):
+    def integrate(self,state,satellite,environment,dynamics,tf,progress=False,progress_chunk_steps=500,record_every=1,seed=0):
         runtime=_prepare(satellite,environment,dynamics)
+        runtime.disturbance_seed=int(seed)
         y=pack_state(state,runtime.wheel_commands.size)
         return integrate_rk4(y,state.orbit.julian_date,self.dt,float(tf),runtime,progress,progress_chunk_steps,record_every)
 

@@ -3,14 +3,18 @@ from ._attitude_estimator import (
     AttitudeEstimator,
     AttitudeEKF,
     AttitudeMEKF,
+    AttitudeQUEST,
+    AttitudeREQUEST,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
+    AttitudeTRIAD,
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
     Sensor,
     State,
 )
+from ._attitude_estimator import AttitudeEstimate, EstimateHandoffReport
 from ._attitude_estimator import predict, correct, correct_gyro, correct_star_tracker, step
 from ._attitude_estimator import (
     censored_gaussian_moments,
@@ -32,17 +36,23 @@ from ._attitude_estimator import (
     step_augmented_srukf,
     sample_augmented_srukf,
 )
+from ._attitude_estimator import quest, triad
 
 __all__ = [
     "AttitudeEstimator",
     "AttitudeMEKF",
+    "AttitudeQUEST",
+    "AttitudeREQUEST",
     "AttitudeEKF",
     "AttitudeSequentialUKF",
     "AttitudeBatchedUKF",
     "AttitudeSequentialSRUKF",
+    "AttitudeTRIAD",
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeUKF",
     "AugmentedAttitudeSRUKF",
+    "AttitudeEstimate",
+    "EstimateHandoffReport",
     "Sensor",
     "State",
     "predict",
@@ -75,6 +85,8 @@ __all__ = [
     "censored_measurement_update",
     "non_detection_moments",
     "truncated_gaussian_moments",
+    "quest",
+    "triad",
 ]
 
 # Native objects retain the same simulation configuration round-trip as Python.

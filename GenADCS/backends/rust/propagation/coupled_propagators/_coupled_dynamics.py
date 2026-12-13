@@ -2,13 +2,34 @@
 from types import SimpleNamespace
 from pathlib import Path
 import numpy as np
+from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 from GenADCS.backends.shared.space_weather import space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
 SECONDS_PER_DAY=86400.0
-_FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel"})
-_TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel"})
+_FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","SentmanDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel","BodyFixedForceModel"})
+_TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","SentmanDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel","ConstantTorqueModel"})
+
+_ATMOSPHERE_KINDS={"NRLMSISE00":1,"SMADAtmosphere":2}
+
+
+def _atmosphere_fields(atmosphere, has_drag):
+    """Select the native drag atmosphere; drag with any other model raises."""
+    if atmosphere is None:
+        if has_drag:
+            raise ValueError("drag requires environment.atmosphere")
+        return {"atmosphere_kind":0,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
+    kind=_ATMOSPHERE_KINDS.get(type(atmosphere).__name__,0)
+    if has_drag and kind==0:
+        raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
+    if kind==2:
+        return {
+            "atmosphere_kind":2,
+            "atmosphere_altitude_km":np.ascontiguousarray(atmosphere.altitude_range,dtype=np.float64),
+            "atmosphere_density":np.ascontiguousarray(atmosphere.rho_range,dtype=np.float64),
+        }
+    return {"atmosphere_kind":kind,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
 
 
 def _thruster_direction_with_misalignment(orientation, misalignment):
@@ -72,8 +93,18 @@ def _prepare(satellite, environment, dynamics):
         raise TypeError("dynamics.forces contains an unsupported force model")
     if any(type(model).__name__ not in _TORQUE_NAMES for model in torques):
         raise TypeError("dynamics.torques contains an unsupported torque model")
-    if any(type(m).__name__ in ("ProjectedAreaDragForceModel","ProjectedAreaDragTorqueModel") for m in forces+torques) and environment.atmosphere is None:
+    if sum(type(m).__name__ in _DRAG_FORCE_NAMES for m in forces)>1:
+        raise ValueError("dynamics.forces may contain at most one drag force model")
+    if sum(type(m).__name__ in _DRAG_TORQUE_NAMES for m in torques)>1:
+        raise ValueError("dynamics.torques may contain at most one drag torque model")
+    df=next((m for m in forces if type(m).__name__ in _DRAG_FORCE_NAMES),None)
+    dt=next((m for m in torques if type(m).__name__ in _DRAG_TORQUE_NAMES),None)
+    if (df is not None or dt is not None) and environment.atmosphere is None:
         raise ValueError("drag requires environment.atmosphere")
+    atmosphere_fields=_atmosphere_fields(
+        environment.atmosphere,
+        any(type(m).__name__ in _DRAG_FORCE_NAMES + _DRAG_TORQUE_NAMES for m in forces+torques),
+    )
     if any(type(m).__name__ in ("ProjectedAreaSRPForceModel","ProjectedAreaSRPTorqueModel","LunisolarForceModel") for m in forces+torques) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
     if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
@@ -111,16 +142,21 @@ def _prepare(satellite, environment, dynamics):
         thruster_arms = np.zeros((0, 3), dtype=np.float64)
         thruster_thrust = np.zeros(0, dtype=np.float64)
         thruster_enabled = np.zeros(0, dtype=np.bool_)
+    disturbances=prepare_body_disturbances(forces,torques,com)
     return SimpleNamespace(
+        **disturbances,
+        disturbance_seed=0,
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
-        zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
+        zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
         normals=normals,arms=arms,areas=areas,
         drag_coefficients=np.ascontiguousarray(coefficients[:,0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:,1:4]),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
+        drag_force=df is not None,
+        drag_torque=dt is not None,
+        **_sentman_fields(df,dt),
+        **atmosphere_fields,
         **space_weather_runtime(environment.atmosphere),
-        drag_force=bool(pick(forces,"ProjectedAreaDragForceModel")),
-        drag_torque=bool(pick(torques,"ProjectedAreaDragTorqueModel")),
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
@@ -134,3 +170,26 @@ def _prepare(satellite, environment, dynamics):
         thruster_axes=thruster_axes,thruster_arms=thruster_arms,
         thruster_thrust=thruster_thrust,thruster_enabled=thruster_enabled,
     )
+
+
+_DRAG_FORCE_NAMES=("ProjectedAreaDragForceModel","SentmanDragForceModel")
+_DRAG_TORQUE_NAMES=("ProjectedAreaDragTorqueModel","SentmanDragTorqueModel")
+
+
+def _sentman_fields(drag_force_model, drag_torque_model):
+    """Select the drag model and gas-surface parameters for the native runtime."""
+    models = [m for m in (drag_force_model, drag_torque_model)
+              if type(m).__name__ in ("SentmanDragForceModel", "SentmanDragTorqueModel")]
+    parameters = np.zeros(4)
+    for model in models:
+        values = np.array([model.gas_temperature, model.wall_temperature,
+                           model.accommodation, model.molecular_mass_amu], dtype=np.float64)
+        if model is models[0]:
+            parameters = values
+        elif not np.array_equal(values, parameters):
+            raise ValueError("Sentman drag force and torque models must share gas-surface parameters")
+    return {
+        "sentman_force": type(drag_force_model).__name__ == "SentmanDragForceModel",
+        "sentman_torque": type(drag_torque_model).__name__ == "SentmanDragTorqueModel",
+        "sentman_parameters": np.ascontiguousarray(parameters),
+    }

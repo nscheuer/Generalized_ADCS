@@ -5,10 +5,12 @@
 #include <stdexcept>
 namespace omni::environment {
 namespace {
-constexpr double kMu = 3.986004418e14;
-constexpr double kRadius = 6378137.0;
+constexpr double kMu = kEarthGravityMuM3S2;
+constexpr double kRadius = kEarthGravityReferenceRadiusM;
 constexpr std::array<double, 5> kEarthCoefficients{
-    1.08262668e-3, -2.5324105e-6, -1.6198976e-6, -2.2729608e-7, 5.406812e-7};
+    kEarthZonalCoefficients[0], kEarthZonalCoefficients[1],
+    kEarthZonalCoefficients[2], kEarthZonalCoefficients[3],
+    kEarthZonalCoefficients[4]};
 } // namespace
 Eigen::Vector3d gravity_acceleration_inertial_m_s2(
     const Eigen::Vector3d &position, double epoch_jd, double mu,
@@ -50,7 +52,8 @@ Eigen::Vector3d gravity_acceleration_inertial_m_s2(
 }
 JGravityModel::JGravityModel(std::vector<int> degrees,
                              const Eigen::VectorXd &coefficients)
-    : degrees_(std::move(degrees)), coefficients_(Eigen::VectorXd::Zero(5)) {
+    : degrees_(std::move(degrees)), coefficients_(Eigen::VectorXd::Zero(5)),
+      uses_default_coefficients_(coefficients.size() == 0) {
   std::sort(degrees_.begin(), degrees_.end());
   degrees_.erase(std::unique(degrees_.begin(), degrees_.end()), degrees_.end());
   for (int d : degrees_) {
@@ -59,13 +62,13 @@ JGravityModel::JGravityModel(std::vector<int> degrees,
           "J-gravity degrees must be selected from 2 through 6");
     }
   }
-  if (coefficients.size() != 0 && coefficients.size() < 5) {
+  if (!uses_default_coefficients_ && coefficients.size() < 5) {
     throw std::invalid_argument(
         "Provide five coefficients ordered as J2, J3, J4, J5, J6");
   }
   for (int d : degrees_) {
     int i = d - 2;
-    coefficients_[i] = coefficients.size() == 0
+    coefficients_[i] = uses_default_coefficients_
                            ? kEarthCoefficients[static_cast<std::size_t>(i)]
                            : coefficients[i];
   }
@@ -85,6 +88,9 @@ const std::vector<int> &JGravityModel::degrees() const noexcept {
 }
 const Eigen::VectorXd &JGravityModel::zonal_coefficients() const noexcept {
   return coefficients_;
+}
+bool JGravityModel::uses_default_coefficients() const noexcept {
+  return uses_default_coefficients_;
 }
 int JGravityModel::degree() const noexcept { return 0; }
 
