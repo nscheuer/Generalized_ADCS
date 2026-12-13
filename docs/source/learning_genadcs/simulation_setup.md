@@ -80,11 +80,11 @@ Keep `Earth()` for a standard run. The example starts 6,878,137 m from Earth's c
 | Calculation | Radius and purpose |
 |---|---|
 | Eclipses | `environment.planetary_body.reference_radius` defaults to 6,378,137 m. The recorded `eclipse_state` is the visible fraction of the Sun. Sun sensors and solar radiation pressure use that fraction. The OBC condition `InEclipse` is true in both penumbra and umbra. |
-| {doc}`Zonal gravity <../backends/dynamics/zonal_model>` | `ZonalForceModel` uses the same body radius $R$ in $J_n(R/r)^n$. Match the coefficients to their reference radius. Point-mass acceleration needs only position and $\mu$. |
+| {doc}`Zonal gravity <../backends/dynamics/zonal_model>` | `ZonalForceModel` uses $J_n(R/r)^n$. Keep the coefficients paired with their reference radius. If a model rescales $J_n$ to the body radius, the product $J_n R^n$ stays constant. Point-mass acceleration needs only position and $\mu$. |
 | Geodetic altitude and `CoordinateGoal` | `helpers/math/frames` and `hardware/ADCS_subsystem/goals` use the WGS84 ellipsoid, 6,378.137 km at the equator and about 6,356.752 km at the poles. Height is measured along the surface normal. |
 | Magnetic field | `environment/magnetic_field_model/_spherical_harmonics` uses 6,371.2 km to scale the magnetic field coefficients. |
 | Star tracker and viewer | `AutonomousStarTracker` uses a fixed 6,378.137 km sphere for limb clearance. The viewer independently uses that radius for shadows in `shared/viewer/shadow.py`. |
 
-To try a different radius, set `environment.planetary_body.reference_radius = 6_379_137.0` before calling `simulate()` for a sphere 1 km larger than the default. This changes the radius used for eclipses and zonal gravity. The other models keep their own radii, so use `eclipse_state` to check the simulated shadow.
+To try a different radius, set `environment.planetary_body.reference_radius = 6_379_137.0` before calling `simulate()` for a sphere 1 km larger than the default. For zonal gravity, check `ZonalForceModel.reference_radius` against the source of your coefficients. The ellipsoid, magnetic field, star tracker and viewer keep their own radii. Use `eclipse_state` to check the simulated shadow.
 
 From here, see {doc}`building_a_satellite` to add panels, sensors, actuators, estimators, controllers, and an OBC, or {doc}`solvers_and_propagators` to choose between coupled and split integration.
