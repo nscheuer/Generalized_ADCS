@@ -18,15 +18,18 @@ from pathlib import Path
 from typing import Any
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+
 from . import codecs, satellite_codec
 from .satellite_codec import NotSavedYetError
+
+__all__ = ["NotSavedYetError", "RunConfig", "RunConfigWarning", "load_run", "records_run_config", "save_run"]
 
 SCHEMA = "GenADCS.RunConfig"
 VERSION = 1
 
 
 class RunConfigWarning(UserWarning):
-    """``simulate()`` could not record its run configuration for an unexpected reason."""
+    r"""``simulate()`` could not record its run configuration for an unexpected reason."""
 
 
 def _version() -> str:
@@ -104,7 +107,7 @@ def check_document(document: Any) -> dict:
 
 @dataclass
 class RunConfig:
-    """The full argument set of one ``simulate()`` or ``simulate_constellation()`` call.
+    r"""The full argument set of one ``simulate()`` or ``simulate_constellation()`` call.
 
     ``satellites``, ``dynamics`` and ``states`` are lists. A single run holds
     one of each. A constellation that broadcast one satellite or one
@@ -113,6 +116,28 @@ class RunConfig:
     ``backend`` integrates the run. ``object_backend`` is the backend whose
     classes the objects are (``None``: the same); it differs when Python
     objects were run with ``backend="C"`` or ``"Rust"``.
+
+    :param satellites: Satellites to simulate.
+    :type satellites: list[Satellite]
+    :param environment: Shared environment models.
+    :type environment: Environment
+    :param dynamics: Forces and torques for the satellites.
+    :type dynamics: list[DynamicsConfig]
+    :param states: Initial state for each satellite.
+    :type states: list[State]
+    :param solver: Integration settings.
+    :type solver: Solver or CoupledSolver
+    :param backend: Backend that integrates the run.
+    :type backend: str
+    :param resultsformat: Requested output channels.
+    :type resultsformat: ResultsFormat or None
+    :param seed: Random seed for the simulation.
+    :type seed: int
+    :param constellation: Use constellation simulation and broadcasting rules.
+    :type constellation: bool
+    :param object_backend: Backend whose classes represent the input objects.
+    :type object_backend: str or None
+
     """
 
     satellites: list
@@ -139,13 +164,43 @@ class RunConfig:
     @classmethod
     def from_objects(cls, satellite, environment, dynamics, state, solver, backend="Python",
                      resultsformat=None, seed=0, constellation=False) -> RunConfig:
-        """Collect a ``simulate`` argument set (no copy is made)."""
+        r"""
+        Collect the simulation arguments by reference.
+
+        :param satellite: Satellite to record.
+        :type satellite: Satellite
+        :param environment: Environment models used by the run.
+        :type environment: Environment
+        :param dynamics: Forces and torques.
+        :type dynamics: DynamicsConfig
+        :param state: Initial simulation state.
+        :type state: State
+        :param solver: Integration settings.
+        :type solver: Solver or CoupledSolver
+        :param backend: Backend that integrates the run.
+        :type backend: str
+        :param resultsformat: Requested output channels.
+        :type resultsformat: ResultsFormat or None
+        :param seed: Random seed for the simulation.
+        :type seed: int
+        :param constellation: Use constellation semantics for satellite, state and dynamics lists.
+        :type constellation: bool
+        :return: The configuration, ready to inspect or update.
+        :rtype: GenADCS.backends.shared.runconfig.RunConfig
+
+        """
         backend = normalize_backend(backend)
         return cls(satellite, environment, dynamics, state, solver, backend, resultsformat, int(seed), constellation,
                    object_backend(environment, backend))
 
     def to_document(self) -> dict:
-        """Return the run document as a JSON-compatible dict."""
+        r"""
+        Encode the current settings.
+
+        :return: Versioned run document.
+        :rtype: dict
+
+        """
         document = encode_run(self.satellites, self.environment, self.dynamics, self.states, self.solver,
                               self.backend, self.resultsformat, self.seed, self.constellation)
         if document["object_backend"] != self.object_backend:
@@ -153,21 +208,33 @@ class RunConfig:
         return document
 
     def to_json(self, indent: int | None = None) -> str:
-        """Return the versioned ``GenADCS.RunConfig`` JSON text."""
-        return json.dumps(self.to_document(), indent=indent)
+        r"""
+        Write a complete configuration as standard JSON.
+
+        :param indent: Spaces per indentation level, or None for compact JSON.
+        :type indent: int or None
+        :return: Versioned run document.
+        :rtype: str
+
+        """
+        return json.dumps(self.to_document(), indent=indent, allow_nan=False)
 
     @classmethod
     def from_document(cls, document: dict, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
-        """Rebuild the objects of a run document for ``backend``.
+        r"""
+        Rebuild the saved inputs. The default keeps the original backend and model
+        classes. Switching backends can change the numerical results.
 
-        By default the objects are rebuilt with the classes they had and run
-        on the saved backend, which reproduces the run bit for bit. Naming a
-        ``backend`` rebuilds that backend's objects and runs there; that
-        does not promise the same numbers.
+        :param document: Versioned run document.
+        :type document: dict
+        :param backend: Requested backend. The default preserves the original classes.
+        :type backend: str or None
+        :param allow_custom: Import and run Python model classes named in the file.
+            Enable only for files you trust.
+        :type allow_custom: bool
+        :return: The configuration, ready to inspect or update.
+        :rtype: GenADCS.backends.shared.runconfig.RunConfig
 
-        ``allow_custom`` lets custom models named in the file be imported and
-        run (Python backend only); that runs code from the file, so pass it
-        only for files you trust. Nothing in a run document is unpickled.
         """
         document = check_document(document)
         if backend is None:
@@ -195,23 +262,68 @@ class RunConfig:
 
     @classmethod
     def from_json(cls, text: str, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
-        """Parse :meth:`to_json` text; see :meth:`from_document`."""
+        r"""
+        Parse the inputs of a simulation.
+
+        :param text: JSON run document.
+        :type text: str
+        :param backend: Requested backend. The default preserves the original classes.
+        :type backend: str or None
+        :param allow_custom: Import and run Python model classes named in the file.
+            Enable only for files you trust.
+        :type allow_custom: bool
+        :return: The configuration, ready to inspect or update.
+        :rtype: GenADCS.backends.shared.runconfig.RunConfig
+
+        """
         return cls.from_document(json.loads(text), backend, allow_custom)
 
     def save(self, path: str | Path) -> Path:
-        """Write :meth:`to_json` to ``path``."""
+        r"""
+        Write the configuration to disk.
+
+        :param path: Location of the JSON file.
+        :type path: str or pathlib.Path
+        :return: Path of the saved configuration.
+        :rtype: pathlib.Path
+
+        """
         path = Path(path)
         path.write_text(self.to_json(indent=1))
         return path
 
     @classmethod
     def load(cls, path: str | Path, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
-        """Read a file written by :meth:`save` or :func:`save_run`."""
+        r"""
+        Read a saved configuration.
+
+        :param path: Location of the JSON file.
+        :type path: str or pathlib.Path
+        :param backend: Requested backend. The default preserves the original classes.
+        :type backend: str or None
+        :param allow_custom: Import and run Python model classes named in the file.
+            Enable only for files you trust.
+        :type allow_custom: bool
+        :return: The configuration, ready to inspect or update.
+        :rtype: GenADCS.backends.shared.runconfig.RunConfig
+
+        """
         return cls.from_json(Path(path).read_text(), backend, allow_custom)
 
     @classmethod
     def from_result(cls, result, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
-        """Rebuild the run that produced ``result`` (a ``SimulationResult`` or an HDF5 path).
+        r"""
+        Restore the inputs recorded when the simulation began.
+
+        :param result: Result object or HDF5 path.
+        :type result: SimulationResult or str or pathlib.Path
+        :param backend: Requested backend. The default preserves the original classes.
+        :type backend: str or None
+        :param allow_custom: Import and run Python model classes named in the file.
+            Enable only for files you trust.
+        :type allow_custom: bool
+        :return: The configuration, ready to inspect or update.
+        :rtype: GenADCS.backends.shared.runconfig.RunConfig
 
         """
         from GenADCS.backends.shared.simulationresult import SimulationResult
@@ -228,7 +340,13 @@ class RunConfig:
         return cls.from_document(result.run_config, backend, allow_custom)
 
     def objects(self) -> dict:
-        """Return the keyword arguments of the matching ``simulate`` call."""
+        r"""
+        Prepare arguments for ``simulate`` or ``simulate_constellation``.
+
+        :return: Simulation keyword arguments.
+        :rtype: dict
+
+        """
         common = {"environment": self.environment, "solver": self.solver, "backend": self.backend,
                   "resultsformat": self.resultsformat, "seed": self.seed}
         if not self.constellation:
@@ -241,7 +359,14 @@ class RunConfig:
         }
 
     def simulate(self):
-        """Run the configuration on its backend and return the ``SimulationResult``."""
+        r"""
+        Run the configuration on its backend. Reattach any custom controller or estimator before
+        replay.
+
+        :return: Simulation outputs.
+        :rtype: SimulationResult
+
+        """
         package = codecs._PACKAGES[self.object_backend]
         if self.constellation:
             module = __import__(f"GenADCS.backends.{package}.simulate_constellation",
@@ -253,13 +378,50 @@ class RunConfig:
 
 def save_run(path, satellite, environment, dynamics, state, solver, backend="Python", resultsformat=None,
              seed=0) -> Path:
-    """Write one ``simulate()`` argument set to a JSON file; see :class:`RunConfig`."""
+    r"""
+    Save the inputs of one simulation as standard JSON.
+
+    :param path: Location of the JSON file.
+    :type path: str or pathlib.Path
+    :param satellite: Satellite to record.
+    :type satellite: Satellite
+    :param environment: Environment models used by the run.
+    :type environment: Environment
+    :param dynamics: Forces and torques.
+    :type dynamics: DynamicsConfig
+    :param state: Initial simulation state.
+    :type state: State
+    :param solver: Integration settings.
+    :type solver: Solver or CoupledSolver
+    :param backend: Backend that integrates the run.
+    :type backend: str
+    :param resultsformat: Requested output channels.
+    :type resultsformat: ResultsFormat or None
+    :param seed: Random seed for the simulation.
+    :type seed: int
+    :return: Path of the saved configuration.
+    :rtype: pathlib.Path
+
+    """
     return RunConfig.from_objects(satellite, environment, dynamics, state, solver, backend,
                                   resultsformat, seed).save(path)
 
 
 def load_run(path, backend: str | None = None, allow_custom: bool = False) -> RunConfig:
-    """Read a run file into a :class:`RunConfig`; ``.simulate()`` reruns it."""
+    r"""
+    Read a saved configuration. Reattach any custom controller or estimator before replay.
+
+    :param path: Location of the JSON file.
+    :type path: str or pathlib.Path
+    :param backend: Requested backend. The default preserves the original classes.
+    :type backend: str or None
+    :param allow_custom: Import and run Python model classes named in the file.
+        Enable only for files you trust.
+    :type allow_custom: bool
+    :return: The configuration, ready to inspect or update.
+    :rtype: GenADCS.backends.shared.runconfig.RunConfig
+
+    """
     return RunConfig.load(path, backend, allow_custom)
 
 
@@ -321,13 +483,15 @@ def _attach_satellite_blocks(result, blocks) -> None:
 
 
 def records_run_config(constellation: bool = False):
-    """Decorate a ``simulate`` entry point so its result carries ``run_config``.
+    r"""
+    Record configuration at entry, before integration. Nested backend calls share one
+    snapshot. Each satellite result keeps its own initial hardware configuration.
 
-    The configuration is encoded on entry, before anything is integrated, so
-    objects that the run mutates are recorded as they were passed; each
-    satellite result's ``satellite_config`` is that entry-time block too, so
-    ``to_satellite()`` rebuilds the satellite the run started with. An outer
-    entry point that dispatches to another backend records it once.
+    :param constellation: Record the plural arguments used by ``simulate_constellation``.
+    :type constellation: bool
+    :return: Entry point decorator.
+    :rtype: Callable
+
     """
 
     def decorate(function):

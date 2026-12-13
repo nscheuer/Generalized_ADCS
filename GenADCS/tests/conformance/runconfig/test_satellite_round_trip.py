@@ -20,11 +20,22 @@ import h5py
 import numpy as np
 import pytest
 
-from GenADCS.backends.shared.runconfig import NotSavedYetError, RunConfig, satellite_codec
+from GenADCS.backends.shared.runconfig import (
+    NotSavedYetError,
+    RunConfig,
+    satellite_codec,
+)
 from GenADCS.backends.shared.runconfig.codecs import CodecError
 from GenADCS.backends.shared.simulationresult import SimulationResult
 
-from .conftest import IDENTITY, ZERO, cartesian_state, environment, geometry, load_backend
+from .conftest import (
+    IDENTITY,
+    ZERO,
+    cartesian_state,
+    environment,
+    geometry,
+    load_backend,
+)
 
 ESTIMATORS = ("AttitudeMEKF", "AttitudeSequentialUKF", "AugmentedAttitudeMEKF", "AugmentedAttitudeSRUKF")
 SEQUENTIAL = ("AttitudeSequentialUKF", "AttitudeSequentialSRUKF")
@@ -234,6 +245,27 @@ def test_every_hardware_object_round_trips(api, target) -> None:
         # The rebuilt object is exact on its own backend too.
         twice = satellite_codec.decode_value(again, satellite_codec._Context(other.backend))
         assert satellite_codec._differences(rebuilt, twice, name) == []
+
+
+def test_unlimited_gyro_saturation_round_trips_through_standard_json(api) -> None:
+    gyro = api.sensors.Gyroscope(ZERO, IDENTITY, IDENTITY, np.inf, np.eye(3), ZERO)
+    adcs = api.hardware.ADCSSubsystem(sensors=[gyro])
+    sat = api.hardware.Satellite(geometry(api), adcs)
+    text = satellite_codec.satellite_to_json(sat)
+    json.dumps(json.loads(text), allow_nan=False)
+    restored = satellite_codec.satellite_from_json(text)
+    assert restored.adcs.sensors[0].saturation_value == np.inf
+
+
+@pytest.mark.parametrize("value", [
+    np.float32(-np.inf), np.array([np.nan, -np.inf, np.inf, -0.0]), np.array(np.inf),
+])
+def test_nonfinite_hardware_values_keep_their_bits(value) -> None:
+    ctx = satellite_codec._Context("Python")
+    text = json.dumps(satellite_codec.encode_value(value, ctx), allow_nan=False)
+    restored = satellite_codec.decode_value(json.loads(text), ctx)
+    assert restored.dtype == value.dtype and restored.shape == value.shape
+    assert restored.tobytes() == value.tobytes()
 
 
 def test_whole_satellite_rebuilds_on_every_backend(api) -> None:

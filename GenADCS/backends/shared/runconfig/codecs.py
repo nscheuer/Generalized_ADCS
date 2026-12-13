@@ -7,8 +7,8 @@ same in the Python, C++ and Rust backends, so one document describes the
 objects of any backend and :func:`decode` rebuilds them for the one asked.
 
 Floats are written by :mod:`json` with ``repr``, which reads back to the same
-IEEE-754 double (``-0.0`` included); NaN and infinities use the ``NaN`` and
-``Infinity`` tokens of Python's :mod:`json`. After decoding, every object is
+IEEE-754 double (``-0.0`` included). Nonfinite limits use a tagged binary64
+value so that standard JSON readers can parse them. After decoding, every object is
 encoded again and must give the same entry, so a model that cannot be rebuilt
 exactly raises instead of drifting silently.
 """
@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
+import struct
 import zlib
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,8 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.split_solver import ignore_thruster_force
+
+__all__ = ["environment_from_json", "environment_to_json"]
 
 ENVIRONMENT_SCHEMA = "GenADCS.Environment"
 ENVIRONMENT_VERSION = 1
@@ -59,6 +63,27 @@ class CodecError(ValueError):
 # --------------------------------------------------------------------------
 # Values
 # --------------------------------------------------------------------------
+
+def _json_float(value: float) -> float | dict[str, str]:
+    """Store nonfinite numbers by IEEE-754 bits, including the NaN payload."""
+    if math.isfinite(value):
+        return value
+    return {"float64": struct.pack(">d", value).hex()}
+
+
+def _read_float(value) -> float:
+    """Read a numeric field including older files with bare Infinity."""
+    if not isinstance(value, dict):
+        return float(value)
+    try:
+        if set(value) == {"float64"}:
+            number, = struct.unpack(">d", bytes.fromhex(value["float64"]))
+            if not math.isfinite(number):
+                return number
+    except (ValueError, TypeError, struct.error):
+        pass
+    raise CodecError("invalid nonfinite float64 tag")
+
 
 def _float(value) -> float:
     return float(value)
@@ -127,7 +152,7 @@ def _custom_entry(obj, role: str) -> dict:
         )
     config = to_config()
     try:
-        json.dumps(config, allow_nan=True)
+        json.dumps(config, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise TypeError(f"{role} to_json_config() must return JSON-serializable data") from exc
     return {"kind": "custom", "class": f"{cls.__module__}:{cls.__qualname__}", "config": config}
@@ -275,13 +300,34 @@ def decode_environment(block: dict, backend: str, allow_custom: bool = False):
 
 
 def environment_to_json(environment) -> str:
-    """``Environment.to_json()``: a standalone, versioned environment document."""
+    r"""
+    Write an environment as standard JSON.
+
+    :param environment: Environment models used by the run.
+    :type environment: Environment
+    :return: Versioned environment document.
+    :rtype: str
+
+    """
     return json.dumps({"schema": ENVIRONMENT_SCHEMA, "version": ENVIRONMENT_VERSION,
-                       **encode_environment(environment)})
+                       **encode_environment(environment)}, allow_nan=False)
 
 
 def environment_from_json(text: str, backend: str, allow_custom: bool = False):
-    """``Environment.from_json(text)`` for ``backend``."""
+    r"""
+    Read a saved environment.
+
+    :param text: JSON environment document.
+    :type text: str
+    :param backend: Backend that provides the environment models.
+    :type backend: str
+    :param allow_custom: Import and run Python model classes named in the file.
+        Enable only for files you trust.
+    :type allow_custom: bool
+    :return: Rebuilt environment.
+    :rtype: Environment
+
+    """
     payload = json.loads(text)
     if not isinstance(payload, dict) or payload.get("schema", ENVIRONMENT_SCHEMA) != ENVIRONMENT_SCHEMA:
         raise ValueError(f"not a {ENVIRONMENT_SCHEMA} JSON document")
@@ -429,7 +475,7 @@ def _encode_dop853(p) -> dict:
     atol = np.asarray(p.atol, dtype=np.float64)
     scalar = bool(getattr(p, "_scalar_atol", False)) and bool(np.all(atol == atol[0]))
     return {"dt": _float(p.dt), "rtol": _float(p.rtol), "atol": float(atol[0]) if scalar else atol.tolist(),
-            "max_step": _float(p.max_step), "min_step": _float(p.min_step)}
+            "max_step": _json_float(float(p.max_step)), "min_step": _float(p.min_step)}
 
 
 def _encode_reference(p) -> dict:
@@ -444,7 +490,7 @@ _PROPAGATORS: dict[str, tuple[Any, Any, set[str]]] = {
     "CoupledDOP853Propagator": (
         _encode_dop853,
         lambda cls, c: cls(c["dt"], c["rtol"], c["atol"] if isinstance(c["atol"], float) else _array(c["atol"]),
-                           c["max_step"], c["min_step"]),
+                           _read_float(c["max_step"]), c["min_step"]),
         {"dt", "rtol", "atol", "max_step", "min_step", "_scalar_atol", "_configuration", "_runtime"},
     ),
     "KeplerianOrbitalPropagator": (lambda p: {"dt": _float(p.dt)}, lambda cls, c: cls(c["dt"]), {"dt", "_native"}),
@@ -479,6 +525,9 @@ def decode_propagator(entry: dict, backend: str):
     if entry.get("kind") != "builtin" or spec is None:
         raise CodecError(f"unknown propagator type {name!r} for the {backend} backend")
     propagator = spec[1](resolve_class(backend, "propagator", name), entry["config"])
+    if name == "CoupledDOP853Propagator" and entry["config"]["max_step"] == math.inf:
+        # Old run files used Python's nonstandard Infinity token.
+        entry = {**entry, "config": {**entry["config"], "max_step": _json_float(math.inf)}}
     _verify(encode_propagator(propagator), entry, f"propagator {name}")
     return propagator
 

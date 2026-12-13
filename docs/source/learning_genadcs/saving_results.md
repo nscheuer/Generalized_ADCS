@@ -121,7 +121,8 @@ argument set in `result.run_config`: satellite(s), environment, dynamics,
 initial state(s), solver with its propagators, backend, `ResultsFormat` and
 seed. It is taken on entry, before anything is integrated, and saved with the
 result. `RunConfig` rebuilds the objects from it, and `.simulate()` reruns the
-same call. On the same backend the rerun is bit-identical.
+same call. Built-in models give bit-identical results on the same backend.
+If your run used a custom controller or estimator, reattach it first.
 
 ```python
 from GenADCS import RunConfig, load_run, save_run
@@ -137,8 +138,11 @@ again = RunConfig.from_result("run_output.h5").simulate()
 The file is one JSON document, `{"schema": "GenADCS.RunConfig", "version": 1,
 ...}`. Each model is written as `{"kind": "builtin", "name": <class>,
 "config": {...}}`, the entry format of GenADCS 0.2.2's `Environment.to_json()`.
-Floats are written exactly (`-0.0` included); infinities and NaN use the
-`Infinity` and `NaN` tokens of Python's `json`. Another version raises
+Finite floats are written exactly, including `-0.0`. Nonfinite hardware
+values and the unlimited DOP853 step use a tagged IEEE-754 value in
+standard JSON. For example, positive infinity is
+`{"float64": "7ff0000000000000"}`. The reader also accepts the older bare
+`Infinity` token for these limits. Another version raises
 `ValueError`. `Environment.to_json()` and `Environment.from_json(text)` write
 and read the environment alone on every backend.
 
@@ -165,7 +169,31 @@ Some things to know:
   `to_json_config()` and a classmethod `from_json_config(config)` is saved as
   `{"kind": "custom", "class": "module:qualname", ...}`. Loading it imports
   that class, so it needs `allow_custom=True` and works on the Python backend
-  only.
+  only. The configuration must contain standard JSON values.
+
+### Reattaching custom controllers and estimators
+
+For compiled and regular Python callbacks the file stores the settings,
+including parameters, state size and the estimator's initial conditions.
+It marks each callback with `"requires_reattachment": true` and omits the
+function and captured objects. Loading the file creates a placeholder,
+even with `allow_custom=True`. You can inspect the modes and telemetry
+immediately. Replay stops before integration if any placeholder remains.
+
+For a satellite using both callbacks, reattach the original objects before
+running again. Reset any state kept outside the simulation yourself.
+
+```python
+run = RunConfig.from_result("run_output.h5")
+adcs = run.satellites[0].adcs
+adcs.controller = original_controller
+adcs.estimator = original_estimator
+again = run.simulate()
+```
+
+If your controllers are assigned per mode, restore the original ADCS state
+machine with `adcs.state_machine = original_machine`. The same assignments
+work on the satellite returned by `to_satellite()`.
 
 ## Rebuilding the satellite: `to_satellite()`
 
@@ -184,9 +212,9 @@ satellite = result.satellites["sat_000"].to_satellite()
 again = simulate(satellite, environment, dynamics, state, solver, backend=result.backend, seed=seed)
 ```
 
-The satellite is rebuilt with the classes of the backend that built it, and
-simulating it again from the same initial state and seed gives the same
-samples, bit for bit. Before a block is stored, it is rebuilt and compared
+The satellite is rebuilt with the classes of the backend that built it.
+With built-in models, simulating it again from the same initial state and
+seed gives the same samples, bit for bit. Before a block is stored, it is rebuilt and compared
 with the satellite attribute by attribute; a part that would not come back
 exactly is listed under `"unsaved"`, and `to_satellite()` raises
 `NotSavedYetError` naming it (`to_satellite(partial=True)` rebuilds the rest).

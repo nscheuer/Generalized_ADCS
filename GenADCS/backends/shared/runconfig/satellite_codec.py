@@ -4,7 +4,7 @@ The satellite block holds the geometry and every ADCS and OBC part: wheels,
 magnetorquers and thrusters (names and ``enabled`` flags included), sensors
 with their bias models, the estimator, the controller, the ADCS state machine,
 the OBC with its state machine and FDIR, and the satellite-level state
-machine. :func:`to_satellite` rebuilds it on the Python, C++ or Rust backend.
+machine. :func:`decode_satellite` rebuilds it on the Python, C++ or Rust backend.
 
 Every hardware object is written as a run-config entry (see
 :mod:`GenADCS.backends.shared.runconfig.codecs`)::
@@ -14,19 +14,21 @@ Every hardware object is written as a run-config entry (see
 The fields of a class are the constructor parameters of its Python class
 (dataclass fields, or ``__init__`` parameters), read from the attribute of the
 same name, plus the attributes listed in :data:`_OVERRIDES`. The three backends
-use the same class and attribute names, so one entry rebuilds on any of them.
+use the same field names for shared models. Python callbacks require the Python backend.
 Values that plain JSON cannot hold are tagged: ``{"ndarray": ..., "dtype":
 ..., "shape": ...}``, ``{"tuple": [...]}``, ``{"dict": [[key, value], ...]}``,
 ``{"set": [...]}``, ``{"type": <class name>}`` and ``{"device": [<list>,
 <index>]}`` for a mode table that names a sensor or actuator by the object
-itself.
+itself. A custom controller or estimator stores its constructor settings
+except for the kernel. Its entry sets ``requires_reattachment`` so the user
+must supply the callback again before replay.
 
 Nothing is unpickled. A class is only created when it is a GenADCS hardware
 class of the backend asked for; custom classes need ``allow_custom=True`` and
 the ``to_json_config``/``from_json_config`` pair of the run-config codec.
 
 Exactness: after encoding, :func:`encode_satellite` rebuilds the satellite on
-its own backend and compares every attribute (bytes for floats and arrays). A
+its own backend and compares saved attributes (bytes for floats and arrays). A
 part that would not come back exactly raises :class:`NotSavedYetError` naming
 the attribute, so a new field that the codec does not know yet is reported
 instead of being dropped.
@@ -48,6 +50,11 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 
 from . import codecs
+
+__all__ = [
+    "NotSavedYetError", "decode_satellite", "encode_satellite",
+    "satellite_from_json", "satellite_to_json",
+]
 
 SATELLITE_SCHEMA = "GenADCS.Satellite"
 SATELLITE_VERSION = 1
@@ -95,6 +102,12 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
 }
 
 
+# A saved callback retains its numeric configuration but never executable code.
+_CALLBACKS = frozenset({"CustomController", "CustomEstimator"})
+for _name in _CALLBACKS:
+    _OVERRIDES[_name] = {"skip": ["kernel"], "ignore": ["kernel"]}
+
+
 for _name in ("NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal"):
     _OVERRIDES[_name] = {"rename": {"boresight": "_boresight"}}
 
@@ -124,7 +137,7 @@ for _name in ("Gyroscope", "Magnetometer", "Accelerometer", "CoarseSunSensor", "
 
 
 class NotSavedYetError(TypeError):
-    """The satellite holds a part that the satellite codec cannot save exactly.
+    r"""The satellite holds a part that the satellite codec cannot save exactly.
 
     ``simulate()`` records such a run silently: ``run_config`` is ``None`` and
     ``run_config_skipped`` says which parts were not saved.
@@ -266,11 +279,15 @@ def encode_value(value, ctx: _Context):
     if isinstance(value, (int, np.integer)):
         return int(value) if isinstance(value, int) else {"numpy": value.dtype.name, "value": int(value)}
     if isinstance(value, (float, np.floating)):
-        return float(value) if type(value) is float else {"numpy": value.dtype.name, "value": float(value)}
+        number = codecs._json_float(float(value))
+        return number if type(value) is float else {"numpy": value.dtype.name, "value": number}
     if isinstance(value, np.ndarray):
         if value.dtype.name not in _DTYPES:
             raise NotSavedYetError(f"an array of dtype {value.dtype}")
-        return {"ndarray": value.tolist(), "dtype": value.dtype.name, "shape": list(value.shape)}
+        items = value.tolist()
+        if value.dtype.kind == "f" and not np.isfinite(value).all():
+            items = encode_value(items, ctx)
+        return {"ndarray": items, "dtype": value.dtype.name, "shape": list(value.shape)}
     if isinstance(value, list):
         return [encode_value(item, ctx) for item in value]
     if isinstance(value, tuple):
@@ -289,6 +306,13 @@ def encode_value(value, ctx: _Context):
     return encode_object(value, ctx)
 
 
+def _numeric_values(value):
+    """Read NumPy data without interpreting object entries inside an array."""
+    if isinstance(value, list):
+        return [_numeric_values(item) for item in value]
+    return codecs._read_float(value) if isinstance(value, dict) else value
+
+
 def decode_value(value, ctx: _Context):
     """Rebuild one attribute value from :func:`encode_value`."""
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -297,17 +321,19 @@ def decode_value(value, ctx: _Context):
         return [decode_value(item, ctx) for item in value]
     if not isinstance(value, dict):
         raise CodecError(f"unexpected value {value!r}")
+    if "float64" in value:
+        return codecs._read_float(value)
     if "kind" in value:
         return decode_object(value, ctx)
     (tag,) = [key for key in value if key in ("ndarray", "tuple", "set", "dict", "type", "device", "numpy")] or [None]
     if tag == "ndarray":
         if value["dtype"] not in _DTYPES:
             raise CodecError(f"unknown array dtype {value['dtype']!r}")
-        return np.array(value["ndarray"], dtype=value["dtype"]).reshape(value["shape"])
+        return np.array(_numeric_values(value["ndarray"]), dtype=value["dtype"]).reshape(value["shape"])
     if tag == "numpy":
         if value["numpy"] not in _DTYPES:
             raise CodecError(f"unknown numpy scalar type {value['numpy']!r}")
-        return np.dtype(value["numpy"]).type(value["value"])
+        return np.dtype(value["numpy"]).type(_numeric_values(value["value"]))
     if tag == "tuple":
         return tuple(decode_value(item, ctx) for item in value["tuple"])
     if tag == "set":
@@ -363,6 +389,8 @@ def encode_object(obj, ctx: _Context) -> dict:
             if hasattr(obj, attribute):
                 config[key] = encode_value(getattr(obj, attribute), ctx)
         entry = codecs._entry(name, config)
+        if name in _CALLBACKS:
+            entry["requires_reattachment"] = True
     if backend != ctx.backend:
         entry["backend"] = backend
     return entry
@@ -401,12 +429,16 @@ def decode_object(entry: dict, ctx: _Context):
     unknown = sorted(set(config) - known)
     if unknown:
         raise CodecError(f"unknown {name} fields {unknown}")
+    if name in _CALLBACKS and entry.get("requires_reattachment") is not True:
+        raise CodecError(f"{name} must be marked for reattachment")
     inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
     kwargs = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
               for key, _ in fields if key in config}
     if not ctx.keep_backends:
         # Another backend may write ``None`` where this one wants its default.
         kwargs = {key: value for key, value in kwargs.items() if value is not None}
+    if name in _CALLBACKS:
+        kwargs["kernel"] = cls._detached_kernel
     try:
         obj = cls(**kwargs)
     except TypeError:
@@ -500,7 +532,7 @@ def _encode_parts(satellite, backend: str, unsaved: list | None = None) -> dict:
     state_machine = getattr(satellite, "state_machine", None)
     block["state_machine"] = (None if state_machine is None
                               else part("state_machine", lambda: encode_value(state_machine, ctx)))
-    json.dumps(block)
+    json.dumps(block, allow_nan=False)
     return block
 
 
@@ -518,12 +550,19 @@ def snapshot(satellite, backend: str | None = None) -> dict:
 
 
 def encode_satellite(satellite, backend: str | None = None, check: bool = True) -> dict:
-    """Return the versioned satellite block.
+    r"""
+    Encode satellite settings, excluding callback code. A failed round trip raises
+    ``NotSavedYetError``.
 
-    ``backend`` is used only when the objects do not say which backend built
-    them. With ``check`` (the default) the block is rebuilt and compared with
-    ``satellite`` attribute by attribute; a difference raises
-    :class:`NotSavedYetError`.
+    :param satellite: Satellite to record.
+    :type satellite: Satellite
+    :param backend: Fallback backend for objects whose classes do not identify the backend.
+    :type backend: str or None
+    :param check: Rebuild the block and compare every saved attribute.
+    :type check: bool
+    :return: Versioned satellite block.
+    :rtype: dict
+
     """
     objects = objects_backend(satellite, backend)
     unsaved: list[str] = []
@@ -574,11 +613,23 @@ def check_block(block, partial: bool = False) -> dict:
 
 def decode_satellite(block: dict, backend: str | None = None, allow_custom: bool = False,
                      partial: bool = False, default_backend: str | None = None):
-    """Rebuild a satellite block.
+    r"""
+    Rebuild the satellite. Reattach any custom callbacks before simulation.
 
-    ``backend`` ``None`` rebuilds the classes the satellite was built with,
-    which reproduces the run exactly; naming a backend rebuilds its classes.
-    ``partial`` accepts a block marked ``"unsaved"`` and rebuilds what it holds.
+    :param block: Versioned satellite block.
+    :type block: dict
+    :param backend: Requested backend. The default preserves the original classes.
+    :type backend: str or None
+    :param allow_custom: Import and run Python model classes named in the file.
+        Enable only for files you trust.
+    :type allow_custom: bool
+    :param partial: Allow missing components listed in ``unsaved``.
+    :type partial: bool
+    :param default_backend: Backend to use if the block omits one.
+    :type default_backend: str or None
+    :return: Satellite with the recorded hardware and mode assignments.
+    :rtype: Satellite
+
     """
     block = check_block(block, partial)
     saved = normalize_backend(block.get("object_backend") or default_backend or "Python")
@@ -609,12 +660,35 @@ def decode_satellite(block: dict, backend: str | None = None, allow_custom: bool
 
 
 def satellite_to_json(satellite, backend: str | None = None) -> str:
-    """Return the satellite block as JSON text."""
-    return json.dumps(encode_satellite(satellite, backend))
+    r"""
+    Write satellite settings as standard JSON.
+
+    :param satellite: Satellite to record.
+    :type satellite: Satellite
+    :param backend: Fallback backend for objects whose classes do not identify the backend.
+    :type backend: str or None
+    :return: Versioned satellite document.
+    :rtype: str
+
+    """
+    return json.dumps(encode_satellite(satellite, backend), allow_nan=False)
 
 
 def satellite_from_json(text: str, backend: str | None = None, allow_custom: bool = False):
-    """Rebuild a satellite from :func:`satellite_to_json` text."""
+    r"""
+    Read satellite settings. Restored callbacks require explicit reattachment.
+
+    :param text: JSON satellite document.
+    :type text: str
+    :param backend: Requested backend. The default preserves the original classes.
+    :type backend: str or None
+    :param allow_custom: Import and run Python model classes named in the file.
+        Enable only for files you trust.
+    :type allow_custom: bool
+    :return: Rebuilt satellite.
+    :rtype: Satellite
+
+    """
     return decode_satellite(json.loads(text), backend, allow_custom)
 
 

@@ -18,7 +18,14 @@ from GenADCS.backends.shared.runconfig import RunConfig, codecs
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult.simulationresult import RESULT_FIELDS
 
-from .conftest import EPOCH_JD, X0, cartesian_state, keplerian_state, load_backend, satellite
+from .conftest import (
+    EPOCH_JD,
+    X0,
+    cartesian_state,
+    keplerian_state,
+    load_backend,
+    satellite,
+)
 
 MU, RADIUS, J2 = 3.986004418e14, 6378137.0, 0.00108262668
 
@@ -95,7 +102,7 @@ def _solvers(api, dynamics):
             s.CoupledSolver(p.CoupledDOP853Propagator(0.5, atol=np.arange(1.0, 14.0) * 1e-12), tf=1.0),
             builtin("CoupledSolver", propagator=builtin(
                 "CoupledDOP853Propagator", dt=0.5, rtol=1e-9, atol=[k * 1e-12 for k in range(1, 14)],
-                max_step=float("inf"), min_step=1e-6), tf=1.0, progress=True, progress_chunk_steps=500)),
+                max_step={"float64": "7ff0000000000000"}, min_step=1e-6), tf=1.0, progress=True, progress_chunk_steps=500)),
         "split_keplerian_rk4": (
             s.Solver(dynamics=dynamics, orbital=s.OrbitalSolver(p.KeplerianOrbitalPropagator(0.5)),
                      attitude=s.AttitudeSolver(p.RK4AttitudePropagator(0.5)), tf=4.0),
@@ -146,6 +153,21 @@ def test_dynamics_and_solver_documents_match_hand_written(api) -> None:
     assert codecs.encode_dynamics(dynamics, env) == DYNAMICS
     for name, (solver, expected) in _solvers(api, dynamics).items():
         assert codecs.encode_solver(solver, env) == expected, name
+
+
+def test_unlimited_dop853_step_uses_standard_json_and_reads_old_files(api) -> None:
+    env = _environment(api)
+    dynamics = _dynamics(api, env)
+    solver, _ = _solvers(api, dynamics)["dop853_vector_atol"]
+    run = RunConfig.from_objects(satellite(api), env, dynamics, cartesian_state(api), solver, api.backend)
+    doc = json.loads(run.to_json())
+    json.dumps(doc, allow_nan=False)
+    config = doc["solver"]["config"]["propagator"]["config"]
+    assert config["max_step"] == {"float64": "7ff0000000000000"}
+    config["max_step"] = np.inf
+    restored = RunConfig.from_json(json.dumps(doc))
+    assert restored.solver.propagator.max_step == np.inf
+    json.dumps(json.loads(restored.to_json()), allow_nan=False)
 
 
 def test_state_and_resultsformat_documents_match_hand_written(api) -> None:
