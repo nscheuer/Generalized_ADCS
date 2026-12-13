@@ -70,6 +70,8 @@ fn spec(kind: usize, sigma: f64) -> SensorSpec {
         saturation: f64::INFINITY,
         sensitivity: 0.,
         std: 0.,
+        albedo: 0.,
+        earth_radius: 6378137.0,
     }
 }
 
