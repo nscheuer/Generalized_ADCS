@@ -44,6 +44,7 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     orbit_record_width,
     orbit_tick,
     prepare_orbit_runtime,
+    record_orbit_estimates,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
@@ -56,7 +57,7 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
-from .simulate import _record_orbit_estimates, recorded_rows
+from .simulate import recorded_rows
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -118,6 +119,7 @@ def _integrate_constellation_chunk(
     ukf_paramss,
     sensor_errorss,
     orbit_rts,
+    orbit_histories,
 ) -> None:
     """Advance all satellites synchronously inside a single Numba loop."""
     n_sats = len(ys)
@@ -177,6 +179,7 @@ def _integrate_constellation_chunk(
                 ukf_paramss[i],
                 sensor_errorss[i],
                 orbit_rts[i],
+                orbit_histories[i],
             )
             ys[i][:] = y_next
 
@@ -351,15 +354,15 @@ def simulate_constellation(
     sm_traces, ctrl_logs, cmd_wheel_logs, cmd_dipole_logs = [], [], [], []
     aug_states, aug_psds, aug_metas, sensor_bias_maps, nom_inertias, ukf_paramss = [], [], [], [], [], []
     sensor_errorss = []
-    orbit_rts = []
+    orbit_rts, orbit_histories = [], []
 
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
         rt = _prepare(sat, environment, dyn)
-        y = pack_state(st, rt.wheel_commands.size)
+        truth = pack_state(st, rt.wheel_commands.size)
         if rt.wheel_commands.size:
-            _project_wheel_momentum(y, rt)
-        out = np.empty((len(elapsed), y.size), dtype=np.float64)
-        out[0, :] = y
+            _project_wheel_momentum(truth, rt)
+        out = np.empty((len(elapsed), truth.size), dtype=np.float64)
+        out[0, :] = truth
 
         s_every = (
             sat.adcs.N
@@ -379,20 +382,20 @@ def simulate_constellation(
         sat_seed = int(validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF))
         seeds[i] = sat_seed
 
+        orbit_rt = prepare_orbit_runtime(
+            getattr(sat.adcs, "orbit_estimator", None),
+            getattr(sat.adcs, "use_estimated_orbit", True),
+            sat.adcs.sensors,
+        )
+        orbit_history = np.full((s_rows, orbit_record_width(orbit_rt)), np.nan)
+
         est_kind, est_q, est_w, est_p, acc_psd = prepare_estimator(sat.adcs.estimator)
         aug_state, aug_psd, aug_meta, s_bias_map, nom_inertia = prepare_augmented_estimator(
             sat.adcs.estimator, sat.adcs.sensors, rt.inertia
         )
         ukf_params = prepare_ukf_params(sat.adcs.estimator)
         cov_extra = est_p.size if est_kind in (2, 6, 7, 8) else 0
-        orbit_rt = prepare_orbit_runtime(
-            getattr(sat.adcs, "orbit_estimator", None),
-            getattr(sat.adcs, "use_estimated_orbit", True),
-            sat.adcs.sensors,
-        )
-        estimates = np.full(
-            (s_rows, 96 + aug_state.size + cov_extra + orbit_record_width(orbit_rt)), np.nan
-        )
+        estimates = np.full((s_rows, 96 + aug_state.size + cov_extra), np.nan)
 
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in sat.adcs.reaction_wheels], dtype=np.float64
@@ -424,7 +427,7 @@ def simulate_constellation(
             pend_cmd_mode,
             pend_cmd_goal,
         ) = init_control_loop_state(
-            y,
+            truth,
             epoch_jd,
             dt,
             rt,
@@ -469,10 +472,13 @@ def simulate_constellation(
         )
 
         if s_every:
-            sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
-            orbit = orbit_tick(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])
+            sample_sensors(truth, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
+            orbit = orbit_tick(orbit_rt, truth, epoch_jd, 0.0, reading[0], s_cfg, orbit_history[0])
+            # Only the attitude references and controller goal use the selected
+            # orbit. Sensors, OBC conditions and propagation keep the true state.
+            y = goal_state(truth, orbit)
             if est_kind in (6, 7, 8):
-                refs = _estimator_references(orbit[0:3], epoch_jd, rt, s_cfg, aug_meta)
+                refs = _estimator_references(y[7:10], epoch_jd, rt, s_cfg, aug_meta)
                 applied_t, wheel_h = _estimator_actuator_state(y, est_q, rt, refs)
                 update_augmented_estimator(
                     est_q, est_w, aug_state, est_p, acc_psd, aug_psd, aug_meta,
@@ -497,7 +503,7 @@ def simulate_constellation(
                 update_estimator(
                     est_kind, est_q, est_w, est_p, acc_psd, 0.0, reading[0], s_cfg,
                     estimator_flags, y[:4], y[4:7], estimates[0, 43:],
-                    references=attitude_references(orbit[0:3], epoch_jd, rt, s_cfg),
+                    references=attitude_references(y[7:10], epoch_jd, rt, s_cfg),
                     ukf_params=ukf_params,
                 )
                 if estimator_flags & 1:
@@ -515,7 +521,7 @@ def simulate_constellation(
                     sm_scalars[0], sm_scalars[1], sm_scalars[2], sm_scalars[3],
                     sm_scalars[4], sm_scalars[5], ff_t, ff_q, ff_w, ref_t,
                 ) = step_control_and_sm(
-                    y, 0.0, epoch_jd, dt * s_every,
+                    truth, 0.0, epoch_jd, dt * s_every,
                     dt * obc_every if obc_every > 0 else dt,
                     False, False, True, rt, s_cfg, reading[0], est_kind, est_q, est_w,
                     ctrl_rt, adcs_sm_rt, obc_rt, obc_work, adcs_work, ctrl_work,
@@ -524,7 +530,7 @@ def simulate_constellation(
                     rw_en, mtq_en, base_w_max, base_m_max,
                     last_ff_t, last_ff_q, last_ff_w, last_ref_t,
                     cov_tr,
-                    goal_state(y, orbit),
+                    y,
                 )
                 last_ff_t[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -533,13 +539,13 @@ def simulate_constellation(
 
         if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
             record_control_row(
-                0, y, epoch_jd, rt, adcs_sm_rt, obc_every, adcs_sm_every,
+                0, truth, epoch_jd, rt, adcs_sm_rt, obc_every, adcs_sm_every,
                 int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
                 ctrl_log_flags, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log,
                 last_ff_t, last_ff_q, last_ff_w, last_ref_t,
             )
 
-        ys.append(y)
+        ys.append(truth)
         runtimes.append(rt)
         outputs.append(out)
         sensor_configs.append(s_cfg)
@@ -581,6 +587,7 @@ def simulate_constellation(
         ukf_paramss.append(ukf_params)
         sensor_errorss.append(s_err)
         orbit_rts.append(orbit_rt)
+        orbit_histories.append(orbit_history)
 
     chunk_args = (
         tuple(ys), epoch_jd, dt, full_steps, remainder, tuple(runtimes), tuple(outputs),
@@ -599,7 +606,7 @@ def simulate_constellation(
         tuple(aug_states), tuple(aug_psds), tuple(aug_metas),
         tuple(sensor_bias_maps), tuple(nom_inertias), tuple(ukf_paramss),
         tuple(sensor_errorss),
-        tuple(orbit_rts),
+        tuple(orbit_rts), tuple(orbit_histories),
     )
 
     if solver.progress and step_count:
@@ -626,6 +633,9 @@ def simulate_constellation(
         counts, starts = sensor_configs[i][-2:]
         sensor_rows: dict[str, np.ndarray] = {}
         ticks = sensor_ticks(times_out, dt, s_every)
+        member_format = with_orbit_record(resultsformat, sat)
+        if orbit_histories[i].shape[1]:
+            record_orbit_estimates(sensor_rows, member_format, orbit_histories[i], ticks)
         for kind, name in enumerate(SENSOR_NAMES):
             width = counts[kind]
             for suffix, source in (
@@ -646,9 +656,6 @@ def simulate_constellation(
         if getattr(resultsformat, "adcs_goal", False):
             sensor_rows["adcs_goal"] = sm_traces[i][on_grid, 2:3].astype(np.float64)
 
-        member_format = with_orbit_record(resultsformat, sat)
-        if getattr(sat.adcs, "orbit_estimator", None) is not None:
-            _record_orbit_estimates(sensor_rows, member_format, estimates_all[i], ticks)
         single = record_samples(
             times_out,
             outputs[i][on_grid],

@@ -51,6 +51,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    FineEarthSensor,
     GNSS,
     Gyroscope,
     Magnetometer,
@@ -282,3 +283,44 @@ def test_constellation_orbit_fields_follow_each_receiver(backend: str, mixed: bo
             np.testing.assert_allclose(
                 covariance[ticks], np.tile(GNSS_NOISE.ravel(), (ticks.sum(), 1))
             )
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
+@pytest.mark.parametrize("use_estimated", [True, False])
+def test_expected_earth_reading_uses_the_selected_orbit(backend: str, use_estimated: bool) -> None:
+    # Earth is 0.020 rad off boresight, outside the 0.010 rad field of view.
+    # A GNSS bias puts the estimated Earth direction on boresight instead.
+    adcs = ADCSSubsystem(
+        N=2,
+        sensors=[
+            GNSS(GNSS_NOISE, np.array([-140_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])),
+            FineEarthSensor(
+                np.zeros(3), IDENTITY, IDENTITY, 1e-6 * np.eye(2), np.zeros(2), np.full(2, 0.01)
+            ),
+        ],
+        estimator=AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-8, 0.0),
+        orbit_estimator=OrbitGNSS(record=("estimated_orbit_covariance",)),
+        use_estimated_orbit=use_estimated,
+    )
+    state = State(
+        AttitudeState(IDENTITY, np.zeros(3)),
+        OrbitalState.from_cartesian((140_000.0, 0.0, -7e6), (0.0, 7_500.0, 0.0), JD0),
+    )
+    result = simulate(
+        Satellite(SatelliteGeometry(10.0, np.eye(3), []), adcs),
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        CoupledSolver(CoupledRK4Propagator(0.25), tf=1.125, progress=False),
+        backend=backend,
+        seed=7,
+        resultsformat=ResultsFormat(expected_reading_missing=True),
+    )
+    fields = result.satellites["sat_000"].fields
+    missing = fields["expected_reading_missing"]
+    covariance = fields["estimated_orbit_covariance"]
+    expected = [1, 2, 3] if use_estimated else [0, 0, 0]
+    np.testing.assert_array_equal(missing[::2, 0], expected)
+    np.testing.assert_allclose(covariance[::2], np.tile(GNSS_NOISE.ravel(), (3, 1)))
+    assert np.isnan(missing[1::2]).all()
+    assert np.isnan(covariance[1::2]).all()

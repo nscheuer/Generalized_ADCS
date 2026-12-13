@@ -15,6 +15,7 @@ from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_RECORD_WIDTH
+from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import record_orbit_estimates
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
     expected_reading_width,
@@ -40,26 +41,6 @@ from .solver import CoupledSolver, Solver
 from .state import State
 
 __all__ = ["SimulationResult", "simulate"]
-
-
-def _record_orbit_estimates(
-    sensor_rows: dict[str, np.ndarray],
-    resultsformat: ResultsFormat,
-    estimates: np.ndarray,
-    ticks: np.ndarray,
-) -> None:
-    """Sample the trailing orbit-estimate columns on this member's sensor ticks."""
-    start = estimates.shape[1] - ORBIT_RECORD_WIDTH
-    valid = (ticks >= 0) & (ticks < estimates.shape[0])
-    for name, first, last in (
-        ("estimated_position", 0, 3),
-        ("estimated_velocity", 3, 6),
-        ("estimated_orbit_covariance", 6, ORBIT_RECORD_WIDTH),
-    ):
-        if getattr(resultsformat, name):
-            values = np.full((len(ticks), last - first), np.nan)
-            values[valid] = estimates[ticks[valid], start + first : start + last]
-            sensor_rows[name] = values
 
 
 def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
@@ -249,6 +230,12 @@ def simulate(
     counts, starts = config[-2:]
     sensor_rows: dict[str, np.ndarray] = {}
     ticks = sensor_ticks(times_s, dt, sensor_every)
+    if orbit_estimator is not None:
+        # Propagators return a packed history. Keep the trailing orbit columns
+        # out of the attitude diagnostics, whose counters end at the last column.
+        history = integration[4]
+        record_orbit_estimates(sensor_rows, resultsformat, history[:, -ORBIT_RECORD_WIDTH:], ticks)
+        integration = (*integration[:4], history[:, :-ORBIT_RECORD_WIDTH], *integration[5:])
     for kind, name in enumerate(SENSOR_NAMES):
         width = counts[kind]
         for suffix, source in (
@@ -287,9 +274,6 @@ def simulate(
             # column 43, so the propagators store it after them.
             cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
             cov_stop = cov_start + satellite.adcs.estimator.covariance.size
-        expected_stop = estimates.shape[1] - (
-            ORBIT_RECORD_WIDTH if orbit_estimator is not None else 0
-        )
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
@@ -302,12 +286,11 @@ def simulate(
             ("normalized_estimation_error_squared", 56, 57),
             ("measurement_residual", 57, 60),
             ("kalman_gain", 60, 78),
-            # One column per fine Sun or Earth sensor, after everything else
-            # except the orbit estimate, which keeps the last 42 columns.
+            # One column per fine Sun or Earth sensor, after everything else.
             (
                 "expected_reading_missing",
-                expected_stop - expected_reading_width(config),
-                expected_stop,
+                estimates.shape[1] - expected_reading_width(config),
+                estimates.shape[1],
             ),
         ]
         if is_augmented:
@@ -330,8 +313,6 @@ def simulate(
                 if 0 <= tick < estimates.shape[0]:
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
-    if orbit_estimator is not None:
-        _record_orbit_estimates(sensor_rows, resultsformat, integration[4], ticks)
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
         if satellite.obc is None or satellite.obc.state_machine is None:

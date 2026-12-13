@@ -190,6 +190,7 @@ def _integrate_chunk(
     ukf_params: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
+    orbit_history: np.ndarray,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -222,7 +223,7 @@ def _integrate_chunk(
                 dt * sensor_every,
                 reading[index],
                 sensor_config,
-                estimates[index],
+                orbit_history[index],
             )
             goal_y = goal_state(y, orbit)
             if estimator_kind in (6, 7, 8):
@@ -293,12 +294,11 @@ def _integrate_chunk(
                     estimate_q,
                     estimate_p,
                     reading[index],
-                    y[7:10],
+                    orbit[0:3],
                     initial_jd + completed * dt / SECONDS_PER_DAY,
                     p,
                     sensor_config,
-                    # The orbit estimate keeps the last columns.
-                    estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
+                    estimates,
                     index,
                 )
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
@@ -526,13 +526,12 @@ class CoupledRK4Propagator:
             if estimator_flags & EXPECTED_READING_FLAG
             else 0
         )
-        estimates = np.full(
-            (
-                sensor_rows,
-                96 + aug_state.size + cov_extra + expected_width + orbit_record_width(orbit_rt),
-            ),
-            np.nan,
-        )
+        # Preserve the packed return value, but give each recorder a disjoint
+        # view. Missing-reading counters occupy the last attitude columns.
+        attitude_width = 96 + aug_state.size + cov_extra + expected_width
+        history = np.full((sensor_rows, attitude_width + orbit_record_width(orbit_rt)), np.nan)
+        estimates = history[:, :attitude_width]
+        orbit_history = history[:, attitude_width:]
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -632,7 +631,7 @@ class CoupledRK4Propagator:
                 0.0,
                 reading[0],
                 sensor_config,
-                estimates[0],
+                orbit_history[0],
             )
             if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(orbit[0:3], state.orbit.julian_date, runtime, sensor_config, aug_meta)
@@ -702,12 +701,11 @@ class CoupledRK4Propagator:
                     estimate_q,
                     estimate_p,
                     reading[0],
-                    y[7:10],
+                    orbit[0:3],
                     state.orbit.julian_date,
                     runtime,
                     sensor_config,
-                    # The orbit estimate keeps the last columns.
-                    estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
+                    estimates,
                     0,
                 )
             if ctrl_rt.enabled:
@@ -846,6 +844,7 @@ class CoupledRK4Propagator:
                     ukf_params,
                     sensor_errors,
                     orbit_rt,
+                    orbit_history,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
@@ -905,6 +904,7 @@ class CoupledRK4Propagator:
                         ukf_params,
                         sensor_errors,
                         orbit_rt,
+                        orbit_history,
                     )
                     bar.update(count)
         elif step_count:
@@ -962,9 +962,10 @@ class CoupledRK4Propagator:
                 ukf_params,
                 sensor_errors,
                 orbit_rt,
+                orbit_history,
             )
         base_out = (
-            (elapsed, output, clean, reading, estimates)
+            (elapsed, output, clean, reading, history)
             if estimator_kind or orbit_rt.kind
             else (elapsed, output, clean, reading)
             if sensor_every

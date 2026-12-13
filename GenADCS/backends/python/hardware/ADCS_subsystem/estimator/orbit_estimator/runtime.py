@@ -71,12 +71,27 @@ def prepare_orbit_runtime(
 
 @njit(cache=True)
 def orbit_record_width(runtime: OrbitRuntime) -> int:
-    """Columns the orbit estimate adds at the end of the estimates array.
-
-    The fine-sensor expected-reading columns, when recorded, sit just before
-    them.
-    """
+    """Width of the orbit history, zero when no orbit estimator is configured."""
     return ORBIT_RECORD_WIDTH if runtime.kind != ORBIT_NONE else 0
+
+
+def record_orbit_estimates(
+    sensor_rows: dict[str, np.ndarray],
+    resultsformat,
+    estimates: np.ndarray,
+    ticks: np.ndarray,
+) -> None:
+    """Sample the orbit history on this member's sensor ticks."""
+    valid = (ticks >= 0) & (ticks < estimates.shape[0])
+    for name, first, last in (
+        ("estimated_position", 0, 3),
+        ("estimated_velocity", 3, 6),
+        ("estimated_orbit_covariance", 6, ORBIT_RECORD_WIDTH),
+    ):
+        if getattr(resultsformat, name):
+            values = np.full((len(ticks), last - first), np.nan)
+            values[valid] = estimates[ticks[valid], first:last]
+            sensor_rows[name] = values
 
 
 @njit(cache=True)
