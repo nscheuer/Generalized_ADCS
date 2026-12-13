@@ -36,7 +36,7 @@ use std::f64::consts::PI;
 #[allow(dead_code)]
 #[path = "../../helpers/math/time/time_grid.rs"]
 mod time_grid;
-use self::time_grid::GRID_RTOL;
+use self::time_grid::split_duration;
 
 const TWO_PI: f64 = 2.0 * PI;
 const DEG2RAD: f64 = PI / 180.0;
@@ -1036,18 +1036,6 @@ pub fn sgp4_orbit_at(rec: &Sgp4Record, jd: f64, elapsed: f64) -> Result<([f64; 3
     )?;
     check_sgp4(code)?;
     Ok((r, v))
-}
-
-// This kernel also builds in the state crate without the coupled integrator.
-// Keep the final tick when binary rounding puts tf / dt just below it.
-fn split_duration(tf: f64, dt: f64) -> (usize, f64) {
-    let steps = tf / dt;
-    let nearest = steps.round();
-    if (tf - nearest * dt).abs() <= GRID_RTOL * tf {
-        return (nearest as usize, 0.0);
-    }
-    let full = steps.floor() as usize;
-    (full, tf - full as f64 * dt)
 }
 
 /// Evaluate SGP4 at every step; row 0 is SGP4 at `jd`. Returns times and rows.

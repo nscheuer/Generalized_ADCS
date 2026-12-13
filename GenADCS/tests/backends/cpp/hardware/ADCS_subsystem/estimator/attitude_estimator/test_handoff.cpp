@@ -441,15 +441,17 @@ int main() {
     const AttitudeEstimate e0 = export_estimate(mekf);
     const auto ukf = import_estimate(AttitudeSequentialUKF(identity, Eigen::Vector3d::Zero(),
                                                            Eigen::MatrixXd::Identity(6, 6), psd,
-                                                           0.3, 2.0, 1.0, {}, true),
+                                                           0.3, 2.0, 1.0, {}, true, true),
                                      e0).first;
     CHECK(ukf.alpha == 0.3 && ukf.kappa == 1.0);
     CHECK(ukf.fine_sensor_underweighting);
+    CHECK(ukf.fine_sensor_no_reading_update);
     const auto srukf = import_estimate(AttitudeSequentialSRUKF(identity, Eigen::Vector3d::Zero(),
                                                                Eigen::MatrixXd::Identity(6, 6), psd,
-                                                               1.0, 2.0, 0.0, {}, true),
+                                                               1.0, 2.0, 0.0, {}, true, true),
                                        export_estimate(ukf)).first;
     CHECK(srukf.fine_sensor_underweighting);
+    CHECK(srukf.fine_sensor_no_reading_update);
     const auto batched = import_estimate(AttitudeBatchedUKF(identity, Eigen::Vector3d::Zero(),
                                                             Eigen::MatrixXd::Identity(6, 6), psd),
                                          export_estimate(srukf)).first;

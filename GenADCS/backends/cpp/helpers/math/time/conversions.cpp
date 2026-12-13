@@ -45,12 +45,16 @@ double tai_minus_utc(double utc_jd) {
   return offset;
 }
 
+// Annual and semiannual approximation to TDB - TT in seconds.
+// The coefficients follow Kaplan, USNO Circular 179 (2005), eq. 2.6
+// (arXiv:astro-ph/0602086), terms 1 and 3. The phase uses the
+// GenADCS approximation for the Earth's mean anomaly g.
 double tdb_minus_tt_seconds(double tt_jd) {
   const double days = tt_jd - kJ2000;
   const double mean_anomaly =
       (357.53 + 0.9856003 * days) * (3.14159265358979323846 / 180.0);
   return 0.001657 * std::sin(mean_anomaly) +
-         0.000022 * std::sin(2.0 * mean_anomaly);
+         0.000014 * std::sin(2.0 * mean_anomaly);
 }
 
 bool leap_year(int year) {

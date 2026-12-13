@@ -7,6 +7,8 @@ from .ADCS_subsystem import (
     BCross as BCross,
     BDot as BDot,
     Controller as Controller,
+    ControllerInput as ControllerInput,
+    CustomController as CustomController,
     Desaturation as Desaturation,
     Feedback as Feedback,
     Feedforward as Feedforward,

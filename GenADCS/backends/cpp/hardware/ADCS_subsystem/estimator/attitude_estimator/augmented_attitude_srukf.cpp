@@ -1,4 +1,5 @@
 #include "augmented_attitude_srukf.hpp"
+#include "../../../../helpers/math/time/time_grid.hpp"
 #include "augmented_ukf_detail.hpp"
 #include <Eigen/QR>
 #include <cmath>
@@ -578,7 +579,7 @@ AugmentedAttitudeSRUKF::sample_augmented_srukf(
       throw std::invalid_argument(
           "estimator times must be finite, nonnegative and ordered");
     }
-    if (std::abs(time / interval - std::round(time / interval)) > 1e-9) {
+    if (!omni::propagation::on_grid(time, interval)) {
       continue;
     }
     const Eigen::Vector3d torque =

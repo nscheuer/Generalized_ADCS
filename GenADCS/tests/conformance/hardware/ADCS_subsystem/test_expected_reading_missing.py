@@ -180,6 +180,8 @@ def _run(
     tf: float = 2.0,
     via_record: bool = False,
     orbit: bool = False,
+    use_estimated_orbit: bool = False,
+    gnss_bias: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     sensor_type = FineSunSensor if sun else FineEarthSensor
     name = "fine_sun_sensor" if sun else "fine_earth_sensor"
@@ -197,9 +199,8 @@ def _run(
         f"{name}_reading",
     ]
     if orbit:
-        # A GNSS pass-through orbit estimate also takes estimate columns; it
-        # does not feed the attitude references here.
-        sensors.append(GNSS(np.diag([100.0**2] * 3 + [0.1**2] * 3), np.zeros(6)))
+        bias = np.zeros(6) if gnss_bias is None else gnss_bias
+        sensors.append(GNSS(np.diag([100.0**2] * 3 + [0.1**2] * 3), bias))
         fields += ["estimated_position", "gnss_reading"]
     requested = fields[1:] if via_record else fields
     filter_ = ESTIMATORS[estimator](
@@ -215,7 +216,8 @@ def _run(
             sensors=sensors,
             estimator=filter_,
             N=1,
-            **({"orbit_estimator": OrbitGNSS(), "use_estimated_orbit": False} if orbit else {}),
+            orbit_estimator=OrbitGNSS() if orbit else None,
+            use_estimated_orbit=use_estimated_orbit,
         ),
     )
     speed = 7_612.6 * np.sign(position[0])
@@ -342,6 +344,25 @@ def test_count_stays_zero_when_the_estimate_also_has_the_target_out_of_view(
     out = _run(backend, q, q)
     assert not np.isfinite(out["reading"]).any()
     assert np.all(out["expected_reading_missing"] == 0.0)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("use_estimated", [True, False])
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_sun_counter_uses_selected_orbit_while_sensor_stays_eclipsed(
+    backend: str, use_estimated: bool, solver: str
+) -> None:
+    # True position is in eclipse. The biased GNSS solution puts the Sun
+    # on boresight and the spacecraft on the day side.
+    q = _pointing(_sun_direction(SUNLIT))
+    out = _run(
+        backend, q, q, solver=solver, sun=True, position=ECLIPSED, tf=0.2, orbit=True,
+        use_estimated_orbit=use_estimated,
+        gnss_bias=np.concatenate((SUNLIT - ECLIPSED, np.zeros(3))),
+    )
+    assert np.isnan(out["reading"]).all()
+    counts = [1, 2, 3] if use_estimated else [0, 0, 0]
+    np.testing.assert_array_equal(out["expected_reading_missing"][:, 0], counts)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
