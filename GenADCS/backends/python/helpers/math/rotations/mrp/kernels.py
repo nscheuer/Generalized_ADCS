@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mrp_to_quaternion(parameters: np.ndarray) -> np.ndarray:
     squared_norm = np.dot(parameters, parameters)
     denominator = 1.0 + squared_norm
@@ -14,7 +14,7 @@ def mrp_to_quaternion(parameters: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_to_mrp(quaternion: np.ndarray) -> np.ndarray:
     q = quaternion / np.sqrt(np.dot(quaternion, quaternion))
     if q[0] < 0.0:
@@ -26,7 +26,7 @@ def quaternion_to_mrp(quaternion: np.ndarray) -> np.ndarray:
     return parameters
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mrp_shadow_set(parameters: np.ndarray) -> np.ndarray:
     squared_norm = np.dot(parameters, parameters)
     if squared_norm == 0.0:

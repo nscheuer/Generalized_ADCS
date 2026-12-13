@@ -22,3 +22,5 @@ philox_native = { package = "adcs-omni-rust-random", path = "../../helpers/rando
 bias_native = { package = "adcs-omni-rust-bias", path = "../../bias", default-features = false }
 adcs_subsystem = { package = "adcs-omni-rust-adcs-subsystem", path = "../../hardware/ADCS_subsystem" }
 obc_subsystem = { package = "adcs-omni-rust-obc-subsystem", path = "../../hardware/OBC_subsystem" }
+math_native = { package = "adcs-omni-rust-math", path = "../../helpers/math" }
+frames_native = { package = "adcs-omni-rust-frames", path = "../../helpers/math/frames" }

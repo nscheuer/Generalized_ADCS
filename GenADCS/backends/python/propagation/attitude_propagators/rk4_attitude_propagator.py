@@ -17,6 +17,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     _wheel_derivative,
     prepare_runtime,
     project_wheel_momentum,
+    refresh_body_disturbances,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -24,7 +25,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.state import AttitudeState, State, WheelMomentumState
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _attitude_derivative(
     y: np.ndarray, epoch_jd: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -63,7 +64,7 @@ def _attitude_derivative(
     return dy
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_attitude_step_on_orbit(
     y: np.ndarray,
     epoch_jd: float,
@@ -99,7 +100,7 @@ def _rk4_attitude_step_on_orbit(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_attitude_step(
     y: np.ndarray, epoch_jd: float, dt: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -109,7 +110,7 @@ def _rk4_attitude_step(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_attitude(
     y: np.ndarray,
     initial_jd: float,
@@ -119,12 +120,14 @@ def _integrate_attitude(
     p: RuntimeParameters,
     record_every: int,
     output: np.ndarray,
+    seed: int = 0,
 ) -> None:
     """Run every attitude step inside one Numba call."""
     total_steps = full_steps + int(remainder > 0.0)
     for row in range(total_steps):
         elapsed = row * dt
         step_dt = remainder if row == full_steps else dt
+        refresh_body_disturbances(p, seed, row)
         y = _rk4_attitude_step(y, initial_jd + elapsed / SECONDS_PER_DAY, step_dt, p)
         completed = row + 1
         if completed % record_every == 0:
@@ -153,10 +156,12 @@ class RK4AttitudePropagator:
         dynamics: DynamicsConfig,
         tf: float,
         record_every: int = 1,
+        seed: int = 0,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return elapsed seconds and packed states; all steps run in Numba.
 
         Orbit position and velocity remain fixed for this attitude-only run.
+        ``seed`` keys the constant-torque noise draws.
         """
         tf = float(tf)
         if not math.isfinite(tf) or tf < 0.0:
@@ -194,6 +199,7 @@ class RK4AttitudePropagator:
                 runtime,
                 record_every,
                 output,
+                seed,
             )
         return elapsed, output
 
@@ -208,6 +214,7 @@ class RK4AttitudePropagator:
         y = pack_state(state, runtime.wheel_commands.size)
         if runtime.wheel_commands.size:
             project_wheel_momentum(y, runtime)
+        refresh_body_disturbances(runtime, 0, 0)
         result = _rk4_attitude_step(y, state.orbit.julian_date, self.dt, runtime)
         return State(
             AttitudeState(result[:4].copy(), result[4:7].copy()),

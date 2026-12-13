@@ -21,6 +21,9 @@
 namespace omni::hardware {
 namespace estimator {
 class AttitudeEstimator;
+namespace orbit {
+class OrbitEstimator;
+}
 }
 namespace controllers {
 class Controller;
@@ -47,6 +50,10 @@ struct ADCSSubsystem {
   std::shared_ptr<estimator::AttitudeEstimator> estimator;
   std::shared_ptr<ADCSStateMachine> state_machine;
   std::shared_ptr<controllers::Controller> controller;
+  /// Optional orbit estimator on the GNSS readings. With use_estimated_orbit
+  /// the attitude-estimator references and the goal use its estimate.
+  std::shared_ptr<estimator::orbit::OrbitEstimator> orbit_estimator;
+  bool use_estimated_orbit = true;
   std::vector<ReactionWheel> reaction_wheels;
   std::vector<Magnetorquer> magnetorquers;
   std::vector<Thruster> thrusters;

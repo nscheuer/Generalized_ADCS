@@ -8,6 +8,31 @@ Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$
 
+## Timed transitions
+
+`After`, `Completion` and a `Mode` with `duration` and `auto_target` each keep
+their own clock $t_{0,i}$ and become due on the first OBC tick with
+$t \ge t_{0,i} + d_i$. With $S_i$ the set of leaf modes the transition is
+declared on (one leaf, all submodes of a parent, or every mode for `"*"`), a
+switch from leaf $p$ to leaf $q$ sets
+
+$$t_{0,i} \leftarrow \begin{cases} t_{0,i} & p \ne q,\ p \in S_i,\ q \in S_i \\ t & \text{otherwise, if } q \in S_i \end{cases}$$
+
+so a clock on a parent runs across its submode switches and a clock on a leaf
+restarts on each entry. A transition that fires also restarts its own clock.
+`HoldFor` timers and an `After` inside a condition follow the same rule. When
+several timed transitions are due on one tick, the highest priority wins.
+Ties go to the earlier deadline, then to the earlier $t_{0,i}$, then to
+declaration order. An `auto_target` has priority zero and comes after explicit
+transitions in declaration order.
+
+All three backends allow for floating-point roundoff when checking OBC and
+ADCS deadlines. At elapsed time $t$, a deadline $D$ is due if
+$D - t \le 4 \epsilon |t|$, where $\epsilon = 2^{-52}$ is binary64 machine
+epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
+seconds as tied. Two genuinely different deadlines can fall on the same tick
+and still be ordered by time.
+
 ## API Reference
 
 ::::{tab-set}
@@ -55,6 +80,18 @@ $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \m
 .. cpp:class:: AngularRateMonitor
 
    Trigger an FDIR fault when body angular rate magnitude exceeds max_rate (rad/s).
+
+.. cpp:class:: WheelSaturationMonitor
+
+   Trigger an FDIR fault when the most saturated reaction wheel exceeds max_fraction of its momentum capacity.
+
+.. cpp:class:: ACEMonitor
+
+   Trigger an FDIR fault when attitude control error exceeds max_ace (rad). ``duration`` debounces the fault (the error must stay above ``max_ace`` for at least ``duration`` seconds), and ``modes`` restricts the monitor to the listed OBC modes.
+
+.. cpp:class:: CovarianceMonitor
+
+   Trigger an FDIR fault when the estimator covariance trace(P) exceeds max_trace.
 ```
 
 :::
@@ -81,6 +118,32 @@ $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \m
    Trigger an FDIR fault when body angular rate magnitude exceeds ``max_rate`` (rad/s).
 
    :field max_rate: Maximum allowed angular rate magnitude (rad/s).
+   :field name: Monitor name.
+   :field target_mode: Optional target mode on fault.
+
+.. describe:: struct WheelSaturationMonitor
+
+   Trigger an FDIR fault when the most saturated reaction wheel exceeds ``max_fraction`` of its momentum capacity.
+
+   :field max_fraction: Maximum allowed wheel saturation fraction.
+   :field name: Monitor name.
+   :field target_mode: Optional target mode on fault.
+
+.. describe:: struct ACEMonitor
+
+   Trigger an FDIR fault when attitude control error exceeds ``max_ace`` (rad).
+
+   :field max_ace: Maximum allowed attitude control error (rad).
+   :field name: Monitor name.
+   :field target_mode: Optional target mode on fault.
+   :field duration: Debounce window in seconds; ``0.0`` trips on the first exceedance.
+   :field modes: Optional OBC modes the monitor is evaluated in; ``None`` evaluates it in every mode.
+
+.. describe:: struct CovarianceMonitor
+
+   Trigger an FDIR fault when the estimator covariance trace(P) exceeds ``max_trace``.
+
+   :field max_trace: Maximum allowed covariance trace.
    :field name: Monitor name.
    :field target_mode: Optional target mode on fault.
 ```

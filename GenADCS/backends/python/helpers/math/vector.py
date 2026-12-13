@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     r"""Compute the 3D cross product ``a x b``.
 
@@ -23,7 +23,7 @@ def cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def norm(vector: np.ndarray) -> float:
     r"""Compute the Euclidean (L2) norm of a vector.
 
@@ -41,7 +41,7 @@ def norm(vector: np.ndarray) -> float:
     return np.sqrt(squared)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def normalize(vector: np.ndarray) -> np.ndarray:
     r"""Normalize a vector, returning a zero vector if the norm is zero.
 
@@ -57,7 +57,7 @@ def normalize(vector: np.ndarray) -> np.ndarray:
     return vector / magnitude
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def unit(vector: np.ndarray) -> np.ndarray:
     r"""Normalize a nonzero vector, raising ``ValueError`` if its norm is zero.
 
@@ -73,7 +73,7 @@ def unit(vector: np.ndarray) -> np.ndarray:
     return vector / magnitude
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def skew(vector: np.ndarray) -> np.ndarray:
     r"""Construct the 3x3 skew-symmetric matrix ``[v]_x`` of a 3D vector.
 
@@ -92,7 +92,7 @@ def skew(vector: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def saturate_vector(vector: np.ndarray, limit: float) -> np.ndarray:
     r"""Clamp each component of a vector to symmetric limits ``[-limit, limit]``.
 

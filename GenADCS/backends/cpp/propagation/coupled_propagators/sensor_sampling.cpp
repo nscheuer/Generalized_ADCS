@@ -100,7 +100,7 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
       sun_dir = array(sun_vec / sun_norm);
     }
     visible = std::get<0>(omni::environment::eclipse_state(
-                  y.segment<3>(7), sp, r.radius, 696340000.)) > 0;
+                  y.segment<3>(7), sp, r.radius, omni::environment::kSunRadiusM)) > 0;
   }
   if (counts[1]) {
     field =

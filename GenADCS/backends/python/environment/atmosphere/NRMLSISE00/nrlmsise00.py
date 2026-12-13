@@ -2,7 +2,10 @@
 
 Positions are metres, Julian dates are UTC, and density is kg/m³. The model
 uses default F10.7 = F10.7A = 150 sfu and Ap = 4 when indices are omitted.
-The numerical model and coefficient tables are implemented in Numba modules.
+:class:`NRLMSISE00` can instead pin indices or look them up by date in a
+recorded :class:`~GenADCS.backends.python.environment.atmosphere.space_weather.SpaceWeather`
+table. The numerical model and coefficient tables are implemented in Numba
+modules.
 """
 
 import numpy as np
@@ -17,10 +20,11 @@ from GenADCS.backends.python.helpers.math.time import (
 )
 
 from ..atmospheric_model import AtmosphericModel
+from ..space_weather.space_weather import SpaceWeather, space_weather_indices
 from ._nrlmsise00_core import msis_gtd7
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def nrlmsise00_density_geodetic(
     day_of_year_utc: int,
     seconds_utc: float,
@@ -74,7 +78,7 @@ def nrlmsise00_density_geodetic(
     ).d[5]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def nrlmsise00_density(
     position_inertial_m: NDArray[np.float64],
     epoch_jd: float,
@@ -129,10 +133,144 @@ def nrlmsise00_density(
 
 
 class NRLMSISE00(AtmosphericModel):
-    """Full NRLMSISE-00 neutral-atmosphere density and co-rotation velocity."""
+    """Full NRLMSISE-00 neutral-atmosphere density and co-rotation velocity.
 
-    density = staticmethod(nrlmsise00_density)
+    With no arguments the model uses F10.7 = F10.7A = 150 sfu and Ap = 4.
+    Pass ``space_weather`` to look the indices up by date in a recorded
+    table, and ``f107``, ``f107a`` or ``ap`` to pin single indices. Each
+    index is the pinned value if given, else the recorded value for the UTC
+    day, else :attr:`FALLBACK_F107`, :attr:`FALLBACK_F107A` or
+    :attr:`FALLBACK_AP`. :meth:`density` and simulations warn when they leave
+    the record or use a day whose F10.7 was not observed.
+    :meth:`density_geodetic` takes explicit indices (default 150/150/4) and
+    ignores this model's settings, because a day of year does not fix a date.
+
+    Source: J. M. Picone et al., J. Geophys. Res. 107(A12), 1468 (2002),
+    doi:10.1029/2002JA009430.
+    """
+
+    #: F10.7 [sfu] used when ``f107`` is not pinned and no record covers the
+    #: date. With :attr:`FALLBACK_F107A` and :attr:`FALLBACK_AP` this is the
+    #: NRLMSISE-00 reference case: moderate solar and quiet geomagnetic
+    #: activity.
+    FALLBACK_F107: float = 150.0
+    #: 81-day mean F10.7 [sfu] used when ``f107a`` is neither pinned nor recorded.
+    FALLBACK_F107A: float = 150.0
+    #: Daily Ap used when ``ap`` is neither pinned nor recorded.
+    FALLBACK_AP: float = 4.0
+
     density_geodetic = staticmethod(nrlmsise00_density_geodetic)
+
+    def __init__(
+        self,
+        *,
+        f107: float | None = None,
+        f107a: float | None = None,
+        ap: float | None = None,
+        space_weather: SpaceWeather | None = None,
+    ) -> None:
+        r"""Choose how the solar and geomagnetic indices are found.
+
+        :param f107: Pinned previous-day F10.7 [sfu].
+        :type f107: float | None
+        :param f107a: Pinned 81-day mean F10.7 [sfu].
+        :type f107a: float | None
+        :param ap: Pinned daily Ap.
+        :type ap: float | None
+        :param space_weather: Recorded daily indices.
+        :type space_weather: SpaceWeather | None
+        :raises TypeError: If ``space_weather`` is not a ``SpaceWeather``.
+        :raises ValueError: If a pinned index is not finite.
+        """
+        if space_weather is not None and not isinstance(space_weather, SpaceWeather):
+            raise TypeError("space_weather must be a SpaceWeather")
+        for name, value in (("f107", f107), ("f107a", f107a), ("ap", ap)):
+            if value is not None and not np.isfinite(float(value)):
+                raise ValueError(f"{name} must be finite")
+        self.f107 = None if f107 is None else float(f107)
+        self.f107a = None if f107a is None else float(f107a)
+        self.ap = None if ap is None else float(ap)
+        self.space_weather = space_weather
+
+    def indices(self, epoch_jd: float) -> tuple[float, float, float]:
+        r"""F10.7, F10.7A and daily Ap used at a UTC epoch.
+
+        :param epoch_jd: UTC Julian date.
+        :type epoch_jd: float
+        :return: ``(f107, f107a, ap)``.
+        :rtype: tuple[float, float, float]
+        """
+        from GenADCS.backends.shared.space_weather import space_weather_runtime
+
+        arrays = space_weather_runtime(self)
+        return space_weather_indices(
+            float(epoch_jd),
+            arrays["sw_start_jd"],
+            arrays["sw_f107"],
+            arrays["sw_f107a"],
+            arrays["sw_ap"],
+            arrays["sw_pinned"],
+            arrays["sw_fallback"],
+        )
+
+    def density(
+        self,
+        position_inertial_m: NDArray[np.float64],
+        epoch_jd: float,
+        f107: float | None = None,
+        f107a: float | None = None,
+        ap: float | None = None,
+        effective_density: bool = True,
+        ap_array: NDArray[np.float64] | None = None,
+    ) -> float:
+        r"""NRLMSISE-00 mass density [kg/m³] with this model's indices.
+
+        Explicit ``f107``, ``f107a`` or ``ap`` arguments override the
+        configured value for this call only. Like 0.2.2, it warns when an
+        unpinned index falls outside the record (fallback values) or on a
+        day whose F10.7 was interpolated or predicted.
+
+        :param position_inertial_m: Inertial position vector in ECI coordinates [m].
+        :type position_inertial_m: NDArray[np.float64]
+        :param epoch_jd: UTC Julian date.
+        :type epoch_jd: float
+        :param f107: Optional previous-day F10.7 [sfu].
+        :type f107: float | None
+        :param f107a: Optional 81-day mean F10.7 [sfu].
+        :type f107a: float | None
+        :param ap: Optional daily Ap.
+        :type ap: float | None
+        :param effective_density: Include anomalous oxygen if True.
+        :type effective_density: bool
+        :param ap_array: Optional 7-element geomagnetic Ap history array.
+        :type ap_array: NDArray[np.float64] | None
+        :return: Atmospheric mass density [kg/m³].
+        :rtype: float
+        """
+        configured = self.indices(epoch_jd)
+        if self.space_weather is not None:
+            from GenADCS.backends.shared.space_weather import warn_space_weather_use
+
+            pins = tuple(
+                own if given is None else given
+                for own, given in zip((self.f107, self.f107a, self.ap), (f107, f107a, ap))
+            )
+            warn_space_weather_use(self, epoch_jd, epoch_jd, pins)
+        return nrlmsise00_density(
+            np.asarray(position_inertial_m, dtype=np.float64),
+            float(epoch_jd),
+            configured[0] if f107 is None else float(f107),
+            configured[1] if f107a is None else float(f107a),
+            configured[2] if ap is None else float(ap),
+            effective_density,
+            None if ap_array is None else np.asarray(ap_array, dtype=np.float64),
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"NRLMSISE00(f107={self.f107}, f107a={self.f107a}, ap={self.ap}, "
+            f"space_weather={self.space_weather!r})"
+        )
 
 
 NRMLSISE = NRLMSISE00

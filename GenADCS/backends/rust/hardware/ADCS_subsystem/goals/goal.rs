@@ -2,7 +2,7 @@ use math_native::{dcm_to_quaternion_native, quaternion_to_dcm_native};
 use nalgebra::{Matrix3, RowVector3};
 
 /// Default Earth gravitational parameter (m^3 / s^2).
-pub const DEFAULT_MU: f64 = 3.986004418e14;
+pub const DEFAULT_MU: f64 = 3.986004415e14;
 
 /// Result of evaluating an attitude-reference goal: `(quaternion, body_rate)`.
 pub type GoalReference = (Option<[f64; 4]>, Option<[f64; 3]>);
