@@ -69,6 +69,15 @@ fn test_linfinity_allocator_general_5_wheel_nullspace() {
     let a_pinv = a_mat.clone().pseudo_inverse(1e-15).unwrap();
     let null_proj = DMatrix::identity(5, 5) - &a_pinv * &a_mat;
     let nb = null_basis(&a_mat);
+    // [1, 1, -1, 1, -1] mN m realizes this command below every limit.
+    let target = [0.002, 0.001, -0.001];
+    let bounded = allocate_linfinity(target, &a_pinv, &nb, &null_proj, &[0.0; 5], &[0.001002; 5]);
+    assert!(bounded.iter().all(|u| u.abs() <= 0.001 + 1e-12));
+    let achieved = &a_mat * DMatrix::from_column_slice(5, 1, &bounded);
+    for i in 0..3 {
+        assert!((achieved[(i, 0)] - target[i]).abs() < 1e-12);
+    }
+
     let tau_c = [0.4, 0.1, -0.1];
     let max_t = [1.0; 5];
 
