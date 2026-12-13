@@ -329,7 +329,6 @@ fn earth_rotation_rate_is_the_nominal_value() {
     assert_eq!(frames_native::EARTH_ROTATION_RATE_RAD_S, 7.292115e-5);
     assert_eq!(crate::runtime::OMEGA_EARTH, 7.292115e-5);
 }
-
 fn empty_mode(name: &str) -> Mode {
     Mode::new(
         name.to_string(),
