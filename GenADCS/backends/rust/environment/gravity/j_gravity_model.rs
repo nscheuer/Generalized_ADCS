@@ -106,6 +106,7 @@ pub fn acceleration(
 pub struct JGravityModel {
     degrees: Vec<i32>,
     zonal_coefficients: [f64; 5],
+    uses_default_coefficients: bool,
 }
 
 impl JGravityModel {
@@ -134,6 +135,7 @@ impl JGravityModel {
                 });
             }
         }
+        let uses_default_coefficients = coefficients.is_none();
         let source = coefficients.unwrap_or_else(|| EARTH_ZONAL_COEFFICIENTS.to_vec());
         let mut zonal_coefficients = [0.0; 5];
         for degree in &degrees {
@@ -142,11 +144,17 @@ impl JGravityModel {
         Ok(Self {
             degrees,
             zonal_coefficients,
+            uses_default_coefficients,
         })
     }
 
     pub fn degrees(&self) -> &[i32] {
         &self.degrees
+    }
+
+    /// True when the constructor selected the bundled EGM2008 coefficients.
+    pub fn uses_default_coefficients(&self) -> bool {
+        self.uses_default_coefficients
     }
 
     pub fn zonal_coefficients(&self) -> &[f64; 5] {

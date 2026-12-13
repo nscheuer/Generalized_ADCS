@@ -106,6 +106,7 @@ class JGravityModel:
         self.degrees = tuple(sorted(set(degrees)))
         if any(degree not in (2, 3, 4, 5, 6) for degree in self.degrees):
             raise ValueError("J-gravity degrees must be selected from 2 through 6")
+        self._uses_default_coefficients = coefficients is None
         source = EARTH_ZONAL_COEFFICIENTS if coefficients is None else coefficients
         if len(source) < 5:
             raise ValueError("Provide five coefficients ordered as J2, J3, J4, J5, J6")
@@ -114,6 +115,11 @@ class JGravityModel:
             self.zonal_coefficients[degree - 2] = source[degree - 2]
         self.gravitational_parameter_m3_s2 = EARTH_MU_M3_S2
         self.reference_radius_m = EARTH_REFERENCE_RADIUS_M
+
+    @property
+    def uses_default_coefficients(self) -> bool:
+        """Whether the constructor selected the bundled EGM2008 coefficients."""
+        return self._uses_default_coefficients
 
     def evaluate(
         self, position_inertial_m: np.ndarray, epoch_jd: float = 0.0

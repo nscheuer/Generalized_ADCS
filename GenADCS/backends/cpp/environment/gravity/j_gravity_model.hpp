@@ -32,6 +32,8 @@ public:
                                double epoch_jd = 0.0) const;
   const std::vector<int> &degrees() const noexcept;
   const Eigen::VectorXd &zonal_coefficients() const noexcept;
+  /// True when the constructor selected the bundled EGM2008 coefficients.
+  bool uses_default_coefficients() const noexcept;
   virtual int degree() const noexcept;
 
 protected:
@@ -40,6 +42,7 @@ protected:
 private:
   std::vector<int> degrees_;
   Eigen::VectorXd coefficients_;
+  bool uses_default_coefficients_;
 };
 class J2 final : public JGravityModel {
 public:

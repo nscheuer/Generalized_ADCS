@@ -21,6 +21,10 @@ class ZonalForceModel:
         if self.gravitational_parameter <= 0.0 or self.reference_radius <= 0.0:
             raise ValueError("environment body mu and reference radius must be positive")
         configured = environment.j_gravity
+        # Degree selection can make a custom field look identical to EGM2008.
+        # Only a bundled model carries its own normalization radius.
+        if configured is None or getattr(configured, "uses_default_coefficients", False):
+            self.reference_radius = float(EARTH_REFERENCE_RADIUS_M)
         source = configured.zonal_coefficients if configured is not None else EARTH_ZONAL_COEFFICIENTS
         if len(source) < 5:
             raise ValueError("gravity coefficients must provide J2 through J6")
@@ -29,14 +33,6 @@ class ZonalForceModel:
             coefficients[degree - 2] = source[degree - 2]
         self.degrees = degrees
         self.zonal_coefficients = np.ascontiguousarray(coefficients)
-        # The default coefficients are defined with the gravity model's own
-        # reference radius, not with the body's geometric radius. Coefficients
-        # supplied by the caller keep the body's reference radius.
-        if all(
-            value == 0.0 or value == EARTH_ZONAL_COEFFICIENTS[index]
-            for index, value in enumerate(coefficients)
-        ):
-            self.reference_radius = float(EARTH_REFERENCE_RADIUS_M)
 
     def coefficients_for_radius(self, radius):
         """Return the same field written with another reference radius.

@@ -38,6 +38,8 @@ void bind_gravity_j_gravity_model(py::module_ &module) {
                              })
       .def_property_readonly("zonal_coefficients",
                              &env::JGravityModel::zonal_coefficients)
+      .def_property_readonly("uses_default_coefficients",
+                             &env::JGravityModel::uses_default_coefficients)
       .def_property_readonly("degree", &env::JGravityModel::degree)
       .def_static("acceleration_inertial_m_s2",
                   &env::gravity_acceleration_inertial_m_s2);
