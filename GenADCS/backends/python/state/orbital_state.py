@@ -24,20 +24,18 @@ EARTH_MU = 3.986004415e14
 # Tolerance on the eccentricity (dimensionless) and on |n|/|h| below which an
 # orbit is treated as circular or equatorial (same values as GenADCS 0.2.2).
 _SINGULAR_TOLERANCE = 1e-12
-# Wrapped angles within this many radians of 2*pi are snapped to 0.
-_WRAP_SNAP = 1e-9
 
 
 @njit(cache=True, nogil=True)
 def _wrap_angle(angle: float) -> float:
-    """Wrap an angle to ``[0, 2pi)`` and snap values within rounding of ``2pi`` to ``0``.
+    """Wrap to ``[0, 2pi)``, mapping only the rounded upper endpoint to zero.
 
     ``atan2`` returns ``-1e-17`` as easily as ``+1e-17`` for an angle that is
-    exactly zero; a plain modulo turns the first into ``2pi``.
+    exactly zero. A plain modulo turns the first into ``2pi``.
     """
     two_pi = 2.0 * np.pi
     wrapped = angle % two_pi
-    if two_pi - wrapped < _WRAP_SNAP:
+    if wrapped == two_pi:
         return 0.0
     return wrapped
 

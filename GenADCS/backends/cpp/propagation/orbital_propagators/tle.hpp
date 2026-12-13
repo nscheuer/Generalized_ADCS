@@ -10,8 +10,8 @@
 #include <utility>
 
 namespace omni::propagation {
-/// Standard Earth gravitational parameter, m^3/s^2 (as OrbitalState uses).
-inline constexpr double kTleEarthMu = 3.986004418e14;
+/// TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
+inline constexpr double kTleEarthMu = 3.986004415e14;
 
 /// Parsed TLE: SGP4 elements plus catalogue identification.
 struct TleElements {
@@ -61,5 +61,6 @@ double average_bstar(const Eigen::VectorXd &areas,
 /// Fixed-point fit of SGP4 mean elements to a GCRF state (0.2.2 _fit_tle).
 TleFit fit_tle(const Eigen::Vector3d &position, const Eigen::Vector3d &velocity,
                double julian_date, double bstar = 0.0, int fit_iterations = 20,
-               double fit_tol_m = 20.0, double mu = kTleEarthMu);
+               double fit_tol_m = 20.0, double mu = kTleEarthMu,
+               double residual_s = 0.0);
 } // namespace omni::propagation

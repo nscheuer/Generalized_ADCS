@@ -67,13 +67,18 @@ def test_determination_has_no_manual_filter_prior(adcs_api: Any, name: str) -> N
 
 @pytest.mark.parametrize("name", ("AttitudeSequentialUKF", "AttitudeSequentialSRUKF"))
 @pytest.mark.parametrize("enabled", [True, False])
-def test_import_keeps_target_fine_sensor_underweighting(adcs_api: Any, name: str, enabled: bool) -> None:
+@pytest.mark.parametrize("no_reading", [True, False])
+def test_import_keeps_target_fine_sensor_options(
+    adcs_api: Any, name: str, enabled: bool, no_reading: bool
+) -> None:
     source = adcs_api.AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6), 1e-6)
     target = getattr(adcs_api, name)(
-        IDENTITY, np.zeros(3), np.eye(6), 1e-6, fine_sensor_underweighting=enabled
+        IDENTITY, np.zeros(3), np.eye(6), 1e-6,
+        fine_sensor_underweighting=enabled, fine_sensor_no_reading_update=no_reading,
     )
     updated, _ = target.import_estimate(source.export_estimate())
     assert updated.fine_sensor_underweighting == enabled
+    assert updated.fine_sensor_no_reading_update == no_reading
 
 
 def test_quaternion_constant_is_the_rotation_vector() -> None:

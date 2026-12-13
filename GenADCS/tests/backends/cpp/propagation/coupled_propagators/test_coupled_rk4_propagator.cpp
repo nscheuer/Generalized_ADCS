@@ -1,8 +1,43 @@
+#include "../check_trajectory.hpp"
 #include "propagation/coupled_propagators/coupled_rk4_propagator.hpp"
 #include "propagation/coupled_propagators/integrate.hpp"
 
 #include <cmath>
 #include <stdexcept>
+
+namespace {
+void check_circular_spin_history(const omni::propagation::Runtime &runtime) {
+  using namespace omni::propagation;
+  const double radius = 7e6;
+  const double n = std::sqrt(runtime.mu / (radius * radius * radius));
+  const Eigen::Vector3d radial(1, 0, 0), tangent(0, 0.8, 0.6);
+  Vector initial = Vector::Zero(13);
+  initial[0] = 1.0;
+  initial[6] = 0.01;
+  initial.segment<3>(7) = radius * radial;
+  initial.segment<3>(10) = n * radius * tangent;
+  const auto history =
+      integrate_rk4(initial, 2451545.0, 2.0, 600.0, runtime, {}, 5);
+  check_finite_trajectory(history, initial.size());
+  if (history.times.size() != 61) {
+    throw std::runtime_error("unexpected sample count for circular orbit");
+  }
+  for (std::size_t i = 0; i < history.times.size(); ++i) {
+    const double t = 10.0 * static_cast<double>(i);
+    const double c = std::cos(n * t), s = std::sin(n * t);
+    const auto &y = history.states[i];
+    const Eigen::Vector4d q(std::cos(0.005 * t), 0, 0, -std::sin(0.005 * t));
+    const double sign = q.dot(y.head<4>()) < 0.0 ? -1.0 : 1.0;
+    if (history.times[i] != t || (y.head<4>() - sign * q).norm() > 1e-9 ||
+        (y.segment<3>(4) - initial.segment<3>(4)).norm() > 1e-14 ||
+        (y.segment<3>(7) - radius * (c * radial + s * tangent)).norm() > 1e-3 ||
+        (y.segment<3>(10) - n * radius * (-s * radial + c * tangent)).norm() >
+            1e-6) {
+      throw std::runtime_error("coupled RK4 circular orbit or spin mismatch");
+    }
+  }
+}
+} // namespace
 
 int main() {
   using namespace omni::propagation;
@@ -11,6 +46,7 @@ int main() {
   runtime.radius = 6378137.0;
   runtime.mass = 10.0;
   runtime.wheel_commands.resize(0);
+  check_circular_spin_history(runtime);
 
   Vector state = Vector::Zero(13);
   state[0] = 1.0;
@@ -20,14 +56,15 @@ int main() {
 
   const Vector stepped = rk4_step(state, 2451545.0, 1.0, runtime);
   const double angle = 0.05;
-  if (std::abs(stepped[0] - std::cos(angle)) > 1e-8 ||
-      std::abs(stepped[3] + std::sin(angle)) > 1e-8 ||
-      stepped[8] <= 0.0) {
+  if (stepped.size() != state.size() || !stepped.allFinite() ||
+      std::abs(stepped[0] - std::cos(angle)) > 1e-8 ||
+      std::abs(stepped[3] + std::sin(angle)) > 1e-8 || stepped[8] <= 0.0) {
     throw std::runtime_error("coupled RK4 step mismatch");
   }
 
   const auto trajectory =
       integrate_rk4(state, 2451545.0, 0.25, 1.1, runtime, {}, 3);
+  check_finite_trajectory(trajectory, state.size());
   if (trajectory.times.size() != 3 ||
       std::abs(trajectory.times[1] - 0.75) > 1e-12 ||
       std::abs(trajectory.times.back() - 1.1) > 1e-12 ||
@@ -68,7 +105,7 @@ int main() {
       rw_rt.inertia * omega + rw_rt.wheel_axes.row(0).transpose() * rw_state[13];
   const Eigen::Vector3d h_dot_sat =
       rw_rt.inertia * dy_sat.segment<3>(4) + omega.cross(h_tot);
-  if (dy_sat[13] != 0.0 || h_dot_sat.norm() > 1e-14) {
+  if (!dy_sat.allFinite() || dy_sat[13] != 0.0 || h_dot_sat.norm() > 1e-14) {
     throw std::runtime_error("saturated wheel created angular momentum");
   }
 
@@ -78,7 +115,8 @@ int main() {
   const Eigen::Vector3d h_dot_desat =
       rw_rt.inertia * dy_desat.segment<3>(4) +
       rw_rt.wheel_axes.row(0).transpose() * dy_desat[13] + omega.cross(h_tot);
-  if (dy_desat[13] >= 0.0 || h_dot_desat.norm() > 1e-14) {
+  if (!dy_desat.allFinite() || dy_desat[13] >= 0.0 ||
+      h_dot_desat.norm() > 1e-14) {
     throw std::runtime_error("wheel failed to desaturate or violated H");
   }
 

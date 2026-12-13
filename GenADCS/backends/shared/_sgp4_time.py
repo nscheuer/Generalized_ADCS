@@ -1,4 +1,4 @@
-"""Split UTC epochs on states passed between standalone SGP4 calls."""
+"""Split UTC epochs on states passed between SGP4 calls."""
 
 from typing import Any
 
