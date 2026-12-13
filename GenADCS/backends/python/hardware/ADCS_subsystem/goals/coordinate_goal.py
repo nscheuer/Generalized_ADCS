@@ -9,6 +9,7 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.frames.conversions import (
+    EARTH_ROTATION_RATE_RAD_S,
     ecef_to_gcrf_matrix,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
@@ -65,7 +66,7 @@ def _coordinate_fmc_dcm(position, velocity, epoch_jd, target_ecef, fmc_level):
     target_direction = target - position
     azimuth = target_direction - np.dot(target_direction, radial) * radial
     azimuth_norm = np.linalg.norm(azimuth)
-    earth_rate = np.array([0.0, 0.0, 7.2921159e-5])
+    earth_rate = np.array([0.0, 0.0, EARTH_ROTATION_RATE_RAD_S])
     ground_velocity = velocity - np.cross(earth_rate, position)
     if azimuth_norm < 1e-12:
         azimuth = ground_velocity - np.dot(ground_velocity, radial) * radial

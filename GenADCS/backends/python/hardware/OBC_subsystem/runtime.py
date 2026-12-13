@@ -18,7 +18,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     compile_sensor_mask,
     compile_thruster_mask,
 )
-from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix
+from GenADCS.backends.python.helpers.math.frames.conversions import (
+    EARTH_ROTATION_RATE_RAD_S,
+    ecef_to_gcrf_matrix,
+)
 
 from .fdir import AngularRateMonitor
 from .obc_subsystem import OBCSubsystem
@@ -63,7 +66,7 @@ _COND_IN_FOV = 13
 _COND_AFTER = 14
 
 # Earth rotation rate (rad/s) for conservative swath wake-up skipping.
-_OMEGA_EARTH = 7.2921159e-5
+_OMEGA_EARTH = EARTH_ROTATION_RATE_RAD_S
 
 
 class OBCRuntime(NamedTuple):

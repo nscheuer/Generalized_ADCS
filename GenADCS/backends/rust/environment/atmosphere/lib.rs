@@ -19,6 +19,7 @@ fn _atmosphere(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(nrlmsise00_density, m)?)?;
     m.add_function(wrap_pyfunction!(atmospheric_density, m)?)?;
     m.add_function(wrap_pyfunction!(co_rotating_atmosphere_velocity, m)?)?;
+    m.add("EARTH_ROTATION_RATE_RAD_S", EARTH_ROTATION_RATE_RAD_S)?;
     m.add_class::<AtmosphericModel>()?;
     m.add_class::<NRLMSISE00>()?;
     m.add("NRMLSISE", m.getattr("NRLMSISE00")?)?;

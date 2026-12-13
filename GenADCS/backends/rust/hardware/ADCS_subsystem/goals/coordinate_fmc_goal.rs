@@ -8,7 +8,7 @@ use super::goal::{
     GoalReference,
 };
 
-const EARTH_RATE: [f64; 3] = [0.0, 0.0, 7.2921159e-5];
+const EARTH_RATE: [f64; 3] = [0.0, 0.0, frames_native::EARTH_ROTATION_RATE_RAD_S];
 
 fn coordinate_fmc_dcm(
     position: [f64; 3],

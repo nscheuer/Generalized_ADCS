@@ -9,7 +9,7 @@ use super::obc_subsystem::OBCSubsystem;
 use super::state_machine::{ADCSBinding, HardwareMaskSpec, Mode, Trigger};
 
 pub const FDIR_ANGULAR_RATE: i64 = 1;
-pub const OMEGA_EARTH: f64 = 7.2921159e-5;
+pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
 
 pub const COND_AND: i64 = 1;
 pub const COND_OR: i64 = 2;

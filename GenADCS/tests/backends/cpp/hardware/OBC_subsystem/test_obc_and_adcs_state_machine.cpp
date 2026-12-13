@@ -221,7 +221,15 @@ void test_obc_fdir_triggered_unknown_monitor_raises() {
 
 } // namespace
 
+static void test_earth_rotation_rate_is_the_nominal_value() {
+  // WGS 84 / GRS80 defining value (NIMA TR8350.2 Table 3.1), one constant
+  // for the OBC conditions, the FMC goal and the co-rotating atmosphere.
+  CHECK(omni::frames::kEarthRotationRateRadPerS == 7.292115e-5);
+  CHECK(omni::hardware::obc::OMEGA_EARTH == 7.292115e-5);
+}
+
 int main() {
+  test_earth_rotation_rate_is_the_nominal_value();
   test_obc_telecommand_same_step_preserves_adcs_binding_and_goal();
   test_obc_after_and_completion_transitions();
   test_obc_infov_entry_and_exit();

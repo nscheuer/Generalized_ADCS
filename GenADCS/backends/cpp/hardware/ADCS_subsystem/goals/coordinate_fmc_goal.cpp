@@ -9,8 +9,6 @@
 namespace omni::hardware::goals {
 namespace {
 
-constexpr double kEarthRotationRateRadPerS = 7.2921159e-5;
-
 Eigen::Matrix3d coordinate_fmc_dcm(const Vector3 &position,
                                    const Vector3 &velocity, double epoch_jd,
                                    const Vector3 &target_ecef, int fmc_level) {
@@ -27,7 +25,7 @@ Eigen::Matrix3d coordinate_fmc_dcm(const Vector3 &position,
   const Vector3 target_direction = target - position;
   Vector3 azimuth = target_direction - target_direction.dot(radial) * radial;
   double azimuth_norm = azimuth.norm();
-  const Vector3 earth_rate(0.0, 0.0, kEarthRotationRateRadPerS);
+  const Vector3 earth_rate(0.0, 0.0, omni::frames::kEarthRotationRateRadPerS);
   const Vector3 ground_velocity = velocity - earth_rate.cross(position);
   if (azimuth_norm < 1e-12) {
     azimuth = ground_velocity - ground_velocity.dot(radial) * radial;
