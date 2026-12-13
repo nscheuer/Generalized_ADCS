@@ -1,4 +1,4 @@
-from .simulationresult import SatelliteResult, SimulationResult
+from .simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
 from .resultsformat import ResultsFormat
 
-__all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult"]
+__all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationResult"]

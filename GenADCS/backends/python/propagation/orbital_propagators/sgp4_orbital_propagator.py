@@ -37,7 +37,7 @@ from ._tle import (
 )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_sgp4(
     y: np.ndarray,
     record: np.ndarray,

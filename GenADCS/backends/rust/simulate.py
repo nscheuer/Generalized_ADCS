@@ -2,12 +2,12 @@
 from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
-from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 
-__all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
+__all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
 
 
 def simulate(satellite, environment, dynamics, state, solver, backend="Rust", resultsformat=None, seed=0):

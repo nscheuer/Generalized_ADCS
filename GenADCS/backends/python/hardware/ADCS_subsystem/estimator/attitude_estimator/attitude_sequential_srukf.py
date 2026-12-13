@@ -130,7 +130,7 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
         self.fine_sensor_no_reading_update = bool(fine_sensor_no_reading_update)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _cholupdate(s_mat: np.ndarray, vec: np.ndarray, sign: float) -> np.ndarray:
     """Rank-1 Cholesky update (sign=+1) or downdate (sign=-1) on lower-triangular S."""
     n = s_mat.shape[0]
@@ -156,7 +156,7 @@ def _cholupdate(s_mat: np.ndarray, vec: np.ndarray, sign: float) -> np.ndarray:
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sigma_points_from_sqrt(
     q: np.ndarray,
     w: np.ndarray,
@@ -183,7 +183,7 @@ def _sigma_points_from_sqrt(
     return q_pts, w_pts, w_m, w_c
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _predict_sqrt(
     q: np.ndarray,
     w: np.ndarray,
@@ -235,7 +235,7 @@ def _predict_sqrt(
     return q_mean, w_mean, s_pred
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict(
     q: np.ndarray,
     w: np.ndarray,
@@ -255,7 +255,7 @@ def predict(
     return q_mean, w_mean, 0.5 * (p_pred + p_pred.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sensor_noise_sqrt(
     kind: int, width: int, chol_i: np.ndarray, scalars_i: np.ndarray
 ) -> np.ndarray:
@@ -266,7 +266,7 @@ def _sensor_noise_sqrt(
     return chol_i[:width, :width].copy()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _noise_sqrt_plus(s_r: np.ndarray, extra: np.ndarray) -> np.ndarray:
     """Lower Cholesky factor of ``s_r @ s_r.T + extra`` for a 2x2 noise factor."""
     r = s_r @ s_r.T + extra
@@ -278,7 +278,7 @@ def _noise_sqrt_plus(s_r: np.ndarray, extra: np.ndarray) -> np.ndarray:
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _correct_srukf(
     q: np.ndarray,
     w: np.ndarray,
@@ -334,7 +334,7 @@ def _correct_srukf(
     return q_next, w_next, s_next, gain, 0.5 * (innovation + innovation.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     w: np.ndarray,

@@ -1,6 +1,7 @@
 use numpy::{ndarray::Array2, IntoPyArray};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyKeyboardInterrupt, PyValueError};
 use pyo3::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
@@ -11,6 +12,22 @@ use super::{
     dop853_vec, integrate_dop853_native, integrate_dop853_observed, integrate_rk4_native,
     integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
 };
+
+/// Cooperative Ctrl-C flag checked by native integration loops.
+pub(super) static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Set the cooperative Ctrl-C flag checked by native integration loops.
+#[pyfunction]
+pub(super) fn set_interrupted(value: bool) {
+    INTERRUPTED.store(value, Ordering::Relaxed);
+}
+
+pub(super) fn check_interrupted() -> PyResult<()> {
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        return Err(PyKeyboardInterrupt::new_err("simulation interrupted"));
+    }
+    Ok(())
+}
 
 fn integration_error(error: IntegrationError<PyErr>) -> PyErr {
     match error {
@@ -84,7 +101,10 @@ pub(super) fn integrate_rk4(
     let y = numbers(py, y)?;
     let runtime = Runtime::from_py(py, runtime)?;
     let result = py.allow_threads(move || {
-        let mut poll = || Python::with_gil(|py| py.check_signals());
+        let mut poll = || -> PyResult<()> {
+            check_interrupted()?;
+            Python::with_gil(|py| py.check_signals())
+        };
         integrate_rk4_native(
             y,
             jd,
@@ -122,7 +142,10 @@ pub(super) fn integrate_dop853(
     let atol = numbers(py, atol)?;
     let runtime = Runtime::from_py(py, runtime)?;
     let result = py.allow_threads(move || {
-        let mut poll = || Python::with_gil(|py| py.check_signals());
+        let mut poll = || -> PyResult<()> {
+            check_interrupted()?;
+            Python::with_gil(|py| py.check_signals())
+        };
         integrate_dop853_native(
             y,
             jd,
@@ -209,7 +232,10 @@ pub(super) fn simulate_coupled(
         mu,
     )?;
     let result = py.allow_threads(move || {
-        let mut poll = || Python::with_gil(|py| py.check_signals());
+        let mut poll = || -> PyResult<()> {
+            check_interrupted()?;
+            Python::with_gil(|py| py.check_signals())
+        };
         let mut observe =
             |t: f64,
              state: &[f64],
@@ -475,6 +501,7 @@ pub(super) fn simulate_constellation_coupled(
                 times.push(t);
             }
             if (step + 1) % 256 == 0 {
+                check_interrupted().map_err(IntegrationError::Callback)?;
                 Python::with_gil(|py| py.check_signals()).map_err(IntegrationError::Callback)?;
             }
             if progress && ((step + 1) - reported >= progress_chunk_steps || step + 1 == total_steps) {

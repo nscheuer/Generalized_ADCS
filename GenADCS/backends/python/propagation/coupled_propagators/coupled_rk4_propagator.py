@@ -62,7 +62,7 @@ from ._state_layout import pack_state, unpack_state
 # Keep the _Runtime re-export so existing Numba disk caches can be unpickled.
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
@@ -78,7 +78,7 @@ def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndar
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_chunk(
     y: np.ndarray,
     initial_jd: float,

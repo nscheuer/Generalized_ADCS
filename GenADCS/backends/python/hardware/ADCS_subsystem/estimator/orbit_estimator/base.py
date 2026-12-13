@@ -190,7 +190,7 @@ class OrbitEstimator:
         )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def measurement_covariance(
     noise: np.ndarray, ecef_axes: bool, julian_date: float
 ) -> np.ndarray:
@@ -214,7 +214,7 @@ def measurement_covariance(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def two_body_derivative(x: np.ndarray, gravity_degree: int) -> np.ndarray:
     """Time derivative of ``[r, v]`` for point-mass gravity plus optional J2.
 
@@ -240,7 +240,7 @@ def two_body_derivative(x: np.ndarray, gravity_degree: int) -> np.ndarray:
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def two_body_gradient(position: np.ndarray, gravity_degree: int) -> np.ndarray:
     """Gravity gradient ``G = da/dr`` of :func:`two_body_derivative`.
 
@@ -275,7 +275,7 @@ def two_body_gradient(position: np.ndarray, gravity_degree: int) -> np.ndarray:
     return g
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dynamics_jacobian(x: np.ndarray, gravity_degree: int) -> np.ndarray:
     a = np.zeros((6, 6))
     for i in range(3):
@@ -284,7 +284,7 @@ def _dynamics_jacobian(x: np.ndarray, gravity_degree: int) -> np.ndarray:
     return a
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rk4_state_and_stm(
     x: np.ndarray, dt: float, gravity_degree: int
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -312,7 +312,7 @@ def rk4_state_and_stm(
     return x_next, phi
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def orbit_update(
     kind: int,
     x: np.ndarray,

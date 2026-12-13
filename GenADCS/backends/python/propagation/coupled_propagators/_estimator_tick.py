@@ -41,7 +41,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from ._coupled_dynamics import RuntimeParameters as _Runtime
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig, aug_meta: np.ndarray) -> np.ndarray:
     refs = attitude_references(pos, jd, p, config)
     if aug_meta[3] == 1 and p.magnetic_kind != 0 and not np.any(config[0] == 1):
@@ -67,7 +67,7 @@ def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: Senso
     return refs
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _estimator_actuator_state(
     y: np.ndarray,
     q_est: np.ndarray,
@@ -89,7 +89,7 @@ def _estimator_actuator_state(
     return applied_torque, wheel_momentum
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def estimator_tick(
     est_idx: int,
     mode: int,

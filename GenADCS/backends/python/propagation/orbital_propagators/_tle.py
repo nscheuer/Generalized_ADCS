@@ -224,13 +224,13 @@ def format_tle(
     return line1 + str(tle_checksum(line1)), line2 + str(tle_checksum(line2))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wrap_angle(x: float) -> float:
     y = x % TWOPI
     return 0.0 if (TWOPI - y) < 1e-9 else y
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def classical_from_rv(r: np.ndarray, v: np.ndarray, mu: float) -> np.ndarray:
     """Classical elliptic elements ``[a, e, i, raan, argp, nu]`` of a state.
 
@@ -287,7 +287,7 @@ def classical_from_rv(r: np.ndarray, v: np.ndarray, mu: float) -> np.ndarray:
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _mean_anomaly(e: float, nu: float) -> float:
     big_e = 2.0 * math.atan2(
         math.sqrt(1.0 - e) * math.sin(nu / 2.0), math.sqrt(1.0 + e) * math.cos(nu / 2.0)
@@ -295,7 +295,7 @@ def _mean_anomaly(e: float, nu: float) -> float:
     return (big_e - e * math.sin(big_e)) % TWOPI
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def equinoctial_from_rv(r: np.ndarray, v: np.ndarray, mu: float) -> np.ndarray:
     """Equinoctial ``(a, f, g, h, k, L)`` with mean longitude, from a state."""
     c = classical_from_rv(r, v, mu)
@@ -313,7 +313,7 @@ def equinoctial_from_rv(r: np.ndarray, v: np.ndarray, mu: float) -> np.ndarray:
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def classical_from_equinoctial(q: np.ndarray) -> np.ndarray:
     """Equinoctial -> ``[a, e, i, raan, argp, mean_anomaly]`` (0.2.2 ``_classical``)."""
     a, f, g, h, k, lon = q[0], q[1], q[2], q[3], q[4], q[5]
@@ -332,7 +332,7 @@ def classical_from_equinoctial(q: np.ndarray) -> np.ndarray:
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def average_bstar(areas: np.ndarray, drag_coefficients: np.ndarray, mass: float) -> float:
     r"""B* from the isotropic attitude average of the panel drag areas.
 

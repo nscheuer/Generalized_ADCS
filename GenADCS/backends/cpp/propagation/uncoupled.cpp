@@ -85,7 +85,7 @@ SeparateTrajectory integrate_uncoupled(
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler, int sensor_every,
     ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
-    const Sgp4Record *sgp4) {
+    const Sgp4Record *sgp4, const SignalCheck &check_signal) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   const bool rk4 = mode == "rk4";
@@ -240,6 +240,7 @@ SeparateTrajectory integrate_uncoupled(
     if (progress) {
       progress(1);
     }
+    if (check_signal && (step + 1) % 256 == 0) check_signal();
   }
   return trajectory;
 }
@@ -247,16 +248,18 @@ SeparateTrajectory integrate_uncoupled(
 SeparateTrajectory integrate_separate_reference(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
-    const SeparateProgress &progress) {
+    const SeparateProgress &progress, const SignalCheck &check_signal) {
   return integrate_uncoupled(initial, mu, initial_julian_date, dt, tf,
-                             record_every, mode, progress, nullptr);
+                             record_every, mode, progress, nullptr, nullptr,
+                             1, nullptr, false, nullptr, check_signal);
 }
 
 SeparateTrajectory integrate_separate_rk4(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, Runtime &runtime,
     const SeparateProgress &progress, SimulationSampler *sampler,
-    int sensor_every, ControlLoopContext *ctrl_ctx) {
+    int sensor_every, ControlLoopContext *ctrl_ctx,
+    const SignalCheck &check_signal) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   require_two_body_orbit(runtime);
@@ -354,6 +357,7 @@ SeparateTrajectory integrate_separate_rk4(
     if (progress) {
       progress(1);
     }
+    if (check_signal && (step + 1) % 256 == 0) check_signal();
   }
   return trajectory;
 }
@@ -367,7 +371,7 @@ SeparateSimulation simulate_uncoupled(
     ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
     const Sgp4Record *sgp4,
     const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator,
-    bool use_estimated_orbit) {
+    bool use_estimated_orbit, const SignalCheck &check_signal) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid separate simulation time or sampling interval");
@@ -406,7 +410,7 @@ SeparateSimulation simulate_uncoupled(
   };
   auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf,
       record_every, attitude_mode, update, &runtime, &sampler, sensor_every,
-      ctrl_ctx, ignore_thruster_force, sgp4);
+      ctrl_ctx, ignore_thruster_force, sgp4, check_signal);
   if (progress) std::cerr << '\n';
   if (ctrl_ctx && ctrl_ctx->active) {
     for (auto &[k, v] : ctrl_ctx->output) {
@@ -425,7 +429,7 @@ SeparateSimulation simulate_coupled(
     bool progress, std::size_t chunk_steps,
     ControlLoopContext *ctrl_ctx,
     const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator,
-    bool use_estimated_orbit) {
+    bool use_estimated_orbit, const SignalCheck &check_signal) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 0 ||
       (ctrl_ctx && ctrl_ctx->active && sensor_every < 1) || chunk_steps == 0)
@@ -522,8 +526,10 @@ SeparateSimulation simulate_coupled(
   };
   auto trajectory = adaptive
       ? integrate_dop853(initial, epoch, dt, tf, runtime, rtol, atol,
-                        max_step, min_step, update, stride, observe)
-      : integrate_rk4(initial, epoch, dt, tf, runtime, update, stride, observe);
+                        max_step, min_step, update, stride, observe,
+                        check_signal)
+      : integrate_rk4(initial, epoch, dt, tf, runtime, update, stride, observe,
+                      check_signal);
   if (progress) std::cerr << '\n';
   Eigen::MatrixXd states(trajectory.states.size(), initial.size());
   for (Eigen::Index i = 0; i < states.rows(); ++i)
@@ -541,7 +547,7 @@ SeparateSimulation simulate_coupled(
 std::vector<SeparateSimulation> simulate_constellation_coupled(
     std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
     int record_every, std::set<std::string> fields,
-    bool progress, std::size_t chunk_steps) {
+    bool progress, std::size_t chunk_steps, const SignalCheck &check_signal) {
   if (members.empty())
     throw std::invalid_argument("constellation must contain at least one satellite");
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
@@ -672,6 +678,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
                 << " step/s)" << std::flush;
       reported = step + 1;
     }
+    if (check_signal && (step + 1) % 256 == 0) check_signal();
   }
   if (progress) std::cerr << '\n';
   if (!times.empty()) times.back() = tf;

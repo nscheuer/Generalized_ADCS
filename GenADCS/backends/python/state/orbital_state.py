@@ -10,6 +10,7 @@ from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
     EphemerisModel,
 )
+from GenADCS.backends.python.environment.gravity.j_gravity_model import EARTH_MU_M3_S2
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 KM_TO_M = 1000.0
@@ -27,7 +28,7 @@ _SINGULAR_TOLERANCE = 1e-12
 _WRAP_SNAP = 1e-9
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wrap_angle(angle: float) -> float:
     """Wrap an angle to ``[0, 2pi)`` and snap values within rounding of ``2pi`` to ``0``.
 
@@ -41,7 +42,7 @@ def _wrap_angle(angle: float) -> float:
     return wrapped
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _keplerian_to_cartesian(
     elements: np.ndarray, mu: float
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -98,7 +99,7 @@ def _keplerian_to_cartesian(
     return p_vec * r_p + q_vec * r_q, p_vec * v_p + q_vec * v_q
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _cartesian_to_keplerian(
     position: np.ndarray, velocity: np.ndarray, mu: float
 ) -> tuple[float, float, float, float, float, float]:
@@ -168,6 +169,25 @@ def _cartesian_to_keplerian(
         _wrap_angle(argp),
         _wrap_angle(nu),
     )
+
+
+def keplerian_to_cartesian(
+    elements: object,
+    mu: float = EARTH_MU,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Convert classical Keplerian elements to ECI position and velocity.
+
+    :param elements: ``(a, e, i, raan, argp, nu)`` with ``a`` in meters and
+        angles in radians.
+    :type elements: object
+    :param mu: Central-body gravitational parameter in m^3/s^2; defaults to
+        the Earth value :data:`EARTH_MU`.
+    :type mu: float
+    :return: Position vector in meters and velocity vector in m/s.
+    :rtype: tuple[np.ndarray, np.ndarray]
+
+    """
+    return _keplerian_to_cartesian(np.asarray(elements, dtype=np.float64), float(mu))
 
 
 @dataclass(slots=True)

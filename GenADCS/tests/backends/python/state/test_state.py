@@ -9,6 +9,7 @@ from GenADCS.backends.python.state import (
     OrbitalState,
     State,
 )
+from GenADCS.backends.python.state.orbital_state import keplerian_to_cartesian
 
 
 def make_state(momentum: ArrayLike = (0.1, -0.2)) -> State:
@@ -65,7 +66,7 @@ def test_to_record_converts_keplerian_orbit() -> None:
     # Circular equatorial orbit at nu = 0: r = a x, v = sqrt(mu / a) y.
     np.testing.assert_allclose(record["position"][0], [7e6, 0, 0], atol=1e-6)
     np.testing.assert_allclose(
-        record["velocity"][0], [0, (3.986004418e14 / 7e6) ** 0.5, 0], atol=1e-9
+        record["velocity"][0], [0, (3.986004415e14 / 7e6) ** 0.5, 0], atol=1e-9
     )
 
 

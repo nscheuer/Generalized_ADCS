@@ -130,11 +130,11 @@ def record_samples(
                     factor = np.ascontiguousarray(model.noise_factor, dtype=np.float64)
                     if type(model).__name__ == "ConstantTorqueModel":
                         disturbance += constant_torque(np.asarray(model.torque_b, dtype=np.float64), factor,
-                                                       int(seed), tick, DISTURBANCE_STREAM + k)
+                                                       np.uint64(seed), tick, DISTURBANCE_STREAM + k)
                     else:
                         arm = np.zeros(3) if model.point_b is None else np.asarray(model.point_b, dtype=np.float64) - center_of_mass
                         force_i, torque_b = body_fixed_force(np.ascontiguousarray(q), np.asarray(model.force_b, dtype=np.float64),
-                                                             arm, factor, int(seed), tick, DISTURBANCE_STREAM + k)
+                                                             arm, factor, np.uint64(seed), tick, DISTURBANCE_STREAM + k)
                         leak_force += force_i
                         leak_torque += torque_b
                 values["disturbance_torque"] = disturbance

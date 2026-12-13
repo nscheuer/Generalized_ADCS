@@ -81,7 +81,7 @@ CSS_RIDGE = 1e-8
 CSS_MIN_SEEN = 0.7071067811865476
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _inverse3(a):
     """Inverse of a 3x3 matrix by its adjugate, and whether it exists.
 
@@ -104,19 +104,19 @@ def _inverse3(a):
     return adj / det, True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sine(a, b):
     """``|a x b| / (|a| |b|)``: the sine of the angle between two directions."""
     c = np.cross(a, b)
     return np.sqrt(np.dot(c, c) / (np.dot(a, a) * np.dot(b, b)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _spans(b1, b2, r1, r2):
     """Whether two pairs fix a frame: non-parallel in both frames."""
     return _sine(b1, b2) >= PARALLEL_SINE and _sine(r1, r2) >= PARALLEL_SINE
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _davenport_quaternion(B, z):
     """Attitude quaternion of the profile matrix ``B = sum w_i b_i r_i^T``.
 
@@ -190,7 +190,7 @@ def _davenport_quaternion(B, z):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quest(bodies, references, weights):
     """QUEST (Shuster-Oh 1981): the maximum-likelihood attitude from vector pairs.
 
@@ -241,7 +241,7 @@ def quest(bodies, references, weights):
     return _davenport_quaternion(B, z)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def triad(b1, b2, r1, r2):
     """TRIAD (Black 1964): the rotation matrix ``A`` with ``b = A r``.
 
@@ -272,7 +272,7 @@ def triad(b1, b2, r1, r2):
     return body_frame @ reference_frame.T
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sensor_weight(weights, i):
     """Weight of sensor ``i`` (1.0 when ``weights`` does not cover it)."""
     if i < weights.size:
@@ -280,7 +280,7 @@ def _sensor_weight(weights, i):
     return 1.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _angular_sigma(vector, covariance):
     """Per-axis angular standard deviation of the direction of ``vector``.
 
@@ -296,7 +296,7 @@ def _angular_sigma(vector, covariance):
     return np.sqrt(max(variance, 0.0))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _css_solve(axes, cosines, infos, gates, use, count):
     """Ridge least-squares Sun direction over the rows marked in ``use``.
 
@@ -332,7 +332,7 @@ def _css_solve(axes, cosines, infos, gates, use, count):
     return True, sun, unit, sigma
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def coarse_sun_direction(readings, config, weights):
     """One body-frame Sun direction from all lit coarse Sun sensors.
 
@@ -419,7 +419,7 @@ def coarse_sun_direction(readings, config, weights):
     return True, unit, sigma
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def determination_observations(readings, config, references, weights):
     """Body directions, reference directions and angular sigmas of one tick.
 
@@ -519,7 +519,7 @@ def determination_observations(readings, config, references, weights):
     return bodies, refs, sigmas, count, has_rate, rate
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def wahba_covariance_kernel(bodies, sigmas, n):
     """``[sum_i sigma_i^-2 (I - b_i b_i^T)]^-1`` over the first ``n`` rows.
 
@@ -536,7 +536,7 @@ def wahba_covariance_kernel(bodies, sigmas, n):
     return 0.5 * (covariance + covariance.T), ok
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def triad_covariance_kernel(b1, b2, sigma1, sigma2):
     """Shuster and Oh's TRIAD covariance for unit body directions ``b1``, ``b2``.
 
@@ -555,7 +555,7 @@ def triad_covariance_kernel(b1, b2, sigma1, sigma2):
     return 0.5 * (covariance + covariance.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_determination(kind, q, w, covariance, readings, config, references, weights):
     """Resolve attitude and its covariance from one tick of sensor readings.
 
@@ -650,7 +650,7 @@ REQUEST_MEMORY_SIZE = 56
 REQUEST_MIN_INFORMATION = 25.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _body_turn(rotation):
     """Rotation matrix ``exp([rotation]x)`` by Rodrigues' formula."""
     angle2 = np.dot(rotation, rotation)
@@ -667,7 +667,7 @@ def _body_turn(rotation):
     return np.eye(3) + (np.sin(angle) / angle) * k + ((1.0 - np.cos(angle)) / angle2) * (k @ k)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gyro_noise(readings, config):
     """Body-frame noise covariance of the gyroscope that sets the rate.
 
@@ -691,7 +691,7 @@ def _gyro_noise(readings, config):
     return covariance
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _request_inverse(information, weight, count):
     """Return the inverse and whether the geometry and precision suffice.
 
@@ -708,7 +708,7 @@ def _request_inverse(information, weight, count):
     return inverse / weight, full_rank and scatter * REQUEST_MIN_INFORMATION <= weight
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_request(q, w, covariance, memory, rho, dt, readings, config, references, weights):
     """One REQUEST tick: turn the memory, add this tick's directions, solve.
 

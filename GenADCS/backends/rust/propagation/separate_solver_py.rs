@@ -1,6 +1,7 @@
 use numpy::{ndarray::Array2, IntoPyArray};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyKeyboardInterrupt, PyValueError};
 use pyo3::prelude::*;
+use std::sync::atomic::Ordering;
 
 use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
@@ -57,6 +58,10 @@ pub(super) fn integrate_uncoupled(
             progress_chunk_steps,
             record_every,
             || {
+                if super::propagators_py::INTERRUPTED.load(Ordering::Relaxed) {
+                    signal_error = Some(PyKeyboardInterrupt::new_err("simulation interrupted"));
+                    return false;
+                }
                 Python::with_gil(|py| match py.check_signals() {
                     Ok(()) => true,
                     Err(error) => {
@@ -197,6 +202,10 @@ pub(super) fn simulate_uncoupled(
             record_every,
             ignore_thruster_force,
             || {
+                if super::propagators_py::INTERRUPTED.load(Ordering::Relaxed) {
+                    signal_error = Some(PyKeyboardInterrupt::new_err("simulation interrupted"));
+                    return false;
+                }
                 Python::with_gil(|py| match py.check_signals() {
                     Ok(()) => true,
                     Err(error) => {

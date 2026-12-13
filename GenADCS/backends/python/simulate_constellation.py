@@ -61,7 +61,7 @@ from .state import State
 __all__ = ["simulate_constellation"]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_constellation_chunk(
     ys,
     initial_jd: float,
@@ -130,7 +130,7 @@ def _integrate_constellation_chunk(
                 sensor_configs[i],
                 cleans[i],
                 readings[i],
-                int(seeds[i]),
+                seeds[i],
                 est_rts[i],
                 int(est_inherits[i]),
                 est_works[i],
@@ -325,7 +325,7 @@ def simulate_constellation(
     ys, runtimes, outputs = [], [], []
     sensor_everys = np.zeros(n_sats, dtype=np.int64)
     sensor_configs, cleans, readings = [], [], []
-    seeds = np.zeros(n_sats, dtype=np.int64)
+    seeds = np.zeros(n_sats, dtype=np.uint64)
     est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
     lives, estimates_all, est_tables = [], [], []
     cov_starts = np.zeros(n_sats, dtype=np.int64)
@@ -364,7 +364,7 @@ def simulate_constellation(
         s_rows = full_steps // s_every + 1 if s_every else 1
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        sat_seed = int(validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF))
+        sat_seed = validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
         seeds[i] = sat_seed
 
         wheel_torque_limits = np.asarray(

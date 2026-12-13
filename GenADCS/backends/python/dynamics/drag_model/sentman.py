@@ -102,7 +102,7 @@ ATOMIC_MASS_KG = 1.66053906660e-27
 _SQRT_PI = math.sqrt(math.pi)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _check_parameters(
     gas_temperature: float,
     wall_temperature: float,
@@ -122,7 +122,7 @@ def _check_parameters(
         raise ValueError("invalid Sentman gas-surface parameters")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sentman_speed_ratio(
     speed: float, gas_temperature: float, molecular_mass_amu: float
 ) -> float:
@@ -142,7 +142,7 @@ def sentman_speed_ratio(
     return speed / math.sqrt(2.0 * BOLTZMANN_J_K * gas_temperature / mass)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sentman_reemission_ratio(
     speed: float,
     wall_temperature: float,
@@ -168,7 +168,7 @@ def sentman_reemission_ratio(
     return math.sqrt(0.5 * (1.0 + accommodation * (thermal - 1.0)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sentman_drag_coefficients(
     velocity_b: np.ndarray,
     normals_b: np.ndarray,
@@ -229,7 +229,7 @@ def sentman_drag_coefficients(
     return drag, lift
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sentman_face_forces(
     velocity_b: np.ndarray,
     density: float,
@@ -300,7 +300,7 @@ def sentman_face_forces(
     return forces
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sentman_drag_force(
     velocity_relative_i: np.ndarray,
     q_b_from_i: np.ndarray,
@@ -353,7 +353,7 @@ def sentman_drag_force(
     return body_to_inertial(force_b, q_b_from_i)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sentman_drag_torque(
     velocity_relative_i: np.ndarray,
     q_b_from_i: np.ndarray,

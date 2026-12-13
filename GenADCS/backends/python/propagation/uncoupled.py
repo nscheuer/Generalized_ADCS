@@ -98,7 +98,7 @@ from GenADCS.backends.python.state import State
 from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _init_uncoupled_step0(
     y: np.ndarray,
     initial_jd: float,
@@ -384,7 +384,7 @@ def _init_uncoupled_step0(
     sm_scalars[5] = pending_cmd_goal
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _raise_sgp4_error(code: int) -> None:
     if code == 1:
         raise ValueError("SGP4 error 1: mean eccentricity is outside 0 <= e < 1")
@@ -399,7 +399,7 @@ def _raise_sgp4_error(code: int) -> None:
     raise ValueError("SGP4 error: unknown code")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _orbit_after(
     y: np.ndarray,
     mu: float,
@@ -426,7 +426,7 @@ def _orbit_after(
     return position, velocity
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,

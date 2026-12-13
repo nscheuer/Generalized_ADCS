@@ -15,7 +15,7 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_
 from .goal import shortest_arc_goal_quaternion
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _unit_rate(vector, derivative):
     length = np.linalg.norm(vector)
     if length <= 0.0:
@@ -24,7 +24,7 @@ def _unit_rate(vector, derivative):
     return unit, (derivative - np.dot(unit, derivative) * unit) / length
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _boresight_rotation(boresight):
     """Return the rotation matrix mapping +Z [0, 0, 1] to unit vector boresight."""
     bx, by, bz = boresight[0], boresight[1], boresight[2]
@@ -51,7 +51,7 @@ def _boresight_rotation(boresight):
     return rot
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
     """Construct attitude/rate using the propagator's moving-frame convention.
 
@@ -150,31 +150,31 @@ def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
     return quaternion, rate
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _nadir(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 0, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _zenith(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 1, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _alongtrack(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 2, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _crosstrack(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 3, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _velocity(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 4, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sun(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 5, boresight, constrain_roll)

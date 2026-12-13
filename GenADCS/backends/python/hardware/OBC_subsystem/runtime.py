@@ -991,7 +991,7 @@ def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
     return work
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _refresh_next_timed(state: int, obc: OBCRuntime, work: np.ndarray) -> None:
     """Store the earliest deadline of the timed transitions of ``state``."""
     after_base = _OBC_WORK_BASE + obc.n_hold_timers
@@ -1004,7 +1004,7 @@ def _refresh_next_timed(state: int, obc: OBCRuntime, work: np.ndarray) -> None:
     work[2] = next_t
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _enter_state(
     target: int,
     elapsed_s: float,
@@ -1043,7 +1043,7 @@ def _enter_state(
     return target, adcs_m, adcs_g
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _restart_fired_timers(
     op_start: int,
     op_end: int,
@@ -1069,7 +1069,7 @@ def _restart_fired_timers(
             work[_OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _eval_cond_rpn(
     op_start: int,
     op_end: int,
@@ -1254,7 +1254,7 @@ def _eval_cond_rpn(
     return stack[0] if sp > 0 else False
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _eval_entry_conditions(
     state: int,
     y: np.ndarray,
@@ -1298,7 +1298,7 @@ def _eval_entry_conditions(
         )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _step_obc_core(
     y: np.ndarray,
     elapsed_s: float,
@@ -1567,7 +1567,7 @@ def _step_obc_core(
     return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_obc(
     y: np.ndarray,
     elapsed_s: float,

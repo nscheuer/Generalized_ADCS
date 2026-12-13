@@ -351,20 +351,20 @@ def new_estimator_work() -> np.ndarray:
     return np.array([-1, -1, 0], dtype=np.int64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def live_covariance(est_rt: EstimatorRuntime, live: EstimatorLive, idx: int) -> np.ndarray:
     """A contiguous ``n x n`` copy of the live covariance of table row ``idx``."""
     n = est_rt.p_dims[idx]
     return live.p[: n * n].copy().reshape((n, n))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def live_augmented(est_rt: EstimatorRuntime, live: EstimatorLive, idx: int) -> np.ndarray:
     """A copy of the live augmented state of table row ``idx``."""
     return live.aug[: est_rt.aug_lens[idx]].copy()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def live_trace(est_rt: EstimatorRuntime, live: EstimatorLive, est_work: np.ndarray) -> float:
     """Trace of the live covariance, NaN with no estimator loaded."""
     idx = est_work[0]
@@ -377,7 +377,7 @@ def live_trace(est_rt: EstimatorRuntime, live: EstimatorLive, est_work: np.ndarr
     return total
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def switch_estimator(
     est_idx: int,
     mode: int,
@@ -546,7 +546,7 @@ def prepare_determination_weights(
     return _entry_determination_weights(estimator, sensor_count)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update_estimator(
     kind: int,
     q: np.ndarray,
@@ -753,7 +753,7 @@ def update_estimator(
         raise ValueError("unsupported estimator kind")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update_augmented_estimator(
     q: np.ndarray,
     w: np.ndarray,

@@ -40,7 +40,7 @@ SMAD_DENSITY_KG_M3 = np.array(
 SMAD_EARTH_RADIUS_KM = 6378.1363
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def smad_density_altitude(
     altitude_km: float,
     altitude_table_km: NDArray[np.float64],
@@ -71,7 +71,7 @@ def smad_density_altitude(
     return np.exp(np.interp(altitude_km, altitude_table_km, log_density_table))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def smad_density_altitudes(
     altitudes_km: NDArray[np.float64],
     altitude_table_km: NDArray[np.float64],
@@ -86,7 +86,7 @@ def smad_density_altitudes(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def smad_density(
     position_inertial_m: NDArray[np.float64],
     epoch_jd: float,

@@ -216,7 +216,7 @@ class AttitudeEstimate:
         return f"AttitudeEstimate(blocks={self.names}, quaternion={self.quaternion.tolist()})"
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def estimate_layout(
     aug_meta: np.ndarray, sensor_bias_map: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -255,7 +255,7 @@ def estimate_layout(
     return kinds, ids, sizes, offsets
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _quaternion_lift(q: np.ndarray) -> np.ndarray:
     """7x6 map from ``[attitude error, rate]`` to ``[quaternion, rate]`` at ``q``."""
     lift = np.zeros((7, 6))
@@ -265,7 +265,7 @@ def _quaternion_lift(q: np.ndarray) -> np.ndarray:
     return lift
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def recenter_ekf_covariance(p: np.ndarray, prior_q: np.ndarray, held_q: np.ndarray) -> None:
     """Keep the body-frame prior and rate cross terms at a new quaternion."""
     jacobian = _state_error_jacobian(prior_q)
@@ -275,7 +275,7 @@ def recenter_ekf_covariance(p: np.ndarray, prior_q: np.ndarray, held_q: np.ndarr
     p[:, :] = 0.5 * (lifted + lifted.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _tangent_state(
     full_quaternion: bool, q: np.ndarray, w: np.ndarray, aug_state: np.ndarray, p: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -294,7 +294,7 @@ def _tangent_state(
     return mean, cov
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def export_estimate_arrays(
     full_quaternion: bool,
     q: np.ndarray,
@@ -326,7 +326,7 @@ def export_estimate_arrays(
     return normalize_quaternion(q), kinds, ids, sizes, out_mean, out_cov
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _import_blocks(
     full_quaternion: bool,
     q: np.ndarray,
@@ -399,7 +399,7 @@ def _import_blocks(
     return status, dropped
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def import_estimate_arrays(
     full_quaternion: bool,
     q: np.ndarray,
@@ -427,7 +427,7 @@ def import_estimate_arrays(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def carry_estimate_arrays(
     src_full: bool,
     src_q: np.ndarray,

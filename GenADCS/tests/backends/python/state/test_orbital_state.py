@@ -7,7 +7,10 @@ import pytest
 from numpy.typing import ArrayLike
 
 from GenADCS.backends.python.environment.ephemeris import DE421, EphemerisModel
-from GenADCS.backends.python.state.orbital_state import OrbitalState
+from GenADCS.backends.python.state.orbital_state import (
+    OrbitalState,
+    keplerian_to_cartesian,
+)
 
 JD = 2451545.0
 # Earth-centered geometric DE421 positions [m] at UTC epochs, from skyfield 1.55

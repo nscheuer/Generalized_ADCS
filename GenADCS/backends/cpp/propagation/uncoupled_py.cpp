@@ -837,8 +837,17 @@ orbit_option(const py::object &adcs) {
 } // namespace
 
 void bind_uncoupled(py::module_ &module) {
+  auto check_interrupted = [] {
+    if (omni::propagation::interrupted()) {
+      py::gil_scoped_acquire acquire;
+      PyErr_SetString(PyExc_KeyboardInterrupt, "simulation interrupted");
+      throw py::error_already_set();
+    }
+  };
+  module.def("set_interrupted", &omni::propagation::set_interrupted,
+             py::arg("value"));
   module.def("simulate_uncoupled",
-      [](const Eigen::VectorXd &initial, double mu, double epoch,
+      [check_interrupted](const Eigen::VectorXd &initial, double mu, double epoch,
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
@@ -870,7 +879,8 @@ void bind_uncoupled(py::module_ &module) {
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
             progress, chunk_steps, &ctrl_ctx, ignore_thruster_force,
-            sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit);
+            sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
+            check_interrupted);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
@@ -879,7 +889,7 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false,
       py::arg("sgp4_tle") = py::none());
   module.def("simulate_coupled",
-      [](const Eigen::VectorXd &initial, double epoch,
+      [check_interrupted](const Eigen::VectorXd &initial, double epoch,
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          bool adaptive, double rtol, Eigen::VectorXd atol, double max_step, double min_step,
@@ -906,7 +916,7 @@ void bind_uncoupled(py::module_ &module) {
         return omni::propagation::simulate_coupled(initial, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps, &ctrl_ctx,
-            orbit_estimator, use_estimated_orbit);
+            orbit_estimator, use_estimated_orbit, check_interrupted);
       }, py::arg("initial"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
@@ -915,7 +925,7 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none());
   module.def("simulate_constellation_coupled",
-      [](std::vector<Eigen::VectorXd> initials, double epoch,
+      [check_interrupted](std::vector<Eigen::VectorXd> initials, double epoch,
          double dt, double tf, int record_every, py::list runtimes,
          py::list adcss, std::vector<std::uint64_t> seeds, std::set<std::string> fields,
          bool progress, std::size_t chunk_steps, py::list obcs) {
@@ -954,14 +964,14 @@ void bind_uncoupled(py::module_ &module) {
         }
         py::gil_scoped_release release;
         return omni::propagation::simulate_constellation_coupled(
-            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps);
+            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps, check_interrupted);
       }, py::arg("initials"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtimes"),
       py::arg("adcss"), py::arg("seeds"), py::arg("fields"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obcs") = py::list());
   module.def("integrate_separate_reference",
-             [](const Eigen::VectorXd &initial, double mu, double epoch,
+             [check_interrupted](const Eigen::VectorXd &initial, double mu, double epoch,
                 double dt, double tf, int record_every,
                 const std::string &mode, bool progress,
                 std::size_t chunk_steps) {
@@ -982,7 +992,8 @@ void bind_uncoupled(py::module_ &module) {
                };
                py::gil_scoped_release release;
                auto result = omni::propagation::integrate_separate_reference(
-                   initial, mu, epoch, dt, tf, record_every, mode, update);
+                   initial, mu, epoch, dt, tf, record_every, mode, update,
+                   check_interrupted);
                if (progress) std::cerr << '\n';
                return result;
              },
@@ -991,14 +1002,15 @@ void bind_uncoupled(py::module_ &module) {
              py::arg("mode"), py::arg("progress") = false,
              py::arg("progress_chunk_steps") = 500);
   module.def("integrate_separate_rk4",
-             [](const Eigen::VectorXd &initial, double mu,
+             [check_interrupted](const Eigen::VectorXd &initial, double mu,
                 double initial_julian_date, double dt, double tf,
                 int record_every, py::object runtime, bool progress,
                 py::object progress_callback, std::size_t chunk_steps) {
                if (chunk_steps == 0) throw py::value_error("progress_chunk_steps must be positive");
                auto rt = omni::propagation::runtime_from_python(runtime);
                auto result = omni::propagation::integrate_separate_rk4(
-                   initial, mu, initial_julian_date, dt, tf, record_every, rt);
+                   initial, mu, initial_julian_date, dt, tf, record_every, rt,
+                   {}, nullptr, 1, nullptr, check_interrupted);
                // Notify Python only after the native integration has completed.
                if (progress && !progress_callback.is_none())
                  progress_callback(static_cast<std::size_t>(std::ceil(tf / dt)));

@@ -106,7 +106,7 @@ def error_message(code: int) -> str:
     return f"SGP4 error {code}: {reason}"
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gstime(jdut1: float) -> float:
     tut1 = (jdut1 - 2451545.0) / 36525.0
     temp = (
@@ -121,7 +121,7 @@ def _gstime(jdut1: float) -> float:
     return temp
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dpper(rec, t, init, ep, inclp, nodep, argpp, mp):
     """Lunar-solar periodics (reference ``dpper``, improved mode)."""
     zns = 1.19459e-5
@@ -197,7 +197,7 @@ def _dpper(rec, t, init, ep, inclp, nodep, argpp, mp):
     return ep, inclp, nodep, argpp, mp
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dscom(rec, epoch, ep, argpp, tc, inclp, nodep, np_):
     """Deep-space common terms (reference ``dscom``); fills record fields.
 
@@ -400,7 +400,7 @@ def _dscom(rec, epoch, ep, argpp, tc, inclp, nodep, np_):
     return w, z33
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dsinit(rec, w, z33, t, tc, xpidot, eccsq, inclm):
     """Deep-space resonance initialisation (reference ``dsinit``)."""
     sinim = w[0]
@@ -569,7 +569,7 @@ def _dsinit(rec, w, z33, t, tc, xpidot, eccsq, inclm):
         rec[XNI] = rec[NO_UNKOZAI]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dspace(rec, t, tc, em, argpm, inclm, mm, nodem, nm):
     """Deep-space secular effects and resonance integration (``dspace``)."""
     fasx2 = 0.13130908
@@ -668,7 +668,7 @@ def _dspace(rec, t, tc, em, argpm, inclm, mm, nodem, nm):
     return em, argpm, inclm, mm, nodem, nm
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sgp4_init(
     epoch_jd: float,
     bstar: float,
@@ -871,7 +871,7 @@ def sgp4_init(
     return rec
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sgp4_teme(rec: np.ndarray, tsince: float) -> tuple[int, np.ndarray, np.ndarray]:
     """Evaluate SGP4/SDP4 at ``tsince`` minutes from the element epoch.
 
@@ -1051,7 +1051,7 @@ def sgp4_teme(rec: np.ndarray, tsince: float) -> tuple[int, np.ndarray, np.ndarr
     return 0, r, v
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sgp4_gcrf(rec: np.ndarray, jd_utc: float) -> tuple[int, np.ndarray, np.ndarray]:
     """Evaluate SGP4 at UTC Julian date ``jd_utc`` and return GCRF SI vectors.
 
@@ -1064,7 +1064,7 @@ def sgp4_gcrf(rec: np.ndarray, jd_utc: float) -> tuple[int, np.ndarray, np.ndarr
     return sgp4_gcrf_tsince(rec, tsince, jd_utc)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sgp4_gcrf_tsince(
     rec: np.ndarray, tsince: float, jd_utc: float
 ) -> tuple[int, np.ndarray, np.ndarray]:

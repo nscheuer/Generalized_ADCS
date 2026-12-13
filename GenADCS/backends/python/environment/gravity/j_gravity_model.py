@@ -30,7 +30,7 @@ EARTH_MU_M3_S2 = 3.986004415e14
 EARTH_REFERENCE_RADIUS_M = 6378136.3
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gravity_acceleration_inertial_m_s2(
     position_inertial_m: np.ndarray,
     epoch_jd: float,

@@ -7,7 +7,7 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
-from GenADCS.backends.shared.simulationresult import SimulationResult
+from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
@@ -44,7 +44,7 @@ from .propagation.attitude_propagators.reference_attitude_propagator import Refe
 from .solver import CoupledSolver, Solver
 from .state import State
 
-__all__ = ["SimulationResult", "simulate"]
+__all__ = ["MonteCarloResult", "SimulationResult", "simulate"]
 
 
 def _record_orbit_estimates(
@@ -160,7 +160,9 @@ def simulate(
         )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
-    seed = int(validate_seed(seed))
+    # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
+    # int64 specialization, while np.uint64 compiles a uint64 kernel.
+    seed = validate_seed(seed)
 
     sensor_every = (
         satellite.adcs.N
@@ -232,7 +234,7 @@ def simulate(
             tf,
             record_every,
             sensor_every,
-            int(seed),
+            seed,
             estimator_flags,
             progress=solver.progress,
             progress_chunk_steps=solver.progress_chunk_steps,
@@ -252,7 +254,7 @@ def simulate(
             progress_chunk_steps=solver.progress_chunk_steps,
             record_every=record_every,
             sensor_every=sensor_every,
-            seed=int(seed),
+            seed=seed,
             estimator_flags=estimator_flags,
             ctrl_log_flags=ctrl_log_flags,
         )

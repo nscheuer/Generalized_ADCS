@@ -18,7 +18,7 @@ AU_M = 149_597_870_700.0
 SOLAR_PRESSURE_AT_1_AU_PA = 1361.0 / 299_792_458.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _panel_srp_force_b(
     position_i: np.ndarray,
     sun_position_i: np.ndarray,
@@ -51,7 +51,7 @@ def _panel_srp_force_b(
     return force_b
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def projected_area_srp_force(
     position_i: np.ndarray,
     sun_position_i: np.ndarray,
@@ -93,7 +93,7 @@ def projected_area_srp_force(
     return body_to_inertial(force_b, q_b_from_i)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def projected_area_srp_torque(
     position_i: np.ndarray,
     sun_position_i: np.ndarray,

@@ -1,6 +1,7 @@
 #include "integrate.hpp"
 #include "coupled_dop853_propagator.hpp"
 #include "coupled_rk4_propagator.hpp"
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -9,6 +10,11 @@
 #include <vector>
 
 namespace omni::propagation {
+namespace {
+std::atomic<bool> g_interrupted{false};
+} // namespace
+void set_interrupted(bool value) { g_interrupted.store(value); }
+bool interrupted() { return g_interrupted.load(); }
 static Trajectory output(const std::vector<double> &times,
                          const std::vector<Vector> &states) {
   return {times, states};
