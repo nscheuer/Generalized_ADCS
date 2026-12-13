@@ -5,6 +5,7 @@ import math
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
@@ -23,6 +24,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     orbit_tick,
     prepare_orbit_runtime,
 )
+from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
     _estimator_actuator_state,
     _estimator_references,
@@ -308,7 +310,7 @@ def _init_uncoupled_step0(
                 estimate_q,
                 estimate_p,
                 reading[0],
-                y[7:10],
+                orbit[0:3],
                 initial_jd,
                 runtime,
                 sensor_config,
@@ -484,6 +486,7 @@ def _simulate_uncoupled_loop(
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
     sgp4_record: np.ndarray,
+    sgp4_residual_s: float,
 ) -> np.ndarray:
     """Advance consecutive uncoupled steps without returning to Python between them.
 
@@ -499,17 +502,18 @@ def _simulate_uncoupled_loop(
 
     for row in range(start, start + count):
         elapsed = row * dt
+        orbit_elapsed = sgp4_residual_s + elapsed
         step_dt = remainder if row == full_steps else dt
         epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
         refresh_body_disturbances(runtime, seed, row)
         # The orbit advances using its independent Keplerian or SGP4 model.
         # Each attitude RK4 stage sees that orbit at its own stage time.
         position, velocity = _orbit_after(
-            y, runtime.mu, sgp4_record, initial_jd, elapsed, step_dt
+            y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
         )
         if reference_mode < 0:
             mid_position, mid_velocity = _orbit_after(
-                y, runtime.mu, sgp4_record, initial_jd, elapsed, 0.5 * step_dt
+                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, 0.5 * step_dt
             )
             y = _rk4_attitude_step_on_orbit(
                 y,
@@ -700,7 +704,7 @@ def _simulate_uncoupled_loop(
                     estimate_q,
                     estimate_p,
                     reading[index],
-                    y[7:10],
+                    orbit[0:3],
                     initial_jd + completed * dt / SECONDS_PER_DAY,
                     runtime,
                     sensor_config,
@@ -975,15 +979,16 @@ def simulate_uncoupled(
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
     y = pack_state(state, runtime.wheel_commands.size)
+    sgp4_residual_s = 0.0
     if sgp4_record is None:
         require_two_body_orbit(runtime, ignore_thruster_force)
         sgp4_record = np.empty(0, dtype=np.float64)
     else:
         require_sgp4_orbit(runtime, ignore_thruster_force)
         sgp4_record = np.ascontiguousarray(sgp4_record, dtype=np.float64)
-        jd = state.orbit.julian_date
+        jd, sgp4_residual_s = start_epoch(state.orbit)
         code, y[7:10], y[10:13] = sgp4_gcrf_tsince(
-            sgp4_record, (jd - sgp4_record[EPOCH_JD]) * 1440.0, jd
+            sgp4_record, (jd - sgp4_record[EPOCH_JD]) * 1440.0 + sgp4_residual_s / 60.0, jd
         )
         if code:
             raise ValueError(error_message(code))
@@ -995,10 +1000,7 @@ def simulate_uncoupled(
             "apply a body-fixed force; use a CoupledSolver, or a "
             "ConstantTorqueModel for its torque alone"
         )
-    full_steps = math.floor(tf / dt)
-    remainder = tf - full_steps * dt
-    if remainder <= 1e-12 * max(1.0, tf):
-        remainder = 0.0
+    full_steps, remainder = split_duration(tf, dt)
     total_steps = full_steps + int(remainder > 0.0)
     sampled_steps = np.arange(0, total_steps + 1, record_every, dtype=np.int64)
     elapsed = np.minimum(sampled_steps.astype(np.float64) * dt, tf)
@@ -1253,6 +1255,7 @@ def simulate_uncoupled(
             sensor_errors,
             orbit_rt,
             sgp4_record,
+            sgp4_residual_s,
         )
 
     if progress and total_steps:

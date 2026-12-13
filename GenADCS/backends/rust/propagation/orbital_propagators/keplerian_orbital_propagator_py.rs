@@ -49,11 +49,7 @@ pub(crate) fn integrate_keplerian(
             "invalid Keplerian integration arguments",
         ));
     }
-    let full = (tf / dt).floor() as usize;
-    let mut rem = tf - full as f64 * dt;
-    if rem <= 1e-12 * 1.0_f64.max(tf) {
-        rem = 0.0;
-    }
+    let (full, rem) = super::super::split_duration(tf, dt);
     let total = full + usize::from(rem > 0.0);
     let mut times = vec![0.0];
     let mut states = vec![y.clone()];
@@ -71,7 +67,11 @@ pub(crate) fn integrate_keplerian(
         state[10..13].copy_from_slice(&v);
         let completed = step + 1;
         if completed % record_every == 0 || completed == total {
-            times.push((completed as f64 * dt).min(tf));
+            times.push(if completed == total {
+                tf
+            } else {
+                completed as f64 * dt
+            });
             states.push(state.clone());
         }
     }
