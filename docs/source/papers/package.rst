@@ -9,6 +9,17 @@ Kerri Cahoy\ :sup:`1`
 
 Poster, SmallSat Europe 2026, Amsterdam, Netherlands, May 28, 2026.
 
+.. note::
+
+   This paper describes the 0.2.x ``ADCS`` package, which is on PyPI as
+   `generalized-adcs <https://pypi.org/project/generalized-adcs/>`__. Its
+   documentation is the `0.2.2 documentation
+   <https://nscheuer.github.io/Generalized_ADCS/v0.2.2/index.html>`__ and its
+   code is the `v0.2.2 tag
+   <https://github.com/nscheuer/Generalized_ADCS/tree/v0.2.2>`__.
+   GenADCS 3.0 is not pure Python (it adds C++ and Rust backends) and does
+   not include the planner or the hardware-in-the-loop support described here.
+
 Read it
 -------
 

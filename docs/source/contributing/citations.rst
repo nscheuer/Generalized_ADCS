@@ -12,6 +12,34 @@ assumptions or parameter values.
 Project information and the usage disclaimer are on the
 :doc:`About page <about>`.
 
+Aerodynamic models
+------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Reference
+   * - Sentman free-molecular flat-plate drag
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - L\. H. Sentman, *Free Molecule Flow Theory and Its Application to the Determination of Aerodynamic Forces*, Lockheed Missiles and Space Co., Sunnyvale, CA, report LMSC-448514, 1 October 1961 (DTIC AD0265409).
+     - `doi:10.21236/AD0265409 <https://doi.org/10.21236/AD0265409>`__
+   * - Sentman coefficients with diffuse re-emission and energy accommodation
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - K\. Moe and M. M. Moe, "Gas-surface interactions and satellite drag coefficients," *Planetary and Space Science*, Vol. 53, No. 8, 2005, pp. 793-801.
+     - `doi:10.1016/j.pss.2005.03.005 <https://doi.org/10.1016/j.pss.2005.03.005>`__
+   * - Flat-plate Sentman equations as implemented
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - E\. Doornbos, "Satellite Dynamics and Non-Gravitational Force Modelling," Chapter 3 of *Thermospheric Density and Wind Determination from Satellite Dynamics*, Springer Theses, Springer, Berlin, 2012, pp. 59-89.
+     - `doi:10.1007/978-3-642-25129-0_3 <https://doi.org/10.1007/978-3-642-25129-0_3>`__
+   * - Error function in the Rust backend (rational Chebyshev approximations)
+     - :doc:`Drag model <../backends/dynamics/drag_model>`
+     - W\. J. Cody, "Rational Chebyshev Approximations for the Error Function," *Mathematics of Computation*, Vol. 23, No. 107, 1969, pp. 631-637. Coefficients as in Cody's CALERF routine: W. J. Cody, "Algorithm 715: SPECFUN, a Portable FORTRAN Package of Special Function Routines and Test Drivers," *ACM Transactions on Mathematical Software*, Vol. 19, No. 1, 1993, pp. 22-30.
+     - `doi:10.1090/S0025-5718-1969-0247736-4 <https://doi.org/10.1090/S0025-5718-1969-0247736-4>`__; `doi:10.1145/151271.151273 <https://doi.org/10.1145/151271.151273>`__
+
 Control laws
 ------------
 
@@ -71,10 +99,18 @@ Environment models
      - ``DE421``
      - W\. M. Folkner, J. G. Williams, and D. H. Boggs, "The Planetary and Lunar Ephemeris DE 421," *IPN Progress Report* 42-178 (2009). GenADCS reads the JPL kernel with its own Numba code.
      - `IPN Progress Report 42-178 <https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf>`__
+   * - Gravitational parameters of the Sun and Moon
+     - ``LunisolarForceModel``
+     - Moon: :math:`4902.800076\ \mathrm{km^3/s^2}`, Table 1 of Folkner, Williams, and Boggs (2009), above. Sun: :math:`1.32712440018 \times 10^{20}\ \mathrm{m^3/s^2}`, from the constants ``GMS`` and ``AU`` in the header of JPL DE405 (E. M. Standish, "JPL Planetary and Lunar Ephemerides, DE405/LE405," JPL IOM 312.F-98-048, 1998); the DE421 value is :math:`1.7 \times 10^{-10}` larger.
+     - `IPN Progress Report 42-178 <https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf>`__; `DE405 header <https://ssd.jpl.nasa.gov/ftp/eph/planets/ascii/de405/header.405>`__
    * - IGRF geomagnetic field
      - ``IGRF14``
      - International Association of Geomagnetism and Aeronomy, *IGRF-14* (2024), coefficient dataset. Also cite C. Beggan et al., "International geomagnetic reference field: the fourteenth generation," *Earth, Planets and Space*, 78, 127 (2026).
      - `IGRF-14 coefficient dataset, doi:10.5281/zenodo.14012302 <https://doi.org/10.5281/zenodo.14012302>`__; `IGRF-14 paper, doi:10.1186/s40623-025-02360-0 <https://doi.org/10.1186/s40623-025-02360-0>`__
+   * - Earth gravity field: GM, reference radius and zonal harmonics J2 to J6
+     - ``Earth``, ``JGravityModel``, ``ZonalForceModel``
+     - N\. K. Pavlis, S. A. Holmes, S. C. Kenyon and J. K. Factor, "The Development and Evaluation of the Earth Gravitational Model 2008 (EGM2008)," *Journal of Geophysical Research: Solid Earth*, 117, B04406 (2012). Tide-free coefficient file as distributed by ICGEM, with the model's own :math:`GM = 3.986004415 \times 10^{14}\ \mathrm{m^3/s^2}` and :math:`R = 6378136.3` m; :math:`J_n = -\sqrt{2n+1}\,\bar{C}_{n0}`. The same GM is the TT-compatible value of G. Petit and B. Luzum (eds.), *IERS Conventions (2010)*, IERS Technical Note 36, sections 1.2 and 6.1. Altitude and geometry use the WGS 84 semi-major axis, 6378137 m.
+     - `doi:10.1029/2011JB008916 <https://doi.org/10.1029/2011JB008916>`__; `ICGEM <https://icgem.gfz-potsdam.de/tom_longtime>`__; `IERS Conventions (2010), Chapter 6 <https://iers-conventions.obspm.fr/content/chapter6/icc6.pdf>`__
    * - World Magnetic Model
      - ``WMM``
      - NOAA NCEI Geomagnetic Modeling Team; British Geological Survey. 2024: *World Magnetic Model 2025*. NOAA National Centers for Environmental Information. (NOAA is the U.S. National Oceanic and Atmospheric Administration; NCEI is its National Centers for Environmental Information.)
@@ -87,6 +123,58 @@ Environment models
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL). Implementations: the C++ backend compiles D. Brodowski's C translation of the NRL Fortran code (NRLMSISE-00 C source code package, release 20041227); the Python backend is adapted from the Python transcription of that C code in N. Donatelli's port of the NRL Tracker Component Library; the Rust backend uses the ``nrlmsise00`` crate.
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__; `C package <https://git.linta.de/~brodo/nrlmsise-00.git>`__; `Python port <https://github.com/nedonatelli/TCL>`__
+   * - Tabulated SMAD atmosphere
+     - ``SMADAtmosphere``
+     - J\. R. Wertz and W. J. Larson (eds.), *Space Mission Analysis and Design*, 3rd ed., Space Technology Library vol. 8, Microcosm Press (Torrance) and Kluwer Academic Publishers (Dordrecht), 1999, ISBN 978-0-7923-5901-2 (hardcover), 1-881883-10-8 (paperback). The 25 reference densities from 0 to 1000 km are the table GenADCS 0.2.2 shipped; the book's table and page for these values are not yet recorded here. GenADCS interpolates ln(density) linearly in altitude.
+     - `Open Library record, ISBN 9780792359012 <https://openlibrary.org/isbn/9780792359012>`__
+   * - Geomagnetic Kp and Ap indices (recorded space weather)
+     - ``SpaceWeather``
+     - J\. Matzka, C. Stolle, Y. Yamazaki, O. Bronkalla, and A. Morschhauser, "The Geomagnetic Kp Index and Derived Indices of Geomagnetic Activity," *Space Weather*, 19(5), e2020SW002641 (2021). Data from GFZ German Research Centre for Geosciences (CC BY 4.0), compiled with F10.7 in CelesTrak's ``SW-All.csv`` (T. S. Kelso).
+     - `doi:10.1029/2020SW002641 <https://doi.org/10.1029/2020SW002641>`__; `CelesTrak space-weather format <https://celestrak.org/SpaceData/SpaceWx-format.php>`__
+   * - 10.7 cm solar radio flux (recorded space weather)
+     - ``SpaceWeather``
+     - K\. F. Tapping, "The 10.7 cm solar radio flux (F10.7)," *Space Weather*, 11(7), 394-406 (2013). Measured by the National Research Council Canada and Natural Resources Canada.
+     - `doi:10.1002/swe.20064 <https://doi.org/10.1002/swe.20064>`__
+   * - Solar radius of the eclipse and Sun-visibility tests
+     - ``SUN_RADIUS_M``
+     - International Astronomical Union, "Resolution B3 on Recommended Nominal Conversion Constants for Selected Solar and Planetary Properties," XXIXth General Assembly (2015): nominal solar radius :math:`6.957 \times 10^8` m.
+     - `arXiv:1510.07674 <https://arxiv.org/abs/1510.07674>`__
+
+Dynamics models and test references
+-----------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Reference
+   * - Constant torque and body-fixed force (Euler's equation, torque about the center of mass)
+     - :doc:`Constant torque <../backends/dynamics/constant_torque_model>`, :doc:`Body-fixed force <../backends/dynamics/body_fixed_force_model>`
+     - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014, Chapter 3 (attitude kinematics and dynamics).
+     - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
+   * - Relative motion under constant thrust (test reference for the leak force)
+     - :doc:`Body-fixed force <../backends/dynamics/body_fixed_force_model>`
+     - W\. H. Clohessy and R. S. Wiltshire, "Terminal Guidance System for Satellite Rendezvous," *Journal of the Aerospace Sciences*, Vol. 27, No. 9, 1960, pp. 653-658.
+     - `doi:10.2514/8.8704 <https://doi.org/10.2514/8.8704>`__
+
+Orbit propagation
+-----------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Paper
+   * - SGP4/SDP4 two-line element propagation (WGS-72, improved mode)
+     - :doc:`Orbital Propagators <../backends/propagation/orbital_propagators>`
+     - D\. A. Vallado, P. Crawford, R. Hujsak and T. S. Kelso, "Revisiting Spacetrack Report #3," AIAA/AAS Astrodynamics Specialist Conference and Exhibit, Keystone, Colorado, 2006, AIAA 2006-6753. The three backends port the paper's reference code; the port's structure also follows its MIT-licensed Python translation, python-sgp4 (B. Rhodes), whose licence notice is kept in the kernel sources. The verification cases (SGP4-VER.TLE, tcppver.out) are read from the sgp4 test package and not bundled.
+     - `doi:10.2514/6.2006-6753 <https://doi.org/10.2514/6.2006-6753>`__
 
 Single-frame attitude determination
 -----------------------------------
@@ -113,9 +201,28 @@ derived and implemented in the Learning ADCS lessons.
    * - QUEST and the optimal attitude covariance
      - M\. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control*, Vol. 4, No. 1, 1981, pp. 70-77.
      - `doi:10.2514/3.19717 <https://doi.org/10.2514/3.19717>`__
+   * - Recursive QUEST (REQUEST), ``AttitudeREQUEST``
+     - I\. Y. Bar-Itzhack, "REQUEST: A Recursive QUEST Algorithm for Sequential Attitude Determination," *Journal of Guidance, Control, and Dynamics*, Vol. 19, No. 5, 1996, pp. 1034-1038. GenADCS fades the weight sum with the memory (``m <- rho m + dm``), where the paper's summary stores ``m + dm``; the two agree for ``rho = 1``.
+     - `doi:10.2514/3.21742 <https://doi.org/10.2514/3.21742>`__
    * - Survey of single-frame attitude estimators
      - F\. L. Markley and D. Mortari, "Quaternion Attitude Estimation Using Vector Observations," *Journal of the Astronautical Sciences*, Vol. 48, No. 2-3, 2000, pp. 359-380.
      - `doi:10.1007/BF03546284 <https://doi.org/10.1007/BF03546284>`__
+
+Orbit elements
+--------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Method
+     - Documentation
+     - Original citation
+     - Source
+   * - Keplerian elements to and from Cartesian state (COE2RV, RV2COE)
+     - :doc:`OrbitalState <../backends/state/orbital_state>`
+     - D\. A. Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed., Microcosm Press, Hawthorne, CA, 2013, Algorithms 9 and 10 and Example 2-6 (ISBN 978-1-881883-18-0). The singular-orbit convention (undefined angles set to zero) is GenADCS's own, kept from 0.2.2.
+     - (book); `errata <https://celestrak.org/software/vallado/ErrataVer4.pdf>`__
 
 Recursive estimators
 --------------------
@@ -135,7 +242,7 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - E\. J. Lefferts, F. L. Markley and M. D. Shuster, "Kalman Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 5, No. 5, 1982, pp. 417-429. GenADCS's MEKF differs from this formulation: it keeps the body rate as a state and treats the gyro as a measurement, instead of driving the propagation with the gyro and estimating its bias.
      - `doi:10.2514/3.56190 <https://doi.org/10.2514/3.56190>`__
    * - Attitude error representations (multiplicative error state)
-     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
+     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``; the attitude block of ``AttitudeEstimate`` (estimate handoff between estimators)
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
    * - Residual dipole estimation
@@ -169,6 +276,36 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
 
 ``AttitudeEKF`` is a standard extended Kalman filter on the full quaternion
 and body-rate state, with no single source.
+
+Orbit estimation
+----------------
+
+The orbit estimators are described in :doc:`../backends/hardware/orbit_estimator`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Method
+     - Class
+     - Original citation
+     - Paper
+   * - Orbit EKF: point-mass and J2 dynamics, their gravity gradient and the variational (state transition) equations
+     - ``OrbitEKF``
+     - O\. Montenbruck and E. Gill, *Satellite Orbits: Models, Methods and Applications*, Springer, Berlin, 2000.
+     - `doi:10.1007/978-3-642-58351-3 <https://doi.org/10.1007/978-3-642-58351-3>`__
+   * - Sequential (Kalman) orbit determination
+     - ``OrbitEKF``, ``OrbitGNSS``
+     - B\. D. Tapley, B. E. Schutz and G. H. Born, *Statistical Orbit Determination*, Elsevier Academic Press, 2004.
+     - `doi:10.1016/B978-0-12-683630-1.X5019-X <https://doi.org/10.1016/B978-0-12-683630-1.X5019-X>`__
+   * - Normalized estimation error squared (NEES) consistency test, used by the orbit estimator tests
+     - ``OrbitEKF``, ``OrbitGNSS``
+     - Y\. Bar-Shalom, X. R. Li and T. Kirubarajan, *Estimation with Applications to Tracking and Navigation*, Wiley, 2001, sec. 5.4.
+     - `doi:10.1002/0471221279 <https://doi.org/10.1002/0471221279>`__
+   * - Earth rotation angle, the independent reference for the ECEF-axis noise rotation in the tests
+     - ``OrbitGNSS``, ``OrbitEKF`` (``measurement_noise_frame="ecef"``)
+     - G\. Petit and B. Luzum (eds.), *IERS Conventions (2010)*, IERS Technical Note No. 36, Verlag des Bundesamts für Kartographie und Geodäsie, Frankfurt am Main, 2010, eq. 5.14.
+     - `IERS Conventions Centre <https://iers-conventions.obspm.fr/>`__
 
 Numerical methods, frames and constants
 ---------------------------------------

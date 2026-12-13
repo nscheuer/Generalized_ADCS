@@ -90,7 +90,7 @@ class DE421 <<optional>>
 class MagneticFieldModel <<optional>>
 class "IGRF14 · WMM · CHAOS8" as MagImpl <<optional>>
 class AtmosphericModel <<optional>>
-class NRLMSISE00 <<optional>>
+class "NRLMSISE00 · SMADAtmosphere" as AtmImpl <<optional>>
 class JGravityModel <<optional>>
 class "J2 · J3 · J4 · J5 · J6" as JImpl <<optional>>
 
@@ -101,7 +101,7 @@ EphemerisModel <|-- DE421
 Environment *-- MagneticFieldModel
 MagneticFieldModel <|-- MagImpl
 Environment *-- AtmosphericModel
-AtmosphericModel <|-- NRLMSISE00
+AtmosphericModel <|-- AtmImpl
 Environment *-- JGravityModel
 JGravityModel <|-- JImpl
 
@@ -113,12 +113,16 @@ class AttitudeModels <<optional>> {
   torques : list
 }
 class "Force Models" as ForceImpl <<optional>> {
+  SentmanDragForceModel
   ZonalForceModel · LunisolarForceModel
   ProjectedAreaDragForceModel · ProjectedAreaSRPForceModel
+  BodyFixedForceModel
 }
 class "Torque Models" as TorqueImpl <<optional>> {
+  SentmanDragTorqueModel
   StaticGravityGradientModel · StaticResidualDipoleModel
   ProjectedAreaDragTorqueModel · ProjectedAreaSRPTorqueModel
+  ConstantTorqueModel
 }
 
 DynamicsConfig *-- OrbitalModels

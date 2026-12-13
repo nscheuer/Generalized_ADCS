@@ -10,6 +10,13 @@ mod state;
 mod state_py;
 mod state_types;
 pub mod state_validation;
+// SGP4 and TLE code shared with the propagation crate (OrbitalState.from_tle).
+#[allow(dead_code)]
+#[path = "../propagation/orbital_propagators/sgp4_orbital_propagator.rs"]
+mod sgp4_orbital_propagator;
+#[allow(dead_code)]
+#[path = "../propagation/orbital_propagators/tle.rs"]
+mod tle;
 
 pub use attitude_state_py::AttitudeState;
 pub use internal_state_py::{InternalState, WheelMomentumState};

@@ -18,7 +18,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from .goal import Goal, validate_reference_state
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _coordinate_dcm(position, velocity, epoch_jd, target_ecef):
     target = ecef_to_gcrf_matrix(epoch_jd, epoch_jd) @ target_ecef
     relative = target - position
@@ -50,7 +50,7 @@ def _coordinate_dcm(position, velocity, epoch_jd, target_ecef):
     return inertial_to_body
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _coordinate_fmc_dcm(position, velocity, epoch_jd, target_ecef, fmc_level):
     """Point at the FMC tilt angle, using the coordinate for tilt azimuth."""
     target = ecef_to_gcrf_matrix(epoch_jd, epoch_jd) @ target_ecef
@@ -98,7 +98,7 @@ def _coordinate_fmc_dcm(position, velocity, epoch_jd, target_ecef, fmc_level):
     return inertial_to_body
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _coordinate_reference(state, epoch_jd, target_ecef, mu):
     """Return full frame attitude and feed-forward body rate.
 
@@ -142,7 +142,7 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu):
     return quaternion, body_rate
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _coordinate_fmc_rate(state, epoch_jd, target_ecef, mu, fmc_level):
     """Return full attitude/rate for one FMC level and geodetic coordinate."""
     position = state[7:10]

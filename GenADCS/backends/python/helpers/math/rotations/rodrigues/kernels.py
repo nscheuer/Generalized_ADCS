@@ -2,13 +2,13 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rodrigues_to_quaternion(parameters: np.ndarray) -> np.ndarray:
     denominator = np.sqrt(1.0 + np.dot(parameters, parameters))
     return np.concatenate((np.array((1.0 / denominator,)), parameters / denominator))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_to_rodrigues(quaternion: np.ndarray) -> np.ndarray:
     q = quaternion / np.sqrt(np.dot(quaternion, quaternion))
     if q[0] < 0.0:

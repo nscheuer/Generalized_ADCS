@@ -12,15 +12,16 @@ from GenADCS.backends.python.environment.ephemeris import (
 from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
-# Reference values for the ephemeris in use (DE421): Folkner, Williams and
-# Boggs, IPN Progress Report 42-178, 2009, Table 1. The constants below have
-# no recorded source. See docs/source/contributing/citations.rst.
+# Sun: the DE405 value (header constants GMS and AU). Moon: the DE421 value,
+# 4902.800076 km^3/s^2 (Folkner, Williams and Boggs, "The Planetary and Lunar
+# Ephemeris DE 421," IPN Progress Report 42-178, 2009, Table 1). DE421 is the
+# ephemeris these are used with; its solar GM is 1.7e-10 larger.
 SUN_MU_M3_S2 = 1.32712440018e20
-MOON_MU_M3_S2 = 4.9048695e12
+MOON_MU_M3_S2 = 4.902800076e12
 KM_TO_M = 1000.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def lunisolar_acceleration(
     position_i: np.ndarray,
     sun_position_i: np.ndarray,
@@ -60,7 +61,7 @@ def lunisolar_acceleration(
     return acceleration
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _lunisolar_force_from_ephemeris(
     position_i: np.ndarray,
     epoch_utc_jd: float,
@@ -100,9 +101,21 @@ class LunisolarForceModel:
         self.mass = float(geometry.mass)
         if not np.isfinite(self.mass) or self.mass <= 0.0:
             raise ValueError("geometry.mass must be finite and positive")
+        self.ephemeris = ephemeris
         self.segments = ephemeris.segments
         self.times = ephemeris.times
         self.data = ephemeris.data
+
+    def __getstate__(self) -> dict:
+        """Pickle the ephemeris reference instead of the copied arrays."""
+        return {"mass": self.mass, "ephemeris": self.ephemeris}
+
+    def __setstate__(self, state: dict) -> None:
+        self.mass = state["mass"]
+        self.ephemeris = state["ephemeris"]
+        self.segments = self.ephemeris.segments
+        self.times = self.ephemeris.times
+        self.data = self.ephemeris.data
 
     def evaluate(self, position_i: np.ndarray, epoch_utc_jd: float) -> np.ndarray:
         r"""Evaluate solar and lunar third-body force in inertial coordinates [N].

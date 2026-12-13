@@ -4,11 +4,12 @@ from .._dynamics import lunisolar_acceleration
 from GenADCS.backends.rust.environment.ephemeris import BODY_MOON, BODY_SUN
 from GenADCS.backends.rust.helpers.math.time import utc_jd_to_tdb_jd
 
-# Reference values for the ephemeris in use (DE421): Folkner, Williams and
-# Boggs, IPN Progress Report 42-178, 2009, Table 1. The constants below have
-# no recorded source. See docs/source/contributing/citations.rst.
+# Sun: the DE405 value (header constants GMS and AU). Moon: the DE421 value,
+# 4902.800076 km^3/s^2 (Folkner, Williams and Boggs, "The Planetary and Lunar
+# Ephemeris DE 421," IPN Progress Report 42-178, 2009, Table 1). DE421 is the
+# ephemeris these are used with; its solar GM is 1.7e-10 larger.
 SUN_MU_M3_S2 = 1.32712440018e20
-MOON_MU_M3_S2 = 4.9048695e12
+MOON_MU_M3_S2 = 4.902800076e12
 KM_TO_M = 1000.0
 
 

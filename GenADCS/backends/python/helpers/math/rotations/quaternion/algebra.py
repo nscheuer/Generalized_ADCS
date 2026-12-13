@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def normalize_quaternion(q: np.ndarray) -> np.ndarray:
     magnitude = np.sqrt(np.dot(q, q))
     if magnitude == 0.0:
@@ -10,27 +10,27 @@ def normalize_quaternion(q: np.ndarray) -> np.ndarray:
     return q / magnitude
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_norm(q: np.ndarray) -> float:
     return np.sqrt(np.dot(q, q))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def jpl_to_hamilton(q_jpl: np.ndarray) -> np.ndarray:
     return np.array((q_jpl[3], -q_jpl[0], -q_jpl[1], -q_jpl[2]))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def hamilton_to_jpl(q_hamilton: np.ndarray) -> np.ndarray:
     return np.array((-q_hamilton[1], -q_hamilton[2], -q_hamilton[3], q_hamilton[0]))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def conjugate(q: np.ndarray) -> np.ndarray:
     return np.array((q[0], -q[1], -q[2], -q[3]))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def inverse(q: np.ndarray) -> np.ndarray:
     squared_norm = np.dot(q, q)
     if squared_norm == 0.0:
@@ -38,7 +38,7 @@ def inverse(q: np.ndarray) -> np.ndarray:
     return conjugate(q) / squared_norm
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def multiply(p: np.ndarray, q: np.ndarray) -> np.ndarray:
     return np.array(
         (
@@ -50,7 +50,7 @@ def multiply(p: np.ndarray, q: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def relative_quaternion(reference: np.ndarray, target: np.ndarray) -> np.ndarray:
     relative = multiply(target, inverse(reference))
     relative = normalize_quaternion(relative)

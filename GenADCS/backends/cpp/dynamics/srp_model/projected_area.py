@@ -4,7 +4,7 @@ from GenADCS.backends.cpp.dynamics._dynamics import projected_area_srp_force, pr
 import numpy as np
 from numba import njit
 
-from GenADCS.backends.cpp.environment.ephemeris import BODY_SUN, eclipse_state
+from GenADCS.backends.cpp.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
 from GenADCS.backends.cpp.helpers.math.frames.frames import body_to_inertial, inertial_to_body
 from GenADCS.backends.cpp.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from .._geometry import prepare_panels
@@ -14,7 +14,6 @@ from .._geometry import prepare_panels
 # docs/source/contributing/citations.rst.
 AU_M = 149_597_870_700.0
 SOLAR_PRESSURE_AT_1_AU_PA = 1361.0 / 299_792_458.0
-SUN_RADIUS_M = 696_340_000.0
 
 
 

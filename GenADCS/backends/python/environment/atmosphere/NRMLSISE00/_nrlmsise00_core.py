@@ -62,7 +62,7 @@ class _Flags(NamedTuple):
     swc: NDArray[np.float64]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _make_Flags(switches: NDArray[np.float64]) -> _Flags:
     switches = np.asarray(switches)
     sw = np.zeros(24)
@@ -92,7 +92,7 @@ class _Input(NamedTuple):
     ap_a: NDArray[np.float64]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _make_Input(
     doy: int,
     sec: float,
@@ -143,7 +143,7 @@ class _Model(NamedTuple):
     plg: NDArray[np.float64]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _make_Model() -> _Model:
     return _Model(
         np.zeros(1),
@@ -177,7 +177,7 @@ def _make_Model() -> _Model:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_glatf(self: _Model, lat: float) -> None:
     """Latitude variation of gravity and effective radius."""
     dgtr = 0.0174533
@@ -186,19 +186,19 @@ def _model_glatf(self: _Model, lat: float) -> None:
     self.re[0] = 2.0 * self.gsurf[0] / (3.085462e-06 + 2.27e-09 * c2) * 1e-05
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_scalh(self: _Model, alt: float, xm: float, temp: float) -> float:
     rgas = 831.4
     g = self.gsurf[0] / (1.0 + alt / self.re[0]) ** 2
     return rgas * temp / (g * xm)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_zeta(self: _Model, zz: float, zl: float) -> float:
     return (zz - zl) * (self.re[0] + zl) / (self.re[0] + zz)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_densm(
     self: _Model,
     alt: float,
@@ -280,7 +280,7 @@ def _model_densm(
     return (densm_tmp, tz)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_densu(
     self: _Model,
     alt: float,
@@ -365,7 +365,7 @@ def _model_densu(
     return (densu_temp, tz)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_globe_setup(self: _Model, inp: _Input, flags: _Flags) -> None:
     """Prepare input-only harmonic terms shared by all G(L) evaluations."""
     dgtr = 0.0174533
@@ -410,7 +410,7 @@ def _model_globe_setup(self: _Model, inp: _Input, flags: _Flags) -> None:
         self.c3tloc[0] = np.cos(3.0 * hr * tloc)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_globe7(
     self: _Model, p: NDArray[np.float64], inp: _Input, flags: _Flags
 ) -> float:
@@ -612,7 +612,7 @@ def _model_globe7(
     return tinf
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_glob7s(
     self: _Model, p: NDArray[np.float64], inp: _Input, flags: _Flags
 ) -> float:
@@ -695,7 +695,7 @@ def _model_glob7s(
     return tt
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _model_gts7(self: _Model, inp: _Input, flags: _Flags) -> NRLMSISEOutput:
     """Thermospheric portion (alt > 72.5 km)."""
     zn1 = [120.0, 110.0, 100.0, 90.0, 72.5]
@@ -1246,7 +1246,7 @@ def _model_gts7(self: _Model, inp: _Input, flags: _Flags) -> NRLMSISEOutput:
     return NRLMSISEOutput(np.array(d), np.array(t))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _modelgtd7(self: _Model, inp: _Input, flags: _Flags) -> NRLMSISEOutput:
     """The full model: thermosphere plus lower atmosphere."""
     zn3 = [32.5, 20.0, 15.0, 10.0, 0.0]
@@ -1394,7 +1394,7 @@ def _modelgtd7(self: _Model, inp: _Input, flags: _Flags) -> NRLMSISEOutput:
     return NRLMSISEOutput(np.array(d), np.array(t))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _modelgtd7d(self: _Model, inp: _Input, flags: _Flags) -> NRLMSISEOutput:
     """The full model with anomalous O in the effective density."""
     out = _modelgtd7(self, inp, flags)
@@ -1413,7 +1413,7 @@ def _modelgtd7d(self: _Model, inp: _Input, flags: _Flags) -> NRLMSISEOutput:
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ccor(alt: float, r: float, h1: float, zh: float) -> float:
     """Chemistry/dissociation correction."""
     e = (alt - zh) / h1
@@ -1426,7 +1426,7 @@ def _ccor(alt: float, r: float, h1: float, zh: float) -> float:
     return np.exp(e)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ccor2(alt: float, r: float, h1: float, zh: float, h2: float) -> float:
     """Chemistry/dissociation correction with two scale lengths."""
     e1 = (alt - zh) / h1
@@ -1441,7 +1441,7 @@ def _ccor2(alt: float, r: float, h1: float, zh: float, h2: float) -> float:
     return np.exp(ccor2v)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _dnet(dde: float, dm: float, zhm: float, xmm: float, xm: float) -> float:
     """Turbopause correction (root mean density)."""
     a = zhm / (xmm - xm)
@@ -1460,7 +1460,7 @@ def _dnet(dde: float, dm: float, zhm: float, xmm: float, xm: float) -> float:
     return dde * (1.0 + np.exp(ylog)) ** (1.0 / a)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _splini(
     xa: Sequence[float], ya: Sequence[float], y2a: Sequence[float], x: float
 ) -> float:
@@ -1494,7 +1494,7 @@ def _splini(
     return yi
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _splint(
     xa: Sequence[float], ya: Sequence[float], y2a: Sequence[float], x: float
 ) -> float:
@@ -1520,7 +1520,7 @@ def _splint(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _spline(
     x: Sequence[float], y: Sequence[float], yp1: float, ypn: float
 ) -> list[float]:
@@ -1563,7 +1563,7 @@ def _spline(
     return y2
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _g0(a: float, p: NDArray[np.float64]) -> float:
     """3-hour magnetic activity function, Eq. A24d."""
     return (
@@ -1579,13 +1579,13 @@ def _g0(a: float, p: NDArray[np.float64]) -> float:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sumex(ex: float) -> float:
     """Eq. A24c."""
     return 1.0 + (1.0 - ex**19.0) / (1.0 - ex) * ex**0.5
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sg0(ex: float, p: NDArray[np.float64], ap: NDArray[np.float64]) -> float:
     """Eq. A24a."""
     return (
@@ -1601,7 +1601,7 @@ def _sg0(ex: float, p: NDArray[np.float64], ap: NDArray[np.float64]) -> float:
     ) / _sumex(ex)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def msis_gtd7(
     doy: int,
     sec: float,
