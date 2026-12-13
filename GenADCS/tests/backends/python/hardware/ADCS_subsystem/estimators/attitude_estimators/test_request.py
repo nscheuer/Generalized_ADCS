@@ -310,7 +310,7 @@ def test_memory_starts_empty_when_the_row_is_loaded() -> None:
     i_request = table.register(AttitudeREQUEST(0.9))
     i_quest = table.register(AttitudeQUEST())
     runtime = table.to_runtime()
-    assert runtime.ukf_params[i_request].tolist() == [0.9, 0.0, 0.0, 0.0]
+    assert runtime.ukf_params[i_request].tolist() == [0.9, 0.0, 0.0, 0.0, 0.0]
     live = table.allocate_live()
     assert live.mem.shape == (REQUEST_MEMORY_SIZE,)
     work = new_estimator_work()

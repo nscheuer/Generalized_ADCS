@@ -428,6 +428,14 @@ class CoupledRK4Propagator:
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work()
+        init_kind = int(est_rt.kinds[est_inherit])
+        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
+        init_n = int(est_rt.p_dims[est_inherit])
+        init_p = (
+            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
+            if init_kind and init_n > 0
+            else np.empty((0, 0))
+        )
         (
             obc_work,
             adcs_work,
@@ -452,9 +460,9 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            estimator_kind,
-            estimate_q,
-            estimate_p,
+            init_kind,
+            init_q,
+            init_p,
         )
         sm_scalars = np.array(
             [

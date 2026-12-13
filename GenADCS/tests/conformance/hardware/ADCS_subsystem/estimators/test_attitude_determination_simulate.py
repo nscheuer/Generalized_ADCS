@@ -424,20 +424,3 @@ def test_estimator_resumes_after_a_mode_without_one(backend: str) -> None:
     # The filter is back within half a degree by the next tick.
     assert errors[0] < math.radians(2.5)
     assert max(errors[1:]) < math.radians(0.5)
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_mode_estimator_must_share_the_covariance_size(backend: str) -> None:
-    adcs_sm = ADCSStateMachine(
-        initial="a",
-        modes=[
-            ADCSMode(name="a"),
-            ADCSMode(name="b", estimator=AttitudeEKF(IDENTITY, np.zeros(3), np.eye(7) * 1e-3, 1e-8)),
-        ],
-        timeline=[(2.0, "b")],
-    )
-    satellite = Satellite(
-        _geometry(), ADCSSubsystem(sensors=[_magnetometer(), *_cube(), _gyroscope()], state_machine=adcs_sm)
-    )
-    with pytest.raises(ValueError, match="covariance size"):
-        _run(satellite, _state(Q0), 4.0, backend)

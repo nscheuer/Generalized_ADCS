@@ -306,6 +306,7 @@ impl EstimateState {
         match self {
             EstimateState::Mekf(base) | EstimateState::Triad(base) => base.quaternion,
             EstimateState::Quest(q) => q.base.quaternion,
+            EstimateState::Request(r) => r.base.quaternion,
             EstimateState::Ekf(ekf) => ekf.quaternion,
             EstimateState::Ukf(ukf) => ukf.base.quaternion,
             EstimateState::Srukf(srukf) => srukf.base.quaternion,
@@ -320,6 +321,7 @@ impl EstimateState {
         match self {
             EstimateState::Mekf(base) | EstimateState::Triad(base) => base.rate,
             EstimateState::Quest(q) => q.base.rate,
+            EstimateState::Request(r) => r.base.rate,
             EstimateState::Ekf(ekf) => ekf.rate,
             EstimateState::Ukf(ukf) => ukf.base.rate,
             EstimateState::Srukf(srukf) => srukf.base.rate,
@@ -344,6 +346,7 @@ impl EstimateState {
                 seed_fixed_cov::<6>(&base.covariance, row)
             }
             EstimateState::Quest(q) => seed_fixed_cov::<6>(&q.base.covariance, row),
+            EstimateState::Request(r) => seed_fixed_cov::<6>(&r.base.covariance, row),
             EstimateState::Ekf(ekf) => seed_fixed_cov::<7>(&ekf.covariance, row),
             EstimateState::Ukf(ukf) => seed_fixed_cov::<6>(&ukf.base.covariance, row),
             EstimateState::Srukf(srukf) => seed_fixed_cov::<6>(&srukf.base.covariance, row),

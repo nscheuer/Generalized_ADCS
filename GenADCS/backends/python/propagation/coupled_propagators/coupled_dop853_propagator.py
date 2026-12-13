@@ -679,6 +679,14 @@ class CoupledDOP853Propagator:
                 (sensor_rows, expected_reading_width(sensor_config)), np.nan
             )
             estimates = np.hstack((estimates, expected_columns))
+        init_kind = int(est_rt.kinds[est_inherit])
+        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
+        init_n = int(est_rt.p_dims[est_inherit])
+        init_p = (
+            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
+            if init_kind and init_n > 0
+            else np.empty((0, 0))
+        )
         (
             obc_work,
             adcs_work,
@@ -703,9 +711,9 @@ class CoupledDOP853Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            estimator_kind,
-            estimate_q0,
-            estimate_p0,
+            init_kind,
+            init_q,
+            init_p,
         )
         sm_scalars = np.array(
             [
