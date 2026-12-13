@@ -36,11 +36,13 @@ pub fn tai_offset_native(jd: f64) -> Result<f64, &'static str> {
     }
     Ok(LEAPS.iter().filter(|(e, _)| jd >= *e).last().unwrap().1)
 }
-// Reference series: G. H. Kaplan, USNO Circular 179, 2005, eq. 2.6
-// (arXiv:astro-ph/0602086). See docs/source/contributing/citations.rst.
+/// Annual and semiannual approximation to TDB - TT in seconds.
+/// The coefficients follow Kaplan, USNO Circular 179 (2005), eq. 2.6
+/// (arXiv:astro-ph/0602086), terms 1 and 3. The phase uses the
+/// GenADCS approximation for the Earth's mean anomaly g.
 pub fn tdb_tt_native(t: f64) -> f64 {
     let g = (357.53 + 0.9856003 * (t - 2451545.0)).to_radians();
-    0.001657 * g.sin() + 0.000022 * (2. * g).sin()
+    0.001657 * g.sin() + 0.000014 * (2. * g).sin()
 }
 pub fn calendar_to_jd_native(year: i32, month: i32, day: i32, hour: i32, minute: i32, second: f64) -> f64 {
     let (mut y, mut m) = (year, month);

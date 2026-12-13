@@ -115,6 +115,19 @@ Environment models
      - ``WMM``
      - NOAA NCEI Geomagnetic Modeling Team; British Geological Survey. 2024: *World Magnetic Model 2025*. NOAA National Centers for Environmental Information. (NOAA is the U.S. National Oceanic and Atmospheric Administration; NCEI is its National Centers for Environmental Information.)
      - `doi:10.25921/aqfd-sd83 <https://doi.org/10.25921/aqfd-sd83>`__; `NOAA WMM 2025 <https://www.ncei.noaa.gov/products/world-magnetic-model>`__
+   * - TDB − TT (barycentric dynamical time minus terrestrial time)
+     - ``tt_jd_to_tdb_jd``, ``utc_jd_to_tdb_jd``
+     - G\. H. Kaplan, *The IAU Resolutions on Astronomical Reference Systems, Time Scales, and Earth Rotation Models*, U.S. Naval Observatory Circular No. 179, 2005, eq. 2.6.
+       GenADCS uses the annual and semiannual coefficients in
+       :math:`0.001657 \sin g + 0.000014 \sin 2g` seconds, with its own
+       approximation for the Earth's mean anomaly :math:`g`.
+       Replacing the former 22 microsecond coefficient of :math:`\sin 2g`
+       with 14 changes the formula by at most 8 microseconds. The conversion
+       returns one double-precision Julian date. Near J2000, adjacent dates
+       are about 40.23 microseconds apart, so a smaller shift can change
+       the rounded result by one step. This describes the time argument of
+       the ephemeris. A spacecraft position error requires a propagation comparison.
+     - `arXiv:astro-ph/0602086 <https://arxiv.org/abs/astro-ph/0602086>`__
    * - CHAOS-8.7 internal geomagnetic field
      - ``CHAOS8``
      - C\. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet and A. Grayver, "The CHAOS-8 geomagnetic field model," *Earth, Planets and Space*, 78, 21 (2026). Coefficient data: CHAOS-8.7 (CC BY 4.0).
@@ -342,13 +355,9 @@ has no recorded source, the entry says so.
      - ``JGravityModel``
      - EGM96: F. G. Lemoine, S. C. Kenyon, J. K. Factor et al., *The Development of the Joint NASA GSFC and the National Imagery and Mapping Agency (NIMA) Geopotential Model EGM96*, NASA/TP-1998-206861, 1998. EGM2008: N. K. Pavlis, S. A. Holmes, S. C. Kenyon and J. K. Factor, "The Development and Evaluation of the Earth Gravitational Model 2008 (EGM2008)," *Journal of Geophysical Research: Solid Earth*, Vol. 117, No. B4, 2012. Coefficients as distributed by the International Centre for Global Earth Models (ICGEM): E. S. Ince et al., "ICGEM – 15 Years of Successful Collection and Distribution of Global Gravitational Models, Associated Services, and Future Plans," *Earth System Science Data*, Vol. 11, No. 2, 2019, pp. 647-674. The code's J2, J5 and J6 equal the unnormalized EGM96 zonal coefficients; its J3 and J4 equal the EGM2008 (tide-free) ones. Its GM and reference radius are the WGS 84 values above, not those of either model.
      - `EGM2008, doi:10.1029/2011JB008916 <https://doi.org/10.1029/2011JB008916>`__; `ICGEM, doi:10.5194/essd-11-647-2019 <https://doi.org/10.5194/essd-11-647-2019>`__; `ICGEM model list <https://icgem.gfz-potsdam.de/tom_longtime>`__
-   * - TDB − TT (barycentric dynamical time minus terrestrial time)
-     - ``utc_jd_to_tdb_jd``
-     - G\. H. Kaplan, *The IAU Resolutions on Astronomical Reference Systems, Time Scales, and Earth Rotation Models*, U.S. Naval Observatory Circular No. 179, 2005, eq. 2.6. GenADCS keeps two periodic terms.
-     - `arXiv:astro-ph/0602086 <https://arxiv.org/abs/astro-ph/0602086>`__
    * - Gravitational parameters of the Sun and the Moon
      - ``lunisolar``
-     - Table 1 of W. M. Folkner, J. G. Williams, and D. H. Boggs, "The Planetary and Lunar Ephemeris DE 421," *IPN Progress Report* 42-178 (2009): GM of the Sun 132 712 440 040.944 km\ :sup:`3`/s\ :sup:`2`, GM of the Moon 4902.800076 km\ :sup:`3`/s\ :sup:`2`. The constants in the code have no recorded source and differ from this table by 1.7e-10 (Sun) and 4.2e-4 (Moon), relative.
+     - The Sun's GM is the DE405 value (header constants GMS and AU), and the Moon's GM 4902.800076 km\ :sup:`3`/s\ :sup:`2` is Table 1 of W. M. Folkner, J. G. Williams, and D. H. Boggs, "The Planetary and Lunar Ephemeris DE 421," *IPN Progress Report* 42-178 (2009). DE421 is the ephemeris these are used with; its solar GM is 1.7e-10 larger.
      - `IPN Progress Report 42-178 <https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf>`__
    * - Conical shadow (eclipse) model
      - ``eclipse_state``; viewer ``shadow_factor``

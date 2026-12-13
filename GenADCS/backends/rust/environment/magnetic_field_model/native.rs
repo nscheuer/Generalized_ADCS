@@ -21,8 +21,9 @@ pub fn native_tdb_jd(utc_jd: f64) -> Result<f64, String> {
         return Err("UTC Julian date must be finite".to_owned());
     }
     let tt = tt_jd(utc_jd).map_err(|error| error.to_string())?;
+    // Same two terms as math_native::tdb_tt_native (USNO Circular 179, eq. 2.6).
     let g = (357.53 + 0.9856003 * (tt - 2451545.0)).to_radians();
-    Ok(tt + (0.001657 * g.sin() + 0.000022 * (2.0 * g).sin()) / 86400.0)
+    Ok(tt + (0.001657 * g.sin() + 0.000014 * (2.0 * g).sin()) / 86400.0)
 }
 impl NativeMagneticField {
     pub fn igrf14() -> Result<Self, String> {
