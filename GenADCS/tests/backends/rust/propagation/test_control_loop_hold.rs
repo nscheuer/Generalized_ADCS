@@ -205,6 +205,8 @@ fn context(runtime: &Runtime, sampler: &SimulationSampler) -> ControlLoopContext
         vec![true; 3],
         Vec::new(),
         Vec::new(),
+        Vec::new(),
+        Vec::new(),
     )
 }
 

@@ -13,6 +13,7 @@ from ._attitude_estimator import (
     Sensor,
     State,
 )
+from ._attitude_estimator import AttitudeEstimate, EstimateHandoffReport
 from ._attitude_estimator import predict, correct, correct_gyro, correct_star_tracker, step
 from ._attitude_estimator import (
     censored_gaussian_moments,
@@ -48,6 +49,8 @@ __all__ = [
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeUKF",
     "AugmentedAttitudeSRUKF",
+    "AttitudeEstimate",
+    "EstimateHandoffReport",
     "Sensor",
     "State",
     "predict",

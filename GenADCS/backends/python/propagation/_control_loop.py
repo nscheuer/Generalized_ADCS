@@ -28,8 +28,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     sync_actuator_enable,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    EstimatorTable,
-    prepare_estimator,
+    build_estimator_table,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
@@ -62,16 +61,17 @@ def prepare_control_loop(
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
 ):
-    """Prepare ADCS state machine, controllers, estimators, and OBC runtime."""
+    """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
+
+    The last two entries are the estimator table's index of the subsystem
+    estimator and the ``EstimatorTable`` itself (for the live buffers and the
+    recorded layout).
+    """
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
-    # The runtime table shares one covariance size with the live estimator
-    # state, so mode-selected estimators must match the subsystem's.
-    est_table = EstimatorTable(
-        covariance_size=prepare_estimator(satellite.adcs.estimator)[3].shape[0],
-        sensor_count=len(satellite.adcs.sensors),
-    )
-    est_inherit = est_table.register(satellite.adcs.estimator)
+    # One table row per estimator (subsystem and modes), each with its own
+    # covariance size; prepare_adcs_sm looks the mode estimators up again.
+    est_table, est_inherit = build_estimator_table(satellite.adcs, runtime.inertia)
     adcs_sm_runtime = prepare_adcs_sm(
         satellite.adcs.state_machine,
         goal_table,
@@ -155,6 +155,7 @@ def prepare_control_loop(
         base_mtq_max,
         est_table.to_runtime(),
         est_inherit,
+        est_table,
         runtime,
     )
 

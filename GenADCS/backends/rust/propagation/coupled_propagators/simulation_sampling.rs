@@ -219,68 +219,83 @@ impl EstimateState {
         }
     }
 
+    /// Rows of the covariance (6, 7 for the EKF, 6 + augmented length).
     pub fn covariance_size(&self) -> usize {
         match self {
             EstimateState::Ekf(_) => 7,
-            EstimateState::AugmentedMekf(aug) => aug.covariance.len(),
-            EstimateState::AugmentedUkf(aug) => aug.base.covariance.len(),
-            EstimateState::AugmentedSrukf(aug) => aug.base.covariance.len(),
-            _ => 6,
+            _ => 6 + self.aug_state_len().unwrap_or(0),
         }
     }
 
-    pub fn quaternion_and_rate(&self) -> ([f64; 4], [f64; 3]) {
+    /// The live state in the carrier format of the estimator switch.
+    pub fn to_carry(&self) -> super::handoff::CarryState {
+        let plain = |b: &super::base::AttitudeEstimator| super::handoff::CarryState {
+            quaternion: b.quaternion,
+            rate: b.rate,
+            aug_state: Vec::new(),
+            covariance: b.covariance.iter().flatten().copied().collect(),
+            full_quaternion: false,
+            layout: None,
+        };
+        let augmented = |a: &super::augmented_attitude_mekf::AugmentedRuntimeState| {
+            super::handoff::CarryState {
+                quaternion: a.quaternion,
+                rate: a.rate,
+                aug_state: a.aug_state.clone(),
+                covariance: a.covariance.clone(),
+                full_quaternion: false,
+                layout: Some((a.aug_meta, a.sensor_bias_map.clone())),
+            }
+        };
         match self {
-            EstimateState::Mekf(b) | EstimateState::Triad(b) => (b.quaternion, b.rate),
-            EstimateState::Quest(q) => (q.base.quaternion, q.base.rate),
-            EstimateState::Ekf(e) => (e.quaternion, e.rate),
-            EstimateState::Ukf(u) => (u.base.quaternion, u.base.rate),
-            EstimateState::BatchedUkf(u) => (u.base.quaternion, u.base.rate),
-            EstimateState::Srukf(u) => (u.base.quaternion, u.base.rate),
-            EstimateState::AugmentedMekf(a) => (a.quaternion, a.rate),
-            EstimateState::AugmentedUkf(a) => (a.base.quaternion, a.base.rate),
-            EstimateState::AugmentedSrukf(a) => (a.base.quaternion, a.base.rate),
+            EstimateState::Mekf(b) | EstimateState::Triad(b) => plain(b),
+            EstimateState::Quest(q) => plain(&q.base),
+            EstimateState::Ukf(u) => plain(&u.base),
+            EstimateState::BatchedUkf(u) => plain(&u.base),
+            EstimateState::Srukf(u) => plain(&u.base),
+            EstimateState::Ekf(e) => super::handoff::CarryState {
+                quaternion: e.quaternion,
+                rate: e.rate,
+                aug_state: Vec::new(),
+                covariance: e.covariance.iter().flatten().copied().collect(),
+                full_quaternion: true,
+                layout: None,
+            },
+            EstimateState::AugmentedMekf(a) => augmented(a),
+            EstimateState::AugmentedUkf(a) => augmented(&a.base),
+            EstimateState::AugmentedSrukf(a) => augmented(&a.base),
         }
     }
 
-    pub fn set_quaternion_and_rate(&mut self, q: [f64; 4], w: [f64; 3]) {
+    /// Overwrite the live state from the carrier format (same layout).
+    pub fn set_from_carry(&mut self, c: &super::handoff::CarryState) {
+        let set_plain = |b: &mut super::base::AttitudeEstimator| {
+            b.quaternion = c.quaternion;
+            b.rate = c.rate;
+            b.covariance =
+                std::array::from_fn(|i| std::array::from_fn(|j| c.covariance[6 * i + j]));
+        };
+        let set_augmented = |a: &mut super::augmented_attitude_mekf::AugmentedRuntimeState| {
+            a.quaternion = c.quaternion;
+            a.rate = c.rate;
+            a.aug_state = c.aug_state.clone();
+            a.covariance = c.covariance.clone();
+        };
         match self {
-            EstimateState::Mekf(b) | EstimateState::Triad(b) => {
-                b.quaternion = q;
-                b.rate = w;
-            }
-            EstimateState::Quest(est) => {
-                est.base.quaternion = q;
-                est.base.rate = w;
-            }
+            EstimateState::Mekf(b) | EstimateState::Triad(b) => set_plain(b),
+            EstimateState::Quest(q) => set_plain(&mut q.base),
+            EstimateState::Ukf(u) => set_plain(&mut u.base),
+            EstimateState::BatchedUkf(u) => set_plain(&mut u.base),
+            EstimateState::Srukf(u) => set_plain(&mut u.base),
             EstimateState::Ekf(e) => {
-                e.quaternion = q;
-                e.rate = w;
+                e.quaternion = c.quaternion;
+                e.rate = c.rate;
+                e.covariance =
+                    std::array::from_fn(|i| std::array::from_fn(|j| c.covariance[7 * i + j]));
             }
-            EstimateState::Ukf(u) => {
-                u.base.quaternion = q;
-                u.base.rate = w;
-            }
-            EstimateState::BatchedUkf(u) => {
-                u.base.quaternion = q;
-                u.base.rate = w;
-            }
-            EstimateState::Srukf(u) => {
-                u.base.quaternion = q;
-                u.base.rate = w;
-            }
-            EstimateState::AugmentedMekf(a) => {
-                a.quaternion = q;
-                a.rate = w;
-            }
-            EstimateState::AugmentedUkf(a) => {
-                a.base.quaternion = q;
-                a.base.rate = w;
-            }
-            EstimateState::AugmentedSrukf(a) => {
-                a.base.quaternion = q;
-                a.base.rate = w;
-            }
+            EstimateState::AugmentedMekf(a) => set_augmented(a),
+            EstimateState::AugmentedUkf(a) => set_augmented(&mut a.base),
+            EstimateState::AugmentedSrukf(a) => set_augmented(&mut a.base),
         }
     }
 
@@ -374,6 +389,29 @@ fn seed_augmented_cov(cov: &[f64], aug_state: &[f64], row: &mut [f64]) {
     }
 }
 
+impl EstimateState {
+    /// Trace of the live covariance (NaN when an entry is not finite).
+    pub fn covariance_trace(&self) -> f64 {
+        let c = self.to_carry();
+        let n = (c.covariance.len() as f64).sqrt().round() as usize;
+        (0..n).map(|i| c.covariance[i * n + i]).sum()
+    }
+
+    /// Width of the row this estimator's step writes.
+    fn natural_width(&self) -> usize {
+        match self {
+            EstimateState::Ekf(_) => 109,
+            _ => match self.aug_state_len() {
+                Some(n_aug) if self.aug_meta().is_some() => {
+                    let n = 6 + n_aug;
+                    96 + n_aug + n * n
+                }
+                _ => 96,
+            },
+        }
+    }
+}
+
 fn compute_augmented_torques(
     r: &Runtime,
     y: &[f64],
@@ -427,13 +465,90 @@ fn compute_augmented_torques(
     (applied_torque, wheel_momentum)
 }
 
+/// Columns of a recorded estimate row, shared by every estimator a run may
+/// switch to (as in the Python backend): `[q 0:4, w 4:7, 6x6 covariance
+/// 7:43, diagnostics 43:78, attitude covariance 78:87, rate covariance
+/// 87:96, augmented state 96:96+a_max, covariance]`. A run whose
+/// estimators are all six-state keeps the covariance in 7:43; otherwise it
+/// follows the augmented state with `p_max^2` columns, a smaller covariance
+/// filling the first `n^2` (row-major) and leaving NaN after them.
+#[derive(Clone, Debug, Default)]
+pub struct RecordLayout {
+    pub width: usize,
+    pub cov_start: usize,
+    pub cov_width: usize,
+    /// The shared augmented layout, when an augmented filter is in the run.
+    pub aug_meta: Option<super::augmented_attitude_mekf::AugmentedMeta>,
+}
+
+impl RecordLayout {
+    pub fn for_estimates<'a>(
+        states: impl Iterator<Item = &'a EstimateState>,
+    ) -> Result<Self, String> {
+        let mut any = false;
+        let mut p_max = 6;
+        let mut a_max = 0;
+        let mut shared: Option<(super::augmented_attitude_mekf::AugmentedMeta, Vec<[isize; 2]>)> =
+            None;
+        for state in states {
+            any = true;
+            p_max = p_max.max(state.covariance_size());
+            a_max = a_max.max(state.aug_state_len().unwrap_or(0));
+            if let Some(layout) = state.to_carry().layout {
+                if shared.as_ref().is_some_and(|s| *s != layout) {
+                    return Err("augmented estimators switched at runtime must share one augmented layout (the same estimated blocks and sensor biases)".into());
+                }
+                shared = Some(layout);
+            }
+        }
+        if !any {
+            return Ok(Self::default());
+        }
+        let cov_start = if p_max == 6 { 7 } else { 96 + a_max };
+        let cov_width = p_max * p_max;
+        Ok(Self {
+            width: 96 + a_max + if cov_start == 7 { 0 } else { cov_width },
+            cov_start,
+            cov_width,
+            aug_meta: shared.map(|(meta, _)| meta),
+        })
+    }
+
+    /// Copy an estimator's own row (`natural`) into this layout.
+    fn canonical_row(&self, state: &EstimateState, natural: &[f64], out: &mut [f64]) {
+        out.fill(f64::NAN);
+        match state {
+            EstimateState::Ekf(_) => {
+                out[..7].copy_from_slice(&natural[..7]);
+                out[self.cov_start..self.cov_start + 49].copy_from_slice(&natural[7..56]);
+                out[43..96].copy_from_slice(&natural[56..109]);
+            }
+            _ => {
+                out[..96].copy_from_slice(&natural[..96]);
+                if let Some(n_aug) = state.aug_state_len().filter(|_| state.aug_meta().is_some()) {
+                    let n = 6 + n_aug;
+                    out[96..96 + n_aug].copy_from_slice(&natural[96..96 + n_aug]);
+                    out[self.cov_start..self.cov_start + n * n]
+                        .copy_from_slice(&natural[96 + n_aug..96 + n_aug + n * n]);
+                } else if self.cov_start != 7 {
+                    out[self.cov_start..self.cov_start + 36].copy_from_slice(&natural[7..43]);
+                }
+                if self.cov_start != 7 {
+                    out[7..43].fill(f64::NAN);
+                }
+            }
+        }
+    }
+}
+
 pub struct SimulationSampler {
     pub specs: Vec<SensorSpec>,
     pub counts: [usize; 8],
     pub estimator_config: super::attitude_mekf::SensorConfig,
     pub estimate: Option<EstimateState>,
     pub is_ekf: bool,
-    pub est_width: usize,
+    /// Recorded estimate columns, for every estimator the run may switch to.
+    pub layout: RecordLayout,
     pub epoch_jd: f64,
     pub seed: u64,
     pub nees: bool,
@@ -448,13 +563,6 @@ pub struct SimulationSampler {
     /// update, expected one. The estimate itself is not changed.
     pub recorded_expected_missing: Vec<f64>,
     pub expected_width: usize,
-    /// The estimator whose layout the recorded estimate columns follow: the
-    /// subsystem estimator, or the first mode estimator loaded. It stays set
-    /// through modes without an estimator, whose rows are NaN.
-    pub layout_estimate: Option<EstimateState>,
-    /// Covariance size every runtime-switched estimator must share: the
-    /// subsystem estimator's, or 6 without one.
-    pub table_covariance_size: usize,
     /// Attitude and rate held through modes without an estimator, so the
     /// next estimator warm-starts from them.
     held_quaternion_and_rate: Option<([f64; 4], [f64; 3])>,
@@ -497,23 +605,11 @@ impl SimulationSampler {
         let sun_needed = counts[2] + counts[3] + counts[4] > 0;
         let scratch_clean = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
-        let est_width = match &estimate {
-            Some(EstimateState::Ekf(_)) => 109,
-            Some(est) => {
-                let n_aug = est.aug_state_len().unwrap_or(0);
-                if est.aug_meta().is_some() {
-                    let n_total = 6 + n_aug;
-                    96 + n_aug + n_total * n_total
-                } else {
-                    96 + n_aug
-                }
-            }
-            None => 0,
-        };
-        let mut scratch_estimate = if estimate.is_some() {
-            vec![f64::NAN; est_width]
-        } else {
-            Vec::new()
+        let layout = RecordLayout::for_estimates(estimate.iter())
+            .expect("one estimator has one augmented layout");
+        let mut scratch_estimate = match &estimate {
+            Some(est) => vec![f64::NAN; est.natural_width()],
+            None => Vec::new(),
         };
         if let Some(est) = &estimate {
             est.seed_estimate_row(&mut scratch_estimate);
@@ -524,15 +620,13 @@ impl SimulationSampler {
         } else {
             0
         };
-        let table_covariance_size = estimate.as_ref().map_or(6, |e| e.covariance_size());
-        let layout_estimate = estimate.clone();
         Self {
             specs,
             counts,
             estimator_config,
             estimate,
             is_ekf,
-            est_width,
+            layout,
             epoch_jd,
             seed,
             nees,
@@ -544,8 +638,6 @@ impl SimulationSampler {
             recorded_estimates: Vec::new(),
             recorded_expected_missing: Vec::new(),
             expected_width,
-            layout_estimate,
-            table_covariance_size,
             held_quaternion_and_rate: None,
             recorded_rows: 0,
             scratch_clean,
@@ -759,9 +851,11 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
+        // A mode without an estimator still advances the clock, so the next
+        // estimator predicts over one sensor interval, as in Python.
+        let dt = time - self.previous_time;
+        self.previous_time = time;
         if let Some(est) = self.estimate.as_mut() {
-            let dt = time - self.previous_time;
-            self.previous_time = time;
             match est {
                 EstimateState::Mekf(mekf) => {
                     let values = super::attitude_mekf::step_diagnostics(
@@ -985,15 +1079,9 @@ impl SimulationSampler {
         &self.scratch_readings_flat
     }
 
-    /// Check that ``next`` can run in this simulation: it shares the table's
-    /// covariance size, and an ``AttitudeQUEST`` with weights has one per
-    /// sensor.
+    /// Check that ``next`` can run in this simulation: an ``AttitudeQUEST``
+    /// with weights has one per sensor.
     pub fn validate_estimator(&self, next: &EstimateState) -> Result<(), String> {
-        if next.covariance_size() != self.table_covariance_size {
-            return Err(
-                "estimators switched at runtime must all share one covariance size".into(),
-            );
-        }
         if let EstimateState::Quest(est) = next {
             if let Some(ref w) = est.weights {
                 if w.len() != self.specs.len() {
@@ -1008,25 +1096,28 @@ impl SimulationSampler {
         Ok(())
     }
 
-    /// Allocate the estimate columns for ``layout`` when none are allocated
-    /// yet (no subsystem estimator), before the first row is recorded.
-    pub fn reserve_estimates(&mut self, layout: &EstimateState) {
-        if self.est_width > 0 {
-            return;
-        }
-        let is_ekf = matches!(layout, EstimateState::Ekf(_));
-        self.est_width = if is_ekf { 109 } else { 96 };
-        self.is_ekf = is_ekf;
-        self.scratch_estimate = vec![f64::NAN; self.est_width];
-        self.expected_width = self.specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count();
+    /// Size the recorded estimate columns for every estimator the run may
+    /// switch to (the current one included). Call before the first record.
+    pub fn reserve_estimators(&mut self, others: &[EstimateState]) -> Result<(), String> {
+        self.layout = RecordLayout::for_estimates(self.estimate.iter().chain(others.iter()))?;
+        self.expected_width = if self.layout.width > 0 {
+            self.specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+        } else {
+            0
+        };
         self.expected_missing = vec![0.0; self.expected_width];
-        self.layout_estimate = Some(layout.clone());
+        Ok(())
     }
 
-    /// Load ``next`` (``None`` for a mode without an estimator). Unless
-    /// ``reset``, it warm-starts from the live attitude and rate, or from the
-    /// ones held since the last estimator, as the Python runtime table does;
-    /// with ``reset`` (and on the initial load) it keeps its own initial state.
+    /// Make `next` the live estimator (`None` for a mode without one, which
+    /// holds the attitude and rate). With `reset`, or when no estimator ran
+    /// before, it starts from its prior. Otherwise the live estimate is
+    /// carried into the prior through named blocks
+    /// (`handoff::carry_estimate`); a block whose covariance is not finite
+    /// keeps the prior covariance, and so does the rate block when leaving
+    /// QUEST or TRIAD, which know no rate covariance. After a mode without
+    /// an estimator, and into QUEST or TRIAD, only the attitude and rate
+    /// carry.
     pub fn switch_estimator(
         &mut self,
         next: Option<EstimateState>,
@@ -1034,23 +1125,50 @@ impl SimulationSampler {
     ) -> Result<(), String> {
         let Some(mut next_est) = next else {
             if let Some(ref prev) = self.estimate {
-                self.held_quaternion_and_rate = Some(prev.quaternion_and_rate());
+                let c = prev.to_carry();
+                self.held_quaternion_and_rate = Some((c.quaternion, c.rate));
             }
             self.estimate = None;
+            self.is_ekf = false;
             return Ok(());
         };
         self.validate_estimator(&next_est)?;
         if !reset {
-            let held = match self.estimate {
-                Some(ref prev) => Some(prev.quaternion_and_rate()),
-                None => self.held_quaternion_and_rate,
-            };
-            if let Some((q, w)) = held {
-                next_est.set_quaternion_and_rate(q, w);
+            let to_determination =
+                matches!(next_est, EstimateState::Quest(_) | EstimateState::Triad(_));
+            match self.estimate.as_ref() {
+                Some(prev) if !to_determination => {
+                    let mut source = prev.to_carry();
+                    if matches!(prev, EstimateState::Quest(_) | EstimateState::Triad(_)) {
+                        for i in 3..6 {
+                            for j in 0..6 {
+                                source.covariance[6 * i + j] = f64::NAN;
+                                source.covariance[6 * j + i] = f64::NAN;
+                            }
+                        }
+                    }
+                    let mut target = next_est.to_carry();
+                    super::handoff::carry_estimate(&source, &mut target)?;
+                    next_est.set_from_carry(&target);
+                }
+                prev => {
+                    let held = match prev {
+                        Some(p) => {
+                            let c = p.to_carry();
+                            Some((c.quaternion, c.rate))
+                        }
+                        None => self.held_quaternion_and_rate,
+                    };
+                    if let Some((q, w)) = held {
+                        let mut target = next_est.to_carry();
+                        target.set_held_mean(q, w)?;
+                        next_est.set_from_carry(&target);
+                    }
+                }
             }
         }
-        self.reserve_estimates(&next_est);
         self.is_ekf = matches!(next_est, EstimateState::Ekf(_));
+        self.scratch_estimate = vec![f64::NAN; next_est.natural_width()];
         self.estimate = Some(next_est);
         Ok(())
     }
@@ -1063,58 +1181,44 @@ impl SimulationSampler {
         &self.scratch_estimate
     }
 
+    /// Trace of the live covariance; NaN with no estimator or before its
+    /// first sample.
     pub fn covariance_trace(&self) -> f64 {
         let Some(ref est) = self.estimate else {
             return f64::NAN;
         };
-        if self.scratch_estimate.len() < 43 || !self.scratch_estimate[7].is_finite() {
+        if self.scratch_estimate.is_empty() || !self.scratch_estimate[0].is_finite() {
             return f64::NAN;
         }
-        // The augmented estimators carry a full (6 + n_aug)^2 covariance that
-        // the OBC covariance-trace condition sums in its entirety, matching the
-        // Python and C++ backends; the flattened matrix follows aug_state.
-        if let Some(n_aug) = est.aug_state_len() {
-            let n_total = 6 + n_aug;
-            let base = 96 + n_aug;
-            if self.scratch_estimate.len() < base + n_total * n_total {
-                return f64::NAN;
-            }
-            return (0..n_total)
-                .map(|i| self.scratch_estimate[base + i * n_total + i])
-                .sum();
-        }
-        let dim = match est {
-            EstimateState::Ekf(_) => 7,
-            _ => 6,
-        };
-        if self.scratch_estimate.len() < 7 + dim * dim {
-            return f64::NAN;
-        }
-        (0..dim)
-            .map(|i| self.scratch_estimate[7 + i * dim + i])
-            .sum()
+        est.covariance_trace()
     }
 
     pub fn record(&mut self, sampled_this_step: bool) {
         self.recorded_rows += 1;
+        let width = self.layout.width;
         if sampled_this_step {
             for k in 0..8 {
                 self.recorded_clean[k].extend_from_slice(&self.scratch_clean[k]);
                 self.recorded_reading[k].extend_from_slice(&self.scratch_reading[k]);
             }
-            if self.estimate.is_some() {
-                self.recorded_estimates
-                    .extend_from_slice(&self.scratch_estimate);
-                self.recorded_expected_missing
-                    .extend_from_slice(&self.expected_missing);
-            } else if self.est_width > 0 {
-                // A mode without an estimator: no estimate this tick.
-                self.recorded_estimates
-                    .resize(self.recorded_estimates.len() + self.est_width, f64::NAN);
-                self.recorded_expected_missing.resize(
-                    self.recorded_expected_missing.len() + self.expected_width,
-                    f64::NAN,
-                );
+            if width > 0 {
+                let start = self.recorded_estimates.len();
+                self.recorded_estimates.resize(start + width, f64::NAN);
+                // No estimator in this mode: the row stays NaN.
+                if let Some(est) = self.estimate.as_ref() {
+                    self.layout.canonical_row(
+                        est,
+                        &self.scratch_estimate,
+                        &mut self.recorded_estimates[start..],
+                    );
+                    self.recorded_expected_missing
+                        .extend_from_slice(&self.expected_missing);
+                } else {
+                    self.recorded_expected_missing.resize(
+                        self.recorded_expected_missing.len() + self.expected_width,
+                        f64::NAN,
+                    );
+                }
             }
         } else {
             for k in 0..8 {
@@ -1123,10 +1227,9 @@ impl SimulationSampler {
                 self.recorded_reading[k]
                     .resize(self.recorded_reading[k].len() + self.counts[k], f64::NAN);
             }
-            if self.est_width > 0 {
-                let w = self.est_width;
+            if width > 0 {
                 self.recorded_estimates
-                    .resize(self.recorded_estimates.len() + w, f64::NAN);
+                    .resize(self.recorded_estimates.len() + width, f64::NAN);
                 self.recorded_expected_missing.resize(
                     self.recorded_expected_missing.len() + self.expected_width,
                     f64::NAN,

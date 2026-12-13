@@ -103,6 +103,8 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
         Vec::new(),
         Vec::new(),
         vec![true, false],
+        Vec::new(),
+        Vec::new(),
     );
 
     let r = 6_900_000.0;

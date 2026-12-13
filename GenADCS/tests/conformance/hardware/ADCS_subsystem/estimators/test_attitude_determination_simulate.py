@@ -42,7 +42,6 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
-    AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
     AttitudeTRIAD,

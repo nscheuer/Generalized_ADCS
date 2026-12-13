@@ -47,8 +47,9 @@ still stop cleanly on every `adcs.N`, `obc.N`, and `ResultsFormat.N` boundary.
    entries, each with a `name`, a `Goal` (`NoGoal`, `SunGoal`, `NadirGoal`,
    `CoordinateGoal`, ...), a `Controller` (`BDot`, `AttitudeController`, ...),
    an optional per-mode `estimator` (for example a cheap `AttitudeQUEST` in
-   safe mode and an `AttitudeMEKF` in nominal; a mode change hot-swaps the
-   estimator at the next tick), and optional hardware masks
+   safe mode and an `AttitudeMEKF` in nominal; a mode change switches the
+   estimator on that tick and carries the estimate and its covariance over),
+   and optional hardware masks
    (`sensors={...}`, `actuators={...}`). For a
    spacecraft without an OBC, pass a standalone `timeline=[(t, "mode_name"), ...]`.
 2. **OBC state machine (`OBCStateMachine`)**: define mission `Mode`s (including

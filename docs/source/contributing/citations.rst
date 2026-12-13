@@ -131,7 +131,7 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - E\. J. Lefferts, F. L. Markley and M. D. Shuster, "Kalman Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 5, No. 5, 1982, pp. 417-429. GenADCS's MEKF differs from this formulation: it keeps the body rate as a state and treats the gyro as a measurement, instead of driving the propagation with the gyro and estimating its bias.
      - `doi:10.2514/3.56190 <https://doi.org/10.2514/3.56190>`__
    * - Attitude error representations (multiplicative error state)
-     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
+     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``; the attitude block of ``AttitudeEstimate`` (estimate handoff between estimators)
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
    * - Residual dipole estimation
