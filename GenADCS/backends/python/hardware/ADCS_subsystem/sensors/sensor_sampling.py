@@ -26,6 +26,7 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_inertial_tesla,
 )
+from GenADCS.backends.python.helpers.math.time._time_grid import GRID_RTOL
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.python.helpers.math.vector import skew
 from GenADCS.backends.python.helpers.random.philox import standard_normals
@@ -639,7 +640,7 @@ def sensor_ticks(times_s, dt, every):
     """Sensor tick held by each recorded row, or -1 for a row between ticks.
 
     A row ends whole step ``k = round(t / dt)`` when ``t`` is ``k * dt`` within
-    the relative ``1e-12`` that decides a ``tf`` remainder step, and holds tick
+    the same rounding tolerance used to split ``tf`` into steps, and holds tick
     ``k // every`` when ``k % every == 0``. Matching the integer step keeps every
     tick on long runs. Matching seconds within ``1e-9`` misses ticks once float
     times are spaced more than ``1e-9`` s apart, past ``2**23`` s (97 days).
@@ -650,7 +651,7 @@ def sensor_ticks(times_s, dt, every):
     for row in range(times_s.size):
         time = times_s[row]
         step = np.rint(time / dt)
-        if abs(time - step * dt) <= 1e-12 * max(1.0, abs(time)):
+        if abs(time - step * dt) <= GRID_RTOL * abs(time):
             whole = np.int64(step)
             if whole % every == 0:
                 ticks[row] = whole // every

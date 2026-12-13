@@ -7,6 +7,11 @@ from numpy.typing import ArrayLike
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.helpers.math.time._time_grid import (
+    GRID_RTOL,
+    split_duration,
+    time_reached,
+)
 from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
@@ -262,12 +267,19 @@ def _integrate_adaptive_chunk(
     states[0, :] = y
     count = 1
     accepted = 0
-    # A chunk that ends on stop k passes k + 1 on. Past 2^20 stops,
-    # t / sample_interval can round to the float below k, more than 1e-10 under
-    # it, and this floor would then repeat stop k with a zero step.
+    # Form each stop from the integer plant step. Multiplying a rounded
+    # recording interval by the stop index can move the last tick off grid.
+    sample_every = round(sample_interval / dt_base) if dt_base > 0.0 else 0
+    sensor_every = round(sensor_interval / dt_base) if dt_base > 0.0 else 0
     if sample_idx == 0 and sample_interval > 0.0:
-        sample_idx = int(np.floor(t / sample_interval + 1e-10)) + 1
-    next_sample = sample_idx * sample_interval if sample_interval > 0.0 else 0.0
+        if sample_every > 0:
+            sample_idx = split_duration(t, dt_base)[0] // sample_every + 1
+        else:
+            sample_idx = split_duration(t, sample_interval)[0] + 1
+    next_sample = (
+        (sample_idx * sample_every) * dt_base
+        if sample_every > 0 else sample_idx * sample_interval
+    )
     # Noisy constant torques and leak forces are held over each plant step
     # dt_base, so steps stop at every multiple of dt_base and the draw is
     # refreshed there. Without noise the held values never change.
@@ -277,7 +289,7 @@ def _integrate_adaptive_chunk(
     hold_tick = 0
     next_hold = 0.0
     if hold_interval > 0.0:
-        hold_tick = int(np.floor(t / hold_interval + 1e-6))
+        hold_tick = split_duration(t, hold_interval)[0]
         next_hold = (hold_tick + 1) * hold_interval
         refresh_body_disturbances(p, seed, hold_tick)
         f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
@@ -322,17 +334,17 @@ def _integrate_adaptive_chunk(
         if error <= 1.0:
             hit_sample = (
                 sample_interval > 0.0
-                and abs((t + step) - next_sample) <= 1e-10 * max(1.0, next_sample)
+                and abs((t + step) - next_sample) <= GRID_RTOL * abs(t + step)
             )
             hit_hold = (
                 hold_interval > 0.0
                 and next_hold < tf
-                and abs((t + step) - next_hold) <= 1e-10 * max(1.0, next_hold)
+                and abs((t + step) - next_hold) <= GRID_RTOL * abs(t + step)
             )
             if hit_sample:
-                t = min(next_sample, tf)
+                t = tf if time_reached(next_sample, tf) else next_sample
             elif hit_hold:
-                t = next_hold
+                t = tf if time_reached(next_hold, tf) else next_hold
             else:
                 t = t + step
             y = candidate
@@ -367,28 +379,32 @@ def _integrate_adaptive_chunk(
                 sensor_index = 0
                 on_ctrl = False
                 goal_y = y
+                # All scheduled events on this stop share its integer step.
+                if hit_sample and sample_every > 0:
+                    completed = sample_idx * sample_every
+                elif dt_base > 0.0:
+                    completed = round(t / dt_base)
+                    if abs(t - completed * dt_base) > GRID_RTOL * abs(t):
+                        completed = -1
+                else:
+                    completed = -1
                 if sensor_interval > 0.0:
                     assert clean is not None and reading is not None
-                    sensor_index = int(np.round(t / sensor_interval))
-                    on_ctrl = sensor_index < clean.shape[0] and abs(
-                        t - sensor_index * sensor_interval
-                    ) < 1e-9 * max(1.0, t)
-                obc_interval = dt_base * obc_every if obc_every > 0 and dt_base > 0.0 else 0.0
-                adcs_sm_interval = (
-                    dt_base * adcs_sm_every if adcs_sm_every > 0 and dt_base > 0.0 else 0.0
-                )
-                on_obc = (
-                    obc_interval > 0.0
-                    and abs(t - np.round(t / obc_interval) * obc_interval)
-                    < 1e-9 * max(1.0, t)
-                )
+                    if sensor_every > 0 and completed >= 0:
+                        sensor_index = completed // sensor_every
+                        on_ctrl = completed % sensor_every == 0
+                    else:
+                        sensor_index = int(np.round(t / sensor_interval))
+                        on_ctrl = abs(t - sensor_index * sensor_interval) <= GRID_RTOL * abs(t)
+                    on_ctrl = on_ctrl and sensor_index < clean.shape[0]
+                obc_interval = dt_base * obc_every
+                on_obc = completed >= 0 and obc_every > 0 and completed % obc_every == 0
                 on_adcs_sm = (
-                    adcs_sm_interval > 0.0
-                    and abs(t - np.round(t / adcs_sm_interval) * adcs_sm_interval)
-                    < 1e-9 * max(1.0, t)
+                    completed >= 0 and adcs_sm_every > 0 and completed % adcs_sm_every == 0
                 )
                 assert est_rt is not None and est_work is not None and live is not None
-                jd_now = initial_jd + t / SECONDS_PER_DAY
+                tick_time = completed * dt_base if completed >= 0 else t
+                jd_now = initial_jd + tick_time / SECONDS_PER_DAY
                 # As in the C++ and Rust loops: the state machines step first
                 # (the OBC sees the previous tick's estimate), then the sensors
                 # are sampled, the estimator of the active mode is switched in
@@ -404,7 +420,7 @@ def _integrate_adaptive_chunk(
                         sm_scalars[5],
                     ) = step_obc_and_sm(
                         y,
-                        t,
+                        tick_time,
                         jd_now,
                         obc_interval,
                         on_obc,
@@ -497,7 +513,7 @@ def _integrate_adaptive_chunk(
                             ref_t,
                         ) = step_ctrl(
                             y,
-                            t,
+                            tick_time,
                             jd_now,
                             sensor_interval,
                             True,
@@ -552,7 +568,10 @@ def _integrate_adaptive_chunk(
                 count += 1
                 if sample_interval > 0.0:
                     sample_idx += 1
-                    next_sample = sample_idx * sample_interval
+                    next_sample = (
+                        (sample_idx * sample_every) * dt_base
+                        if sample_every > 0 else sample_idx * sample_interval
+                    )
             if hit_hold:
                 hold_tick += 1
                 next_hold = (hold_tick + 1) * hold_interval
@@ -681,7 +700,7 @@ class CoupledDOP853Propagator:
         )
         width = max(1, int(np.sum(sensor_config[-2])))
         sensor_rows = (
-            int(np.floor(tf / (self.dt * sensor_every) + 1e-10)) + 1
+            split_duration(tf, self.dt)[0] // sensor_every + 1
             if sensor_every
             else 1
         )
@@ -1044,7 +1063,8 @@ class CoupledDOP853Propagator:
             ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & 31) else []
             wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & 32) else []
             dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
-            main_step_count = int(np.ceil(tf / self.dt))
+            full_steps, remainder = split_duration(tf, self.dt)
+            main_step_count = full_steps + int(remainder > 0.0)
             completed_main_steps = 0
             sample_idx = 0
             with tqdm(
@@ -1130,7 +1150,7 @@ class CoupledDOP853Propagator:
                         dipole_parts.append(dipole_chunk[1:, :])
                     t = new_t
                     current_main_steps = min(
-                        main_step_count, int(np.floor(t / self.dt + 1e-12))
+                        main_step_count, split_duration(t, self.dt)[0]
                     )
                     if t >= tf:
                         current_main_steps = main_step_count
@@ -1142,7 +1162,7 @@ class CoupledDOP853Propagator:
             ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & 31) else init_ctrl_log
             cmd_wheel_log = np.concatenate(wheel_parts) if (ctrl_log_flags & 32) else init_cmd_wheel
             cmd_dipole_log = np.concatenate(dipole_parts) if (ctrl_log_flags & 64) else init_cmd_dipole
-            if sample_interval and abs(times[-1] - tf) > 1e-10 * max(1.0, tf):
+            if sample_interval and abs(times[-1] - tf) > GRID_RTOL * tf:
                 times = np.append(times, tf)
                 states = np.vstack((states, y))
                 if has_sm:
@@ -1234,7 +1254,7 @@ class CoupledDOP853Propagator:
             cmd_wheel_log[0] = init_cmd_wheel[0]
         if ctrl_log_flags & 64:
             cmd_dipole_log[0] = init_cmd_dipole[0]
-        if sample_interval and abs(times[-1] - tf) > 1e-10 * max(1.0, tf):
+        if sample_interval and abs(times[-1] - tf) > GRID_RTOL * tf:
             times = np.append(times, tf)
             states = np.vstack((states, y))
             if has_sm:

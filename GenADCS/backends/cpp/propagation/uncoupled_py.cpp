@@ -1,5 +1,6 @@
 #include "uncoupled.hpp"
 #include <optional>
+#include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
 #include "coupled_propagators/runtime_python.hpp"
@@ -981,11 +982,11 @@ void bind_uncoupled(py::module_ &module) {
                omni::propagation::SeparateProgress update;
                if (progress) update = [&](std::size_t count) {
                  completed += count;
-                 if (completed % chunk_steps == 0 || completed * dt >= tf) {
+                 if (completed % chunk_steps == 0 || omni::propagation::time_reached(completed * dt, tf)) {
                    const double seconds = std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - started).count();
                    std::cerr << "\rRunning C++ (native): " << completed
-                             << "/" << static_cast<std::size_t>(std::ceil(tf / dt))
+                             << "/" << omni::propagation::step_count(tf, dt)
                              << " steps (" << completed / std::max(seconds, 1e-9)
                              << " step/s)" << std::flush;
                  }
@@ -1013,7 +1014,7 @@ void bind_uncoupled(py::module_ &module) {
                    {}, nullptr, 1, nullptr, check_interrupted);
                // Notify Python only after the native integration has completed.
                if (progress && !progress_callback.is_none())
-                 progress_callback(static_cast<std::size_t>(std::ceil(tf / dt)));
+                 progress_callback(omni::propagation::step_count(tf, dt));
                return result;
              }, py::arg("initial"), py::arg("mu"),
              py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),

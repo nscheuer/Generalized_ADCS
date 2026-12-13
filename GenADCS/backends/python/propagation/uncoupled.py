@@ -23,6 +23,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     orbit_tick,
     prepare_orbit_runtime,
 )
+from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
     _estimator_actuator_state,
     _estimator_references,
@@ -995,10 +996,7 @@ def simulate_uncoupled(
             "apply a body-fixed force; use a CoupledSolver, or a "
             "ConstantTorqueModel for its torque alone"
         )
-    full_steps = math.floor(tf / dt)
-    remainder = tf - full_steps * dt
-    if remainder <= 1e-12 * max(1.0, tf):
-        remainder = 0.0
+    full_steps, remainder = split_duration(tf, dt)
     total_steps = full_steps + int(remainder > 0.0)
     sampled_steps = np.arange(0, total_steps + 1, record_every, dtype=np.int64)
     elapsed = np.minimum(sampled_steps.astype(np.float64) * dt, tf)

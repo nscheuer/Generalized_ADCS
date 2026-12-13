@@ -168,6 +168,7 @@ pub(super) fn simulate_uncoupled(
              rt: &mut Runtime|
              -> Result<(), String> {
                 // Ticks follow the whole step count, never t over the tick interval.
+                let t = step.map_or(t, |k| k as f64 * dt);
                 let on_obc = tick_index(step, obc_every).is_some();
                 let sensor_tick = tick_index(step, sensor_every);
                 let on_sensor = sensor_tick.is_some();

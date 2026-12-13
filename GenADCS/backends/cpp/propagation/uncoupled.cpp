@@ -1,4 +1,5 @@
 #include "uncoupled.hpp"
+#include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 
 #include "orbital_propagators/keplerian_orbit_propagator.hpp"
@@ -166,11 +167,7 @@ SeparateTrajectory integrate_uncoupled(
     project(state, *runtime);
   if (!rk4) apply_reference(state, 0.0);
 
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - static_cast<double>(full_steps) * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) {
-    remainder = 0.0;
-  }
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const auto stride = static_cast<std::size_t>(record_every);
   const std::size_t sample_count =
@@ -286,11 +283,7 @@ SeparateTrajectory integrate_separate_rk4(
     project(state, runtime);
   }
 
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - static_cast<double>(full_steps) * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) {
-    remainder = 0.0;
-  }
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const auto stride = static_cast<std::size_t>(record_every);
   const std::size_t sample_count =
@@ -376,10 +369,7 @@ SeparateSimulation simulate_uncoupled(
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid separate simulation time or sampling interval");
   if (sgp4) require_sgp4_orbit(runtime, ignore_thruster_force);
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - static_cast<double>(full_steps) * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf))
-    remainder = 0.0;
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const auto stride = static_cast<std::size_t>(record_every);
   const std::size_t sample_count =
@@ -399,11 +389,11 @@ SeparateSimulation simulate_uncoupled(
   SeparateProgress update;
   if (progress) update = [&](std::size_t count) {
     completed += count;
-    if (completed % chunk_steps == 0 || completed * dt >= tf) {
+    if (completed % chunk_steps == 0 || time_reached(completed * dt, tf)) {
       const double seconds = std::chrono::duration<double>(
           std::chrono::steady_clock::now() - started).count();
       std::cerr << "\rRunning C++ (native): " << completed
-                << "/" << static_cast<std::size_t>(std::ceil(tf / dt))
+                << "/" << step_count(tf, dt)
                 << " steps (" << completed / std::max(seconds, 1e-9)
                 << " step/s)" << std::flush;
     }
@@ -454,7 +444,7 @@ SeparateSimulation simulate_coupled(
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
       orbit_estimator, use_estimated_orbit);
   sampler.allocate(alloc_rows);
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
+  const auto full_steps = split_duration(tf, dt).first;
   Eigen::Index row = 0;
   long long last_tick = -1;
   Observer observe = [&](double time, const Vector &state, bool recorded,
@@ -513,12 +503,12 @@ SeparateSimulation simulate_coupled(
   Progress update;
   if (progress) update = [&](std::size_t count) {
     completed += count;
-    if (completed - reported >= chunk_steps || completed * dt >= tf) {
+    if (completed - reported >= chunk_steps || time_reached(completed * dt, tf)) {
       const double seconds = std::chrono::duration<double>(
           std::chrono::steady_clock::now() - started).count();
       std::cerr << "\rRunning C++ (native)"
                 << ": " << completed << "/"
-                << static_cast<std::size_t>(std::ceil(tf / dt))
+                << step_count(tf, dt)
                 << " steps (" << completed / std::max(seconds, 1e-9)
                 << " step/s)" << std::flush;
       reported = completed;
@@ -594,9 +584,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     recorded_states[s].reserve(static_cast<std::size_t>(alloc_rows));
   }
 
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - full_steps * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) remainder = 0.0;
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
 
   std::vector<double> times;
@@ -701,9 +689,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
 }
 
 // The step index is an integer, so the selection keeps its resolution on long
-// runs. A row ends step k when its time is k * dt within the relative 1e-12
-// that decides a tf remainder step, so only a final row off the step grid is
-// left out.
+// runs. Use the same tolerance as split_duration to exclude a partial step.
 std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
                                         int every) {
   if (!std::isfinite(dt) || dt <= 0 || every < 1)
@@ -713,9 +699,7 @@ std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
   for (Eigen::Index row = 0; row < times.size(); ++row) {
     const double time = times[row];
     const long long step = std::llround(time / dt);
-    if (step % every == 0 &&
-        std::abs(time - static_cast<double>(step) * dt) <=
-            1e-12 * std::max(1.0, std::abs(time)))
+    if (step % every == 0 && matches_tick(time, static_cast<double>(step), dt))
       rows.push_back(row);
   }
   return rows;

@@ -244,6 +244,7 @@ pub(super) fn simulate_coupled(
              rt: &mut Runtime|
              -> Result<bool, String> {
                 // Ticks follow the whole step count, never t over the tick interval.
+                let t = step.map_or(t, |k| k as f64 * dt);
                 let on_obc = tick_index(step, obc_every).is_some();
                 let sensor_tick = tick_index(step, sensor_every);
                 let on_sensor = sensor_tick.is_some();
@@ -414,11 +415,7 @@ pub(super) fn simulate_constellation_coupled(
         obc_everys.push(obc_every);
     }
 
-    let full = (tf / dt).floor() as usize;
-    let mut remainder = tf - full as f64 * dt;
-    if remainder <= 1e-12_f64 * tf.max(1.0) {
-        remainder = 0.0;
-    }
+    let (full, remainder) = super::split_duration(tf, dt);
     let total_steps = full + usize::from(remainder > 0.0);
 
     let result = py.allow_threads(move || -> Result<_, IntegrationError<PyErr>> {
@@ -461,7 +458,7 @@ pub(super) fn simulate_constellation_coupled(
             let elapsed = step as f64 * dt;
             let h = if step == full { remainder } else { dt };
             let jd_step = jd + elapsed / 86_400.0;
-            let t = ((step + 1) as f64 * dt).min(tf);
+            let t = if step < full { (step + 1) as f64 * dt } else { tf };
             let recorded = (step + 1) % record_every == 0 || step + 1 == total_steps;
             // Ticks follow the whole step count, never t over the tick interval.
             // The tf remainder step ends off the dt grid.
@@ -498,7 +495,7 @@ pub(super) fn simulate_constellation_coupled(
                 }
             }
             if recorded {
-                times.push(t);
+                times.push(if step + 1 == total_steps { tf } else { t });
             }
             if (step + 1) % 256 == 0 {
                 check_interrupted().map_err(IntegrationError::Callback)?;
