@@ -565,6 +565,7 @@ class CoupledRK4Propagator:
             base_mtq_max,
             est_rt,
             est_inherit,
+            runtime,
         ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
         # Remembers the loaded estimator table entry so a state machine mode
         # change hot-swaps the estimator state exactly once.
@@ -594,6 +595,9 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            estimator_kind,
+            estimate_q,
+            estimate_p,
         )
         sm_scalars = np.array(
             [

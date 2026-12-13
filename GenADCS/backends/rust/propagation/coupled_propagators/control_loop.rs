@@ -24,11 +24,12 @@ fn compute_obc_cond_inputs(
     sampler: &SimulationSampler,
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
-) -> (f64, f64, bool) {
+) -> (f64, f64, bool, f64, [f64; 3], bool) {
     let mut ace_rad = f64::NAN;
-    if obc_rt.has_ace_cond && has_adcs_sm && goal_idx > 0 {
-        let (gq, _) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu);
-        if gq[0].is_finite() {
+    let mut rate_err = f64::NAN;
+    if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && has_adcs_sm && goal_idx > 0 {
+        let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu);
+        if obc_rt.has_ace_cond && gq[0].is_finite() {
             let mut cq = [y[0], y[1], y[2], y[3]];
             if sampler.has_estimator() {
                 let est = sampler.estimate_slice();
@@ -46,23 +47,39 @@ fn compute_obc_cond_inputs(
                 .min(1.0);
             ace_rad = 2.0 * dq.acos();
         }
+        if obc_rt.has_rate_err_cond && gw[0].is_finite() {
+            let dw0 = y[4] - gw[0];
+            let dw1 = y[5] - gw[1];
+            let dw2 = y[6] - gw[2];
+            rate_err = (dw0 * dw0 + dw1 * dw1 + dw2 * dw2).sqrt();
+        }
     }
     let cov_trace = sampler.covariance_trace();
     let mut in_eclipse = false;
-    if obc_rt.has_eclipse_cond {
+    let mut sun_pos = [f64::NAN; 3];
+    if obc_rt.has_eclipse_cond || obc_rt.has_sun_cond {
         if let Some(eph) = eph_opt {
             if let Ok(tdb) = magnetic_native::native_tdb_jd(jd) {
                 if let Ok(sp_km) = eph.position_km(0, tdb) {
                     let sp = super::scale3(sp_km, 1000.0);
-                    let pos = [y[7], y[8], y[9]];
-                    let (_sf, in_u, in_p) =
-                        ephemeris_native::native_eclipse(pos, sp, radius, 696340000.0);
-                    in_eclipse = in_u || in_p;
+                    sun_pos = sp;
+                    if obc_rt.has_eclipse_cond {
+                        let pos = [y[7], y[8], y[9]];
+                        let (_sf, in_u, in_p) =
+                            ephemeris_native::native_eclipse(pos, sp, radius, 696340000.0);
+                        in_eclipse = in_u || in_p;
+                    }
                 }
             }
         }
     }
-    (ace_rad, cov_trace, in_eclipse)
+    let est_valid = if sampler.has_estimator() {
+        let est = sampler.estimate_slice();
+        est.len() >= 4 && est[0].is_finite()
+    } else {
+        true
+    };
+    (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid)
 }
 
 fn apply_obc_state_masks(
@@ -237,7 +254,7 @@ fn mode_estimator_to_state(m: &ModeEstimator) -> EstimateState {
 pub struct ControlLoopContext {
     pub has_obc: bool,
     pub obc_rt: OBCRuntime,
-    pub obc_work: [f64; 6],
+    pub obc_work: Vec<f64>,
     pub ephemeris: Option<ephemeris_native::NativeEphemeris>,
 
     pub has_adcs_sm: bool,
@@ -316,7 +333,7 @@ impl ControlLoopContext {
         let obc_work = if has_obc {
             init_obc_work(&obc_rt)
         } else {
-            [0.0; 6]
+            vec![0.0; 6]
         };
         let adcs_sm_work = if has_adcs_sm {
             init_adcs_work(&adcs_sm_rt)
@@ -467,11 +484,31 @@ impl ControlLoopContext {
                     &mut self.mtq_enabled,
                     &mut self.thruster_enabled,
                 );
-                let (ace_rad, cov_trace, in_eclipse) = compute_obc_cond_inputs(
+            }
+            if self.has_obc {
+                // t=0 runs the same order as every later tick: the OBC (and
+                // its masks), then the ADCS state machine (and its masks), then
+                // the sensors and the controller. The t=0 conditions see the
+                // goal the ADCS tracks once it takes the OBC's initial command:
+                // a dry run of the ADCS state machine on a copy of its work.
+                let init_goal = if self.has_adcs_sm {
+                    let mut probe = self.adcs_sm_work;
+                    step_adcs_sm(
+                        0.0,
+                        &self.adcs_sm_rt,
+                        &mut probe,
+                        self.pending_cmd_mode,
+                        self.pending_cmd_goal,
+                    )
+                    .1 as i64
+                } else {
+                    self.active_adcs_goal
+                };
+                let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) = compute_obc_cond_inputs(
                     &self.obc_rt,
                     self.has_adcs_sm,
                     &self.adcs_sm_rt,
-                    self.pending_cmd_goal,
+                    init_goal,
                     self.mu,
                     y,
                     self.epoch_jd,
@@ -489,6 +526,9 @@ impl ControlLoopContext {
                     ace_rad,
                     cov_trace,
                     in_eclipse,
+                    rate_err,
+                    sun_pos,
+                    est_valid,
                 );
                 self.active_obc_mode = st as i64;
                 if entered_state >= 0 {
@@ -549,7 +589,7 @@ impl ControlLoopContext {
                     self.dt_obc
                 };
                 self.last_obc_time = t;
-                let (ace_rad, cov_trace, in_eclipse) = compute_obc_cond_inputs(
+                let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) = compute_obc_cond_inputs(
                     &self.obc_rt,
                     self.has_adcs_sm,
                     &self.adcs_sm_rt,
@@ -571,6 +611,9 @@ impl ControlLoopContext {
                     ace_rad,
                     cov_trace,
                     in_eclipse,
+                    rate_err,
+                    sun_pos,
+                    est_valid,
                 );
                 self.active_obc_mode = st as i64;
                 if entered_state >= 0 {

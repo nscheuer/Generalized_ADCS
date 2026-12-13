@@ -413,6 +413,7 @@ def simulate_constellation(
             base_m_max,
             est_rt,
             est_inherit,
+            rt,
         ) = prepare_control_loop(sat, rt, wheel_torque_limits, bus_inertia)
         if sat.adcs.state_machine is not None and any(
             m.estimator is not None for m in sat.adcs.state_machine.modes
@@ -451,6 +452,9 @@ def simulate_constellation(
             mtq_en,
             base_w_max,
             base_m_max,
+            est_kind,
+            est_q,
+            est_p,
         )
         sm_scalars = np.array(
             [-1, act_obc_mode, act_adcs_mode, act_adcs_goal, pend_cmd_mode, pend_cmd_goal],
