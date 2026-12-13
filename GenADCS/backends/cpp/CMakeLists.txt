@@ -63,6 +63,12 @@ if(NOT Eigen3_FOUND)
         INTERFACE_INCLUDE_DIRECTORIES "${eigen_SOURCE_DIR}")
 endif()
 
+# Eigen 3.4 is MPL-2.0 except for a few LGPL files (some sparse and
+# unsupported modules). With this definition Eigen refuses to compile if one
+# of them is ever included, so every target stays MPL-2.0 only. It applies to
+# all targets of this directory.
+add_compile_definitions(EIGEN_MPL2_ONLY)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(cpp_test_solver

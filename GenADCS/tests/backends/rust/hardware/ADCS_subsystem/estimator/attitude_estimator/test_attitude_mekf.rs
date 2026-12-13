@@ -381,3 +381,38 @@ fn step_applies_sensors_in_list_order() {
         );
     }
 }
+
+#[test]
+fn anisotropic_reset_mixes_transverse_variances() {
+    let mut p = eye6(0.0);
+    for (i, v) in [0.04, 0.02, 0.08, 0.01, 0.02, 0.03].into_iter().enumerate() {
+        p[i][i] = v;
+    }
+    let mut h = [[0.0; 6]; 3];
+    h[0][0] = 1.0;
+    let r = [[0.04, 0.0, 0.0], [0.0, 0.04, 0.0], [0.0, 0.0, 0.04]];
+    let (_, _, post) = correct([1.0, 0.0, 0.0, 0.0], [0.0; 3], p, [0.2, 0.0, 0.0], h, r).unwrap();
+    // The 0.1 rad rotation about x gives P_yz = 0.05 (P_yy - P_zz).
+    assert!((post[0][0] - 0.02).abs() < 1e-15);
+    assert!((post[1][2] + 0.003).abs() < 1e-15);
+    assert!((post[2][1] + 0.003).abs() < 1e-15);
+}
+
+#[test]
+fn zero_spin_process_covariance_by_quadrature() {
+    let a = [[3e-6, 1e-6, 0.0], [1e-6, 2e-6, 0.0], [0.0, 0.0, 1e-6]];
+    let dt = 0.75;
+    let (_, _, post) = predict([1.0, 0.0, 0.0, 0.0], [0.0; 3], eye6(0.0), a, dt).unwrap();
+    // A rate impulse s seconds before the end maps to [-s I, I].
+    for (i, row) in post.iter().enumerate() {
+        for (j, value) in row.iter().enumerate() {
+            let mut expected = 0.0;
+            for sign in [-1.0, 1.0] {
+                let s = 0.5 * dt * (1.0 + sign / 3.0_f64.sqrt());
+                let g = |k| if k < 3 { -s } else { 1.0 };
+                expected += 0.5 * dt * g(i) * g(j) * a[i % 3][j % 3];
+            }
+            assert!((value - expected).abs() < 1e-19);
+        }
+    }
+}

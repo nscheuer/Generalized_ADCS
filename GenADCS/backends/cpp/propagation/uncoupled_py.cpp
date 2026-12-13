@@ -1,5 +1,6 @@
 #include "uncoupled.hpp"
 #include <optional>
+#include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
 #include "coupled_propagators/runtime_python.hpp"
@@ -948,7 +949,7 @@ void bind_uncoupled(py::module_ &module) {
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
          bool progress, std::size_t chunk_steps, py::object obc,
-         bool ignore_thruster_force, py::object sgp4_tle) {
+         bool ignore_thruster_force, py::object sgp4_tle, double sgp4_residual_s) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         std::optional<omni::propagation::Sgp4Record> sgp4;
@@ -976,14 +977,14 @@ void bind_uncoupled(py::module_ &module) {
             sensor_every, seed, std::move(fields), attitude_mode,
             progress, chunk_steps, &ctrl_ctx, ignore_thruster_force,
             sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
-            check_interrupted);
+            check_interrupted, sgp4_residual_s);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
       py::arg("attitude_mode"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false,
-      py::arg("sgp4_tle") = py::none());
+      py::arg("sgp4_tle") = py::none(), py::arg("sgp4_residual_s") = 0.0);
   module.def("simulate_coupled",
       [check_interrupted](const Eigen::VectorXd &initial, double epoch,
          double dt, double tf, int record_every, py::object runtime,
@@ -1077,11 +1078,11 @@ void bind_uncoupled(py::module_ &module) {
                omni::propagation::SeparateProgress update;
                if (progress) update = [&](std::size_t count) {
                  completed += count;
-                 if (completed % chunk_steps == 0 || completed * dt >= tf) {
+                 if (completed % chunk_steps == 0 || omni::propagation::time_reached(completed * dt, tf)) {
                    const double seconds = std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - started).count();
                    std::cerr << "\rRunning C++ (native): " << completed
-                             << "/" << static_cast<std::size_t>(std::ceil(tf / dt))
+                             << "/" << omni::propagation::step_count(tf, dt)
                              << " steps (" << completed / std::max(seconds, 1e-9)
                              << " step/s)" << std::flush;
                  }
@@ -1109,7 +1110,7 @@ void bind_uncoupled(py::module_ &module) {
                    {}, nullptr, 1, nullptr, check_interrupted);
                // Notify Python only after the native integration has completed.
                if (progress && !progress_callback.is_none())
-                 progress_callback(static_cast<std::size_t>(std::ceil(tf / dt)));
+                 progress_callback(omni::propagation::step_count(tf, dt));
                return result;
              }, py::arg("initial"), py::arg("mu"),
              py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),

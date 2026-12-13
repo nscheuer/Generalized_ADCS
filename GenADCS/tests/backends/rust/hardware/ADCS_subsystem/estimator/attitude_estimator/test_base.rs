@@ -56,3 +56,18 @@ fn rejects_invalid_state_and_unrecognized_diagnostics() {
     });
     assert!(AttitudeEstimator::new([1.0, 0.0, 0.0, 0.0], [0.0; 3], bad_p, a, vec![]).is_err());
 }
+
+#[test]
+fn checks_covariance_and_density_in_correlation_units() {
+    let (q, w, mut p, mut a) = base().prepare();
+    p[0][0] = 1e-23;
+    p[0][1] = 1e-12;
+    p[1][0] = 1e-12;
+    assert!(AttitudeEstimator::new(q, w, p, a, vec![]).is_ok());
+    p[0][0] = 0.9e-23;
+    assert!(AttitudeEstimator::new(q, w, p, a, vec![]).is_err());
+    p[0][0] = 0.0;
+    assert!(AttitudeEstimator::new(q, w, p, a, vec![]).is_err());
+    a[0][0] = -5e-13;
+    assert!(AttitudeEstimator::new(q, w, base().covariance, a, vec![]).is_err());
+}
