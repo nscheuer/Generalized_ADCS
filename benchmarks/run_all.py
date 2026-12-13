@@ -115,6 +115,20 @@ def errors(final, ref, ref_attitude=None):
     return out
 
 
+def _compare_final_state(run, refs):
+    """Use the epoch of each state for its errors and integration estimate."""
+    t, t_attitude = final_times(run)
+    orbit, attitude = refs[repr(t)], refs[repr(t_attitude)]
+    run["errors"] = errors(run["final"], orbit, attitude)
+    run["reference_time_s"] = t
+    estimate = dict(orbit["estimated_error"])
+    if run["final"].get("dcm_bi") is not None:
+        run["attitude_reference_time_s"] = t_attitude
+        for key in ("attitude_deg", "rate_rad_s"):
+            estimate[key] = attitude["estimated_error"][key]
+    run["reference_estimated_error"] = estimate
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--quick", action="store_true", help="short smoke test, not for publishing")
@@ -157,17 +171,19 @@ def main():
     # Each tool is compared at the epoch its final state really has, not at
     # the nominal steps * dt. repr() keeps every bit of the float on the way.
     finished = [r for r in runs if r.get("final")]
+    if not finished:
+        for run in runs:
+            if "error" in run:
+                print(f"{run['key']} ({run['scenario']}): {run['error']}", file=sys.stderr)
+        raise SystemExit("No benchmark produced a final state. No results were written.")
     times = sorted({t for r in finished for t in final_times(r)})
     print("Computing extended-precision reference solutions ...", flush=True)
     refs = run_json([sys.executable, "reference_runner.py", *map(repr, times)], timeout=3600)
     for r in finished:
-        t, t_attitude = final_times(r)
-        r["errors"] = errors(r["final"], refs[repr(t)], refs[repr(t_attitude)])
-        r["reference_time_s"] = t
-        r["reference_estimated_error"] = refs[repr(t)]["estimated_error"]
+        _compare_final_state(r, refs)
     worst = {name: max(ref["estimated_error"][name] for ref in refs.values())
              for name in ("position_m", "velocity_m_s", "attitude_deg", "rate_rad_s")}
-    print("Reference estimated error (worst over all times): "
+    print("Reference integration estimate (largest correction over all times): "
           f"position {worst['position_m']:.1e} m, attitude {worst['attitude_deg']:.1e} deg")
 
     meta = {
@@ -191,6 +207,7 @@ def main():
             "method": (f"classic RK4 in {S.REFERENCE_DIGITS}-digit decimal arithmetic with steps "
                        "dt, dt/2 and dt/4 and two Richardson extrapolations; each tool compared "
                        "at the epoch of its own final state"),
+            "estimate_basis": "Final Richardson correction before conversion to float64",
             "estimated_error": worst,
             "rk4_truncation": {name: max(ref["rk4_truncation"][name] for ref in refs.values())
                                for name in ("position_m", "attitude_deg")},

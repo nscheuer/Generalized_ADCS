@@ -142,9 +142,9 @@ def reference_solutions(times):
     state really has.
 
     Returns ``{time: state}``. Besides the state each entry holds
-    ``estimated_error``, the size of the last extrapolation's correction, which
-    is an estimate of the reference's own error (about 1e-14 m after one
-    orbit), and ``rk4_truncation``, the distance of the plain DT-step RK4
+    ``estimated_error``, the size of the last extrapolation correction before
+    conversion to float64. This measures integration convergence only. The
+    field ``rk4_truncation`` gives the distance of the plain DT-step RK4
     solution from the reference: the error every exact fixed-step RK4 at DT
     shares before float64 rounding (about 6e-9 m after one orbit).
     """
@@ -163,6 +163,8 @@ def reference_solutions(times):
         for t in sorted({float(t) for t in times}):
             node = int(Decimal(t) / dt)
             wanted[t] = (node, Decimal(t) - node * dt)
+        if not wanted:
+            return {}
         last = max(node for node, _ in wanted.values())
         nodes = {node for node, _ in wanted.values()}
         levels = []
