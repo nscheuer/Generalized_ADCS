@@ -629,16 +629,20 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     }
 
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n_total);
-    const double eps = 1e-7;
-    for (int j = 0; j < 3; ++j) {
-      Eigen::Vector3d d = Eigen::Vector3d::Zero();
-      d[j] = eps;
-      const Eigen::Vector4d qp = vec(expmap(d) * quat(st.quaternion));
-      const Eigen::Vector4d qm = vec(expmap(-d) * quat(st.quaternion));
-      h.col(j) =
-          (direction_prediction_aug(sensor, qp, b_est, use_override) -
-           direction_prediction_aug(sensor, qm, b_est, use_override)) /
-          (2.0 * eps);
+    if (kind == 8) {
+      h.block<1, 3>(0, 0) = sun_pair_slope(sensor, st.quaternion).transpose();
+    } else {
+      const double eps = 1e-7;
+      for (int j = 0; j < 3; ++j) {
+        Eigen::Vector3d d = Eigen::Vector3d::Zero();
+        d[j] = eps;
+        const Eigen::Vector4d qp = vec(expmap(d) * quat(st.quaternion));
+        const Eigen::Vector4d qm = vec(expmap(-d) * quat(st.quaternion));
+        h.col(j) =
+            (direction_prediction_aug(sensor, qp, b_est, use_override) -
+             direction_prediction_aug(sensor, qm, b_est, use_override)) /
+            (2.0 * eps);
+      }
     }
     if (use_override) {
       for (int j = 0; j < width; ++j) {

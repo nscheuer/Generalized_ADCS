@@ -32,6 +32,24 @@ def is_scalar_sun(kind):
 
 
 @njit(cache=True)
+def sun_pair_slope(q, i, config, references):
+    """Left attitude-error derivative with the gain fixed at the prior.
+
+    Differencing the piecewise reading across the hemisphere boundary would
+    mix the gains. Select the side from the projection before adding bias.
+    """
+    sun = references[1]
+    norm = np.sqrt(np.dot(sun, sun))
+    if norm == 0.0:
+        return np.zeros(3)
+    body = sun_in_body(sun, q)
+    axis = mounting_dcm(config[1][i], config[2][i]).T @ config[5][i]
+    projection = np.dot(axis, body) / norm
+    gain = config[7][i, 1] if projection > 0.0 else config[7][i, 0]
+    return gain * np.cross(body / norm, axis)
+
+
+@njit(cache=True)
 def scalar_sun_prediction(q, i, config, references, bias):
     """Predicted reading of scalar Sun sensor ``i`` with the given bias.
 
@@ -277,22 +295,30 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
         if not np.all(np.isfinite(expected)):
             continue
         h = np.zeros((width, p.shape[0]))
-        eps = 1e-7
-        for j in range(4 if full else 3):
+        if kind == 8:
+            slope = sun_pair_slope(q, i, config, references)
             if full:
-                qp, qm = q.copy(), q.copy()
-                qp[j] += eps
-                qm[j] -= eps
-                qp, qm = normalize_quaternion(qp), normalize_quaternion(qm)
+                # dtheta = 2 vec(dq * conj(q)) for a unit quaternion.
+                h[0, :4] = 2.0 * multiply(np.array([0.0, slope[0], slope[1], slope[2]]), q)
             else:
-                d = np.zeros(3)
-                d[j] = eps
-                qp = multiply(rotation_vector_to_quaternion(d), q)
-                qm = multiply(rotation_vector_to_quaternion(-d), q)
-            h[:, j] = (
-                latent_measurement(qp, i, config, references)
-                - latent_measurement(qm, i, config, references)
-            ) / (2 * eps)
+                h[0, :3] = slope
+        else:
+            eps = 1e-7
+            for j in range(4 if full else 3):
+                if full:
+                    qp, qm = q.copy(), q.copy()
+                    qp[j] += eps
+                    qm[j] -= eps
+                    qp, qm = normalize_quaternion(qp), normalize_quaternion(qm)
+                else:
+                    d = np.zeros(3)
+                    d[j] = eps
+                    qp = multiply(rotation_vector_to_quaternion(d), q)
+                    qm = multiply(rotation_vector_to_quaternion(-d), q)
+                h[:, j] = (
+                    latent_measurement(qp, i, config, references)
+                    - latent_measurement(qm, i, config, references)
+                ) / (2 * eps)
         if not np.all(np.isfinite(h)):
             continue
         r = config[4][i, :width, :width] @ config[4][i, :width, :width].T

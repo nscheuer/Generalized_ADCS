@@ -28,6 +28,29 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
       sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
       sensor.bias[0] + reach);
 }
+// Left attitude-error derivative k (s x a). Select the gain at the prior
+// before adding bias. Differencing across the boundary would mix both gains.
+inline Eigen::Vector3d sun_pair_slope(const Sensor &sensor,
+                                      const Eigen::Vector4d &q) {
+  const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
+  const auto mount =
+      (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
+                          sensor.misalignment[2], sensor.misalignment[3]) *
+       Eigen::Quaterniond(sensor.orientation[0], sensor.orientation[1],
+                          sensor.orientation[2], sensor.orientation[3]))
+          .normalized();
+  const Eigen::Vector3d sun =
+      (attitude.normalized().toRotationMatrix() * sensor.reference).normalized();
+  const Eigen::Vector3d axis = mount.toRotationMatrix().transpose() * sensor.normal;
+  // Use the same evaluation order as direction_prediction at grazing incidence.
+  const Eigen::Vector3d direction = mount.toRotationMatrix() *
+                                    attitude.normalized().toRotationMatrix() *
+                                    sensor.reference;
+  const double gain = sensor.normal.dot(direction.normalized()) > 0.0
+                          ? sensor.sensitivity
+                          : sensor.sensitivity_negative;
+  return gain * sun.cross(axis);
+}
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
 inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
@@ -140,27 +163,40 @@ inline DirectionCorrection correct_direction(const State &prior,
   const bool clipped = sensor.code != 3;
   const double epsilon = 1e-7;
   Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n);
-  for (int j = 0; j < (full ? 4 : 3); ++j) {
-    Eigen::Vector4d plus = prior.quaternion, minus = prior.quaternion;
+  if (sensor.code == 8) {
+    const Eigen::Vector3d slope = sun_pair_slope(sensor, prior.quaternion);
     if (full) {
-      plus[j] += epsilon;
-      minus[j] -= epsilon;
-      plus.normalize();
-      minus.normalize();
+      // dtheta = 2 vec(dq * conj(q)) for a unit quaternion.
+      const Eigen::Vector3d v = prior.quaternion.tail<3>();
+      h(0, 0) = -2.0 * slope.dot(v);
+      h.block<1, 3>(0, 1) =
+          2.0 * (prior.quaternion[0] * slope + slope.cross(v)).transpose();
     } else {
-      Eigen::Vector3d d = Eigen::Vector3d::Zero();
-      d[j] = epsilon;
-      const Eigen::Quaterniond qp(Eigen::AngleAxisd(d.norm(), d.normalized()));
-      const Eigen::Quaterniond qm(Eigen::AngleAxisd(d.norm(), -d.normalized()));
-      auto q = Eigen::Quaterniond(prior.quaternion[0], prior.quaternion[1],
-                                  prior.quaternion[2], prior.quaternion[3]);
-      auto p = (qp * q).normalized(), m = (qm * q).normalized();
-      plus = {p.w(), p.x(), p.y(), p.z()};
-      minus = {m.w(), m.x(), m.y(), m.z()};
+      h.block<1, 3>(0, 0) = slope.transpose();
     }
-    h.col(j) = (direction_prediction(sensor, plus, clipped) -
-                direction_prediction(sensor, minus, clipped)) /
-               (2 * epsilon);
+  } else {
+    for (int j = 0; j < (full ? 4 : 3); ++j) {
+      Eigen::Vector4d plus = prior.quaternion, minus = prior.quaternion;
+      if (full) {
+        plus[j] += epsilon;
+        minus[j] -= epsilon;
+        plus.normalize();
+        minus.normalize();
+      } else {
+        Eigen::Vector3d d = Eigen::Vector3d::Zero();
+        d[j] = epsilon;
+        const Eigen::Quaterniond qp(Eigen::AngleAxisd(d.norm(), d.normalized()));
+        const Eigen::Quaterniond qm(Eigen::AngleAxisd(d.norm(), -d.normalized()));
+        auto q = Eigen::Quaterniond(prior.quaternion[0], prior.quaternion[1],
+                                    prior.quaternion[2], prior.quaternion[3]);
+        auto p = (qp * q).normalized(), m = (qm * q).normalized();
+        plus = {p.w(), p.x(), p.y(), p.z()};
+        minus = {m.w(), m.x(), m.y(), m.z()};
+      }
+      h.col(j) = (direction_prediction(sensor, plus, clipped) -
+                  direction_prediction(sensor, minus, clipped)) /
+                 (2 * epsilon);
+    }
   }
   if (!h.allFinite())
     throw std::invalid_argument("direction Jacobian is non-finite");

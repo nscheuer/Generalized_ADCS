@@ -2,6 +2,7 @@
 // scalar Kalman update worked by hand: h = k (s x a)^T for the lit
 // hemisphere's gain k, S = h P h^T + sigma^2, K = P h^T / S.
 #include "../../check.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include <cmath>
@@ -39,7 +40,6 @@ void check_update(double sign, double gain) {
   const double h = gain * 0.8;
   const double s = h * h * p + sigma * sigma;
   const double k = p * h / s;
-  // The filter differentiates numerically (step 1e-7), hence the tolerances.
   CHECK(std::abs(result.innovation[0] - 0.01) < 1e-12);
   // Post-update residual r (1 - h K) = r sigma^2 / S.
   CHECK(std::abs(result.residual[0] - 0.01 * sigma * sigma / s) < 1e-8);
@@ -54,9 +54,41 @@ void check_update(double sign, double gain) {
   CHECK(std::abs(result.state.covariance(1, 1) - p * sigma * sigma / s) <
         1e-6 * p * sigma * sigma / s);
 }
+
+// At the hemisphere boundary, hold the nominal gain even if ±1e-7
+// perturbations would light opposite faces. Bias must not select the side.
+void check_boundary(double x, double gain) {
+  Sensor sensor = pair_sensor({x, 1.0, 0.0});
+  sensor.bias[0] = 0.03;
+  sensor.noise_std = 0.01;
+  const double prior = 1e-3, variance = 1e-4;
+  const Eigen::Vector4d q(1, 0, 0, 0);
+  const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+  const Eigen::VectorXd reading = Eigen::VectorXd::Constant(1, gain * x + 0.03);
+  // The z slope is -k for a local rotation, -2k for the quaternion vector.
+  for (int n : {6, 7}) {
+    const State state{q, zero, prior * Eigen::MatrixXd::Identity(n, n)};
+    const auto result = correct_direction(state, sensor, reading);
+    const double slope = n == 6 ? gain : 2 * gain;
+    const double expected = 1.0 / (1.0 / prior + slope * slope / variance);
+    CHECK(std::abs(result.state.covariance(n - 4, n - 4) - expected) < 1e-13);
+  }
+  Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> bias_map(1, 2);
+  bias_map << 0, 1;
+  const auto aug = AugmentedAttitudeMEKF::step_augmented(
+      q, zero, Eigen::VectorXd::Constant(1, 0.03), prior * Matrix7::Identity(),
+      Eigen::Matrix3d::Zero(), Eigen::VectorXd::Zero(1),
+      {1, 0, 1, 0, 1, 0, 1, 1}, bias_map, Eigen::Matrix3d::Identity(),
+      zero, zero, 0.0, reading, {sensor});
+  const double expected = 1.0 / (1.0 / prior + gain * gain / (variance + prior));
+  CHECK(std::abs(aug.covariance(2, 2) - expected) < 1e-13);
+}
 } // namespace
 
 int main() {
+  check_boundary(-1e-9, 0.2);
+  check_boundary(0.0, 0.2);
+  check_boundary(1e-9, 0.3);
   check_update(1.0, 0.3);
   check_update(-1.0, 0.2);
   // The same update through the filter step, which also skips NaN (eclipse).

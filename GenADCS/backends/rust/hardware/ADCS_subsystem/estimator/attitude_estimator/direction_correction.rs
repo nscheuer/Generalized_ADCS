@@ -179,6 +179,20 @@ pub fn non_detection_sigma_terms(dz_pts: &mut [f64], w_m: &[f64], w_c: &[f64]) -
     }
 }
 
+/// Left attitude-error derivative k (s x a). Select the gain at the prior
+/// before adding bias. Differencing across the boundary would mix both gains.
+pub(super) fn sun_pair_slope(config: &SensorConfig, index: usize, q: [f64; 4]) -> [f64; 3] {
+    let mount = dcm(normalize(mul(config.misalignment[index], config.orientation[index])));
+    let normal = config.normal.get(index).copied().unwrap_or([0., 0., 1.]);
+    let axis = std::array::from_fn(|j| (0..3).map(|i| mount[i][j] * normal[i]).sum());
+    let body = mul3v(dcm(normalize(q)), config.reference[index]);
+    let [negative, positive, _] = config.scalars.get(index).copied().unwrap_or([0.; 3]);
+    // Use the same evaluation order as predict_direction at grazing incidence.
+    let projection = dot3(normal, unit3(mul3v(mount, body)));
+    let gain = if projection > 0. { positive } else { negative };
+    mul3v(skew(unit3(body)), axis).map(|v| v * gain)
+}
+
 fn predict_direction(
     config: &SensorConfig,
     index: usize,
@@ -287,30 +301,41 @@ pub fn correct_direction<const N: usize>(
     }
 
     let mut h = [[0.0; N]; 3];
-    let eps = 1e-7;
-    let cols = if full { 4 } else { 3 };
-    for j in 0..cols {
-        let (qp, qm) = if full {
-            let mut plus = q;
-            let mut minus = q;
-            plus[j] += eps;
-            minus[j] -= eps;
-            (normalize(plus), normalize(minus))
+    if code == 8 {
+        let slope = sun_pair_slope(config, index, q);
+        if full {
+            // dtheta = 2 vec(dq * conj(q)) for a unit quaternion.
+            let row = mul([0., slope[0], slope[1], slope[2]], q).map(|x| 2. * x);
+            h[0][..4].copy_from_slice(&row);
         } else {
-            let mut d = [0.0; 3];
-            d[j] = eps;
-            let dq_p = rotation_to_q(d);
-            let dq_m = rotation_to_q([-d[0], -d[1], -d[2]]);
-            (normalize(mul(dq_p, q)), normalize(mul(dq_m, q)))
-        };
-        let (_, pred_p) = latent_prediction(config, index, qp)?;
-        let (_, pred_m) = latent_prediction(config, index, qm)?;
-        for row in 0..width {
-            let deriv = (pred_p[row] - pred_m[row]) / (2.0 * eps);
-            if !deriv.is_finite() {
-                return Ok(None);
+            h[0][..3].copy_from_slice(&slope);
+        }
+    } else {
+        let eps = 1e-7;
+        let cols = if full { 4 } else { 3 };
+        for j in 0..cols {
+            let (qp, qm) = if full {
+                let mut plus = q;
+                let mut minus = q;
+                plus[j] += eps;
+                minus[j] -= eps;
+                (normalize(plus), normalize(minus))
+            } else {
+                let mut d = [0.0; 3];
+                d[j] = eps;
+                let dq_p = rotation_to_q(d);
+                let dq_m = rotation_to_q([-d[0], -d[1], -d[2]]);
+                (normalize(mul(dq_p, q)), normalize(mul(dq_m, q)))
+            };
+            let (_, pred_p) = latent_prediction(config, index, qp)?;
+            let (_, pred_m) = latent_prediction(config, index, qm)?;
+            for row in 0..width {
+                let deriv = (pred_p[row] - pred_m[row]) / (2.0 * eps);
+                if !deriv.is_finite() {
+                    return Ok(None);
+                }
+                h[row][j] = deriv;
             }
-            h[row][j] = deriv;
         }
     }
 

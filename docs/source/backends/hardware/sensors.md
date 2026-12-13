@@ -167,9 +167,15 @@ for both sides or a pair $(k_+, k_-)$.
   with the noise. A `CoarseSunSensor` reads $\max(0, \cdot)$ instead.
 - `simulate()` returns `NaN` in eclipse, and the filters skip it. Results are
   `coarse_sun_sensor_pair_clean` and `coarse_sun_sensor_pair_reading`.
-- Every attitude filter uses it like a coarse Sun sensor, with the same
-  signed model and the lit side's gain in the Jacobian. Augmented filters
-  can estimate its bias (`estimate_bias=True`).
+- EKF and MEKF updates hold the gain fixed at the predicted side before
+  adding bias. At zero projection they use the negative side. UKFs evaluate
+  each sigma point on its own side. Augmented filters can estimate the
+  pair's bias (`estimate_bias=True`).
+- The public `jacobian_relative_quaternion` differentiates with respect to
+  the three vector components of a unit quaternion. At a 180° relative
+  rotation the scalar component is zero and those coordinates are singular.
+  Use `jacobian_relative_angle_vector` for a derivative in rotation-vector
+  coordinates at that angle.
 
 ```python
 import numpy as np

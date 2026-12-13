@@ -27,7 +27,7 @@ from ...sensors.kernels import (
     vector_measurement,
 )
 from .base import AttitudeEstimator
-from .direction_updates import is_scalar_sun, scalar_sun_prediction
+from .direction_updates import is_scalar_sun, scalar_sun_prediction, sun_pair_slope
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -629,16 +629,19 @@ def step_augmented(
             continue
 
         h = np.zeros((width, n_total))
-        eps = 1e-7
-        for j in range(3):
-            d = np.zeros(3)
-            d[j] = eps
-            qp = multiply(rotation_vector_to_quaternion(d), q)
-            qm = multiply(rotation_vector_to_quaternion(-d), q)
-            h[:, j] = (
-                _direction_measurement(qp, i, sensor_config, references, b_est, use_override)
-                - _direction_measurement(qm, i, sensor_config, references, b_est, use_override)
-            ) / (2.0 * eps)
+        if kind == 8:
+            h[0, :3] = sun_pair_slope(q, i, sensor_config, references)
+        else:
+            eps = 1e-7
+            for j in range(3):
+                d = np.zeros(3)
+                d[j] = eps
+                qp = multiply(rotation_vector_to_quaternion(d), q)
+                qm = multiply(rotation_vector_to_quaternion(-d), q)
+                h[:, j] = (
+                    _direction_measurement(qp, i, sensor_config, references, b_est, use_override)
+                    - _direction_measurement(qm, i, sensor_config, references, b_est, use_override)
+                ) / (2.0 * eps)
 
         if use_override:
             for j in range(width):

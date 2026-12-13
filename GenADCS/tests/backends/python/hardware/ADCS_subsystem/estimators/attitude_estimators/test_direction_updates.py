@@ -6,6 +6,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_mekf import (
     step as mekf,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.augmented_attitude_mekf import (
+    step_augmented,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.direction_updates import (
     measurement,
     update,
@@ -126,3 +129,34 @@ def test_coarse_sun_sensor_pair_update_matches_the_scalar_kalman_update():
         assert q_new[2] == pytest.approx(np.sin(angle / 2.0), rel=1e-6)
         assert abs(q_new[1]) < 1e-6 * angle and abs(q_new[3]) < 1e-6 * angle
         assert p_new[1, 1] == pytest.approx(p_att * sigma**2 / s, rel=1e-6)
+
+
+@pytest.mark.parametrize("x,gain", [(-1e-9, 0.2), (0.0, 0.2), (1e-9, 0.3)])
+def test_pair_ekf_gain_at_hemisphere_boundary(x, gain):
+    # The Sun is within 1e-9 rad of perpendicular. A finite difference
+    # of the piecewise reading at ±1e-7 would average the two gains.
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    prior, variance = 1e-3, 1e-4
+    refs = np.array([[0.0, 0.0, 1.0], [x, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    config = (
+        np.array([8]), q[None, :], q[None, :], np.full((1, 6), 0.03),
+        np.zeros((1, 6, 6)), np.array([[1.0, 0.0, 0.0]]), np.zeros((1, 2)),
+        np.array([[0.2, 0.3, np.sqrt(variance)]]), np.ones(1, dtype=np.bool_),
+        np.zeros(1, dtype=np.int64), np.zeros(9, dtype=np.int64), np.zeros(9, dtype=np.int64),
+    )
+    reading = np.array([gain * x + 0.03])
+    # Only z rotation changes this reading. Its derivative is -k for a
+    # local rotation, -2k for the z component of a unit quaternion at q=1.
+    for full, n, j, slope in ((False, 6, 2, gain), (True, 7, 3, 2 * gain)):
+        _, _, p = update(q, np.zeros(3), prior * np.eye(n), reading, config, refs, full)
+        expected = 1.0 / (1.0 / prior + slope**2 / variance)
+        assert p[j, j] == pytest.approx(expected, rel=1e-10)
+
+    # For the augmented MEKF the estimated bias has its own unit derivative.
+    _, _, _, p = step_augmented(
+        q, np.zeros(3), np.array([0.03]), prior * np.eye(7), np.zeros((3, 3)),
+        np.zeros(1), np.array([1, 0, 1, 0, 1, 0, 1, 1]), np.array([[0, 1]]),
+        np.eye(3), np.zeros(3), np.zeros(3), 0.0, reading, config, refs,
+    )
+    expected = 1.0 / (1.0 / prior + gain**2 / (variance + prior))
+    assert p[2, 2] == pytest.approx(expected, rel=1e-10)

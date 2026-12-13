@@ -228,7 +228,6 @@ fn coarse_sun_sensor_pair_update_matches_the_scalar_kalman_update() {
         let h = gain * 0.8;
         let s = h * h * p + sigma * sigma;
         let k = p * h / s;
-        // The filter differentiates numerically (step 1e-7), hence the tolerances.
         assert!((corr.innovation[0] - 0.01).abs() < 1e-12);
         assert!((corr.innovation_covariance[0][0] - s).abs() < 1e-6 * s);
         assert!((corr.gain[1][0] - k).abs() < 1e-6 * k);
@@ -236,5 +235,50 @@ fn coarse_sun_sensor_pair_update_matches_the_scalar_kalman_update() {
         let angle = k * 0.01;
         assert!((corr.quaternion[2] - (angle / 2.0).sin()).abs() < 1e-6 * angle);
         assert!((corr.covariance[1][1] - p * sigma * sigma / s).abs() < 1e-6 * p * sigma * sigma / s);
+    }
+}
+
+#[test]
+fn pair_ekf_gain_at_hemisphere_boundary() {
+    use super::augmented_attitude_mekf::{step_augmented, AugmentedMeta};
+    let q = [1., 0., 0., 0.];
+    let (prior, variance) = (1e-3, 1e-4);
+    for (x, gain) in [(-1e-9, 0.2), (0., 0.2), (1e-9, 0.3)] {
+        // ±1e-7 crosses the boundary. Use the gain selected at q, before bias.
+        let config = SensorConfig {
+            code: vec![8],
+            orientation: vec![q],
+            misalignment: vec![q],
+            bias: vec![[0.03; 6]],
+            noise_cholesky: vec![[[0.; 6]; 6]],
+            normal: vec![[1., 0., 0.]],
+            scalars: vec![[0.2, 0.3, 0.01]],
+            enabled: vec![true],
+            offsets: vec![0],
+            reference: vec![[x, 1., 0.]],
+            ..Default::default()
+        };
+        let reading = [gain * x + 0.03];
+        let local = correct_direction(q, [0.; 3], eye6(prior), &config, 0, &reading)
+            .unwrap().unwrap();
+        let full = correct_direction(q, [0.; 3], eye7(prior), &config, 0, &reading)
+            .unwrap().unwrap();
+        // The z slope is -k for a local rotation, -2k for the quaternion vector.
+        for (p, slope) in [(local.covariance[2][2], gain), (full.covariance[3][3], 2. * gain)] {
+            let expected = 1. / (1. / prior + slope * slope / variance);
+            assert!((p - expected).abs() < 1e-13);
+        }
+        let meta = AugmentedMeta {
+            n_bias: 1, estimate_inertia: false, idx_inertia: 1,
+            estimate_residual_dipole: false, idx_dipole: 1,
+            estimate_external_torque: false, idx_torque: 1, n_aug: 1,
+        };
+        let (_, _, _, p) = step_augmented(
+            q, [0.; 3], &[0.03], &eye7(prior).concat(), 7, [[0.; 3]; 3], &[0.], &meta,
+            &[[0, 1]], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], [0.; 3], [0.; 3],
+            0., &reading, &config,
+        ).unwrap();
+        let expected = 1. / (1. / prior + gain * gain / (variance + prior));
+        assert!((p[2 * 7 + 2] - expected).abs() < 1e-13);
     }
 }
