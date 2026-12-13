@@ -20,37 +20,24 @@ Sampler = Callable[[np.random.Generator], Any]
 
 
 def _takes_one_argument(value: object) -> bool:
-    """Return ``True`` when ``value`` is a callable of a single positional arg.
-
-    Samplers are ``fn(rng)``; fixed values such as a ``Goal`` expose ``__call__``
-    with a different arity (``epoch_jd, runtime``) and must not be drawn from.
-    Callables without an introspectable signature are treated as samplers.
-    """
+    """Check whether a sampler accepts a single positional RNG, including defaults."""
     try:
         signature = inspect.signature(value)
     except (TypeError, ValueError):
+        # Keep support for callables without an introspectable signature.
         return True
-    positional = [
-        parameter
-        for parameter in signature.parameters.values()
-        if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
-    ]
-    return len(positional) == 1
+    try:
+        signature.bind(None)
+    except TypeError:
+        return False
+    return True
 
 
 def _sample(value: Any, rng: np.random.Generator) -> Any:
-    """Draw from a sampler callable, or return a fixed value unchanged.
-
-    MCConfig fields accept either a callable ``fn(rng) -> value`` (drawn once
-    per run) or a fixed value that is reused for every run, mirroring 0.2.2.
-    A callable is treated as a sampler only when it takes exactly one positional
-    argument; objects like ``Goal`` (``__call__(epoch_jd, runtime)``) are fixed.
-    """
-    if not callable(value):
-        return value
-    if not _takes_one_argument(value):
-        return value
-    return value(rng)
+    """Call a sampler once per run, leaving fixed values such as goals alone."""
+    if callable(value) and _takes_one_argument(value):
+        return value(rng)
+    return value
 
 
 def _json_safe(value: Any) -> Any:
@@ -206,25 +193,24 @@ def _rebuild_geometry_model(
 
 
 def _set_drawn_bias(sensor: Any, drawn: Any) -> Any:
-    """Return a shallow copy of ``sensor`` with the MC-drawn bias applied.
-
-    The drawn value is routed through :func:`as_bias_model` exactly like a
-    sensor constructor, so both the current bias and its bias model stay
-    consistent with the drawn value.
-    """
-    from GenADCS.backends.python.bias.bias import as_bias_model
+    """Draw an initial offset, or replace the entire model for an explicit Bias."""
+    from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 
     s_copy = copy.copy(sensor)
     width = int(np.asarray(sensor.bias).size)
-    model, value = as_bias_model(drawn, width, type(sensor).__name__)
-    scalar_bias = np.ndim(sensor.bias) == 0
-    new_value = float(np.asarray(value).reshape(-1)[0]) if scalar_bias else value
+    model, _ = as_bias_model(drawn, width, type(sensor).__name__)
+    current = getattr(sensor, "bias_model", None)
+    if isinstance(current, Bias) and not isinstance(drawn, Bias):
+        # Keep drift, random walk, bounds and scale independent of this draw.
+        configured = current.copy()
+        configured.bias = model.bias.copy()
+        model = configured
     try:
         s_copy.bias_model = model
     except AttributeError:
         # Native C++/Rust sensors expose read-only bias_model properties.
         pass
-    s_copy.bias = new_value
+    s_copy.bias = model.bias.item() if np.ndim(sensor.bias) == 0 else model.bias.copy()
     return s_copy
 
 
