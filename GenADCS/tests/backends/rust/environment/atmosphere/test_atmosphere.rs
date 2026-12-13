@@ -68,6 +68,14 @@ fn generic_atmospheric_density_is_explicitly_unimplemented() {
     });
 }
 
+#[test]
+fn nrlmsise_density_at_the_32_5_km_node_matches_upstream_c() {
+    // Upstream C release 20190709 ("fix output at 32.5 km"), compiled on its
+    // own: gtd7 total mass density, kg/m^3.
+    let density = density_geodetic(172, 29000.0, 32.5, 60.0, -70.0, 150.0, 150.0, 4.0, false);
+    assert!((density / 1.334577126224269e-02 - 1.0).abs() < 1e-9, "density={density}");
+}
+
 // Storm-time mode against pymsis 0.13 (NRLMSISE-00 Fortran) from
 // tests/conformance/environment/atmosphere/generate_ap_history_literals.py:
 // day of year, seconds, lat, lon, altitude [km], Ap history, GCRS position

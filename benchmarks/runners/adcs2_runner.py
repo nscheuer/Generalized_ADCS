@@ -6,6 +6,14 @@ RK45 (rtol = atol = 1e-7). It has no fixed-step RK4 option for attitude, so its
 attitude uses RK45. Earth constants are set on the initial ``Orbital_State``
 (2.x works in km), so they match the shared scenario exactly.
 
+2.x keeps time in Julian centuries and steps the orbit by differences of those,
+so its orbital states do not sit exactly on the ``k * dt`` grid: the last one is
+29 ns late after one orbit, which is 0.2 mm of orbital motion. Both scenarios
+report the epoch of the final orbital state itself as ``t``, and the reference
+is evaluated at that instant. Attitude is integrated over ``(0, dt)`` in every
+step, so it stays on the grid; the coupled scenario reports that epoch as
+``t_attitude``.
+
 * "coupled": ``ADCS.simulate`` (orbit + attitude, every step recorded).
 * "orbit": the ``Orbit`` propagation alone (2.x also evaluates its environment
   quantities for every recorded state as part of building the orbit).
@@ -74,7 +82,13 @@ def make_run_factory(scenario: str):
                     "v": (np.asarray(osf.V) * 1000.0).tolist(),
                     "dcm_bi": dcm_from_adcs2_q(np.asarray(xf.q, dtype=float).tolist()),
                     "w": np.asarray(xf.w, dtype=float).tolist(),
-                    "t": float(np.asarray(run_.time_s)[-1]),
+                    # The epoch the final orbital state really has. 2.x steps
+                    # the orbit by differences of Julian centuries, so this is
+                    # not exactly steps * dt (29 ns late after one orbit).
+                    "t": (float(osf.J2000) - os0.J2000) / SEC2CENT,
+                    # Attitude is integrated over (0, dt) in every step, so it
+                    # sits on the nominal grid, which ``time_s`` reports.
+                    "t_attitude": float(np.asarray(run_.time_s)[-1]),
                     "recorded": len(run_.state_hist)}
         return run
     return make_run

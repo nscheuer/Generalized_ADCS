@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+from importlib import import_module
 from typing import Any
 
 import numpy as np
@@ -13,10 +13,19 @@ def test_momentum_values_agree(state_backends: Any, momentum: Any) -> None:
 
 
 def test_wheel_source_values_agree(state_backends: Any) -> None:
-    source = SimpleNamespace(
-        reaction_wheels=[SimpleNamespace(h=1.5), SimpleNamespace(h=-0.25)]
-    )
-    results = [module.WheelMomentumState(source) for module in state_backends.values()]
+    results = []
+    for name, module in state_backends.items():
+        adcs = import_module(f"GenADCS.backends.{name}.hardware.ADCS_subsystem")
+        limits = {"max_torque": 1e-3, "max_momentum": 0.1}
+        source = adcs.ADCSSubsystem(
+            reaction_wheels=[
+                adcs.ReactionWheel((0, 0, 0), (1, 0, 0), rotational_inertia=2e-4, **limits),
+                adcs.ReactionWheel((0, 0, 0), (0, 1, 0), rotational_inertia=5e-4, **limits),
+            ]
+        )
+        at_rest = module.WheelMomentumState(source)
+        np.testing.assert_array_equal(at_rest.wheel_momentum, [0.0, 0.0])
+        results.append(module.WheelMomentumState(source, wheel_speed=[312.5, -77.0]))
     for result in results[1:]:
         np.testing.assert_array_equal(result.wheel_momentum, results[0].wheel_momentum)
 
