@@ -61,7 +61,10 @@ ASSETS.update({
     # (doi:10.5281/zenodo.14218973; all versions: doi:10.5281/zenodo.14012302). This is the
     # file bundled as the IGRF14 kernel; version 1 (record 14012303) holds a different file.
     # NOAA's igrf14coeffs.txt is a wide table in a different format that _read_shc cannot parse.
-    "igrf14": Asset("igrf14", "https://zenodo.org/records/14218973/files/IGRF14.shc?download=1", "IGRF14.shc"),
+    "igrf14": Asset(
+        "igrf14", "https://zenodo.org/records/14218973/files/IGRF14.shc?download=1", "IGRF14.shc",
+        sha256="717f6dce821a8f2bfcc6a77f79cc227ba91f61aeb458d5433e8c72450d48f8e0",
+    ),
     "wmm2025": Asset("wmm2025", "https://www.ngdc.noaa.gov/geomag/calculators/mobileStatic/WMM.COF", "WMM2025.COF"),
 })
 ASSETS.update({
