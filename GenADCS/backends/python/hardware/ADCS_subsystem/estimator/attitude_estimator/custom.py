@@ -11,7 +11,8 @@ from numba.extending import is_jitted
 
 from .base import AttitudeEstimator
 
-CUSTOM_ESTIMATOR = 11
+# Keep callbacks outside the sequential range used by built-in estimators.
+CUSTOM_ESTIMATOR = 100
 
 
 class EstimatorInput(NamedTuple):
