@@ -10,6 +10,13 @@ versioned block (`GenADCS.Satellite`, version 1), which
 `SatelliteResult.to_satellite()` also reads; see
 {doc}`../../learning_genadcs/saving_results`.
 
+When the gravity model reports that it selected the bundled coefficients,
+the environment block records `uses_default_coefficients: true` alongside
+the values. Reloading selects the defaults and checks those values. An
+unmarked `JGravityModel` array is treated as explicit, even if it happens
+to match the defaults. This preserves the choice of reference radius when
+constructing new zonal forces from a saved environment.
+
 ## API Reference
 
 ::::{tab-set}

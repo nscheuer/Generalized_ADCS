@@ -214,15 +214,21 @@ def _decode_de421(cls, config):
 
 
 def _encode_j(model) -> dict:
-    return {"degrees": [int(d) for d in model.degrees],
-            "zonal_coefficients": _floats(model.zonal_coefficients)}
+    config = {"degrees": [int(d) for d in model.degrees],
+              "zonal_coefficients": _floats(model.zonal_coefficients)}
+    # An explicit array can have the same values but a different reference
+    # radius. Keep the numbers too so decode_model can verify the defaults.
+    if getattr(model, "uses_default_coefficients", False):
+        config["uses_default_coefficients"] = True
+    return config
 
 
 def _decode_j(cls, config, backend):
-    if cls.__name__ == "JGravityModel":
-        return cls(list(config["degrees"]), _array(config["zonal_coefficients"]))
-    if backend == "Python":
-        return cls(tuple(config["degrees"]), _array(config["zonal_coefficients"]))
+    if cls.__name__ == "JGravityModel" or backend == "Python":
+        degrees = tuple(config["degrees"])
+        if config.get("uses_default_coefficients") is True:
+            return cls(degrees)
+        return cls(degrees, _array(config["zonal_coefficients"]))
     return cls()
 
 

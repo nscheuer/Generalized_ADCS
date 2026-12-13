@@ -147,6 +147,26 @@ def test_environment_document_matches_hand_written(api) -> None:
     assert document == {"schema": "GenADCS.Environment", "version": 1, **ENVIRONMENT}
 
 
+def test_environment_keeps_zonal_coefficient_source(api) -> None:
+    body = api.env.PlanetaryBody("Test", MU, RADIUS + 1000.0)
+    geometry = _one_panel_geometry(api)
+    default = api.gravity.JGravityModel((2,))
+    # An explicit copy has identical numbers even after degree filtering.
+    supplied = api.gravity.JGravityModel((2,), default.zonal_coefficients)
+    for field in (default, supplied, api.gravity.J2()):
+        env = api.env.Environment(planetary_body=body, j_gravity=field)
+        document = env.to_json()
+        config = json.loads(document)["j_gravity"]["config"]
+        uses_default = getattr(field, "uses_default_coefficients", False)
+        assert config.get("uses_default_coefficients", False) is uses_default
+        restored = api.env.Environment.from_json(document)
+        assert getattr(restored.j_gravity, "uses_default_coefficients", False) is uses_default
+        before = api.dynamics.ZonalForceModel(geometry, env, (2,))
+        after = api.dynamics.ZonalForceModel(geometry, restored, (2,))
+        assert after.reference_radius == before.reference_radius
+        np.testing.assert_array_equal(after.zonal_coefficients, before.zonal_coefficients)
+
+
 def test_dynamics_and_solver_documents_match_hand_written(api) -> None:
     env = _environment(api)
     dynamics = _dynamics(api, env)
