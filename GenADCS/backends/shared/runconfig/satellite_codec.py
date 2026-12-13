@@ -71,6 +71,7 @@ _HARDWARE_MODULES = (
     "hardware.ADCS_subsystem.actuators",
     "hardware.ADCS_subsystem.sensors",
     "hardware.ADCS_subsystem.estimator.attitude_estimator",
+    "hardware.ADCS_subsystem.estimator.orbit_estimator",
     "hardware.ADCS_subsystem.goals",
     "hardware.ADCS_subsystem.controllers",
     "hardware.ADCS_subsystem.state_machine",
@@ -108,7 +109,10 @@ for _name in _CALLBACKS:
     _OVERRIDES[_name] = {"skip": ["kernel"], "ignore": ["kernel"]}
 
 
-for _name in ("NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal"):
+for _name in (
+    "NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal",
+    "BFieldGoal", "AntiBFieldGoal", "PerpBFieldGoal",
+):
     _OVERRIDES[_name] = {"rename": {"boresight": "_boresight"}}
 
 _COORDINATE = {"lat": "lat_deg", "lon": "lon_deg", "alt": "alt_km"}
@@ -523,6 +527,11 @@ def _encode_parts(satellite, backend: str, unsaved: list | None = None) -> dict:
         block[group] = [part(f"adcs.{group}[{i}]", lambda d=d: encode_object(d, ctx)) for i, d in enumerate(devices)]
         ctx.add_devices(group, devices)
     block["adcs_N"] = int(getattr(adcs, "N", 1))
+    if hasattr(adcs, "use_estimated_orbit"):
+        block["use_estimated_orbit"] = bool(adcs.use_estimated_orbit)
+        if adcs.orbit_estimator is not None:
+            block["orbit_estimator"] = part(
+                "adcs.orbit_estimator", lambda: encode_value(adcs.orbit_estimator, ctx))
     for key in ("estimator", "controller", "state_machine"):
         value = getattr(adcs, key, None)
         block["adcs_state_machine" if key == "state_machine" else key] = (
@@ -648,7 +657,14 @@ def decode_satellite(block: dict, backend: str | None = None, allow_custom: bool
     adcs = hardware.ADCSSubsystem(devices["reaction_wheels"], devices["magnetorquers"], devices["thrusters"])
     adcs.sensors = devices["sensors"]
     adcs.N = int(block.get("adcs_N", 1))
-    for key, slot in (("estimator", "estimator"), ("controller", "controller"),
+    if "use_estimated_orbit" in block:
+        if not hasattr(adcs, "use_estimated_orbit"):
+            raise CodecError("this backend does not support the saved orbit estimator settings")
+        if not isinstance(block["use_estimated_orbit"], bool):
+            raise CodecError("use_estimated_orbit must be a bool")
+        adcs.use_estimated_orbit = block["use_estimated_orbit"]
+    for key, slot in (("estimator", "estimator"), ("orbit_estimator", "orbit_estimator"),
+                      ("controller", "controller"),
                       ("adcs_state_machine", "state_machine")):
         if block.get(key) is not None:
             setattr(adcs, slot, decode_value(block[key], ctx))

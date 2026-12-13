@@ -247,6 +247,51 @@ def test_every_hardware_object_round_trips(api, target) -> None:
         assert satellite_codec._differences(rebuilt, twice, name) == []
 
 
+def test_gnss_and_available_orbit_estimators_round_trip(api) -> None:
+    hw = api.hardware
+    receiver = api.sensors.GNSS(np.eye(6), np.zeros(6))
+    adcs = hw.ADCSSubsystem(sensors=[receiver])
+    sat = hw.Satellite(geometry(api), adcs)
+    restored = satellite_codec.satellite_from_json(satellite_codec.satellite_to_json(sat))
+    assert isinstance(restored.adcs.sensors[0], api.sensors.GNSS)
+    if not hasattr(adcs, "orbit_estimator"):
+        return
+    orbit = _module(api, "hardware.ADCS_subsystem.estimator.orbit_estimator")
+    options = dict(measurement_noise_frame="ecef", record=_record(api, "estimated_position"))
+    for estimator in (
+        orbit.OrbitGNSS(**options),
+        orbit.OrbitEKF(np.array([7e6, 0.0, 0.0]), np.array([0.0, 7500.0, 0.0]),
+                       np.eye(6), 1e-6 * np.eye(6), gravity_degree=0, **options),
+    ):
+        adcs = hw.ADCSSubsystem(sensors=[receiver], orbit_estimator=estimator, use_estimated_orbit=False)
+        sat = hw.Satellite(geometry(api), adcs)
+        restored = satellite_codec.satellite_from_json(satellite_codec.satellite_to_json(sat))
+        rebuilt = restored.adcs.orbit_estimator
+        assert not restored.adcs.use_estimated_orbit
+        assert type(rebuilt) is type(estimator)
+        assert set(rebuilt.record) == {"estimated_position"}
+        assert rebuilt.measurement_noise_frame == "ecef"
+        assert satellite_codec._differences(estimator, rebuilt, "orbit_estimator") == []
+
+
+def test_orbit_goals_keep_boresight_and_roll_constraint(api) -> None:
+    goals = _module(api, "hardware.ADCS_subsystem.goals")
+    names = ["SunGoal"]
+    if hasattr(goals, "BFieldGoal"):
+        names += ["BFieldGoal", "AntiBFieldGoal", "PerpBFieldGoal"]
+    hw = api.hardware
+    axis = np.array([0.0, 0.6, 0.8])
+    for name in names:
+        goal = getattr(goals, name)(boresight=axis, constrain_roll=True)
+        machine = hw.ADCSStateMachine(initial="point", modes=[hw.ADCSMode("point", goal=goal)])
+        sat = hw.Satellite(geometry(api), hw.ADCSSubsystem(state_machine=machine))
+        restored = satellite_codec.satellite_from_json(satellite_codec.satellite_to_json(sat))
+        rebuilt = restored.adcs.state_machine.modes[0].goal
+        assert type(rebuilt) is type(goal)
+        np.testing.assert_array_equal(rebuilt._boresight, axis)
+        assert rebuilt.constrain_roll
+
+
 def test_coarse_sun_sensors_keep_bias_model_and_enabled_state(api) -> None:
     bias = _module(api, "bias").RandomWalkBias(3e-6, 0.03)
     axis = np.array([1.0, 0.0, 0.0])
