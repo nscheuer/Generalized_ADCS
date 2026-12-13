@@ -15,7 +15,8 @@ import pytest
 from GenADCS.backends.cpp.simulate import _to_cpp_sensor
 from GenADCS.backends.python.bias import Bias
 from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-    _cpp_sensor_config,
+    from_satellite,
+    to_satellite,
 )
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
@@ -83,15 +84,21 @@ def test_saved_configuration_rebuilds_the_pair(backend: str) -> None:
     sensors = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.sensors")
     pair = _pair(sensors)
     pair.enabled = False
-    entry = _cpp_sensor_config(pair)
-    assert entry["type"] == "CoarseSunSensorPair"
-    rebuilt = getattr(sensors, entry["type"])(*entry["args"])
+    hardware = import_module(f"GenADCS.backends.{backend}.hardware")
+    satellite = hardware.Satellite(
+        hardware.SatelliteGeometry(4.0, np.diag([0.031, 0.029, 0.011])),
+        hardware.ADCSSubsystem(sensors=[pair]),
+    )
+    name = "C" if backend == "cpp" else "Rust"
+    saved = from_satellite(satellite, name)
+    rebuilt = to_satellite(saved, name).adcs.sensors[0]
+    assert isinstance(rebuilt, sensors.CoarseSunSensorPair)
     np.testing.assert_allclose(rebuilt.axis, pair.axis)
     np.testing.assert_allclose(rebuilt.sensitivity, pair.sensitivity)
     np.testing.assert_allclose(rebuilt.orientation, pair.orientation)
     assert rebuilt.noise_variance == pair.noise_variance
     assert rebuilt.bias == pair.bias
-    assert entry["enabled"] is False and entry["estimate_bias"] is True
+    assert rebuilt.enabled is False and rebuilt.estimate_bias is True
     sun = np.array([0.2, -0.7, 0.4])
     assert rebuilt.noiseless_biased_measurement(sun, IDENTITY) == pytest.approx(
         pair.noiseless_biased_measurement(sun, IDENTITY), abs=1e-15
