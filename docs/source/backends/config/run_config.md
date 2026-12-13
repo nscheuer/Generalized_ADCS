@@ -15,6 +15,13 @@ unmarked `JGravityModel` array is treated as explicit, even if it happens
 to match the defaults. This preserves the choice of reference radius when
 constructing new zonal forces from a saved environment.
 
+With SGP4 installed, the solver saves supplied TLE lines or the original
+fit options. A cached fit is recomputed on replay. An explicit zero B*
+stays zero, while an omitted B* can be derived from drag panels. A state
+returned by standalone SGP4 stepping also saves any fractional second lost
+to rounding the public date as `sgp4_remainder_s`. Older states with only
+a Julian date start at that date.
+
 ## API Reference
 
 ::::{tab-set}
