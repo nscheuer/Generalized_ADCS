@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     gain: float,
     dt_ctrl: float,

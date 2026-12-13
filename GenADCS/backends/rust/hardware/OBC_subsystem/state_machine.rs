@@ -31,6 +31,18 @@ pub enum Trigger {
     CovarianceAbove(ThresholdTrigger),
     CovarianceBelow(ThresholdTrigger),
     InEclipse(InEclipse),
+    HoldFor(HoldFor),
+    MissionTimeAfter(MissionTimeAfter),
+    GroundStationElevationAbove(GroundStationElevationAbove),
+    SunAngleBelow(SunAngleBelow),
+    SunAngleAbove(SunAngleAbove),
+    AltitudeBelow(ThresholdTrigger),
+    AltitudeAbove(ThresholdTrigger),
+    WheelSaturationBelow(ThresholdTrigger),
+    WheelSaturationAbove(ThresholdTrigger),
+    RateErrorBelow(ThresholdTrigger),
+    RateErrorAbove(ThresholdTrigger),
+    EstimatorValid(EstimatorValid),
 }
 
 impl Trigger {
@@ -229,6 +241,149 @@ pub struct InEclipse {
 }
 
 impl InEclipse {
+    pub fn new(negate: bool) -> Self {
+        Self { negate }
+    }
+
+    pub fn inverted(&self) -> Self {
+        Self {
+            negate: !self.negate,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct HoldFor {
+    pub trigger: Box<Trigger>,
+    pub duration: f64,
+}
+
+impl HoldFor {
+    pub fn new(trigger: Trigger, duration: f64) -> Result<Self, String> {
+        if !trigger.is_condition() {
+            return Err("Telecommand, Completion, and FDIRTriggered cannot be used inside HoldFor".into());
+        }
+        if !duration.is_finite() || duration <= 0.0 {
+            return Err("duration must be finite and positive seconds".into());
+        }
+        Ok(Self {
+            trigger: Box::new(trigger),
+            duration,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MissionTimeAfter {
+    pub time_s: f64,
+}
+
+impl MissionTimeAfter {
+    pub fn new(time_s: f64) -> Result<Self, String> {
+        if !time_s.is_finite() || time_s < 0.0 {
+            return Err("time_s must be finite and nonnegative seconds".into());
+        }
+        Ok(Self { time_s })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundStationElevationAbove {
+    pub lat: f64,
+    pub lon: f64,
+    pub alt: f64,
+    pub min_el_deg: f64,
+    pub negate: bool,
+}
+
+impl GroundStationElevationAbove {
+    pub fn new(
+        lat: f64,
+        lon: f64,
+        alt: f64,
+        min_el_deg: f64,
+        negate: bool,
+    ) -> Result<Self, String> {
+        if !lat.is_finite() || !lon.is_finite() || !alt.is_finite() || !min_el_deg.is_finite() {
+            return Err("GroundStationElevationAbove parameters must be finite".into());
+        }
+        if !(-90.0..=90.0).contains(&lat) {
+            return Err("latitude must be between -90 and 90 degrees".into());
+        }
+        if !(-180.0..=180.0).contains(&lon) {
+            return Err("longitude must be between -180 and 180 degrees".into());
+        }
+        if !(0.0..90.0).contains(&min_el_deg) {
+            return Err("min_el_deg must be in [0, 90)".into());
+        }
+        Ok(Self {
+            lat,
+            lon,
+            alt,
+            min_el_deg,
+            negate,
+        })
+    }
+
+    pub fn inverted(&self) -> Self {
+        Self {
+            lat: self.lat,
+            lon: self.lon,
+            alt: self.alt,
+            min_el_deg: self.min_el_deg,
+            negate: !self.negate,
+        }
+    }
+}
+
+fn validate_sun_args(boresight: [f64; 3], deg: f64, name: &str) -> Result<(), String> {
+    if !boresight.iter().all(|v| v.is_finite()) {
+        return Err(format!("{name} boresight must be 3 finite numbers"));
+    }
+    let n2 = boresight[0] * boresight[0]
+        + boresight[1] * boresight[1]
+        + boresight[2] * boresight[2];
+    if n2 <= 0.0 {
+        return Err(format!("{name} boresight must be nonzero"));
+    }
+    if !deg.is_finite() || !(0.0..=180.0).contains(&deg) {
+        return Err(format!("{name} angle must be in [0, 180] degrees"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunAngleBelow {
+    pub boresight: [f64; 3],
+    pub max_deg: f64,
+}
+
+impl SunAngleBelow {
+    pub fn new(boresight: [f64; 3], max_deg: f64) -> Result<Self, String> {
+        validate_sun_args(boresight, max_deg, "SunAngleBelow")?;
+        Ok(Self { boresight, max_deg })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunAngleAbove {
+    pub boresight: [f64; 3],
+    pub min_deg: f64,
+}
+
+impl SunAngleAbove {
+    pub fn new(boresight: [f64; 3], min_deg: f64) -> Result<Self, String> {
+        validate_sun_args(boresight, min_deg, "SunAngleAbove")?;
+        Ok(Self { boresight, min_deg })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EstimatorValid {
+    pub negate: bool,
+}
+
+impl EstimatorValid {
     pub fn new(negate: bool) -> Self {
         Self { negate }
     }

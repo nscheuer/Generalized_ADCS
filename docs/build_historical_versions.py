@@ -8,7 +8,9 @@ For every tag ``vX.Y.Z`` that has ``docs/source/conf.py``, this checks the tag
 out into a temporary worktree, builds that release's own documentation source
 with its own ``conf.py`` into ``SITE/vX.Y.Z/``, and post-processes the pages so
 they load the current ``_static/version-switcher.js``, are kept out of search
-indexes, and carry a canonical link that exists (see ``add_switcher``). It then
+indexes, and carry a canonical link that exists (see ``add_switcher``). Media
+that Sphinx copied into both ``_static`` and ``_images`` is kept once (see
+``dedupe_media``). It then
 writes ``SITE/versions.json``, which the switcher reads. The latest
 documentation stays at the root of SITE, so existing URLs keep working.
 
@@ -26,6 +28,7 @@ check). A release that fails to build is reported and left out of the list.
 from __future__ import annotations
 
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -34,6 +37,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 REPO = Path(__file__).resolve().parents[1]
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
@@ -89,8 +93,11 @@ def build_release(tag: str, site: Path) -> bool:
                 print(f"{tag}: no docs/source/conf.py, skipped")
                 return False
             # The API pages are generated, exactly as the release's own CI did.
-            run(sys.executable, "-m", "sphinx.ext.apidoc", "-q", "-f", "-e", "--maxdepth", "1",
-                "-o", source, checkout / "ADCS")
+            # 0.2.x releases need apidoc on their ADCS package. Later releases
+            # have no ADCS directory: their conf.py generates the pages itself.
+            if (checkout / "ADCS").is_dir():
+                run(sys.executable, "-m", "sphinx.ext.apidoc", "-q", "-f", "-e", "--maxdepth", "1",
+                    "-o", source, checkout / "ADCS")
             if out.exists():
                 shutil.rmtree(out)
             # conf.py puts the checkout root first on sys.path, so autodoc
@@ -104,6 +111,67 @@ def build_release(tag: str, site: Path) -> bool:
         finally:
             run("git", "worktree", "remove", "--force", checkout, cwd=REPO)
     return True
+
+
+IMAGE_REF = re.compile(r"""((?:\.\./)*)_images/([^"'()\s?#,<>]+)(?=["'?#])""")
+
+
+def dedupe_media(site: Path, tag: str) -> int:
+    """Keep one copy of media an archived build has in both ``_static`` and ``_images``.
+
+    Sphinx copies the whole ``_static`` folder and also copies every file an
+    ``image`` or ``figure`` directive names into ``_images``, so media under
+    ``_static`` that pages show this way is published twice. Each ``_images``
+    file that is byte-for-byte equal to a ``_static`` file is removed, and the
+    pages that showed it are pointed at the ``_static`` copy. A file that
+    anything else still refers to is kept. Returns the number of bytes removed.
+    """
+    root = site / tag
+    images, static = root / "_images", root / "_static"
+    if not images.is_dir() or not static.is_dir():
+        return 0
+    by_size: dict[int, list[Path]] = {}
+    for file in static.rglob("*"):
+        if file.is_file():
+            by_size.setdefault(file.stat().st_size, []).append(file)
+    twins: dict[str, str] = {}
+    for image in images.iterdir():
+        if not image.is_file():
+            continue
+        for candidate in by_size.get(image.stat().st_size, ()):
+            if filecmp.cmp(image, candidate, shallow=False):
+                twins[image.name] = quote(candidate.relative_to(root).as_posix())
+                break
+    if not twins:
+        return 0
+
+    def repoint(match: re.Match[str]) -> str:
+        twin = twins.get(unquote(match.group(2)))
+        return match.group(1) + twin if twin else match.group(0)
+
+    still_used: set[str] = set()
+    for file in root.rglob("*"):
+        if file.suffix not in (".html", ".js", ".css", ".json") or not file.is_file():
+            continue
+        text = file.read_text(encoding="utf-8", errors="ignore")
+        if "_images/" not in text:
+            continue
+        if file.suffix == ".html":
+            changed = IMAGE_REF.sub(repoint, text)
+            if changed != text:
+                file.write_text(changed, encoding="utf-8")
+            text = changed
+        # Raw HTML and other assets can use literal commas or parentheses.
+        # Check the remaining paths directly, even when IMAGE_REF skipped them.
+        if "_images/" in text:
+            decoded = unquote(text)
+            still_used.update(name for name in twins if f"_images/{name}" in decoded)
+    saved = 0
+    for name in twins:
+        if name not in still_used:
+            saved += (images / name).stat().st_size
+            (images / name).unlink()
+    return saved
 
 
 def add_switcher(site: Path, tag: str) -> None:
@@ -199,6 +267,9 @@ def main() -> None:
     for tag in tags:
         print(f"building {tag}")
         if build_release(tag, site):
+            saved = dedupe_media(site, tag)
+            if saved:
+                print(f"{tag}: removed {saved / 1e6:.1f} MB of media duplicated in _images")
             add_switcher(site, tag)
             built.append(tag)
 

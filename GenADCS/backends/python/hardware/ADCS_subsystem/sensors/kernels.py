@@ -4,9 +4,6 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import add_bias
-from GenADCS.backends.python.environment.gravity.j_gravity_model import (
-    EARTH_REFERENCE_RADIUS_M,
-)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
@@ -29,7 +26,12 @@ from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.noise.noise import add_gaussian_noise
 
 
-@njit(cache=True)
+# Spherical Earth of the limb rule: the WGS 84 semi-major axis, the same radius as
+# ``Earth().reference_radius``. It is deliberately not the gravity-field reference
+# radius (6378136.3 m of EGM2008), which only scales the zonal coefficients.
+EARTH_LIMB_RADIUS_M = 6378137.0
+
+@njit(cache=True, nogil=True)
 def vector_measurement(
     vector: np.ndarray,
     attitude: np.ndarray,
@@ -55,7 +57,7 @@ def vector_measurement(
     return saturate_vector(result, saturation)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rate_measurement(
     angular_velocity_body: np.ndarray,
     orientation: np.ndarray,
@@ -79,7 +81,7 @@ def rate_measurement(
     return saturate_vector(result, saturation)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def scalar_sun_measurement(
     sun_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -108,7 +110,7 @@ def scalar_sun_measurement(
     return min(max(result, 0.0), saturation)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_direction_measurement(
     direction_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -132,7 +134,7 @@ def fine_direction_measurement(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gnss_measurement(
     position_inertial: np.ndarray,
     velocity_inertial: np.ndarray,
@@ -154,7 +156,7 @@ def gnss_measurement(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def star_tracker_sun_excluded(
     direction: np.ndarray,
     attitude: np.ndarray,
@@ -167,7 +169,7 @@ def star_tracker_sun_excluded(
     return v[2] > 0.0 and np.arctan2(np.hypot(v[0], v[1]), v[2]) < fov_half_angle
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def star_tracker_earth_excluded(
     earth: np.ndarray,
     attitude: np.ndarray,
@@ -181,16 +183,16 @@ def star_tracker_earth_excluded(
     is nonfinite or at or below the spherical radius always excludes.
     """
     distance = np.sqrt(np.dot(earth, earth))
-    if not np.isfinite(distance) or distance <= EARTH_REFERENCE_RADIUS_M:
+    if not np.isfinite(distance) or distance <= EARTH_LIMB_RADIUS_M:
         return True
     v = rotate_inertial_to_sensor(earth, attitude, orientation, misalignment)
     separation = np.arctan2(np.hypot(v[0], v[1]), v[2])
-    radius = np.arcsin(EARTH_REFERENCE_RADIUS_M / distance)
+    radius = np.arcsin(EARTH_LIMB_RADIUS_M / distance)
     # Include a tangent ray despite roundoff after mounting rotations.
     return separation <= radius + earth_limb_margin + 1e-14
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def star_tracker_measurement(
     attitude: np.ndarray,
     orientation: np.ndarray,
@@ -210,7 +212,7 @@ def star_tracker_measurement(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def small_rotation_noise_quaternion_from_cholesky(
     noise_cholesky: np.ndarray, noise_draw: np.ndarray | None = None
 ) -> np.ndarray:
@@ -223,7 +225,7 @@ def small_rotation_noise_quaternion_from_cholesky(
     return normalize_quaternion(q)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def star_tracker_residual(
     measured_attitude: np.ndarray, estimated_attitude: np.ndarray
 ) -> np.ndarray:
@@ -235,7 +237,7 @@ def star_tracker_residual(
     return 2.0 * relative[1:4]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def star_tracker_mrp_jacobian(delta_mrp: np.ndarray) -> np.ndarray:
     square = np.dot(delta_mrp, delta_mrp)
     return (
@@ -245,7 +247,7 @@ def star_tracker_mrp_jacobian(delta_mrp: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def star_tracker_information(
     noise_covariance: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray
 ) -> np.ndarray:
@@ -253,7 +255,7 @@ def star_tracker_information(
     return mounting.T @ np.linalg.solve(noise_covariance, mounting)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def magnetometer_information(
     field_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -274,7 +276,7 @@ def magnetometer_information(
     return mounting.T @ cross.T @ np.linalg.solve(covariance, cross) @ mounting
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def coarse_sun_available(
     sun_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -295,7 +297,7 @@ def coarse_sun_available(
     return np.dot(normal_body, sun_body) >= sun_norm * np.cos(fov_half_angle)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def coarse_sun_information(
     sun_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -314,7 +316,7 @@ def coarse_sun_information(
     return (sensitivity**2 / noise_variance) * np.outer(direction, direction)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_direction_available(
     direction_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -330,7 +332,7 @@ def fine_direction_available(
     return abs(angles[0]) <= fov_half_angles[0] and abs(angles[1]) <= fov_half_angles[1]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_direction_angle_sigma(
     direction_inertial: np.ndarray,
     attitude: np.ndarray,
@@ -354,7 +356,7 @@ def fine_direction_angle_sigma(
     return np.sqrt(np.array((max(covariance[0, 0], 0.0), max(covariance[1, 1], 0.0))))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def fine_direction_expected(
     direction_inertial: np.ndarray,
     attitude: np.ndarray,

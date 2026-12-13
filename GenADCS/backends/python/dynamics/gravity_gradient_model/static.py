@@ -8,7 +8,7 @@ from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometr
 from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def static_gravity_gradient_torque(
     position_i: np.ndarray,
     q_b_from_i: np.ndarray,

@@ -3,6 +3,11 @@
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <algorithm>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 namespace omni::propagation {
 inline Runtime runtime_from_python(const pybind11::object &p) {
   Runtime r;
@@ -29,6 +34,22 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
   r.dipole = p.attr("dipole").cast<Eigen::Vector3d>();
   r.drag_force = p.attr("drag_force").cast<bool>();
   r.drag_torque = p.attr("drag_torque").cast<bool>();
+  if (pybind11::hasattr(p, "sentman_parameters")) {
+    r.sentman_force = p.attr("sentman_force").cast<bool>();
+    r.sentman_torque = p.attr("sentman_torque").cast<bool>();
+    const Vector values = p.attr("sentman_parameters").cast<Vector>();
+    if (values.size() != 4) {
+      throw pybind11::value_error("sentman_parameters must have 4 values");
+    }
+    r.sentman = {values[0], values[1], values[2], values[3]};
+    if (r.sentman_force || r.sentman_torque) {
+      try {
+        omni::dynamics::validate_sentman_parameters(r.sentman);
+      } catch (const std::invalid_argument &error) {
+        throw pybind11::value_error(error.what());
+      }
+    }
+  }
   r.srp_force = p.attr("srp_force").cast<bool>();
   r.srp_torque = p.attr("srp_torque").cast<bool>();
   r.gravity_gradient = p.attr("gravity_gradient").cast<bool>();
@@ -36,11 +57,69 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
   r.third_body = p.attr("third_body").cast<bool>();
   r.magnetic_include_static = p.attr("magnetic_include_static").cast<bool>();
   r.magnetic_kind = p.attr("magnetic_kind").cast<int>();
+  if (pybind11::hasattr(p, "atmosphere_kind")) {
+    r.atmosphere_kind = p.attr("atmosphere_kind").cast<int>();
+    if (r.atmosphere_kind == 2) {
+      try {
+        r.smad = std::make_shared<const omni::environment::SMADAtmosphere>(
+            p.attr("atmosphere_altitude_km").cast<Vector>(),
+            p.attr("atmosphere_density").cast<Vector>());
+      } catch (const std::invalid_argument &error) {
+        throw pybind11::value_error(error.what());
+      }
+    }
+  }
   if (pybind11::hasattr(p, "thruster_axes")) {
     r.thruster_axes = p.attr("thruster_axes").cast<Eigen::MatrixXd>();
     r.thruster_arms = p.attr("thruster_arms").cast<Eigen::MatrixXd>();
     r.thruster_thrust = p.attr("thruster_thrust").cast<Vector>();
     r.thruster_enabled = p.attr("thruster_enabled").cast<std::vector<bool>>();
+  }
+  if (pybind11::hasattr(p, "sw_pinned")) {
+    const auto pinned = p.attr("sw_pinned").cast<std::vector<double>>();
+    const auto fallback = p.attr("sw_fallback").cast<std::vector<double>>();
+    if (pinned.size() != 3 || fallback.size() != 3) {
+      throw std::invalid_argument("sw_pinned and sw_fallback need three values");
+    }
+    std::copy(pinned.begin(), pinned.end(), r.space_weather.pinned.begin());
+    std::copy(fallback.begin(), fallback.end(),
+              r.space_weather.fallback.begin());
+    auto f107 = p.attr("sw_f107").cast<std::vector<double>>();
+    if (!f107.empty()) {
+      r.space_weather.record = std::make_shared<omni::environment::SpaceWeather>(
+          p.attr("sw_start_jd").cast<double>(), std::move(f107),
+          p.attr("sw_f107a").cast<std::vector<double>>(),
+          p.attr("sw_ap").cast<std::vector<double>>());
+    }
+  }
+  if (pybind11::hasattr(p, "disturbance_factors")) {
+    r.disturbance_torque_nominal =
+        p.attr("disturbance_torque_nominal").cast<Eigen::Vector3d>();
+    r.disturbance_force_nominal =
+        p.attr("disturbance_force_nominal").cast<Eigen::Vector3d>();
+    const auto factors =
+        p.attr("disturbance_factors").attr("tolist")().cast<std::vector<std::vector<std::vector<double>>>>();
+    const auto arms = p.attr("disturbance_arms").attr("tolist")().cast<std::vector<std::vector<double>>>();
+    r.disturbance_is_force = p.attr("disturbance_is_force").attr("tolist")().cast<std::vector<bool>>();
+    r.disturbance_streams = p.attr("disturbance_streams").attr("tolist")().cast<std::vector<std::uint32_t>>();
+    for (std::size_t k = 0; k < factors.size(); ++k) {
+      Eigen::Matrix3d factor;
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          factor(i, j) = factors[k].at(i).at(j);
+      r.disturbance_factors.push_back(factor);
+      r.disturbance_arms.emplace_back(arms[k].at(0), arms[k].at(1), arms[k].at(2));
+    }
+    if (r.disturbance_arms.size() != r.disturbance_factors.size() ||
+        r.disturbance_is_force.size() != r.disturbance_factors.size() ||
+        r.disturbance_streams.size() != r.disturbance_factors.size())
+      throw std::invalid_argument("body disturbance arrays must have matching lengths");
+    r.body_fixed_force = p.attr("body_fixed_force").cast<bool>();
+    r.disturbance_torque_b = r.disturbance_torque_nominal;
+    r.disturbance_force_b = r.disturbance_force_nominal;
+  }
+  if (pybind11::hasattr(p, "disturbance_seed")) {
+    r.disturbance_seed = p.attr("disturbance_seed").cast<std::uint64_t>();
   }
   r.initialize_models();
   return r;

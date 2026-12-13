@@ -27,6 +27,11 @@ impl NativeEphemeris {
     }
 }
 
+/// Nominal solar radius of IAU 2015 Resolution B3 (text:
+/// arXiv:1510.07674), in metres. Every eclipse and Sun-visibility test of this
+/// backend uses this one value.
+pub const SUN_RADIUS_M: f64 = 695_700_000.0;
+
 pub fn native_eclipse(
     r: [f64; 3],
     sun: [f64; 3],
