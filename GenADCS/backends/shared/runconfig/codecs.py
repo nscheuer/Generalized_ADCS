@@ -50,7 +50,7 @@ _ROLE_MODULES = {
     "environment": ("environment",),
 }
 
-#: Types that exist only in the Python backend.
+# Types that may only be installed on Python. resolve_class checks the target first.
 PYTHON_ONLY = frozenset({"AdaptiveRK45AttitudePropagator", "SGP4OrbitalPropagator"})
 
 _REFERENCE_MODES = {0: "nadir", 1: "along-track", 2: "sun"}
@@ -489,6 +489,27 @@ def _encode_reference(p) -> dict:
     return {"dt": _float(p.dt), "mode": mode}
 
 
+def _encode_sgp4(p) -> dict:
+    # A fit caches its last TLE. Replay must refit from the new initial state
+    # with the original settings, including an automatic drag-derived B*.
+    fitted = getattr(p, "_fitted", False)
+    tle = None if fitted or p.tle is None else list(p.tle)
+    config = {"dt": _float(p.dt), "tle": tle}
+    if fitted and p._bstar_argument is not None:
+        config["bstar"] = _float(p._bstar_argument)
+    if getattr(p, "fit_iterations", 20) != 20:
+        config["fit_iterations"] = p.fit_iterations
+    if getattr(p, "fit_tol_m", 20.0) != 20.0:
+        config["fit_tol_m"] = _float(p.fit_tol_m)
+    return config
+
+
+def _decode_sgp4(cls, config):
+    options = {k: config[k] for k in ("bstar", "fit_iterations", "fit_tol_m") if k in config}
+    tle = config["tle"]
+    return cls(config["dt"], None if tle is None else tuple(tle), **options)
+
+
 # name -> (encode, decode, attributes that are caches or derived)
 _PROPAGATORS: dict[str, tuple[Any, Any, set[str]]] = {
     "CoupledRK4Propagator": (lambda p: {"dt": _float(p.dt)}, lambda cls, c: cls(c["dt"]),
@@ -508,8 +529,9 @@ _PROPAGATORS: dict[str, tuple[Any, Any, set[str]]] = {
         lambda cls, c: cls(c["dt"], c["rtol"], c["atol"]), {"dt", "rtol", "atol"},
     ),
     "SGP4OrbitalPropagator": (
-        lambda p: {"dt": _float(p.dt), "tle": None if p.tle is None else [str(line) for line in p.tle]},
-        lambda cls, c: cls(c["dt"], None if c["tle"] is None else tuple(c["tle"])), {"dt", "tle"},
+        _encode_sgp4, _decode_sgp4,
+        {"dt", "tle", "bstar", "fit_iterations", "fit_tol_m", "fit_residual_m", "fit_passes",
+         "_bstar_argument", "_fitted", "_record", "_native"},
     ),
 }
 
@@ -616,7 +638,7 @@ def encode_state(state, environment) -> dict:
     orbit = state.orbit
     elements = getattr(orbit, "_keplerian_elements", None)
     internal = state.internal
-    return {
+    block = {
         "attitude": {"orientation": _orientation(state.attitude), "rates": _floats(state.attitude.rates)},
         "orbit": {
             "position": None if elements is not None else _floats(orbit._position),
@@ -629,6 +651,10 @@ def encode_state(state, environment) -> dict:
                      else "InternalState",
                      "wheel_momentum": _floats(internal.wheel_momentum)},
     }
+    epoch = getattr(orbit, "_sgp4_epoch", None)
+    if epoch is not None and epoch[0] == orbit.julian_date and epoch[1] != 0.0:
+        block["orbit"]["sgp4_remainder_s"] = _float(epoch[1])
+    return block
 
 
 def decode_state(block: dict, environment, backend: str, allow_custom: bool = False):
@@ -643,6 +669,15 @@ def decode_state(block: dict, environment, backend: str, allow_custom: bool = Fa
     else:
         orbital = cls("OrbitalState").from_cartesian(
             _array(orbit["position"]), _array(orbit["velocity"]), orbit["julian_date"], ephemeris)
+    if "sgp4_remainder_s" in orbit:
+        jd = orbital.julian_date
+        remainder = _float(orbit["sgp4_remainder_s"])
+        if (orbit["keplerian_elements"] is not None or not np.isfinite(remainder)
+                or abs(remainder) > abs(np.spacing(jd)) * 86400.0):
+            raise CodecError("invalid SGP4 epoch remainder")
+        if not hasattr(orbital, "_sgp4_epoch"):
+            raise CodecError("this backend cannot retain the SGP4 epoch remainder")
+        orbital._sgp4_epoch = (jd, remainder)
     internal_block = block["internal"]
     if internal_block["type"] not in ("InternalState", "WheelMomentumState"):
         raise CodecError(f"unknown internal state type {internal_block['type']!r}")

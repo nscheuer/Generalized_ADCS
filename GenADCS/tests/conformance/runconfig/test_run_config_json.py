@@ -305,15 +305,69 @@ def test_python_only_types_raise_type_error_for_native_backends(target) -> None:
         py.solver.Solver(orbital=py.solver.OrbitalSolver(py.propagation.KeplerianOrbitalPropagator(1.0)),
                          attitude=py.solver.AttitudeSolver(py.propagation.AdaptiveRK45AttitudePropagator(1.0)),
                          tf=2.0),
-        py.solver.Solver(orbital=py.solver.OrbitalSolver(py.propagation.SGP4OrbitalPropagator(1.0)),
-                         attitude=py.solver.AttitudeSolver(py.propagation.RK4AttitudePropagator(1.0)), tf=2.0),
     ]
+    native = load_backend("cpp" if target == "C" else "rust")
+    sgp4 = py.solver.Solver(
+        orbital=py.solver.OrbitalSolver(py.propagation.SGP4OrbitalPropagator(1.0)),
+        attitude=py.solver.AttitudeSolver(py.propagation.RK4AttitudePropagator(1.0)), tf=2.0,
+    )
+    if hasattr(native.propagation, "SGP4OrbitalPropagator"):
+        env = py.env.Environment()
+        entry = codecs.encode_solver(sgp4, env)
+        assert codecs.decode_solver(entry, env, target) is not None
+    else:
+        solvers.append(sgp4)
     for solver in solvers:
         env = py.env.Environment()
         entry = codecs.encode_solver(solver, env)
         assert codecs.decode_solver(entry, env, "Python") is not None
         with pytest.raises(TypeError, match=f"exists only in the Python backend and cannot be loaded for the {target}"):
             codecs.decode_solver(entry, env, target)
+
+
+def test_sgp4_fit_replays_constructor_options_and_legacy_documents(api) -> None:
+    cls = getattr(api.propagation, "SGP4OrbitalPropagator", None)
+    if cls is None:
+        with pytest.raises(TypeError, match="exists only in the Python backend"):
+            codecs.decode_propagator(builtin("SGP4OrbitalPropagator", dt=1.0, tle=None), api.backend)
+        return
+    legacy = builtin("SGP4OrbitalPropagator", dt=1.0, tle=None)
+    original = codecs.decode_propagator(legacy, api.backend)
+    assert codecs.encode_propagator(original) == legacy
+    if not hasattr(original, "fit_iterations"):
+        return  # The original Python placeholder accepts only dt and tle.
+    for bstar in (None, 0.0, 1e-4):
+        model = cls(1.0, bstar=bstar, fit_iterations=15, fit_tol_m=25.0)
+        expected = builtin("SGP4OrbitalPropagator", dt=1.0, tle=None, fit_iterations=15, fit_tol_m=25.0)
+        if bstar is not None:
+            expected["config"]["bstar"] = bstar
+        model.bind(cartesian_state(api).orbit, 1e-3)
+        assert model.tle is not None
+        assert codecs.encode_propagator(model) == expected
+        restored = codecs.decode_propagator(expected, api.backend)
+        assert restored.tle is None and restored.bstar == bstar
+
+
+def test_sgp4_state_retains_sub_tick_time(api) -> None:
+    state = cartesian_state(api)
+    env = api.env.Environment()
+    previous = codecs.encode_state(state, env)
+    assert "sgp4_remainder_s" not in previous["orbit"]
+    if not hasattr(state.orbit, "_sgp4_epoch"):
+        previous["orbit"]["sgp4_remainder_s"] = 1e-5
+        with pytest.raises(ValueError, match="cannot retain the SGP4 epoch remainder"):
+            codecs.decode_state(previous, env, api.backend)
+        return
+    orbit = state.orbit
+    orbit._sgp4_epoch = (orbit.julian_date, 1e-5)
+    state = api.state.State(state.attitude, orbit, state.internal)
+    doc = codecs.encode_state(state, env)
+    assert doc["orbit"]["sgp4_remainder_s"] == 1e-5
+    restored = codecs.decode_state(json.loads(json.dumps(doc)), env, api.backend)
+    assert restored.orbit._sgp4_epoch == (orbit.julian_date, 1e-5)
+    doc["orbit"]["sgp4_remainder_s"] = 1.0
+    with pytest.raises(ValueError, match="SGP4 epoch remainder"):
+        codecs.decode_state(doc, env, api.backend)
 
 
 class _Exponential:
