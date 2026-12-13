@@ -60,14 +60,14 @@ def test_to_record_rejects_wheel_count_mismatch(count: int) -> None:
 def test_to_record_converts_keplerian_orbit() -> None:
     state = State(
         AttitudeState([1, 0, 0, 0], [0, 0, 0]),
-        OrbitalState.from_keplerian(7000, 0, 0, 0, 0, 0, 2451545),
+        OrbitalState.from_keplerian(7e6, 0, 0, 0, 0, 0, 2451545),
     )
     record = state.to_record()
-    expected_position, expected_velocity = keplerian_to_cartesian(
-        (7000, 0, 0, 0, 0, 0)
+    # Circular equatorial orbit at nu = 0: r = a x, v = sqrt(mu / a) y.
+    np.testing.assert_allclose(record["position"][0], [7e6, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(
+        record["velocity"][0], [0, (3.986004418e14 / 7e6) ** 0.5, 0], atol=1e-9
     )
-    np.testing.assert_array_equal(record["position"][0], expected_position)
-    np.testing.assert_array_equal(record["velocity"][0], expected_velocity)
 
 
 def test_from_record_roundtrip_and_owns_data() -> None:

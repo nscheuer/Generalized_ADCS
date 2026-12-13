@@ -20,11 +20,11 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 
 
-class AttitudeMEKF(AttitudeEstimator):
+class AttitudeMEKF(AttitudeFilter):
     """Constant-rate MEKF with gyro, magnetic, Sun, Earth and tracker corrections.
 
     ``acceleration_psd`` is continuous white angular-acceleration spectral
@@ -129,7 +129,8 @@ def step(
 
     Readings are applied one sensor at a time in sensor-list order.
     References contain inertial magnetic, Sun and Earth vectors (three rows).
-    Accelerometer and GNSS readings are excluded.
+    Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
+    estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped.
     """
     q, w, p = predict(q, w, p, acceleration_psd, dt)

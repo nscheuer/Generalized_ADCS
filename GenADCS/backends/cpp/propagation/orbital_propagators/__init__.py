@@ -1,2 +1,3 @@
 from .keplerian_orbit_propagator import KeplerianOrbitalPropagator
-__all__ = ["KeplerianOrbitalPropagator"]
+from .sgp4_orbit_propagator import SGP4OrbitalPropagator, average_bstar, fit_tle
+__all__ = ["KeplerianOrbitalPropagator", "SGP4OrbitalPropagator", "average_bstar", "fit_tle"]

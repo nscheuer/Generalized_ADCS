@@ -38,3 +38,61 @@ bias; the augmented filters estimate it for sensors built with
 `estimate_bias=True`. Without a dynamics block, propagation assumes constant
 body rate with white angular acceleration. The initial attitude and rate must be supplied by the caller; there is no
 measurement-based initializer.
+
+A coarse Sun sensor reading is clipped: zero in the dark, the saturation value
+above it. `AttitudeEKF`, `AttitudeMEKF` and the three unscented estimators use
+the moments of the clipped reading (`censored_measurement.py`), so a reading at
+a limit means "at or beyond the limit" and the gain fades with the probability
+that the sensor is unclipped. A reading more than 8.5 standard deviations from
+both limits is used exactly as before. One reading never moves the estimate
+further than the plain Kalman update on the unclipped cosine would, and the
+spread of the cosine is capped at that of an unknown attitude, which keeps a
+prior near 1 rad from diverging. The augmented estimators do not have this
+step.
+
+A fine Sun or fine Earth sensor returns no reading while its target is outside
+the field of view. `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` skip
+it by default. With `fine_sensor_no_reading_update=True` they use the silence
+as "target outside the field of view" (a non-detection update): the angle from
+the nearest side of the field of view to the target is conditioned on being
+positive, with the moments of the truncated normal distribution
+(`non_detection_moments`). The Sun sensor is used this way only while the Sun
+is not eclipsed. This keeps the estimate consistent with the silence; it does
+not recover a lost filter on its own.
+
+`AttitudeQUEST` and `AttitudeTRIAD` are the non-recursive determinations: they
+re-resolve attitude from one frame of vector observations at every tick instead
+of propagating a state, and are cheap enough for compute-constrained operation
+such as safe mode. Each direction is weighted by its sensor's noise, and the
+Shuster-Oh covariance of the body-frame error is recorded (NaN on ticks
+without a solution). Attach them like any other
+estimator, or select them per state machine mode with
+`ADCSMode(name=..., estimator=AttitudeQUEST())` — a mode change switches the
+estimator on that tick and carries the live estimate into it through the named
+blocks of `handoff.py` (unless `reset_estimator=True` is set on the mode);
+blocks with a non-finite covariance, such as a determination without a
+solution, keep the new estimator's prior, and so does the rate block when
+leaving a determination (it has no rate covariance). Plain, EKF and augmented estimators
+can share one state machine. Offline, `AttitudeQUEST.resolve` and `AttitudeTRIAD.resolve` return a
+quaternion that warm-starts a recursive filter.
+
+`AttitudeREQUEST(rho=1.0)` is recursive QUEST (REQUEST, Bar-Itzhack 1996):
+QUEST with a memory. It keeps the attitude profile matrix of QUEST from tick to
+tick, turns it with the gyroscope rate, fades it by `rho` and adds the new
+directions, so directions measured at different ticks add up (a magnetometer
+alone resolves the attitude once its field has turned along the orbit). It
+records `F^-1 U F^-1` in the attitude block, NaN while the attitude is not
+resolved, and its memory starts empty whenever a mode switches to it; see
+`attitude_determination.py` and `docs/source/backends/hardware/estimator.md`.
+
+`handoff.py` defines `AttitudeEstimate`, the exchange format between
+estimators: a quaternion plus named blocks (`attitude`, `rate`,
+`sensor_bias:<i>`, `inertia`, `residual_dipole`, `external_torque`) with one
+joint covariance. Manual export and import apply to recursive filters.
+QUEST and TRIAD participate in automatic mode changes and use `resolve`
+for offline initialization. `estimator.export_estimate()` returns the configured
+estimate, and `estimator.import_estimate(estimate)` returns a copy started
+from it plus a report of the copied, kept and dropped blocks. The attitude
+block uses the MEKF left rotation-vector error; `AttitudeEKF` converts at the
+mean. The compiled kernels `export_estimate_arrays` and
+`import_estimate_arrays` apply the same rules to plain arrays.

@@ -53,7 +53,10 @@ def test_default_internal_and_keplerian_record(state_backend: Any) -> None:
         ).size
         == 0
     )
-    keplerian = state_backend.OrbitalState.from_keplerian(7000, 0, 0, 0, 0, 0, 1.0)
+    keplerian = state_backend.OrbitalState.from_keplerian(7e6, 0, 0, 0, 0, 0, 1.0)
     record = state_backend.State(attitude, keplerian).to_record()
-    assert np.all(np.isfinite(record["position"]))
-    assert np.all(np.isfinite(record["velocity"]))
+    # Circular equatorial orbit at nu = 0: r = a x, v = sqrt(mu / a) y.
+    np.testing.assert_allclose(np.ravel(record["position"]), [7e6, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(
+        np.ravel(record["velocity"]), [0, (3.986004418e14 / 7e6) ** 0.5, 0], atol=1e-9
+    )

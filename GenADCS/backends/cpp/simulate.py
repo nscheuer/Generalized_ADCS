@@ -9,8 +9,10 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
+from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 
@@ -63,6 +65,7 @@ def _to_cpp_sensor(sensor, sensors_mod):
             sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
             fov_half_angle=sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+            earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
         )
     else:
         raise TypeError(f"unsupported sensor {name!r}")
@@ -81,6 +84,12 @@ def _to_cpp_estimator(estimator, est_mod):
     if isinstance(estimator, cls):
         return estimator
     record = set(getattr(estimator, "record", ()))
+    if name == "AttitudeQUEST":
+        return cls(weights=estimator.weights, record=record)
+    if name == "AttitudeTRIAD":
+        return cls(record=record)
+    if name == "AttitudeREQUEST":
+        return cls(rho=estimator.rho, weights=estimator.weights, record=record)
     if name in ("AttitudeMEKF", "AttitudeEKF"):
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
@@ -90,6 +99,7 @@ def _to_cpp_estimator(estimator, est_mod):
         kwargs = dict(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
         if name != "AttitudeBatchedUKF":
             kwargs["fine_sensor_underweighting"] = estimator.fine_sensor_underweighting
+            kwargs["fine_sensor_no_reading_update"] = estimator.fine_sensor_no_reading_update
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
             estimator.acceleration_psd, record=record, **kwargs,
@@ -119,15 +129,83 @@ def _to_cpp_estimator(estimator, est_mod):
     raise TypeError(f"unsupported estimator {name!r}")
 
 
+def _to_cpp_orbit_estimator(estimator, orbit_mod):
+    if estimator is None:
+        return None
+    name = type(estimator).__name__
+    cls = getattr(orbit_mod, name, None)
+    if cls is None or name == "OrbitEstimator":
+        raise TypeError(f"unsupported orbit estimator {name!r}")
+    if isinstance(estimator, cls):
+        return estimator
+    record = set(getattr(estimator, "record", ()))
+    frame = estimator.measurement_noise_frame
+    if name == "OrbitGNSS":
+        return cls(measurement_noise_frame=frame, record=record)
+    return cls(
+        estimator.position, estimator.velocity, estimator.covariance,
+        estimator.process_noise, gravity_degree=estimator.gravity_degree,
+        measurement_noise_frame=frame, record=record,
+    )
+
+
 def _as_cpp_adcs(adcs):
     from .hardware.ADCS_subsystem import sensors as sensors_mod
     from .hardware.ADCS_subsystem.estimator import attitude_estimator as est_mod
+    from .hardware.ADCS_subsystem.estimator import orbit_estimator as orbit_mod
+
+    # The native loop detects estimator changes by pointer. Reuse the same
+    # conversion across this subsystem and its modes so REQUEST keeps its history.
+    converted = {}
+
+    def convert_estimator(source):
+        key = id(source)
+        if key not in converted:
+            converted[key] = _to_cpp_estimator(source, est_mod)
+        return converted[key]
+
+    def convert_orbit_estimator(source):
+        key = id(source)
+        if key not in converted:
+            converted[key] = _to_cpp_orbit_estimator(source, orbit_mod)
+        return converted[key]
 
     sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
-    estimator = _to_cpp_estimator(getattr(adcs, "estimator", None), est_mod)
+    estimator = convert_estimator(getattr(adcs, "estimator", None))
+    orbit_estimator = convert_orbit_estimator(getattr(adcs, "orbit_estimator", None))
+    sm = getattr(adcs, "state_machine", None)
+    sm_changed = False
+    if sm is not None:
+        new_modes = []
+        for m in getattr(sm, "modes", ()):
+            m_est = getattr(m, "estimator", None)
+            cpp_m_est = convert_estimator(m_est)
+            if cpp_m_est is not m_est:
+                sm_changed = True
+                new_modes.append(
+                    SimpleNamespace(
+                        name=m.name,
+                        goal=m.goal,
+                        controller=m.controller,
+                        estimator=cpp_m_est,
+                        reset_estimator=getattr(m, "reset_estimator", False),
+                        sensors=m.sensors,
+                        actuators=m.actuators,
+                    )
+                )
+            else:
+                new_modes.append(m)
+        if sm_changed:
+            sm = SimpleNamespace(
+                initial=sm.initial,
+                modes=new_modes,
+                timeline=sm.timeline,
+            )
     if (
         sensors == tuple(getattr(adcs, "sensors", ()))
         and estimator is getattr(adcs, "estimator", None)
+        and orbit_estimator is getattr(adcs, "orbit_estimator", None)
+        and not sm_changed
     ):
         return adcs
     return SimpleNamespace(
@@ -138,7 +216,9 @@ def _as_cpp_adcs(adcs):
         thrusters=getattr(adcs, "thrusters", ()),
         estimator=estimator,
         controller=getattr(adcs, "controller", None),
-        state_machine=getattr(adcs, "state_machine", None),
+        state_machine=sm,
+        orbit_estimator=orbit_estimator,
+        use_estimated_orbit=bool(getattr(adcs, "use_estimated_orbit", True)),
     )
 
 
@@ -149,6 +229,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
     validate_simulation_config(satellite, backend)
     validate_simulation_config(satellite, backend)
+    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -170,6 +251,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     estimator = getattr(adcs, "estimator", None)
     if estimator is not None and estimator.record:
         resultsformat = replace(resultsformat, **{name: True for name in estimator.record})
+    orbit_estimator = getattr(adcs, "orbit_estimator", None)
+    if orbit_estimator is not None and orbit_estimator.record:
+        resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
     sensors = getattr(adcs, "sensors", ())
     sensor_every = getattr(adcs, "N", 1)
     if isinstance(sensor_every, bool) or sensor_every < 1:
@@ -190,6 +274,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             "estimated_attitude_covariance", "estimated_rate_covariance",
             "estimated_sensor_biases", "estimated_inertia",
             "estimated_residual_dipole", "estimated_external_torque",
+            "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
             "measurement_innovation", "measurement_innovation_covariance",
             "normalized_innovation_squared", "normalized_estimation_error_squared",
             "measurement_residual", "kalman_gain", "expected_reading_missing",
@@ -210,18 +295,29 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             raise ValueError("separate solvers require a finite nonnegative tf")
         if float(attitude_source.dt) != dt:
             raise ValueError("separate propagators require matching dt")
+        ignore_force = ignore_thruster_force(solver)
+        if ignore_force:
+            warn_thruster_force_ignored(satellite)
         from .propagation.orbital_propagators import KeplerianOrbitalPropagator
         from .propagation.attitude_propagators import (
             RK4AttitudePropagator,
             ReferenceAttitudePropagator,
         )
 
+        from .propagation.orbital_propagators import SGP4OrbitalPropagator
+
+        sgp4_source = None
         if type(orbital_source).__name__ == "KeplerianOrbitalPropagator" and not isinstance(orbital_source, KeplerianOrbitalPropagator):
             orbital = KeplerianOrbitalPropagator(dt)
         elif isinstance(orbital_source, KeplerianOrbitalPropagator):
             orbital = orbital_source
+        elif type(orbital_source).__name__ == "SGP4OrbitalPropagator":
+            # A Python- or Rust-backend instance works too: only its TLE and
+            # fit settings cross over, and the fitted TLE is written back.
+            sgp4_source = orbital_source
+            orbital = orbital_source
         else:
-            raise TypeError("C++ separate simulation requires a Keplerian orbit propagator")
+            raise TypeError("C++ separate simulation requires a Keplerian or SGP4 orbit propagator")
 
         if type(attitude_source).__name__ == "RK4AttitudePropagator":
             attitude = RK4AttitudePropagator(dt)
@@ -255,11 +351,14 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
         runtime = _prepare(satellite, environment, dynamics)
         native_adcs = _as_cpp_adcs(satellite.adcs)
+        sgp4_tle = None
+        if sgp4_source is not None:
+            sgp4_tle = _bind_sgp4(sgp4_source, state.orbit, runtime)
         times, vectors, sensor_rows = simulate_uncoupled(
             initial, mu, epoch, dt, tf, resultsformat.N, runtime,
             native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
-            getattr(satellite, "obc", None),
+            getattr(satellite, "obc", None), ignore_force, sgp4_tle,
         )
         dt = orbital.dt
     else:
@@ -302,8 +401,19 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     record_args = (times[on_grid], vectors[on_grid], resultsformat,
                    satellite, environment, dynamics, state.orbit.julian_date, "C")
     if sensor_rows is None:
-        return record_samples(*record_args)
-    return record_samples(*record_args, sensor_rows)
+        return record_samples(*record_args, seed=seed, dt=float(dt))
+    return record_samples(*record_args, sensor_rows, seed=seed, dt=float(dt))
+
+
+def _bind_sgp4(propagator, orbit, runtime):
+    """Fit or reuse the propagator's TLE; B* comes from a drag force or torque if any."""
+    from .propagation.orbital_propagators import average_bstar
+
+    bstar = None
+    if bool(runtime.drag_force) or bool(runtime.drag_torque):
+        bstar = average_bstar(runtime.areas, runtime.drag_coefficients, runtime.mass)
+    propagator.bind(orbit, bstar)
+    return tuple(propagator.tle)
 
 
 __all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]

@@ -1,4 +1,4 @@
-use super::{derivative_vec, project_wheel_momentum, Runtime};
+use super::{derivative_vec, project_wheel_momentum, BodyDisturbances, Runtime};
 use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -56,6 +56,42 @@ pub(super) fn py_array(py: Python<'_>, values: &[f64]) -> PyObject {
     values.to_pyarray(py).into_py(py)
 }
 
+fn space_weather_from_py(
+    py: Python<'_>,
+    value: &PyAny,
+) -> PyResult<atmosphere_native::SpaceWeatherIndices> {
+    let mut indices = atmosphere_native::SpaceWeatherIndices::default();
+    if !value.hasattr("sw_pinned")? {
+        return Ok(indices);
+    }
+    // NaN marks an unpinned index, so these are read without the finite check.
+    let raw = |name: &str| -> PyResult<Vec<f64>> {
+        py.import("numpy")?
+            .call_method1("asarray", (value.getattr(name)?,))?
+            .call_method1("astype", ("float64",))?
+            .call_method0("tolist")?
+            .extract()
+    };
+    indices.pinned = raw("sw_pinned")?
+        .try_into()
+        .map_err(|_| PyValueError::new_err("sw_pinned must contain three values"))?;
+    indices.fallback = numbers(py, value.getattr("sw_fallback")?)?
+        .try_into()
+        .map_err(|_| PyValueError::new_err("sw_fallback must contain three values"))?;
+    let f107 = numbers(py, value.getattr("sw_f107")?)?;
+    if !f107.is_empty() {
+        let record = atmosphere_native::SpaceWeather::new(
+            value.getattr("sw_start_jd")?.extract()?,
+            f107,
+            numbers(py, value.getattr("sw_f107a")?)?,
+            numbers(py, value.getattr("sw_ap")?)?,
+        )
+        .map_err(PyValueError::new_err)?;
+        indices.record = Some(std::sync::Arc::new(record));
+    }
+    Ok(indices)
+}
+
 impl Runtime {
     pub(super) fn from_py(py: Python<'_>, value: &PyAny) -> PyResult<Self> {
         let normals = rows3(py, value.getattr("normals")?)?;
@@ -71,6 +107,19 @@ impl Runtime {
         let srp_torque = value.getattr("srp_torque")?.extract()?;
         let third_body = value.getattr("third_body")?.extract()?;
         let residual_dipole: bool = value.getattr("residual_dipole")?.extract()?;
+        let atmosphere = match value.getattr("atmosphere_kind") {
+            Err(_) => atmosphere_native::NativeAtmosphere::Nrlmsise,
+            Ok(kind) => match kind.extract::<i32>()? {
+                2 => atmosphere_native::NativeAtmosphere::Smad(
+                    atmosphere_native::SmadTable::from_tables(
+                        numbers(py, value.getattr("atmosphere_altitude_km")?)?,
+                        numbers(py, value.getattr("atmosphere_density")?)?,
+                    )
+                    .map_err(PyValueError::new_err)?,
+                ),
+                _ => atmosphere_native::NativeAtmosphere::Nrlmsise,
+            },
+        };
 
         let ephemeris = if srp_force || srp_torque || third_body {
             let path: String = match value.getattr("ephemeris_path") {
@@ -94,6 +143,30 @@ impl Runtime {
             )
         } else {
             None
+        };
+
+        let sentman = match value.getattr("sentman_parameters") {
+            Ok(values) => {
+                let force: bool = value.getattr("sentman_force")?.extract()?;
+                let torque: bool = value.getattr("sentman_torque")?.extract()?;
+                let values = numbers(py, values)?;
+                if values.len() != 4 {
+                    return Err(PyValueError::new_err(
+                        "sentman_parameters must have 4 values",
+                    ));
+                }
+                (force || torque).then_some(super::SentmanDrag {
+                    force,
+                    torque,
+                    parameters: super::sentman_kernel::SentmanParameters {
+                        gas_temperature: values[0],
+                        wall_temperature: values[1],
+                        accommodation: values[2],
+                        molecular_mass_amu: values[3],
+                    },
+                })
+            }
+            Err(_) => None,
         };
 
         let mtq_axes = rows3(py, value.getattr("mtq_axes")?)?;
@@ -131,6 +204,46 @@ impl Runtime {
             .call_method0("tolist")?
             .extract()?;
 
+        let factor_rows: Vec<Vec<Vec<f64>>> = value
+            .getattr("disturbance_factors")?
+            .call_method0("tolist")?
+            .extract()?;
+        let mut factors = Vec::with_capacity(factor_rows.len());
+        for rows in factor_rows {
+            if rows.len() != 3 || rows.iter().any(|row| row.len() != 3) {
+                return Err(PyValueError::new_err("disturbance factors must be 3x3"));
+            }
+            factors.push([
+                [rows[0][0], rows[0][1], rows[0][2]],
+                [rows[1][0], rows[1][1], rows[1][2]],
+                [rows[2][0], rows[2][1], rows[2][2]],
+            ]);
+        }
+        let vector3 = |name: &str| -> PyResult<[f64; 3]> {
+            numbers(py, value.getattr(name)?)?
+                .try_into()
+                .map_err(|_| PyValueError::new_err(format!("{name} must be a finite 3-vector")))
+        };
+        let torque_nominal = vector3("disturbance_torque_nominal")?;
+        let force_nominal = vector3("disturbance_force_nominal")?;
+        let body_disturbances = BodyDisturbances {
+            torque_nominal,
+            force_nominal,
+            factors,
+            arms: rows3(py, value.getattr("disturbance_arms")?)?,
+            is_force: value
+                .getattr("disturbance_is_force")?
+                .call_method0("tolist")?
+                .extract()?,
+            streams: value
+                .getattr("disturbance_streams")?
+                .call_method0("tolist")?
+                .extract()?,
+            seed: value.getattr("disturbance_seed")?.extract()?,
+            body_fixed_force: value.getattr("body_fixed_force")?.extract()?,
+            torque_b: std::cell::Cell::new(torque_nominal),
+            force_b: std::cell::Cell::new(force_nominal),
+        };
         let runtime = Self {
             mu: value.getattr("mu")?.extract()?,
             radius: value.getattr("radius")?.extract()?,
@@ -146,10 +259,13 @@ impl Runtime {
             dipole,
             drag_force: value.getattr("drag_force")?.extract()?,
             drag_torque: value.getattr("drag_torque")?.extract()?,
+            sentman,
             srp_force,
             srp_torque,
             gravity_gradient: value.getattr("gravity_gradient")?.extract()?,
             third_body,
+            atmosphere,
+            space_weather: space_weather_from_py(py, value)?,
             ephemeris,
             magnetic,
             wheel_axes,
@@ -164,6 +280,7 @@ impl Runtime {
             thruster_arms,
             thruster_thrust,
             thruster_enabled,
+            body_disturbances,
         };
         runtime.validate().map_err(PyValueError::new_err)?;
         Ok(runtime)

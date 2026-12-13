@@ -1,10 +1,13 @@
 #include "simulation_sampling.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
+#include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.hpp"
 #include "../../hardware/ADCS_subsystem/sensors/kernels.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 namespace omni::propagation {
@@ -12,25 +15,20 @@ namespace est = omni::hardware::estimator;
 SimulationSampler::SimulationSampler(
     Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
     const est::AttitudeEstimator *estimator, double epoch, std::uint64_t seed,
-    std::set<std::string> fields)
+    std::set<std::string> fields,
+    std::vector<const est::AttitudeEstimator *> mode_estimators,
+    const est::orbit::OrbitEstimator *orbit_estimator,
+    bool use_estimated_orbit)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
-      estimator_(estimator), scratch_(sensors_.allocate(1)) {
-  if (estimator_) {
-  ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
-  ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);
-  batched_ukf_ = dynamic_cast<const est::AttitudeBatchedUKF *>(estimator_);
-  srukf_ = dynamic_cast<const est::AttitudeSequentialSRUKF *>(estimator_);
-  aug_mekf_ = dynamic_cast<const est::AugmentedAttitudeMEKF *>(estimator_);
-  aug_ukf_ = dynamic_cast<const est::AugmentedAttitudeUKF *>(estimator_);
-  aug_srukf_ = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(estimator_);
-  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ && !aug_ukf_ &&
-      !aug_srukf_ && !dynamic_cast<const est::AttitudeMEKF *>(estimator_))
-    throw std::invalid_argument("unsupported native attitude estimator");
-  estimate_ = estimator_->prepare();
-  fields.insert(estimator_->record.begin(), estimator_->record.end());
+      estimator_(nullptr), scratch_(sensors_.allocate(1)),
+      sensor_count_(sensors.size()), orbit_estimator_(orbit_estimator),
+      use_estimated_orbit_(use_estimated_orbit) {
+  if (estimator) {
+    fields.insert(estimator->record.begin(), estimator->record.end());
   }
   std::map<std::string, int> offsets;
   int total = 0;
+  int gnss_offset = 0;
   for (std::size_t sensor_idx = 0; sensor_idx < sensors.size(); ++sensor_idx) {
     const auto &sensor = sensors[sensor_idx];
     std::visit(
@@ -79,9 +77,19 @@ SimulationSampler::SimulationSampler(
             width = 2;
             entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
           }
-          if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS> ||
-                        std::is_same_v<T,
-                                       omni::hardware::sensors::Accelerometer>)
+          if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS>) {
+            GNSSDevice gnss{static_cast<int>(sensor_idx), gnss_offset,
+                            device.enabled, est::orbit::Matrix6::Zero()};
+            est::orbit::Matrix6 chol;
+            for (int i = 0; i < 6; ++i)
+              for (int j = 0; j < 6; ++j)
+                chol(i, j) = device.noise_cholesky[i][j];
+            gnss.noise = chol * chol.transpose();
+            gnss_devices_.push_back(gnss);
+            gnss_offset += 6;
+            return;
+          } else if constexpr (std::is_same_v<
+                                   T, omni::hardware::sensors::Accelerometer>)
             return;
           else {
             entry.offset = total;
@@ -112,54 +120,97 @@ SimulationSampler::SimulationSampler(
         sensor);
   }
   readings_.resize(total);
-  if (estimator_) {
-    const bool is_augmented =
-        (aug_mekf_ != nullptr || aug_ukf_ != nullptr || aug_srukf_ != nullptr);
-    if (is_augmented) {
-      aug_config_ =
-          aug_mekf_
-              ? aug_mekf_->build_augmented_config(devices_, runtime_.inertia)
-          : aug_ukf_
-              ? aug_ukf_->build_augmented_config(devices_, runtime_.inertia)
-              : aug_srukf_->build_augmented_config(devices_, runtime_.inertia);
-      aug_estimate_ = {estimate_.quaternion, estimate_.rate,
-                       aug_config_.aug_state, estimate_.covariance};
-      if (aug_config_.aug_meta[3] == 1 && runtime_.magnetic_kind != 0 &&
-          !runtime_.igrf && !runtime_.chaos && !runtime_.wmm) {
-        if (runtime_.magnetic_kind == 1) {
-          runtime_.igrf = std::make_unique<omni::environment::IGRF14>();
-        } else if (runtime_.magnetic_kind == 2) {
-          runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(
-              runtime_.magnetic_include_static);
-        } else if (runtime_.magnetic_kind == 3) {
-          runtime_.wmm = std::make_unique<omni::environment::WMM>();
-        }
-      }
+  static const std::set<std::string> orbit_fields = {
+      "estimated_position", "estimated_velocity", "estimated_orbit_covariance"};
+  if (orbit_estimator_) {
+    if (gnss_devices_.empty())
+      throw std::invalid_argument(
+          "an orbit estimator requires at least one GNSS sensor");
+    orbit_estimate_ = orbit_estimator_->prepare();
+    fields.insert(orbit_estimator_->record.begin(),
+                  orbit_estimator_->record.end());
+    const double nan_v = std::numeric_limits<double>::quiet_NaN();
+    if (fields.count("estimated_position"))
+      scratch_["estimated_position"] = Eigen::MatrixXd::Constant(1, 3, nan_v);
+    if (fields.count("estimated_velocity"))
+      scratch_["estimated_velocity"] = Eigen::MatrixXd::Constant(1, 3, nan_v);
+    if (fields.count("estimated_orbit_covariance"))
+      scratch_["estimated_orbit_covariance"] =
+          Eigen::MatrixXd::Constant(1, 36, nan_v);
+  }
+  const std::set<std::string> augmented_names{
+      "estimated_sensor_biases", "estimated_inertia",
+      "estimated_residual_dipole", "estimated_external_torque"};
+  const SampleRows sensor_fields = sensors_.allocate(1);
+  for (const auto &f : fields) {
+    if (f != "obc_mode" && f != "adcs_mode" && f != "adcs_goal" &&
+        f != "goal_attitude" && f != "goal_rate" &&
+        f != "feedforward_torque" && f != "feedforward_attitude" &&
+        f != "feedforward_rate" && f != "reference_torque" &&
+        f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole" &&
+        f != "expected_reading_missing" && !sensor_fields.count(f) &&
+        !orbit_fields.count(f)) {
+      est_fields_.insert(f);
     }
-    std::set<std::string> est_fields;
-    for (const auto &f : fields) {
-      if (f != "obc_mode" && f != "adcs_mode" && f != "adcs_goal" &&
-          f != "goal_attitude" && f != "goal_rate" &&
-          f != "feedforward_torque" && f != "feedforward_attitude" &&
-          f != "feedforward_rate" && f != "reference_torque" &&
-          f != "commanded_wheel_torque" && f != "commanded_magnetic_dipole" &&
-          f != "expected_reading_missing") {
-        est_fields.insert(f);
-      }
+  }
+  // Every estimator the run may switch to: the recorded covariance fits the
+  // largest, and augmented filters must share one augmented layout (their
+  // states share recorded columns).
+  std::vector<const est::AttitudeEstimator *> all;
+  if (estimator)
+    all.push_back(estimator);
+  for (const auto *m : mode_estimators)
+    if (m)
+      all.push_back(m);
+  Eigen::Index p_max = 0;
+  std::optional<est::AugmentedConfig> shared;
+  for (const auto *e : all) {
+    p_max = std::max(p_max, e->covariance.rows());
+    std::optional<est::AugmentedConfig> config;
+    if (const auto *mekf = dynamic_cast<const est::AugmentedAttitudeMEKF *>(e))
+      config = mekf->build_augmented_config(devices_, runtime_.inertia);
+    else if (const auto *ukf = dynamic_cast<const est::AugmentedAttitudeUKF *>(e))
+      config = ukf->build_augmented_config(devices_, runtime_.inertia);
+    else if (const auto *srukf = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(e))
+      config = srukf->build_augmented_config(devices_, runtime_.inertia);
+    if (!config)
+      continue;
+    if (shared && (shared->aug_meta != config->aug_meta ||
+                   shared->sensor_bias_map != config->sensor_bias_map)) {
+      throw std::invalid_argument(
+          "augmented estimators switched at runtime must share one augmented "
+          "layout (the same estimated blocks and sensor biases)");
     }
-    auto diagnostics =
-        is_augmented
-            ? est::AugmentedAttitudeMEKF::allocate_samples(
-                  1, est_fields, aug_config_.aug_meta[0],
-                  aug_estimate_.covariance.size())
-        : ekf_ ? est::AttitudeEKF::allocate_samples(1, est_fields)
-        : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, est_fields)
-        : batched_ukf_
-            ? est::AttitudeBatchedUKF::allocate_samples(1, est_fields)
-        : srukf_
-            ? est::AttitudeSequentialSRUKF::allocate_samples(1, est_fields)
-            : est::AttitudeMEKF::allocate_samples(1, est_fields);
-    scratch_.insert(diagnostics.begin(), diagnostics.end());
+    shared = config;
+  }
+  any_augmented_ = shared.has_value();
+  if (!all.empty() || !est_fields_.empty()) {
+    // Widths: those of a six-state filter, then the widest covariance and
+    // the shared augmented blocks.
+    std::set<std::string> plain_fields;
+    for (const auto &f : est_fields_)
+      if (!any_augmented_ || !augmented_names.count(f))
+        plain_fields.insert(f);
+    for (const auto &[name, values] :
+         est::AttitudeMEKF::allocate_samples(1, plain_fields))
+      output_widths_[name] = values.cols();
+    if (est_fields_.count("estimated_covariance"))
+      output_widths_["estimated_covariance"] = std::max<Eigen::Index>(p_max, 6) *
+                                               std::max<Eigen::Index>(p_max, 6);
+    if (shared) {
+      const auto &meta = shared->aug_meta;
+      const std::map<std::string, Eigen::Index> widths{
+          {"estimated_sensor_biases", meta[0]},
+          {"estimated_inertia", 6},
+          {"estimated_residual_dipole", 3},
+          {"estimated_external_torque", 3}};
+      for (const auto &[name, width] : widths)
+        if (est_fields_.count(name))
+          output_widths_[name] = width;
+    }
+    for (const auto &[name, width] : output_widths_)
+      scratch_[name] = Eigen::MatrixXd::Constant(
+          1, width, std::numeric_limits<double>::quiet_NaN());
     if (fields.count("expected_reading_missing")) {
       for (const auto &device : devices_) {
         if (device.code == 4 || device.code == 5)
@@ -170,6 +221,47 @@ SimulationSampler::SimulationSampler(
           std::numeric_limits<double>::quiet_NaN());
     }
   }
+  if (estimator)
+    switch_estimator(estimator, true);
+}
+void SimulationSampler::ensure_magnetic_model() {
+  if (runtime_.magnetic_kind == 0 || runtime_.igrf || runtime_.chaos ||
+      runtime_.wmm)
+    return;
+  if (runtime_.magnetic_kind == 1) {
+    runtime_.igrf = std::make_unique<omni::environment::IGRF14>();
+  } else if (runtime_.magnetic_kind == 2) {
+    runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(
+        runtime_.magnetic_include_static);
+  } else if (runtime_.magnetic_kind == 3) {
+    runtime_.wmm = std::make_unique<omni::environment::WMM>();
+  }
+}
+void SimulationSampler::allocate_estimator_fields() {
+  // The active estimator writes its own widths; record() pads them to the
+  // recorded widths with NaN.
+  for (const auto &[name, width] : output_widths_)
+    scratch_.erase(name);
+  const bool is_augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
+  std::set<std::string> fields;
+  for (const auto &[name, width] : output_widths_) {
+    if (is_augmented || !any_augmented_ ||
+        !(name == "estimated_sensor_biases" || name == "estimated_inertia" ||
+          name == "estimated_residual_dipole" ||
+          name == "estimated_external_torque"))
+      fields.insert(name);
+  }
+  auto diagnostics =
+      is_augmented
+          ? est::AugmentedAttitudeMEKF::allocate_samples(
+                1, fields, aug_config_.aug_meta[0],
+                aug_estimate_.covariance.size())
+      : ekf_ ? est::AttitudeEKF::allocate_samples(1, fields)
+      : ukf_ ? est::AttitudeSequentialUKF::allocate_samples(1, fields)
+      : batched_ukf_ ? est::AttitudeBatchedUKF::allocate_samples(1, fields)
+      : srukf_ ? est::AttitudeSequentialSRUKF::allocate_samples(1, fields)
+               : est::AttitudeMEKF::allocate_samples(1, fields);
+  scratch_.insert(diagnostics.begin(), diagnostics.end());
 }
 void SimulationSampler::count_missing_expected_readings(
     const Eigen::Vector3d &pos, const Eigen::Vector3d &sun) {
@@ -205,7 +297,7 @@ void SimulationSampler::count_missing_expected_readings(
       sun_checked = true;
       sunlit = runtime_.ephemeris &&
                std::get<0>(omni::environment::eclipse_state(
-                   pos, sun + pos, runtime_.radius, 696340000.)) > 0;
+                   pos, sun + pos, runtime_.radius, omni::environment::kSunRadiusM)) > 0;
     }
     const Eigen::Vector3d direction = device.code == 4 ? sun : -pos;
     const bool expected = kernels::fine_direction_expected(
@@ -225,9 +317,16 @@ void SimulationSampler::count_missing_expected_readings(
   }
 }
 void SimulationSampler::allocate(Eigen::Index rows) {
-  for (const auto &[name, values] : scratch_)
+  for (const auto &[name, values] : scratch_) {
+    const auto width = output_widths_.find(name);
     output[name] = Eigen::MatrixXd::Constant(
-        rows, values.cols(), std::numeric_limits<double>::quiet_NaN());
+        rows, width != output_widths_.end() ? width->second : values.cols(),
+        std::numeric_limits<double>::quiet_NaN());
+  }
+  for (const auto &[name, width] : output_widths_)
+    if (!output.count(name))
+      output[name] = Eigen::MatrixXd::Constant(
+          rows, width, std::numeric_limits<double>::quiet_NaN());
 }
 void SimulationSampler::sample(const Vector &state, double time,
                                std::uint64_t tick) {
@@ -243,9 +342,15 @@ void SimulationSampler::sample(const Vector &state, double time,
             .transpose();
     offset += reading.width;
   }
-  if (!estimator_)
+  if (orbit_estimator_)
+    update_orbit(time);
+  if (!estimator_) {
+    // A mode without an estimator still advances the clock, so the next
+    // estimator predicts over one sensor interval, as in Python.
+    previous_time_ = time;
     return;
-  const Eigen::Vector3d pos = state.segment<3>(7);
+  }
+  const Eigen::Vector3d pos = orbit_reference(state).head<3>();
   const double jd = epoch_ + time / 86400.0;
   Eigen::Vector3d field = Eigen::Vector3d::Constant(
                       std::numeric_limits<double>::quiet_NaN()),
@@ -260,6 +365,16 @@ void SimulationSampler::sample(const Vector &state, double time,
     sun = 1000.0 * runtime_.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(jd)) -
           pos;
+  // The no-reading update of the sequential UKF and SRUKF uses a silent fine
+  // Sun sensor only while the Sun is not eclipsed: the condition under which
+  // SensorSampler samples the Sun sensors.
+  const bool no_reading_update =
+      (ukf_ && ukf_->fine_sensor_no_reading_update) ||
+      (srukf_ && srukf_->fine_sensor_no_reading_update);
+  bool sun_lit = false;
+  if (no_reading_update && runtime_.ephemeris)
+    sun_lit = std::get<0>(omni::environment::eclipse_state(
+                  pos, sun + pos, runtime_.radius, omni::environment::kSunRadiusM)) > 0;
   for (auto &device : devices_) {
     if (device.code == 1)
       device.reference = field;
@@ -322,7 +437,8 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
-          ukf_->kappa, ukf_->fine_sensor_underweighting);
+          ukf_->kappa, ukf_->fine_sensor_underweighting, no_reading_update,
+          sun_lit);
     else if (batched_ukf_)
       est::AttitudeBatchedUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
@@ -332,8 +448,44 @@ void SimulationSampler::sample(const Vector &state, double time,
       est::AttitudeSequentialSRUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
-          srukf_->kappa, srukf_->fine_sensor_underweighting);
-    else
+          srukf_->kappa, srukf_->fine_sensor_underweighting, no_reading_update,
+          sun_lit);
+    else if (quest_ || triad_ || request_) {
+      // One weight per ADCS sensor (validated in switch_estimator); empty
+      // weights count as 1.0 for every sensor.
+      const Eigen::VectorXd det_weights =
+          (quest_ && quest_->weights.has_value())       ? *quest_->weights
+          : (request_ && request_->weights.has_value()) ? *request_->weights
+                                                        : Eigen::VectorXd();
+      if (request_)
+        est::step_request(estimate_.quaternion, estimate_.rate,
+                          estimate_.covariance, request_memory_, request_->rho,
+                          time - previous_time_, readings_, devices_, field,
+                          sun, -pos, det_weights);
+      else
+        est::step_determination(quest_ ? 9 : 10, estimate_.quaternion,
+                                estimate_.rate, estimate_.covariance,
+                                readings_, devices_, field, sun, -pos,
+                                det_weights);
+      if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
+        it->second.row(0) = estimate_.quaternion.transpose();
+      if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
+        it->second.row(0) = estimate_.rate.transpose();
+      if (auto it = scratch_.find("estimated_covariance"); it != scratch_.end())
+        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(
+            estimate_.covariance.data(), estimate_.covariance.size());
+      if (auto it = scratch_.find("estimated_attitude_covariance");
+          it != scratch_.end()) {
+        const Eigen::Matrix3d p_att = estimate_.covariance.topLeftCorner<3, 3>();
+        it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(p_att.data(), 9);
+      }
+      if (auto it = scratch_.find("estimated_rate_covariance");
+          it != scratch_.end()) {
+        const Eigen::Matrix3d p_rate = estimate_.covariance.block<3, 3>(3, 3);
+        it->second.row(0) =
+            Eigen::Map<const Eigen::RowVectorXd>(p_rate.data(), 9);
+      }
+    } else
       est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                        time - previous_time_, state, readings_,
                                        devices_, scratch_, 0);
@@ -344,10 +496,166 @@ void SimulationSampler::sample(const Vector &state, double time,
     count_missing_expected_readings(pos, sun);
   previous_time_ = time;
 }
-void SimulationSampler::record(Eigen::Index row) {
-  for (const auto &[name, values] : scratch_)
-    output.at(name).row(row) = values.row(0);
+void SimulationSampler::update_orbit(double time) {
+  std::vector<est::orbit::OrbitMeasurement> measurements;
+  measurements.reserve(gnss_devices_.size());
+  const auto gnss_field = scratch_.find("gnss_reading");
+  for (const auto &device : gnss_devices_) {
+    est::orbit::OrbitMeasurement m{
+        est::orbit::Vector6::Constant(std::numeric_limits<double>::quiet_NaN()),
+        device.noise};
+    if (device.enabled && gnss_field != scratch_.end())
+      m.value = gnss_field->second.row(0)
+                    .segment(device.offset, 6)
+                    .transpose();
+    measurements.push_back(m);
+  }
+  const double dt = orbit_estimate_.predicted ? time - orbit_previous_time_ : 0.0;
+  est::orbit::orbit_update(orbit_estimator_->kind(), orbit_estimate_,
+                           orbit_estimator_->process_noise,
+                           orbit_estimator_->gravity_degree,
+                           orbit_estimator_->ecef_axes(), dt, measurements,
+                           epoch_ + time / 86400.0);
+  orbit_previous_time_ = time;
+  if (!orbit_estimate_.valid)
+    return;
+  if (auto it = scratch_.find("estimated_position"); it != scratch_.end())
+    it->second.row(0) = orbit_estimate_.position.transpose();
+  if (auto it = scratch_.find("estimated_velocity"); it != scratch_.end())
+    it->second.row(0) = orbit_estimate_.velocity.transpose();
+  if (auto it = scratch_.find("estimated_orbit_covariance"); it != scratch_.end())
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j)
+        it->second(0, 6 * i + j) = orbit_estimate_.covariance(i, j);
 }
+Eigen::Matrix<double, 6, 1>
+SimulationSampler::orbit_reference(const Vector &state) const {
+  if (orbit_estimator_ && use_estimated_orbit_ && orbit_estimate_.valid)
+    return orbit_estimate_.state();
+  return state.segment<6>(7);
+}
+Vector SimulationSampler::goal_state(const Vector &state) const {
+  Vector out = state;
+  out.segment<6>(7) = orbit_reference(state);
+  return out;
+}
+void SimulationSampler::record(Eigen::Index row) {
+  // A narrower active estimator (a smaller covariance) fills the first
+  // columns; the rest stay NaN.
+  for (const auto &[name, values] : scratch_) {
+    auto &out = output.at(name);
+    out.row(row).head(values.cols()) = values.row(0);
+    if (out.cols() > values.cols())
+      out.row(row).tail(out.cols() - values.cols()).setConstant(
+          std::numeric_limits<double>::quiet_NaN());
+  }
+}
+void SimulationSampler::validate_estimator(
+    const est::AttitudeEstimator *candidate) const {
+  const auto *quest = dynamic_cast<const est::AttitudeQUEST *>(candidate);
+  const auto *request = dynamic_cast<const est::AttitudeREQUEST *>(candidate);
+  const std::optional<Eigen::VectorXd> *held =
+      quest ? &quest->weights : request ? &request->weights : nullptr;
+  if (held && held->has_value() &&
+      static_cast<std::size_t>((*held)->size()) != sensor_count_) {
+    throw std::invalid_argument(
+        std::string(quest ? "AttitudeQUEST" : "AttitudeREQUEST") +
+        " weights in a simulation need one weight per ADCS sensor (" +
+        std::to_string(sensor_count_) + "), got " +
+        std::to_string((*held)->size()));
+  }
+}
+
+void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estimator,
+                                         bool reset) {
+  // The first estimator loaded takes its own prior. Later switches carry
+  // the live estimate; the attitude and rate are held through modes without
+  // an estimator.
+  const bool first_load = !loaded_;
+  const bool source_none = (estimator_ == nullptr);
+  const bool source_determination =
+      quest_ != nullptr || triad_ != nullptr || request_ != nullptr;
+  // The live estimate of the previous estimator, in the carrier format.
+  const bool source_augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
+  const bool source_full = ekf_;
+  const est::AugmentedConfig source_config = aug_config_;
+  est::AugmentedState source{
+      estimate_.quaternion, estimate_.rate,
+      source_augmented ? aug_estimate_.aug_state : Eigen::VectorXd(),
+      estimate_.covariance};
+  estimator_ = new_estimator;
+  if (!estimator_) {
+    ekf_ = false;
+    ukf_ = nullptr;
+    batched_ukf_ = nullptr;
+    srukf_ = nullptr;
+    aug_mekf_ = nullptr;
+    aug_ukf_ = nullptr;
+    aug_srukf_ = nullptr;
+    quest_ = nullptr;
+    triad_ = nullptr;
+    request_ = nullptr;
+    return;
+  }
+  validate_estimator(estimator_);
+  ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
+  ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);
+  batched_ukf_ = dynamic_cast<const est::AttitudeBatchedUKF *>(estimator_);
+  srukf_ = dynamic_cast<const est::AttitudeSequentialSRUKF *>(estimator_);
+  aug_mekf_ = dynamic_cast<const est::AugmentedAttitudeMEKF *>(estimator_);
+  aug_ukf_ = dynamic_cast<const est::AugmentedAttitudeUKF *>(estimator_);
+  aug_srukf_ = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(estimator_);
+  quest_ = dynamic_cast<const est::AttitudeQUEST *>(estimator_);
+  triad_ = dynamic_cast<const est::AttitudeTRIAD *>(estimator_);
+  request_ = dynamic_cast<const est::AttitudeREQUEST *>(estimator_);
+  // A REQUEST memory starts empty whenever an estimator is loaded.
+  request_memory_.setZero();
+  if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ && !aug_ukf_ &&
+      !aug_srukf_ && !quest_ && !triad_ && !request_ &&
+      !dynamic_cast<const est::AttitudeMEKF *>(estimator_)) {
+    throw std::invalid_argument("unsupported native attitude estimator");
+  }
+  const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
+  const est::State prior = estimator_->prepare();
+  est::AugmentedState target{prior.quaternion, prior.rate, Eigen::VectorXd(),
+                             prior.covariance};
+  if (augmented) {
+    aug_config_ =
+        aug_mekf_ ? aug_mekf_->build_augmented_config(devices_, runtime_.inertia)
+        : aug_ukf_ ? aug_ukf_->build_augmented_config(devices_, runtime_.inertia)
+                   : aug_srukf_->build_augmented_config(devices_, runtime_.inertia);
+    target.aug_state = aug_config_.aug_state;
+    if (aug_config_.aug_meta[3] == 1)
+      ensure_magnetic_model();
+  }
+  if (!first_load && !reset) {
+    if (source_none || quest_ || triad_ || request_) {
+      // After a mode without an estimator the held attitude and rate carry
+      // and the covariance is the prior. A determination (QUEST, TRIAD or
+      // REQUEST) takes the attitude and rate only: it writes its own
+      // attitude covariance every tick.
+      est::set_held_mean(target, ekf_, source.quaternion, source.rate);
+    } else {
+      // A determination knows no rate covariance (its rate block is a
+      // placeholder), so that block keeps the new estimator's prior.
+      if (source_determination && source.covariance.rows() >= 6) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        source.covariance.middleRows(3, 3).setConstant(nan);
+        source.covariance.middleCols(3, 3).setConstant(nan);
+      }
+      // The live estimate carries over through named blocks.
+      est::carry_estimate(source, source_full,
+                          source_augmented ? &source_config : nullptr, target,
+                          ekf_, augmented ? &aug_config_ : nullptr);
+    }
+  }
+  loaded_ = true;
+  estimate_ = {target.quaternion, target.rate, target.covariance};
+  aug_estimate_ = target;
+  if (!output_widths_.empty())
+    allocate_estimator_fields();
+}
+
 void SimulationSampler::set_sensor_enabled(const std::vector<bool> &enabled) {
   sensors_.set_enabled(enabled);
   for (auto &device : devices_) {
@@ -355,6 +663,10 @@ void SimulationSampler::set_sensor_enabled(const std::vector<bool> &enabled) {
         static_cast<std::size_t>(device.sensor_index) < enabled.size()) {
       device.enabled = enabled[device.sensor_index];
     }
+  }
+  for (auto &device : gnss_devices_) {
+    if (static_cast<std::size_t>(device.sensor_index) < enabled.size())
+      device.enabled = enabled[device.sensor_index];
   }
 }
 } // namespace omni::propagation

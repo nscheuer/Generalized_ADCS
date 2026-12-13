@@ -26,6 +26,11 @@ from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.noise.noise import add_gaussian_noise
 
 
+# Spherical Earth of the limb rule: the WGS 84 semi-major axis, the same radius as
+# ``Earth().reference_radius``. It is deliberately not the gravity-field reference
+# radius (6378136.3 m of EGM2008), which only scales the zonal coefficients.
+EARTH_LIMB_RADIUS_M = 6378137.0
+
 @njit(cache=True, nogil=True)
 def vector_measurement(
     vector: np.ndarray,
@@ -149,6 +154,42 @@ def gnss_measurement(
             else result + noise_cholesky @ noise_draw
         )
     return result
+
+
+@njit(cache=True, nogil=True)
+def star_tracker_sun_excluded(
+    direction: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    fov_half_angle: float,
+) -> bool:
+    """True while ``direction`` lies inside the forward exclusion cone."""
+    v = rotate_inertial_to_sensor(direction, attitude, orientation, misalignment)
+    return v[2] > 0.0 and np.arctan2(np.hypot(v[0], v[1]), v[2]) < fov_half_angle
+
+
+@njit(cache=True, nogil=True)
+def star_tracker_earth_excluded(
+    earth: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    earth_limb_margin: float,
+) -> bool:
+    """True while the boresight is within the margin of Earth's apparent disk.
+
+    ``earth`` is the spacecraft-to-Earth-center vector in metres. A range that
+    is nonfinite or at or below the spherical radius always excludes.
+    """
+    distance = np.sqrt(np.dot(earth, earth))
+    if not np.isfinite(distance) or distance <= EARTH_LIMB_RADIUS_M:
+        return True
+    v = rotate_inertial_to_sensor(earth, attitude, orientation, misalignment)
+    separation = np.arctan2(np.hypot(v[0], v[1]), v[2])
+    radius = np.arcsin(EARTH_LIMB_RADIUS_M / distance)
+    # Include a tangent ray despite roundoff after mounting rotations.
+    return separation <= radius + earth_limb_margin + 1e-14
 
 
 @njit(cache=True, nogil=True)

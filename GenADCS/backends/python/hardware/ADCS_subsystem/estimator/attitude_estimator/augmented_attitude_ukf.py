@@ -31,10 +31,10 @@ from .augmented_attitude_mekf import (
     _to_inertia_vec6,
     _to_psd_vector,
 )
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 
 
-class _AugmentedUKFBase(AttitudeEstimator):
+class _AugmentedUKFBase(AttitudeFilter):
     """Shared configuration and validation for augmented UKF and SRUKF estimators.
 
     The state layout and the meaning of each argument match
@@ -104,7 +104,7 @@ class _AugmentedUKFBase(AttitudeEstimator):
     """
 
     COVARIANCE_SIZE = None
-    DIAGNOSTIC_FIELDS = AttitudeEstimator.DIAGNOSTIC_FIELDS | frozenset(
+    DIAGNOSTIC_FIELDS = AttitudeFilter.DIAGNOSTIC_FIELDS | frozenset(
         (
             "estimated_sensor_biases",
             "estimated_inertia",

@@ -1,5 +1,7 @@
 """Small numeric dispatch boundary shared by the compiled propagators."""
 
+from typing import NamedTuple
+
 import numpy as np
 from numba import njit
 
@@ -8,14 +10,24 @@ from .attitude_estimator import (
     AttitudeEKF,
     AttitudeEstimator,
     AttitudeMEKF,
+    AttitudeQUEST,
+    AttitudeREQUEST,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
+    AttitudeTRIAD,
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
 )
 from .attitude_estimator.attitude_batched_ukf import step as batched_ukf_step
+from .attitude_estimator.attitude_determination import (
+    REQUEST_MEMORY_SIZE,
+    determination_sensor_weights,
+    step_determination,
+    step_request,
+)
 from .attitude_estimator.attitude_ekf import step as ekf_step
+from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
 from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
@@ -24,13 +36,27 @@ from .attitude_estimator.augmented_attitude_mekf import step_augmented
 from .attitude_estimator.augmented_attitude_srukf import step_augmented_srukf
 from .attitude_estimator.augmented_attitude_ukf import step_augmented_ukf
 
+# Compiled estimator kind opcodes, mirroring the controller kind constants.
+EST_NONE = 0
+EST_MEKF = 1
+EST_EKF = 2
+EST_UKF = 3
+EST_SRUKF = 4
+EST_BATCHED_UKF = 5
+EST_AUGMENTED_MEKF = 6
+EST_AUGMENTED_UKF = 7
+EST_AUGMENTED_SRUKF = 8
+EST_QUEST = 9
+EST_TRIAD = 10
+EST_REQUEST = 11
+
 
 def prepare_estimator(
     estimator: AttitudeEstimator | None,
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if estimator is None:
         return (
-            0,
+            EST_NONE,
             np.array([1.0, 0.0, 0.0, 0.0]),
             np.zeros(3),
             np.zeros((6, 6)),
@@ -52,7 +78,408 @@ def prepare_estimator(
         return (7, *estimator.prepare())
     if isinstance(estimator, AugmentedAttitudeSRUKF):
         return (8, *estimator.prepare())
+    if isinstance(estimator, AttitudeQUEST):
+        return (EST_QUEST, *estimator.prepare())
+    if isinstance(estimator, AttitudeTRIAD):
+        return (EST_TRIAD, *estimator.prepare())
+    if isinstance(estimator, AttitudeREQUEST):
+        return (EST_REQUEST, *estimator.prepare())
     raise TypeError(f"unsupported estimator: {type(estimator).__name__}")
+
+
+class EstimatorRuntime(NamedTuple):
+    """Flat numeric representation of the estimators switchable at runtime.
+
+    Row ``e`` is one estimator. Its covariance is ``p_dims[e]`` square and
+    sits row-major in the first ``p_dims[e]**2`` entries of
+    ``covariances[e]``; its augmented state is the first ``aug_lens[e]``
+    entries of ``aug_states[e]``. Row 0 is "no estimator".
+    """
+
+    kinds: np.ndarray
+    quaternions: np.ndarray
+    rates: np.ndarray
+    covariances: np.ndarray
+    p_dims: np.ndarray
+    psds: np.ndarray
+    ukf_params: np.ndarray
+    weights: np.ndarray
+    aug_states: np.ndarray
+    aug_lens: np.ndarray
+    aug_psds: np.ndarray
+    aug_metas: np.ndarray
+    bias_maps: np.ndarray
+    nom_inertias: np.ndarray
+
+
+class EstimatorLive(NamedTuple):
+    """Live state of the active estimator, sized for the largest table row."""
+
+    q: np.ndarray
+    w: np.ndarray
+    p: np.ndarray  # covariance, row-major in the first n**2 entries
+    aug: np.ndarray  # augmented state, first aug_len entries
+    psd: np.ndarray  # 3x3 angular acceleration PSD
+    mem: np.ndarray  # REQUEST memory [m, n, B, F, U, G, N, X]
+
+
+def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
+    """``[alpha, beta, kappa, underweighting, no_reading]`` for one entry.
+
+    An ``AttitudeREQUEST`` entry holds ``[rho, 0, 0, 0, 0]``.
+    """
+    if isinstance(estimator, AttitudeREQUEST):
+        return np.array([estimator.rho, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    if isinstance(estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF)):
+        return np.append(
+            estimator.ukf_params,
+            [
+                1.0 if estimator.fine_sensor_underweighting else 0.0,
+                1.0 if estimator.fine_sensor_no_reading_update else 0.0,
+            ],
+        )
+    if isinstance(
+        estimator,
+        (AttitudeBatchedUKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
+    ):
+        return np.append(estimator.ukf_params, [0.0, 0.0])
+    return np.array([1.0, 2.0, 0.0, 0.0, 0.0], dtype=np.float64)
+
+
+def _entry_determination_weights(
+    estimator: AttitudeEstimator | None, sensor_count: int
+) -> np.ndarray:
+    """Per-sensor determination weights for one table entry.
+
+    One weight per ADCS sensor, in sensor-list order: an ``AttitudeQUEST``
+    built with ``weights`` must give exactly one per sensor; every other
+    entry uses 1.0.
+    """
+    return determination_sensor_weights(estimator, sensor_count)
+
+
+class EstimatorTable:
+    """Registry that flattens ``AttitudeEstimator`` objects into Numba tables.
+
+    Each entry keeps its own covariance size (6x6 for the six-state filters
+    and the determinations, 7x7 for the EKF, larger for augmented states), so
+    plain and augmented estimators can share one table. A running simulation
+    switches estimators when the ADCS state machine changes mode by carrying
+    the live estimate into the new entry through named blocks (see
+    :func:`switch_estimator`).
+
+    ``sensors`` are the ADCS sensors: each row holds the per-sensor weights a
+    QUEST determination applies in the loop, and augmented rows name their
+    sensor bias blocks from them. ``inertia`` is the satellite inertia an
+    augmented filter falls back on. Augmented estimators in one table must
+    share one augmented layout, because their states are recorded in shared
+    result columns. Registering the same object twice returns its first index.
+    """
+
+    def __init__(
+        self,
+        sensors: tuple[object, ...] | list[object] | None = None,
+        inertia: np.ndarray | None = None,
+        sensor_count: int | None = None,
+    ) -> None:
+        self.sensors: list[object] = list(sensors) if sensors is not None else []
+        self.sensor_count: int = (
+            len(self.sensors) if sensor_count is None else int(sensor_count)
+        )
+        if sensors is not None and sensor_count is not None and sensor_count != len(self.sensors):
+            raise ValueError("sensor_count must equal the number of sensors")
+        self.inertia = None if inertia is None else np.asarray(inertia, dtype=np.float64)
+        self.kinds: list[int] = [EST_NONE]
+        self.quaternions: list[np.ndarray] = [np.array([1.0, 0.0, 0.0, 0.0])]
+        self.rates: list[np.ndarray] = [np.zeros(3)]
+        self.covariances: list[np.ndarray] = [np.zeros((6, 6))]
+        self.psds: list[np.ndarray] = [np.zeros((3, 3))]
+        self.ukf_params: list[np.ndarray] = [
+            np.array([1.0, 2.0, 0.0, 0.0, 0.0])
+        ]
+        self.weights: list[np.ndarray] = [
+            _entry_determination_weights(None, self.sensor_count)
+        ]
+        self.objects: list[AttitudeEstimator | None] = [None]
+        empty = prepare_augmented_estimator(None, self._sensor_list())
+        self.augmented: list[tuple[np.ndarray, ...]] = [empty]
+
+    def _sensor_list(self) -> list[object]:
+        # Without sensor objects, placeholders stand for sensors without
+        # estimated biases.
+        return self.sensors if self.sensors else [None] * self.sensor_count
+
+    def register(self, estimator: AttitudeEstimator | None) -> int:
+        if estimator is None:
+            return 0
+        if not isinstance(estimator, AttitudeEstimator):
+            raise TypeError(f"unsupported estimator: {type(estimator).__name__}")
+        for idx, known in enumerate(self.objects):
+            if known is estimator:
+                return idx
+        kind, q, w, p, psd = prepare_estimator(estimator)
+        weights = _entry_determination_weights(estimator, self.sensor_count)
+        augmented = prepare_augmented_estimator(
+            estimator, self._sensor_list(), self.inertia
+        )
+        if kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF):
+            meta, bias_map = augmented[2], augmented[3]
+            for other_kind, other in zip(self.kinds, self.augmented):
+                if other_kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF):
+                    if not (
+                        np.array_equal(other[2], meta)
+                        and np.array_equal(other[3], bias_map)
+                    ):
+                        raise ValueError(
+                            "augmented estimators switched at runtime must share one "
+                            "augmented layout (the same estimated blocks and sensor biases)"
+                        )
+        idx = len(self.kinds)
+        self.kinds.append(kind)
+        self.quaternions.append(np.ascontiguousarray(q))
+        self.rates.append(np.ascontiguousarray(w))
+        self.covariances.append(np.ascontiguousarray(p))
+        self.psds.append(np.ascontiguousarray(psd))
+        self.ukf_params.append(_entry_ukf_params(estimator))
+        self.weights.append(weights)
+        self.augmented.append(augmented)
+        self.objects.append(estimator)
+        return idx
+
+    @property
+    def max_covariance_size(self) -> int:
+        """Largest covariance size of the table (6 with no estimator)."""
+        return max(p.shape[0] for p in self.covariances)
+
+    @property
+    def max_augmented_size(self) -> int:
+        """Largest augmented state length of the table."""
+        return max(a[0].size for a in self.augmented)
+
+    def augmented_meta(self) -> np.ndarray | None:
+        """The shared augmented layout ``aug_meta``, or None without augmented rows."""
+        for kind, augmented in zip(self.kinds, self.augmented):
+            if kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF):
+                return augmented[2]
+        return None
+
+    def to_runtime(self) -> EstimatorRuntime:
+        n = len(self.kinds)
+        p_max = self.max_covariance_size
+        a_max = self.max_augmented_size
+        covariances = np.zeros((n, p_max * p_max))
+        p_dims = np.empty(n, dtype=np.int64)
+        aug_states = np.zeros((n, a_max))
+        aug_psds = np.zeros((n, a_max))
+        aug_lens = np.empty(n, dtype=np.int64)
+        aug_metas = np.empty((n, 8), dtype=np.int64)
+        bias_maps = np.empty((n, self.sensor_count, 2), dtype=np.int64)
+        nom_inertias = np.empty((n, 3, 3))
+        for e in range(n):
+            dim = self.covariances[e].shape[0]
+            covariances[e, : dim * dim] = self.covariances[e].ravel()
+            p_dims[e] = dim
+            state, psd, meta, bias_map, nominal = self.augmented[e]
+            aug_states[e, : state.size] = state
+            aug_psds[e, : psd.size] = psd
+            aug_lens[e] = state.size
+            aug_metas[e] = meta
+            bias_maps[e] = np.asarray(bias_map, dtype=np.int64).reshape(self.sensor_count, 2)
+            nom_inertias[e] = nominal
+        return EstimatorRuntime(
+            kinds=np.asarray(self.kinds, dtype=np.int64),
+            quaternions=np.ascontiguousarray(np.vstack(self.quaternions)),
+            rates=np.ascontiguousarray(np.vstack(self.rates)),
+            covariances=covariances,
+            p_dims=p_dims,
+            psds=np.ascontiguousarray(np.stack(self.psds)),
+            ukf_params=np.ascontiguousarray(np.vstack(self.ukf_params)),
+            weights=np.ascontiguousarray(np.vstack(self.weights)),
+            aug_states=aug_states,
+            aug_lens=aug_lens,
+            aug_psds=aug_psds,
+            aug_metas=aug_metas,
+            bias_maps=bias_maps,
+            nom_inertias=nom_inertias,
+        )
+
+    def allocate_live(self) -> EstimatorLive:
+        """Live state buffers for the largest row (loaded by the first switch)."""
+        p_max = self.max_covariance_size
+        return EstimatorLive(
+            q=np.array([1.0, 0.0, 0.0, 0.0]),
+            w=np.zeros(3),
+            p=np.zeros(p_max * p_max),
+            aug=np.zeros(self.max_augmented_size),
+            psd=np.zeros((3, 3)),
+            mem=np.zeros(REQUEST_MEMORY_SIZE),
+        )
+
+    def record_layout(self) -> tuple[int, int]:
+        """``(cov_start, cov_width)`` of ``estimated_covariance`` in a recorded row.
+
+        A table whose estimators are all six-state keeps the 6x6 covariance in
+        columns 7:43. Otherwise the covariance follows the augmented state at
+        ``96 + max_augmented_size`` with ``max_covariance_size**2`` columns;
+        a smaller covariance fills the first ``n**2`` (row-major) and leaves
+        NaN after them.
+        """
+        p_max = self.max_covariance_size
+        if p_max == 6:
+            return 7, 36
+        return 96 + self.max_augmented_size, p_max * p_max
+
+
+def build_estimator_table(adcs, inertia: np.ndarray | None = None) -> tuple[EstimatorTable, int]:
+    """Table of the subsystem estimator and every mode estimator of ``adcs``.
+
+    Returns ``(table, index of the subsystem estimator)``. Mode estimators are
+    registered in mode order, as ``prepare_adcs_sm`` does.
+    """
+    table = EstimatorTable(sensors=tuple(adcs.sensors), inertia=inertia)
+    inherit = table.register(adcs.estimator)
+    machine = getattr(adcs, "state_machine", None)
+    if machine is not None:
+        for mode in machine.modes:
+            if mode.estimator is not None and isinstance(mode.estimator, AttitudeEstimator):
+                table.register(mode.estimator)
+    return table, inherit
+
+
+def new_estimator_work() -> np.ndarray:
+    """Switch bookkeeping for :func:`switch_estimator`, before any load."""
+    return np.array([-1, -1, 0], dtype=np.int64)
+
+
+@njit(cache=True, nogil=True)
+def live_covariance(est_rt: EstimatorRuntime, live: EstimatorLive, idx: int) -> np.ndarray:
+    """A contiguous ``n x n`` copy of the live covariance of table row ``idx``."""
+    n = est_rt.p_dims[idx]
+    return live.p[: n * n].copy().reshape((n, n))
+
+
+@njit(cache=True, nogil=True)
+def live_augmented(est_rt: EstimatorRuntime, live: EstimatorLive, idx: int) -> np.ndarray:
+    """A copy of the live augmented state of table row ``idx``."""
+    return live.aug[: est_rt.aug_lens[idx]].copy()
+
+
+@njit(cache=True, nogil=True)
+def live_trace(est_rt: EstimatorRuntime, live: EstimatorLive, est_work: np.ndarray) -> float:
+    """Trace of the live covariance, NaN with no estimator loaded."""
+    idx = est_work[0]
+    if idx < 0 or est_rt.kinds[idx] == EST_NONE:
+        return np.nan
+    n = est_rt.p_dims[idx]
+    total = 0.0
+    for i in range(n):
+        total += live.p[i * n + i]
+    return total
+
+
+@njit(cache=True, nogil=True)
+def switch_estimator(
+    est_idx: int,
+    mode: int,
+    reset: bool,
+    est_work: np.ndarray,
+    est_rt: EstimatorRuntime,
+    live: EstimatorLive,
+) -> int:
+    """Make table row ``est_idx`` the live estimator and return its kind.
+
+    ``est_work`` is ``[loaded row (-1 none yet), mode of the last call, 1 once
+    an estimator has been loaded]`` (see :func:`new_estimator_work`).
+    Nothing happens while the row stays the same, unless ``mode`` changed
+    and ``reset`` is set. On the first load or a reset the new row starts
+    from its prior (quaternion, rate, covariance, augmented state).
+    Otherwise the live estimate of the previous row is carried into the
+    prior through named blocks (:func:`carry_estimate_arrays`): blocks both
+    share carry with their cross-covariance, blocks only the new row has
+    keep its prior, the rest are dropped, and the EKF's quaternion
+    covariance converts at the mean. A block whose covariance is not finite
+    (a QUEST or TRIAD attitude without a solution) keeps the prior
+    covariance, and so does the rate block when leaving QUEST or TRIAD,
+    which know no rate covariance.
+
+    A row without an estimator holds the live attitude and rate. The next
+    estimator starts from them with its prior covariance, and so does a
+    QUEST, TRIAD or REQUEST row, which writes its own attitude covariance
+    each tick. REQUEST counts as QUEST on leaving it, and its memory starts
+    empty whenever its row is loaded.
+    """
+    previous = est_work[0]
+    mode_changed = mode != est_work[1]
+    est_work[1] = mode
+    if est_idx == previous and not (mode_changed and reset):
+        return est_rt.kinds[est_idx]
+    kind = est_rt.kinds[est_idx]
+    if kind == EST_NONE:
+        est_work[0] = est_idx
+        return kind
+    keep = not reset and est_work[2] != 0
+    held = keep and (
+        previous < 0
+        or est_rt.kinds[previous] == EST_NONE
+        or kind == EST_QUEST
+        or kind == EST_TRIAD
+        or kind == EST_REQUEST
+    )
+    carry = keep and not held
+    # The new row's prior, then the carried estimate on top of it.
+    n = est_rt.p_dims[est_idx]
+    a_len = est_rt.aug_lens[est_idx]
+    q = est_rt.quaternions[est_idx].copy()
+    w = est_rt.rates[est_idx].copy()
+    p = est_rt.covariances[est_idx, : n * n].copy().reshape((n, n))
+    aug = est_rt.aug_states[est_idx, :a_len].copy()
+    if held:
+        if kind == EST_EKF:
+            recenter_ekf_covariance(p, q, live.q)
+        q[:] = live.q
+        w[:] = live.w
+    if carry:
+        n_src = est_rt.p_dims[previous]
+        a_src = est_rt.aug_lens[previous]
+        src_q = live.q.copy()
+        src_w = live.w.copy()
+        src_p = live.p[: n_src * n_src].copy().reshape((n_src, n_src))
+        src_aug = live.aug[:a_src].copy()
+        if (
+            est_rt.kinds[previous] == EST_QUEST
+            or est_rt.kinds[previous] == EST_TRIAD
+            or est_rt.kinds[previous] == EST_REQUEST
+        ):
+            src_p[3:6, :] = np.nan
+            src_p[:, 3:6] = np.nan
+        carry_estimate_arrays(
+            est_rt.kinds[previous] == EST_EKF,
+            src_q,
+            src_w,
+            src_aug,
+            src_p,
+            est_rt.aug_metas[previous],
+            est_rt.bias_maps[previous],
+            kind == EST_EKF,
+            q,
+            w,
+            aug,
+            p,
+            est_rt.aug_metas[est_idx],
+            est_rt.bias_maps[est_idx],
+        )
+    live.q[:] = q
+    live.w[:] = w
+    live.p[:] = 0.0
+    live.p[: n * n] = p.ravel()
+    live.aug[:] = 0.0
+    live.aug[:a_len] = aug
+    live.psd[:, :] = est_rt.psds[est_idx]
+    # A REQUEST memory starts empty whenever a row is loaded.
+    live.mem[:] = 0.0
+    est_work[0] = est_idx
+    est_work[2] = 1
+    return kind
 
 
 def prepare_augmented_estimator(
@@ -78,17 +505,26 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     """Return ``[alpha, beta, kappa]`` for the compiled loops.
 
     The sequential UKF and SRUKF append a fourth entry, 1.0 when
-    ``fine_sensor_underweighting`` is on and 0.0 when it is off.
+    ``fine_sensor_underweighting`` is on and 0.0 when it is off, and a fifth,
+    1.0 when ``fine_sensor_no_reading_update`` is on and 0.0 when it is off.
+    An ``AttitudeREQUEST`` gets ``[rho, 0, 0, 0]`` followed by its empty memory,
+    which the loops without an estimator table update in place.
     """
+    if isinstance(estimator, AttitudeREQUEST):
+        params = np.zeros(4 + REQUEST_MEMORY_SIZE)
+        params[0] = estimator.rho
+        return params
     if isinstance(estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF)):
         return np.append(
-            estimator.ukf_params, 1.0 if estimator.fine_sensor_underweighting else 0.0
+            estimator.ukf_params,
+            [
+                1.0 if estimator.fine_sensor_underweighting else 0.0,
+                1.0 if estimator.fine_sensor_no_reading_update else 0.0,
+            ],
         )
     if isinstance(
         estimator,
         (
-            AttitudeSequentialUKF,
-            AttitudeSequentialSRUKF,
             AttitudeBatchedUKF,
             AugmentedAttitudeUKF,
             AugmentedAttitudeSRUKF,
@@ -96,6 +532,18 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     ):
         return estimator.ukf_params.copy()
     return np.array([1.0, 2.0, 0.0], dtype=np.float64)
+
+
+def prepare_determination_weights(
+    estimator: AttitudeEstimator | None, sensor_count: int
+) -> np.ndarray:
+    """Return the per-sensor weight row for one attached estimator.
+
+    Mirrors the row an ``EstimatorTable`` entry stores, for the
+    attached-estimator path that has no table (see
+    ``_entry_determination_weights``).
+    """
+    return _entry_determination_weights(estimator, sensor_count)
 
 
 @njit(cache=True, nogil=True)
@@ -114,6 +562,8 @@ def update_estimator(
     diagnostics: np.ndarray | None = None,
     references=None,
     ukf_params: np.ndarray | None = None,
+    weights: np.ndarray | None = None,
+    memory: np.ndarray | None = None,
 ) -> None:
     if kind == 1:
         if flags & 1020:
@@ -162,19 +612,30 @@ def update_estimator(
         if ukf_params is not None:
             if ukf_params.size > 3:
                 underweighting = ukf_params[3] != 0.0
+        # The no-reading update needs the estimator switch and a lit Sun
+        # (row 3 of the references from attitude_references()).
+        no_reading = (
+            ukf_params is not None and ukf_params.size > 4 and ukf_params[4] != 0.0
+        )
+        sun_lit = (
+            references is not None
+            and references.shape[0] > 3
+            and references[3, 0] > 0.0
+        )
         if flags & 1020:
             if truth_q is None or truth_w is None or diagnostics is None:
                 raise ValueError("diagnostic updates require truth state and storage")
             q_new, w_new, p_new = ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                underweighting,
+                underweighting, no_reading, sun_lit,
             )
         else:
             q_new, w_new, p_new = ukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 references=references, alpha=alpha, beta=beta, kappa=kappa,
                 fine_sensor_underweighting=underweighting,
+                no_reading_update=no_reading, sun_lit=sun_lit,
             )
         q[:] = q_new
         w[:] = w_new
@@ -187,19 +648,30 @@ def update_estimator(
         if ukf_params is not None:
             if ukf_params.size > 3:
                 underweighting = ukf_params[3] != 0.0
+        # The no-reading update needs the estimator switch and a lit Sun
+        # (row 3 of the references from attitude_references()).
+        no_reading = (
+            ukf_params is not None and ukf_params.size > 4 and ukf_params[4] != 0.0
+        )
+        sun_lit = (
+            references is not None
+            and references.shape[0] > 3
+            and references[3, 0] > 0.0
+        )
         if flags & 1020:
             if truth_q is None or truth_w is None or diagnostics is None:
                 raise ValueError("diagnostic updates require truth state and storage")
             q_new, w_new, p_new = srukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                underweighting,
+                underweighting, no_reading, sun_lit,
             )
         else:
             q_new, w_new, p_new = srukf_step(
                 q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                 references=references, alpha=alpha, beta=beta, kappa=kappa,
                 fine_sensor_underweighting=underweighting,
+                no_reading_update=no_reading, sun_lit=sun_lit,
             )
         q[:] = q_new
         w[:] = w_new
@@ -223,6 +695,60 @@ def update_estimator(
         q[:] = q_new
         w[:] = w_new
         covariance[:, :] = p_new
+    elif kind == EST_QUEST or kind == EST_TRIAD:
+        # Non-recursive: re-resolve attitude from this tick's directions and
+        # hold the previous estimate when a determination is not available.
+        # The step also writes the attitude covariance (NaN without a
+        # solution) into the top-left block of ``covariance``.
+        if references is None:
+            return
+        if weights is None:
+            weights = np.ones(0)
+        q_new, w_new, _ = step_determination(
+            kind, q, w, covariance, readings, sensor_config, references, weights
+        )
+        q[:] = q_new
+        w[:] = w_new
+        if diagnostics is not None:
+            # The attitude and rate blocks, as the filters record them.
+            if flags & 4:
+                diagnostics[35:44] = covariance[:3, :3].ravel()
+            if flags & 8:
+                diagnostics[44:53] = covariance[3:6, 3:6].ravel()
+    elif kind == EST_REQUEST:
+        # Recursive QUEST: ``ukf_params[0]`` is rho. The memory is ``memory``
+        # or, without it, the tail of ``ukf_params``; it is updated in place.
+        if references is None:
+            return
+        if ukf_params is None:
+            raise ValueError("REQUEST needs its parameters")
+        if weights is None:
+            weights = np.ones(0)
+        if memory is not None:
+            request_memory = memory
+        else:
+            if ukf_params.size < 4 + REQUEST_MEMORY_SIZE:
+                raise ValueError("REQUEST needs its memory")
+            request_memory = ukf_params[4 : 4 + REQUEST_MEMORY_SIZE]
+        q_new, w_new, _ = step_request(
+            q,
+            w,
+            covariance,
+            request_memory,
+            ukf_params[0],
+            dt,
+            readings,
+            sensor_config,
+            references,
+            weights,
+        )
+        q[:] = q_new
+        w[:] = w_new
+        if diagnostics is not None:
+            if flags & 4:
+                diagnostics[35:44] = covariance[:3, :3].ravel()
+            if flags & 8:
+                diagnostics[44:53] = covariance[3:6, 3:6].ravel()
     else:
         raise ValueError("unsupported estimator kind")
 

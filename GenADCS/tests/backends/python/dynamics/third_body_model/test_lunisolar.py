@@ -37,7 +37,7 @@ def test_lunisolar_differential_acceleration_is_finite_and_small() -> None:
         np.array([1.5e11, 0.0, 0.0]),
         np.array([0.0, 3.8e8, 0.0]),
         1.3271244e20,
-        4.9048695e12,
+        4.902800076e12,
     )
     assert np.isfinite(a).all() and 1e-8 < np.linalg.norm(a) < 1e-5
 
