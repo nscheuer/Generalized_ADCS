@@ -11,6 +11,7 @@ from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 
@@ -63,6 +64,7 @@ def _to_cpp_sensor(sensor, sensors_mod):
             sensor.saturation_value, sensor.noise, _sensor_bias(sensor),
             fov_half_angle=sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+            earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
         )
     else:
         raise TypeError(f"unsupported sensor {name!r}")
@@ -81,6 +83,12 @@ def _to_cpp_estimator(estimator, est_mod):
     if isinstance(estimator, cls):
         return estimator
     record = set(getattr(estimator, "record", ()))
+    if name == "AttitudeQUEST":
+        return cls(weights=estimator.weights, record=record)
+    if name == "AttitudeTRIAD":
+        return cls(record=record)
+    if name == "AttitudeREQUEST":
+        return cls(rho=estimator.rho, weights=estimator.weights, record=record)
     if name in ("AttitudeMEKF", "AttitudeEKF"):
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
@@ -90,6 +98,7 @@ def _to_cpp_estimator(estimator, est_mod):
         kwargs = dict(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
         if name != "AttitudeBatchedUKF":
             kwargs["fine_sensor_underweighting"] = estimator.fine_sensor_underweighting
+            kwargs["fine_sensor_no_reading_update"] = estimator.fine_sensor_no_reading_update
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
             estimator.acceleration_psd, record=record, **kwargs,
@@ -123,11 +132,50 @@ def _as_cpp_adcs(adcs):
     from .hardware.ADCS_subsystem import sensors as sensors_mod
     from .hardware.ADCS_subsystem.estimator import attitude_estimator as est_mod
 
+    # The native loop detects estimator changes by pointer. Reuse the same
+    # conversion across this subsystem and its modes so REQUEST keeps its history.
+    converted = {}
+
+    def convert_estimator(source):
+        key = id(source)
+        if key not in converted:
+            converted[key] = _to_cpp_estimator(source, est_mod)
+        return converted[key]
+
     sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
-    estimator = _to_cpp_estimator(getattr(adcs, "estimator", None), est_mod)
+    estimator = convert_estimator(getattr(adcs, "estimator", None))
+    sm = getattr(adcs, "state_machine", None)
+    sm_changed = False
+    if sm is not None:
+        new_modes = []
+        for m in getattr(sm, "modes", ()):
+            m_est = getattr(m, "estimator", None)
+            cpp_m_est = convert_estimator(m_est)
+            if cpp_m_est is not m_est:
+                sm_changed = True
+                new_modes.append(
+                    SimpleNamespace(
+                        name=m.name,
+                        goal=m.goal,
+                        controller=m.controller,
+                        estimator=cpp_m_est,
+                        reset_estimator=getattr(m, "reset_estimator", False),
+                        sensors=m.sensors,
+                        actuators=m.actuators,
+                    )
+                )
+            else:
+                new_modes.append(m)
+        if sm_changed:
+            sm = SimpleNamespace(
+                initial=sm.initial,
+                modes=new_modes,
+                timeline=sm.timeline,
+            )
     if (
         sensors == tuple(getattr(adcs, "sensors", ()))
         and estimator is getattr(adcs, "estimator", None)
+        and not sm_changed
     ):
         return adcs
     return SimpleNamespace(
@@ -138,7 +186,7 @@ def _as_cpp_adcs(adcs):
         thrusters=getattr(adcs, "thrusters", ()),
         estimator=estimator,
         controller=getattr(adcs, "controller", None),
-        state_machine=getattr(adcs, "state_machine", None),
+        state_machine=sm,
     )
 
 
@@ -209,6 +257,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             raise ValueError("separate solvers require a finite nonnegative tf")
         if float(attitude_source.dt) != dt:
             raise ValueError("separate propagators require matching dt")
+        ignore_force = ignore_thruster_force(solver)
+        if ignore_force:
+            warn_thruster_force_ignored(satellite)
         from .propagation.orbital_propagators import KeplerianOrbitalPropagator
         from .propagation.attitude_propagators import (
             RK4AttitudePropagator,
@@ -258,7 +309,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             initial, mu, epoch, dt, tf, resultsformat.N, runtime,
             native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
-            getattr(satellite, "obc", None),
+            getattr(satellite, "obc", None), ignore_force,
         )
         dt = orbital.dt
     else:

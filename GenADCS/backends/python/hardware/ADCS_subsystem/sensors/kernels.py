@@ -4,6 +4,9 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import add_bias
+from GenADCS.backends.python.environment.gravity.j_gravity_model import (
+    EARTH_REFERENCE_RADIUS_M,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
@@ -149,6 +152,42 @@ def gnss_measurement(
             else result + noise_cholesky @ noise_draw
         )
     return result
+
+
+@njit(cache=True)
+def star_tracker_sun_excluded(
+    direction: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    fov_half_angle: float,
+) -> bool:
+    """True while ``direction`` lies inside the forward exclusion cone."""
+    v = rotate_inertial_to_sensor(direction, attitude, orientation, misalignment)
+    return v[2] > 0.0 and np.arctan2(np.hypot(v[0], v[1]), v[2]) < fov_half_angle
+
+
+@njit(cache=True)
+def star_tracker_earth_excluded(
+    earth: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    earth_limb_margin: float,
+) -> bool:
+    """True while the boresight is within the margin of Earth's apparent disk.
+
+    ``earth`` is the spacecraft-to-Earth-center vector in metres. A range that
+    is nonfinite or at or below the spherical radius always excludes.
+    """
+    distance = np.sqrt(np.dot(earth, earth))
+    if not np.isfinite(distance) or distance <= EARTH_REFERENCE_RADIUS_M:
+        return True
+    v = rotate_inertial_to_sensor(earth, attitude, orientation, misalignment)
+    separation = np.arctan2(np.hypot(v[0], v[1]), v[2])
+    radius = np.arcsin(EARTH_REFERENCE_RADIUS_M / distance)
+    # Include a tangent ray despite roundoff after mounting rotations.
+    return separation <= radius + earth_limb_margin + 1e-14
 
 
 @njit(cache=True)

@@ -14,7 +14,8 @@ struct AutonomousStarTracker {
   AutonomousStarTracker(V position, Q orientation, Q misalignment,
                         double saturation_value, M noise, V bias,
                         double fov_half_angle = 3.14159265358979323846,
-                        bool estimate_bias = false);
+                        bool estimate_bias = false,
+                        double earth_limb_margin = 0.0);
   Q noiseless_biasfree_measurement(const Q &attitude) const;
   Q noiseless_biased_measurement(const Q &attitude) const;
   Q noisy_biasfree_measurement(const Q &attitude);
@@ -23,6 +24,7 @@ struct AutonomousStarTracker {
   M jacobian_relative_quaternion() const;
   M jacobian_relative_mrp(const V &delta_mrp) const;
   M jacobian_relative_angle_vector(const V &delta_angle) const;
+  // earth_inertial is the spacecraft-to-Earth-center vector in metres.
   bool availability(std::optional<Q> attitude = std::nullopt,
                     std::optional<V> earth_inertial = std::nullopt,
                     std::optional<V> sun_inertial = std::nullopt) const;
@@ -32,6 +34,8 @@ struct AutonomousStarTracker {
   Q orientation{}, misalignment{};
   M noise{}, noise_cholesky{};
   double saturation_value, fov_half_angle;
+  // Clearance in radians beyond Earth's apparent disk; 0 rejects the disk.
+  double earth_limb_margin = 0.0;
   bool enabled = true;
   bool estimate_bias = false;
   // Philox counter word for the noise draw; simulate() sets it to the

@@ -5,24 +5,10 @@ from numba import njit
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
-from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 import (
-    chaos8_field_inertial_tesla,
-)
-from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
-    igrf14_field_inertial_tesla,
-)
-from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
-    wmm_field_inertial_tesla,
-)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    prepare_augmented_estimator,
-    prepare_estimator,
-    prepare_ukf_params,
-    update_augmented_estimator,
-    update_estimator,
-)
-from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
-    quaternion_to_dcm,
+    live_trace,
+    new_estimator_work,
+    switch_estimator,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     EXPECTED_READING_FLAG,
@@ -31,8 +17,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
-    attitude_references,
-    count_missing_expected_readings,
     expected_reading_width,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
@@ -40,7 +24,8 @@ from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
     record_control_row,
-    step_control_and_sm,
+    step_ctrl,
+    step_obc_and_sm,
 )
 from GenADCS.backends.python.state import State
 
@@ -58,6 +43,11 @@ from ._coupled_dynamics import (
 )
 from ._coupled_dynamics import (
     project_wheel_momentum as _project_wheel_momentum,
+)
+from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
+    _estimator_actuator_state,
+    _estimator_references,
+    estimator_tick,
 )
 from ._state_layout import pack_state, unpack_state
 
@@ -81,54 +71,6 @@ def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndar
 
 
 @njit(cache=True)
-def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig, aug_meta: np.ndarray) -> np.ndarray:
-    refs = attitude_references(pos, jd, p, config)
-    if aug_meta[3] == 1 and p.magnetic_kind != 0 and not np.any(config[0] == 1):
-        if p.magnetic_kind == 1:
-            refs[0] = igrf14_field_inertial_tesla(
-                pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
-            )
-        elif p.magnetic_kind == 3:
-            refs[0] = wmm_field_inertial_tesla(
-                pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
-            )
-        else:
-            refs[0] = chaos8_field_inertial_tesla(
-                pos,
-                jd,
-                p.magnetic_times,
-                p.magnetic_g,
-                p.magnetic_h,
-                p.magnetic_static_g,
-                p.magnetic_static_h,
-                p.magnetic_include_static,
-            )
-    return refs
-
-
-@njit(cache=True)
-def _estimator_actuator_state(
-    y: np.ndarray,
-    q_est: np.ndarray,
-    p: _Runtime,
-    references,
-) -> tuple[np.ndarray, np.ndarray]:
-    applied_torque = np.zeros(3)
-    wheel_momentum = np.zeros(3)
-    for w_i in range(p.wheel_commands.size):
-        applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
-        wheel_momentum += p.wheel_axes[w_i] * y[13 + w_i]
-    if p.dipole_commands.size > 0 and references is not None:
-        mag_i = references[0]
-        if np.all(np.isfinite(mag_i)):
-            mtq_dipole = np.zeros(3)
-            for m_i in range(p.dipole_commands.size):
-                mtq_dipole += p.mtq_axes[m_i] * p.dipole_commands[m_i]
-            applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
-    return applied_torque, wheel_momentum
-
-
-@njit(cache=True)
 def _integrate_chunk(
     y: np.ndarray,
     initial_jd: float,
@@ -145,11 +87,11 @@ def _integrate_chunk(
     clean: np.ndarray,
     reading: np.ndarray,
     seed: int,
-    estimator_kind: int,
-    estimate_q: np.ndarray,
-    estimate_w: np.ndarray,
-    estimate_p: np.ndarray,
-    acceleration_psd: np.ndarray,
+    est_rt,
+    est_inherit: int,
+    est_work: np.ndarray,
+    live,
+    cov_start: int,
     estimates: np.ndarray,
     estimator_flags: int,
     ctrl_rt,
@@ -175,12 +117,6 @@ def _integrate_chunk(
     ctrl_log: np.ndarray,
     cmd_wheel_log: np.ndarray,
     cmd_dipole_log: np.ndarray,
-    aug_state: np.ndarray,
-    aug_psd: np.ndarray,
-    aug_meta: np.ndarray,
-    sensor_bias_map: np.ndarray,
-    nom_inertia: np.ndarray,
-    ukf_params: np.ndarray,
     sensor_errors: SensorErrors,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
@@ -189,144 +125,44 @@ def _integrate_chunk(
         step_dt = remainder if row == full_steps else dt
         y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
         completed = row + 1
-        if (
-            sensor_every > 0
-            and completed <= full_steps
-            and completed % sensor_every == 0
-        ):
-            index = completed // sensor_every
-            sample_sensors(
-                y,
-                initial_jd + completed * dt / SECONDS_PER_DAY,
-                p,
-                sensor_config,
-                clean[index],
-                reading[index],
-                seed,
-                index,
-                sensor_errors,
-            )
-            if estimator_kind in (6, 7, 8):
-                refs = _estimator_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config, aug_meta)
-                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, p, refs)
-                update_augmented_estimator(
-                    estimate_q,
-                    estimate_w,
-                    aug_state,
-                    estimate_p,
-                    acceleration_psd,
-                    aug_psd,
-                    aug_meta,
-                    sensor_bias_map,
-                    nom_inertia,
-                    applied_t,
-                    wheel_h,
-                    dt * sensor_every,
-                    reading[index],
-                    sensor_config,
-                    references=refs,
-                    estimator_kind=estimator_kind,
-                    ukf_params=ukf_params,
-                )
-                if estimator_flags & 1:
-                    estimates[index, :4] = estimate_q
-                if estimator_flags & 2:
-                    estimates[index, 4:7] = estimate_w
-                if estimator_flags & 1024:
-                    estimates[index, 7:43] = estimate_p[:6, :6].ravel()
-                    cov_start = 96 + aug_state.size
-                    estimates[index, cov_start : cov_start + estimate_p.size] = estimate_p.ravel()
-                if estimator_flags & 4:
-                    estimates[index, 78:87] = estimate_p[:3, :3].ravel()
-                if estimator_flags & 8:
-                    estimates[index, 87:96] = estimate_p[3:6, 3:6].ravel()
-                if aug_state.size > 0:
-                    estimates[index, 96 : 96 + aug_state.size] = aug_state
-            elif estimator_kind:
-                update_estimator(
-                    estimator_kind,
-                    estimate_q,
-                    estimate_w,
-                    estimate_p,
-                    acceleration_psd,
-                    dt * sensor_every,
-                    reading[index],
-                    sensor_config,
-                    estimator_flags,
-                    y[:4],
-                    y[4:7],
-                    estimates[index, 43:],
-                    references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, p, sensor_config),
-                    ukf_params=ukf_params,
-                )
-                if estimator_flags & 1:
-                    estimates[index, :4] = estimate_q
-                if estimator_flags & 2:
-                    estimates[index, 4:7] = estimate_w
-                if estimator_flags & 1024:
-                    if estimator_kind == 2:
-                        estimates[index, 96:145] = estimate_p.ravel()
-                    else:
-                        estimates[index, 7:43] = estimate_p.ravel()
-            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
-                count_missing_expected_readings(
-                    estimator_kind,
-                    estimate_q,
-                    estimate_p,
-                    reading[index],
-                    y[7:10],
-                    initial_jd + completed * dt / SECONDS_PER_DAY,
-                    p,
-                    sensor_config,
-                    estimates,
-                    index,
-                )
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = (
             adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
         )
-        on_ctrl = (
+        on_sensor = (
             sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
         )
-        if on_obc or on_adcs or (on_ctrl and ctrl_rt.enabled):
-            r_idx = completed // sensor_every if sensor_every > 0 else 0
-            dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
-            dt_obc = dt * obc_every if obc_every > 0 else dt
-            cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
+        dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
+        dt_obc = dt * obc_every if obc_every > 0 else dt
+        jd_now = initial_jd + completed * dt / SECONDS_PER_DAY
+        # As in the C++ and Rust loops: the OBC and ADCS state machines step
+        # first (the OBC sees the previous tick's estimate), then the sensors
+        # are sampled, the estimator of the active mode is switched in and
+        # updated, and the controller runs on that estimate.
+        if on_obc or on_adcs:
+            loaded = est_work[0]
+            kind = est_rt.kinds[loaded] if loaded >= 0 else 0
             (
-                sm_scalars[0],
                 sm_scalars[1],
                 sm_scalars[2],
                 sm_scalars[3],
                 sm_scalars[4],
                 sm_scalars[5],
-                ff_t,
-                ff_q,
-                ff_w,
-                ref_t,
-            ) = step_control_and_sm(
+            ) = step_obc_and_sm(
                 y,
                 completed * dt,
-                initial_jd + completed * dt / SECONDS_PER_DAY,
-                dt_ctrl,
+                jd_now,
                 dt_obc,
                 on_obc,
                 on_adcs,
-                on_ctrl,
                 p,
                 sensor_config,
-                reading[r_idx],
-                estimator_kind,
-                estimate_q,
-                estimate_w,
-                ctrl_rt,
                 adcs_sm_runtime,
                 obc_runtime,
                 obc_work,
                 adcs_work,
-                ctrl_work,
-                default_ctrl_idx,
-                int(sm_scalars[0]),
+                kind,
+                live.q,
                 int(sm_scalars[1]),
                 int(sm_scalars[2]),
                 int(sm_scalars[3]),
@@ -336,16 +172,86 @@ def _integrate_chunk(
                 mtq_enabled,
                 base_wheel_max,
                 base_mtq_max,
-                last_ff_torque,
-                last_ff_q,
-                last_ff_w,
-                last_ref_torque,
-                cov_tr,
+                ctrl_rt,
+                live_trace(est_rt, live, est_work),
             )
-            last_ff_torque[:] = ff_t
-            last_ff_q[:] = ff_q
-            last_ff_w[:] = ff_w
-            last_ref_torque[:] = ref_t
+        if on_sensor:
+            index = completed // sensor_every
+            sample_sensors(
+                y,
+                jd_now,
+                p,
+                sensor_config,
+                clean[index],
+                reading[index],
+                seed,
+                index,
+                sensor_errors,
+            )
+            mode = int(sm_scalars[2])
+            est_idx = (
+                adcs_sm_runtime.mode_default_estimator[mode]
+                if adcs_sm_runtime.enabled
+                else est_inherit
+            )
+            reset_est = (
+                bool(adcs_sm_runtime.mode_reset_estimator[mode])
+                if adcs_sm_runtime.enabled
+                else False
+            )
+            kind = estimator_tick(
+                est_idx,
+                mode,
+                reset_est,
+                est_work,
+                est_rt,
+                live,
+                y,
+                jd_now,
+                dt * sensor_every,
+                p,
+                sensor_config,
+                reading[index],
+                estimator_flags,
+                estimates,
+                index,
+                cov_start,
+            )
+            if ctrl_rt.enabled:
+                (
+                    sm_scalars[0],
+                    ff_t,
+                    ff_q,
+                    ff_w,
+                    ref_t,
+                ) = step_ctrl(
+                    y,
+                    completed * dt,
+                    jd_now,
+                    dt_ctrl,
+                    True,
+                    p,
+                    sensor_config,
+                    reading[index],
+                    kind,
+                    live.q,
+                    live.w,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    int(sm_scalars[0]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                )
+                last_ff_torque[:] = ff_t
+                last_ff_q[:] = ff_q
+                last_ff_w[:] = ff_w
+                last_ref_torque[:] = ref_t
         if completed % record_every == 0:
             rec_idx = completed // record_every
             output[rec_idx, :] = y
@@ -483,23 +389,6 @@ class CoupledRK4Propagator:
         sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
-        estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd = (
-            prepare_estimator(satellite.adcs.estimator)
-        )
-        aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia = (
-            prepare_augmented_estimator(
-                satellite.adcs.estimator, satellite.adcs.sensors, runtime.inertia
-            )
-        )
-        ukf_params = prepare_ukf_params(satellite.adcs.estimator)
-        cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
-        estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
-        if estimator_flags & EXPECTED_READING_FLAG:
-            # One more column per fine Sun or Earth sensor, after everything else.
-            expected_columns = np.full(
-                (sensor_rows, expected_reading_width(sensor_config)), np.nan
-            )
-            estimates = np.hstack((estimates, expected_columns))
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
         )
@@ -519,8 +408,34 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            est_rt,
+            est_inherit,
+            est_table,
             runtime,
         ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
+        live = est_table.allocate_live()
+        cov_start, cov_width = est_table.record_layout()
+        cov_extra = cov_width if cov_start != 7 else 0
+        estimates = np.full(
+            (sensor_rows, 96 + est_table.max_augmented_size + cov_extra), np.nan
+        )
+        if estimator_flags & EXPECTED_READING_FLAG:
+            # One more column per fine Sun or Earth sensor, after everything else.
+            expected_columns = np.full(
+                (sensor_rows, expected_reading_width(sensor_config)), np.nan
+            )
+            estimates = np.hstack((estimates, expected_columns))
+        # [loaded estimator table row, ADCS mode of the last switch]: a mode
+        # change switches the estimator exactly once.
+        est_work = new_estimator_work()
+        init_kind = int(est_rt.kinds[est_inherit])
+        init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
+        init_n = int(est_rt.p_dims[est_inherit])
+        init_p = (
+            est_rt.covariances[est_inherit, : init_n * init_n].reshape(init_n, init_n)
+            if init_kind and init_n > 0
+            else np.empty((0, 0))
+        )
         (
             obc_work,
             adcs_work,
@@ -545,9 +460,9 @@ class CoupledRK4Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
-            estimator_kind,
-            estimate_q,
-            estimate_p,
+            init_kind,
+            init_q,
+            init_p,
         )
         sm_scalars = np.array(
             [
@@ -584,6 +499,13 @@ class CoupledRK4Propagator:
             if (ctrl_log_flags & 64)
             else np.empty((0, 0), dtype=np.float64)
         )
+        est_idx = (
+            adcs_sm_runtime.mode_default_estimator[active_adcs_mode]
+            if adcs_sm_runtime.enabled
+            else est_inherit
+        )
+        # The estimator of the initial mode starts from its own prior.
+        switch_estimator(est_idx, active_adcs_mode, True, est_work, est_rt, live)
         if sensor_every:
             sample_sensors(
                 y,
@@ -596,126 +518,50 @@ class CoupledRK4Propagator:
                 0,
                 sensor_errors,
             )
-            if estimator_kind in (6, 7, 8):
-                refs = _estimator_references(y[7:10], state.orbit.julian_date, runtime, sensor_config, aug_meta)
-                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
-                update_augmented_estimator(
-                    estimate_q,
-                    estimate_w,
-                    aug_state,
-                    estimate_p,
-                    acceleration_psd,
-                    aug_psd,
-                    aug_meta,
-                    sensor_bias_map,
-                    nom_inertia,
-                    applied_t,
-                    wheel_h,
-                    0.0,
-                    reading[0],
-                    sensor_config,
-                    references=refs,
-                    estimator_kind=estimator_kind,
-                    ukf_params=ukf_params,
-                )
-                if estimator_flags & 1:
-                    estimates[0, :4] = estimate_q
-                if estimator_flags & 2:
-                    estimates[0, 4:7] = estimate_w
-                if estimator_flags & 1024:
-                    estimates[0, 7:43] = estimate_p[:6, :6].ravel()
-                    cov_start = 96 + aug_state.size
-                    estimates[0, cov_start : cov_start + estimate_p.size] = estimate_p.ravel()
-                if estimator_flags & 4:
-                    estimates[0, 78:87] = estimate_p[:3, :3].ravel()
-                if estimator_flags & 8:
-                    estimates[0, 87:96] = estimate_p[3:6, 3:6].ravel()
-                if aug_state.size > 0:
-                    estimates[0, 96 : 96 + aug_state.size] = aug_state
-            elif estimator_kind:
-                update_estimator(
-                    estimator_kind,
-                    estimate_q,
-                    estimate_w,
-                    estimate_p,
-                    acceleration_psd,
-                    0.0,
-                    reading[0],
-                    sensor_config,
-                    estimator_flags,
-                    y[:4],
-                    y[4:7],
-                    estimates[0, 43:],
-                    references=attitude_references(y[7:10], state.orbit.julian_date, runtime, sensor_config),
-                    ukf_params=ukf_params,
-                )
-                if estimator_flags & 1:
-                    estimates[0, :4] = estimate_q
-                if estimator_flags & 2:
-                    estimates[0, 4:7] = estimate_w
-                if estimator_flags & 1024:
-                    if estimator_kind == 2:
-                        estimates[0, 96:145] = estimate_p.ravel()
-                    else:
-                        estimates[0, 7:43] = estimate_p.ravel()
-            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
-                count_missing_expected_readings(
-                    estimator_kind,
-                    estimate_q,
-                    estimate_p,
-                    reading[0],
-                    y[7:10],
-                    state.orbit.julian_date,
-                    runtime,
-                    sensor_config,
-                    estimates,
-                    0,
-                )
+            kind = estimator_tick(
+                est_idx,
+                active_adcs_mode,
+                False,
+                est_work,
+                est_rt,
+                live,
+                y,
+                state.orbit.julian_date,
+                0.0,
+                runtime,
+                sensor_config,
+                reading[0],
+                estimator_flags,
+                estimates,
+                0,
+                cov_start,
+            )
             if ctrl_rt.enabled:
-                cov_tr = np.trace(estimate_p) if estimator_kind else np.nan
                 (
                     sm_scalars[0],
-                    sm_scalars[1],
-                    sm_scalars[2],
-                    sm_scalars[3],
-                    sm_scalars[4],
-                    sm_scalars[5],
                     ff_t,
                     ff_q,
                     ff_w,
                     ref_t,
-                ) = step_control_and_sm(
+                ) = step_ctrl(
                     y,
                     0.0,
                     state.orbit.julian_date,
                     self.dt * sensor_every,
-                    self.dt * obc_every if obc_every > 0 else self.dt,
-                    False,
-                    False,
                     True,
                     runtime,
                     sensor_config,
                     reading[0],
-                    estimator_kind,
-                    estimate_q,
-                    estimate_w,
+                    kind,
+                    live.q,
+                    live.w,
                     ctrl_rt,
                     adcs_sm_runtime,
-                    obc_runtime,
-                    obc_work,
-                    adcs_work,
                     ctrl_work,
                     default_ctrl_idx,
                     int(sm_scalars[0]),
-                    int(sm_scalars[1]),
                     int(sm_scalars[2]),
                     int(sm_scalars[3]),
-                    int(sm_scalars[4]),
-                    int(sm_scalars[5]),
-                    rw_enabled,
-                    mtq_enabled,
-                    base_wheel_max,
-                    base_mtq_max,
                     last_ff_torque,
                     last_ff_q,
                     last_ff_w,
@@ -768,11 +614,11 @@ class CoupledRK4Propagator:
                     clean,
                     reading,
                     seed,
-                    estimator_kind,
-                    estimate_q,
-                    estimate_w,
-                    estimate_p,
-                    acceleration_psd,
+                    est_rt,
+                    est_inherit,
+                    est_work,
+                    live,
+                    cov_start,
                     estimates,
                     estimator_flags,
                     ctrl_rt,
@@ -798,12 +644,6 @@ class CoupledRK4Propagator:
                     ctrl_log,
                     cmd_wheel_log,
                     cmd_dipole_log,
-                    aug_state,
-                    aug_psd,
-                    aug_meta,
-                    sensor_bias_map,
-                    nom_inertia,
-                    ukf_params,
                     sensor_errors,
                 )
                 bar.update(1)
@@ -826,11 +666,11 @@ class CoupledRK4Propagator:
                         clean,
                         reading,
                         seed,
-                        estimator_kind,
-                        estimate_q,
-                        estimate_w,
-                        estimate_p,
-                        acceleration_psd,
+                        est_rt,
+                        est_inherit,
+                        est_work,
+                        live,
+                        cov_start,
                         estimates,
                         estimator_flags,
                         ctrl_rt,
@@ -856,12 +696,6 @@ class CoupledRK4Propagator:
                         ctrl_log,
                         cmd_wheel_log,
                         cmd_dipole_log,
-                        aug_state,
-                        aug_psd,
-                        aug_meta,
-                        sensor_bias_map,
-                        nom_inertia,
-                        ukf_params,
                         sensor_errors,
                     )
                     bar.update(count)
@@ -882,11 +716,11 @@ class CoupledRK4Propagator:
                 clean,
                 reading,
                 seed,
-                estimator_kind,
-                estimate_q,
-                estimate_w,
-                estimate_p,
-                acceleration_psd,
+                est_rt,
+                est_inherit,
+                est_work,
+                live,
+                cov_start,
                 estimates,
                 estimator_flags,
                 ctrl_rt,
@@ -912,17 +746,11 @@ class CoupledRK4Propagator:
                 ctrl_log,
                 cmd_wheel_log,
                 cmd_dipole_log,
-                aug_state,
-                aug_psd,
-                aug_meta,
-                sensor_bias_map,
-                nom_inertia,
-                ukf_params,
                 sensor_errors,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)
-            if estimator_kind
+            if np.any(est_rt.kinds != 0)
             else (elapsed, output, clean, reading)
             if sensor_every
             else (elapsed, output)

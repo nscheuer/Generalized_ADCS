@@ -10,6 +10,7 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
+    prepare_determination_weights,
     prepare_estimator,
     prepare_ukf_params,
     update_augmented_estimator,
@@ -63,7 +64,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 from ._control_loop import (
     compute_obc_cond_inputs,
     record_control_row,
-    step_control_and_sm,
+    step_ctrl,
 )
 from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator import (
     _rk4_attitude_step_on_orbit,
@@ -131,6 +132,7 @@ def _init_uncoupled_step0(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    weights: np.ndarray,
     sensor_errors: SensorErrors,
 ) -> None:
     """Evaluate initial step-0 state machines, hardware masks, sensors, controller, and logs."""
@@ -272,6 +274,7 @@ def _init_uncoupled_step0(
                 estimates[0, 43:],
                 references=attitude_references(y[7:10], initial_jd, runtime, sensor_config),
                 ukf_params=ukf_params,
+                weights=weights,
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -298,26 +301,17 @@ def _init_uncoupled_step0(
         if ctrl_rt.enabled:
             # Command the first ADCS period from the t=0 state, as the
             # coupled propagators do; the loop only re-runs control on ticks.
-            dt_obc = dt * obc_every if obc_every > 0 else dt
             (
                 prev_ctrl_idx,
-                active_obc_mode,
-                active_adcs_mode,
-                active_adcs_goal,
-                pending_cmd_mode,
-                pending_cmd_goal,
                 ff_t,
                 ff_q,
                 ff_w,
                 ref_t,
-            ) = step_control_and_sm(
+            ) = step_ctrl(
                 y,
                 0.0,
                 initial_jd,
                 dt * sensor_every,
-                dt_obc,
-                False,
-                False,
                 True,
                 runtime,
                 sensor_config,
@@ -327,21 +321,11 @@ def _init_uncoupled_step0(
                 estimate_w,
                 ctrl_rt,
                 adcs_sm_runtime,
-                obc_runtime,
-                obc_work,
-                adcs_work,
                 ctrl_work,
                 default_ctrl_idx,
                 prev_ctrl_idx,
-                active_obc_mode,
                 active_adcs_mode,
                 active_adcs_goal,
-                pending_cmd_mode,
-                pending_cmd_goal,
-                rw_enabled,
-                mtq_enabled,
-                base_wheel_max,
-                base_mtq_max,
                 last_ff_torque,
                 last_ff_q,
                 last_ff_w,
@@ -435,6 +419,7 @@ def _simulate_uncoupled_loop(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    weights: np.ndarray,
     sensor_errors: SensorErrors,
 ) -> np.ndarray:
     """Advance consecutive uncoupled steps without returning to Python between them."""
@@ -620,6 +605,7 @@ def _simulate_uncoupled_loop(
                     estimates[index, 43:],
                     references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
                     ukf_params=ukf_params,
+                    weights=weights,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -767,6 +753,43 @@ def _simulate_uncoupled_loop(
     return y
 
 
+def require_two_body_orbit(runtime, ignore_thruster_force: bool = False) -> None:
+    """Reject a runtime whose orbit forces or thrust the split solver would drop.
+
+    The split solver advances the orbit with the two-body Keplerian step only.
+    Torque models are unaffected. Force models are rejected by presence:
+    whether they act depends on the run, so nothing confirms in advance that
+    they stay zero.
+
+    :param ignore_thruster_force: Accept thrusters of non-zero thrust; their
+        torque still acts on the attitude, their force is not applied.
+    :raises ValueError: If the runtime holds zonal gravity terms, a drag, SRP
+        or third-body force, or (unless ``ignore_thruster_force``) a thruster
+        with non-zero thrust.
+    """
+    hint = ""
+    if np.any(runtime.zonals != 0.0):
+        dropped = "zonal gravity terms"
+    elif runtime.drag_force:
+        dropped = "a drag force"
+    elif runtime.srp_force:
+        dropped = "an SRP force"
+    elif runtime.third_body:
+        dropped = "a third-body force"
+    elif not ignore_thruster_force and np.any(runtime.thruster_thrust != 0.0):
+        dropped = "thruster thrust"
+        hint = (
+            ", or set Solver(ignore_thruster_force=True) to apply thruster "
+            "torque only"
+        )
+    else:
+        return
+    raise ValueError(
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply "
+        f"{dropped}; use a CoupledSolver{hint}"
+    )
+
+
 def simulate_uncoupled(
     state: State,
     satellite: Satellite,
@@ -782,6 +805,7 @@ def simulate_uncoupled(
     progress_chunk_steps: int = 500,
     reference_mode: int = -1,
     ctrl_log_flags: int = 0,
+    ignore_thruster_force: bool = False,
 ) -> tuple[np.ndarray, ...]:
     r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
 
@@ -813,6 +837,9 @@ def simulate_uncoupled(
     :type reference_mode: int
     :param ctrl_log_flags: Bitmask for control-loop logging.
     :type ctrl_log_flags: int
+    :param ignore_thruster_force: Accept thrusters of non-zero thrust and apply
+        only their torque; the two-body orbit ignores their force.
+    :type ignore_thruster_force: bool
     :return: Tuple of elapsed times, state matrix, and optional sensor/control arrays.
     :rtype: tuple[np.ndarray, ...]
 
@@ -829,6 +856,7 @@ def simulate_uncoupled(
     ):
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
+    require_two_body_orbit(runtime, ignore_thruster_force)
     y = pack_state(state, runtime.wheel_commands.size)
     if runtime.wheel_commands.size:
         project_wheel_momentum(y, runtime)
@@ -866,6 +894,9 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+    determination_weights = prepare_determination_weights(
+        satellite.adcs.estimator, len(satellite.adcs.sensors)
+    )
     cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
     estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
     if estimator_flags & EXPECTED_READING_FLAG:
@@ -1011,6 +1042,7 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            determination_weights,
             sensor_errors,
         )
 
@@ -1068,6 +1100,7 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            determination_weights,
             sensor_errors,
         )
 

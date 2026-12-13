@@ -27,7 +27,7 @@ from ...sensors.kernels import (
     scalar_sun_measurement,
     vector_measurement,
 )
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -67,7 +67,7 @@ def _to_psd_vector(value: float | np.ndarray, size: int, name: str) -> np.ndarra
     raise ValueError(f"{name} must be a scalar, {size}-vector, or {size}x{size} matrix")
 
 
-class AugmentedAttitudeMEKF(AttitudeEstimator):
+class AugmentedAttitudeMEKF(AttitudeFilter):
     """MEKF with optional augmented state blocks for biases, inertia, dipole, and external torque.
 
     Augmented state layout (each block is optional):
@@ -136,7 +136,7 @@ class AugmentedAttitudeMEKF(AttitudeEstimator):
     """
 
     COVARIANCE_SIZE = None
-    DIAGNOSTIC_FIELDS = AttitudeEstimator.DIAGNOSTIC_FIELDS | frozenset(
+    DIAGNOSTIC_FIELDS = AttitudeFilter.DIAGNOSTIC_FIELDS | frozenset(
         (
             "estimated_sensor_biases",
             "estimated_inertia",

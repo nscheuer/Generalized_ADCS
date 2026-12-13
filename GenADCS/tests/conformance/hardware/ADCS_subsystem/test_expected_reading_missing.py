@@ -395,3 +395,52 @@ def test_field_needs_an_estimator(backend: str) -> None:
             backend=backend,
             resultsformat=ResultsFormat(expected_reading_missing=True),
         )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_core_estimate_fields_record_nan_without_an_estimator(
+    backend: str,
+) -> None:
+    # Requesting a core estimate field with no estimator records NaN rows at
+    # the standard widths instead of raising, on every backend.
+    satellite = Satellite(
+        geometry=SatelliteGeometry(mass=4.0, inertia=np.eye(3) * 0.03, panels=[]),
+        adcs=ADCSSubsystem(
+            sensors=[
+                FineEarthSensor(
+                    np.zeros(3), MOUNT, IDENTITY, np.eye(2) * 1e-8, np.zeros(2), np.array([FOV, FOV])
+                )
+            ],
+            N=1,
+        ),
+    )
+    state = State(
+        attitude=AttitudeState(orientation=tuple(IDENTITY), rates=(0.0, 0.0, 0.0)),
+        orbit=OrbitalState.from_cartesian(
+            position=tuple(SUNLIT), velocity=(0.0, -7_612.6, 0.0), julian_date=JD
+        ),
+    )
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        _solver("rk4", 0.5),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            estimated_attitude=True,
+            estimated_covariance=True,
+            expected_reading_missing=True,
+        ),
+    )
+    run = result.satellites["sat_000"]
+    attitude = np.asarray(run.fields["estimated_attitude"], dtype=float)
+    covariance = np.asarray(run.fields["estimated_covariance"], dtype=float)
+    missing = np.asarray(run.fields["expected_reading_missing"], dtype=float)
+    rows = round(0.5 / DT) + 1
+    assert attitude.shape == (rows, 4)
+    assert covariance.shape == (rows, 36)
+    assert missing.shape == (rows, 1)
+    assert np.isnan(attitude).all()
+    assert np.isnan(covariance).all()
+    assert np.isnan(missing).all()

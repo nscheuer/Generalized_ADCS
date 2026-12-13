@@ -27,6 +27,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     step_controller,
     sync_actuator_enable,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    build_estimator_table,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
 )
@@ -58,9 +61,17 @@ def prepare_control_loop(
     wheel_torque_limits: np.ndarray,
     bus_inertia: np.ndarray,
 ):
-    """Prepare ADCS state machine, controllers, and OBC runtime for integration."""
+    """Prepare ADCS state machine, controllers, estimators, and OBC runtime.
+
+    The last two entries are the estimator table's index of the subsystem
+    estimator and the ``EstimatorTable`` itself (for the live buffers and the
+    recorded layout).
+    """
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
+    # One table row per estimator (subsystem and modes), each with its own
+    # covariance size; prepare_adcs_sm looks the mode estimators up again.
+    est_table, est_inherit = build_estimator_table(satellite.adcs, runtime.inertia)
     adcs_sm_runtime = prepare_adcs_sm(
         satellite.adcs.state_machine,
         goal_table,
@@ -69,6 +80,8 @@ def prepare_control_loop(
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
         thrusters=satellite.adcs.thrusters,
+        estimator_table=est_table,
+        estimator_inherit=est_inherit,
     )
     default_ctrl_idx = (
         ctrl_table.register(satellite.adcs.controller)
@@ -140,6 +153,9 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
+        est_table.to_runtime(),
+        est_inherit,
+        est_table,
         runtime,
     )
 
@@ -320,29 +336,21 @@ def init_control_loop_state(
 
 
 @njit(cache=True)
-def step_control_and_sm(
+def step_obc_and_sm(
     y: np.ndarray,
     elapsed_s: float,
     cur_jd: float,
-    dt_ctrl: float,
     dt_obc: float,
     on_obc: bool,
     on_adcs_sm: bool,
-    on_ctrl: bool,
     runtime,
     sensor_config: SensorConfig,
-    reading_row: np.ndarray,
-    estimator_kind: int,
-    estimate_q: np.ndarray,
-    estimate_w: np.ndarray,
-    ctrl_rt: ControllerRuntime,
     adcs_sm_runtime: ADCSSMRuntime,
     obc_runtime: OBCRuntime,
     obc_work: np.ndarray,
     adcs_work: np.ndarray,
-    ctrl_work: np.ndarray,
-    default_ctrl_idx: int,
-    prev_ctrl_idx: int,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
     active_obc_mode: int,
     active_adcs_mode: int,
     active_adcs_goal: int,
@@ -352,13 +360,16 @@ def step_control_and_sm(
     mtq_enabled: np.ndarray,
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
-    last_ff_torque: np.ndarray,
-    last_ff_q: np.ndarray,
-    last_ff_w: np.ndarray,
-    last_ref_torque: np.ndarray,
+    ctrl_rt: ControllerRuntime,
     cov_trace: float = -1.0,
 ):
-    """Step OBC, ADCS state machine, hardware masks, and controller."""
+    """Step the OBC clock, the ADCS state machine, and the hardware masks.
+
+    Runs before the tick's sensor sample and estimator update, so the OBC
+    condition inputs see the pre-update estimator state, and the mode decided
+    here drives the estimator switch, the sensor masks, and the controller
+    that follow. Returns the updated mode/goal bookkeeping.
+    """
     if cov_trace < 0.0:
         cov_trace = np.nan
     hw_dirty = False
@@ -422,6 +433,46 @@ def step_control_and_sm(
             runtime.dipole_commands,
         )
 
+    return (
+        active_obc_mode,
+        active_adcs_mode,
+        active_adcs_goal,
+        pending_cmd_mode,
+        pending_cmd_goal,
+    )
+
+
+@njit(cache=True)
+def step_ctrl(
+    y: np.ndarray,
+    elapsed_s: float,
+    cur_jd: float,
+    dt_ctrl: float,
+    on_ctrl: bool,
+    runtime,
+    sensor_config: SensorConfig,
+    reading_row: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
+    ctrl_rt: ControllerRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    prev_ctrl_idx: int,
+    active_adcs_mode: int,
+    active_adcs_goal: int,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+):
+    """Step the controller with the post-update estimate and the current mode.
+
+    Runs after the tick's sensor sample and estimator update. Returns the
+    (possibly reset) controller work index and the feedforward/reference
+    outputs to remember for the next tick.
+    """
     if on_ctrl and ctrl_rt.enabled:
         ctrl_idx = (
             adcs_sm_runtime.mode_default_controller[active_adcs_mode]
@@ -467,14 +518,8 @@ def step_control_and_sm(
             runtime.wheel_commands,
             runtime.dipole_commands,
         )
-
     return (
         prev_ctrl_idx,
-        active_obc_mode,
-        active_adcs_mode,
-        active_adcs_goal,
-        pending_cmd_mode,
-        pending_cmd_goal,
         last_ff_torque,
         last_ff_q,
         last_ff_w,

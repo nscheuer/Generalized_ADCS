@@ -1,5 +1,7 @@
 pub mod attitude_batched_ukf;
 mod attitude_batched_ukf_py;
+pub mod attitude_determination;
+mod attitude_determination_py;
 pub mod attitude_ekf;
 mod attitude_ekf_py;
 pub mod attitude_mekf;
@@ -16,9 +18,17 @@ pub mod augmented_attitude_ukf;
 mod augmented_attitude_ukf_py;
 pub mod base;
 mod base_py;
+pub mod censored_measurement;
+mod censored_measurement_py;
 pub mod direction_correction;
+pub mod handoff;
+mod handoff_py;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
+pub use attitude_determination::{
+    AttitudeQUEST as NativeAttitudeQUEST, AttitudeREQUEST as NativeAttitudeREQUEST,
+    AttitudeTRIAD as NativeAttitudeTRIAD,
+};
 pub use attitude_ekf::AttitudeEKF as NativeAttitudeEKF;
 pub use attitude_mekf::AttitudeMEKF as NativeAttitudeMEKF;
 pub use attitude_sequential_srukf::AttitudeSequentialSRUKF as NativeAttitudeSequentialSRUKF;
@@ -29,10 +39,14 @@ pub use augmented_attitude_ukf::AugmentedAttitudeUKF as NativeAugmentedAttitudeU
 pub use base::AttitudeEstimator;
 pub use base::AttitudeEstimator as NativeAttitudeEstimator;
 pub use base_py::PyAttitudeEstimator;
+pub use handoff::{AttitudeEstimate, EstimateHandoffReport};
 
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_attitude_batched_ukf.rs"]
 mod test_attitude_batched_ukf;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_attitude_determination.rs"]
+mod test_attitude_determination;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_attitude_ekf.rs"]
 mod test_attitude_ekf;
@@ -52,8 +66,20 @@ mod test_augmented_attitude_mekf;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_base.rs"]
 mod test_base;
 #[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_censored_measurement.rs"]
+mod test_censored_measurement;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_coarse_sun_censoring.rs"]
+mod test_coarse_sun_censoring;
+#[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_direction_correction.rs"]
 mod test_direction_correction;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_fine_sensor_no_reading.rs"]
+mod test_fine_sensor_no_reading;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_handoff.rs"]
+mod test_handoff;
 
 pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_mekf_py::register(module)?;
@@ -63,5 +89,8 @@ pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_sequential_srukf_py::register(module)?;
     augmented_attitude_mekf_py::register(module)?;
     augmented_attitude_ukf_py::register(module)?;
-    augmented_attitude_srukf_py::register(module)
+    augmented_attitude_srukf_py::register(module)?;
+    attitude_determination_py::register(module)?;
+    censored_measurement_py::register(module)?;
+    handoff_py::register(module)
 }

@@ -4,11 +4,12 @@ use adcs_subsystem::controllers::runtime::{
 };
 use adcs_subsystem::estimator::attitude_estimator::attitude_mekf::SensorConfig as AdcsSensorConfig;
 use adcs_subsystem::state_machine::{
-    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime, GOAL_QUATERNION,
+    apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
+    GOAL_QUATERNION,
 };
 use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
 
-use super::simulation_sampling::SimulationSampler;
+use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
 #[allow(clippy::too_many_arguments)]
@@ -152,6 +153,7 @@ pub(crate) fn controller_attitude(y: &[f64], estimate: Option<&[f64]>) -> ([f64;
     ([x[0], x[1], x[2], x[3]], [x[4], x[5], x[6]])
 }
 
+
 pub struct ControlLoopContext {
     pub has_obc: bool,
     pub obc_rt: OBCRuntime,
@@ -200,6 +202,14 @@ pub struct ControlLoopContext {
     pending_cmd_mode: i64,
     pending_cmd_goal: i64,
     prev_ctrl_idx: i64,
+    prev_est_mode: i64,
+    /// The estimators the run may switch to, at their priors: slot 0 is the
+    /// subsystem estimator, the others the ADCS modes' (one slot per object).
+    estimator_slots: Vec<Option<EstimateState>>,
+    /// The slot of each ADCS mode.
+    mode_slot: Vec<usize>,
+    /// The slot loaded in the sampler (None before the first switch).
+    active_slot: Option<usize>,
     initialized: bool,
 }
 
@@ -224,6 +234,8 @@ impl ControlLoopContext {
         rw_enabled: Vec<bool>,
         mtq_enabled: Vec<bool>,
         thruster_enabled: Vec<bool>,
+        mode_estimators: Vec<Option<EstimateState>>,
+        mode_slot: Vec<usize>,
     ) -> Self {
         // An OBC without a state machine has no modes: its runtime is disabled
         // and is never stepped.
@@ -298,6 +310,12 @@ impl ControlLoopContext {
             pending_cmd_mode: -1,
             pending_cmd_goal: -1,
             prev_ctrl_idx: -1,
+            prev_est_mode: -1,
+            estimator_slots: std::iter::once(sampler.estimate.clone())
+                .chain(mode_estimators)
+                .collect(),
+            mode_slot,
+            active_slot: None,
             initialized: false,
         }
     }
@@ -340,13 +358,19 @@ impl ControlLoopContext {
         runtime: &mut Runtime,
         on_obc: bool,
         on_adcs: bool,
-    ) {
+    ) -> Result<(), String> {
         let jd = self.epoch_jd + t / 86400.0;
         let mut hw_dirty = false;
 
         if !self.initialized {
             self.initialized = true;
             hw_dirty = true;
+            if self.has_adcs_sm {
+                // Reject estimators that cannot run in this simulation up front.
+                for state in self.estimator_slots.iter().flatten() {
+                    sampler.validate_estimator(state)?;
+                }
+            }
             if self.has_obc {
                 let init_state = self.obc_work[0] as usize;
                 self.pending_cmd_mode = self
@@ -561,11 +585,34 @@ impl ControlLoopContext {
             self.sync_hardware(sampler, runtime);
         }
 
+        // After the state machines: the estimator of the active mode. The
+        // first load and a reset start from the prior; otherwise the live
+        // estimate carries over (as in Python and C++).
+        if self.has_adcs_sm && self.active_adcs_mode >= 0 {
+            let mode = self.active_adcs_mode;
+            let idx = mode as usize;
+            let slot = self.mode_slot.get(idx).copied().unwrap_or(0);
+            let reset = mode != self.prev_est_mode
+                && self
+                    .adcs_sm_rt
+                    .mode_reset_estimator
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(false);
+            let first = self.active_slot.is_none();
+            if first || self.active_slot != Some(slot) || reset {
+                sampler.switch_estimator(self.estimator_slots[slot].clone(), first || reset)?;
+                self.active_slot = Some(slot);
+            }
+            self.prev_est_mode = mode;
+        }
+
         self.scratch_sm = [
             if self.has_obc { self.active_obc_mode } else { -1 },
             if self.has_adcs_sm { self.active_adcs_mode } else { -1 },
             if self.has_adcs_sm { self.active_adcs_goal } else { -1 },
         ];
+        Ok(())
     }
 
     pub fn step_control(

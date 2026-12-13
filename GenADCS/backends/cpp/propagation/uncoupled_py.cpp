@@ -491,19 +491,44 @@ omni::propagation::ControlLoopContext build_control_context(
   if (has_sm) {
     std::vector<hardware::ADCSMode> modes;
     for (py::handle m : adcs_sm_obj.attr("modes")) {
+      std::shared_ptr<hardware::estimator::AttitudeEstimator> mode_est;
+      if (py::hasattr(m, "estimator") && !m.attr("estimator").is_none()) {
+        const py::object est_obj = m.attr("estimator");
+        if (!py::isinstance<hardware::estimator::AttitudeEstimator>(est_obj)) {
+          throw py::type_error(
+              "ADCSMode estimator must be an AttitudeEstimator instance");
+        }
+        auto *ptr = est_obj.cast<hardware::estimator::AttitudeEstimator *>();
+        mode_est = std::shared_ptr<hardware::estimator::AttitudeEstimator>(
+            ptr, [](hardware::estimator::AttitudeEstimator *) {});
+      }
+      const bool reset_est =
+          py::hasattr(m, "reset_estimator")
+              ? m.attr("reset_estimator").cast<bool>()
+              : false;
       modes.emplace_back(
           m.attr("name").cast<std::string>(), extract_goal(m.attr("goal")),
           extract_controller(m.attr("controller")),
           extract_device_mask(m.attr("sensors")),
-          extract_device_mask(m.attr("actuators")));
+          extract_device_mask(m.attr("actuators")), std::move(mode_est),
+          reset_est);
     }
     native_adcs_sm = std::make_shared<hardware::ADCSStateMachine>(
         adcs_sm_obj.attr("initial").cast<std::string>(), std::move(modes),
         extract_adcs_timeline(adcs_sm_obj.attr("timeline")));
   }
+  std::shared_ptr<hardware::estimator::AttitudeEstimator> default_est;
+  if (py::hasattr(adcs, "estimator") && !adcs.attr("estimator").is_none()) {
+    const py::object est_obj = adcs.attr("estimator");
+    if (py::isinstance<hardware::estimator::AttitudeEstimator>(est_obj)) {
+      auto *ptr = est_obj.cast<hardware::estimator::AttitudeEstimator *>();
+      default_est = std::shared_ptr<hardware::estimator::AttitudeEstimator>(
+          ptr, [](hardware::estimator::AttitudeEstimator *) {});
+    }
+  }
   ctx.adcs_sm_rt = hardware::prepare_adcs_sm(
       native_adcs_sm.get(), &goal_table, &ctrl_table, sensor_names, rw_names,
-      mtq_names, thruster_names);
+      mtq_names, thruster_names, std::move(default_est));
   ctx.adcs_work = hardware::init_adcs_work(ctx.adcs_sm_rt);
   ctx.adcs_sm_every = (has_sm || has_obc) ? adcs.attr("N").cast<int>() : 0;
 
@@ -800,7 +825,8 @@ void bind_uncoupled(py::module_ &module) {
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
-         bool progress, std::size_t chunk_steps, py::object obc) {
+         bool progress, std::size_t chunk_steps, py::object obc,
+         bool ignore_thruster_force) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
@@ -818,13 +844,13 @@ void bind_uncoupled(py::module_ &module) {
         return omni::propagation::simulate_uncoupled(initial, mu, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
-            progress, chunk_steps, &ctrl_ctx);
+            progress, chunk_steps, &ctrl_ctx, ignore_thruster_force);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
       py::arg("attitude_mode"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
-      py::arg("obc") = py::none());
+      py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false);
   module.def("simulate_coupled",
       [](const Eigen::VectorXd &initial, double epoch,
          double dt, double tf, int record_every, py::object runtime,
