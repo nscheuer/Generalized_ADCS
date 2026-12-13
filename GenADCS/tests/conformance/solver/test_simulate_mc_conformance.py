@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.shared import montecarlo
 
 _Setup = tuple[g.Satellite, g.Environment, g.DynamicsConfig, g.State, g.CoupledSolver]
@@ -90,3 +91,69 @@ def test_spawned_worker_receives_simulation_inputs(setup_mc: _Setup, monkeypatch
     assert "wheel momenta" in res.failures[0]["message"]
     assert len(res) == 2
     np.testing.assert_array_equal(res[1].satellites["sat_000"].times_s, [0, 0.5, 1])
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_sampler_with_defaults_gets_one_draw_per_run(setup_mc: _Setup, backend: str) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    calls = []
+
+    def draw_mass(rng, nominal=12.0, *, width=0.1):
+        calls.append(nominal + rng.uniform(0.0, width))
+        return calls[-1]
+
+    res = g.simulate_mc(
+        sat, env, dyn, state, solver, g.MCConfig(mass=draw_mass),
+        n_runs=2, seed=7, backend=backend, max_workers=1,
+    )
+    assert not res.failures
+    assert len(calls) == 2
+    for index, value in enumerate(calls):
+        assert 12.0 <= value <= 12.1
+        assert res.parameters[f"run_{index:03d}"]["mass"] == value
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("replace_model", [False, True])
+def test_bias_draw_preserves_model_unless_replaced(
+    setup_mc: _Setup, backend: str, replace_model: bool,
+) -> None:
+    sat, env, dyn, state, solver = setup_mc
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    initial = np.array([0.01, -0.02, 0.03])
+    offset = np.array([0.02, 0.01, -0.01])
+    rate = np.array([0.1, -0.2, 0.3])
+    drift = np.array([0.002, -0.003, 0.001])
+    model = g.Bias(initial, drift_rate=drift, scale_factor_error=0.05)
+    gyro = Gyroscope(np.zeros(3), q, q, 1.0, np.eye(3) * 1e-30, model)
+    sat = g.Satellite(geometry=sat.geometry, adcs=g.ADCSSubsystem(N=1, sensors=[gyro]))
+    draw = g.Bias(offset) if replace_model else offset
+    config = g.MCConfig(w=rate, sensor_biases={0: draw}, tf=1.0)
+    res = g.simulate_mc(
+        sat, env, dyn, state, solver, config, n_runs=1, backend=backend,
+        resultsformat=g.ResultsFormat(gyroscope_reading=True),
+    )
+    assert not res.failures
+    trajectory = res[0].satellites["sat_000"]
+    # With spherical inertia and no torque the true rate is constant.
+    expected = np.tile(rate + offset, (3, 1))
+    if not replace_model:
+        expected += 0.05 * rate + np.outer([0.0, 0.5, 1.0], drift)
+    np.testing.assert_allclose(trajectory.fields["gyroscope_reading"], expected, atol=1e-12, rtol=0)
+    np.testing.assert_array_equal(gyro.bias, initial)
+    np.testing.assert_array_equal(gyro.bias_model.bias, initial)
+
+
+def test_scalar_draw_preserves_random_walk_and_bounds() -> None:
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    gyro = Gyroscope(
+        np.zeros(3), q, q, 1.0, np.eye(3) * 1e-30,
+        g.Bias(0.0, std_bias=[0.01, 0.02, 0.03], bounds=(-0.2, 0.2)),
+    )
+    drawn = montecarlo._set_drawn_bias(gyro, 0.05)
+    np.testing.assert_array_equal(drawn.bias, np.full(3, 0.05))
+    np.testing.assert_array_equal(drawn.bias_model.bias, drawn.bias)
+    np.testing.assert_array_equal(drawn.bias_model.std_bias, [0.01, 0.02, 0.03])
+    np.testing.assert_array_equal(drawn.bias_model.bounds, np.array([[-0.2] * 3, [0.2] * 3]))
+    drawn.bias_model.std_bias[0] = 0.0
+    assert gyro.bias_model.std_bias[0] == 0.01

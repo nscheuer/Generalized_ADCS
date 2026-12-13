@@ -26,6 +26,16 @@ Fields accept either a sampler callable ``fn(rng) -> value`` (drawn once per
 run) or a fixed value reused for every run. Short aliases ``q`` (``attitude``),
 ``w`` (``rate``), and ``h`` (``wheel_momentum``) are supported.
 
+A sampler may have default arguments, for example
+``MCConfig(mass=lambda rng, nominal=12.0: rng.normal(nominal, 0.1))``.
+The runner passes just the random generator.
+
+For ``sensor_biases``, a numeric draw sets the initial offset while keeping
+the sensor's drift, random walk, bounds and scale-factor error. Return a
+complete ``Bias`` model to replace those settings too. For example,
+``FixedBias(0.0)`` removes the drift and scale-factor error as well as the
+initial offset.
+
 For a constellation, pass a single satellite, dynamics configuration or
 Monte Carlo configuration to share it across the states. A sequence must
 have one entry per state. The entire run shares one time grid. For each of
