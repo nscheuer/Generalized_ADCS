@@ -58,8 +58,8 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
         return Err("state must contain a quaternion".to_owned());
     }
     let n = y[..4].iter().map(|x| x * x).sum::<f64>().sqrt();
-    if n == 0. || !n.is_finite() {
-        return Err("quaternion must be finite and nonzero".to_owned());
+    if n == 0. {
+        return Err("quaternion must have nonzero norm".to_owned());
     }
     for v in &mut y[..4] {
         *v /= n;
@@ -136,6 +136,7 @@ pub struct Runtime {
     pub dipole: [f64; 3],
     pub drag_force: bool,
     pub drag_torque: bool,
+    pub sentman: Option<SentmanDrag>,
     pub srp_force: bool,
     pub srp_torque: bool,
     pub gravity_gradient: bool,
@@ -199,6 +200,9 @@ impl Runtime {
                 "runtime arrays must contain finite values and nonnegative areas".to_owned(),
             );
         }
+        if let Some(sentman) = &self.sentman {
+            sentman.parameters.validate()?;
+        }
         if (self.srp_force || self.srp_torque || self.third_body) && self.ephemeris.is_none() {
             return Err("ephemeris is required for SRP and third-body models".to_owned());
         }
@@ -260,6 +264,15 @@ impl Runtime {
     }
 }
 
+/// Sentman drag in place of projected-area drag for the force, the torque
+/// or both, with the shared gas-surface parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct SentmanDrag {
+    pub force: bool,
+    pub torque: bool,
+    pub parameters: sentman_kernel::SentmanParameters,
+}
+
 /// Keep wheel momentum states within their ADCS-defined limits.
 ///
 /// Momentum clipped from a wheel goes to the body rate, so `J w + sum a h` is
@@ -290,7 +303,7 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
 
 pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, String> {
     let expected = p.state_len();
-    if y.len() != expected || y.iter().any(|value| !value.is_finite()) {
+    if y.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
     }
     let mut q = [y[0], y[1], y[2], y[3]];
@@ -308,6 +321,26 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
         let density =
             atmosphere_native::native_density(pos, jd).map_err(|error| error.to_string())?;
         let relative = sub3(vel, atmosphere_native::native_corotation(pos));
+        let sentman_force = p.drag_force && p.sentman.is_some_and(|s| s.force);
+        let sentman_torque = p.drag_torque && p.sentman.is_some_and(|s| s.torque);
+        if let (true, Some(sentman)) = (sentman_force || sentman_torque, &p.sentman) {
+            let (force_i, torque_b) = sentman_kernel::sentman_drag(
+                relative,
+                q,
+                density,
+                &p.normals,
+                sentman_torque.then_some(p.arms.as_slice()),
+                &p.areas,
+                &sentman.parameters,
+            )
+            .map_err(|error| error.to_string())?;
+            if sentman_force {
+                force = add3(force, force_i);
+            }
+            if sentman_torque {
+                torque = add3(torque, torque_b);
+            }
+        }
         let v = mv3(rot, relative);
         let speed = norm3(v);
         if speed > 0. && density > 0. {
@@ -318,10 +351,10 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                         v,
                         -0.5 * density * speed * p.areas[i] * p.drag_coefficients[i] * incidence,
                     );
-                    if p.drag_force {
+                    if p.drag_force && !sentman_force {
                         force = add3(force, mv3(rot_t, panel));
                     }
-                    if p.drag_torque {
+                    if p.drag_torque && !sentman_torque {
                         torque = add3(torque, cross3(p.arms[i], panel));
                     }
                 }
@@ -340,7 +373,9 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 eph.position_km(2, tdb).map_err(|error| error.to_string())?,
                 1000.,
             );
-            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.9048695e12)] {
+            // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+            // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
+            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.902800076e12)] {
                 let rel = sub3(body, pos);
                 let d = norm3(body);
                 let r = norm3(rel);
@@ -360,7 +395,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 return Err("spacecraft and Sun positions coincide".to_owned());
             }
             let direction = mv3(rot, scale3(delta, 1. / distance));
-            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, 696340000.).0;
+            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, ephemeris_native::SUN_RADIUS_M).0;
             let pressure = (1361. / 299792458.) * (149597870700. / distance).powi(2) * illumination;
             for i in 0..p.areas.len() {
                 let normal = p.normals[i];
@@ -537,7 +572,7 @@ mod rw_tests {
 
     fn test_runtime_with_wheel() -> Runtime {
         Runtime {
-            mu: 3.986004418e14,
+            mu: 3.986004415e14,
             radius: 6_378_137.0,
             mass: 10.0,
             inertia: [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],
@@ -551,6 +586,7 @@ mod rw_tests {
             dipole: [0.0; 3],
             drag_force: false,
             drag_torque: false,
+            sentman: None,
             srp_force: false,
             srp_torque: false,
             gravity_gradient: false,

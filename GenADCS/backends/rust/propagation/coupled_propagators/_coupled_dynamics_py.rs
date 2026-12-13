@@ -96,6 +96,30 @@ impl Runtime {
             None
         };
 
+        let sentman = match value.getattr("sentman_parameters") {
+            Ok(values) => {
+                let force: bool = value.getattr("sentman_force")?.extract()?;
+                let torque: bool = value.getattr("sentman_torque")?.extract()?;
+                let values = numbers(py, values)?;
+                if values.len() != 4 {
+                    return Err(PyValueError::new_err(
+                        "sentman_parameters must have 4 values",
+                    ));
+                }
+                (force || torque).then_some(super::SentmanDrag {
+                    force,
+                    torque,
+                    parameters: super::sentman_kernel::SentmanParameters {
+                        gas_temperature: values[0],
+                        wall_temperature: values[1],
+                        accommodation: values[2],
+                        molecular_mass_amu: values[3],
+                    },
+                })
+            }
+            Err(_) => None,
+        };
+
         let mtq_axes = rows3(py, value.getattr("mtq_axes")?)?;
         let mtq_max_dipole = numbers(py, value.getattr("mtq_max_dipole")?)?;
         let dipole_commands = numbers(py, value.getattr("dipole_commands")?)?;
@@ -186,6 +210,7 @@ impl Runtime {
             dipole,
             drag_force: value.getattr("drag_force")?.extract()?,
             drag_torque: value.getattr("drag_torque")?.extract()?,
+            sentman,
             srp_force,
             srp_torque,
             gravity_gradient: value.getattr("gravity_gradient")?.extract()?,

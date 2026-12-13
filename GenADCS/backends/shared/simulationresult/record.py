@@ -79,11 +79,15 @@ def record_samples(
     diagnostics = requested - slices.keys()
     if diagnostics:
         from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
-        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, eclipse_state
+        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
         from GenADCS.backends.python.environment.atmosphere.atmospheric_model import co_rotating_atmosphere_velocity
-        from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
         from GenADCS.backends.python.environment.gravity.j_gravity_model import gravity_acceleration_inertial_m_s2
         model_by_name = {type(model).__name__: model for model in dynamics.forces + dynamics.torques}
+        # Sentman drag fills the same aerodynamic fields as projected-area drag.
+        for kind in ("Force", "Torque"):
+            sentman = model_by_name.get(f"SentmanDrag{kind}Model")
+            if sentman is not None:
+                model_by_name.setdefault(f"ProjectedAreaDrag{kind}Model", sentman)
         body = environment.planetary_body
         mass = float(satellite.geometry.mass)
         mu = float(body.gravitational_parameter)
@@ -163,7 +167,7 @@ def record_samples(
                 if "gravity_force" in needed_forces:
                     values["gravity_force"] = central
                 zonal = model_by_name.get("ZonalForceModel") if needed_forces.intersection(zonal_fields) else None
-                coefficients = np.asarray(zonal.zonal_coefficients) if zonal is not None else np.zeros(5)
+                coefficients = np.asarray(zonal.coefficients_for_radius(radius)) if zonal is not None else np.zeros(5)
                 for index, name in enumerate(zonal_fields):
                     if name not in needed_forces:
                         continue

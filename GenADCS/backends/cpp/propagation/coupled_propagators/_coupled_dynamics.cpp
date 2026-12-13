@@ -2,6 +2,7 @@
 #include "../../dynamics/body_fixed_force_model/body_fixed.hpp"
 #include "../../dynamics/constant_torque_model/constant.hpp"
 #include "../../dynamics/drag_model/projected_area.hpp"
+#include "../../dynamics/drag_model/sentman.hpp"
 #include "../../dynamics/gravity_gradient_model/static.hpp"
 #include "../../dynamics/residual_dipole_model/static.hpp"
 #include "../../dynamics/srp_model/projected_area.hpp"
@@ -91,7 +92,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
     if (r.srp_force || r.srp_torque) {
       illumination = std::get<0>(
-          omni::environment::eclipse_state(pos, sun, r.radius, 696340000.));
+          omni::environment::eclipse_state(pos, sun, r.radius, omni::environment::kSunRadiusM));
     }
   }
   if (r.residual_dipole || r.dipole_commands.size() > 0) {
@@ -102,11 +103,17 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   V accel = omni::environment::gravity_acceleration_inertial_m_s2(
         pos, jd, r.mu, r.radius, r.zonals),
     force = V::Zero(), torque = V::Zero();
-  if (r.drag_force) {
+  if (r.drag_force && r.sentman_force) {
+    force += omni::dynamics::sentman_drag(relative, q, density, r.normals,
+                                          r.areas, r.arms, r.sentman, false);
+  } else if (r.drag_force) {
     force += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
                                   r.drag_coefficients, r.arms, false);
   }
-  if (r.drag_torque) {
+  if (r.drag_torque && r.sentman_torque) {
+    torque += omni::dynamics::sentman_drag(relative, q, density, r.normals,
+                                           r.areas, r.arms, r.sentman, true);
+  } else if (r.drag_torque) {
     torque += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
                                    r.drag_coefficients, r.arms, true);
   }
@@ -121,8 +128,10 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
                             r.optical_coefficients, r.arms, illumination, true);
   }
   if (r.third_body) {
+    // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+    // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
     accel += omni::dynamics::lunisolar(pos, sun, moon, 1.32712440018e20,
-                                       4.9048695e12);
+                                       4.902800076e12);
   }
   if (r.gravity_gradient) {
     torque += omni::dynamics::gravity_gradient(pos, q, r.inertia, r.mu);

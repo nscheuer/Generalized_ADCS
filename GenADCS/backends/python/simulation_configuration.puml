@@ -42,6 +42,8 @@ package "dynamics" {
   class ProjectedAreaSRPForceModel <<force>>
   class ProjectedAreaDragTorqueModel <<torque>>
   class ProjectedAreaSRPTorqueModel <<torque>>
+  class SentmanDragForceModel <<force>>
+  class SentmanDragTorqueModel <<torque>>
   class StaticGravityGradientModel <<torque>>
   class StaticResidualDipoleModel <<torque>>
 }
@@ -386,6 +388,8 @@ DynamicsConfig o-- ProjectedAreaDragForceModel : forces
 DynamicsConfig o-- ProjectedAreaSRPForceModel : forces
 DynamicsConfig o-- ProjectedAreaDragTorqueModel : torques
 DynamicsConfig o-- ProjectedAreaSRPTorqueModel : torques
+DynamicsConfig o-- SentmanDragForceModel : forces
+DynamicsConfig o-- SentmanDragTorqueModel : torques
 DynamicsConfig o-- StaticGravityGradientModel : torques
 DynamicsConfig o-- StaticResidualDipoleModel : torques
 

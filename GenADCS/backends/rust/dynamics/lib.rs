@@ -51,6 +51,9 @@ mod test_body_fixed_force_model;
 #[path = "../../../tests/backends/rust/dynamics/drag_model/test_projected_area.rs"]
 mod test_drag_model;
 #[cfg(test)]
+#[path = "../../../tests/backends/rust/dynamics/drag_model/test_sentman.rs"]
+mod test_drag_model_sentman;
+#[cfg(test)]
 #[path = "../../../tests/backends/rust/dynamics/gravity_gradient_model/test_static.rs"]
 mod test_gravity_gradient_model;
 #[cfg(test)]
@@ -70,6 +73,13 @@ mod test_zonal_model;
 fn _dynamics(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(drag_model::projected_area_drag_force, m)?)?;
     m.add_function(wrap_pyfunction!(drag_model::projected_area_drag_torque, m)?)?;
+    m.add_function(wrap_pyfunction!(drag_model::sentman_drag_coefficients, m)?)?;
+    m.add_function(wrap_pyfunction!(drag_model::sentman_drag_force, m)?)?;
+    m.add_function(wrap_pyfunction!(drag_model::sentman_drag_torque, m)?)?;
+    m.add_function(wrap_pyfunction!(drag_model::sentman_face_forces, m)?)?;
+    m.add_function(wrap_pyfunction!(drag_model::sentman_reemission_ratio, m)?)?;
+    m.add_function(wrap_pyfunction!(drag_model::sentman_speed_ratio, m)?)?;
+    m.add_function(wrap_pyfunction!(drag_model::validate_sentman_parameters, m)?)?;
     m.add_function(wrap_pyfunction!(projected_area_srp_force, m)?)?;
     m.add_function(wrap_pyfunction!(projected_area_srp_torque, m)?)?;
     m.add_function(wrap_pyfunction!(static_residual_dipole_torque, m)?)?;

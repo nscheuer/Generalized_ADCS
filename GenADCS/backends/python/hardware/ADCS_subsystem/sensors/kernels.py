@@ -4,9 +4,6 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import add_bias
-from GenADCS.backends.python.environment.gravity.j_gravity_model import (
-    EARTH_REFERENCE_RADIUS_M,
-)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
@@ -28,6 +25,11 @@ from GenADCS.backends.python.helpers.math.vector import saturate_vector, skew
 from GenADCS.backends.python.helpers.random.philox import standard_normals
 from GenADCS.backends.python.noise.noise import add_gaussian_noise
 
+
+# Spherical Earth of the limb rule: the WGS 84 semi-major axis, the same radius as
+# ``Earth().reference_radius``. It is deliberately not the gravity-field reference
+# radius (6378136.3 m of EGM2008), which only scales the zonal coefficients.
+EARTH_LIMB_RADIUS_M = 6378137.0
 
 @njit(cache=True)
 def vector_measurement(
@@ -181,11 +183,11 @@ def star_tracker_earth_excluded(
     is nonfinite or at or below the spherical radius always excludes.
     """
     distance = np.sqrt(np.dot(earth, earth))
-    if not np.isfinite(distance) or distance <= EARTH_REFERENCE_RADIUS_M:
+    if not np.isfinite(distance) or distance <= EARTH_LIMB_RADIUS_M:
         return True
     v = rotate_inertial_to_sensor(earth, attitude, orientation, misalignment)
     separation = np.arctan2(np.hypot(v[0], v[1]), v[2])
-    radius = np.arcsin(EARTH_REFERENCE_RADIUS_M / distance)
+    radius = np.arcsin(EARTH_LIMB_RADIUS_M / distance)
     # Include a tangent ray despite roundoff after mounting rotations.
     return separation <= radius + earth_limb_margin + 1e-14
 

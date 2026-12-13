@@ -144,7 +144,7 @@ pub(super) fn integrate_dop853(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_coupled(
     py: Python<'_>,
@@ -197,7 +197,7 @@ pub(super) fn simulate_coupled(
     let obc_interval = dt * obc_every as f64;
     let mut ctrl_ctx = build_control_loop_context(
         py,
-        &sampler,
+        &mut sampler,
         &runtime,
         adcs,
         obc,
@@ -223,7 +223,7 @@ pub(super) fn simulate_coupled(
                 let mut mutated = false;
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
-                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor);
+                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
                         mutated = true;
                     }
                 }
@@ -290,7 +290,7 @@ pub(super) fn simulate_coupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004418e14))]
+#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004415e14))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_constellation_coupled(
     py: Python<'_>,
@@ -343,7 +343,7 @@ pub(super) fn simulate_constellation_coupled(
 
     for i in 0..n_sats {
         let y = numbers(py, ys[i])?;
-        let (sampler, runtime) = build_sampler_and_runtime(
+        let (mut sampler, runtime) = build_sampler_and_runtime(
             py,
             jd,
             runtimes[i],
@@ -369,7 +369,7 @@ pub(super) fn simulate_constellation_coupled(
         let obc_interval = dt * obc_every as f64;
         let ctrl_ctx = build_control_loop_context(
             py,
-            &sampler,
+            &mut sampler,
             &runtime,
             adcs_list[i],
             obc_list[i],
@@ -406,7 +406,8 @@ pub(super) fn simulate_constellation_coupled(
             let on_sensor = sensor_every > 0;
             if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                 if on_obc || on_sensor {
-                    ctx.step_state_machines(0.0, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor);
+                    ctx.step_state_machines(0.0, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor)
+                        .map_err(IntegrationError::Native)?;
                 }
             }
             if on_sensor {
@@ -447,7 +448,8 @@ pub(super) fn simulate_constellation_coupled(
                 let on_sensor = sensor_tick.is_some();
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                     if on_obc || on_sensor {
-                        ctx.step_state_machines(t, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor);
+                        ctx.step_state_machines(t, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor)
+                            .map_err(IntegrationError::Native)?;
                     }
                 }
                 if let Some(tick) = sensor_tick {

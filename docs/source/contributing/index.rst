@@ -21,8 +21,9 @@ Ways to contribute
 - Improve the 3-D viewer and plotting tools.
 
 A model added to one backend should eventually exist in all three (Python,
-C++ and Rust) with the same behavior; the conformance and differential tests
-compare them.
+C++ and Rust) with the same behavior. The conformance and differential tests
+compare the backends only for the models and cases written into them, so add
+your model there.
 
 Development setup
 -----------------
@@ -36,7 +37,9 @@ Tests
 
 The tests live in ``GenADCS/tests/``: unit tests per backend, plus conformance
 and differential tests that compare the backends with each other. Run the suite
-for each backend you changed:
+for each backend you changed. The conformance and differential tests are pytest
+tests, so only the Python recipe runs them, and they need the C++ and Rust
+extensions built. The C++ and Rust recipes run that backend's own unit tests.
 
 .. code-block:: bash
 

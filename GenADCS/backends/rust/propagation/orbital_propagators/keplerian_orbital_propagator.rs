@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn circular_orbit_quarter_period_matches_expected_position() {
-        let mu = 3.986_004_418e14;
+        let mu = 3.986_004_415e14;
         let radius: f64 = 7_000_000.0;
         let speed = (mu / radius).sqrt();
         let period = 2.0 * std::f64::consts::PI * (radius.powi(3) / mu).sqrt();

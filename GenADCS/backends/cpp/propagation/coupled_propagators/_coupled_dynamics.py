@@ -11,6 +11,7 @@ SECONDS_PER_DAY = 86400.0
 _SUPPORTED_FORCE_NAMES = frozenset({
     "ZonalForceModel",
     "ProjectedAreaDragForceModel",
+    "SentmanDragForceModel",
     "ProjectedAreaSRPForceModel",
     "LunisolarForceModel",
     "BodyFixedForceModel",
@@ -18,6 +19,7 @@ _SUPPORTED_FORCE_NAMES = frozenset({
 _SUPPORTED_TORQUE_NAMES = frozenset({
     "StaticGravityGradientModel",
     "ProjectedAreaDragTorqueModel",
+    "SentmanDragTorqueModel",
     "ProjectedAreaSRPTorqueModel",
     "StaticResidualDipoleModel",
     "ConstantTorqueModel",
@@ -113,8 +115,12 @@ def _prepare(satellite, environment, dynamics):
     if any(type(model).__name__ not in _SUPPORTED_TORQUE_NAMES for model in torques):
         raise TypeError("dynamics.torques contains an unsupported torque model")
     pick = lambda models, name: next((m for m in models if type(m).__name__ == name), None)
-    df = pick(forces, "ProjectedAreaDragForceModel")
-    dt = pick(torques, "ProjectedAreaDragTorqueModel")
+    if sum(type(m).__name__ in _DRAG_FORCE_NAMES for m in forces) > 1:
+        raise ValueError("dynamics.forces may contain at most one drag force model")
+    if sum(type(m).__name__ in _DRAG_TORQUE_NAMES for m in torques) > 1:
+        raise ValueError("dynamics.torques may contain at most one drag torque model")
+    df = next((m for m in forces if type(m).__name__ in _DRAG_FORCE_NAMES), None)
+    dt = next((m for m in torques if type(m).__name__ in _DRAG_TORQUE_NAMES), None)
     sf = pick(forces, "ProjectedAreaSRPForceModel")
     st = pick(torques, "ProjectedAreaSRPTorqueModel")
     gg = pick(torques, "StaticGravityGradientModel")
@@ -136,12 +142,13 @@ def _prepare(satellite, environment, dynamics):
         disturbance_seed=0,
         mu=mu, radius=radius, mass=mass, inertia=inertia,
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
-        zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
+        zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
         drag_force=bool(df), drag_torque=bool(dt), srp_force=bool(sf), srp_torque=bool(st),
         gravity_gradient=bool(gg), residual_dipole=bool(rd), third_body=bool(tb),
         normals=normals, arms=arms, areas=areas,
         drag_coefficients=np.ascontiguousarray(coefficients[:, 0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:, 1:4]),
+        **_sentman_fields(df, dt),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
         magnetic_kind=(2 if type(environment.magnetic_field).__name__ == "CHAOS8" else 3 if type(environment.magnetic_field).__name__ == "WMM" else 1) if environment.magnetic_field is not None else 0,
         magnetic_include_static=bool(getattr(environment.magnetic_field, "include_static", True)),
@@ -151,3 +158,26 @@ def _prepare(satellite, environment, dynamics):
         thruster_axes=thruster_axes, thruster_arms=thruster_arms,
         thruster_thrust=thruster_thrust, thruster_enabled=thruster_enabled,
     )
+
+
+_DRAG_FORCE_NAMES = ("ProjectedAreaDragForceModel", "SentmanDragForceModel")
+_DRAG_TORQUE_NAMES = ("ProjectedAreaDragTorqueModel", "SentmanDragTorqueModel")
+
+
+def _sentman_fields(drag_force_model, drag_torque_model):
+    """Select the drag model and gas-surface parameters for the native runtime."""
+    models = [m for m in (drag_force_model, drag_torque_model)
+              if type(m).__name__ in ("SentmanDragForceModel", "SentmanDragTorqueModel")]
+    parameters = np.zeros(4)
+    for model in models:
+        values = np.array([model.gas_temperature, model.wall_temperature,
+                           model.accommodation, model.molecular_mass_amu], dtype=np.float64)
+        if model is models[0]:
+            parameters = values
+        elif not np.array_equal(values, parameters):
+            raise ValueError("Sentman drag force and torque models must share gas-surface parameters")
+    return {
+        "sentman_force": type(drag_force_model).__name__ == "SentmanDragForceModel",
+        "sentman_torque": type(drag_torque_model).__name__ == "SentmanDragTorqueModel",
+        "sentman_parameters": np.ascontiguousarray(parameters),
+    }

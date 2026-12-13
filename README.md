@@ -113,7 +113,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     </td>
     <td valign="top">
       <b>Add your own models</b><br>
-      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests check that the C++ and Rust backends match Python.<br>
+      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
     </td>
   </tr>
@@ -140,7 +140,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 
 ## Research
 
-Generalized ADCS is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)) and is described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite Conference. See the [papers page](https://nscheuer.github.io/Generalized_ADCS/papers/index.html) for the papers and posters, and the [citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html) for the sources behind the package's algorithms and models.
+Generalized ADCS is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)) and is described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite Conference. The papers describe the 0.2.x `ADCS` package ([v0.2.2 tag](https://github.com/nscheuer/Generalized_ADCS/tree/v0.2.2), [0.2.2 documentation](https://nscheuer.github.io/Generalized_ADCS/v0.2.2/index.html)); its planner, hardware-in-the-loop support and `PipelineController` are not part of 3.0. See the [papers page](https://nscheuer.github.io/Generalized_ADCS/papers/index.html) for the papers and posters, and the [citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html) for the sources behind the package's algorithms and models.
 
 <details>
 <summary>BibTeX</summary>
@@ -189,6 +189,6 @@ See the [contributing guide](https://nscheuer.github.io/Generalized_ADCS/contrib
 
 ## License
 
-Generalized ADCS was created by **Niclas Scheuer**, **Patrick McKeen** and **William Goldman**, and is released under the [MIT License](LICENSE).
+Generalized ADCS was created by **Niclas Scheuer**, **Patrick McKeen** and **William Goldman**, and is released under the [MIT License](LICENSE). The bundled CHAOS-8.7, IGRF-14 and DE421 data files keep their own terms and credits, listed in [NOTICE](NOTICE).
 
 <sub>Generalized ADCS and its results are provided for research and development only. They do not guarantee mission success, flight readiness or performance in any application. Validate all software, models and results independently before use.</sub>

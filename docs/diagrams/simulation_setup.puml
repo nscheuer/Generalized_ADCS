@@ -113,11 +113,13 @@ class AttitudeModels <<optional>> {
   torques : list
 }
 class "Force Models" as ForceImpl <<optional>> {
+  SentmanDragForceModel
   ZonalForceModel · LunisolarForceModel
   ProjectedAreaDragForceModel · ProjectedAreaSRPForceModel
   BodyFixedForceModel
 }
 class "Torque Models" as TorqueImpl <<optional>> {
+  SentmanDragTorqueModel
   StaticGravityGradientModel · StaticResidualDipoleModel
   ProjectedAreaDragTorqueModel · ProjectedAreaSRPTorqueModel
   ConstantTorqueModel

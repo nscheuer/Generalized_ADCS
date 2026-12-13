@@ -7,10 +7,10 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import advance_bias
-from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
+    SUN_RADIUS_M,
     eclipse_state,
     ephemeris_position,
 )

@@ -121,6 +121,7 @@ if(BUILD_TESTING)
         dynamics/constant_torque_model/constant.cpp
         helpers/random/philox.cpp
         dynamics/drag_model/projected_area.cpp
+        dynamics/drag_model/sentman.cpp
         dynamics/gravity_gradient_model/static.cpp
         dynamics/residual_dipole_model/static.cpp
         dynamics/srp_model/projected_area.cpp
@@ -132,6 +133,11 @@ if(BUILD_TESTING)
     target_compile_features(dynamics_native_test_core PUBLIC cxx_std_17)
     target_include_directories(dynamics_native_test_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(dynamics_native_test_core PUBLIC Eigen3::Eigen)
+    add_executable(cpp_test_dynamics_drag_model_sentman
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics/drag_model/test_sentman.cpp")
+    target_include_directories(cpp_test_dynamics_drag_model_sentman PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics")
+    target_link_libraries(cpp_test_dynamics_drag_model_sentman PRIVATE dynamics_native_test_core)
+    add_test(NAME cpp_dynamics_drag_model_sentman COMMAND cpp_test_dynamics_drag_model_sentman)
     foreach(component drag_model gravity_gradient_model residual_dipole_model srp_model third_body_model zonal_model)
         add_executable(cpp_test_dynamics_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/dynamics/${component}/test_$<IF:$<STREQUAL:${component},gravity_gradient_model>,static,$<IF:$<STREQUAL:${component},residual_dipole_model>,static,$<IF:$<STREQUAL:${component},third_body_model>,lunisolar,$<IF:$<STREQUAL:${component},zonal_model>,zonal,projected_area>>>>.cpp")
@@ -684,6 +690,22 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cpp_test_obc_and_adcs_state_machine PRIVATE obc_subsystem_native_core)
     add_test(NAME cpp_obc_and_adcs_state_machine COMMAND cpp_test_obc_and_adcs_state_machine)
+    add_executable(cpp_test_obc_conditions
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/OBC_subsystem/test_obc_conditions.cpp"
+    )
+    target_include_directories(cpp_test_obc_conditions PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_obc_conditions PRIVATE obc_subsystem_native_core)
+    add_test(NAME cpp_obc_conditions COMMAND cpp_test_obc_conditions)
+    add_executable(cpp_test_obc_timed_transitions
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/OBC_subsystem/test_obc_timed_transitions.cpp"
+    )
+    target_include_directories(cpp_test_obc_timed_transitions PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_obc_timed_transitions PRIVATE obc_subsystem_native_core)
+    add_test(NAME cpp_obc_timed_transitions COMMAND cpp_test_obc_timed_transitions)
     add_executable(cpp_test_adcs_state_machine
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/test_adcs_state_machine.cpp"
         hardware/ADCS_subsystem/state_machine.cpp
@@ -773,6 +795,7 @@ pybind11_add_module(_dynamics ${GENADCS_PYBIND_OPTIONS}
     ${DYNAMICS_PYBIND_SOURCES}
     dynamics/_geometry.cpp
     dynamics/drag_model/projected_area.cpp
+    dynamics/drag_model/sentman.cpp
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
@@ -831,6 +854,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     propagation/coupled_propagators/integrate.cpp
     dynamics/_geometry.cpp
     dynamics/drag_model/projected_area.cpp
+    dynamics/drag_model/sentman.cpp
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
@@ -888,6 +912,7 @@ add_library(separate_propagation_native STATIC
     propagation/coupled_propagators/_coupled_dynamics.cpp
     dynamics/_geometry.cpp
     dynamics/drag_model/projected_area.cpp
+    dynamics/drag_model/sentman.cpp
     dynamics/srp_model/projected_area.cpp
     dynamics/gravity_gradient_model/static.cpp
     dynamics/residual_dipole_model/static.cpp
@@ -963,6 +988,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_dop853_propagator.cpp")
     target_link_libraries(cpp_test_coupled_dop853_propagator PRIVATE separate_propagation_native)
     add_test(NAME cpp_coupled_dop853_propagator COMMAND cpp_test_coupled_dop853_propagator)
+    add_executable(cpp_test_coupled_sentman_drag
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_sentman_drag.cpp")
+    target_link_libraries(cpp_test_coupled_sentman_drag PRIVATE separate_propagation_native)
+    add_test(NAME cpp_coupled_sentman_drag COMMAND cpp_test_coupled_sentman_drag)
     add_executable(cpp_test_coupled_wheel_saturation
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_coupled_wheel_saturation.cpp")
     target_link_libraries(cpp_test_coupled_wheel_saturation PRIVATE separate_propagation_native)
@@ -1012,9 +1041,11 @@ add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf.cpp
-    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf.cpp)
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/handoff.cpp)
 target_link_libraries(attitude_estimator_native PUBLIC Eigen3::Eigen)
 target_include_directories(attitude_estimator_native PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(attitude_estimator_native PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -1027,13 +1058,15 @@ pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf_py.cpp
-    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf_py.cpp)
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/handoff_py.cpp)
 target_link_libraries(_attitude_estimator PRIVATE attitude_estimator_native)
 set_target_properties(_attitude_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ATTITUDE_ESTIMATOR_DIR}")
 if(BUILD_TESTING)
-    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf augmented_validation)
+    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation handoff)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)
