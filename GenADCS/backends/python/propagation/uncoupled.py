@@ -82,6 +82,11 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.propagation.orbital_propagators.keplerian_orbital_propagator import (
     keplerian_step,
 )
+from GenADCS.backends.python.propagation.orbital_propagators._sgp4_kernel import (
+    EPOCH_JD,
+    error_message,
+    sgp4_gcrf_tsince,
+)
 from GenADCS.backends.python.state import State
 from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
 
@@ -367,6 +372,48 @@ def _init_uncoupled_step0(
 
 
 @njit(cache=True)
+def _raise_sgp4_error(code: int) -> None:
+    if code == 1:
+        raise ValueError("SGP4 error 1: mean eccentricity is outside 0 <= e < 1")
+    if code == 2:
+        raise ValueError("SGP4 error 2: mean motion is not positive")
+    if code == 3:
+        raise ValueError("SGP4 error 3: perturbed eccentricity is outside 0 <= e <= 1")
+    if code == 4:
+        raise ValueError("SGP4 error 4: semi-latus rectum is negative")
+    if code == 6:
+        raise ValueError("SGP4 error 6: satellite has decayed")
+    raise ValueError("SGP4 error: unknown code")
+
+
+@njit(cache=True)
+def _orbit_after(
+    y: np.ndarray,
+    mu: float,
+    sgp4_record: np.ndarray,
+    initial_jd: float,
+    elapsed: float,
+    step_dt: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Orbit ``step_dt`` seconds after the state ``y`` at ``elapsed`` seconds.
+
+    An empty ``sgp4_record`` selects the Keplerian two-body step; otherwise
+    SGP4 is evaluated at the absolute time, so steps do not accumulate error.
+    """
+    if sgp4_record.size == 0:
+        return keplerian_step(y[7:10], y[10:13], mu, step_dt)
+    t = elapsed + step_dt
+    code, position, velocity = sgp4_gcrf_tsince(
+        sgp4_record,
+        (initial_jd - sgp4_record[EPOCH_JD]) * 1440.0 + t / 60.0,
+        initial_jd + t / SECONDS_PER_DAY,
+    )
+    if code != 0:
+        _raise_sgp4_error(code)
+    return position, velocity
+
+
+@njit(cache=True)
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,
@@ -422,8 +469,12 @@ def _simulate_uncoupled_loop(
     ukf_params: np.ndarray,
     weights: np.ndarray,
     sensor_errors: SensorErrors,
+    sgp4_record: np.ndarray,
 ) -> np.ndarray:
-    """Advance consecutive uncoupled steps without returning to Python between them."""
+    """Advance consecutive uncoupled steps without returning to Python between them.
+
+    ``sgp4_record`` is empty for the Keplerian orbit, or an SGP4 record.
+    """
     total_steps = full_steps + int(remainder > 0.0)
     active_obc_mode = int(sm_scalars[0])
     active_adcs_mode = int(sm_scalars[1])
@@ -437,12 +488,14 @@ def _simulate_uncoupled_loop(
         step_dt = remainder if row == full_steps else dt
         epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
         refresh_body_disturbances(runtime, seed, row)
-        # The orbit advances using its independent Keplerian two-body model.
+        # The orbit advances using its independent Keplerian or SGP4 model.
         # Each attitude RK4 stage sees that orbit at its own stage time.
-        position, velocity = keplerian_step(y[7:10], y[10:13], runtime.mu, step_dt)
+        position, velocity = _orbit_after(
+            y, runtime.mu, sgp4_record, initial_jd, elapsed, step_dt
+        )
         if reference_mode < 0:
-            mid_position, mid_velocity = keplerian_step(
-                y[7:10], y[10:13], runtime.mu, 0.5 * step_dt
+            mid_position, mid_velocity = _orbit_after(
+                y, runtime.mu, sgp4_record, initial_jd, elapsed, 0.5 * step_dt
             )
             y = _rk4_attitude_step_on_orbit(
                 y,
@@ -755,6 +808,40 @@ def _simulate_uncoupled_loop(
     return y
 
 
+def require_sgp4_orbit(
+    runtime: RuntimeParameters, ignore_thruster_force: bool = False
+) -> None:
+    """Reject orbit forces that SGP4 cannot apply.
+
+    SGP4 has its own WGS-72 J2-J4 gravity and B* drag.  A drag force or torque
+    model is the source of B*; torque models are unaffected.
+
+    :param ignore_thruster_force: Accept thrusters of non-zero thrust; their
+        torque still acts on the attitude, their force is not applied.
+    :raises ValueError: For zonal gravity terms, an SRP or third-body force,
+        or (unless ``ignore_thruster_force``) a thruster with non-zero thrust.
+    """
+    hint = ""
+    if np.any(runtime.zonals != 0.0):
+        dropped = "zonal gravity terms"
+    elif runtime.srp_force:
+        dropped = "an SRP force"
+    elif runtime.third_body:
+        dropped = "a third-body force"
+    elif not ignore_thruster_force and np.any(runtime.thruster_thrust != 0.0):
+        dropped = "thruster thrust"
+        hint = (
+            ", or set Solver(ignore_thruster_force=True) to apply thruster "
+            "torque only"
+        )
+    else:
+        return
+    raise ValueError(
+        "SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; it cannot apply "
+        f"{dropped}{hint}"
+    )
+
+
 def require_two_body_orbit(runtime, ignore_thruster_force: bool = False) -> None:
     """Reject a runtime whose orbit forces or thrust the split solver would drop.
 
@@ -808,6 +895,7 @@ def simulate_uncoupled(
     reference_mode: int = -1,
     ctrl_log_flags: int = 0,
     ignore_thruster_force: bool = False,
+    sgp4_record: np.ndarray | None = None,
 ) -> tuple[np.ndarray, ...]:
     r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
 
@@ -842,6 +930,10 @@ def simulate_uncoupled(
     :param ignore_thruster_force: Accept thrusters of non-zero thrust and apply
         only their torque; the two-body orbit ignores their force.
     :type ignore_thruster_force: bool
+    :param sgp4_record: SGP4 record from the bound
+        :class:`SGP4OrbitalPropagator`, or ``None`` for the Keplerian orbit.
+        With SGP4 the initial orbit is replaced by SGP4 at the initial epoch.
+    :type sgp4_record: np.ndarray | None
     :return: Tuple of elapsed times, state matrix, and optional sensor/control arrays.
     :rtype: tuple[np.ndarray, ...]
 
@@ -858,8 +950,19 @@ def simulate_uncoupled(
     ):
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
-    require_two_body_orbit(runtime, ignore_thruster_force)
     y = pack_state(state, runtime.wheel_commands.size)
+    if sgp4_record is None:
+        require_two_body_orbit(runtime, ignore_thruster_force)
+        sgp4_record = np.empty(0, dtype=np.float64)
+    else:
+        require_sgp4_orbit(runtime, ignore_thruster_force)
+        sgp4_record = np.ascontiguousarray(sgp4_record, dtype=np.float64)
+        jd = state.orbit.julian_date
+        code, y[7:10], y[10:13] = sgp4_gcrf_tsince(
+            sgp4_record, (jd - sgp4_record[EPOCH_JD]) * 1440.0, jd
+        )
+        if code:
+            raise ValueError(error_message(code))
     if runtime.wheel_commands.size:
         project_wheel_momentum(y, runtime)
     if runtime.body_fixed_force:
@@ -1110,6 +1213,7 @@ def simulate_uncoupled(
             ukf_params,
             determination_weights,
             sensor_errors,
+            sgp4_record,
         )
 
     if progress and total_steps:

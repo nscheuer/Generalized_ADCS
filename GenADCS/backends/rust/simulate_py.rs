@@ -255,11 +255,35 @@ pub fn simulate(
         let orbital = solver_ref.getattr("orbital")?;
         let attitude = solver_ref.getattr("attitude")?;
         let orbital_propagator = orbital.getattr("propagator")?;
-        if orbital_propagator.get_type().name()? != "KeplerianOrbitalPropagator" {
+        let orbital_type = orbital_propagator.get_type().name()?;
+        if orbital_type != "KeplerianOrbitalPropagator" && orbital_type != "SGP4OrbitalPropagator" {
             return Err(PyTypeError::new_err(
-                "Rust split simulation requires KeplerianOrbitalPropagator",
+                "Rust split simulation requires KeplerianOrbitalPropagator or SGP4OrbitalPropagator",
             ));
         }
+        // SGP4: fit or reuse the propagator's TLE (B* from a drag force or
+        // torque if any) before the native loop; only the TLE lines cross over.
+        let sgp4_tle: PyObject = if orbital_type == "SGP4OrbitalPropagator" {
+            let has_drag = prepared.getattr("drag_force")?.is_true()?
+                || prepared.getattr("drag_torque")?.is_true()?;
+            let bstar: PyObject = if has_drag {
+                coupled_mod
+                    .getattr("average_bstar")?
+                    .call1((
+                        prepared.getattr("areas")?,
+                        prepared.getattr("drag_coefficients")?,
+                        prepared.getattr("mass")?,
+                    ))?
+                    .into_py(py)
+            } else {
+                py.None()
+            };
+            orbital_propagator.call_method1("bind", (initial_orbit, bstar))?;
+            let lines: (String, String) = orbital_propagator.getattr("tle")?.extract()?;
+            lines.into_py(py)
+        } else {
+            py.None()
+        };
         let dt: f64 = orbital.getattr("dt")?.extract()?;
         let attitude_propagator = attitude.getattr("propagator")?;
         let attitude_type = attitude_propagator.get_type().name()?;
@@ -314,6 +338,7 @@ pub fn simulate(
                 ctrl_log_flags.into_py(py),
                 mu.into_py(py),
                 ignore_thruster_force.into_py(py),
+                sgp4_tle,
             ],
         );
         let res = coupled_mod.getattr("simulate_uncoupled")?.call1(args)?;

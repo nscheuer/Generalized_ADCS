@@ -100,6 +100,7 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(separate_solver_py::simulate_uncoupled, m)?)?;
     m.add_function(wrap_pyfunction!(sensor_sampling::sample_sensors, m)?)?;
     orbital_propagators::keplerian_orbital_propagator_py::register_keplerian(m)?;
+    orbital_propagators::sgp4_orbital_propagator_py::register_sgp4(m)?;
     Ok(())
 }
 
@@ -110,6 +111,8 @@ mod test_obc_without_state_machine;
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_sgp4_orbital_propagator.rs"]
+mod test_sgp4_orbital_propagator;
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
 mod test_control_loop_hold;
 #[cfg(test)]

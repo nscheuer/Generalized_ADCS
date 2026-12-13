@@ -156,6 +156,22 @@ Dynamics models and test references
      - W\. H. Clohessy and R. S. Wiltshire, "Terminal Guidance System for Satellite Rendezvous," *Journal of the Aerospace Sciences*, Vol. 27, No. 9, 1960, pp. 653-658.
      - `doi:10.2514/8.8704 <https://doi.org/10.2514/8.8704>`__
 
+Orbit propagation
+-----------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Documentation
+     - Original citation
+     - Paper
+   * - SGP4/SDP4 two-line element propagation (WGS-72, improved mode)
+     - :doc:`Orbital Propagators <../backends/propagation/orbital_propagators>`
+     - D\. A. Vallado, P. Crawford, R. Hujsak and T. S. Kelso, "Revisiting Spacetrack Report #3," AIAA/AAS Astrodynamics Specialist Conference and Exhibit, Keystone, Colorado, 2006, AIAA 2006-6753. The three backends port the paper's reference code; the port's structure also follows its MIT-licensed Python translation, python-sgp4 (B. Rhodes), whose licence notice is kept in the kernel sources. The verification cases (SGP4-VER.TLE, tcppver.out) are read from the sgp4 test package and not bundled.
+     - `doi:10.2514/6.2006-6753 <https://doi.org/10.2514/6.2006-6753>`__
+
 Single-frame attitude determination
 -----------------------------------
 

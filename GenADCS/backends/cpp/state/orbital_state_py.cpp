@@ -79,6 +79,7 @@ void bind_orbital_state(py::module_ &m) {
           },
           py::kw_only(), py::arg("mu") = kEarthMu)
       .def_readwrite("julian_date", &OrbitalState::julian_date)
+      .def_readwrite("_sgp4_epoch", &OrbitalState::sgp4_epoch)
       .def_property(
           "ephemeris",
           [](const OrbitalState &s) { return ephemeris_object(s.ephemeris); },
@@ -125,6 +126,26 @@ void bind_orbital_state(py::module_ &m) {
                                return cached_body_position(self,
                                                            py::str("moon"));
                              })
+      .def_static(
+          "from_tle",
+          [](const std::string &line1, const std::string &line2,
+             std::optional<double> jd, py::object ephemeris) {
+            const OrbitalState native = OrbitalState::from_tle(line1, line2, jd);
+            return orbital(py::cast(*native.position), py::cast(*native.velocity),
+                           native.julian_date, ephemeris);
+          },
+          py::arg("line1"), py::arg("line2"), py::arg("julian_date") = py::none(),
+          py::arg("ephemeris") = py::none())
+      .def(
+          "to_tle",
+          [](const OrbitalState &s, int satellite_number,
+             const std::string &classification) {
+            if (classification.size() != 1)
+              throw py::value_error("classification must be 'U', 'C', or 'S'");
+            return s.to_tle(satellite_number, classification[0]);
+          },
+          py::kw_only(), py::arg("satellite_number") = 99999,
+          py::arg("classification") = "U")
       .def_static("from_python", &orbital_from_python)
       .def("to_python", [](const OrbitalState &s) { return to_python(s); });
 }

@@ -48,8 +48,10 @@ dependencies = [
  "adcs-omni-rust-atmosphere",
  "adcs-omni-rust-bias",
  "adcs-omni-rust-ephemeris",
+ "adcs-omni-rust-frames",
  "adcs-omni-rust-gravity",
  "adcs-omni-rust-magnetic-field",
+ "adcs-omni-rust-math",
  "adcs-omni-rust-obc-subsystem",
  "adcs-omni-rust-random",
  "numpy",
@@ -174,6 +176,7 @@ name = "adcs-omni-rust-state"
 version = "0.1.0"
 dependencies = [
  "adcs-omni-rust-ephemeris",
+ "adcs-omni-rust-frames",
  "adcs-omni-rust-math",
  "pyo3",
 ]

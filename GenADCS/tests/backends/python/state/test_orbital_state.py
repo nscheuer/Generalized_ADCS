@@ -363,3 +363,34 @@ def test_slots_and_constructor_defaults() -> None:
     assert orbit.ephemeris is None and getattr(orbit, elements_attribute) is None
     with pytest.raises(AttributeError):
         orbit.extra = True  # pyright: ignore[reportAttributeAccessIssue]
+
+
+# Skyfield 1.55 EarthSatellite.at GCRS position [m] of SGP4-VER case 00005 at
+# its epoch (see tests/conformance/propagation/generate_sgp4_reference.py).
+_TLE_00005 = (
+    "1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753",
+    "2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667",
+)
+_SKYFIELD_00005_M = np.array([7022312.4694, -1400849.3105, -110.8066])
+
+
+def test_from_tle_samples_sgp4_at_the_epoch_in_gcrf() -> None:
+    orbit = OrbitalState.from_tle(*_TLE_00005)
+    assert orbit.julian_date == pytest.approx(2451723.28495062, abs=1e-9)
+    tolerance = 0.17 * np.pi / 648000.0 * np.linalg.norm(_SKYFIELD_00005_M) + 1.0
+    assert np.linalg.norm(orbit.position - _SKYFIELD_00005_M) < tolerance
+    later = OrbitalState.from_tle(*_TLE_00005, julian_date=orbit.julian_date + 0.5)
+    assert later.julian_date == orbit.julian_date + 0.5
+    with pytest.raises(ValueError, match="checksum"):
+        OrbitalState.from_tle(_TLE_00005[0][:68] + "4", _TLE_00005[1])
+
+
+def test_to_tle_formats_osculating_elements_like_022() -> None:
+    line1, line2 = OrbitalState.from_tle(*_TLE_00005).to_tle(satellite_number=5)
+    assert line1.startswith(
+        "1 00005U 00000A   00179.78495062  .00000000  00000-0  00000-0 0  999"
+    )
+    assert line2.startswith("2 00005 ")
+    assert len(line1) == len(line2) == 69
+    with pytest.raises(ValueError, match="classification"):
+        OrbitalState.from_tle(*_TLE_00005).to_tle(classification="X")

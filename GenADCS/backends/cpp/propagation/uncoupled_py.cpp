@@ -1,7 +1,9 @@
 #include "uncoupled.hpp"
+#include <optional>
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
 #include "coupled_propagators/runtime_python.hpp"
+#include "orbital_propagators/tle.hpp"
 #include "../hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
 #include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
 #include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
@@ -826,9 +828,15 @@ void bind_uncoupled(py::module_ &module) {
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
          bool progress, std::size_t chunk_steps, py::object obc,
-         bool ignore_thruster_force) {
+         bool ignore_thruster_force, py::object sgp4_tle) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
+        std::optional<omni::propagation::Sgp4Record> sgp4;
+        if (!sgp4_tle.is_none()) {
+          const auto lines = sgp4_tle.cast<std::pair<std::string, std::string>>();
+          sgp4 = omni::propagation::tle_record(lines.first, lines.second);
+          omni::propagation::throw_if_sgp4_error(sgp4->init_error);
+        }
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
         native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
@@ -845,13 +853,15 @@ void bind_uncoupled(py::module_ &module) {
         return omni::propagation::simulate_uncoupled(initial, mu, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
-            progress, chunk_steps, &ctrl_ctx, ignore_thruster_force);
+            progress, chunk_steps, &ctrl_ctx, ignore_thruster_force,
+            sgp4 ? &*sgp4 : nullptr);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
       py::arg("attitude_mode"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
-      py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false);
+      py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false,
+      py::arg("sgp4_tle") = py::none());
   module.def("simulate_coupled",
       [](const Eigen::VectorXd &initial, double epoch,
          double dt, double tf, int record_every, py::object runtime,

@@ -374,6 +374,10 @@ if(BUILD_TESTING)
         state/internal_state.cpp
         state/orbital_state.cpp
         state/state.cpp
+        propagation/orbital_propagators/sgp4_orbit_propagator.cpp
+        propagation/orbital_propagators/tle.cpp
+        helpers/math/frames/frames.cpp
+        helpers/math/frames/conversions.cpp
         helpers/math/time/conversions.cpp
     )
     target_compile_features(state_native_core PUBLIC cxx_std_17)
@@ -469,6 +473,10 @@ pybind11_add_module(_state ${GENADCS_PYBIND_OPTIONS}
     state/attitude_state.cpp
     state/internal_state.cpp
     state/orbital_state.cpp
+    propagation/orbital_propagators/sgp4_orbit_propagator.cpp
+    propagation/orbital_propagators/tle.cpp
+    helpers/math/frames/frames.cpp
+    helpers/math/frames/conversions.cpp
     helpers/math/time/conversions.cpp
 )
 target_compile_features(_state PRIVATE cxx_std_17)
@@ -918,6 +926,8 @@ add_library(separate_propagation_native STATIC
     helpers/math/rotations/sensor_kernels.cpp
     helpers/random/philox.cpp
     propagation/orbital_propagators/keplerian_orbit_propagator.cpp
+    propagation/orbital_propagators/sgp4_orbit_propagator.cpp
+    propagation/orbital_propagators/tle.cpp
     propagation/attitude_propagators/rk4_attitude_propagator.cpp
     propagation/attitude_propagators/reference_attitude_propagator.cpp
     propagation/uncoupled.cpp
@@ -974,6 +984,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_uncoupled.cpp")
     target_link_libraries(cpp_test_uncoupled PRIVATE separate_propagation_native)
     add_test(NAME cpp_uncoupled COMMAND cpp_test_uncoupled)
+    add_executable(cpp_test_sgp4_orbit_propagator
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_sgp4_orbit_propagator.cpp")
+    target_link_libraries(cpp_test_sgp4_orbit_propagator PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sgp4_orbit_propagator COMMAND cpp_test_sgp4_orbit_propagator)
     add_executable(cpp_test_sensor_bias_models
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/sensors/test_sensor_bias_models.cpp")
     target_link_libraries(cpp_test_sensor_bias_models PRIVATE separate_propagation_native)
@@ -1023,6 +1037,7 @@ endif()
 pybind11_add_module(_separate ${GENADCS_PYBIND_OPTIONS}
     propagation/module_py.cpp
     propagation/orbital_propagators/keplerian_orbit_propagator_py.cpp
+    propagation/orbital_propagators/sgp4_orbit_propagator_py.cpp
     propagation/attitude_propagators/rk4_attitude_propagator_py.cpp
     propagation/attitude_propagators/reference_attitude_propagator_py.cpp
     propagation/uncoupled_py.cpp)

@@ -52,6 +52,8 @@ struct OrbitalState {
   std::shared_ptr<const EphemerisProvider> body_positions_ephemeris;
   /// Optional classical Keplerian orbital elements.
   std::optional<KeplerianElements> keplerian_elements;
+  /// Standalone SGP4's rounded UTC Julian date and signed remainder in seconds.
+  std::optional<std::pair<double, double>> sgp4_epoch;
 
   /// Construct an OrbitalState from optional Cartesian vectors, epoch, Keplerian elements, and ephemeris.
   OrbitalState(
@@ -71,6 +73,14 @@ struct OrbitalState {
   /// Return the Earth-centered position (in meters) of a celestial body at the state epoch.
   /// The UTC epoch is converted to TDB for the ephemeris query; the cache is cleared when the epoch or ephemeris changes.
   Vector3 body_position(const std::string &cache_key, int body_id);
+  /// Evaluate a TLE with SGP4 at @p julian_date (UTC; default the TLE epoch)
+  /// and return the GCRF state in metres and m/s.
+  static OrbitalState from_tle(const std::string &line1, const std::string &line2,
+                               std::optional<double> julian_date = std::nullopt);
+  /// Format the osculating state as an approximate TLE with B* = 0 (not an
+  /// SGP4 fit; see omni::propagation::fit_tle).
+  std::pair<std::string, std::string> to_tle(int satellite_number = 99999,
+                                             char classification = 'U') const;
 };
 } // namespace omni
 

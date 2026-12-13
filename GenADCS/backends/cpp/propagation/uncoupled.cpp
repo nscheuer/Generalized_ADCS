@@ -18,6 +18,28 @@
 #include <string>
 
 namespace omni::propagation {
+void require_sgp4_orbit(const Runtime &runtime, bool ignore_thruster_force) {
+  const char *dropped = nullptr;
+  const char *hint = "";
+  if ((runtime.zonals.array() != 0.0).any()) {
+    dropped = "zonal gravity terms";
+  } else if (runtime.srp_force) {
+    dropped = "an SRP force";
+  } else if (runtime.third_body) {
+    dropped = "a third-body force";
+  } else if (!ignore_thruster_force &&
+             (runtime.thruster_thrust.array() != 0.0).any()) {
+    dropped = "thruster thrust";
+    hint = ", or set Solver(ignore_thruster_force=True) to apply thruster "
+           "torque only";
+  }
+  if (dropped) {
+    throw std::invalid_argument(
+        std::string("SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; "
+                    "it cannot apply ") + dropped + hint);
+  }
+}
+
 void require_two_body_orbit(const Runtime &runtime,
                             bool ignore_thruster_force) {
   const char *dropped = nullptr;
@@ -62,14 +84,15 @@ SeparateTrajectory integrate_uncoupled(
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler, int sensor_every,
-    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force) {
+    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
+    const Sgp4Record *sgp4) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   const bool rk4 = mode == "rk4";
   if (rk4 && !runtime)
     throw std::invalid_argument("RK4 requires a prepared runtime");
   if (runtime) {
-    require_two_body_orbit(*runtime, ignore_thruster_force);
+    if (!sgp4) require_two_body_orbit(*runtime, ignore_thruster_force);
     reject_body_fixed_force(*runtime);
   }
   if (!std::isfinite(dt) || dt <= 0.0) {
@@ -109,12 +132,36 @@ SeparateTrajectory integrate_uncoupled(
     state.segment<3>(4) = attitude.angular_velocity;
   };
 
+  // The orbit advances with its independent Keplerian or SGP4 model; SGP4 is
+  // evaluated at the absolute time, so steps do not accumulate error.
+  const double sgp4_offset =
+      sgp4 ? (initial_julian_date - sgp4->elements.epoch_jd) * 1440.0 : 0.0;
+  auto orbit_after = [&](const Eigen::VectorXd &from, double elapsed, double h,
+                         Eigen::Vector3d &next_velocity) -> Eigen::Vector3d {
+    if (!sgp4) {
+      return keplerian_position_velocity_step(
+          from.segment<3>(7), from.segment<3>(10), mu, h, next_velocity);
+    }
+    Eigen::Vector3d next_position;
+    const double t = elapsed + h;
+    throw_if_sgp4_error(sgp4_gcrf_tsince(*sgp4, sgp4_offset + t / 60.0,
+                                         initial_julian_date + t / 86400.0,
+                                         next_position, next_velocity));
+    return next_position;
+  };
+
   Eigen::VectorXd state = initial;
   const double quaternion_norm = state.head<4>().norm();
   if (!std::isfinite(quaternion_norm) || quaternion_norm <= 0.0) {
     throw std::invalid_argument("attitude quaternion must have nonzero norm");
   }
   state.head<4>() /= quaternion_norm;
+  if (sgp4) {
+    if (runtime) require_sgp4_orbit(*runtime, ignore_thruster_force);
+    Eigen::Vector3d v0;
+    state.segment<3>(7) = orbit_after(state, 0.0, 0.0, v0);
+    state.segment<3>(10) = v0;
+  }
   if (rk4 && runtime->wheel_commands.size() != 0)
     project(state, *runtime);
   if (!rk4) apply_reference(state, 0.0);
@@ -148,15 +195,15 @@ SeparateTrajectory integrate_uncoupled(
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
     if (runtime) refresh_body_disturbances(*runtime, step);
+    const double step_start = static_cast<double>(step) * dt;
     Eigen::Vector3d next_velocity;
-    const Eigen::Vector3d next_position = keplerian_position_velocity_step(
-        state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
+    const Eigen::Vector3d next_position =
+        orbit_after(state, step_start, step_dt, next_velocity);
     if (rk4) {
-      // Each attitude RK4 stage sees the Keplerian orbit at its own stage time.
+      // Each attitude RK4 stage sees the orbit at its own stage time.
       Eigen::Vector3d mid_velocity;
-      const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
-          state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
-          mid_velocity);
+      const Eigen::Vector3d mid_position =
+          orbit_after(state, step_start, 0.5 * step_dt, mid_velocity);
       state = rk4_attitude_step_on_orbit(state,
           initial_julian_date + static_cast<double>(step) * dt / 86400.0,
           step_dt, *runtime, mid_position, mid_velocity, next_position,
@@ -317,10 +364,12 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force) {
+    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
+    const Sgp4Record *sgp4) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid separate simulation time or sampling interval");
+  if (sgp4) require_sgp4_orbit(runtime, ignore_thruster_force);
   const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
   double remainder = tf - static_cast<double>(full_steps) * dt;
   if (remainder <= 1e-12 * std::max(1.0, tf))
@@ -354,7 +403,7 @@ SeparateSimulation simulate_uncoupled(
   };
   auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf,
       record_every, attitude_mode, update, &runtime, &sampler, sensor_every,
-      ctrl_ctx, ignore_thruster_force);
+      ctrl_ctx, ignore_thruster_force, sgp4);
   if (progress) std::cerr << '\n';
   if (ctrl_ctx && ctrl_ctx->active) {
     for (auto &[k, v] : ctrl_ctx->output) {

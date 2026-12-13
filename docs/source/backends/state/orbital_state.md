@@ -58,6 +58,17 @@ the spacing of double-precision numbers at 1.
 Reference: D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
 4th ed., Microcosm Press, 2013, Algorithms 9 and 10.
 
+## Two-line element sets
+
+`OrbitalState.from_tle(line1, line2, julian_date=None)` evaluates a TLE with
+SGP4 at its epoch (or at the UTC `julian_date`) and returns the GCRF state in
+metres and metres per second (see
+[Orbital Propagators](../propagation/orbital_propagators.md)).
+`to_tle(satellite_number=99999, classification="U")` formats the osculating
+elements of the state as TLE lines with B\* = 0. A TLE holds SGP4 mean
+elements, so these lines are an approximation, not an SGP4 fit; `fit_tle` in
+the propagation package fits one.
+
 ## Celestial body positions
 
 `body_position`, `sun_position`, `earth_position` and `moon_position` return the Earth-centered (geometric) position of the body in meters at the state epoch. The epoch $t_{\mathrm{JD}}$ is a UTC Julian date; it is converted to TDB before the ephemeris is queried, and the ephemeris result (km) is converted to meters. An ephemeris passed to `OrbitalState` therefore takes a TDB Julian date and returns km, as `DE421.position` does. Results are cached until the epoch or the ephemeris changes.
