@@ -198,6 +198,9 @@ def test_singular_and_near_singular_orbits_round_trip_the_state(
     [
         ([7e6, 0, 0], [3e3, 0, 0], MU, "Keplerian elements are undefined for a radial state"),
         ([7e6, 0, 0], [0, math.sqrt(2 * MU / 7e6), 0], MU, "classical elliptic elements require a bound orbit"),
+        # At this radius escape speed rounds to a slightly negative energy.
+        ([6778137, 0, 0], [0, math.sqrt(2 * MU / 6778137), 0], MU,
+         "classical elliptic elements require a bound orbit"),
         ([7e6, 0, 0], [0, 1.2e4, 0], MU, "classical elliptic elements require a bound orbit"),
         ([0, 0, 0], [0, 7.5e3, 0], MU, "position must be nonzero"),
         ([7e6, 0, 0], [0, 7.5e3, 0], 0.0, "gravitational parameter must be positive and finite"),
@@ -210,6 +213,17 @@ def test_to_keplerian_rejections_match(
     orbit = state_backend.OrbitalState.from_cartesian(position, velocity, JD)
     with pytest.raises(ValueError, match=message):
         orbit.to_keplerian(mu=mu)
+
+
+def test_to_keplerian_resolves_a_weakly_bound_ellipse(state_backend: Any) -> None:
+    # For mu = 1 and r = 2, escape speed is exactly 1. At periapsis with
+    # speed 1 - d, 1 - e = 4d - 2d^2 and a = r / (1 - e).
+    d = 2.0**-44
+    orbit = state_backend.OrbitalState.from_cartesian([2, 0, 0], [0, 1 - d, 0], JD)
+    a, e, *_ = orbit.to_keplerian(mu=1.0)
+    gap = 4 * d - 2 * d**2
+    assert a == pytest.approx(2 / gap, rel=1e-13)
+    assert 1 - e == pytest.approx(gap, rel=1e-13, abs=0.0)
 
 
 def test_to_keplerian_mu_is_keyword_only(state_backend: Any) -> None:

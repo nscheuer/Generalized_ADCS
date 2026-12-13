@@ -120,8 +120,10 @@ def _cartesian_to_keplerian(
     h_norm = np.sqrt(np.dot(h, h))
     if h_norm == 0.0:
         raise ValueError("Keplerian elements are undefined for a radial state")
-    energy = 0.5 * v_sq - mu / r_norm
-    if energy >= 0.0:
+    potential = mu / r_norm
+    energy = 0.5 * v_sq - potential
+    # Near escape speed the two terms can cancel to either sign.
+    if not np.isfinite(energy) or energy >= -8.0 * np.finfo(np.float64).eps * potential:
         raise ValueError("classical elliptic elements require a bound orbit")
     a = -mu / (2.0 * energy)
     e_vec = np.cross(velocity, h) / mu - position / r_norm
@@ -347,8 +349,8 @@ class OrbitalState:
             radians.
         :rtype: tuple[float, float, float, float, float, float]
         :raises ValueError: If ``mu`` is not positive and finite, the position
-            is zero, the state is radial, or the orbit is not bound
-            (parabolic or hyperbolic).
+            is zero, the state is radial, or the specific orbital energy
+            is positive or indistinguishable from zero at float64 precision.
 
         """
         position, velocity = self._cartesian()

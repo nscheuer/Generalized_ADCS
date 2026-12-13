@@ -134,8 +134,10 @@ pub fn cartesian_to_keplerian(
     if h_norm == 0.0 {
         return Err("Keplerian elements are undefined for a radial state");
     }
-    let energy = 0.5 * dot(velocity, velocity) - mu / r_norm;
-    if energy >= 0.0 {
+    let potential = mu / r_norm;
+    let energy = 0.5 * dot(velocity, velocity) - potential;
+    // Near escape speed the two terms can cancel to either sign.
+    if !energy.is_finite() || energy >= -8.0 * f64::EPSILON * potential {
         return Err("classical elliptic elements require a bound orbit");
     }
     let a = -mu / (2.0 * energy);

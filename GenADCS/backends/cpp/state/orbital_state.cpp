@@ -6,6 +6,7 @@
 #include <Eigen/Geometry>
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -106,8 +107,11 @@ KeplerianElements cartesian_to_keplerian(const Vector3 &position,
     throw std::invalid_argument(
         "Keplerian elements are undefined for a radial state");
   }
-  const double energy = 0.5 * velocity.squaredNorm() - mu / r_norm;
-  if (energy >= 0.0) {
+  const double potential = mu / r_norm;
+  const double energy = 0.5 * velocity.squaredNorm() - potential;
+  // Near escape speed the two terms can cancel to either sign.
+  if (!std::isfinite(energy) ||
+      energy >= -8.0 * std::numeric_limits<double>::epsilon() * potential) {
     throw std::invalid_argument(
         "classical elliptic elements require a bound orbit");
   }

@@ -50,7 +50,10 @@ motion, so they run clockwise about $+\hat{\mathbf{z}}$ for a retrograde orbit
 longitude of periapsis) separately; GenADCS folds them into $\omega$ and $\nu$.
 
 Radial states ($\mathbf{h} = 0$), a zero position and unbound orbits
-($\mathcal{E} \ge 0$: parabolic and hyperbolic) raise `ValueError`.
+($\mathcal{E} \ge 0$) raise `ValueError`. At escape speed the two energy
+terms can cancel to either sign. The conversion treats energies within
+$8\,\epsilon\,\mu/r$ of zero as parabolic, where $\epsilon = 2^{-52}$ is
+the spacing of double-precision numbers at 1.
 
 Reference: D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
 4th ed., Microcosm Press, 2013, Algorithms 9 and 10.
