@@ -9,6 +9,7 @@ import pytest
 
 from GenADCS.backends.python.hardware import (
     ACEMonitor,
+    After,
     AltitudeAbove,
     AltitudeBelow,
     CovarianceMonitor,
@@ -186,6 +187,60 @@ def test_hold_for_survives_submode_switch() -> None:
     assert rt.mode_names[st] == "nominal.downlink"
     st, _, _ = step_obc(low_rate, 5.0, _EPOCH_JD, 0.5, rt, work)
     assert rt.mode_names[st] == "safe"
+
+
+def test_hold_for_after_condition_entry_counts_from_the_entry() -> None:
+    # A condition transition enters "hold" at t=2.0; the HoldFor in "hold" is
+    # credited from that tick, as After(3) would be, so "done" fires at 5.0.
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="wait",
+            modes=[Mode("wait"), Mode("hold"), Mode("done")],
+            transitions=[
+                Transition("wait", "hold", MissionTimeAfter(2.0)),
+                Transition("hold", "done", HoldFor(RateBelow(0.05), 3.0)),
+            ],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+    low_rate = _make_state(rates=(0.01, 0.0, 0.0))
+    names = {}
+    for i in range(13):
+        t = 0.5 * i
+        st, _, _ = step_obc(low_rate, t, _EPOCH_JD, 0.5, rt, work)
+        names[t] = rt.mode_names[st]
+    assert names[1.5] == "wait" and names[2.0] == "hold"
+    assert names[4.5] == "hold" and names[5.0] == "done"
+
+
+def test_leaf_hold_for_restarts_when_its_leaf_is_reentered() -> None:
+    # n.x -HoldFor(true, 3)-> n.y -After(1)-> n.x: every entry of n.x restarts
+    # its own timer, so the leaves switch at 3, 4, 7, 8, 11.
+    obc = OBCSubsystem(
+        state_machine=OBCStateMachine(
+            initial="n",
+            modes=[Mode("n", submodes=[Mode("x"), Mode("y")], initial_submode="x")],
+            transitions=[
+                Transition("n.x", "n.y", HoldFor(RateBelow(0.05), 3.0)),
+                Transition("n.y", "n.x", After(1.0)),
+            ],
+        )
+    )
+    rt = prepare_obc(obc)
+    work = init_obc_work(rt)
+    low_rate = _make_state(rates=(0.01, 0.0, 0.0))
+    switches = []
+    prev = None
+    for i in range(24):
+        t = 0.5 * i
+        st, _, _ = step_obc(low_rate, t, _EPOCH_JD, 0.5, rt, work)
+        if prev is not None and st != prev:
+            switches.append((t, rt.mode_names[st]))
+        prev = st
+    assert switches == [
+        (3.0, "n.y"), (4.0, "n.x"), (7.0, "n.y"), (8.0, "n.x"), (11.0, "n.y"),
+    ]
 
 
 def test_mission_time_after() -> None:

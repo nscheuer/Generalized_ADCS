@@ -370,37 +370,30 @@ impl ControlLoopContext {
                     &mut self.thruster_enabled,
                 );
             }
-            // Step the ADCS state machine first (applying the OBC's initial
-            // command) so the init OBC conditions are evaluated against the
-            // goal the ADCS actually tracks, matching the Python backend.
-            if self.has_adcs_sm {
-                let (mode, goal) = step_adcs_sm(
-                    0.0,
-                    &self.adcs_sm_rt,
-                    &mut self.adcs_sm_work,
-                    self.pending_cmd_mode,
-                    self.pending_cmd_goal,
-                );
-                self.active_adcs_mode = mode as i64;
-                self.active_adcs_goal = goal as i64;
-                self.pending_cmd_mode = -1;
-                self.pending_cmd_goal = -1;
-                apply_adcs_mode_masks(
-                    self.active_adcs_mode,
-                    &self.adcs_sm_rt,
-                    &mut self.sensor_enabled,
-                    &mut self.rw_enabled,
-                    &mut self.mtq_enabled,
-                    &mut self.thruster_enabled,
-                );
-                hw_dirty = true;
-            }
             if self.has_obc {
+                // t=0 runs the same order as every later tick: the OBC (and
+                // its masks), then the ADCS state machine (and its masks), then
+                // the sensors and the controller. The t=0 conditions see the
+                // goal the ADCS tracks once it takes the OBC's initial command:
+                // a dry run of the ADCS state machine on a copy of its work.
+                let init_goal = if self.has_adcs_sm {
+                    let mut probe = self.adcs_sm_work;
+                    step_adcs_sm(
+                        0.0,
+                        &self.adcs_sm_rt,
+                        &mut probe,
+                        self.pending_cmd_mode,
+                        self.pending_cmd_goal,
+                    )
+                    .1 as i64
+                } else {
+                    self.active_adcs_goal
+                };
                 let (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid) = compute_obc_cond_inputs(
                     &self.obc_rt,
                     self.has_adcs_sm,
                     &self.adcs_sm_rt,
-                    self.active_adcs_goal,
+                    init_goal,
                     self.mu,
                     y,
                     self.epoch_jd,
@@ -449,6 +442,28 @@ impl ControlLoopContext {
                 if cg >= 0 {
                     self.pending_cmd_goal = cg;
                 }
+                hw_dirty = true;
+            }
+            if self.has_adcs_sm {
+                let (mode, goal) = step_adcs_sm(
+                    0.0,
+                    &self.adcs_sm_rt,
+                    &mut self.adcs_sm_work,
+                    self.pending_cmd_mode,
+                    self.pending_cmd_goal,
+                );
+                self.active_adcs_mode = mode as i64;
+                self.active_adcs_goal = goal as i64;
+                self.pending_cmd_mode = -1;
+                self.pending_cmd_goal = -1;
+                apply_adcs_mode_masks(
+                    self.active_adcs_mode,
+                    &self.adcs_sm_rt,
+                    &mut self.sensor_enabled,
+                    &mut self.rw_enabled,
+                    &mut self.mtq_enabled,
+                    &mut self.thruster_enabled,
+                );
                 hw_dirty = true;
             }
         } else {

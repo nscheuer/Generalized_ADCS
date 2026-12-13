@@ -231,7 +231,9 @@ impl EstimateState {
     /// Write the seed quaternion, rate and top-left covariance block into the
     /// flat estimate row at the standard offsets, so the OBC condition inputs
     /// (``est_valid``, ``cov_trace``) read the initial estimate instead of NaN
-    /// before the first sensor update. The diagnostic columns stay NaN.
+    /// before the first sensor update. The augmented filters also get their
+    /// augmented state and full covariance, which ``covariance_trace`` sums.
+    /// The diagnostic columns stay NaN.
     pub fn seed_estimate_row(&self, row: &mut [f64]) {
         row[0..4].copy_from_slice(&self.quaternion());
         row[4..7].copy_from_slice(&self.rate());
@@ -244,13 +246,13 @@ impl EstimateState {
                 seed_fixed_cov::<6>(&batched.base.covariance, row)
             }
             EstimateState::AugmentedMekf(aug) => {
-                seed_augmented_cov(&aug.covariance, aug.aug_state.len(), row)
+                seed_augmented_cov(&aug.covariance, &aug.aug_state, row)
             }
             EstimateState::AugmentedUkf(aug) => {
-                seed_augmented_cov(&aug.base.covariance, aug.base.aug_state.len(), row)
+                seed_augmented_cov(&aug.base.covariance, &aug.base.aug_state, row)
             }
             EstimateState::AugmentedSrukf(aug) => {
-                seed_augmented_cov(&aug.base.covariance, aug.base.aug_state.len(), row)
+                seed_augmented_cov(&aug.base.covariance, &aug.base.aug_state, row)
             }
         }
     }
@@ -266,13 +268,22 @@ fn seed_fixed_cov<const N: usize>(cov: &[[f64; N]; N], row: &mut [f64]) {
 }
 
 /// Copy the top-left 6x6 block of a flattened ``n_total x n_total`` augmented
-/// covariance into the flat estimate row starting at offset 7.
-fn seed_augmented_cov(cov: &[f64], n_aug: usize, row: &mut [f64]) {
+/// covariance into the flat estimate row starting at offset 7, the augmented
+/// state at offset 96 and the full covariance right after it (offset
+/// ``96 + n_aug``), where the sampler writes them after an update.
+fn seed_augmented_cov(cov: &[f64], aug_state: &[f64], row: &mut [f64]) {
+    let n_aug = aug_state.len();
     let n_total = 6 + n_aug;
     for a in 0..6 {
         for b in 0..6 {
             row[7 + a * 6 + b] = cov[a * n_total + b];
         }
+    }
+    let cov_start = 96 + n_aug;
+    if row.len() >= cov_start + n_total * n_total && cov.len() >= n_total * n_total {
+        row[96..cov_start].copy_from_slice(aug_state);
+        row[cov_start..cov_start + n_total * n_total]
+            .copy_from_slice(&cov[..n_total * n_total]);
     }
 }
 

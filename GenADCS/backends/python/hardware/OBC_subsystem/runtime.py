@@ -135,8 +135,8 @@ class OBCRuntime(NamedTuple):
     state_rw_mask: np.ndarray
     state_mtq_mask: np.ndarray
     state_thruster_mask: np.ndarray
-    # Top-level mode index per OBC state; submodes of one mode share a root so
-    # a HoldFor timer survives a submode switch inside the same parent mode:
+    # Top-level mode index per OBC state; an ACE debounce timer resets when the
+    # top-level mode changes:
     state_root: np.ndarray
     tc_trans_sensor_mask: np.ndarray
     tc_trans_rw_mask: np.ndarray
@@ -179,6 +179,11 @@ class OBCRuntime(NamedTuple):
     cond_sun_cos: np.ndarray
     rw_max_momentum: np.ndarray
     n_hold_timers: int
+    # hold_src_mask[i, s] is True when HoldFor timer i belongs to a transition
+    # whose source set contains leaf state s. Entering a state restarts every
+    # timer except those whose transition is active in both the old and the new
+    # state (a parent-level HoldFor across a submode switch):
+    hold_src_mask: np.ndarray
     has_ace_cond: bool
     has_eclipse_cond: bool
     has_sun_cond: bool
@@ -282,6 +287,7 @@ def _disabled_runtime() -> OBCRuntime:
         cond_sun_cos=empty_f,
         rw_max_momentum=empty_f,
         n_hold_timers=0,
+        hold_src_mask=np.zeros((0, 0), dtype=np.bool_),
         has_ace_cond=False,
         has_eclipse_cond=False,
         has_sun_cond=False,
@@ -427,6 +433,7 @@ def prepare_obc(
     flat_cond_sun_boresights: list[np.ndarray] = []
     flat_cond_sun_cos: list[float] = []
     n_hold_timers = 0
+    hold_sources: list[list[int]] = []
     has_ace_cond = False
     has_eclipse_cond = False
     has_sun_cond = False
@@ -639,8 +646,10 @@ def prepare_obc(
                 per_state_fdir[src].append((tr.priority, mon_idx, target_id))
         else:
             op_start = len(flat_cond_op_kind)
+            hold_start = n_hold_timers
             _compile_cond(tr.trigger)
             op_end = len(flat_cond_op_kind)
+            hold_sources.extend([list(sources)] * (n_hold_timers - hold_start))
             for src in sources:
                 per_state_cond[src].append((tr.priority, op_start, op_end, target_id))
 
@@ -813,6 +822,10 @@ def prepare_obc(
         ace_slot = np.zeros(0, dtype=np.int64)
         scope = np.zeros((0, 0), dtype=np.bool_)
 
+    hold_src_mask = np.zeros((n_hold_timers, n_states), dtype=np.bool_)
+    for i, srcs in enumerate(hold_sources):
+        hold_src_mask[i, srcs] = True
+
     return OBCRuntime(
         enabled=True,
         initial_state=initial_state,
@@ -872,6 +885,7 @@ def prepare_obc(
         cond_sun_cos=np.asarray(flat_cond_sun_cos, dtype=np.float64),
         rw_max_momentum=rw_max_momentum_arr,
         n_hold_timers=n_hold_timers,
+        hold_src_mask=hold_src_mask,
         has_ace_cond=has_ace_cond,
         has_eclipse_cond=has_eclipse_cond,
         has_sun_cond=has_sun_cond,
@@ -906,17 +920,22 @@ def _enter_state(
     work: np.ndarray,
     goal_override: int,
 ) -> tuple[int, int, int]:
-    same_root = obc.state_root[int(work[0])] == obc.state_root[target]
+    prev = int(work[0])
     work[0] = float(target)
     dur = obc.state_duration[target]
     work[2] = elapsed_s + dur if dur > 0.0 else np.inf
     work[4] = elapsed_s  # Allow immediate FOV evaluation in newly entered state.
     work[5] = elapsed_s
-    # A HoldFor timer belongs to the transition's source mode path, so it keeps
-    # counting across a submode switch inside the same parent mode and only
-    # resets when the top-level mode changes.
-    if not same_root:
-        for i in range(_OBC_WORK_BASE, work.size):
+    # Entering a state restarts the HoldFor timers of its transitions. A timer
+    # whose transition is active in both the old and the new state (a
+    # parent-level HoldFor across a submode switch) keeps running.
+    for i in range(obc.n_hold_timers):
+        keep = prev != target and obc.hold_src_mask[i, prev] and obc.hold_src_mask[i, target]
+        if not keep:
+            work[_OBC_WORK_BASE + i] = -1.0
+    # ACE debounce timers restart when the top-level mode changes.
+    if obc.state_root[prev] != obc.state_root[target]:
+        for i in range(_OBC_WORK_BASE + obc.n_hold_timers, work.size):
             work[i] = -1.0
     adcs_m = obc.state_adcs_mode[target]
     adcs_g = goal_override if goal_override >= 0 else obc.state_adcs_goal[target]
@@ -1108,6 +1127,51 @@ def _eval_cond_rpn(
 
 
 @njit(cache=True)
+def _eval_entry_conditions(
+    state: int,
+    y: np.ndarray,
+    elapsed_s: float,
+    epoch_jd: float,
+    obc: OBCRuntime,
+    work: np.ndarray,
+    ace_rad: float,
+    cov_trace: float,
+    in_eclipse: bool,
+    rate_err: float,
+    sun_x: float,
+    sun_y: float,
+    sun_z: float,
+    est_valid: bool,
+) -> None:
+    """Evaluate a just-entered state's condition transitions without firing them.
+
+    Only the side effect matters: a HoldFor whose condition holds at the entry
+    tick starts its timer there, as After counts from the entry. Entries
+    through a telecommand or After get this from step 4; FDIR, InFOV and
+    condition entries return early and call this instead.
+    """
+    for k in range(obc.cond_trans_start[state], obc.cond_trans_end[state]):
+        _eval_cond_rpn(
+            obc.cond_trans_op_start[k],
+            obc.cond_trans_op_end[k],
+            y,
+            elapsed_s,
+            epoch_jd,
+            obc,
+            work,
+            work[5],
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+        )
+
+
+@njit(cache=True)
 def _step_obc_core(
     y: np.ndarray,
     elapsed_s: float,
@@ -1185,6 +1249,10 @@ def _step_obc_core(
                             fdir_target = obc.fdir_trans_target[k]
                             break
                     st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
+                    _eval_entry_conditions(
+                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                        in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                    )
                     return st, cm, cg, st, -1
 
     # 2. Telecommand & auto-completion wake-up check.
@@ -1273,6 +1341,10 @@ def _step_obc_core(
                     cmd_mode = cm
                 if cg >= 0:
                     cmd_goal = cg
+                _eval_entry_conditions(
+                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
         if min_skip > dt_obc and not np.isinf(min_skip):
@@ -1283,6 +1355,7 @@ def _step_obc_core(
     # 4. General boolean/threshold condition transitions. These are evaluated
     # even on the tick a state was entered so a HoldFor timer starts at entry;
     # the transition itself only fires when the state was not entered this tick.
+    # A state entered here gets the same entry-tick evaluation.
     c_start = obc.cond_trans_start[state]
     c_end = obc.cond_trans_end[state]
     for k in range(c_start, c_end):
@@ -1314,6 +1387,10 @@ def _step_obc_core(
                     cmd_mode = cm
                 if cg >= 0:
                     cmd_goal = cg
+                _eval_entry_conditions(
+                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
     return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx

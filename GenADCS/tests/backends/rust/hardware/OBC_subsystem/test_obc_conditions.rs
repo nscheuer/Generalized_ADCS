@@ -12,7 +12,7 @@ use crate::runtime::{
     init_obc_work, prepare_obc, prepare_obc_with_rw_limits, step_obc, step_obc_core, GoalTable,
 };
 use crate::state_machine::{
-    And, EstimatorValid, FDIRTriggered, GroundStationElevationAbove, HoldFor, MissionTimeAfter, Mode,
+    After, And, EstimatorValid, FDIRTriggered, GroundStationElevationAbove, HoldFor, MissionTimeAfter, Mode,
     ModeBindings, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand, ThresholdTrigger,
     Transition, Trigger,
 };
@@ -290,6 +290,104 @@ fn test_hold_for_survives_submode_switch() {
     assert_eq!(rt.mode_names[st], "nominal.downlink");
     let (st, _, _) = step_obc(&low_rate, 5.0, EPOCH_JD, 0.5, &rt, &mut work);
     assert_eq!(rt.mode_names[st], "safe");
+}
+
+fn leaf(name: &str) -> Mode {
+    Mode::new(name.into(), vec![], None, None, None, ModeBindings::default()).unwrap()
+}
+
+fn hold_true(duration: f64) -> Trigger {
+    Trigger::HoldFor(
+        HoldFor::new(
+            Trigger::RateBelow(ThresholdTrigger::new(0.05, "RateBelow").unwrap()),
+            duration,
+        )
+        .unwrap(),
+    )
+}
+
+/// Step the OBC every 0.5 s for `n_ticks` ticks at a low rate (so `hold_true`
+/// holds) and return the leaf name at each tick.
+fn run_ticks(sm: StateMachine, n_ticks: usize) -> Vec<String> {
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let mut gt = GoalTable::new();
+    let rt = prepare_obc(Some(&obc), &BTreeMap::new(), Some(&mut gt), &[], &[], &[], &[])
+        .unwrap();
+    let mut work = init_obc_work(&rt);
+    let low_rate = make_state(
+        [1.0, 0.0, 0.0, 0.0],
+        [0.01, 0.0, 0.0],
+        [R_EARTH_M + 500_000.0, 0.0, 0.0],
+        [0.0, 7_612.6, 0.0],
+        &[],
+    );
+    (0..n_ticks)
+        .map(|i| {
+            let (st, _, _) = step_obc(&low_rate, 0.5 * i as f64, EPOCH_JD, 0.5, &rt, &mut work);
+            rt.mode_names[st].clone()
+        })
+        .collect()
+}
+
+#[test]
+fn test_hold_for_after_condition_entry_counts_from_the_entry() {
+    // A condition transition enters "hold" at t=2.0; the HoldFor in "hold" is
+    // credited from that tick, as After(3) would be, so "done" fires at 5.0.
+    let sm = StateMachine::new(
+        "wait".into(),
+        vec![leaf("wait"), leaf("hold"), leaf("done")],
+        vec![
+            Transition::new(
+                "wait".into(),
+                "hold".into(),
+                Trigger::MissionTimeAfter(MissionTimeAfter::new(2.0).unwrap()),
+                0,
+            )
+            .unwrap(),
+            Transition::new("hold".into(), "done".into(), hold_true(3.0), 0).unwrap(),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let names = run_ticks(sm, 13);
+    assert_eq!(names[3], "wait");
+    assert_eq!(names[4], "hold");
+    assert_eq!(names[9], "hold");
+    assert_eq!(names[10], "done");
+}
+
+#[test]
+fn test_leaf_hold_for_restarts_when_its_leaf_is_reentered() {
+    // n.x -HoldFor(true, 3)-> n.y -After(1)-> n.x: every entry of n.x restarts
+    // its own timer, so the leaves switch at 3, 4, 7, 8, 11.
+    let parent = Mode::new(
+        "n".into(),
+        vec![leaf("x"), leaf("y")],
+        Some("x".into()),
+        None,
+        None,
+        ModeBindings::default(),
+    )
+    .unwrap();
+    let sm = StateMachine::new(
+        "n".into(),
+        vec![parent],
+        vec![
+            Transition::new("n.x".into(), "n.y".into(), hold_true(3.0), 0).unwrap(),
+            Transition::new(
+                "n.y".into(),
+                "n.x".into(),
+                Trigger::After(After::new(1.0).unwrap()),
+                0,
+            )
+            .unwrap(),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let names = run_ticks(sm, 24);
+    let switch_ticks: Vec<usize> = (1..names.len()).filter(|&i| names[i] != names[i - 1]).collect();
+    assert_eq!(switch_ticks, vec![6, 8, 14, 16, 22]);
 }
 
 #[test]

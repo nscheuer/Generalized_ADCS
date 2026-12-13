@@ -145,10 +145,18 @@ def _init_uncoupled_step0(
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
         pending_cmd_goal = obc_runtime.state_adcs_goal[init_state]
+        # The t=0 conditions see the goal the ADCS tracks once it takes the
+        # OBC's initial command (a dry run of the ADCS state machine); the ADCS
+        # itself steps after the OBC, as on every tick.
+        init_goal = active_adcs_goal
+        if adcs_sm_every > 0:
+            _, init_goal = step_adcs_sm(
+                0.0, adcs_sm_runtime, adcs_work.copy(), pending_cmd_mode, pending_cmd_goal
+            )
         init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = compute_obc_cond_inputs(
             obc_runtime,
             adcs_sm_runtime,
-            pending_cmd_goal,
+            init_goal,
             y,
             initial_jd,
             runtime,

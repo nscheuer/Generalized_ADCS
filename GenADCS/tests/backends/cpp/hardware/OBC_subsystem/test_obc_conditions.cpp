@@ -180,6 +180,68 @@ void test_hold_for_survives_submode_switch() {
   CHECK(rt.mode_names[static_cast<std::size_t>(st)] == "safe");
 }
 
+void test_hold_for_after_condition_entry_counts_from_the_entry() {
+  // A condition transition enters "hold" at t=2.0; the HoldFor in "hold" is
+  // credited from that tick, as After(3) would be, so "done" fires at 5.0.
+  auto sm = std::make_shared<StateMachine>(
+      "wait", std::vector<Mode>{Mode("wait"), Mode("hold"), Mode("done")},
+      std::vector<Transition>{
+          Transition("wait", "hold", std::make_shared<MissionTimeAfter>(2.0)),
+          Transition("hold", "done",
+                     std::make_shared<HoldFor>(
+                         std::make_shared<RateBelow>(0.05), 3.0))});
+  OBCSubsystem obc(sm);
+  const OBCRuntime rt = prepare_obc(&obc);
+  auto work = init_obc_work(rt);
+  const Eigen::VectorXd low_rate =
+      make_state(Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d(0.01, 0.0, 0.0));
+  std::map<int, std::string> names;  // key: tick index (t = 0.5 * i)
+  for (int i = 0; i <= 12; ++i) {
+    const auto [st, cm, cg] =
+        step_obc(low_rate, 0.5 * i, kEpochJd, 0.5, rt, work);
+    (void)cm;
+    (void)cg;
+    names[i] = rt.mode_names[static_cast<std::size_t>(st)];
+  }
+  CHECK(names[3] == "wait");
+  CHECK(names[4] == "hold");
+  CHECK(names[9] == "hold");
+  CHECK(names[10] == "done");
+}
+
+void test_leaf_hold_for_restarts_when_its_leaf_is_reentered() {
+  // n.x -HoldFor(true, 3)-> n.y -After(1)-> n.x: every entry of n.x restarts
+  // its own timer, so the leaves switch at 3, 4, 7, 8, 11.
+  auto sm = std::make_shared<StateMachine>(
+      "n",
+      std::vector<Mode>{
+          Mode("n", std::vector<Mode>{Mode("x"), Mode("y")}, std::string("x"))},
+      std::vector<Transition>{
+          Transition("n.x", "n.y",
+                     std::make_shared<HoldFor>(
+                         std::make_shared<RateBelow>(0.05), 3.0)),
+          Transition("n.y", "n.x", std::make_shared<After>(1.0))});
+  OBCSubsystem obc(sm);
+  const OBCRuntime rt = prepare_obc(&obc);
+  auto work = init_obc_work(rt);
+  const Eigen::VectorXd low_rate =
+      make_state(Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d(0.01, 0.0, 0.0));
+  std::vector<int> switch_ticks;
+  int prev = -1;
+  for (int i = 0; i < 24; ++i) {
+    const auto [st, cm, cg] =
+        step_obc(low_rate, 0.5 * i, kEpochJd, 0.5, rt, work);
+    (void)cm;
+    (void)cg;
+    if (prev >= 0 && st != prev) {
+      switch_ticks.push_back(i);
+    }
+    prev = st;
+  }
+  const std::vector<int> expected_ticks{6, 8, 14, 16, 22};
+  CHECK(switch_ticks == expected_ticks);
+}
+
 void test_mission_time_after() {
   auto sm = std::make_shared<StateMachine>(
       "boot", std::vector<Mode>{Mode("boot"), Mode("ops")},
@@ -560,6 +622,8 @@ int main() {
   test_hold_for_resets_on_dip_and_fires_after_duration();
   test_hold_for_starts_timer_at_entry_tick();
   test_hold_for_survives_submode_switch();
+  test_hold_for_after_condition_entry_counts_from_the_entry();
+  test_leaf_hold_for_restarts_when_its_leaf_is_reentered();
   test_mission_time_after();
   test_ground_station_elevation_above_and_invert();
   test_sun_angle_below_and_above();

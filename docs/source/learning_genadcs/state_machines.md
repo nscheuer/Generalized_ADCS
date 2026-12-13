@@ -105,6 +105,16 @@ A few geometry notes:
 `source` can be a mode name, `"parent.child"`, `"parent.*"` for every submode,
 or `"*"` for any mode.
 
+`HoldFor` timing:
+
+- A mode's conditions are checked on the tick the mode is entered, whatever
+  transition entered it, so a `HoldFor` whose condition already holds counts
+  from the entry, as `After` does. No transition fires on its mode's entry tick.
+- Entering a mode restarts the `HoldFor` timers of its transitions. A timer on a
+  transition that is active in both the old and the new mode keeps running, so
+  a `HoldFor` from `"parent.*"` survives switches between the submodes, while a
+  `HoldFor` from `"parent.child"` restarts each time that child is entered.
+
 ## What happens on each step
 
 The order is fixed. On an `obc.N` tick, FDIR comes first and, if it trips,
