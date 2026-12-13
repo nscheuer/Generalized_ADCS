@@ -94,15 +94,23 @@ taken from other projects.
              1468 (2002). https://doi.org/10.1029/2002JA009430
              Developed at the U.S. Naval Research Laboratory.
    Lineage:  C implementation of the model by Dominik Brodowski (release
-             20041227, https://git.linta.de/~brodo/nrlmsise-00.git/), then
-             the Python transcription in N. Donatelli's port of the Tracker
-             Component Library (https://github.com/nedonatelli/TCL), adapted
-             here for Numba.
-   Terms:    The LICENSE file of the Python port says "This work is in the
-             public domain." Brodowski's C package states no licence; its
-             legal notice is a warranty disclaimer ("distributed in the hope
-             that it will be useful, but WITHOUT ANY WARRANTY") and a request
-             to send him patches and bug fixes.
+             20041227, https://git.linta.de/~brodo/nrlmsise-00.git/). The U.S.
+             Naval Research Laboratory's Tracker Component Library carries it
+             as 3rd_Party_Libraries/nrlmsise-00-bc9a2fe
+             (https://github.com/USNavalResearchLaboratory/TrackerComponentLibrary).
+             N. Donatelli's Python port of that library
+             (https://github.com/nedonatelli/TCL) transcribed it to Python,
+             and it was adapted here for Numba.
+   Terms:    Brodowski's own C package states no licence: its legal notice is
+             a warranty disclaimer ("distributed in the hope that it will be
+             useful, but WITHOUT ANY WARRANTY") and a request to send him
+             patches and bug fixes. The Tracker Component Library copy adds a
+             License.txt reproducing a 16 June 2016 e-mail from Brodowski: "I
+             am placing my NRLMSISE-00 C code into the public domain
+             contingent on the original Fortran code not being subject to US
+             copyright." The Fortran model is a work of the U.S. Naval
+             Research Laboratory. The LICENSE file of the Python port says
+             "This work is in the public domain."
 
 
 6. Dormand-Prince 8(5,3) coefficients
