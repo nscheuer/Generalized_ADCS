@@ -42,6 +42,7 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
+    AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
     AttitudeTRIAD,
@@ -397,6 +398,31 @@ def test_mode_without_estimator_records_nan(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_idle_ticks_do_not_accumulate_prediction_time(backend: str) -> None:
+    # With no measurements and a constant 0.1 rad/s about +Z, each active
+    # one-second tick rotates the inertial-to-body attitude by -0.1 rad.
+    filt = AttitudeMEKF(IDENTITY, np.array([0.0, 0.0, 0.1]), np.eye(6) * 1e-2, 0.0)
+    machine = ADCSStateMachine(
+        initial="active",
+        modes=[ADCSMode(name="active", estimator=filt), ADCSMode(name="idle")],
+        timeline=[(2.0, "idle"), (5.0, "active")],
+    )
+    satellite = Satellite(_geometry(), ADCSSubsystem(state_machine=machine))
+    result = simulate(
+        satellite, Environment(), DynamicsConfig(forces=[], torques=[]), _state(IDENTITY),
+        CoupledSolver(CoupledRK4Propagator(1.0), tf=6.0, progress=False),
+        backend=backend, resultsformat=ResultsFormat(estimated_attitude=True, adcs_mode=True),
+    )
+    fields = result.satellites["sat_000"].fields
+    np.testing.assert_array_equal(fields["adcs_mode"][:, 0], [0, 0, 1, 1, 1, 0, 0])
+    attitude = fields["estimated_attitude"]
+    assert np.isnan(attitude[2:5]).all()
+    for row, ticks in ((0, 0), (1, 1), (5, 2), (6, 3)):
+        expected = [math.cos(0.05 * ticks), 0.0, 0.0, -math.sin(0.05 * ticks)]
+        np.testing.assert_allclose(attitude[row], expected, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_estimator_resumes_after_a_mode_without_one(backend: str) -> None:
     # MEKF -> no estimator -> MEKF: the idle rows are NaN and the MEKF
     # resumes from the attitude held through the idle mode.
@@ -424,3 +450,24 @@ def test_estimator_resumes_after_a_mode_without_one(backend: str) -> None:
     # The filter is back within half a degree by the next tick.
     assert errors[0] < math.radians(2.5)
     assert max(errors[1:]) < math.radians(0.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_mode_can_start_an_ekf_after_idle(backend: str) -> None:
+    adcs_sm = ADCSStateMachine(
+        initial="a",
+        modes=[
+            ADCSMode(name="a"),
+            ADCSMode(name="b", estimator=AttitudeEKF(IDENTITY, np.zeros(3), np.eye(7) * 1e-3, 1e-8)),
+        ],
+        timeline=[(2.0, "b")],
+    )
+    satellite = Satellite(
+        _geometry(), ADCSSubsystem(sensors=[_magnetometer(), *_cube(), _gyroscope()], state_machine=adcs_sm)
+    )
+    fields = _run(satellite, _state(Q0), 4.0, backend, adcs_mode=True)
+    np.testing.assert_array_equal(fields["adcs_mode"][:, 0], [0, 0, 1, 1, 1])
+    covariance = fields["estimated_covariance"]
+    assert covariance.shape == (5, 49)
+    assert np.isnan(covariance[:2]).all()
+    assert np.isfinite(covariance[2:]).all()
