@@ -132,15 +132,25 @@ def _as_cpp_adcs(adcs):
     from .hardware.ADCS_subsystem import sensors as sensors_mod
     from .hardware.ADCS_subsystem.estimator import attitude_estimator as est_mod
 
+    # The native loop detects estimator changes by pointer. Reuse the same
+    # conversion across this subsystem and its modes so REQUEST keeps its history.
+    converted = {}
+
+    def convert_estimator(source):
+        key = id(source)
+        if key not in converted:
+            converted[key] = _to_cpp_estimator(source, est_mod)
+        return converted[key]
+
     sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
-    estimator = _to_cpp_estimator(getattr(adcs, "estimator", None), est_mod)
+    estimator = convert_estimator(getattr(adcs, "estimator", None))
     sm = getattr(adcs, "state_machine", None)
     sm_changed = False
     if sm is not None:
         new_modes = []
         for m in getattr(sm, "modes", ()):
             m_est = getattr(m, "estimator", None)
-            cpp_m_est = _to_cpp_estimator(m_est, est_mod)
+            cpp_m_est = convert_estimator(m_est)
             if cpp_m_est is not m_est:
                 sm_changed = True
                 new_modes.append(

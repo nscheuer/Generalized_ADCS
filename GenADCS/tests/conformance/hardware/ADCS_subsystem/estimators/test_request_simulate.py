@@ -371,6 +371,32 @@ def test_request_error_matches_its_covariance_and_beats_one_frame(backend: str, 
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_request_history_follows_estimator_identity(backend: str) -> None:
+    # Use the subsystem estimator, reuse it in two modes, then select a
+    # different instance with identical settings. Only the last switch
+    # starts a new observation history.
+    request = AttitudeREQUEST()
+    machine = ADCSStateMachine(
+        initial="default",
+        modes=[
+            ADCSMode(name="default"),
+            ADCSMode(name="a", estimator=request),
+            ADCSMode(name="b", estimator=request),
+            ADCSMode(name="c", estimator=AttitudeREQUEST()),
+        ],
+        timeline=[(2.0, "a"), (3.0, "b"), (4.0, "c")],
+    )
+    adcs = ADCSSubsystem(
+        sensors=[_magnetometer(), *_cube()], estimator=request, state_machine=machine
+    )
+    fields = _run(adcs, _state(Q0, AT_REST), 5.0, backend)
+    history = History(fields)
+    for tick, covariance in enumerate(_covariances(fields)):
+        expected = history.expected(tick, 1.0, since=0 if tick < 4 else 4)[1]
+        _assert_close(covariance[:3, :3], expected, rtol=1e-4)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_request_in_a_state_machine_hands_over_and_restarts_empty(backend: str) -> None:
     # REQUEST for 10 s, a MEKF that only predicts for 4 s, then REQUEST again
     # (the same object), on a satellite at rest.
