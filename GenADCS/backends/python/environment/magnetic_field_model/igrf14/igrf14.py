@@ -8,7 +8,7 @@ from numba import njit
 from ....helpers.math.time.conversions import calendar_to_jd
 from ..magnetic_field_model import (
     MagneticFieldModel,
-    magnetic_field_inertial_tesla,
+    _field_kernel,
     read_shc,
 )
 
@@ -33,7 +33,7 @@ def igrf14_field_inertial_tesla(
     if k >= len(epochs) - 1:
         k = len(epochs) - 2
     weight = (epoch_jd - epochs[k]) / (epochs[k + 1] - epochs[k])
-    return magnetic_field_inertial_tesla(
+    return _field_kernel(
         position_inertial_m,
         epoch_jd,
         g[k] + weight * (g[k + 1] - g[k]),

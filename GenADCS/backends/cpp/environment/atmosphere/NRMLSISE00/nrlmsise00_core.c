@@ -3,7 +3,15 @@
 /* -------------------------------------------------------------------- */
 
 /* This file is part of the NRLMSISE-00  C source code package - release
- * 20041227
+ * 20190709
+ *
+ * GenADCS lineage: the code is Dominik Brodowski's C release, upstream
+ * https://git.linta.de/~brodo/nrlmsise-00.git. The copy was taken at the
+ * content of release 20170830 (its header still said 20041227) and now also
+ * carries the one later fix, 20190709 "fix output at 32.5 km". Local changes:
+ * the header is included as nrlmsise00_core.h, the file-scope variable `dd`
+ * is named `lower_atmosphere_density`, `tz` in gtd7 is initialised, and the
+ * sources are clang-formatted. Nothing else differs from upstream.
  *
  * The NRLMSISE-00 model was developed by Mike Picone, Alan Hedin, and
  * Doug Drob. They also wrote a NRLMSISE-00 distribution package in
@@ -1008,8 +1016,12 @@ void gtd7(struct nrlmsise_input *input, struct nrlmsise_flags *flags,
       meso_tn2[3] * meso_tn2[3] / (pow((pma[2][0] * pavgm[2]), 2.0));
   meso_tn3[0] = meso_tn2[3];
 
-  if (input->alt < zn3[0]) {
+  if (input->alt <= zn3[0]) {
     /*       LOWER STRATOSPHERE AND TROPOSPHERE (below zn3[0])
+     *         Upstream fix 20190709: densm() enters this layer at
+     *         alt <= zn3[0], so its nodes must be filled at exactly 32.5 km
+     *         too. With `<` they kept the values of an earlier call (or
+     *         zeros, giving NaN).
      *         Temperature at nodes and gradients at end nodes
      *         Inverse temperature a linear function of spherical harmonics
      */
