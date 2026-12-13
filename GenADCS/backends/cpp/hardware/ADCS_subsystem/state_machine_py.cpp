@@ -13,6 +13,25 @@ namespace hw = omni::hardware;
 
 namespace {
 
+std::shared_ptr<hw::estimator::AttitudeEstimator>
+mode_estimator(const py::object &value) {
+  using Estimator = hw::estimator::AttitudeEstimator;
+  if (value.is_none()) {
+    return nullptr;
+  }
+  if (!py::isinstance<Estimator>(value)) {
+    throw py::type_error(
+        "ADCSMode estimator must be an AttitudeEstimator instance");
+  }
+  // Python owns the estimator. Retain that owner across native mode copies,
+  // including the copies in ADCSStateMachine, until the last one is released.
+  auto release = [owner = value](Estimator *) mutable {
+    py::gil_scoped_acquire gil;
+    owner = py::object();
+  };
+  return {value.cast<Estimator *>(), std::move(release)};
+}
+
 hw::DeviceMaskSpec parse_device_mask(const py::object &obj) {
   hw::DeviceMaskSpec spec;
   if (obj.is_none()) {
@@ -68,22 +87,10 @@ void bind_adcs_state_machine(py::module_ &module) {
                throw py::type_error("ADCSMode controller must be a Controller "
                                     "instance");
              }
-             std::shared_ptr<hw::estimator::AttitudeEstimator> est;
-             if (!estimator.is_none()) {
-               if (!py::isinstance<hw::estimator::AttitudeEstimator>(
-                       estimator)) {
-                 throw py::type_error(
-                     "ADCSMode estimator must be an AttitudeEstimator instance");
-               }
-               auto *ptr =
-                   estimator.cast<hw::estimator::AttitudeEstimator *>();
-               est = std::shared_ptr<hw::estimator::AttitudeEstimator>(
-                   ptr, [](hw::estimator::AttitudeEstimator *) {});
-             }
              return hw::ADCSMode(std::move(name), std::move(goal),
                                  std::move(ctrl), parse_device_mask(sensors),
-                                 parse_device_mask(actuators), std::move(est),
-                                 reset_estimator);
+                                 parse_device_mask(actuators),
+                                 mode_estimator(estimator), reset_estimator);
            }),
            py::arg("name"), py::arg("goal") = nullptr,
            py::arg("controller") = nullptr, py::arg("estimator") = py::none(),
@@ -92,7 +99,12 @@ void bind_adcs_state_machine(py::module_ &module) {
       .def_readwrite("name", &hw::ADCSMode::name)
       .def_readwrite("goal", &hw::ADCSMode::goal)
       .def_readwrite("controller", &hw::ADCSMode::controller)
-      .def_readwrite("estimator", &hw::ADCSMode::estimator)
+      .def_property(
+          "estimator",
+          [](const hw::ADCSMode &mode) { return mode.estimator.get(); },
+          [](hw::ADCSMode &mode, const py::object &value) {
+            mode.estimator = mode_estimator(value);
+          })
       .def_readwrite("reset_estimator", &hw::ADCSMode::reset_estimator)
       .def_readonly("sensors", &hw::ADCSMode::sensors)
       .def_readonly("actuators", &hw::ADCSMode::actuators);

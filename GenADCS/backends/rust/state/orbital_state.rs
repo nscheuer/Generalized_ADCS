@@ -78,14 +78,12 @@ pub fn keplerian_to_cartesian(
 /// Tolerance on the eccentricity (dimensionless) and on `|n|/|h|` below which an orbit is
 /// treated as circular or equatorial (same values as GenADCS 0.2.2).
 const SINGULAR_TOLERANCE: f64 = 1e-12;
-/// Wrapped angles within this many radians of `2*pi` are snapped to 0.
-const WRAP_SNAP: f64 = 1e-9;
 
-/// Wrap an angle to `[0, 2*pi)` and snap values within rounding of `2*pi` back to 0.
+/// A tiny negative angle can round to the excluded endpoint after wrapping.
 fn wrap_angle(angle: f64) -> f64 {
     let two_pi = std::f64::consts::TAU;
     let wrapped = angle.rem_euclid(two_pi);
-    if two_pi - wrapped < WRAP_SNAP {
+    if wrapped == two_pi {
         0.0
     } else {
         wrapped

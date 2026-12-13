@@ -994,7 +994,7 @@ pub fn sample_sensors(
             let mut bias_time: Option<f64> = None;
             for (row, (&time, y)) in times.iter().zip(&states).enumerate() {
                 let tick = (time / interval).round();
-                if (time / interval - tick).abs() > 1e-9 {
+                if (time - tick * interval).abs() > super::GRID_RTOL * time.abs() {
                     continue;
                 }
                 // Truth bias models advance once per sample, as in
