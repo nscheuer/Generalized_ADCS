@@ -1,5 +1,6 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf_py::parse_sensor_config;
 use super::augmented_attitude_mekf::{
@@ -8,6 +9,8 @@ use super::augmented_attitude_mekf::{
 };
 use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
 use super::base_py::PyAttitudeEstimator;
+use super::handoff::AugmentedEstimateHandoff;
+use super::handoff_py;
 
 pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -134,6 +137,48 @@ pub struct PyAugmentedAttitudeMEKF {
 
 #[pymethods]
 impl PyAugmentedAttitudeMEKF {
+    /// Configured initial estimate as an `AttitudeEstimate`; `sensors` names
+    /// the sensor bias blocks of augmented filters.
+    #[pyo3(signature=(sensors=None))]
+    fn export_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let info = handoff_py::sensor_info(sensors)?;
+        let refs: Vec<(&str, bool)> = info.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+        let estimate = AugmentedEstimateHandoff::export_estimate(&slf.inner, &refs)
+            .map_err(PyValueError::new_err)?;
+        handoff_py::estimate_to_py(py, estimate)
+    }
+
+    /// `(estimator, report)`: a copy with the same settings started from
+    /// `estimate` (copied, kept and dropped blocks in the report).
+    #[pyo3(signature=(estimate, sensors=None))]
+    fn import_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        estimate: &PyAny,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let estimate = handoff_py::estimate_from_py(py, estimate)?;
+        let info = handoff_py::sensor_info(sensors)?;
+        let refs: Vec<(&str, bool)> = info.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+        let (inner, report) = AugmentedEstimateHandoff::import_estimate(&slf.inner, &estimate, &refs)
+            .map_err(PyValueError::new_err)?;
+        let base = AttitudeEstimator::new(
+            inner.quaternion,
+            inner.rate,
+            [[0.0; 6]; 6],
+            inner.acceleration_psd,
+            Vec::new(),
+        )
+        .map_err(PyValueError::new_err)?;
+        let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base })
+            .add_subclass(Self { inner });
+        handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
+    }
+
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(

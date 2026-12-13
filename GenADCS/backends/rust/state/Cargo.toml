@@ -11,6 +11,7 @@ path = "lib.rs"
 [dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
 math_native = { package = "adcs-omni-rust-math", path = "../helpers/math" }
+frames_native = { package = "adcs-omni-rust-frames", path = "../helpers/math/frames" }
 
 [dev-dependencies]
 ephemeris_native = { package = "adcs-omni-rust-ephemeris", path = "../environment/ephemeris", default-features = false }

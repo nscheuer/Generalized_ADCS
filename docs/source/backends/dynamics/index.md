@@ -5,6 +5,8 @@ The `dynamics` backend domain provides force and torque models for spacecraft or
 ```{toctree}
 :maxdepth: 2
 
+body_fixed_force_model
+constant_torque_model
 drag_model
 gravity_gradient_model
 residual_dipole_model
@@ -20,6 +22,7 @@ zonal_model
 ```{toctree}
 :maxdepth: 1
 
+Body Disturbances <../python_reference/dynamics/_body_disturbances>
 Geometry <../python_reference/dynamics/_geometry>
 ```
 

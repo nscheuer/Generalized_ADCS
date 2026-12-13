@@ -97,6 +97,7 @@ Trajectory integrate_attitude_rk4(Vector state, double jd, double dt,
   output.states.push_back(state);
   for (std::size_t row = 0; row < total_steps; ++row) {
     const double step_dt = row == full_steps ? remainder : dt;
+    refresh_body_disturbances(runtime, row);
     state = rk4_attitude_step(state, jd + static_cast<double>(row) * dt /
                                           seconds_per_day,
                               step_dt, runtime);

@@ -7,7 +7,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from .goal import Goal, shortest_arc_goal_quaternion, validate_reference_state, validate_vector
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _vector_reference(state, epoch_jd, runtime, inertial_axis, body_axis, inertial_roll, body_roll):
     # Build corresponding right-handed triads, resolving the otherwise-free roll.
     i0 = inertial_axis
@@ -23,7 +23,7 @@ def _vector_reference(state, epoch_jd, runtime, inertial_axis, body_axis, inerti
     return dcm_to_quaternion(body_basis @ inertial_basis.T), np.zeros(3)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _vector_boresight_reference(state, inertial_axis, body_axis):
     """Align ``body_axis`` to ``inertial_axis`` via shortest-arc rotation (2-DOF)."""
     return shortest_arc_goal_quaternion(state[:4], inertial_axis, body_axis), np.zeros(3)
