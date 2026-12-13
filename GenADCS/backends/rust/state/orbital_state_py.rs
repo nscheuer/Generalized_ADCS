@@ -102,6 +102,15 @@ impl OrbitalState {
     pub fn velocity(&self, py: Python<'_>) -> PyResult<PyObject> {
         array(py, self.cartesian_vectors()?.1)
     }
+    /// Return `(semi_major_axis, eccentricity, inclination, ascending_node,
+    /// argument_of_periapsis, true_anomaly)` in metres and radians (Vallado's RV2COE).
+    #[pyo3(signature = (*, mu=crate::orbital_state::EARTH_MU))]
+    pub fn to_keplerian(&self, mu: f64) -> PyResult<(f64, f64, f64, f64, f64, f64)> {
+        let (position, velocity) = self.cartesian_vectors()?;
+        let e = crate::orbital_state::cartesian_to_keplerian(position, velocity, mu)
+            .map_err(PyValueError::new_err)?;
+        Ok((e[0], e[1], e[2], e[3], e[4], e[5]))
+    }
     #[getter]
     fn julian_date(&self) -> f64 {
         self.julian_date

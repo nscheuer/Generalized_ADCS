@@ -1,3 +1,4 @@
+import math
 from collections import Counter
 from typing import cast
 
@@ -85,19 +86,177 @@ def test_rejects_invalid_position_and_velocity(bad: ArrayLike) -> None:
             OrbitalState(position, velocity, JD)
 
 
-def test_keplerian_fields_and_unimplemented_cartesian_conversion() -> None:
-    orbit = OrbitalState.from_keplerian(7000, 0.01, 0.2, 0.3, 0.4, 0.5, JD)
+MU = 3.986004418e14
+
+
+def _angle_error(actual: float, expected: float) -> float:
+    return abs(math.remainder(actual - expected, 2.0 * math.pi))
+
+
+def test_keplerian_fields_are_stored_and_converted_to_cartesian() -> None:
+    a, e, inc = 7.0e6, 0.01, 0.2
+    orbit = OrbitalState.from_keplerian(a, e, inc, 0.3, 0.4, 0.5, JD)
     elements_attribute = "_keplerian_elements"
     elements = cast(tuple[float, ...] | None, getattr(orbit, elements_attribute))
-    assert elements == (7000, 0.01, 0.2, 0.3, 0.4, 0.5)
+    assert elements == (a, e, inc, 0.3, 0.4, 0.5)
     position_attribute, velocity_attribute = "_position", "_velocity"
     assert getattr(orbit, position_attribute) is None
     assert getattr(orbit, velocity_attribute) is None
+    r, v = orbit.position, orbit.velocity
+    # Vis-viva, angular momentum and inclination as independent references.
+    assert np.dot(v, v) == pytest.approx(MU * (2.0 / np.linalg.norm(r) - 1.0 / a), rel=1e-13)
+    h = np.cross(r, v)
+    assert np.linalg.norm(h) == pytest.approx(math.sqrt(MU * a * (1.0 - e * e)), rel=1e-13)
+    assert math.acos(h[2] / np.linalg.norm(h)) == pytest.approx(inc, abs=1e-12)
+    # Radius from the conic equation r = p / (1 + e cos nu).
+    assert np.linalg.norm(r) == pytest.approx(a * (1 - e * e) / (1 + e * math.cos(0.5)), rel=1e-14)
+
+
+def test_keplerian_to_cartesian_closed_form_circular_orbits() -> None:
+    a = 7.0e6
+    vc = math.sqrt(MU / a)
+    equatorial = OrbitalState.from_keplerian(a, 0.0, 0.0, 0.0, 0.0, 0.0, JD)
+    np.testing.assert_allclose(equatorial.position, [a, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(equatorial.velocity, [0, vc, 0], atol=1e-9)
+    polar = OrbitalState.from_keplerian(a, 0.0, math.pi / 2, math.pi / 2, 0.0, 0.0, JD)
+    np.testing.assert_allclose(polar.position, [0, a, 0], atol=1e-6)
+    np.testing.assert_allclose(polar.velocity, [0, 0, vc], atol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "elements,message",
+    [
+        ((7e6, -0.1, 0, 0, 0, 0), "eccentricity must be non-negative"),
+        ((7e6, 1.0, 0, 0, 0, 0), "positive semi-latus rectum"),
+        ((-7e6, 2.0, 0, 0, 0, math.pi), "true_anomaly is out of bounds"),
+    ],
+)
+def test_invalid_elements_raise_on_cartesian_access(
+    elements: tuple[float, ...], message: str
+) -> None:
+    orbit = OrbitalState.from_keplerian(*elements, JD)
     for name in ("position", "velocity"):
-        with pytest.raises(
-            NotImplementedError, match="Keplerian to Cartesian conversion"
-        ):
+        with pytest.raises(ValueError, match=message):
             getattr(orbit, name)
+
+
+def test_state_without_vectors_or_elements_reports_it() -> None:
+    with pytest.raises(ValueError, match="neither Cartesian vectors nor Keplerian"):
+        _ = OrbitalState(None, None, JD).position
+
+
+def _circular(radius: float, angle: float, direction: float) -> OrbitalState:
+    """Equatorial circular state at polar angle ``angle``, moving with sign ``direction``."""
+    vc = math.sqrt(MU / radius)
+    return OrbitalState.from_cartesian(
+        [radius * math.cos(angle), radius * math.sin(angle), 0.0],
+        [-direction * vc * math.sin(angle), direction * vc * math.cos(angle), 0.0],
+        JD,
+    )
+
+
+@pytest.mark.parametrize("theta", [0.0, 0.7, 2.5, 4.0, 6.0])
+def test_to_keplerian_circular_equatorial_uses_true_longitude(theta: float) -> None:
+    a = 7.0e6
+    prograde = _circular(a, theta, 1.0).to_keplerian()
+    assert prograde[0] == pytest.approx(a, rel=1e-13)
+    assert prograde[1] < 1e-12
+    assert prograde[2:5] == (0.0, 0.0, 0.0)
+    assert _angle_error(prograde[5], theta) < 1e-12
+    # Retrograde: true longitude measured in the direction of motion (clockwise).
+    retrograde = _circular(a, -theta, -1.0).to_keplerian()
+    assert retrograde[2] == pytest.approx(math.pi, abs=1e-15)
+    assert retrograde[3:5] == (0.0, 0.0)
+    assert _angle_error(retrograde[5], theta) < 1e-12
+
+
+@pytest.mark.parametrize("u", [0.0, 0.4, 2.0, 5.5])
+def test_to_keplerian_inclined_circular_uses_argument_of_latitude(u: float) -> None:
+    a = 7.0e6
+    vc = math.sqrt(MU / a)
+    # Polar orbit with its ascending node on +x: h points along -y.
+    orbit = OrbitalState.from_cartesian(
+        [a * math.cos(u), 0.0, a * math.sin(u)],
+        [-vc * math.sin(u), 0.0, vc * math.cos(u)],
+        JD,
+    )
+    sma, ecc, inc, node, argp, nu = orbit.to_keplerian()
+    assert sma == pytest.approx(a, rel=1e-13)
+    assert ecc < 1e-12
+    assert inc == pytest.approx(math.pi / 2, abs=1e-15)
+    assert node == 0.0 and argp == 0.0
+    assert _angle_error(nu, u) < 1e-12
+
+
+@pytest.mark.parametrize("varpi", [0.0, 1.0, 3.5])
+def test_to_keplerian_elliptic_equatorial_uses_longitude_of_periapsis(varpi: float) -> None:
+    a, e = 8.0e6, 0.2
+    rp = a * (1.0 - e)
+    vp = math.sqrt(MU / (a * (1.0 - e * e))) * (1.0 + e)
+    # State at periapsis, periapsis direction at polar angle varpi (prograde).
+    prograde = OrbitalState.from_cartesian(
+        [rp * math.cos(varpi), rp * math.sin(varpi), 0.0],
+        [-vp * math.sin(varpi), vp * math.cos(varpi), 0.0],
+        JD,
+    ).to_keplerian()
+    assert prograde[0] == pytest.approx(a, rel=1e-13)
+    assert prograde[1] == pytest.approx(e, rel=1e-13)
+    assert prograde[2] == 0.0 and prograde[3] == 0.0
+    assert _angle_error(prograde[4], varpi) < 1e-12
+    assert _angle_error(prograde[5], 0.0) < 1e-12
+    # Retrograde: periapsis at polar angle -varpi, longitude measured clockwise.
+    retrograde = OrbitalState.from_cartesian(
+        [rp * math.cos(varpi), -rp * math.sin(varpi), 0.0],
+        [-vp * math.sin(varpi), -vp * math.cos(varpi), 0.0],
+        JD,
+    ).to_keplerian()
+    assert retrograde[2] == pytest.approx(math.pi, abs=1e-15)
+    assert retrograde[3] == 0.0
+    assert _angle_error(retrograde[4], varpi) < 1e-12
+    assert _angle_error(retrograde[5], 0.0) < 1e-12
+
+
+def test_to_keplerian_general_orbit_matches_conserved_quantities() -> None:
+    r = np.array([6.8e6, 1.2e6, -0.9e6])
+    v = np.array([-1.1e3, 6.9e3, 2.3e3])
+    sma, ecc, inc, _, _, nu = OrbitalState.from_cartesian(r, v, JD).to_keplerian()
+    h = np.cross(r, v)
+    rn = float(np.linalg.norm(r))
+    assert sma == pytest.approx(1.0 / (2.0 / rn - np.dot(v, v) / MU), rel=1e-13)
+    assert ecc == pytest.approx(math.sqrt(1.0 - np.dot(h, h) / (MU * sma)), rel=1e-12)
+    assert inc == pytest.approx(math.acos(h[2] / np.linalg.norm(h)), abs=1e-14)
+    p = np.dot(h, h) / MU
+    assert rn == pytest.approx(p / (1.0 + ecc * math.cos(nu)), rel=1e-12)
+    # Radial velocity sign picks the half-orbit: r.v > 0 after periapsis.
+    assert (np.dot(r, v) > 0) == (0.0 < nu < math.pi)
+
+
+def test_to_keplerian_custom_mu_and_keyword_only() -> None:
+    orbit = _circular(7.0e6, 0.0, 1.0)
+    # The same state about a body with 4 mu is bound with a = r / (2 - 1/4).
+    assert orbit.to_keplerian(mu=4 * MU)[0] == pytest.approx(7.0e6 / 1.75, rel=1e-13)
+    with pytest.raises(TypeError):
+        orbit.to_keplerian(MU)  # pyright: ignore[reportCallIssue] -- mu is keyword-only.
+
+
+@pytest.mark.parametrize(
+    "position,velocity,mu,message",
+    [
+        ([7e6, 0, 0], [3e3, 0, 0], MU, "radial state"),
+        ([7e6, 0, 0], [0, math.sqrt(2 * MU / 7e6), 0], MU, "bound orbit"),
+        ([7e6, 0, 0], [0, 1.2e4, 0], MU, "bound orbit"),
+        ([0, 0, 0], [0, 7.5e3, 0], MU, "position must be nonzero"),
+        ([7e6, 0, 0], [0, 7.5e3, 0], 0.0, "gravitational parameter"),
+        ([7e6, 0, 0], [0, 7.5e3, 0], -MU, "gravitational parameter"),
+        ([7e6, 0, 0], [0, 7.5e3, 0], math.nan, "gravitational parameter"),
+    ],
+)
+def test_to_keplerian_rejects_unbound_and_degenerate_states(
+    position: list[float], velocity: list[float], mu: float, message: str
+) -> None:
+    orbit = OrbitalState.from_cartesian(position, velocity, JD)
+    with pytest.raises(ValueError, match=message):
+        orbit.to_keplerian(mu=mu)
 
 
 def test_body_positions_are_cached_per_input_and_ephemeris_is_called_once_per_key() -> None:

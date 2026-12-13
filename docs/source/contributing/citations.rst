@@ -188,6 +188,22 @@ derived and implemented in the Learning ADCS lessons.
      - F\. L. Markley and D. Mortari, "Quaternion Attitude Estimation Using Vector Observations," *Journal of the Astronautical Sciences*, Vol. 48, No. 2-3, 2000, pp. 359-380.
      - (journal article)
 
+Orbit elements
+--------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Method
+     - Documentation
+     - Original citation
+     - Source
+   * - Keplerian elements to and from Cartesian state (COE2RV, RV2COE)
+     - :doc:`OrbitalState <../backends/state/orbital_state>`
+     - D\. A. Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed., Microcosm Press, Hawthorne, CA, 2013, Algorithms 9 and 10 and Example 2-6 (ISBN 978-1-881883-18-0). The singular-orbit convention (undefined angles set to zero) is GenADCS's own, kept from 0.2.2.
+     - (book); `errata <https://celestrak.org/software/vallado/ErrataVer4.pdf>`__
+
 Recursive estimators
 --------------------
 

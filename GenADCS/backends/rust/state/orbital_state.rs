@@ -16,6 +16,9 @@ pub enum BodyPositionError<E> {
 }
 
 /// Convert classical Keplerian elements `[a, e, i, raan, argp, nu]` to Cartesian `(position, velocity)`.
+///
+/// Perifocal (PQW) form of Vallado, *Fundamentals of Astrodynamics and Applications*,
+/// 4th ed., 2013, Algorithm 10 (COE2RV).
 pub fn keplerian_to_cartesian(
     elements: KeplerianElements,
     mu: f64,
@@ -72,6 +75,121 @@ pub fn keplerian_to_cartesian(
     Ok((position, velocity))
 }
 
+/// Tolerance on the eccentricity (dimensionless) and on `|n|/|h|` below which an orbit is
+/// treated as circular or equatorial (same values as GenADCS 0.2.2).
+const SINGULAR_TOLERANCE: f64 = 1e-12;
+/// Wrapped angles within this many radians of `2*pi` are snapped to 0.
+const WRAP_SNAP: f64 = 1e-9;
+
+/// Wrap an angle to `[0, 2*pi)` and snap values within rounding of `2*pi` back to 0.
+fn wrap_angle(angle: f64) -> f64 {
+    let two_pi = std::f64::consts::TAU;
+    let wrapped = angle.rem_euclid(two_pi);
+    if two_pi - wrapped < WRAP_SNAP {
+        0.0
+    } else {
+        wrapped
+    }
+}
+
+fn cross(a: Vector3, b: Vector3) -> Vector3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot(a: Vector3, b: Vector3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Convert a Cartesian state (m, m/s) to classical elliptic elements `[a, e, i, raan, argp, nu]`.
+///
+/// Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed., 2013, Algorithm 9
+/// (RV2COE), with the GenADCS 0.2.2 convention for circular and equatorial orbits: undefined
+/// angles are 0 and the remaining angle is chosen so [`keplerian_to_cartesian`] reproduces the
+/// state. Rejects a zero position, a radial state and unbound (parabolic or hyperbolic) orbits.
+pub fn cartesian_to_keplerian(
+    position: Vector3,
+    velocity: Vector3,
+    mu: f64,
+) -> Result<KeplerianElements, &'static str> {
+    if !mu.is_finite() || mu <= 0.0 {
+        return Err("gravitational parameter must be positive and finite");
+    }
+    if position
+        .iter()
+        .chain(velocity.iter())
+        .any(|v| !v.is_finite())
+    {
+        return Err("position and velocity must be finite");
+    }
+    let r_norm = dot(position, position).sqrt();
+    if r_norm == 0.0 {
+        return Err("position must be nonzero");
+    }
+    let h = cross(position, velocity);
+    let h_norm = dot(h, h).sqrt();
+    if h_norm == 0.0 {
+        return Err("Keplerian elements are undefined for a radial state");
+    }
+    let potential = mu / r_norm;
+    let energy = 0.5 * dot(velocity, velocity) - potential;
+    // Near escape speed the two terms can cancel to either sign.
+    if !energy.is_finite() || energy >= -8.0 * f64::EPSILON * potential {
+        return Err("classical elliptic elements require a bound orbit");
+    }
+    let a = -mu / (2.0 * energy);
+    let v_cross_h = cross(velocity, h);
+    let e_vec = [
+        v_cross_h[0] / mu - position[0] / r_norm,
+        v_cross_h[1] / mu - position[1] / r_norm,
+        v_cross_h[2] / mu - position[2] / r_norm,
+    ];
+    let e = dot(e_vec, e_vec).sqrt();
+    let node = [-h[1], h[0], 0.0];
+    let node_norm = dot(node, node).sqrt();
+    // atan2(|n|, h_z) = acos(h_z/|h|) but keeps inclinations below ~1e-8 rad
+    // (and within ~1e-8 rad of pi) that acos rounds to exactly 0 (or pi).
+    let inc = node_norm.atan2(h[2]);
+    let equatorial = node_norm <= SINGULAR_TOLERANCE * h_norm;
+    // Sense of motion about +z (only used when equatorial).
+    let direction = if h[2] >= 0.0 { 1.0 } else { -1.0 };
+    let raan = if equatorial {
+        0.0
+    } else {
+        node[1].atan2(node[0])
+    };
+    let (argp, nu) = if e > SINGULAR_TOLERANCE {
+        let argp = if equatorial {
+            // Longitude of periapsis from +x, in the orbit's own sense.
+            (direction * e_vec[1]).atan2(e_vec[0])
+        } else {
+            (dot(cross(node, e_vec), h) / h_norm).atan2(dot(node, e_vec))
+        };
+        let nu = (dot(cross(e_vec, position), h) / h_norm).atan2(dot(e_vec, position));
+        (argp, nu)
+    } else if equatorial {
+        // True longitude from +x, in the orbit's own sense.
+        (0.0, (direction * position[1]).atan2(position[0]))
+    } else {
+        // Argument of latitude from the ascending node.
+        (
+            0.0,
+            (dot(cross(node, position), h) / h_norm).atan2(dot(node, position)),
+        )
+    };
+    Ok([
+        a,
+        e,
+        inc,
+        wrap_angle(raan),
+        wrap_angle(argp),
+        wrap_angle(nu),
+    ])
+}
+
 /// Spacecraft orbital state with Cartesian vectors, epoch, and optional Keplerian elements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrbitalState {
@@ -126,6 +244,13 @@ impl OrbitalState {
             julian_date,
             keplerian_elements: Some(elements),
         })
+    }
+
+    /// Return the classical elements `[a, e, i, raan, argp, nu]` of the state (see
+    /// [`cartesian_to_keplerian`]), converting stored elements to Cartesian first.
+    pub fn keplerian(&self, mu: f64) -> Result<KeplerianElements, &'static str> {
+        let (position, velocity) = self.cartesian()?;
+        cartesian_to_keplerian(position, velocity, mu)
     }
 
     /// Return the Cartesian `(position, velocity)` vectors, converting from Keplerian elements if needed.

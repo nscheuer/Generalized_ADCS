@@ -71,6 +71,13 @@ void bind_orbital_state(py::module_ &m) {
                              [](const OrbitalState &s) {
                                return to_array(s.cartesian_velocity());
                              })
+      .def(
+          "to_keplerian",
+          [](const OrbitalState &s, double mu) {
+            const KeplerianElements e = s.to_keplerian(mu);
+            return py::make_tuple(e[0], e[1], e[2], e[3], e[4], e[5]);
+          },
+          py::kw_only(), py::arg("mu") = kEarthMu)
       .def_readwrite("julian_date", &OrbitalState::julian_date)
       .def_property(
           "ephemeris",

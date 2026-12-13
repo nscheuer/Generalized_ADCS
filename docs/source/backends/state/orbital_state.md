@@ -10,6 +10,54 @@ $$p = a(1 - e^2), \qquad r = \frac{p}{1 + e\cos\nu}$$
 
 $$\mathbf{r}_{\mathrm{PQW}} = \begin{bmatrix} r\cos\nu \\ r\sin\nu \\ 0 \end{bmatrix}, \qquad \mathbf{v}_{\mathrm{PQW}} = \sqrt{\frac{\mu}{p}} \begin{bmatrix} -\sin\nu \\ e + \cos\nu \\ 0 \end{bmatrix}$$
 
+and are rotated to the inertial frame by $R_3(-\Omega) R_1(-i) R_3(-\omega)$
+(Vallado 2013, Algorithm 10, COE2RV). A state built with `from_keplerian`
+converts lazily when `position` or `velocity` is read, using Earth's
+$\mu = 3.986004418 \times 10^{14}\ \mathrm{m^3/s^2}$. Elements are in metres and
+radians. The forward map also accepts hyperbolic elements ($a < 0$, $e > 1$)
+as long as $p > 0$ and $1 + e\cos\nu > 0$.
+
+## Cartesian to Keplerian elements
+
+`to_keplerian(mu=3.986004418e14)` returns
+`(semi_major_axis, eccentricity, inclination, ascending_node, argument_of_periapsis, true_anomaly)`,
+the same order and units as `from_keplerian`, so the pair round-trips. It
+follows Vallado's RV2COE (Algorithm 9):
+
+$$\mathbf{h} = \mathbf{r} \times \mathbf{v}, \qquad \mathbf{n} = \hat{\mathbf{z}} \times \mathbf{h}, \qquad \mathbf{e} = \frac{\mathbf{v} \times \mathbf{h}}{\mu} - \frac{\mathbf{r}}{r}$$
+
+$$a = -\frac{\mu}{2\mathcal{E}}, \quad \mathcal{E} = \frac{v^2}{2} - \frac{\mu}{r}, \qquad i = \operatorname{atan2}(|\mathbf{n}|, h_z)$$
+
+$\Omega$, $\omega$ and $\nu$ are the angles from $\hat{\mathbf{x}}$ to $\mathbf{n}$,
+from $\mathbf{n}$ to $\mathbf{e}$ and from $\mathbf{e}$ to $\mathbf{r}$, measured
+about $\mathbf{h}$ with `atan2`. All angles are wrapped to $[0, 2\pi)$; values
+within $10^{-9}$ rad of $2\pi$ become 0.
+
+Circular ($e \le 10^{-12}$) and equatorial ($|\mathbf{n}| \le 10^{-12} |\mathbf{h}|$)
+orbits leave some angles undefined. They are set to zero, and the remaining
+angle is chosen so that `from_keplerian` reproduces the state (the GenADCS 0.2.2
+convention):
+
+| Orbit | $\Omega$ | $\omega$ | $\nu$ |
+| --- | --- | --- | --- |
+| Circular, inclined | from $\hat{\mathbf{x}}$ to $\mathbf{n}$ | 0 | argument of latitude $u$ (from $\mathbf{n}$ to $\mathbf{r}$) |
+| Elliptic, equatorial | 0 | longitude of periapsis (from $\hat{\mathbf{x}}$ to $\mathbf{e}$) | from $\mathbf{e}$ to $\mathbf{r}$ |
+| Circular, equatorial | 0 | 0 | true longitude $\lambda$ (from $\hat{\mathbf{x}}$ to $\mathbf{r}$) |
+
+Equatorial angles from $\hat{\mathbf{x}}$ are measured in the direction of
+motion, so they run clockwise about $+\hat{\mathbf{z}}$ for a retrograde orbit
+($i = \pi$). Vallado returns the special angles ($u$, $\lambda$, the true
+longitude of periapsis) separately; GenADCS folds them into $\omega$ and $\nu$.
+
+Radial states ($\mathbf{h} = 0$), a zero position and unbound orbits
+($\mathcal{E} \ge 0$) raise `ValueError`. At escape speed the two energy
+terms can cancel to either sign. The conversion treats energies within
+$8\,\epsilon\,\mu/r$ of zero as parabolic, where $\epsilon = 2^{-52}$ is
+the spacing of double-precision numbers at 1.
+
+Reference: D. A. Vallado, *Fundamentals of Astrodynamics and Applications*,
+4th ed., Microcosm Press, 2013, Algorithms 9 and 10.
+
 ## Celestial body positions
 
 `body_position`, `sun_position`, `earth_position` and `moon_position` return the Earth-centered (geometric) position of the body in meters at the state epoch. The epoch $t_{\mathrm{JD}}$ is a UTC Julian date; it is converted to TDB before the ephemeris is queried, and the ephemeris result (km) is converted to meters. An ephemeris passed to `OrbitalState` therefore takes a TDB Julian date and returns km, as `DE421.position` does. Results are cached until the epoch or the ephemeris changes.
@@ -34,6 +82,18 @@ $$\mathbf{r}_{\mathrm{PQW}} = \begin{bmatrix} r\cos\nu \\ r\sin\nu \\ 0 \end{bma
 
 ```{eval-rst}
 .. cpp:namespace:: omni
+
+.. cpp:var:: inline constexpr double kEarthMu = 3.986004418e14
+
+   Standard Earth gravitational parameter in m^3/s^2.
+
+.. cpp:function:: std::pair<Vector3, Vector3> keplerian_to_cartesian(const KeplerianElements &elements, double mu)
+
+   Convert classical Keplerian elements ``[a, e, i, raan, argp, nu]`` (m, rad) to Cartesian ``(position, velocity)`` (COE2RV). Throws ``std::invalid_argument`` for elements that do not describe a conic.
+
+.. cpp:function:: KeplerianElements cartesian_to_keplerian(const Vector3 &position, const Vector3 &velocity, double mu)
+
+   Convert a Cartesian state to classical elliptic elements (RV2COE) with the convention above. Throws ``std::invalid_argument`` for a zero position, a radial state or an unbound orbit.
 
 .. cpp:class:: EphemerisProvider
 
@@ -91,6 +151,14 @@ $$\mathbf{r}_{\mathrm{PQW}} = \begin{bmatrix} r\cos\nu \\ r\sin\nu \\ 0 \end{bma
 
       Return the Cartesian velocity vector in m/s.
 
+   .. cpp:function:: std::pair<Vector3, Vector3> cartesian() const
+
+      Return the Cartesian ``(position, velocity)``, converting Keplerian elements with ``kEarthMu`` when the state has no vectors.
+
+   .. cpp:function:: KeplerianElements to_keplerian(double mu = kEarthMu) const
+
+      Return the classical elements ``[a, e, i, raan, argp, nu]`` of the state.
+
    .. cpp:function:: Vector3 body_position(const std::string &cache_key, int body_id)
 
       Return the Earth-centered position (in meters) of a celestial body at the state epoch. The UTC epoch is converted to TDB for the ephemeris query; the cache is cleared when the epoch or ephemeris changes.
@@ -117,6 +185,10 @@ $$\mathbf{r}_{\mathrm{PQW}} = \begin{bmatrix} r\cos\nu \\ r\sin\nu \\ 0 \end{bma
 
    Convert classical Keplerian elements ``[a, e, i, raan, argp, nu]`` to Cartesian ``(position, velocity)``.
 
+.. describe:: fn cartesian_to_keplerian(position: Vector3, velocity: Vector3, mu: f64) -> Result<KeplerianElements, &'static str>
+
+   Convert a Cartesian state to classical elliptic elements ``[a, e, i, raan, argp, nu]`` (RV2COE) with the convention above.
+
 .. describe:: struct OrbitalState
 
    Spacecraft orbital state with Cartesian vectors, epoch, and optional Keplerian elements.
@@ -133,6 +205,10 @@ $$\mathbf{r}_{\mathrm{PQW}} = \begin{bmatrix} r\cos\nu \\ r\sin\nu \\ 0 \end{bma
 .. describe:: fn OrbitalState::new_keplerian(elements: KeplerianElements, julian_date: f64) -> Result<Self, &'static str>
 
    Construct an ``OrbitalState`` from classical Keplerian elements ``[a, e, i, raan, argp, nu]``.
+
+.. describe:: fn OrbitalState::keplerian(&self, mu: f64) -> Result<KeplerianElements, &'static str>
+
+   Return the classical elements of the state, converting stored elements to Cartesian first.
 
 .. describe:: fn OrbitalState::cartesian(&self) -> Result<(Vector3, Vector3), &'static str>
 

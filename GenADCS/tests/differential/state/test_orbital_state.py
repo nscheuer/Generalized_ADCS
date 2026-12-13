@@ -66,3 +66,45 @@ def test_invalid_date_error_category_agrees(state_backends: Any, date: Any) -> N
     for module in state_backends.values():
         with pytest.raises(ValueError):
             module.OrbitalState.from_cartesian([0, 0, 0], [0, 0, 0], date)
+
+
+def _random_bound_states(count: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    rng = np.random.default_rng(20261208)
+    mu = 3.986004418e14
+    states: list[tuple[np.ndarray, np.ndarray]] = []
+    while len(states) < count:
+        r = rng.normal(size=3) * 7e6
+        v = rng.normal(size=3) * 5e3
+        if np.dot(v, v) / 2 - mu / np.linalg.norm(r) < -1e5:
+            states.append((r, v))
+    return states
+
+
+def test_to_keplerian_agrees_on_random_bound_states(state_backends: Any) -> None:
+    for r, v in _random_bound_states(50):
+        results = [
+            np.asarray(module.OrbitalState.from_cartesian(r, v, JD).to_keplerian())
+            for module in state_backends.values()
+        ]
+        for result in results[1:]:
+            np.testing.assert_allclose(result[:2], results[0][:2], rtol=1e-12)
+            difference = np.remainder(result[2:] - results[0][2:] + np.pi, 2 * np.pi) - np.pi
+            np.testing.assert_allclose(difference, 0.0, atol=1e-12)
+
+
+def test_keplerian_to_cartesian_agrees(state_backends: Any) -> None:
+    rng = np.random.default_rng(7)
+    for _ in range(50):
+        elements = (
+            rng.uniform(6.6e6, 4.2e7),
+            rng.uniform(0.0, 0.95),
+            rng.uniform(0.0, np.pi),
+            *rng.uniform(0.0, 2 * np.pi, size=3),
+        )
+        orbits = [
+            module.OrbitalState.from_keplerian(*elements, JD)
+            for module in state_backends.values()
+        ]
+        for orbit in orbits[1:]:
+            np.testing.assert_allclose(orbit.position, orbits[0].position, rtol=1e-12, atol=1e-6)
+            np.testing.assert_allclose(orbit.velocity, orbits[0].velocity, rtol=1e-12, atol=1e-9)
