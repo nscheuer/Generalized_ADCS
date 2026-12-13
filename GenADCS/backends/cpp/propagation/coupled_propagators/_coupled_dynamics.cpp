@@ -83,8 +83,9 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     } else if (r.atmosphere_kind == 1) {
       std::array<double, 7> history;
       history.fill(-1.);
-      density = omni::environment::nrlmsise_density(pos, jd, 150., 150., 4.,
-                                                    true, history);
+      const auto indices = r.space_weather.at(jd);
+      density = omni::environment::nrlmsise_density(
+          pos, jd, indices.f107, indices.f107a, indices.ap, true, history);
     } else {
       throw std::invalid_argument("drag requires NRLMSISE00 or SMADAtmosphere");
     }

@@ -141,6 +141,8 @@ pub struct Runtime {
     pub srp_torque: bool,
     pub gravity_gradient: bool,
     pub third_body: bool,
+    /// NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
+    pub space_weather: atmosphere_native::SpaceWeatherIndices,
     /// Drag atmosphere (NRLMSISE-00 by default).
     pub atmosphere: atmosphere_native::NativeAtmosphere,
     pub ephemeris: Option<ephemeris_native::NativeEphemeris>,
@@ -320,8 +322,13 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
     let mut accel = gravity_native::native_acceleration(pos, p.mu, p.radius, &p.zonals)
         .map_err(|error| error.to_string())?;
     if p.drag_force || p.drag_torque {
-        let density =
-            p.atmosphere.density(pos, jd).map_err(|error| error.to_string())?;
+        let density = match p.atmosphere {
+            atmosphere_native::NativeAtmosphere::Nrlmsise => {
+                atmosphere_native::native_density_indexed(pos, jd, &p.space_weather)
+                    .map_err(|error| error.to_string())?
+            }
+            _ => p.atmosphere.density(pos, jd).map_err(|error| error.to_string())?,
+        };
         let relative = sub3(vel, atmosphere_native::native_corotation(pos));
         let sentman_force = p.drag_force && p.sentman.is_some_and(|s| s.force);
         let sentman_torque = p.drag_torque && p.sentman.is_some_and(|s| s.torque);
@@ -593,6 +600,7 @@ mod rw_tests {
             srp_torque: false,
             gravity_gradient: false,
             third_body: false,
+            space_weather: Default::default(),
             atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
             ephemeris: None,
             magnetic: None,

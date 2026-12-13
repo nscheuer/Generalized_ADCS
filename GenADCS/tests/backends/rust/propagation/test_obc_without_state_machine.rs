@@ -54,6 +54,7 @@ fn two_thruster_runtime() -> Runtime {
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
+        space_weather: Default::default(),
         atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,

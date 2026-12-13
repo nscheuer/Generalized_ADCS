@@ -123,6 +123,14 @@ Environment models
      - ``SMADAtmosphere``
      - J\. R. Wertz and W. J. Larson (eds.), *Space Mission Analysis and Design*, 3rd ed., Space Technology Library vol. 8, Microcosm Press (Torrance) and Kluwer Academic Publishers (Dordrecht), 1999, ISBN 978-0-7923-5901-2 (hardcover), 1-881883-10-8 (paperback). The 25 reference densities from 0 to 1000 km are the table GenADCS 0.2.2 shipped; the book's table and page for these values are not yet recorded here. GenADCS interpolates ln(density) linearly in altitude.
      - `Open Library record, ISBN 9780792359012 <https://openlibrary.org/isbn/9780792359012>`__
+   * - Geomagnetic Kp and Ap indices (recorded space weather)
+     - ``SpaceWeather``
+     - J\. Matzka, C. Stolle, Y. Yamazaki, O. Bronkalla, and A. Morschhauser, "The Geomagnetic Kp Index and Derived Indices of Geomagnetic Activity," *Space Weather*, 19(5), e2020SW002641 (2021). Data from GFZ German Research Centre for Geosciences (CC BY 4.0), compiled with F10.7 in CelesTrak's ``SW-All.csv`` (T. S. Kelso).
+     - `doi:10.1029/2020SW002641 <https://doi.org/10.1029/2020SW002641>`__; `CelesTrak space-weather format <https://celestrak.org/SpaceData/SpaceWx-format.php>`__
+   * - 10.7 cm solar radio flux (recorded space weather)
+     - ``SpaceWeather``
+     - K\. F. Tapping, "The 10.7 cm solar radio flux (F10.7)," *Space Weather*, 11(7), 394-406 (2013). Measured by the National Research Council Canada and Natural Resources Canada.
+     - `doi:10.1002/swe.20064 <https://doi.org/10.1002/swe.20064>`__
    * - Solar radius of the eclipse and Sun-visibility tests
      - ``SUN_RADIUS_M``
      - International Astronomical Union, "Resolution B3 on Recommended Nominal Conversion Constants for Selected Solar and Planetary Properties," XXIXth General Assembly (2015): nominal solar radius :math:`6.957 \times 10^8` m.

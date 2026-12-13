@@ -1,6 +1,6 @@
 """Rust-backed environment models, loaded from their feature modules on demand."""
 
-__all__ = ["Earth", "Environment", "PlanetaryBody", "DE421", "NRLMSISE00", "SMADAtmosphere", "IGRF14", "CHAOS8", "MagneticFieldModel", "WMM"]
+__all__ = ["Earth", "Environment", "PlanetaryBody", "DE421", "NRLMSISE00", "SMADAtmosphere", "SpaceWeather", "IGRF14", "CHAOS8", "MagneticFieldModel", "WMM"]
 
 
 def __getattr__(name):
@@ -13,9 +13,9 @@ def __getattr__(name):
     if name == "DE421":
         from .ephemeris import DE421
         return DE421
-    if name == "NRLMSISE00":
-        from .atmosphere import NRLMSISE00
-        return NRLMSISE00
+    if name in ("NRLMSISE00", "SpaceWeather"):
+        from . import atmosphere
+        return getattr(atmosphere, name)
     if name == "SMADAtmosphere":
         from .atmosphere import SMADAtmosphere
         return SMADAtmosphere

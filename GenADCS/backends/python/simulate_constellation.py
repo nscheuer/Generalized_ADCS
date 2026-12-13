@@ -12,6 +12,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 from .config import DynamicsConfig
@@ -245,6 +246,7 @@ def simulate_constellation(
     for idx, st in enumerate(state_list):
         if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
+    warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
 
     for sat in sat_list:
         validate_simulation_config(sat, "Python")

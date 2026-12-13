@@ -97,6 +97,7 @@ fn make_runtime_with(inertia: [[f64; 3]; 3], axes: &[[f64; 3]], commands: &[f64]
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
+        space_weather: Default::default(),
         atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,

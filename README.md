@@ -84,7 +84,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
   <tr>
     <td valign="top">
       <b>Simulate the space environment</b><br>
-      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 and tabulated SMAD atmospheres, DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity gradient, residual dipole and lunisolar perturbations.<br>
+      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity gradient, residual dipole and lunisolar perturbations.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/dynamics/index.html">Dynamics API</a> · <a href="GenADCS/examples/plotting/ephemeris/srp_torque.py">Example</a>
     </td>
     <td valign="top">
@@ -127,7 +127,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 | **Sensors** | gyroscope, magnetometer, accelerometer, star tracker, coarse and fine sun sensors, fine Earth sensor, GNSS | ✅ |
 | **Actuators** | reaction wheels, magnetorquers | ✅ |
 | **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF | ✅ |
-| **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 and tabulated SMAD atmospheres, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
+| **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |
 | **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |

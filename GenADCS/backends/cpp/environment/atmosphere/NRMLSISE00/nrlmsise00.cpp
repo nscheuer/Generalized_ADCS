@@ -49,4 +49,13 @@ double nrlmsise_density(const Eigen::Vector3d &p, double jd, double f107,
                                    ap_hist);
 }
 
+double Nrlmsise00::density(const Eigen::Vector3d &position,
+                           double epoch_jd) const {
+  const SpaceWeatherValues values = settings_.at(epoch_jd);
+  std::array<double, 7> history{};
+  history.fill(-1.0);
+  return nrlmsise_density(position, epoch_jd, values.f107, values.f107a,
+                          values.ap, true, history);
+}
+
 } // namespace omni::environment

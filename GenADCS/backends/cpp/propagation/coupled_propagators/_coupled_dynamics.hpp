@@ -1,6 +1,7 @@
 #pragma once
 #include "../../environment/atmosphere/SMAD/smad.hpp"
 #include "../../environment/native_models.hpp"
+#include "../../environment/atmosphere/space_weather/space_weather.hpp"
 #include "../../dynamics/drag_model/sentman.hpp"
 #include <Eigen/Dense>
 #include <cstdint>
@@ -32,6 +33,8 @@ struct Runtime {
        srp_torque = false, gravity_gradient = false, residual_dipole = false,
        third_body = false, magnetic_include_static = false;
   int magnetic_kind = 0;
+  // NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
+  omni::environment::SpaceWeatherIndices space_weather;
   // Constant torques and body-fixed forces: noise-free sums, one noise row
   // per noisy model, and the body torque and body force held over the
   // current plant step (mutable so a const runtime can be refreshed).
