@@ -74,6 +74,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     RuntimeParameters,
     prepare_runtime,
     project_wheel_momentum,
+    refresh_body_disturbances,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -435,6 +436,7 @@ def _simulate_uncoupled_loop(
         elapsed = row * dt
         step_dt = remainder if row == full_steps else dt
         epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
+        refresh_body_disturbances(runtime, seed, row)
         # The orbit advances using its independent Keplerian two-body model.
         # Each attitude RK4 stage sees that orbit at its own stage time.
         position, velocity = keplerian_step(y[7:10], y[10:13], runtime.mu, step_dt)
@@ -860,6 +862,12 @@ def simulate_uncoupled(
     y = pack_state(state, runtime.wheel_commands.size)
     if runtime.wheel_commands.size:
         project_wheel_momentum(y, runtime)
+    if runtime.body_fixed_force:
+        raise ValueError(
+            "the split (Keplerian) solver flies a two-body orbit and cannot "
+            "apply a body-fixed force; use a CoupledSolver, or a "
+            "ConstantTorqueModel for its torque alone"
+        )
     full_steps = math.floor(tf / dt)
     remainder = tf - full_steps * dt
     if remainder <= 1e-12 * max(1.0, tf):

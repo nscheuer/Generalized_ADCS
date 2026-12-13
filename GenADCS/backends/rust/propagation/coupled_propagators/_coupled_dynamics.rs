@@ -66,6 +66,61 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
     }
     Ok(())
 }
+/// Constant torques and body-fixed forces: noise-free sums, one noise row per
+/// noisy model, and the body torque and body force held over the current
+/// plant step. The held values are cells so a shared runtime can be refreshed.
+#[derive(Default)]
+pub struct BodyDisturbances {
+    pub torque_nominal: [f64; 3],
+    pub force_nominal: [f64; 3],
+    pub factors: Vec<[[f64; 3]; 3]>,
+    pub arms: Vec<[f64; 3]>,
+    pub is_force: Vec<bool>,
+    pub streams: Vec<u32>,
+    pub seed: u64,
+    pub body_fixed_force: bool,
+    pub torque_b: std::cell::Cell<[f64; 3]>,
+    pub force_b: std::cell::Cell<[f64; 3]>,
+}
+
+impl BodyDisturbances {
+    /// Draw the noise for plant step `tick` and hold it until the next call,
+    /// so every stage of the step sees the same draw. Without noisy models
+    /// nothing changes.
+    pub fn refresh(&self, tick: u64) {
+        if self.factors.is_empty() {
+            return;
+        }
+        let mut torque = self.torque_nominal;
+        let mut force = self.force_nominal;
+        for k in 0..self.factors.len() {
+            // The model kernels with a zero nominal value return the noise alone.
+            if self.is_force[k] {
+                let draw = body_fixed_force_kernel::body_fixed_force_body(
+                    [0.; 3],
+                    self.factors[k],
+                    self.seed,
+                    tick,
+                    self.streams[k],
+                );
+                force = add3(force, draw);
+                torque = add3(torque, cross3(self.arms[k], draw));
+            } else {
+                let draw = constant_torque_kernel::constant_torque(
+                    [0.; 3],
+                    self.factors[k],
+                    self.seed,
+                    tick,
+                    self.streams[k],
+                );
+                torque = add3(torque, draw);
+            }
+        }
+        self.torque_b.set(torque);
+        self.force_b.set(force);
+    }
+}
+
 pub struct Runtime {
     pub mu: f64,
     pub radius: f64,
@@ -100,6 +155,7 @@ pub struct Runtime {
     pub thruster_arms: Vec<[f64; 3]>,
     pub thruster_thrust: Vec<f64>,
     pub thruster_enabled: Vec<bool>,
+    pub body_disturbances: BodyDisturbances,
 }
 
 impl Runtime {
@@ -190,6 +246,19 @@ impl Runtime {
                 .any(|v| !v.is_finite() || *v < 0.0)
         {
             return Err("thruster parameters must be finite and thrust nonnegative".to_owned());
+        }
+        let d = &self.body_disturbances;
+        if d.arms.len() != d.factors.len()
+            || d.is_force.len() != d.factors.len()
+            || d.streams.len() != d.factors.len()
+        {
+            return Err("body disturbance arrays must have matching lengths".to_owned());
+        }
+        if d.torque_nominal.iter().chain(&d.force_nominal).any(|v| !v.is_finite())
+            || d.factors.iter().flatten().flatten().any(|v| !v.is_finite())
+            || d.arms.iter().flatten().any(|v| !v.is_finite())
+        {
+            return Err("body disturbance values must be finite".to_owned());
         }
         Ok(())
     }
@@ -378,6 +447,10 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
     for (axis, &command) in p.wheel_axes.iter().zip(&p.wheel_commands) {
         torque = add3(torque, scale3(*axis, command));
     }
+    torque = add3(torque, p.body_disturbances.torque_b.get());
+    if p.body_disturbances.body_fixed_force {
+        force = add3(force, mv3(rot_t, p.body_disturbances.force_b.get()));
+    }
     if !p.thruster_axes.is_empty() {
         let mut thruster_force_body = [0.0; 3];
         for i in 0..p.thruster_axes.len() {
@@ -532,6 +605,7 @@ mod rw_tests {
             thruster_arms: Vec::new(),
             thruster_thrust: Vec::new(),
             thruster_enabled: Vec::new(),
+            body_disturbances: BodyDisturbances::default(),
         }
     }
 

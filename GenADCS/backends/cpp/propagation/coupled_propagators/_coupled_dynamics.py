@@ -1,6 +1,7 @@
 """Prepare C backend model data for the native coupled integrators."""
 from types import SimpleNamespace
 import numpy as np
+from GenADCS.backends.cpp.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
@@ -13,6 +14,7 @@ _SUPPORTED_FORCE_NAMES = frozenset({
     "SentmanDragForceModel",
     "ProjectedAreaSRPForceModel",
     "LunisolarForceModel",
+    "BodyFixedForceModel",
 })
 _SUPPORTED_TORQUE_NAMES = frozenset({
     "StaticGravityGradientModel",
@@ -20,6 +22,7 @@ _SUPPORTED_TORQUE_NAMES = frozenset({
     "SentmanDragTorqueModel",
     "ProjectedAreaSRPTorqueModel",
     "StaticResidualDipoleModel",
+    "ConstantTorqueModel",
 })
 
 def _prepare(satellite, environment, dynamics):
@@ -133,7 +136,10 @@ def _prepare(satellite, environment, dynamics):
     normals, arms, areas, coefficients = prepare_panels(geometry)
     if gg and not np.array_equal(gg.inertia_b, inertia):
         raise ValueError("gravity gradient inertia differs from satellite.geometry")
+    disturbances = prepare_body_disturbances(forces, torques, com)
     return SimpleNamespace(
+        **disturbances,
+        disturbance_seed=0,
         mu=mu, radius=radius, mass=mass, inertia=inertia,
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
         zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),

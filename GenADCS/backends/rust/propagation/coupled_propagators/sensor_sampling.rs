@@ -389,6 +389,7 @@ pub(super) fn build_sampler_and_runtime(
         )?,
     };
     let mut r = Runtime::from_py(py, runtime_py)?;
+    r.body_disturbances.seed = seed;
     let sun_needed = counts[2] + counts[3] + counts[4] > 0;
     if sun_needed && environment.getattr("ephemeris")?.is_none() {
         return Err(PyValueError::new_err(

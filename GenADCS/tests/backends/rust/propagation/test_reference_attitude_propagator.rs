@@ -23,6 +23,7 @@ fn basic_runtime(mu: f64) -> Runtime {
         thruster_arms: Vec::new(),
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
+        body_disturbances: crate::BodyDisturbances::default(),
         drag_force: false,
         drag_torque: false,
         sentman: None,

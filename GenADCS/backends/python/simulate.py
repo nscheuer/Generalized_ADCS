@@ -365,4 +365,6 @@ def simulate(
         state.orbit.julian_date,
         backend,
         sensor_rows,
+        seed=int(seed),
+        dt=float(dt),
     )

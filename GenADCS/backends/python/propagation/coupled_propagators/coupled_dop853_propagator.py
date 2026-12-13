@@ -39,6 +39,7 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     derivative as _derivative,
 )
+from ._coupled_dynamics import refresh_body_disturbances
 from ._coupled_dynamics import (
     prepare_runtime as _prepare,
 )
@@ -259,12 +260,27 @@ def _integrate_adaptive_chunk(
     if sample_idx == 0 and sample_interval > 0.0:
         sample_idx = int(np.floor(t / sample_interval + 1e-10)) + 1
     next_sample = sample_idx * sample_interval if sample_interval > 0.0 else 0.0
+    # Noisy constant torques and leak forces are held over each plant step
+    # dt_base, so steps stop at every multiple of dt_base and the draw is
+    # refreshed there. Without noise the held values never change.
+    hold_interval = (
+        dt_base if (p.disturbance_factors.shape[0] > 0 and dt_base > 0.0) else 0.0
+    )
+    hold_tick = 0
+    next_hold = 0.0
+    if hold_interval > 0.0:
+        hold_tick = int(np.floor(t / hold_interval + 1e-6))
+        next_hold = (hold_tick + 1) * hold_interval
+        refresh_body_disturbances(p, seed, hold_tick)
+        f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
 
     while t < tf and accepted < max_accepted_steps:
         remaining = tf - t
         step = min(h, max_step, remaining)
         if sample_interval > 0.0 and next_sample < tf:
             step = min(step, next_sample - t)
+        if hold_interval > 0.0 and next_hold < tf:
+            step = min(step, next_hold - t)
         f, event_step = _wheel_saturation_step(
             y, f, initial_jd + t / SECONDS_PER_DAY, p, rtol, atol
         )
@@ -275,7 +291,7 @@ def _integrate_adaptive_chunk(
             raise ValueError("DOP853 step is too small to advance simulation time")
         boundary_limited = (
             sample_interval > 0.0 and next_sample < tf and next_sample - t <= min_step
-        )
+        ) or (hold_interval > 0.0 and next_hold < tf and next_hold - t <= min_step)
         if (
             step < min_step
             and remaining > min_step
@@ -300,7 +316,17 @@ def _integrate_adaptive_chunk(
                 sample_interval > 0.0
                 and abs((t + step) - next_sample) <= 1e-10 * max(1.0, next_sample)
             )
-            t = min(next_sample, tf) if hit_sample else t + step
+            hit_hold = (
+                hold_interval > 0.0
+                and next_hold < tf
+                and abs((t + step) - next_hold) <= 1e-10 * max(1.0, next_hold)
+            )
+            if hit_sample:
+                t = min(next_sample, tf)
+            elif hit_hold:
+                t = next_hold
+            else:
+                t = t + step
             y = candidate
             f = next_f
             save = sample_interval == 0.0 or hit_sample
@@ -505,6 +531,11 @@ def _integrate_adaptive_chunk(
                 if sample_interval > 0.0:
                     sample_idx += 1
                     next_sample = sample_idx * sample_interval
+            if hit_hold:
+                hold_tick += 1
+                next_hold = (hold_tick + 1) * hold_interval
+                refresh_body_disturbances(p, seed, hold_tick)
+                f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, p)
             accepted += 1
             factor = (
                 10.0 if error == 0.0 else min(10.0, max(0.2, 0.9 * error ** (-0.125)))

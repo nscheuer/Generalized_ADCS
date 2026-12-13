@@ -44,6 +44,7 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     project_wheel_momentum as _project_wheel_momentum,
 )
+from ._coupled_dynamics import refresh_body_disturbances
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     _estimator_actuator_state,
     _estimator_references,
@@ -123,6 +124,7 @@ def _integrate_chunk(
     for row in range(start, start + count):
         elapsed_s = row * dt
         step_dt = remainder if row == full_steps else dt
+        refresh_body_disturbances(p, seed, row)
         y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
         completed = row + 1
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
@@ -777,5 +779,8 @@ class CoupledRK4Propagator:
         y = pack_state(state, runtime.wheel_commands.size)
         if runtime.wheel_commands.size:
             _project_wheel_momentum(y, runtime)
+        # A single step holds the constant-torque and leak-force draw of
+        # seed 0, step 0, like integrate() over one step.
+        refresh_body_disturbances(runtime, 0, 0)
         result = _rk4_step(y, state.orbit.julian_date, self.dt, runtime)
         return unpack_state(result, state, self.dt)

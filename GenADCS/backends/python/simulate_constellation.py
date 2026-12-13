@@ -701,6 +701,8 @@ def simulate_constellation(
             epoch_jd,
             "Python",
             sensor_rows,
+            seed=int(seeds[i]),
+            dt=dt,
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 

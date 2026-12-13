@@ -3,6 +3,8 @@
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <stdexcept>
+#include <vector>
 namespace omni::propagation {
 inline Runtime runtime_from_python(const pybind11::object &p) {
   Runtime r;
@@ -57,6 +59,35 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
     r.thruster_arms = p.attr("thruster_arms").cast<Eigen::MatrixXd>();
     r.thruster_thrust = p.attr("thruster_thrust").cast<Vector>();
     r.thruster_enabled = p.attr("thruster_enabled").cast<std::vector<bool>>();
+  }
+  if (pybind11::hasattr(p, "disturbance_factors")) {
+    r.disturbance_torque_nominal =
+        p.attr("disturbance_torque_nominal").cast<Eigen::Vector3d>();
+    r.disturbance_force_nominal =
+        p.attr("disturbance_force_nominal").cast<Eigen::Vector3d>();
+    const auto factors =
+        p.attr("disturbance_factors").attr("tolist")().cast<std::vector<std::vector<std::vector<double>>>>();
+    const auto arms = p.attr("disturbance_arms").attr("tolist")().cast<std::vector<std::vector<double>>>();
+    r.disturbance_is_force = p.attr("disturbance_is_force").attr("tolist")().cast<std::vector<bool>>();
+    r.disturbance_streams = p.attr("disturbance_streams").attr("tolist")().cast<std::vector<std::uint32_t>>();
+    for (std::size_t k = 0; k < factors.size(); ++k) {
+      Eigen::Matrix3d factor;
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          factor(i, j) = factors[k].at(i).at(j);
+      r.disturbance_factors.push_back(factor);
+      r.disturbance_arms.emplace_back(arms[k].at(0), arms[k].at(1), arms[k].at(2));
+    }
+    if (r.disturbance_arms.size() != r.disturbance_factors.size() ||
+        r.disturbance_is_force.size() != r.disturbance_factors.size() ||
+        r.disturbance_streams.size() != r.disturbance_factors.size())
+      throw std::invalid_argument("body disturbance arrays must have matching lengths");
+    r.body_fixed_force = p.attr("body_fixed_force").cast<bool>();
+    r.disturbance_torque_b = r.disturbance_torque_nominal;
+    r.disturbance_force_b = r.disturbance_force_nominal;
+  }
+  if (pybind11::hasattr(p, "disturbance_seed")) {
+    r.disturbance_seed = p.attr("disturbance_seed").cast<std::uint64_t>();
   }
   r.initialize_models();
   return r;
