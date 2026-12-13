@@ -11,7 +11,7 @@ def test_native_lunisolar_binding_accepts_numpy_vectors(dynamics_backend: Any) -
         np.array([1.5e11, 0.0, 0.0], dtype=np.float64),
         np.array([0.0, 3.8e8, 0.0], dtype=np.float32),
         1.3271244e20,
-        4.9048695e12,
+        4.902800076e12,
     )
 
     assert isinstance(acceleration, np.ndarray)

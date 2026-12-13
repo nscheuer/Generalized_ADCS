@@ -5,13 +5,14 @@ from numba import njit
 
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.gravity.j_gravity_model import (
+    EARTH_REFERENCE_RADIUS_M,
     EARTH_ZONAL_COEFFICIENTS,
     gravity_acceleration_inertial_m_s2,
 )
 from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def zonal_gravity_force(
     position_i: np.ndarray,
     mass: float,
@@ -51,8 +52,9 @@ class ZonalForceModel:
     """Central gravity force with any selected subset of J2 through J6.
 
     ``environment.j_gravity`` supplies configured coefficients when present;
-    otherwise the standard Earth coefficients are used. The central body's
-    ``mu`` and reference radius always come from the environment.
+    otherwise the standard Earth coefficients (EGM2008) are used, with that
+    model's own reference radius. ``mu`` comes from the environment's body,
+    and so does the reference radius of coefficients supplied by the caller.
     """
 
     def __init__(
@@ -75,6 +77,10 @@ class ZonalForceModel:
                 "environment body mu and reference radius must be positive"
             )
         configured = environment.j_gravity
+        # Degree selection can make a custom field look identical to EGM2008.
+        # Only a bundled model carries its own normalization radius.
+        if configured is None or getattr(configured, "uses_default_coefficients", False):
+            self.reference_radius = float(EARTH_REFERENCE_RADIUS_M)
         source = (
             configured.zonal_coefficients
             if configured is not None
@@ -87,6 +93,19 @@ class ZonalForceModel:
             coefficients[degree - 2] = source[degree - 2]
         self.degrees = degrees
         self.zonal_coefficients = np.ascontiguousarray(coefficients)
+
+    def coefficients_for_radius(self, radius):
+        """Return the same field written with another reference radius.
+
+        Only ``J_n R^n`` enters the potential, so ``J_n (R / radius)^n`` with
+        ``radius`` gives the same acceleration. The simulation runtime carries
+        one radius, the body's, which it also uses for eclipse and limb
+        geometry.
+        """
+        orders = np.arange(2.0, 7.0)
+        return np.ascontiguousarray(
+            self.zonal_coefficients * (self.reference_radius / float(radius)) ** orders
+        )
 
     def evaluate(self, position_i: np.ndarray, epoch_jd: float = 0.0) -> np.ndarray:
         r"""Evaluate central plus zonal gravity force in inertial coordinates [N].

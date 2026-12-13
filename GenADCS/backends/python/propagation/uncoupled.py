@@ -10,10 +10,18 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
+    prepare_determination_weights,
     prepare_estimator,
     prepare_ukf_params,
     update_augmented_estimator,
     update_estimator,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+    goal_state,
+    orbit_record_width,
+    orbit_tick,
+    prepare_orbit_runtime,
 )
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
     _estimator_actuator_state,
@@ -46,6 +54,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     expected_reading_width,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
@@ -63,7 +72,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 from ._control_loop import (
     compute_obc_cond_inputs,
     record_control_row,
-    step_control_and_sm,
+    step_ctrl,
 )
 from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propagator import (
     _rk4_attitude_step_on_orbit,
@@ -73,6 +82,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     RuntimeParameters,
     prepare_runtime,
     project_wheel_momentum,
+    refresh_body_disturbances,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -80,11 +90,16 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.propagation.orbital_propagators.keplerian_orbital_propagator import (
     keplerian_step,
 )
+from GenADCS.backends.python.propagation.orbital_propagators._sgp4_kernel import (
+    EPOCH_JD,
+    error_message,
+    sgp4_gcrf_tsince,
+)
 from GenADCS.backends.python.state import State
 from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _init_uncoupled_step0(
     y: np.ndarray,
     initial_jd: float,
@@ -131,7 +146,9 @@ def _init_uncoupled_step0(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    weights: np.ndarray,
     sensor_errors: SensorErrors,
+    orbit_rt: OrbitRuntime,
 ) -> None:
     """Evaluate initial step-0 state machines, hardware masks, sensors, controller, and logs."""
     active_obc_mode = int(obc_work[0])
@@ -145,10 +162,18 @@ def _init_uncoupled_step0(
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
         pending_cmd_goal = obc_runtime.state_adcs_goal[init_state]
-        init_ace, init_cov, init_ecl = compute_obc_cond_inputs(
+        # The t=0 conditions see the goal the ADCS tracks once it takes the
+        # OBC's initial command (a dry run of the ADCS state machine); the ADCS
+        # itself steps after the OBC, as on every tick.
+        init_goal = active_adcs_goal
+        if adcs_sm_every > 0:
+            _, init_goal = step_adcs_sm(
+                0.0, adcs_sm_runtime, adcs_work.copy(), pending_cmd_mode, pending_cmd_goal
+            )
+        init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev = compute_obc_cond_inputs(
             obc_runtime,
             adcs_sm_runtime,
-            pending_cmd_goal,
+            init_goal,
             y,
             initial_jd,
             runtime,
@@ -158,7 +183,7 @@ def _init_uncoupled_step0(
         )
         active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
-            init_ace, init_cov, init_ecl,
+            init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
         )
         if entered_obc_0 < 0:
             entered_obc_0 = init_state
@@ -210,9 +235,12 @@ def _init_uncoupled_step0(
             0,
             sensor_errors,
         )
+        orbit = orbit_tick(
+            orbit_rt, y, initial_jd, 0.0, reading[0], sensor_config, estimates[0]
+        )
         if estimator_kind in (6, 7, 8):
             refs = _estimator_references(
-                y[7:10], initial_jd, runtime, sensor_config, aug_meta
+                orbit[0:3], initial_jd, runtime, sensor_config, aug_meta
             )
             applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
             update_augmented_estimator(
@@ -262,8 +290,9 @@ def _init_uncoupled_step0(
                 y[:4],
                 y[4:7],
                 estimates[0, 43:],
-                references=attitude_references(y[7:10], initial_jd, runtime, sensor_config),
+                references=attitude_references(orbit[0:3], initial_jd, runtime, sensor_config),
                 ukf_params=ukf_params,
+                weights=weights,
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -284,32 +313,24 @@ def _init_uncoupled_step0(
                 initial_jd,
                 runtime,
                 sensor_config,
-                estimates,
+                # The orbit estimate keeps the last columns.
+                estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
                 0,
             )
         if ctrl_rt.enabled:
             # Command the first ADCS period from the t=0 state, as the
             # coupled propagators do; the loop only re-runs control on ticks.
-            dt_obc = dt * obc_every if obc_every > 0 else dt
             (
                 prev_ctrl_idx,
-                active_obc_mode,
-                active_adcs_mode,
-                active_adcs_goal,
-                pending_cmd_mode,
-                pending_cmd_goal,
                 ff_t,
                 ff_q,
                 ff_w,
                 ref_t,
-            ) = step_control_and_sm(
+            ) = step_ctrl(
                 y,
                 0.0,
                 initial_jd,
                 dt * sensor_every,
-                dt_obc,
-                False,
-                False,
                 True,
                 runtime,
                 sensor_config,
@@ -319,25 +340,16 @@ def _init_uncoupled_step0(
                 estimate_w,
                 ctrl_rt,
                 adcs_sm_runtime,
-                obc_runtime,
-                obc_work,
-                adcs_work,
                 ctrl_work,
                 default_ctrl_idx,
                 prev_ctrl_idx,
-                active_obc_mode,
                 active_adcs_mode,
                 active_adcs_goal,
-                pending_cmd_mode,
-                pending_cmd_goal,
-                rw_enabled,
-                mtq_enabled,
-                base_wheel_max,
-                base_mtq_max,
                 last_ff_torque,
                 last_ff_q,
                 last_ff_w,
                 last_ref_torque,
+                goal_y=goal_state(y, orbit),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -373,7 +385,49 @@ def _init_uncoupled_step0(
     sm_scalars[5] = pending_cmd_goal
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
+def _raise_sgp4_error(code: int) -> None:
+    if code == 1:
+        raise ValueError("SGP4 error 1: mean eccentricity is outside 0 <= e < 1")
+    if code == 2:
+        raise ValueError("SGP4 error 2: mean motion is not positive")
+    if code == 3:
+        raise ValueError("SGP4 error 3: perturbed eccentricity is outside 0 <= e <= 1")
+    if code == 4:
+        raise ValueError("SGP4 error 4: semi-latus rectum is negative")
+    if code == 6:
+        raise ValueError("SGP4 error 6: satellite has decayed")
+    raise ValueError("SGP4 error: unknown code")
+
+
+@njit(cache=True, nogil=True)
+def _orbit_after(
+    y: np.ndarray,
+    mu: float,
+    sgp4_record: np.ndarray,
+    initial_jd: float,
+    elapsed: float,
+    step_dt: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Orbit ``step_dt`` seconds after the state ``y`` at ``elapsed`` seconds.
+
+    An empty ``sgp4_record`` selects the Keplerian two-body step; otherwise
+    SGP4 is evaluated at the absolute time, so steps do not accumulate error.
+    """
+    if sgp4_record.size == 0:
+        return keplerian_step(y[7:10], y[10:13], mu, step_dt)
+    t = elapsed + step_dt
+    code, position, velocity = sgp4_gcrf_tsince(
+        sgp4_record,
+        (initial_jd - sgp4_record[EPOCH_JD]) * 1440.0 + t / 60.0,
+        initial_jd + t / SECONDS_PER_DAY,
+    )
+    if code != 0:
+        _raise_sgp4_error(code)
+    return position, velocity
+
+
+@njit(cache=True, nogil=True)
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,
@@ -427,9 +481,15 @@ def _simulate_uncoupled_loop(
     sensor_bias_map: np.ndarray,
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
+    weights: np.ndarray,
     sensor_errors: SensorErrors,
+    orbit_rt: OrbitRuntime,
+    sgp4_record: np.ndarray,
 ) -> np.ndarray:
-    """Advance consecutive uncoupled steps without returning to Python between them."""
+    """Advance consecutive uncoupled steps without returning to Python between them.
+
+    ``sgp4_record`` is empty for the Keplerian orbit, or an SGP4 record.
+    """
     total_steps = full_steps + int(remainder > 0.0)
     active_obc_mode = int(sm_scalars[0])
     active_adcs_mode = int(sm_scalars[1])
@@ -442,12 +502,15 @@ def _simulate_uncoupled_loop(
         elapsed = row * dt
         step_dt = remainder if row == full_steps else dt
         epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
-        # The orbit advances using its independent Keplerian two-body model.
+        refresh_body_disturbances(runtime, seed, row)
+        # The orbit advances using its independent Keplerian or SGP4 model.
         # Each attitude RK4 stage sees that orbit at its own stage time.
-        position, velocity = keplerian_step(y[7:10], y[10:13], runtime.mu, step_dt)
+        position, velocity = _orbit_after(
+            y, runtime.mu, sgp4_record, initial_jd, elapsed, step_dt
+        )
         if reference_mode < 0:
-            mid_position, mid_velocity = keplerian_step(
-                y[7:10], y[10:13], runtime.mu, 0.5 * step_dt
+            mid_position, mid_velocity = _orbit_after(
+                y, runtime.mu, sgp4_record, initial_jd, elapsed, 0.5 * step_dt
             )
             y = _rk4_attitude_step_on_orbit(
                 y,
@@ -470,7 +533,7 @@ def _simulate_uncoupled_loop(
         if obc_every > 0 and completed <= full_steps and completed % obc_every == 0:
             elapsed_now = completed * dt
             cur_jd_obc = initial_jd + elapsed_now / SECONDS_PER_DAY
-            ace_rad, cov_tr, in_ecl = compute_obc_cond_inputs(
+            ace_rad, cov_tr, in_ecl, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
                 obc_runtime,
                 adcs_sm_runtime,
                 active_adcs_goal,
@@ -491,6 +554,11 @@ def _simulate_uncoupled_loop(
                 ace_rad,
                 cov_tr,
                 in_ecl,
+                rate_err,
+                sun_x,
+                sun_y,
+                sun_z,
+                est_valid,
             )
             if cm >= 0:
                 pending_cmd_mode = cm
@@ -549,9 +617,18 @@ def _simulate_uncoupled_loop(
                 index,
                 sensor_errors,
             )
+            orbit = orbit_tick(
+                orbit_rt,
+                y,
+                initial_jd + completed * dt / SECONDS_PER_DAY,
+                dt * sensor_every,
+                reading[index],
+                sensor_config,
+                estimates[index],
+            )
             if estimator_kind in (6, 7, 8):
                 refs = _estimator_references(
-                    y[7:10],
+                    orbit[0:3],
                     initial_jd + completed * dt / SECONDS_PER_DAY,
                     runtime,
                     sensor_config,
@@ -605,8 +682,9 @@ def _simulate_uncoupled_loop(
                     y[:4],
                     y[4:7],
                     estimates[index, 43:],
-                    references=attitude_references(y[7:10], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
+                    references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
                     ukf_params=ukf_params,
+                    weights=weights,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -627,7 +705,8 @@ def _simulate_uncoupled_loop(
                     initial_jd + completed * dt / SECONDS_PER_DAY,
                     runtime,
                     sensor_config,
-                    estimates,
+                    # The orbit estimate keeps the last columns.
+                    estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
                     index,
                 )
             if ctrl_rt.enabled:
@@ -652,7 +731,7 @@ def _simulate_uncoupled_loop(
                         active_adcs_goal,
                         adcs_sm_runtime.goal_kinds,
                         adcs_sm_runtime.goal_params,
-                        y,
+                        goal_state(y, orbit),
                         cur_jd_ctrl,
                         runtime,
                     )
@@ -755,6 +834,40 @@ def _simulate_uncoupled_loop(
     return y
 
 
+def require_sgp4_orbit(
+    runtime: RuntimeParameters, ignore_thruster_force: bool = False
+) -> None:
+    """Reject orbit forces that SGP4 cannot apply.
+
+    SGP4 has its own WGS-72 J2-J4 gravity and B* drag.  A drag force or torque
+    model is the source of B*; torque models are unaffected.
+
+    :param ignore_thruster_force: Accept thrusters of non-zero thrust; their
+        torque still acts on the attitude, their force is not applied.
+    :raises ValueError: For zonal gravity terms, an SRP or third-body force,
+        or (unless ``ignore_thruster_force``) a thruster with non-zero thrust.
+    """
+    hint = ""
+    if np.any(runtime.zonals != 0.0):
+        dropped = "zonal gravity terms"
+    elif runtime.srp_force:
+        dropped = "an SRP force"
+    elif runtime.third_body:
+        dropped = "a third-body force"
+    elif not ignore_thruster_force and np.any(runtime.thruster_thrust != 0.0):
+        dropped = "thruster thrust"
+        hint = (
+            ", or set Solver(ignore_thruster_force=True) to apply thruster "
+            "torque only"
+        )
+    else:
+        return
+    raise ValueError(
+        "SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; it cannot apply "
+        f"{dropped}{hint}"
+    )
+
+
 def require_two_body_orbit(runtime, ignore_thruster_force: bool = False) -> None:
     """Reject a runtime whose orbit forces or thrust the split solver would drop.
 
@@ -808,6 +921,7 @@ def simulate_uncoupled(
     reference_mode: int = -1,
     ctrl_log_flags: int = 0,
     ignore_thruster_force: bool = False,
+    sgp4_record: np.ndarray | None = None,
 ) -> tuple[np.ndarray, ...]:
     r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
 
@@ -842,6 +956,10 @@ def simulate_uncoupled(
     :param ignore_thruster_force: Accept thrusters of non-zero thrust and apply
         only their torque; the two-body orbit ignores their force.
     :type ignore_thruster_force: bool
+    :param sgp4_record: SGP4 record from the bound
+        :class:`SGP4OrbitalPropagator`, or ``None`` for the Keplerian orbit.
+        With SGP4 the initial orbit is replaced by SGP4 at the initial epoch.
+    :type sgp4_record: np.ndarray | None
     :return: Tuple of elapsed times, state matrix, and optional sensor/control arrays.
     :rtype: tuple[np.ndarray, ...]
 
@@ -858,10 +976,27 @@ def simulate_uncoupled(
     ):
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
-    require_two_body_orbit(runtime, ignore_thruster_force)
     y = pack_state(state, runtime.wheel_commands.size)
+    if sgp4_record is None:
+        require_two_body_orbit(runtime, ignore_thruster_force)
+        sgp4_record = np.empty(0, dtype=np.float64)
+    else:
+        require_sgp4_orbit(runtime, ignore_thruster_force)
+        sgp4_record = np.ascontiguousarray(sgp4_record, dtype=np.float64)
+        jd = state.orbit.julian_date
+        code, y[7:10], y[10:13] = sgp4_gcrf_tsince(
+            sgp4_record, (jd - sgp4_record[EPOCH_JD]) * 1440.0, jd
+        )
+        if code:
+            raise ValueError(error_message(code))
     if runtime.wheel_commands.size:
         project_wheel_momentum(y, runtime)
+    if runtime.body_fixed_force:
+        raise ValueError(
+            "the split (Keplerian) solver flies a two-body orbit and cannot "
+            "apply a body-fixed force; use a CoupledSolver, or a "
+            "ConstantTorqueModel for its torque alone"
+        )
     full_steps = math.floor(tf / dt)
     remainder = tf - full_steps * dt
     if remainder <= 1e-12 * max(1.0, tf):
@@ -896,14 +1031,30 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+    determination_weights = prepare_determination_weights(
+        satellite.adcs.estimator, len(satellite.adcs.sensors)
+    )
     cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
-    estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
-    if estimator_flags & EXPECTED_READING_FLAG:
-        # One more column per fine Sun or Earth sensor, after everything else.
-        expected_columns = np.full(
-            (sensor_rows, expected_reading_width(sensor_config)), np.nan
-        )
-        estimates = np.hstack((estimates, expected_columns))
+    orbit_rt = prepare_orbit_runtime(
+        getattr(satellite.adcs, "orbit_estimator", None),
+        getattr(satellite.adcs, "use_estimated_orbit", True),
+        satellite.adcs.sensors,
+    )
+    # One column per fine Sun or Earth sensor when recorded, then the orbit
+    # estimate, which always takes the last columns.
+    expected_width = (
+        expected_reading_width(sensor_config)
+        if estimator_flags & EXPECTED_READING_FLAG
+        else 0
+    )
+    estimates = np.full(
+        (
+            sensor_rows,
+            96 + aug_state.size + cov_extra + expected_width + orbit_record_width(orbit_rt),
+        ),
+        np.nan,
+    )
+    has_estimates = bool(estimator_kind or orbit_rt.kind)
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
     default_ctrl_idx = ctrl_table.register(satellite.adcs.controller)
@@ -943,6 +1094,22 @@ def simulate_uncoupled(
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
     )
+    # Mirror the C++/Rust backends: an eclipse/Sun-angle OBC condition or a
+    # Sun goal falls back to the bundled DE421 kernel when the environment
+    # carries no ephemeris, so the Sun-dependent triggers still fire.
+    if (
+        obc_runtime.has_eclipse_cond
+        or obc_runtime.has_sun_cond
+        or bool(np.any(g_kinds == GOAL_SUN))
+    ) and runtime.ephemeris_segments.shape[0] == 0:
+        from GenADCS.backends.python.environment.ephemeris import DE421
+
+        ephemeris = DE421()
+        runtime = runtime._replace(
+            ephemeris_segments=ephemeris._segments,
+            ephemeris_times=ephemeris._times,
+            ephemeris_data=ephemeris._data,
+        )
     rw_enabled = np.asarray(
         [w.enabled for w in satellite.adcs.reaction_wheels], dtype=np.bool_
     )
@@ -1025,7 +1192,9 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            determination_weights,
             sensor_errors,
+            orbit_rt,
         )
 
     def _run_chunk(start: int, count: int) -> np.ndarray:
@@ -1082,7 +1251,10 @@ def simulate_uncoupled(
             sensor_bias_map,
             nom_inertia,
             ukf_params,
+            determination_weights,
             sensor_errors,
+            orbit_rt,
+            sgp4_record,
         )
 
     if progress and total_steps:
@@ -1109,18 +1281,18 @@ def simulate_uncoupled(
     if ctrl_log_flags > 0:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
-            if estimator_kind
+            if has_estimates
             else (elapsed, output, clean, reading, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log) if sensor_every
             else (elapsed, output, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
         )
     if has_sm:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace)
-            if estimator_kind
+            if has_estimates
             else (elapsed, output, clean, reading, sm_trace) if sensor_every else (elapsed, output, sm_trace)
         )
     return (
         (elapsed, output, clean, reading, estimates)
-        if estimator_kind
+        if has_estimates
         else (elapsed, output, clean, reading) if sensor_every else (elapsed, output)
     )

@@ -75,7 +75,7 @@ def validate_vector(vector: np.ndarray, name: str = "vector") -> np.ndarray:
     return np.ascontiguousarray(value / norm)
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def shortest_arc_goal_quaternion(
     q_cur: np.ndarray,
     inertial_dir: np.ndarray,

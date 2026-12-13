@@ -1,13 +1,14 @@
 use numpy::{ndarray::Array2, IntoPyArray};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyKeyboardInterrupt, PyValueError};
 use pyo3::prelude::*;
+use std::sync::atomic::Ordering;
 
 use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
 };
 use super::dynamics_py::numbers;
-use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
-use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_observed};
+use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
+use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_on_orbit};
 use super::{tick_index, Runtime};
 
 #[pyfunction]
@@ -57,6 +58,10 @@ pub(super) fn integrate_uncoupled(
             progress_chunk_steps,
             record_every,
             || {
+                if super::propagators_py::INTERRUPTED.load(Ordering::Relaxed) {
+                    signal_error = Some(PyKeyboardInterrupt::new_err("simulation interrupted"));
+                    return false;
+                }
                 Python::with_gil(|py| match py.check_signals() {
                     Ok(()) => true,
                     Err(error) => {
@@ -82,7 +87,7 @@ pub(super) fn integrate_uncoupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14,ignore_thruster_force=false))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None))]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
     y: &PyAny,
@@ -105,12 +110,23 @@ pub(super) fn simulate_uncoupled(
     ctrl_log_flags: u32,
     mu: f64,
     ignore_thruster_force: bool,
+    sgp4_tle: Option<(String, String)>,
 ) -> PyResult<PyObject> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
             "progress_chunk_steps must be positive",
         ));
     }
+    let sgp4 = match sgp4_tle {
+        Some((line1, line2)) => {
+            let record = super::orbital_propagators::tle::tle_record(&line1, &line2, true)
+                .map_err(PyValueError::new_err)?;
+            super::orbital_propagators::sgp4_orbital_propagator::check_sgp4(record.init_error)
+                .map_err(PyValueError::new_err)?;
+            Some(record)
+        }
+        None => None,
+    };
     let y = numbers(py, y)?;
     let (mut sampler, mut runtime) = build_sampler_and_runtime(
         py,
@@ -123,6 +139,7 @@ pub(super) fn simulate_uncoupled(
         nees,
         reference_mode == 2,
     )?;
+    attach_orbit_estimator(py, &mut sampler, adcs)?;
     let sensor_interval = dt * sensor_every as f64;
     let obc_every: usize = active_obc(obc)?
         .and_then(|o| o.getattr("N").ok())
@@ -131,7 +148,7 @@ pub(super) fn simulate_uncoupled(
     let obc_interval = dt * obc_every as f64;
     let mut ctrl_ctx = build_control_loop_context(
         py,
-        &sampler,
+        &mut sampler,
         &runtime,
         adcs,
         obc,
@@ -156,7 +173,7 @@ pub(super) fn simulate_uncoupled(
                 let on_sensor = sensor_tick.is_some();
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
-                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor);
+                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
                     }
                 }
                 if let Some(tick) = sensor_tick {
@@ -173,7 +190,7 @@ pub(super) fn simulate_uncoupled(
                 }
                 Ok(())
             };
-        let result = integrate_uncoupled_observed(
+        let result = integrate_uncoupled_on_orbit(
             y,
             jd,
             dt,
@@ -185,6 +202,10 @@ pub(super) fn simulate_uncoupled(
             record_every,
             ignore_thruster_force,
             || {
+                if super::propagators_py::INTERRUPTED.load(Ordering::Relaxed) {
+                    signal_error = Some(PyKeyboardInterrupt::new_err("simulation interrupted"));
+                    return false;
+                }
                 Python::with_gil(|py| match py.check_signals() {
                     Ok(()) => true,
                     Err(error) => {
@@ -194,6 +215,7 @@ pub(super) fn simulate_uncoupled(
                 })
             },
             &mut observe,
+            sgp4.as_ref(),
         );
         (
             result.map(|(times, states)| (times, states, sampler, ctrl_ctx)),

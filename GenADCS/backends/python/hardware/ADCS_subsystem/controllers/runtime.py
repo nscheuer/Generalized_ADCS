@@ -113,7 +113,7 @@ class ControllerRuntime(NamedTuple):
     custom: CustomRuntime
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _compute_pinv_3xm(mat: np.ndarray) -> np.ndarray:
     """Compute Moore-Penrose pseudoinverse of a (3, m) matrix via SVD."""
     m = mat.shape[1]
@@ -128,7 +128,7 @@ def _compute_pinv_3xm(mat: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(vh.T @ s_pinv @ u.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _compute_rw_allocation(
     a_active: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
@@ -250,7 +250,7 @@ def init_controller_work(runtime: ControllerRuntime | None = None) -> np.ndarray
     return np.zeros(size, dtype=np.float64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sync_actuator_enable(
     rw_enabled: np.ndarray,
     mtq_enabled: np.ndarray,
@@ -325,7 +325,7 @@ def sync_actuator_enable(
             ctrl_rt.null_basis[r, c] = null_basis_act[j, c]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_controller(
     ctrl_idx: int,
     dt_ctrl: float,

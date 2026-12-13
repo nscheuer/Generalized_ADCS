@@ -46,12 +46,16 @@ fn two_thruster_runtime() -> Runtime {
         thruster_arms: vec![[0.0; 3], [0.0; 3]],
         thruster_thrust: vec![0.0, 0.0],
         thruster_enabled: vec![true, false],
+        body_disturbances: crate::BodyDisturbances::default(),
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
+        space_weather: Default::default(),
+        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),
@@ -103,6 +107,8 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
         Vec::new(),
         Vec::new(),
         vec![true, false],
+        Vec::new(),
+        Vec::new(),
     );
 
     let r = 6_900_000.0;
@@ -112,7 +118,7 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
         1.0, 0.0, 0.0, 0.0, RATE[0], RATE[1], RATE[2], r, 0.0, 0.0, 0.0, v, 0.0,
     ];
     for t in [0.0, dt_obc] {
-        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true);
+        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true).unwrap();
         ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
         ctx.record(t, &y);
     }

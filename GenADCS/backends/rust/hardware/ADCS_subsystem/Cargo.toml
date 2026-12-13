@@ -20,3 +20,7 @@ ephemeris_native = { package = "adcs-omni-rust-ephemeris", path = "../../environ
 
 [features]
 python-extension = ["pyo3/extension-module"]
+
+[dev-dependencies]
+# Independent acceleration reference for the orbit-estimator tests.
+gravity_native = { package = "adcs-omni-rust-gravity", path = "../../environment/gravity", default-features = false }
