@@ -302,3 +302,49 @@ fn test_coordinate_fmc_goal() {
     let z2 = body_axis_in_inertial(q2, [0.0, 0.0, 1.0]);
     assert!((dot3(z2, [-1.0, 0.0, 0.0]) - 0.5).abs() < 1e-12);
 }
+
+#[test]
+fn test_nadir_rate_and_target_geometry() {
+    let state = circular_equatorial_state();
+    let n = state[11] / state[7];
+    for roll in [false, true] {
+        for axis in [[0.0, 0.0, -1.0], [1.0, 2.0, -3.0]] {
+            let goal = NadirGoal::with_options(Some(axis), roll).unwrap();
+            let (q, w) = goal.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
+            let dcm = inertial_to_body_matrix_native(q.unwrap());
+            let w = w.unwrap();
+            for i in 0..3 {
+                assert!((-dcm[(i, 0)] - axis[i] / norm3(axis)).abs() < 2e-14);
+                assert!((w[i] - n * dcm[(i, 2)]).abs() < 2e-15);
+            }
+        }
+    }
+    let target = CoordinateGoal::new(0.0, 90.0, Some(1.5)).unwrap();
+    for (actual, expected) in target.target_ecef_m.iter().zip([0.0, 6379637.0, 0.0]) {
+        assert!((actual - expected).abs() < 1e-8);
+    }
+    let fmc = CoordinateFMCGoal::new(0.0, 90.0, Some(1.5), Some(10)).unwrap();
+    let (q, w) = fmc.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
+    assert!(w.unwrap().iter().all(|v| v.is_finite()));
+    assert!((body_axis_in_inertial(q.unwrap(), [0.0, 0.0, 1.0])[0] + 0.1).abs() < 2e-14);
+}
+
+#[test]
+fn test_scaled_nonorthogonal_pair_recovers_quarter_turn() {
+    let goal = TwoVectorGoal::new(
+        [[2.0, -1.0, 0.0], [3.0, 1.0, 2.0]],
+        [[1.5, 3.0, 0.0], [-0.2, 0.6, 0.4]],
+    )
+    .unwrap();
+    let (q, w) = goal
+        .reference(&circular_equatorial_state(), 2451545.0, DEFAULT_MU)
+        .unwrap();
+    assert_eq!(w.unwrap(), [0.0; 3]);
+    let dcm = inertial_to_body_matrix_native(q.unwrap());
+    let expected = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((dcm[(i, j)] - expected[i][j]).abs() < 2e-14);
+        }
+    }
+}

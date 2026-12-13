@@ -82,3 +82,32 @@ fn test_linfinity_allocator_general_5_wheel_nullspace() {
     let max_linf = u_linf.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     assert!(max_linf <= max_l2 + 1e-9);
 }
+
+#[test]
+fn test_five_wheel_peak_near_known_minimum() {
+    // The x row proves peak >= 1.0 The command [1,1,-1,1,-1] attains it.
+    let z = std::f64::consts::FRAC_1_SQRT_2;
+    let axes = DMatrix::from_row_slice(
+        3,
+        5,
+        &[
+            1.0, 0.0, 0.0, 0.5, -0.5, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 0.0, 1.0, z, z,
+        ],
+    );
+    let pinv = axes.clone().pseudo_inverse(1e-15).unwrap();
+    let proj = DMatrix::identity(5, 5) - &pinv * &axes;
+    let target = [2.0, 1.0, -1.0];
+    let u = allocate_linfinity(
+        target,
+        &pinv,
+        &null_basis(&axes),
+        &proj,
+        &[0.0; 5],
+        &[2.0; 5],
+    );
+    assert!(u.iter().all(|v| v.abs() <= 1.02));
+    let torque = axes * DMatrix::from_column_slice(5, 1, &u);
+    for i in 0..3 {
+        assert!((torque[(i, 0)] - target[i]).abs() < 2e-13);
+    }
+}

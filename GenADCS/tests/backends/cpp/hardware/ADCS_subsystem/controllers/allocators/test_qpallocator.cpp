@@ -325,5 +325,12 @@ int main() {
               .maxCoeff() <= 1e-10);
   }
 
+  // A magnetic dipole cannot supply the z component along the field.
+  const auto [wheel, dipole] =
+      allocate_qp(Eigen::Vector3d(2e-6, -4e-6, 6e-6), Eigen::MatrixXd(3, 0),
+                  Eigen::Matrix3d::Identity(), Eigen::Vector3d(0, 0, 4e-5),
+                  Eigen::VectorXd(0), Eigen::Vector3d::Constant(0.2));
+  CHECK(wheel.size() == 0);
+  CHECK((dipole - Eigen::Vector3d(0.1, 0.05, 0)).norm() < 2e-13);
   return 0;
 }

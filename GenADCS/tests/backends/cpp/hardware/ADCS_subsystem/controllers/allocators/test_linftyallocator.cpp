@@ -58,5 +58,13 @@ int main() {
   CHECK((a5 * u5_linf).isApprox(tau5, 1e-8));
   CHECK(u5_linf.cwiseAbs().maxCoeff() <=
         u5_l2.cwiseAbs().maxCoeff() + 1e-9);
+
+  // The x row proves peak >= 1. The command [1,1,-1,1,-1] attains it.
+  const Eigen::Vector3d target(2, 1, -1);
+  const auto bounded = allocate_linfinity(target, a_pinv5, null_basis5,
+                                          null_proj5, Eigen::VectorXd::Zero(5),
+                                          Eigen::VectorXd::Constant(5, 2));
+  CHECK((a5 * bounded - target).norm() < 2e-13);
+  CHECK(bounded.cwiseAbs().maxCoeff() <= 1.02);
   return 0;
 }
