@@ -9,6 +9,7 @@ const Cone := preload("res://src/overlays/cone.gd")
 const CLASS_COLORS := {
 	"AutonomousStarTracker": Color(0.30, 0.78, 1.00),
 	"CoarseSunSensor": Color(1.00, 0.85, 0.25),
+	"CoarseSunSensorPair": Color(1.00, 0.85, 0.25),
 	"FineSunSensor": Color(1.00, 0.60, 0.18),
 	"FineEarthSensor": Color(0.20, 0.88, 0.48),
 	"Magnetometer": Color(0.78, 0.48, 1.00),
@@ -79,6 +80,9 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 			outline_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			outline_node.visible = false
 			add_child(outline_node)
+			if bool(s.get("bidirectional", false)):
+				Cone.add_opposite(cone_node)
+				Cone.add_opposite(outline_node)
 
 		_items.append({
 			"id": sid,

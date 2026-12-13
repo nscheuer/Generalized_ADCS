@@ -47,7 +47,7 @@ func _init() -> void:
 		if argv[i] == "--fixture" and i + 1 < argv.size():
 			args["fixture"] = argv[i + 1]
 	for t: Callable in [test_rot_mat, test_look_rot, test_slerp, test_rate_interp, test_wheel_step, test_hermite, test_frame_store, test_clock,
-			test_origin, test_protocol_frames, test_moon_frame, test_arrow_lengths, test_tracks,
+			test_origin, test_protocol_frames, test_moon_frame, test_arrow_lengths, test_sensor_cones, test_tracks,
 			test_time_format, test_ticks, test_eclipse_lane, test_pass_lane, test_bookmarks, test_attitude,
 			test_timeline_mapping]:
 		t.call()
@@ -309,6 +309,34 @@ func test_arrow_lengths() -> void:
 		# Drawn length on screen: local metres x focal / distance.
 		near(a.mesh_node.basis.y.length() * 1000.0 / 2.0, c[1], 1e-3, "arrow %s mesh length" % d)
 		a.free()
+
+
+func test_sensor_cones() -> void:
+	var sensor := {"id": "sun", "position_body_m": [0.2, 0.1, -0.3],
+		"boresight_body": [1, 0, 0], "fov_half_rad": PI / 2.0}
+	var scene := {"sensors": [sensor]}
+	var ctx := {"focal": 1000.0, "d_craft": 2.0}
+	for kind: String in ["cone", "sensors_viz"]:
+		for paired: bool in [false, true]:
+			if paired:
+				sensor["bidirectional"] = true
+			var overlay := Registry.create({"type": kind, "sensor": "sun"}, scene)
+			overlay.update(ctx)
+			var faces: Array
+			if kind == "cone":
+				faces = [overlay.mesh_node]
+			else:
+				faces = [overlay._items[0]["cone"], overlay._items[0]["outline"]]
+			for front: MeshInstance3D in faces:
+				expect(front.get_child_count() == int(paired), "%s opposite cone only for pairs" % kind)
+				if front.get_child_count() == 1:
+					var back := front.get_child(0) as MeshInstance3D
+					var xf := front.transform * back.transform
+					expect(xf.basis.y.is_equal_approx(-front.basis.y), "%s reversed boresight" % kind)
+					expect(xf.origin.is_equal_approx(front.position), "%s shared apex" % kind)
+					expect(back.material_override == front.material_override, "%s shared sensor state" % kind)
+			overlay.free()
+			sensor.erase("bidirectional")
 
 
 func test_tracks() -> void:

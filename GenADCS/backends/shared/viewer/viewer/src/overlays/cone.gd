@@ -15,6 +15,7 @@ var _mat: StandardMaterial3D
 
 func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 	super.configure(descriptor, scene_desc)
+	var bidirectional := false
 	var sensors: Array = scene_desc.get("sensors", [])
 	for i in sensors.size():
 		var s: Dictionary = sensors[i]
@@ -25,6 +26,7 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 			var p: Array = s.get("position_body_m", [0, 0, 0])
 			_pos = Vector3(p[0], p[1], p[2])
 			_half = float(s.get("fov_half_rad", 0.1))
+			bidirectional = bool(s.get("bidirectional", false))
 			if s.has("fov_half_y_rad"):
 				_half_y = float(s["fov_half_y_rad"])
 			break
@@ -39,6 +41,18 @@ func configure(descriptor: Dictionary, scene_desc: Dictionary) -> void:
 	mesh_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mesh_node.position = _pos
 	add_child(mesh_node)
+	if bidirectional:
+		add_opposite(mesh_node)
+
+
+## Share the sensor's position, scale, visibility and material, reversing local +Y.
+static func add_opposite(front: MeshInstance3D) -> void:
+	var back := MeshInstance3D.new()
+	back.mesh = front.mesh
+	back.material_override = front.material_override
+	back.cast_shadow = front.cast_shadow
+	back.rotate_x(PI)
+	front.add_child(back)
 
 
 ## Apex at the origin, axis +Y, slant height 1, open base.
