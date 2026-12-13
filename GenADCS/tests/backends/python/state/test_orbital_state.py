@@ -86,7 +86,7 @@ def test_rejects_invalid_position_and_velocity(bad: ArrayLike) -> None:
             OrbitalState(position, velocity, JD)
 
 
-MU = 3.986004418e14
+MU = 3.986004415e14
 
 
 def _angle_error(actual: float, expected: float) -> float:
