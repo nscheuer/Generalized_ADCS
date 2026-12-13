@@ -6,6 +6,7 @@
 #include "hardware/ADCS_subsystem/goals/two_vector_goal.hpp"
 #include "hardware/ADCS_subsystem/goals/vector_goal.hpp"
 #include "helpers/math/frames/conversions.hpp"
+#include "helpers/math/time/time_grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +15,8 @@
 #include <utility>
 
 namespace omni::hardware::obc {
+
+using omni::propagation::time_reached;
 
 namespace {
 
@@ -763,7 +766,7 @@ static bool eval_cond_rpn(int op_start, int op_end,
       stack[sp++] = in_eclipse;
       break;
     case COND_AFTER:
-      stack[sp++] = (elapsed_s - enter_t) >= param;
+      stack[sp++] = time_reached(elapsed_s, enter_t + param);
       break;
     case COND_IN_FOV: {
       const auto fidx = static_cast<std::size_t>(obc.cond_op_fov_idx[idx]);
@@ -838,8 +841,8 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
   auto tc_idx = static_cast<std::size_t>(work[1]);
   const double next_tc_t = obc.tc_times[tc_idx];
   const double auto_t = work[2];
-  if (elapsed_s >= next_tc_t || elapsed_s >= auto_t) {
-    while (elapsed_s >= obc.tc_times[tc_idx]) {
+  if (time_reached(elapsed_s, next_tc_t) || time_reached(elapsed_s, auto_t)) {
+    while (time_reached(elapsed_s, obc.tc_times[tc_idx])) {
       const int cmd = obc.tc_codes[tc_idx];
       const int tl_goal = obc.tc_goals[tc_idx];
       ++tc_idx;
@@ -871,7 +874,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
       }
     }
 
-    if (elapsed_s >= work[2]) {
+    if (time_reached(elapsed_s, work[2])) {
       const int auto_target =
           obc.state_auto_target[static_cast<std::size_t>(state)];
       if (auto_target >= 0) {
@@ -895,7 +898,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
   // 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
   const int fov_start = obc.fov_trans_start[static_cast<std::size_t>(state)];
   const int fov_end = obc.fov_trans_end[static_cast<std::size_t>(state)];
-  if (fov_start < fov_end && elapsed_s >= work[4]) {
+  if (fov_start < fov_end && time_reached(elapsed_s, work[4])) {
     const Eigen::Vector3d r_sat = y.segment<3>(7);
     const Eigen::Vector3d v_sat = y.segment<3>(10);
     const double r_norm = r_sat.norm();

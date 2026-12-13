@@ -8,6 +8,10 @@ use nalgebra::Vector3;
 use super::obc_subsystem::OBCSubsystem;
 use super::state_machine::{ADCSBinding, HardwareMaskSpec, Mode, Trigger};
 
+#[path = "../../helpers/math/time/time_grid.rs"]
+mod time_grid;
+use self::time_grid::time_reached;
+
 pub const FDIR_ANGULAR_RATE: i64 = 1;
 pub const OMEGA_EARTH: f64 = 7.2921159e-5;
 
@@ -1094,7 +1098,7 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_AFTER => {
-                stack[sp] = (elapsed_s - enter_t) >= param;
+                stack[sp] = time_reached(elapsed_s, enter_t + param);
                 sp += 1;
             }
             COND_IN_FOV => {
@@ -1176,8 +1180,8 @@ pub fn step_obc_core(
     let mut tc_idx = work[1] as usize;
     let next_tc_t = obc.tc_times[tc_idx];
     let auto_t = work[2];
-    if elapsed_s >= next_tc_t || elapsed_s >= auto_t {
-        while elapsed_s >= obc.tc_times[tc_idx] {
+    if time_reached(elapsed_s, next_tc_t) || time_reached(elapsed_s, auto_t) {
+        while time_reached(elapsed_s, obc.tc_times[tc_idx]) {
             let cmd = obc.tc_codes[tc_idx];
             let tl_goal = obc.tc_goals[tc_idx];
             tc_idx += 1;
@@ -1207,7 +1211,7 @@ pub fn step_obc_core(
             }
         }
 
-        if elapsed_s >= work[2] {
+        if time_reached(elapsed_s, work[2]) {
             let auto_target = obc.state_auto_target[state];
             if auto_target >= 0 {
                 let tgt = auto_target as usize;
@@ -1229,7 +1233,7 @@ pub fn step_obc_core(
 
     let fov_start = obc.fov_trans_start[state];
     let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end && elapsed_s >= work[4] {
+    if fov_start < fov_end && time_reached(elapsed_s, work[4]) {
         let r_sat = [y[7], y[8], y[9]];
         let v_sat = [y[10], y[11], y[12]];
         let r_norm = (r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2]).sqrt();

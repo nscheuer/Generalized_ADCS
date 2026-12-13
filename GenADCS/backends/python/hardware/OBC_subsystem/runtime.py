@@ -19,6 +19,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     compile_thruster_mask,
 )
 from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 
 from .fdir import AngularRateMonitor
 from .obc_subsystem import OBCSubsystem
@@ -785,7 +786,7 @@ def _eval_cond_rpn(
             stack[sp] = in_eclipse
             sp += 1
         elif kind == _COND_AFTER:
-            stack[sp] = (elapsed_s - enter_t) >= param
+            stack[sp] = time_reached(elapsed_s, enter_t + param)
             sp += 1
         elif kind == _COND_IN_FOV:
             fidx = obc.cond_op_fov_idx[op_i]
@@ -856,8 +857,8 @@ def _step_obc_core(
     tc_idx = int(work[1])
     next_tc_t = obc.tc_times[tc_idx]
     auto_t = work[2]
-    if elapsed_s >= next_tc_t or elapsed_s >= auto_t:
-        while elapsed_s >= obc.tc_times[tc_idx]:
+    if time_reached(elapsed_s, next_tc_t) or time_reached(elapsed_s, auto_t):
+        while time_reached(elapsed_s, obc.tc_times[tc_idx]):
             cmd = obc.tc_codes[tc_idx]
             tl_goal = obc.tc_goals[tc_idx]
             tc_idx += 1
@@ -880,7 +881,7 @@ def _step_obc_core(
                         cmd_goal = cg
                     break
 
-        if elapsed_s >= work[2]:
+        if time_reached(elapsed_s, work[2]):
             auto_target = obc.state_auto_target[state]
             if auto_target >= 0:
                 if auto_target != state:
@@ -895,7 +896,7 @@ def _step_obc_core(
     # 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state]
-    if fov_start < fov_end and elapsed_s >= work[4]:
+    if fov_start < fov_end and time_reached(elapsed_s, work[4]):
         r_sat = y[7:10]
         v_sat = y[10:13]
         r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
