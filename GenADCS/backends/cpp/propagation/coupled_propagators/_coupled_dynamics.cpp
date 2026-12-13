@@ -1,5 +1,8 @@
 #include "_coupled_dynamics.hpp"
+#include "../../dynamics/body_fixed_force_model/body_fixed.hpp"
+#include "../../dynamics/constant_torque_model/constant.hpp"
 #include "../../dynamics/drag_model/projected_area.hpp"
+#include "../../dynamics/drag_model/sentman.hpp"
 #include "../../dynamics/gravity_gradient_model/static.hpp"
 #include "../../dynamics/residual_dipole_model/static.hpp"
 #include "../../dynamics/srp_model/projected_area.hpp"
@@ -44,6 +47,28 @@ void project(Vector &y, const Runtime &r) {
   }
   y.segment<3>(4) += r.inverse_inertia * clipped;
 }
+void refresh_body_disturbances(const Runtime &r, std::uint64_t tick) {
+  if (r.disturbance_factors.empty()) {
+    return;
+  }
+  V torque = r.disturbance_torque_nominal, force = r.disturbance_force_nominal;
+  for (std::size_t k = 0; k < r.disturbance_factors.size(); ++k) {
+    // The model kernels with a zero nominal value return the noise alone.
+    if (r.disturbance_is_force[k]) {
+      const V draw = omni::dynamics::body_fixed_force_body(
+          V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
+          r.disturbance_streams[k]);
+      force += draw;
+      torque += r.disturbance_arms[k].cross(draw);
+    } else {
+      torque += omni::dynamics::constant_torque(
+          V::Zero(), r.disturbance_factors[k], r.disturbance_seed, tick,
+          r.disturbance_streams[k]);
+    }
+  }
+  r.disturbance_torque_b = torque;
+  r.disturbance_force_b = force;
+}
 Vector derivative(const Vector &y, double jd, const Runtime &r) {
 
   Q q = y.segment<4>(0);
@@ -73,7 +98,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
     if (r.srp_force || r.srp_torque) {
       illumination = std::get<0>(
-          omni::environment::eclipse_state(pos, sun, r.radius, 696340000.));
+          omni::environment::eclipse_state(pos, sun, r.radius, omni::environment::kSunRadiusM));
     }
   }
   if (r.residual_dipole || r.dipole_commands.size() > 0) {
@@ -84,11 +109,17 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   V accel = omni::environment::gravity_acceleration_inertial_m_s2(
         pos, jd, r.mu, r.radius, r.zonals),
     force = V::Zero(), torque = V::Zero();
-  if (r.drag_force) {
+  if (r.drag_force && r.sentman_force) {
+    force += omni::dynamics::sentman_drag(relative, q, density, r.normals,
+                                          r.areas, r.arms, r.sentman, false);
+  } else if (r.drag_force) {
     force += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
                                   r.drag_coefficients, r.arms, false);
   }
-  if (r.drag_torque) {
+  if (r.drag_torque && r.sentman_torque) {
+    torque += omni::dynamics::sentman_drag(relative, q, density, r.normals,
+                                           r.areas, r.arms, r.sentman, true);
+  } else if (r.drag_torque) {
     torque += omni::dynamics::drag(relative, q, density, r.normals, r.areas,
                                    r.drag_coefficients, r.arms, true);
   }
@@ -103,8 +134,10 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
                             r.optical_coefficients, r.arms, illumination, true);
   }
   if (r.third_body) {
+    // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+    // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
     accel += omni::dynamics::lunisolar(pos, sun, moon, 1.32712440018e20,
-                                       4.9048695e12);
+                                       4.902800076e12);
   }
   if (r.gravity_gradient) {
     torque += omni::dynamics::gravity_gradient(pos, q, r.inertia, r.mu);
@@ -121,6 +154,10 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   }
   for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
     torque += r.wheel_axes.row(i).transpose() * r.wheel_commands[i];
+  }
+  torque += r.disturbance_torque_b;
+  if (r.body_fixed_force) {
+    force += omni::dynamics::rotation(q).transpose() * r.disturbance_force_b;
   }
   if (r.thruster_thrust.size() > 0) {
     V force_body = V::Zero();

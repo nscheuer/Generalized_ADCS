@@ -3,6 +3,14 @@ import numpy as np
 from GenADCS.backends.python.environment.gravity import J2
 
 
+def test_selecting_j2_keeps_the_coefficient_source() -> None:
+    default = J2()
+    supplied = J2(coefficients=default.zonal_coefficients)
+    assert default.uses_default_coefficients
+    assert not supplied.uses_default_coefficients
+    np.testing.assert_array_equal(default.zonal_coefficients, supplied.zonal_coefficients)
+
+
 def test_j2_gravity_is_realistic_and_central() -> None:
     model = J2()
     position = np.array((7_000_000.0, 0.0, 0.0))

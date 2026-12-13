@@ -1,11 +1,20 @@
 #![allow(non_local_definitions)]
 use pyo3::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../../dynamics/constant_torque_model/constant.rs"]
+mod constant_torque_kernel;
+#[allow(dead_code)]
+#[path = "../../dynamics/body_fixed_force_model/body_fixed.rs"]
+mod body_fixed_force_kernel;
+
 include!("_coupled_dynamics.rs");
 include!("_dop853_coefficients.rs");
 include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
+#[path = "../../dynamics/drag_model/sentman.rs"]
+pub mod sentman_kernel;
 
 #[path = "../attitude_propagators/mod.rs"]
 mod attitude_propagators;
@@ -34,6 +43,9 @@ mod direction_correction;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.rs"]
 mod attitude_mekf;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination.rs"]
+mod attitude_determination;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.rs"]
 mod attitude_ekf;
 #[allow(dead_code)]
@@ -54,6 +66,9 @@ mod augmented_attitude_ukf;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf.rs"]
 mod augmented_attitude_srukf;
+#[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.rs"]
+mod handoff;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
@@ -113,6 +128,9 @@ mod test_coupled_dop853_wheel_saturation;
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_dop853_propagator.rs"]
 mod test_coupled_dop853_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_coupled_sentman_drag.rs"]
+mod test_coupled_sentman_drag;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_coupled_wheel_saturation.rs"]
 mod test_coupled_wheel_saturation;
 #[cfg(test)]
@@ -133,3 +151,5 @@ mod test_control_loop;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_estimate.rs"]
 mod test_control_loop_estimate;
+#[path = "../../../../tests/backends/rust/propagation/test_body_disturbances.rs"]
+mod test_body_disturbances;

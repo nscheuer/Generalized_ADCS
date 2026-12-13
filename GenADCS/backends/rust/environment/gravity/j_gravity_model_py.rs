@@ -76,6 +76,11 @@ impl JGravityModelPy {
     }
 
     #[getter]
+    fn uses_default_coefficients(&self) -> bool {
+        self.inner.uses_default_coefficients()
+    }
+
+    #[getter]
     fn zonal_coefficients(&self, py: Python<'_>) -> PyObject {
         self.inner.zonal_coefficients().to_pyarray(py).into_py(py)
     }

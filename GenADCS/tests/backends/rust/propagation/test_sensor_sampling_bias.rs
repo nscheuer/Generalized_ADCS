@@ -28,6 +28,7 @@ fn runtime() -> Runtime {
         dipole: [0.0; 3],
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,
@@ -47,6 +48,7 @@ fn runtime() -> Runtime {
         thruster_arms: Vec::new(),
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
+        body_disturbances: crate::BodyDisturbances::default(),
     }
 }
 

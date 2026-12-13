@@ -92,6 +92,7 @@ fn make_runtime_with(inertia: [[f64; 3]; 3], axes: &[[f64; 3]], commands: &[f64]
         dipole: [0.0; 3],
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,
@@ -111,6 +112,7 @@ fn make_runtime_with(inertia: [[f64; 3]; 3], axes: &[[f64; 3]], commands: &[f64]
         thruster_arms: Vec::new(),
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
+        body_disturbances: crate::BodyDisturbances::default(),
     }
 }
 

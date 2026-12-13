@@ -48,8 +48,10 @@ fn wheel_runtime() -> Runtime {
         drag_coefficients: Vec::new(),
         optical_coefficients: Vec::new(),
         dipole: [0.0; 3],
+        body_disturbances: crate::BodyDisturbances::default(),
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,
@@ -206,6 +208,8 @@ fn context(runtime: &Runtime, sampler: &SimulationSampler) -> ControlLoopContext
         vec![true; 3],
         Vec::new(),
         Vec::new(),
+        Vec::new(),
+        Vec::new(),
     )
 }
 
@@ -239,7 +243,7 @@ fn run() -> ControlLoopContext {
         let t = k as f64 * DT;
         let y = state_at(k);
         let on_sensor = k % ADCS_EVERY == 0;
-        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, on_sensor);
+        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, on_sensor).unwrap();
         if on_sensor {
             ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
         }

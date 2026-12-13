@@ -1,6 +1,6 @@
 # Installing Generalized ADCS 0.3.0
 
-Generalized ADCS 0.3.0 builds from source. `pip install -e .` needs Python 3.10 or newer. The pinned environment in `requirements.txt` (docs, C++ and Rust build tooling, CI) needs Python 3.12 or newer, because its numpy, scipy and Sphinx pins declare `Requires-Python >=3.12`. CI tests Python 3.12 only.
+Generalized ADCS 0.3.0 builds from source. `pip install -e .` needs Python 3.10 or newer. The Rust backend builds on Python 3.10 to 3.12 only: its `pyo3` 0.20 bindings refuse newer interpreters. The pinned environment in `requirements.txt` (docs, C++ and Rust build tooling, CI) needs Python 3.12 or newer, because its numpy, scipy and Sphinx pins declare `Requires-Python >=3.12`. CI tests Python 3.12 only.
 
 ## Python backend
 
@@ -12,6 +12,8 @@ python -m pip install -e .
 
 python GenADCS/examples/quickstart.py
 ```
+
+The first simulation on the Python backend compiles its Numba kernels before it starts, under a progress bar labelled "Compiling Numba kernels". The compiled code is cached, so this happens once per solver configuration. Measured on an Apple M5 Pro laptop (Python 3.12, Numba 0.68): the first quickstart run took 158 s and the second 1 s.
 
 For a pinned development/CI environment (including docs and C++ build tooling), use Python 3.12 or newer and install `requirements.txt` first:
 

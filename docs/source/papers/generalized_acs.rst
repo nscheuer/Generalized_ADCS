@@ -9,6 +9,17 @@ Patrick McKeen\ :sup:`1`, Niclas Scheuer\ :sup:`2`, Kerri Cahoy\ :sup:`1`
 Paper **SSC26-P2-54**, Poster Session 2, 40th Annual Small Satellite
 Conference, Salt Lake City, Utah, August 24, 2026.
 
+.. note::
+
+   This paper describes the 0.2.x ``ADCS`` package, which is on PyPI as
+   `generalized-adcs <https://pypi.org/project/generalized-adcs/>`__. Its
+   documentation is the `0.2.2 documentation
+   <https://nscheuer.github.io/Generalized_ADCS/v0.2.2/index.html>`__ and its
+   code is the `v0.2.2 tag
+   <https://github.com/nscheuer/Generalized_ADCS/tree/v0.2.2>`__.
+   GenADCS 3.0 does not include the ``PipelineController`` workflow that the
+   quickstart notebook below uses, so the notebook installs the 0.2.x package.
+
 Read it
 -------
 
@@ -18,7 +29,7 @@ Read it
 SSC26 resources
 ---------------
 
-- `Run the quickstart in Google Colab <https://colab.research.google.com/github/nscheuer/Generalized_ADCS/blob/main/papers/SSC26_poster/SSC26_quickstart.ipynb>`__
+- `Run the quickstart in Google Colab <https://colab.research.google.com/github/nscheuer/Generalized_ADCS/blob/v0.2.2/papers/SSC26_poster/SSC26_quickstart.ipynb>`__
 - `Source repository <https://github.com/nscheuer/Generalized_ADCS>`__
 - `Contact form <https://formspree.io/f/mkjwqeqy>`__
 - `GitHub issues <https://github.com/nscheuer/Generalized_ADCS/issues>`__

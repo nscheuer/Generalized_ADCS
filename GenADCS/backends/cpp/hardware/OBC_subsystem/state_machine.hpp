@@ -3,6 +3,7 @@
 
 #include "hardware/ADCS_subsystem/goals/goal.hpp"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -184,6 +185,119 @@ public:
   explicit InEclipse(bool negate = false) : negate_(negate) {}
   bool negate() const { return negate_; }
   InEclipse inverted() const { return InEclipse(!negate_); }
+
+private:
+  bool negate_;
+};
+
+class HoldFor final : public Trigger {
+public:
+  HoldFor(std::shared_ptr<Trigger> trigger, double duration);
+  const std::shared_ptr<Trigger> &trigger() const { return trigger_; }
+  double duration() const { return duration_; }
+
+private:
+  std::shared_ptr<Trigger> trigger_;
+  double duration_;
+};
+
+class MissionTimeAfter final : public Trigger {
+public:
+  explicit MissionTimeAfter(double time_s);
+  double time_s() const { return time_s_; }
+
+private:
+  double time_s_;
+};
+
+class GroundStationElevationAbove final : public Trigger {
+public:
+  GroundStationElevationAbove(double lat, double lon, double alt = 0.0,
+                              double min_el_deg = 5.0, bool negate = false);
+
+  GroundStationElevationAbove inverted() const;
+
+  double lat() const { return lat_; }
+  double lon() const { return lon_; }
+  double alt() const { return alt_; }
+  double min_el_deg() const { return min_el_deg_; }
+  bool negate() const { return negate_; }
+
+private:
+  double lat_;
+  double lon_;
+  double alt_;
+  double min_el_deg_;
+  bool negate_;
+};
+
+class SunAngleBelow final : public Trigger {
+public:
+  SunAngleBelow(std::array<double, 3> boresight, double max_deg);
+  const std::array<double, 3> &boresight() const { return boresight_; }
+  double max_deg() const { return max_deg_; }
+
+private:
+  std::array<double, 3> boresight_;
+  double max_deg_;
+};
+
+class SunAngleAbove final : public Trigger {
+public:
+  SunAngleAbove(std::array<double, 3> boresight, double min_deg);
+  const std::array<double, 3> &boresight() const { return boresight_; }
+  double min_deg() const { return min_deg_; }
+
+private:
+  std::array<double, 3> boresight_;
+  double min_deg_;
+};
+
+class AltitudeBelow final : public ThresholdTrigger {
+public:
+  explicit AltitudeBelow(double alt_m)
+      : ThresholdTrigger(alt_m, "AltitudeBelow") {}
+  double alt_m() const { return threshold(); }
+};
+
+class AltitudeAbove final : public ThresholdTrigger {
+public:
+  explicit AltitudeAbove(double alt_m)
+      : ThresholdTrigger(alt_m, "AltitudeAbove") {}
+  double alt_m() const { return threshold(); }
+};
+
+class WheelSaturationBelow final : public ThresholdTrigger {
+public:
+  explicit WheelSaturationBelow(double fraction)
+      : ThresholdTrigger(fraction, "WheelSaturationBelow") {}
+  double fraction() const { return threshold(); }
+};
+
+class WheelSaturationAbove final : public ThresholdTrigger {
+public:
+  explicit WheelSaturationAbove(double fraction)
+      : ThresholdTrigger(fraction, "WheelSaturationAbove") {}
+  double fraction() const { return threshold(); }
+};
+
+class RateErrorBelow final : public ThresholdTrigger {
+public:
+  explicit RateErrorBelow(double threshold)
+      : ThresholdTrigger(threshold, "RateErrorBelow") {}
+};
+
+class RateErrorAbove final : public ThresholdTrigger {
+public:
+  explicit RateErrorAbove(double threshold)
+      : ThresholdTrigger(threshold, "RateErrorAbove") {}
+};
+
+class EstimatorValid final : public Trigger {
+public:
+  explicit EstimatorValid(bool negate = false) : negate_(negate) {}
+  bool negate() const { return negate_; }
+  EstimatorValid inverted() const { return EstimatorValid(!negate_); }
 
 private:
   bool negate_;

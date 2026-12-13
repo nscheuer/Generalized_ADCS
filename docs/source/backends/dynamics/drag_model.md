@@ -1,6 +1,6 @@
 # Drag Model
 
-The projected-area aerodynamic drag model computes the atmospheric drag force and torque on a faceted spacecraft geometry.
+Two aerodynamic models compute the drag force and torque on a faceted spacecraft geometry: the projected-area model, with a drag coefficient per panel, and the Sentman free-molecular model, which computes the coefficients from the gas and surface temperatures.
 
 ## Mathematical Model
 
@@ -56,6 +56,11 @@ rho = env.atmosphere.interpolate(400.0)  # 3.29e-12 kg/m^3
    :members:
    :undoc-members: false
    :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.dynamics.drag_model.sentman
+   :members:
+   :undoc-members: false
+   :show-inheritance:
 ```
 
 :::
@@ -69,6 +74,10 @@ rho = env.atmosphere.interpolate(400.0)  # 3.29e-12 kg/m^3
 .. cpp:function:: V drag(const V &velocity, const Q &q, double density, const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas, const Eigen::VectorXd &cd, const Eigen::MatrixXd &arms, bool torque)
 
    Compute projected-area aerodynamic drag force (inertial, [N]) or torque (body, [N m]).
+
+.. cpp:function:: V sentman_drag(const V &velocity, const Q &q, double density, const Eigen::MatrixXd &normals, const Eigen::VectorXd &areas, const Eigen::MatrixXd &arms, const SentmanParameters &p, bool torque)
+
+   Compute the Sentman aerodynamic force (inertial, [N]) or torque (body, [N m]). ``sentman_coefficients`` and ``sentman_face_forces`` return the per-panel coefficients and body-frame forces; ``validate_sentman_parameters`` throws ``std::invalid_argument`` for invalid parameters.
 ```
 
 :::
@@ -88,11 +97,62 @@ rho = env.atmosphere.interpolate(400.0)  # 3.29e-12 kg/m^3
    :field arms_b: Optional panel moment arms in body coordinates [m].
    :field areas_m2: Panel surface areas [m^2].
    :field drag_coefficients: Panel drag coefficients.
+
+.. describe:: pub fn sentman_drag(relative_velocity_i: Vector3, q_b_from_i: Quaternion, density_kg_m3: f64, normals_b: &[Vector3], arms_b: Option<&[Vector3]>, areas_m2: &[f64], p: &SentmanParameters) -> Result<(Vector3, Vector3), &'static str>
+
+   Compute the inertial-frame Sentman force [N] and body-frame torque [N m]. ``sentman_coefficients`` and ``sentman_face_forces`` return the per-panel coefficients and body-frame forces. The Rust backend evaluates erf and erfc with W. J. Cody's rational Chebyshev approximations, because ``f64::erf`` is not stable Rust.
 ```
 
 :::
 
 ::::
+
+## Sentman Free-Molecular Model
+
+`SentmanDragForceModel` and `SentmanDragTorqueModel` restore GenADCS 0.2.2's Sentman drag. The projected-area model treats the air as a cold beam. In the thermosphere the molecules also have thermal motion, so panels the beam would shadow still feel some force, and a panel edge-on to the flow feels a shear. The model uses Sentman's (1961) one-sided flat-plate coefficients with diffuse re-emission, in the form of Moe & Moe (2005) and Doornbos (2012, chapter 3).
+
+With the flow speed $v$, the gas temperature $T_\infty$, the wall temperature $T_w$, the energy accommodation coefficient $\alpha$ and the molecular mass $m$, the speed ratio and the re-emission speed ratio are
+
+$$
+S = \frac{v}{\sqrt{2 k T_\infty / m}}, \qquad
+\frac{v_{re}}{v} = \sqrt{\tfrac{1}{2}\left[1 + \alpha\left(\frac{4 k T_w}{m v^2} - 1\right)\right]}.
+$$
+
+For panel $k$, with $\hat{\mathbf{v}} = \mathbf{v}_{\text{rel}, b} / v$, $\gamma_k = \hat{\mathbf{n}}_{b,k} \cdot \hat{\mathbf{v}}$ and $\ell_k = \sqrt{1 - \gamma_k^2}$:
+
+$$
+P_k = \frac{e^{-\gamma_k^2 S^2}}{S}, \quad G = \frac{1}{2 S^2}, \quad Q = 1 + G, \quad Z_k = \operatorname{erfc}(-\gamma_k S) = 1 + \operatorname{erf}(\gamma_k S),
+$$
+
+$$
+C_{D,k} = \frac{P_k}{\sqrt{\pi}} + \gamma_k Q Z_k + \frac{\gamma_k}{2}\frac{v_{re}}{v}\left(\sqrt{\pi}\gamma_k Z_k + P_k\right), \qquad
+C_{L,k} = \ell_k G Z_k + \frac{\ell_k}{2}\frac{v_{re}}{v}\left(\sqrt{\pi}\gamma_k Z_k + P_k\right),
+$$
+
+$$
+\mathbf{f}_{b,k} = \tfrac{1}{2}\rho v^2 A_k \left(-C_{D,k}\hat{\mathbf{v}} + C_{L,k}\frac{\gamma_k\hat{\mathbf{v}} - \hat{\mathbf{n}}_{b,k}}{\ell_k}\right).
+$$
+
+Where $\ell_k = 0$ the lift coefficient is also zero and the code divides by 1. The force and torque sum over all panels, with no clipping: a back face fades out smoothly as $Z_k \to 0$. The frames and the relative flow are those of the projected-area model, and the panel `cd` is ignored.
+
+Limits: as $S \to \infty$ with $\alpha = 1$ and $T_w = 0$, the force equals the projected-area model with $C_d = 2$ on every panel. An edge-on panel keeps a drag coefficient $1/(S\sqrt{\pi})$, which grows as $\sqrt{T_\infty}$.
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `gas_temperature` | 900 K | Free-stream gas temperature $T_\infty$ |
+| `wall_temperature` | 300 K | Panel temperature $T_w$ |
+| `accommodation` | 0.93 | Energy accommodation coefficient $\alpha$, in [0, 1] |
+| `molecular_mass_amu` | 16 amu | Mean molecular mass $m$ (atomic oxygen) |
+
+The constants are $k = 1.380649 \times 10^{-23}$ J/K and 1 amu $= 1.66053906660 \times 10^{-27}$ kg. The compiled propagators accept at most one drag force model and one drag torque model; a Sentman force and torque pair must share its parameters.
+
+```python
+from GenADCS import DynamicsConfig
+from GenADCS.backends.python.dynamics import SentmanDragForceModel, SentmanDragTorqueModel
+
+dynamics = DynamicsConfig(forces=[SentmanDragForceModel(geometry, gas_temperature=1000.0)],
+                          torques=[SentmanDragTorqueModel(geometry, gas_temperature=1000.0)])
+```
 
 <!-- Python module pages: generated start -->
 
@@ -102,6 +162,7 @@ rho = env.atmosphere.interpolate(400.0)  # 3.29e-12 kg/m^3
 :maxdepth: 1
 
 Projected Area <../python_reference/dynamics/drag_model/projected_area>
+Sentman <../python_reference/dynamics/drag_model/sentman>
 ```
 
 <!-- Python module pages: generated end -->

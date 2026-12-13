@@ -25,7 +25,7 @@ from .attitude_sequential_ukf import (
     _wrap_angles,
     predict,
 )
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .direction_updates import (
     coarse_sun_censoring,
     latent_measurement,
@@ -33,7 +33,7 @@ from .direction_updates import (
 )
 
 
-class AttitudeBatchedUKF(AttitudeEstimator):
+class AttitudeBatchedUKF(AttitudeFilter):
     """Multiplicative batched unscented Kalman attitude estimator.
 
     The state is the Hamilton quaternion (scalar first) q_B←I, which maps
