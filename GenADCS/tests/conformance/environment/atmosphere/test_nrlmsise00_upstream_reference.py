@@ -86,8 +86,8 @@ def test_density_matches_upstream_c_release(atmosphere: Any, case: tuple) -> Non
         effective,
     )
     # Three independent transcriptions of the same arithmetic; worst seen is
-    # far below this.
-    assert density == pytest.approx(expected, rel=1e-9)
+    # far below this. A 1e-12 absolute floor would accept zero at 1000 km.
+    assert density == pytest.approx(expected, rel=1e-9, abs=0.0)
 
 
 def test_density_is_continuous_across_the_32_5_km_node(atmosphere: Any) -> None:
@@ -99,5 +99,5 @@ def test_density_is_continuous_across_the_32_5_km_node(atmosphere: Any) -> None:
     )
     # Upstream C: 1.334577329271709e-02 and 1.334576923176862e-02 on either side.
     assert below > at > above
-    assert below == pytest.approx(1.334577329271709e-02, rel=1e-9)
-    assert above == pytest.approx(1.334576923176862e-02, rel=1e-9)
+    assert below == pytest.approx(1.334577329271709e-02, rel=1e-9, abs=0.0)
+    assert above == pytest.approx(1.334576923176862e-02, rel=1e-9, abs=0.0)
