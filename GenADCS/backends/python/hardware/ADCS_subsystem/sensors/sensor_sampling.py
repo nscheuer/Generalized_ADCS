@@ -32,6 +32,9 @@ from GenADCS.backends.python.environment.star_catalogue.kernels import (
     in_forward_cone,
     sensor_boresight_inertial,
 )
+from GenADCS.backends.python.environment.star_catalogue.star_catalogue import (
+    EARTH_RADIUS_M as STAR_EARTH_RADIUS_M,
+)
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     rotate_inertial_to_sensor,
 )
@@ -467,7 +470,7 @@ def sample_sensors(
                         sensor_boresight_inertial(q, ori, mis),
                         star_gate[i, 1],
                         pos,
-                        p.radius,
+                        STAR_EARTH_RADIUS_M,
                         moon,
                         needed,
                     )

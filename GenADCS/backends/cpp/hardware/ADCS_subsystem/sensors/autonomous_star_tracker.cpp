@@ -184,7 +184,7 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
   if (moon && moon_exclusion_half_angle > 0.0) {
     const V v = kernels::rotate_inertial_to_sensor(*moon, *attitude,
                                                    orientation, misalignment);
-    if ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 0.0 && v[2] > 0.0 &&
+    if ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 0.0 &&
         std::atan2(std::sqrt(v[0] * v[0] + v[1] * v[1]), v[2]) <
             moon_exclusion_half_angle) {
       return false;

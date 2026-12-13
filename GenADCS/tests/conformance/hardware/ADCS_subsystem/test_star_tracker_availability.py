@@ -201,6 +201,55 @@ def test_backends_agree_on_readings(runs: dict[str, dict]) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_limb_and_wide_moon_exclusions(backend: str) -> None:
+    """A smaller eclipse sphere must not expose a star behind the tracker limb."""
+    def direction(degrees):
+        angle = np.deg2rad(degrees)
+        return np.array([np.sin(angle), 0.0, np.cos(angle)])
+
+    def tracker(**kwargs):
+        return AutonomousStarTracker(
+            np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-10 * np.eye(3), np.zeros(3), CONE,
+            **kwargs,
+        )
+
+    # At 6,878,137 m the two spheres subtend 67.86 and 68.02 degrees.
+    # The boresight is clear at 70 degrees from nadir. The two stars are
+    # 67.95 and 69 degrees from nadir, both well inside the field of view.
+    env = GenADCS.Environment(planetary_body=GenADCS.Earth(), ephemeris=GenADCS.DE421())
+    env.planetary_body.reference_radius = 6_371_000.0
+    position = -RADIUS * direction(70.0)
+    hidden = StarCatalogue([direction(2.05)], [1.0])
+    clear = StarCatalogue([direction(1.0)], [1.0])
+    # DE421 via jplephem at this UTC epoch gives 115.66 degrees from +Z
+    # to the Moon as seen from this position. The Sun is 111.85 degrees away.
+    epoch = 2460321.25
+    trackers = [
+        tracker(min_stars=1, star_catalogue=hidden),
+        tracker(min_stars=1, star_catalogue=clear),
+        tracker(moon_exclusion_half_angle=np.deg2rad(120.0)),
+        tracker(moon_exclusion_half_angle=np.deg2rad(110.0)),
+    ]
+    satellite = GenADCS.Satellite(
+        GenADCS.SatelliteGeometry(4.0, np.diag([0.05, 0.05, 0.05])),
+        adcs=GenADCS.ADCSSubsystem(N=1, sensors=trackers),
+    )
+    state = GenADCS.State(
+        GenADCS.AttitudeState(IDENTITY, np.zeros(3)),
+        GenADCS.OrbitalState.from_cartesian(position, [0.0, 7600.0, 0.0], epoch),
+    )
+    result = GenADCS.simulate(
+        satellite, env, GenADCS.DynamicsConfig(), state,
+        GenADCS.CoupledSolver(GenADCS.CoupledRK4Propagator(0.1), tf=0.1, progress=False),
+        backend=backend, resultsformat=GenADCS.ResultsFormat(autonomous_star_tracker_clean=True),
+    )
+    clean = result.satellites["sat_000"].fields["autonomous_star_tracker_clean"]
+    first = clean[0].reshape(-1, 4)
+    assert np.isnan(first[[0, 2]]).all()
+    assert np.isfinite(first[[1, 3]]).all()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_default_gates_leave_runs_unchanged(backend: str) -> None:
     """Explicit default gates give the same run, bit for bit, as no gates."""
     def plain():

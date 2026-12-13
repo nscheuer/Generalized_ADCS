@@ -42,7 +42,7 @@ class AutonomousStarTracker:
     Optional star-field gates (all off by default):
 
     - ``moon_exclusion_half_angle > 0``: unavailable while the Moon centre lies
-      within that angle of the boresight (the same cone test as the Sun).
+      within that angle of the boresight, including angles beyond 90 degrees.
     - ``min_stars > 0``: unavailable while fewer than ``min_stars`` catalogue
       stars lie within ``star_fov_half_angle`` of the boresight and outside
       the Earth and Moon discs. ``star_catalogue`` defaults to

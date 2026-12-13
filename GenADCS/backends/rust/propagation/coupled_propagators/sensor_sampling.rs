@@ -909,7 +909,7 @@ pub fn sample_sensors(
                         continue;
                     }
                     if let Some(Some(gate)) = star_gates.get(index) {
-                        if !gate.open(q, ori, mis, pos, r.radius, moon) {
+                        if !gate.open(q, ori, mis, pos, moon) {
                             continue;
                         }
                     }

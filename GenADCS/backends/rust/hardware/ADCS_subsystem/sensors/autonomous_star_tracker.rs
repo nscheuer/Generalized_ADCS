@@ -243,7 +243,6 @@ pub fn boresight_inertial(attitude: [f64; 4], orientation: [f64; 4], misalignmen
 /// Whether a sensor-frame vector lies strictly inside the +Z cone.
 pub fn in_forward_cone(v: [f64; 3], half_angle: f64) -> bool {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 0.0
-        && v[2] > 0.0
         && (v[0] * v[0] + v[1] * v[1]).sqrt().atan2(v[2]) < half_angle
 }
 fn cholesky(a: [[f64; 3]; 3]) -> Result<[[f64; 3]; 3], &'static str> {

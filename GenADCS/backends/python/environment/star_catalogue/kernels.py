@@ -116,7 +116,6 @@ def in_forward_cone(vector_sensor: np.ndarray, half_angle: float) -> bool:
     """Whether a sensor-frame vector lies strictly inside the +Z cone of ``half_angle``."""
     return (
         np.dot(vector_sensor, vector_sensor) > 0.0
-        and vector_sensor[2] > 0.0
         and np.arctan2(
             np.sqrt(vector_sensor[0] ** 2 + vector_sensor[1] ** 2), vector_sensor[2]
         )

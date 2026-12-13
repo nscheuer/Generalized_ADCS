@@ -57,10 +57,12 @@ On top of the Sun and Earth exclusions above, two optional gates, restored
 from GenADCS 0.2.2, are off by default so existing runs do not change:
 
 - `moon_exclusion_half_angle` blinds the tracker while the Moon centre lies
-  within that angle of +Z.
+  within that angle of +Z. Angles above 90° extend behind the sensor.
 - `min_stars` makes the tracker report only while at least that many catalogue
   stars lie within `star_fov_half_angle` (default 10 deg) of +Z and outside
-  the Earth and Moon discs. `star_catalogue` defaults to
+  the Earth and Moon discs. In `simulate()`, star occlusion uses the same
+  6,378,137 m sphere as the boresight limb check, even when the environment
+  has a different reference radius. `star_catalogue` defaults to
   `StarCatalogue.default()`, the 30 bright stars of 0.2.2.
 
 ```python

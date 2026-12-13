@@ -162,7 +162,7 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
             store(s.noiseless_biasfree_measurement(pos, vel),
                   s.noisy_biased_measurement(pos, vel));
           } else if constexpr (std::is_same_v<T, AutonomousStarTracker>) {
-            if (s.availability(q, earth, sun, moon, pos, r.radius)) {
+            if (s.availability(q, earth, sun, moon, pos)) {
               store(s.noiseless_biasfree_measurement(q),
                     s.noisy_biased_measurement(q));
             }

@@ -46,7 +46,6 @@ impl StarGate {
         ori: [f64; 4],
         mis: [f64; 4],
         pos: [f64; 3],
-        earth_radius: f64,
         moon: [f64; 3],
     ) -> bool {
         if self.moon_exclusion_half_angle > 0.0
@@ -65,7 +64,7 @@ impl StarGate {
                 boresight,
                 self.star_fov_half_angle,
                 pos,
-                earth_radius,
+                star_catalogue_native::STAR_EARTH_RADIUS_M,
                 moon,
                 self.min_stars,
             );
@@ -561,7 +560,7 @@ impl SimulationSampler {
                 continue;
             }
             if let Some(Some(gate)) = self.star_gates.get(index) {
-                if !gate.open(q, ori, mis, pos, r.radius, moon) {
+                if !gate.open(q, ori, mis, pos, moon) {
                     continue;
                 }
             }
