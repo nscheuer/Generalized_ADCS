@@ -1,10 +1,12 @@
 """Custom estimates through the public simulator, including closed-loop feedback."""
 
+from importlib.util import find_spec
 from threading import Lock
 
 import numpy as np
 import pytest
 
+import GenADCS
 from GenADCS import (
     ADCSSubsystem,
     AttitudeSolver,
@@ -23,6 +25,7 @@ from GenADCS import (
     RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
+    SimulationResult,
     Solver,
     State,
     WheelMomentumState,
@@ -32,6 +35,11 @@ from GenADCS import (
 from GenADCS.backends.python.hardware import AttitudeController, QuaternionPD
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 
+# The earlier RunConfig API predates the satellite JSON codec.
+HAS_SATELLITE_JSON = hasattr(GenADCS, "RunConfig") and find_spec(
+    "GenADCS.backends.shared.runconfig.satellite_codec"
+) is not None
+
 DT = 0.25
 Q = np.array([1.0, 0.0, 0.0, 0.0])
 ZERO = (0.0, 0.0, 0.0)
@@ -39,7 +47,7 @@ BUILDERS = [CustomEstimator, CustomEstimator.from_python]
 RK4 = CoupledSolver(CoupledRK4Propagator(DT), tf=1.5, progress=False)
 
 
-def _run(estimator, solver=RK4, backend="Python", **fields):
+def _run(estimator, solver=RK4, backend="Python", *, save_to=None, **fields):
     adcs = ADCSSubsystem(
         N=2,
         sensors=[Gyroscope(np.zeros(3), Q, Q, 1.0, np.eye(3) * 1e-8, np.zeros(3))],
@@ -63,6 +71,8 @@ def _run(estimator, solver=RK4, backend="Python", **fields):
         backend=backend,
         resultsformat=ResultsFormat(**fields),
     )
+    if save_to is not None:
+        result.save(save_to)
     return result.satellites["sat_000"]
 
 
@@ -185,8 +195,9 @@ def test_constellation_allocates_independent_memory_for_each_spacecraft():
         assert np.isnan(run.estimated_rate[1::2]).all()
 
 
-def test_saved_satellite_keeps_initial_configuration_but_requires_the_user_law():
-    estimator = CustomEstimator.from_python(
+@pytest.mark.parametrize("build", BUILDERS)
+def test_saved_estimator_requires_reattachment(build, tmp_path):
+    estimator = build(
         _update,
         Q,
         ZERO,
@@ -195,8 +206,19 @@ def test_saved_satellite_keeps_initial_configuration_but_requires_the_user_law()
         state_size=1,
         record=("estimated_rate",),
     )
-    result = _run(estimator)
-    restored = result.to_satellite().adcs.estimator
+    path = tmp_path / "estimator.h5"
+    result = _run(estimator, save_to=path)
+    entry = result.satellite_config["estimator"]
+    if HAS_SATELLITE_JSON:
+        assert entry["requires_reattachment"] is True
+        assert "kernel" not in entry["config"]
+        run = GenADCS.RunConfig.from_result(path)
+        restored = run.satellites[0].adcs.estimator
+    else:
+        assert entry["type"] == "CustomEstimator"
+        assert "kernel" not in entry
+        saved = SimulationResult.load(path).satellites["sat_000"]
+        restored = saved.to_satellite().adcs.estimator
     assert isinstance(restored, CustomEstimator)
     for field in ("quaternion", "rate", "covariance", "params"):
         np.testing.assert_array_equal(
@@ -204,9 +226,16 @@ def test_saved_satellite_keeps_initial_configuration_but_requires_the_user_law()
         )
     assert restored.state_size == 1
     assert restored.record == estimator.record
-    with pytest.raises(ValueError, match="Reattach"):
-        _run(restored)
-    np.testing.assert_array_equal(_run(estimator).estimated_rate, result.estimated_rate)
+    if HAS_SATELLITE_JSON:
+        with pytest.raises(ValueError, match="Reattach"):
+            run.simulate()
+        run.satellites[0].adcs.estimator = estimator
+        replay = run.simulate().satellites["sat_000"]
+    else:
+        with pytest.raises(ValueError, match="Reattach"):
+            _run(restored)
+        replay = _run(estimator)
+    np.testing.assert_array_equal(replay.estimated_rate, result.estimated_rate)
 
 
 @pytest.mark.parametrize("build", BUILDERS)

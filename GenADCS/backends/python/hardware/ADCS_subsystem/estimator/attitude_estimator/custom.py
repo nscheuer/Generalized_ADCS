@@ -68,6 +68,11 @@ class CustomEstimator(AttitudeEstimator):
         )
     )
 
+    @staticmethod
+    @njit
+    def _detached_kernel(inputs, state, attitude, rate, covariance):
+        raise ValueError("Reattach the original CustomEstimator before replay")
+
     def __init__(
         self,
         kernel: EstimatorLaw,
@@ -153,6 +158,8 @@ def prepare_custom_estimator(estimator, flags: int) -> CustomEstimatorRuntime:
     if flags & 0x3F0:
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")
     kernel = estimator.kernel
+    if kernel is CustomEstimator._detached_kernel:
+        raise ValueError("Reattach the original CustomEstimator before replay")
     if not config.DISABLE_JIT:
         if _signature.args not in kernel.signatures:
             kernel.compile(_signature.args)

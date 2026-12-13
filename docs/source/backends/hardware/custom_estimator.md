@@ -107,11 +107,13 @@ order. Rows between sensor ticks contain NaNs. The simulator cannot derive
 filter-specific innovations, residuals, gains, NIS or NEES from these outputs
 and rejects requests for those diagnostics.
 
-Results keep the initial estimate, covariance, parameters and state size.
-User code and captured Python objects are excluded. After calling
-`satellite_result.to_satellite()`, assign the original estimator to
-`satellite.adcs.estimator` before another run. Otherwise the restored
-placeholder raises an error to prevent silent feedback from simulation truth.
+For both compiled and regular Python estimators, saved results keep the
+initial estimate, covariance, parameters, state size and `record` fields.
+They omit user code and captured Python objects. After calling
+`satellite_result.to_satellite()`, set
+`satellite.adcs.estimator = original_estimator` before another run.
+A missing law stops replay before integration when using the versioned
+satellite JSON format. Earlier builds raise at the first estimator update.
 
 ## Timing comparison
 
