@@ -28,11 +28,30 @@ fn rotate_about_z(vector: [f64; 3], angle: f64) -> [f64; 3] {
     ]
 }
 
-/// Geocentric radius of the WGS84 ellipsoid along an Earth-fixed unit vector.
-fn ellipsoid_radius(unit: [f64; 3]) -> f64 {
-    1.0 / ((unit[0] * unit[0] + unit[1] * unit[1]) / (WGS84_SEMI_MAJOR_M * WGS84_SEMI_MAJOR_M)
-        + unit[2] * unit[2] / (WGS84_SEMI_MINOR_M * WGS84_SEMI_MINOR_M))
-        .sqrt()
+/// Multiply by D = diag(1, 1, a²/b²) for the WGS84 quadric.
+fn wgs84_metric(v: [f64; 3]) -> [f64; 3] {
+    let ratio = WGS84_SEMI_MAJOR_M / WGS84_SEMI_MINOR_M;
+    [v[0], v[1], v[2] * (ratio * ratio)]
+}
+
+/// Radial WGS84 intercept and its two time derivatives in inertial axes.
+fn ground_kinematics(r: [f64; 3], v: [f64; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    // Project p = a r / sqrt(r.Dr). The radial Kepler acceleration cancels.
+    let dr = wgs84_metric(r);
+    let rr = vec_dot(r, dr);
+    let scale = WGS84_SEMI_MAJOR_M / rr.sqrt();
+    let alpha = vec_dot(v, dr) / rr;
+    let beta = vec_dot(v, wgs84_metric(v)) / rr;
+    let rate = vec_sub(v, vec_scale(r, alpha));
+    let acceleration = vec_sub(
+        vec_scale(r, 3.0 * alpha * alpha - beta),
+        vec_scale(v, 2.0 * alpha),
+    );
+    (
+        vec_scale(r, scale),
+        vec_scale(rate, scale),
+        vec_scale(acceleration, scale),
+    )
 }
 
 fn unit(vector: [f64; 3]) -> [f64; 3] {
@@ -77,7 +96,8 @@ fn fmc_line_of_sight(
     position: [f64; 3],
     velocity: [f64; 3],
     earth_angle: f64,
-    target_ecef: [f64; 3],
+    target_ground: [f64; 3],
+    height_m: f64,
     mu: f64,
     fmc_level: f64,
     offset_guess: f64,
@@ -89,23 +109,22 @@ fn fmc_line_of_sight(
         sin_elevation: 0.0,
         closest_offset: offset_guess,
     };
-    // 1. Closest approach to the target: Newton on d/ds |r(s) - T(s)|^2 = 0.
+    // 1. Newton on the squared chord between two WGS84 surface points.
     let mut offset = offset_guess;
     let mut converged = false;
     for _ in 0..NEWTON_ITERATIONS {
         let (closest_position, closest_velocity) =
             keplerian_step_native(position, velocity, mu, offset)?;
-        let target = rotate_about_z(target_ecef, earth_angle + EARTH_RATE * offset);
+        let target = rotate_about_z(target_ground, earth_angle + EARTH_RATE * offset);
         let target_velocity = [-EARTH_RATE * target[1], EARTH_RATE * target[0], 0.0];
         let target_acceleration = [
             -EARTH_RATE * target_velocity[1],
             EARTH_RATE * target_velocity[0],
             0.0,
         ];
-        let separation = vec_sub(closest_position, target);
-        let separation_rate = vec_sub(closest_velocity, target_velocity);
-        let radius = vec_norm(closest_position);
-        let acceleration = vec_scale(closest_position, -mu / (radius * radius * radius));
+        let (ground, rate, acceleration) = ground_kinematics(closest_position, closest_velocity);
+        let separation = vec_sub(ground, target);
+        let separation_rate = vec_sub(rate, target_velocity);
         let slope = vec_dot(separation_rate, separation_rate)
             + vec_dot(separation, vec_sub(acceleration, target_acceleration));
         if !(slope > 0.0) {
@@ -141,8 +160,7 @@ fn fmc_line_of_sight(
 
     // 3. Carry the target along the ground track by the rotation that takes the
     //    closest-approach sub-point to the slowed sub-point.
-    let target_radius = vec_norm(target_ecef);
-    let target_unit = vec_scale(target_ecef, 1.0 / target_radius);
+    let target_unit = unit(target_ground);
     let axis = vec_cross(sub_closest, sub_slowed);
     let cos_arc = vec_dot(sub_closest, sub_slowed);
     let aim_unit = unit(vec_add(
@@ -152,9 +170,11 @@ fn fmc_line_of_sight(
         ),
         vec_scale(axis, vec_dot(axis, target_unit) / (1.0 + cos_arc)),
     ));
-    // Keep the aim point at the target's height above the WGS84 ellipsoid.
-    let aim_radius = ellipsoid_radius(aim_unit) + target_radius - ellipsoid_radius(target_unit);
-    let aim = vec_scale(aim_unit, aim_radius);
+    // Add geodetic height along the local vertical at the new surface point.
+    let gradient = wgs84_metric(aim_unit);
+    let radius = WGS84_SEMI_MAJOR_M / vec_dot(aim_unit, gradient).sqrt();
+    let normal = unit(gradient);
+    let aim = vec_add(vec_scale(aim_unit, radius), vec_scale(normal, height_m));
 
     // 4. Line of sight, off-nadir angle and elevation at the aim point.
     let position_fixed = rotate_about_z(position, -earth_angle);
@@ -164,12 +184,7 @@ fn fmc_line_of_sight(
         return Ok(result);
     }
     result.cos_off_nadir = -vec_dot(relative, position_fixed) / (distance * vec_norm(position));
-    let normal = [
-        aim_unit[0] / (WGS84_SEMI_MAJOR_M * WGS84_SEMI_MAJOR_M),
-        aim_unit[1] / (WGS84_SEMI_MAJOR_M * WGS84_SEMI_MAJOR_M),
-        aim_unit[2] / (WGS84_SEMI_MINOR_M * WGS84_SEMI_MINOR_M),
-    ];
-    result.sin_elevation = -vec_dot(relative, normal) / (distance * vec_norm(normal));
+    result.sin_elevation = -vec_dot(relative, normal) / distance;
     result.direction = rotate_about_z(vec_scale(relative, 1.0 / distance), earth_angle);
     result.valid = true;
     Ok(result)
@@ -177,7 +192,7 @@ fn fmc_line_of_sight(
 
 /// Forward-motion compensation over a geodetic coordinate.
 ///
-/// With `t_c` the time of closest approach to the target, body +Z points at
+/// With `t_c` the closest WGS84 ground-track approach, body +Z points at
 /// the ground point that the target's along-track position had at the slowed
 /// time `tau = t_c + (t - t_c) / fmc_level`. The footprint follows the ground
 /// track at `1 / fmc_level` of the ground speed and crosses the target at
@@ -233,7 +248,9 @@ impl Goal for CoordinateFMCGoal {
         let v = gcrf_to_frame * velocity_gcrf;
         let position = [p[0], p[1], p[2]];
         let velocity = [v[0], v[1], v[2]];
-        let target = self.coordinate.target_ecef_m;
+        let target_ground =
+            CoordinateGoal::geodetic_to_ecef(self.coordinate.lat_deg, self.coordinate.lon_deg, 0.0);
+        let height_m = self.coordinate.alt_km * 1000.0;
 
         // Half-width of the central difference that gives the reference rate.
         let step = 0.25;
@@ -245,9 +262,19 @@ impl Goal for CoordinateFMCGoal {
         let mut z_axis = [0.0; 3];
         let mut z_plus = [0.0; 3];
         let mut z_minus = [0.0; 3];
-        // The pass needs the target above the spacecraft's horizon.
-        if vec_dot(position, target) >= vec_dot(target, target) {
-            let now = fmc_line_of_sight(position, velocity, 0.0, target, mu, self.fmc_level, 0.0)?;
+        // Use the WGS84 tangent plane at the specified target.
+        let up = wgs84_metric(target_ground);
+        if vec_dot(vec_sub(position, target_ground), up) >= height_m * vec_norm(up) {
+            let now = fmc_line_of_sight(
+                position,
+                velocity,
+                0.0,
+                target_ground,
+                height_m,
+                mu,
+                self.fmc_level,
+                0.0,
+            )?;
             if now.valid
                 && now.cos_off_nadir >= self.max_off_nadir_deg.to_radians().cos()
                 && now.sin_elevation >= MIN_SIN_ELEVATION
@@ -256,7 +283,8 @@ impl Goal for CoordinateFMCGoal {
                     plus_position,
                     plus_velocity,
                     EARTH_RATE * step,
-                    target,
+                    target_ground,
+                    height_m,
                     mu,
                     self.fmc_level,
                     now.closest_offset - step,
@@ -265,7 +293,8 @@ impl Goal for CoordinateFMCGoal {
                     minus_position,
                     minus_velocity,
                     -EARTH_RATE * step,
-                    target,
+                    target_ground,
+                    height_m,
                     mu,
                     self.fmc_level,
                     now.closest_offset + step,

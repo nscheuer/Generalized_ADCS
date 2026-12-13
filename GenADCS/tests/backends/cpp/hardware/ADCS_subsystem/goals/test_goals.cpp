@@ -436,6 +436,19 @@ void test_coordinate_fmc_goal() {
     }
   }
 
+  // At overflight a radial velocity changes slant range but the WGS84
+  // sub-point still crosses the target at this instant.
+  {
+    Eigen::VectorXd state = fmc_orbit_state(0.0);
+    state[10] = 0.01 * state.segment<3>(10).norm();
+    for (const double level : {1.0, 5.0}) {
+      const goals::CoordinateFMCGoal fmc(lat, lon, 0.0, level);
+      const auto result = fmc.reference(state, kFmcEpochJd, runtime);
+      CHECK((rot::quaternion_to_dcm(*result.first) - nadir_dcm(state)).norm() <
+            1e-9);
+    }
+  }
+
   // Level 4: the footprint is the sub-point of the slowed time t / 4, it moves
   // at a quarter of the ground speed, and it is on the target at t = 0.
   {

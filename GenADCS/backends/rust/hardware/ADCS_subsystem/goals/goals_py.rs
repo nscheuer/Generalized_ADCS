@@ -598,32 +598,30 @@ pub struct PyCoordinateFMCGoal {
     inner: NativeCoordinateFMCGoal,
 }
 
+fn fmc_number(value: &PyAny) -> PyResult<f64> {
+    if value.is_instance_of::<PyBool>()
+        || value.is_instance(value.py().import("numpy")?.getattr("bool_")?)?
+    {
+        return Err(PyValueError::new_err("FMC parameters cannot be booleans"));
+    }
+    value.extract::<f64>()
+}
+
 #[pymethods]
 impl PyCoordinateFMCGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=None, max_off_nadir_deg=45.0))]
+    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=1.0, max_off_nadir_deg=45.0))]
     fn new(
         lat: f64,
         lon: f64,
         alt: f64,
-        fmc_level: Option<&PyAny>,
-        max_off_nadir_deg: f64,
+        #[pyo3(from_py_with = "fmc_number")] fmc_level: f64,
+        #[pyo3(from_py_with = "fmc_number")] max_off_nadir_deg: f64,
     ) -> PyResult<(Self, PyGoal)> {
-        let level = match fmc_level {
-            None => 1.0,
-            Some(val) => {
-                if val.is_instance_of::<PyBool>() {
-                    return Err(PyValueError::new_err(
-                        "fmc_level must be a finite number of at least 1",
-                    ));
-                }
-                val.extract::<f64>().map_err(|_| {
-                    PyValueError::new_err("fmc_level must be a finite number of at least 1")
-                })?
-            }
-        };
-        let inner = NativeCoordinateFMCGoal::new(lat, lon, Some(alt), Some(level), Some(max_off_nadir_deg))
-            .map_err(PyValueError::new_err)?;
+        let inner = NativeCoordinateFMCGoal::new(
+            lat, lon, Some(alt), Some(fmc_level), Some(max_off_nadir_deg),
+        )
+        .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
     }
 

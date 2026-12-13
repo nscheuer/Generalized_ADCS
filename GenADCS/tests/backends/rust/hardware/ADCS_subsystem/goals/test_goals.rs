@@ -380,6 +380,16 @@ fn test_coordinate_fmc_goal() {
         assert!((dcm - fmc_nadir_dcm(t)).norm() < 1e-7);
     }
 
+    // Overflight still occurs at t = 0 when the satellite is climbing.
+    let mut state = fmc_orbit_state(0.0);
+    state[10] = 0.01 * state[11].hypot(state[12]);
+    for level in [1.0, 5.0] {
+        let fmc = CoordinateFMCGoal::new(lat, lon, None, Some(level), None).unwrap();
+        let (q, _) = fmc.reference(&state, FMC_EPOCH_JD, DEFAULT_MU).unwrap();
+        let dcm = inertial_to_body_matrix_native(q.unwrap());
+        assert!((dcm - fmc_nadir_dcm(0.0)).norm() < 1e-9);
+    }
+
     // Level 4: the footprint is the sub-point of the slowed time t / 4, it moves
     // at a quarter of the ground speed, and it is on the target at t = 0.
     let level = 4.0;

@@ -6,17 +6,20 @@ value comes from ``_fmc_geometry`` (a closed-form circular orbit, a uniformly
 rotating WGS84 Earth, ray and ellipsoid geometry), never from a goal or from
 another backend.
 
-The orbit is circular at 500 km, 51.6 deg inclination. Unless stated, the
+The default orbit is circular at 500 km, 51.6 deg inclination. Unless stated, the
 target is the ground point under the satellite at ``t = 0``, so closest
 approach is at ``t = 0``.
 """
 
+from importlib import import_module
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from GenADCS.backends.shared.simulationresult.satellite_configuration import _to_py_goal
+from GenADCS.backends.shared.plotting.plot import _extract_sm_metadata
+from GenADCS.backends.shared.simulationresult import SatelliteResult
+from GenADCS.backends.shared.simulationresult.satellite_configuration import from_satellite
 
 from . import _fmc_geometry as geo
 
@@ -90,17 +93,30 @@ def test_constructor_arguments(goals_api) -> None:
     assert goal.fmc_level == 2.5
     assert goal.max_off_nadir_deg == 30.0
 
-    # The satellite-configuration snapshot rebuilds the goal with both parameters.
-    rebuilt = _to_py_goal(goal)
-    assert type(rebuilt).__name__ == "CoordinateFMCGoal"
-    assert (rebuilt.fmc_level, rebuilt.max_off_nadir_deg) == (2.5, 30.0)
-
-    for level in (0.0, 0.99, -2.0, float("nan"), float("inf"), True):
+    for level in (0.0, 0.99, -2.0, float("nan"), float("inf"), True, np.bool_(True), None, "2"):
         with pytest.raises((ValueError, TypeError)):
             goals_api.CoordinateFMCGoal(10.0, 20.0, 0.0, level)
-    for angle in (0.0, -5.0, 90.0, 120.0, float("nan")):
-        with pytest.raises(ValueError):
+    for angle in (0.0, -5.0, 90.0, 120.0, float("nan"), True, np.bool_(True), None, "30"):
+        with pytest.raises((ValueError, TypeError)):
             goals_api.CoordinateFMCGoal(10.0, 20.0, 0.0, 2.0, angle)
+
+
+def test_saved_mode_preserves_fmc_parameters(goals_api) -> None:
+    """Read the recorded goal just as the mode timeline does."""
+    goal = goals_api.CoordinateFMCGoal(10.0, 20.0, 0.3, 2.5, 30.0)
+    hw = import_module(goals_api.__name__.split(".ADCS_subsystem")[0])
+    adcs = hw.ADCSSubsystem()
+    adcs.state_machine = hw.ADCSStateMachine(
+        initial="point",
+        modes=[hw.ADCSMode("point", goal=goal, controller=hw.NoController())],
+    )
+    satellite = hw.Satellite(hw.SatelliteGeometry(12.0, np.eye(3)), adcs)
+    result = SatelliteResult(np.array([0.0]), {}, from_satellite(satellite))
+    _, state_machine, *_ = _extract_sm_metadata(result)
+    rebuilt = state_machine.modes[0].goal
+    assert type(rebuilt).__name__ == "CoordinateFMCGoal"
+    assert (rebuilt.lat_deg, rebuilt.lon_deg, rebuilt.alt_km) == (10.0, 20.0, 0.3)
+    assert (rebuilt.fmc_level, rebuilt.max_off_nadir_deg) == (2.5, 30.0)
 
 
 @pytest.mark.parametrize("level", LEVELS)
@@ -197,6 +213,80 @@ def test_level_one_is_nadir_pointing(goals_api, earth_orientation) -> None:
         assert geo.rotation_angle(dcm, _nadir_dcm(t)) < 1e-7
         # Body +Y is opposite the orbit normal, so nadir pointing turns at -n about it.
         np.testing.assert_allclose(rate, [0.0, -geo.MEAN_MOTION, 0.0], atol=1e-9)
+
+
+@pytest.mark.parametrize("radial_fraction", (0.01, -0.001))
+@pytest.mark.parametrize("level", (1.0, 5.0))
+def test_eccentric_overflight_is_centred_on_ground_track(
+    goals_api, earth_orientation, radial_fraction, level
+) -> None:
+    """A climbing or descending satellite is overhead at t=0 despite range rate."""
+    from scipy.integrate import solve_ivp
+
+    radius = geo.ORBIT_RADIUS
+    initial = np.concatenate((
+        earth_orientation @ [radius, 0.0, 0.0],
+        np.sqrt(geo.MU / radius) * (earth_orientation @ [radial_fraction, 1.0, 0.0]),
+    ))
+
+    def rhs(_, y):
+        return np.concatenate((y[3:], -geo.MU * y[:3] / np.linalg.norm(y[:3])**3))
+
+    arc = solve_ivp(rhs, (0.0, 60.0), initial, method="DOP853", dense_output=True,
+                    rtol=1e-12, atol=1e-9)
+    assert arc.success
+
+    def orbit(t):
+        y = arc.sol(t)
+        return y[:3], y[3:]
+
+    goal = goals_api.CoordinateFMCGoal(0.0, 0.0, fmc_level=level)
+    for t in (0.0, 20.0, 60.0):
+        dcm, _ = _reference(goal, t, orbit)
+        to_fixed = geo.earth_fixed_to_inertial(t, earth_orientation).T
+        footprint = geo.ground_intersection(to_fixed @ orbit(t)[0], to_fixed @ dcm[2])
+        expected = geo.sub_point(t / level, earth_orientation, orbit)
+        assert np.linalg.norm(footprint - expected) < 0.1
+
+
+@pytest.mark.parametrize("phi_deg, visible", [(22.680492828, False), (67.11466074, True)])
+def test_target_horizon_uses_wgs84_local_vertical(
+    goals_api, earth_orientation, phi_deg, visible
+) -> None:
+    """On opposite sides of a polar pass the radial test errs in opposite ways."""
+    phi = np.deg2rad(phi_deg)
+    position = geo.ORBIT_RADIUS * np.array([np.cos(phi), 0.0, np.sin(phi)])
+    velocity = np.sqrt(geo.MU / geo.ORBIT_RADIUS) * np.array([-np.sin(phi), 0.0, np.cos(phi)])
+    target = geo.geodetic_to_earth_fixed(45.0, 0.0)
+    up = np.array([1.0, 0.0, 1.0]) / np.sqrt(2.0)
+    assert ((position - target) @ up > 0.0) == visible
+    assert ((position - target) @ target > 0.0) != visible
+
+    def orbit(_):
+        return earth_orientation @ position, earth_orientation @ velocity
+
+    goal = goals_api.CoordinateFMCGoal(45.0, 0.0, fmc_level=1.2)
+    dcm, _ = _reference(goal, 0.0, orbit)
+    off_nadir = geo.off_nadir_deg(orbit(0.0)[0], dcm[2])
+    if visible:
+        assert 30.0 < off_nadir < 45.0
+    else:
+        assert off_nadir < 1e-7
+
+
+def test_elevated_target_follows_local_vertical(goals_api, earth_orientation) -> None:
+    """Add geodetic altitude at the slowed sub-point in an inclined pass."""
+    lat, lon, _ = _on_track_target(earth_orientation)
+    height_km, level, t = 3.0, 2.0, 90.0
+    goal = goals_api.CoordinateFMCGoal(lat, lon, height_km, level)
+    dcm, _ = _reference(goal, t)
+    surface = geo.sub_point(t / level, earth_orientation)
+    phi, lam = np.deg2rad(geo.geodetic_of_surface_point(surface))
+    up = np.array([np.cos(phi) * np.cos(lam), np.cos(phi) * np.sin(lam), np.sin(phi)])
+    aim = surface + 1000.0 * height_km * up
+    position, _ = geo.circular_orbit(t)
+    expected = geo.unit(geo.earth_fixed_to_inertial(t, earth_orientation) @ aim - position)
+    assert np.linalg.norm(dcm[2] - expected) < 1e-7
 
 
 def test_large_level_approaches_staring_at_the_target(
@@ -307,12 +397,11 @@ def test_line_of_sight_never_leaves_the_earth(
         position, _ = geo.circular_orbit(t)
         rotation = geo.earth_fixed_to_inertial(t, earth_orientation)
         dcm, _ = _reference(goal, t)
-        target_inertial = rotation @ target
-        horizon_margin = position @ target_inertial - target_inertial @ target_inertial
+        target_elevation = geo.elevation_deg(rotation.T @ position, target)
         aim = geo.aim_point(t, level, target, 0.0, earth_orientation)
         elevation = geo.elevation_deg(rotation.T @ position, aim)
-        expected_in_pass = horizon_margin >= 0.0 and elevation >= 1.0
-        clear_of_edges = abs(elevation - 1.0) > 0.05 and abs(horizon_margin) > 1e9
+        expected_in_pass = target_elevation >= 0.0 and elevation >= 1.0
+        clear_of_edges = abs(elevation - 1.0) > 0.05 and abs(target_elevation) > 0.05
         if clear_of_edges and abs(t) > 1.0:
             assert _in_pass(dcm, t) == expected_in_pass
         footprint = _footprint(dcm, t, earth_orientation)

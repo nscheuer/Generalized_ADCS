@@ -76,11 +76,25 @@ def _rotate_about_z(vector, angle):
 
 
 @njit(cache=True)
-def _ellipsoid_radius(unit):
-    """Geocentric radius of the WGS84 ellipsoid along Earth-fixed ``unit``."""
-    return 1.0 / math.sqrt(
-        (unit[0] * unit[0] + unit[1] * unit[1]) / (_WGS84_A * _WGS84_A)
-        + unit[2] * unit[2] / (_WGS84_B * _WGS84_B)
+def _wgs84_metric(vector):
+    """Multiply by D = diag(1, 1, a²/b²) for the WGS84 quadric."""
+    return np.array([vector[0], vector[1], vector[2] * (_WGS84_A / _WGS84_B)**2])
+
+
+@njit(cache=True)
+def _ground_kinematics(r, v):
+    """Radial WGS84 intercept and its two time derivatives in inertial axes."""
+    # Project p = a r / sqrt(r.Dr). On a Kepler arc the acceleration is
+    # radial and cancels when differentiating this normalized direction.
+    dr = _wgs84_metric(r)
+    rr = np.dot(r, dr)
+    scale = _WGS84_A / math.sqrt(rr)
+    alpha = np.dot(v, dr) / rr
+    beta = np.dot(v, _wgs84_metric(v)) / rr
+    return (
+        scale * r,
+        scale * (v - alpha * r),
+        scale * ((3.0 * alpha * alpha - beta) * r - 2.0 * alpha * v),
     )
 
 
@@ -109,7 +123,7 @@ def _line_of_sight_dcm(position, velocity, z_axis):
 
 @njit(cache=True)
 def _fmc_line_of_sight(
-    position, velocity, earth_angle, target_ecef, mu, fmc_level, offset_guess
+    position, velocity, earth_angle, target_ground, height_m, mu, fmc_level, offset_guess
 ):
     """Forward-motion-compensation line of sight for one orbit state.
 
@@ -124,7 +138,7 @@ def _fmc_line_of_sight(
     spacecraft's elevation above the local horizontal at the aim point.
     """
     line_of_sight = np.zeros(3)
-    # 1. Closest approach to the target: Newton on d/ds |r(s) - T(s)|^2 = 0.
+    # 1. Newton on the squared chord between two WGS84 surface points.
     offset = offset_guess
     converged = False
     closest_position = position
@@ -132,17 +146,16 @@ def _fmc_line_of_sight(
         closest_position, closest_velocity = keplerian_step(
             position, velocity, mu, offset
         )
-        target = _rotate_about_z(target_ecef, earth_angle + _EARTH_RATE * offset)
+        target = _rotate_about_z(target_ground, earth_angle + _EARTH_RATE * offset)
         target_velocity = np.array(
             [-_EARTH_RATE * target[1], _EARTH_RATE * target[0], 0.0]
         )
         target_acceleration = np.array(
             [-_EARTH_RATE * target_velocity[1], _EARTH_RATE * target_velocity[0], 0.0]
         )
-        separation = closest_position - target
-        separation_rate = closest_velocity - target_velocity
-        radius = np.linalg.norm(closest_position)
-        acceleration = -mu * closest_position / radius**3
+        ground, rate, acceleration = _ground_kinematics(closest_position, closest_velocity)
+        separation = ground - target
+        separation_rate = rate - target_velocity
         slope = np.dot(separation_rate, separation_rate) + np.dot(
             separation, acceleration - target_acceleration
         )
@@ -175,8 +188,7 @@ def _fmc_line_of_sight(
 
     # 3. Carry the target along the ground track by the rotation that takes the
     #    closest-approach sub-point to the slowed sub-point.
-    target_radius = np.linalg.norm(target_ecef)
-    target_unit = target_ecef / target_radius
+    target_unit = target_ground / np.linalg.norm(target_ground)
     axis = np.cross(sub_closest, sub_slowed)
     cos_arc = np.dot(sub_closest, sub_slowed)
     aim_unit = (
@@ -185,11 +197,11 @@ def _fmc_line_of_sight(
         + axis * (np.dot(axis, target_unit) / (1.0 + cos_arc))
     )
     aim_unit /= np.linalg.norm(aim_unit)
-    # Keep the aim point at the target's height above the WGS84 ellipsoid.
-    aim_radius = (
-        _ellipsoid_radius(aim_unit) + target_radius - _ellipsoid_radius(target_unit)
-    )
-    aim = aim_radius * aim_unit
+    # Add geodetic height along the local vertical at the new surface point.
+    normal = _wgs84_metric(aim_unit)
+    radius = _WGS84_A / math.sqrt(np.dot(aim_unit, normal))
+    normal /= np.linalg.norm(normal)
+    aim = radius * aim_unit + height_m * normal
 
     # 4. Line of sight, off-nadir angle and elevation at the aim point.
     position_fixed = _rotate_about_z(position, -earth_angle)
@@ -199,14 +211,7 @@ def _fmc_line_of_sight(
     if distance == 0.0:
         return False, line_of_sight, 0.0, 0.0, offset
     cos_off_nadir = -np.dot(relative, position_fixed) / (distance * position_radius)
-    normal = np.array(
-        [
-            aim_unit[0] / (_WGS84_A * _WGS84_A),
-            aim_unit[1] / (_WGS84_A * _WGS84_A),
-            aim_unit[2] / (_WGS84_B * _WGS84_B),
-        ]
-    )
-    sin_elevation = -np.dot(relative, normal) / (distance * np.linalg.norm(normal))
+    sin_elevation = -np.dot(relative, normal) / distance
     line_of_sight = _rotate_about_z(relative / distance, earth_angle)
     return True, line_of_sight, cos_off_nadir, sin_elevation, offset
 
@@ -257,7 +262,7 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu):
 
 @njit(cache=True)
 def _coordinate_fmc_rate(
-    state, epoch_jd, target_ecef, mu, fmc_level, max_off_nadir_rad
+    state, epoch_jd, target_ground, mu, fmc_level, max_off_nadir_rad, height_m
 ):
     """Return attitude/rate for forward-motion compensation over a target.
 
@@ -286,10 +291,11 @@ def _coordinate_fmc_rate(
     z_axis = np.zeros(3)
     z_plus = np.zeros(3)
     z_minus = np.zeros(3)
-    # The pass needs the target above the spacecraft's horizon.
-    if np.dot(position, target_ecef) >= np.dot(target_ecef, target_ecef):
+    # Use the WGS84 tangent plane at the specified target.
+    up = _wgs84_metric(target_ground)
+    if np.dot(position - target_ground, up) >= height_m * np.linalg.norm(up):
         valid, z_axis, cos_off_nadir, sin_elevation, closest = _fmc_line_of_sight(
-            position, velocity, 0.0, target_ecef, mu, fmc_level, 0.0
+            position, velocity, 0.0, target_ground, height_m, mu, fmc_level, 0.0
         )
         if (
             valid
@@ -300,7 +306,8 @@ def _coordinate_fmc_rate(
                 plus_position,
                 plus_velocity,
                 _EARTH_RATE * step,
-                target_ecef,
+                target_ground,
+                height_m,
                 mu,
                 fmc_level,
                 closest - step,
@@ -309,7 +316,8 @@ def _coordinate_fmc_rate(
                 minus_position,
                 minus_velocity,
                 -_EARTH_RATE * step,
-                target_ecef,
+                target_ground,
+                height_m,
                 mu,
                 fmc_level,
                 closest + step,

@@ -128,24 +128,19 @@ def ground_intersection(origin, direction):
 
 
 def closest_approach_time(target, e0, orbit=circular_orbit, lo=-300.0, hi=300.0):
-    """Time [s] in ``[lo, hi]`` at which the range to the Earth-fixed target is least."""
+    """Minimize the squared chord from the WGS84 sub-point to the target."""
+    # A bounded search over actual positions avoids using the kernel derivatives.
+    from scipy.optimize import minimize_scalar
 
-    def range_rate(t):
-        position, velocity = orbit(t)
-        rotation = earth_fixed_to_inertial(t, e0)
-        target_inertial = rotation @ target
-        pole = e0[:, 2]
-        target_velocity = EARTH_RATE * np.cross(pole, target_inertial)
-        return (position - target_inertial) @ (velocity - target_velocity)
+    def distance_squared(t):
+        delta = sub_point(t, e0, orbit) - target
+        return delta @ delta
 
-    assert range_rate(lo) < 0.0 < range_rate(hi)
-    for _ in range(60):
-        mid = 0.5 * (lo + hi)
-        if range_rate(mid) < 0.0:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
+    result = minimize_scalar(
+        distance_squared, bounds=(lo, hi), method="bounded", options={"xatol": 1e-9}
+    )
+    assert result.success
+    return result.x
 
 
 def rotate(vector, start, end):

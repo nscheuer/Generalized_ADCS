@@ -89,9 +89,14 @@ bottom panel shows how fast each goal turns (``ResultsFormat(goal_rate=True)``).
 
 Other orbit-related goals include ``ZenithGoal`` (away from Earth),
 ``AlongTrackGoal``, ``CrossTrackGoal`` and ``VelocityGoal``. ``SunGoal``
-points at the Sun. ``CoordinateFMCGoal`` tilts the boresight from nadir by a
-fixed angle :math:`\arccos(1/n)` for forward-motion-compensation (FMC) level
-:math:`n`, in the horizontal direction of a ground coordinate. It adds no
-pitch rate, so the tilt stays fixed and does not slow the footprint. From level
-3 (70.5°) up, the tilt is larger than the angle to Earth's limb above about
-390 km altitude, so the boresight misses the Earth in a typical LEO orbit.
+points at the Sun.
+
+For imaging, ``CoordinateFMCGoal`` slows the camera footprint along the
+ground track. A level of 5 advances the footprint by one second of ground
+track for each five seconds of flight. The footprint crosses the target
+when the ground track comes closest to it. At level 1 an on-track surface
+target gives nadir pointing.
+
+The reference returns to nadir outside the pointing and visibility limits.
+The step at each boundary can require a substantial slew. Leave time for
+the spacecraft to settle before opening the shutter.

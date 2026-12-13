@@ -7,7 +7,7 @@ namespace omni::hardware::goals {
 
 /// Forward-motion compensation over a geodetic coordinate.
 ///
-/// With t_c the time of closest approach to the target, body +Z points at the
+/// With t_c the closest WGS84 ground-track approach, body +Z points at the
 /// ground point that the target's along-track position had at the slowed time
 /// tau = t_c + (t - t_c) / fmc_level. The footprint follows the ground track
 /// at 1 / fmc_level of the ground speed and crosses the target at t_c.

@@ -8,46 +8,39 @@ import numpy as np
 from .coordinate_goal import CoordinateGoal, _coordinate_fmc_rate
 from .goal import validate_reference_state
 
+__all__ = ["CoordinateFMCGoal", "coordinatefmcgoal"]
+
 
 class CoordinateFMCGoal(CoordinateGoal):
-    """Slow the boresight footprint to ``1 / fmc_level`` of the ground speed.
+    r"""Slow an imaging footprint along the ground track.
 
-    Let ``t_c`` be the time of closest approach to the target coordinate. At
-    time ``t`` body +Z points at the ground point that the target's
-    along-track position had at the slowed time
-    ``tau = t_c + (t - t_c) / fmc_level``: the footprint follows the
-    satellite's real ground track at ``1 / fmc_level`` of the ground speed and
-    crosses the target at ``t_c``. The point is fixed to the rotating Earth.
-    If the target lies off the ground track, the footprint runs parallel to
-    the track through the target.
+    Let :math:`t_c` minimize the chord between the spacecraft's radial
+    WGS84 sub-point and the target's surface coordinates during this pass.
+    At :math:`t`, the rotation carrying the sub-point from :math:`t_c` to
+    :math:`t_c+(t-t_c)/n` also carries the target to the aim point. The
+    target altitude is applied along the local ellipsoid normal. A two-body
+    Kepler step supplies the orbit at both times.
 
-    ``fmc_level=1`` is nadir pointing when the target is on the ground track
-    (otherwise nadir plus the constant cross-track offset of the target).
-    Large levels approach :class:`CoordinateGoal` on the target. Body +X
-    follows the velocity projected normal to the line of sight, as in
-    :class:`CoordinateGoal`.
+    Level 1 tracks nadir for an on-track surface target. Large levels
+    approach a fixed coordinate stare. Body +Z points at the aim point
+    and +X follows velocity projected normal to the line of sight.
 
-    The pass window is the interval in which the target is above the
-    satellite's horizon, the line of sight is within ``max_off_nadir_deg`` of
-    nadir, and the satellite is at least 1 degree above the horizon as seen
-    from the aim point. Outside the window the goal returns nadir pointing
-    (body +Z to the Earth's centre, with the matching rate), so the reference
-    steps at the window edges.
+    The spacecraft must be above the target's local horizon and at least
+    one degree above the aim point's horizon. Outside this window or beyond
+    the off-nadir limit, the reference steps back to nadir with its
+    corresponding rate.
 
-    The orbit at ``t_c`` and ``tau`` comes from a two-body Kepler step of the
-    current position and velocity, so the goal needs no stored pass time.
+    :param lat: WGS84 geodetic latitude in degrees.
+    :type lat: float
+    :param lon: Longitude in degrees.
+    :type lon: float
+    :param alt: Geodetic altitude in kilometres.
+    :type alt: float
+    :param fmc_level: Ground-track time reduction factor :math:`n`, at least 1.
+    :type fmc_level: float
+    :param max_off_nadir_deg: Angle limit in degrees, strictly between 0 and 90.
+    :type max_off_nadir_deg: float
 
-    Parameters
-    ----------
-    lat, lon : float
-        WGS84 geodetic latitude and longitude of the target in degrees.
-    alt : float
-        Target altitude above the WGS84 ellipsoid in kilometers.
-    fmc_level : float
-        Ground-speed reduction factor, finite and at least 1.
-    max_off_nadir_deg : float
-        Largest off-nadir angle of the line of sight inside the pass window,
-        in degrees, greater than 0 and less than 90. Default 45.
     """
 
     kernel = staticmethod(_coordinate_fmc_rate)
@@ -92,10 +85,11 @@ class CoordinateFMCGoal(CoordinateGoal):
         return self.kernel(
             state,
             epoch,
-            self.target_ecef_m,
+            self._geodetic_to_ecef(self.lat_deg, self.lon_deg, 0.0),
             runtime.mu,
             self.fmc_level,
             math.radians(self.max_off_nadir_deg),
+            self.alt_km * 1000.0,
         )
 
 

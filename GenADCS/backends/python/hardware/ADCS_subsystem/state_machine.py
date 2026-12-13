@@ -98,9 +98,10 @@ class GoalTable:
             label = "SunGoal"
         elif isinstance(goal, CoordinateFMCGoal):
             kind = GOAL_COORDINATE_FMC
-            p[0:3] = goal.target_ecef_m
+            p[0:3] = goal._geodetic_to_ecef(goal.lat_deg, goal.lon_deg, 0.0)
             p[3] = float(goal.fmc_level)
             p[4] = math.radians(goal.max_off_nadir_deg)
+            p[5] = goal.alt_km * 1000.0
             label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level:g})"
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
@@ -516,6 +517,7 @@ def evaluate_goal(
             runtime.mu,
             goal_params[goal_idx, 3],
             goal_params[goal_idx, 4],
+            goal_params[goal_idx, 5],
         )
     if kind == GOAL_QUATERNION:
         return goal_params[goal_idx, :4].copy(), nan_w

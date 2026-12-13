@@ -288,19 +288,20 @@ void bind_goals(py::module_ &module) {
              std::shared_ptr<goals::CoordinateFMCGoal>>(module,
                                                         "CoordinateFMCGoal")
       .def(py::init([](double lat, double lon, double alt,
-                       py::object fmc_level, double max_off_nadir_deg) {
-             const char *message =
-                 "fmc_level must be a finite number of at least 1";
-             if (PyBool_Check(fmc_level.ptr()) != 0) {
-               throw std::invalid_argument(message);
-             }
-             const double level = PyFloat_AsDouble(fmc_level.ptr());
-             if (PyErr_Occurred() != nullptr) {
-               PyErr_Clear();
-               throw std::invalid_argument(message);
-             }
-             return goals::CoordinateFMCGoal(lat, lon, alt, level,
-                                             max_off_nadir_deg);
+                       py::object fmc_level, py::object max_off_nadir_deg) {
+             const auto number = [](const py::handle &value) {
+               if (PyBool_Check(value.ptr()) ||
+                   py::isinstance(value, py::module_::import("numpy").attr("bool_"))) {
+                 throw std::invalid_argument("FMC parameters cannot be booleans");
+               }
+               const double result = PyFloat_AsDouble(value.ptr());
+               if (PyErr_Occurred()) {
+                 throw py::error_already_set();
+               }
+               return result;
+             };
+             return goals::CoordinateFMCGoal(
+                 lat, lon, alt, number(fmc_level), number(max_off_nadir_deg));
            }),
            py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
            py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0)
