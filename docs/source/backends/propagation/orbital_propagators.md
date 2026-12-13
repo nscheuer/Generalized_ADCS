@@ -19,9 +19,15 @@ constants and the improved operation mode. Element sets with a period of
 225 minutes or more use the deep-space SDP4 terms (lunar-solar periodics and
 the 12 h and 24 h resonances).
 
-- **Time.** SGP4 is evaluated at the absolute time of every step and of the
-  RK4 mid stage, $t_\text{since} = (\mathrm{JD}_\text{UTC} - \mathrm{JD}_\text{epoch})\cdot 1440$
-  minutes, so no error accumulates between steps.
+- **Time.** At each step and RK4 midpoint, SGP4 uses the elapsed seconds $t$
+  and the initial UTC Julian date separately,
+  $t_\text{since} = (\mathrm{JD}_0 - \mathrm{JD}_\text{epoch})\cdot 1440 + t/60$
+  minutes. `step()` uses the full `dt` for propagation, but the frame rotation
+  and the returned `julian_date` use a single floating-point date. Near modern
+  epochs adjacent dates are about 40 microseconds apart, so a 10-microsecond
+  step can change the position while leaving the date unchanged. For a sequence
+  of samples use `integrate()` or `simulate()` to avoid accumulating date
+  rounding across calls to `step()`.
 - **Frame.** SGP4 returns TEME. Position and velocity are rotated to GCRF with
   the package's IAU-76/80 model at TT (`teme_to_gcrf_matrix`). TEME is
   quasi-inertial, so velocity needs no transport term. This agrees with

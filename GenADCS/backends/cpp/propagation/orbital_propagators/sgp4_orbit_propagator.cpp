@@ -795,7 +795,9 @@ Eigen::VectorXd SGP4OrbitPropagator::step(const Eigen::VectorXd &state,
     throw std::invalid_argument("packed state must contain at least 13 values");
   Eigen::VectorXd out = state;
   Eigen::Vector3d r, v;
-  throw_if_sgp4_error(sgp4_gcrf(record_, julian_date + dt_ / 86400.0, r, v));
+  const double offset = (julian_date - record_.elements.epoch_jd) * 1440.0;
+  throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + dt_ / 60.0,
+                                       julian_date + dt_ / 86400.0, r, v));
   out.segment<3>(7) = r;
   out.segment<3>(10) = v;
   return out;

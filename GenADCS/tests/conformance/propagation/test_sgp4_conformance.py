@@ -187,6 +187,32 @@ def test_sgp4_error_mid_run_raises(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+@pytest.mark.parametrize("dt, displacement_m", [(1e-5, 0.074658118), (0.1, 746.581094392)])
+def test_standalone_step_keeps_elapsed_seconds(
+    backend: str, dt: float, displacement_m: float
+) -> None:
+    from importlib import import_module
+
+    cls = import_module(f"GenADCS.backends.{backend}.propagation").SGP4OrbitalPropagator
+    state, _ = _setup()
+    if backend == "rust":
+        from GenADCS.backends.rust.state import State as RustState
+
+        state = RustState.from_python(state)
+    env, dynamics = Environment(), DynamicsConfig()
+    prop = cls(dt, (LINE1, LINE2))
+    stepped = prop.step(state, env, dynamics).orbit
+    _, rows = prop.integrate(state, env, dynamics, dt)
+    assert stepped.julian_date == EPOCH + dt / 86400.0
+    # TEME displacement from sgp4 2.27 Satrec.sgp4_tsince at 0 and dt/60
+    # minutes. Allow 0.1 mm for rotation of the frame during the step.
+    distance = np.linalg.norm(stepped.position - rows[0, 7:10])
+    assert distance == pytest.approx(displacement_m, rel=0, abs=1e-4)
+    np.testing.assert_allclose(stepped.position, rows[-1, 7:10], rtol=0, atol=1e-6)
+    np.testing.assert_allclose(stepped.velocity, rows[-1, 10:13], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
 def test_standalone_integrate_and_step_apply_the_force_rule(backend: str) -> None:
     from importlib import import_module
 

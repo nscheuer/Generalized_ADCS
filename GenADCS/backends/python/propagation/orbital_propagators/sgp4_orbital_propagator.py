@@ -97,8 +97,11 @@ def _check_standalone_dynamics(dynamics: DynamicsConfig) -> bool:
 class SGP4OrbitalPropagator:
     r"""SGP4/SDP4 orbital propagator from a two-line element set (TLE).
 
-    SGP4 is evaluated at the absolute time of every step, so no error
-    accumulates between steps.  Positions and velocities are GCRF metres and
+    For a sequence of samples use ``integrate`` or ``simulate`` to keep
+    elapsed seconds separate from the initial Julian date. Chaining ``step``
+    calls accumulates rounding in the returned Julian dates.
+
+    Positions and velocities are GCRF metres and
     metres per second; SGP4's TEME output is rotated with the package's
     IAU-76/80 frame model.  SGP4 includes its own WGS-72 :math:`J_2`-:math:`J_4`
     gravity and B* drag, so it runs only in the split :class:`Solver`, and
@@ -299,9 +302,11 @@ class SGP4OrbitalPropagator:
             self._bind_standalone(state.orbit, dynamics)
         record = self._record
         assert record is not None
-        jd = state.orbit.julian_date + self.dt / 86400.0
+        initial_jd = state.orbit.julian_date
+        jd = initial_jd + self.dt / 86400.0
+        offset = (initial_jd - record[EPOCH_JD]) * 1440.0
         code, position, velocity = sgp4_gcrf_tsince(
-            record, (jd - record[EPOCH_JD]) * 1440.0, jd
+            record, offset + self.dt / 60.0, jd
         )
         if code:
             raise ValueError(error_message(code))
