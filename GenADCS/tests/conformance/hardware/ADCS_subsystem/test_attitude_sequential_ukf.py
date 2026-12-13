@@ -324,6 +324,9 @@ def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov(adcs_api: An
         sensors = [fss, fes]
         extra = {}
 
+    # The pinned values below are for alpha = 1, beta = 2, kappa = 0 (the weights of
+    # the numpy filter that produced them), so the tuning is passed explicitly.
+    extra.update(alpha=1.0, beta=2.0, kappa=0.0)
     q1, w1, p1 = step_fn(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, sensors, **extra)
     np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
     np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
@@ -351,7 +354,7 @@ def test_ukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov(adcs_api: An
     q_nan, _, p_nan = step_fn(
         WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, np.full(4, np.nan), sensors, **extra
     )
-    q_pred, _, p_pred = predict_fn(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0)
+    q_pred, _, p_pred = predict_fn(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, 1.0, 2.0, 0.0)
     np.testing.assert_allclose(q_nan, q_pred, atol=1e-13)
     np.testing.assert_allclose(p_nan, p_pred, atol=1e-13)
 

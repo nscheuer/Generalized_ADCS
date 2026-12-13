@@ -43,6 +43,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 FILTERS = ("batched_ukf", "augmented_ukf", "augmented_srukf")
 PSD = np.eye(3) * 1e-8
+# The numpy reference below uses alpha = 1, beta = 2, kappa = 0, so the filters are
+# run with that tuning (their default is kappa = 3 - n).
+REFERENCE_TUNING = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
 
 # --------------------------------------------------------------------------
 # Independent numpy model: quaternions, angle model and unscented update.
@@ -298,7 +301,7 @@ def _make_step(adcs_api: Any, filter_name: str, noiseless_fine: bool = False) ->
             ).batched_ukf_step
 
         def step(q: Any, w: Any, p: Any, dt: float, readings: Any) -> Any:
-            return kernel(q, w, p, PSD, dt, readings, step_sensors, **kwargs)
+            return kernel(q, w, p, PSD, dt, readings, step_sensors, **kwargs, **REFERENCE_TUNING)
 
         return step
 
@@ -318,6 +321,7 @@ def _make_step(adcs_api: Any, filter_name: str, noiseless_fine: bool = False) ->
         q1, w1, _, p1 = kernel(
             q, w, aug_state, p, PSD, aug_psd, aug_meta, bias_map, inertia,
             np.zeros(3), np.zeros(3), dt, readings, step_sensors, **kwargs,
+            **REFERENCE_TUNING,
         )
         return q1, w1, p1
 

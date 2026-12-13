@@ -253,6 +253,11 @@ def _config(sensors, fov, enabled):
     )
 
 
+# ``reference_update`` uses alpha = 1, beta = 2, kappa = 0, so the filters are run with
+# that tuning (their default is kappa = 3 - n).
+REFERENCE_TUNING = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
+
+
 def _native(backend: str) -> Any:
     base = f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator.attitude_estimator"
     return import_module(f"{base}._attitude_estimator" if backend == "cpp" else base)
@@ -277,7 +282,7 @@ def package_step(backend: str, kind: str, sensors=ONE_EARTH, fov=FOV, enabled=No
             lit = np.array([[1.0 if sun_lit else 0.0, 0.0, 0.0]])
             return kernel(
                 q, w, p, psd, dt, z, config, references=np.vstack((references, lit)),
-                no_reading_update=on, sun_lit=sun_lit,
+                no_reading_update=on, sun_lit=sun_lit, **REFERENCE_TUNING,
             )
     elif backend == "rust":
         kernel = getattr(_native(backend), f"{kind}_step")
@@ -285,7 +290,7 @@ def package_step(backend: str, kind: str, sensors=ONE_EARTH, fov=FOV, enabled=No
         def raw(q, w, p, dt, z, references, on, sun_lit):
             return kernel(
                 q, w, p, psd, dt, z, config, references,
-                no_reading_update=on, sun_lit=sun_lit,
+                no_reading_update=on, sun_lit=sun_lit, **REFERENCE_TUNING,
             )
     else:
         native = _native(backend)
@@ -307,7 +312,8 @@ def package_step(backend: str, kind: str, sensors=ONE_EARTH, fov=FOV, enabled=No
                 if item.code in (1, 4, 5):
                     item.reference = references[{1: 0, 4: 1, 5: 2}[item.code]]
             return kernel(
-                q, w, p, psd, dt, z, devices, no_reading_update=on, sun_lit=sun_lit
+                q, w, p, psd, dt, z, devices, no_reading_update=on, sun_lit=sun_lit,
+                **REFERENCE_TUNING,
             )
 
     def step(q, w, p, dt, z, references, on=True, sun_lit=True):

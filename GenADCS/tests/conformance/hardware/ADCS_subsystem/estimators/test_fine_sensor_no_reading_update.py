@@ -1,4 +1,4 @@
-"""Independent V&V of the no-reading update for the fine Sun and fine Earth sensors.
+"""Independent check of the no-reading update for the fine Sun and fine Earth sensors.
 
 A fine sensor returns no reading while its target is outside the field of view
 (FOV): both angles ``atan2(x, z)`` and ``atan2(y, z)`` of the target in the
