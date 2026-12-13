@@ -82,6 +82,28 @@ def test_orbital_state_from_tle_and_to_tle(backend: str) -> None:
         orbit.to_tle(classification="X")
 
 
+def test_cpp_state_roundtrip_preserves_sgp4_step_time() -> None:
+    from GenADCS import AttitudeState, DynamicsConfig, Environment, OrbitalState, State
+    from GenADCS.backends.cpp.propagation import SGP4OrbitalPropagator
+    from GenADCS.backends.cpp.state import State as CppState
+
+    start = State(
+        AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        OrbitalState.from_tle(LINE1, LINE2),
+    )
+    env, dynamics = Environment(), DynamicsConfig()
+    prop = SGP4OrbitalPropagator(1e-5, (LINE1, LINE2))
+    first = prop.step(start, env, dynamics)
+    native = CppState.from_python(first)
+    for state in (native, native.to_python()):
+        second = prop.step(state, env, dynamics)
+        # Both 10 us steps fit within the same rounded Julian date. The TEME
+        # displacement is from sgp4 2.27 Satrec.sgp4_tsince at 0 and 20 us.
+        assert second.orbit.julian_date == start.orbit.julian_date
+        distance = np.linalg.norm(second.orbit.position - start.orbit.position)
+        assert distance == pytest.approx(0.161471671, rel=0, abs=1e-6)
+
+
 def test_wrapper_contract(backend: str) -> None:
     module = import_module(WRAPPER[backend])
     with pytest.raises(ValueError, match="dt"):

@@ -36,6 +36,8 @@ struct OrbitalState {
   std::shared_ptr<const EphemerisProvider> body_positions_ephemeris;
   /// Optional classical Keplerian orbital elements.
   std::optional<KeplerianElements> keplerian_elements;
+  /// Standalone SGP4's rounded UTC Julian date and signed remainder in seconds.
+  std::optional<std::pair<double, double>> sgp4_epoch;
 
   /// Construct an OrbitalState from optional Cartesian vectors, epoch, Keplerian elements, and ephemeris.
   OrbitalState(

@@ -72,6 +72,7 @@ void bind_orbital_state(py::module_ &m) {
                                return to_array(s.cartesian_velocity());
                              })
       .def_readwrite("julian_date", &OrbitalState::julian_date)
+      .def_readwrite("_sgp4_epoch", &OrbitalState::sgp4_epoch)
       .def_property(
           "ephemeris",
           [](const OrbitalState &s) { return ephemeris_object(s.ephemeris); },
