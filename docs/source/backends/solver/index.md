@@ -19,6 +19,21 @@ A simulation can be configured in one of two mutually exclusive modes:
 
 For a walkthrough with a runnable comparison, see {doc}`/learning_genadcs/solvers_and_propagators`.
 
+## Timing and recorded samples
+
+Schedules use elapsed seconds from the start of the run. If a command falls
+between two ticks, it takes effect on the next tick of its state machine.
+For example, with a 0.1 s step and a state machine running every step, a
+command at 0.3 s fires on step 3. A command at 0.3001 s waits until step 4.
+
+The solvers use integer step numbers to schedule measurements and output.
+They allow a relative difference of four times binary64 machine epsilon
+when checking whether an elapsed time is on the grid. This keeps a decimal
+endpoint such as 0.6 s on the sixth 0.1 s step. A run ending at
+0.5999999999999 s still integrates the partial step, but it does not
+produce a sixth sensor tick. With `ResultsFormat(N=3)`, the first run
+records rows at 0, 0.3 and 0.6 s and the shorter run records only 0 and 0.3 s.
+
 ```{toctree}
 :maxdepth: 1
 

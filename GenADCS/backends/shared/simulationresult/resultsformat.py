@@ -1,6 +1,7 @@
 """Select recorded fields and full-dt sampling interval for a simulation."""
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +30,9 @@ class ResultsFormat:
     aerodynamic_torque: bool = False
     solar_radiation_torque: bool = False
     magnetic_torque: bool = False
+    disturbance_torque: bool = False
+    body_fixed_force: bool = False
+    body_fixed_torque: bool = False
     total_force: bool = False
     total_torque: bool = False
     gyroscope_clean: bool = False
@@ -57,6 +61,9 @@ class ResultsFormat:
     estimated_inertia: bool = False
     estimated_residual_dipole: bool = False
     estimated_external_torque: bool = False
+    estimated_position: bool = False
+    estimated_velocity: bool = False
+    estimated_orbit_covariance: bool = False
     measurement_innovation: bool = False
     measurement_innovation_covariance: bool = False
     normalized_innovation_squared: bool = False
@@ -82,3 +89,11 @@ class ResultsFormat:
         for name in (field.name for field in fields(self) if field.name != "N"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a bool")
+
+
+def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFormat:
+    """Add only this member's orbit-estimator requests to the common fields."""
+    estimator = getattr(getattr(satellite, "adcs", None), "orbit_estimator", None)
+    if estimator is None or not estimator.record:
+        return resultsformat
+    return replace(resultsformat, **{name: True for name in estimator.record})

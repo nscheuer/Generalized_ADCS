@@ -1,6 +1,7 @@
 #include "sensor_sampling.hpp"
 #include "../../environment/gravity/j_gravity_model.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include "../../helpers/math/time/time_grid.hpp"
 #include "../../helpers/random/philox.hpp"
 #include <cmath>
 #include <limits>
@@ -100,7 +101,7 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
       sun_dir = array(sun_vec / sun_norm);
     }
     visible = std::get<0>(omni::environment::eclipse_state(
-                  y.segment<3>(7), sp, r.radius, 696340000.)) > 0;
+                  y.segment<3>(7), sp, r.radius, omni::environment::kSunRadiusM)) > 0;
   }
   if (counts[1]) {
     field =
@@ -188,7 +189,7 @@ SampleRows sample_sensors(const Vector &times, const Eigen::MatrixXd &states,
   auto result = sampler.allocate(times.size());
   for (Eigen::Index row = 0; row < times.size(); ++row) {
     const double tick = std::round(times[row] / interval);
-    if (std::abs(times[row] / interval - tick) > 1e-9) continue;
+    if (!matches_tick(times[row], tick, interval)) continue;
     sampler.sample(states.row(row).transpose(), times[row],
                    static_cast<std::uint64_t>(tick), result, row);
   }

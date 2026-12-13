@@ -129,6 +129,10 @@ class DE421(EphemerisModel):
     Position and velocity methods return Earth-centered vectors in km and
     km/s. The bundled SPK type 2/3 Chebyshev coefficients are evaluated by
     Numba kernels; the implementation does not depend on Skyfield.
+
+    Parsed kernels are cached by resolved path (``_load_spk``), and pickling
+    round-trips through the path, so multiprocessing workers reconstruct a
+    ``DE421`` that shares one parsed array set instead of reparsing.
     """
 
     DATA_FILENAME = "de421.bsp"
@@ -139,7 +143,11 @@ class DE421(EphemerisModel):
             if filepath is not None
             else self._packaged_ephemeris_path()
         )
-        super().__init__(*_load_spk(str(path)))
+        self._path = str(path)
+        super().__init__(*_load_spk(self._path))
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return (DE421, (self._path,))
 
     @staticmethod
     def _packaged_ephemeris_path() -> Path:

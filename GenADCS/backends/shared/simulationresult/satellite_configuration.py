@@ -2,6 +2,7 @@
 
 import base64
 import pickle
+from dataclasses import replace
 
 import numpy as np
 
@@ -44,6 +45,29 @@ def _to_py_goal(goal):
     if name == "AngularRateGoal":
         return py_goals.AngularRateGoal(goal.rate)
     return py_goals.NoGoal()
+
+
+def _adcs_mode_metadata(adcs_sm, backend):
+    """Retain modes for plots and the viewer without serializing user code."""
+    if backend != "Python":
+        return _to_py_adcs_sm(adcs_sm)
+
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
+        CustomController,
+        NoController,
+    )
+
+    # Local functions and their captured resources need not be pickleable.
+    # Only change the metadata copy, never the user's live controllers.
+    if not any(isinstance(m.controller, CustomController) for m in adcs_sm.modes):
+        return adcs_sm
+    modes = [
+        replace(mode, controller=NoController())
+        if isinstance(mode.controller, CustomController)
+        else mode
+        for mode in adcs_sm.modes
+    ]
+    return replace(adcs_sm, modes=modes)
 
 
 def _to_py_adcs_sm(adcs_sm):
@@ -90,11 +114,70 @@ def _to_py_obc_mode(m):
     )
 
 
+_THRESHOLD_TRIGGERS = (
+    "RateBelow", "RateAbove", "ACEBelow", "ACEAbove", "WheelAbove", "WheelBelow",
+    "CovarianceAbove", "CovarianceBelow", "RateErrorBelow", "RateErrorAbove",
+)
+
+
+def _to_py_trigger(trig):
+    """Rebuild one OBC trigger (of any backend) as the Python class of the same name."""
+    from GenADCS.backends.python.hardware.OBC_subsystem import state_machine as py_sm
+
+    tname = type(trig).__name__
+    if tname == "Telecommand":
+        return py_sm.Telecommand(
+            trig.command,
+            _to_py_goal(getattr(trig, "goal", None)),
+            dict(trig.sensors) if getattr(trig, "sensors", None) else None,
+            dict(trig.actuators) if getattr(trig, "actuators", None) else None,
+        )
+    if tname == "InFOV":
+        return py_sm.InFOV(
+            trig.lat, trig.lon, trig.alt, trig.max_off_nadir_deg,
+            trig.negate, _to_py_goal(getattr(trig, "goal", None)),
+        )
+    if tname == "Completion":
+        return py_sm.Completion()
+    if tname == "After":
+        return py_sm.After(trig.duration)
+    if tname == "FDIRTriggered":
+        return py_sm.FDIRTriggered(getattr(trig, "monitor", None))
+    if tname in ("And", "Or"):
+        return getattr(py_sm, tname)(tuple(_to_py_trigger(t) for t in trig.triggers))
+    if tname == "Not":
+        return py_sm.Not(_to_py_trigger(trig.trigger))
+    if tname in _THRESHOLD_TRIGGERS:
+        return getattr(py_sm, tname)(float(trig.threshold))
+    if tname in ("InEclipse", "EstimatorValid"):
+        return getattr(py_sm, tname)(bool(trig.negate))
+    if tname == "HoldFor":
+        return py_sm.HoldFor(_to_py_trigger(trig.trigger), float(trig.duration))
+    if tname == "MissionTimeAfter":
+        return py_sm.MissionTimeAfter(float(trig.time_s))
+    if tname == "GroundStationElevationAbove":
+        return py_sm.GroundStationElevationAbove(
+            trig.lat, trig.lon, trig.alt, trig.min_el_deg, trig.negate,
+        )
+    if tname == "SunAngleBelow":
+        return py_sm.SunAngleBelow(tuple(float(x) for x in trig.boresight), float(trig.max_deg))
+    if tname == "SunAngleAbove":
+        return py_sm.SunAngleAbove(tuple(float(x) for x in trig.boresight), float(trig.min_deg))
+    if tname in ("AltitudeBelow", "AltitudeAbove"):
+        return getattr(py_sm, tname)(float(trig.alt_m))
+    if tname in ("WheelSaturationBelow", "WheelSaturationAbove"):
+        return getattr(py_sm, tname)(float(trig.fraction))
+    raise TypeError(f"cannot record OBC trigger {tname!r} in the satellite configuration")
+
+
 def _to_py_obc(obc):
-    from GenADCS.backends.python.hardware.OBC_subsystem.fdir import AngularRateMonitor, FDIR
+    from GenADCS.backends.python.hardware.OBC_subsystem.fdir import (
+        ACEMonitor, AngularRateMonitor, CovarianceMonitor, FDIR,
+        WheelSaturationMonitor,
+    )
     from GenADCS.backends.python.hardware.OBC_subsystem.obc_subsystem import OBCSubsystem
     from GenADCS.backends.python.hardware.OBC_subsystem.state_machine import (
-        After, Completion, FDIRTriggered, InFOV, StateMachine, Telecommand, Transition,
+        StateMachine, Transition,
     )
 
     def _conv_tl(raw_tl):
@@ -110,31 +193,12 @@ def _to_py_obc(obc):
     py_sm = None
     if sm is not None:
         modes = [_to_py_obc_mode(m) for m in sm.modes]
-        transitions = []
-        for tr in sm.transitions:
-            trig = tr.trigger
-            tname = type(trig).__name__
-            if tname == "Telecommand":
-                py_trig = Telecommand(
-                    trig.command,
-                    _to_py_goal(getattr(trig, "goal", None)),
-                    dict(trig.sensors) if getattr(trig, "sensors", None) else None,
-                    dict(trig.actuators) if getattr(trig, "actuators", None) else None,
-                )
-            elif tname == "InFOV":
-                py_trig = InFOV(
-                    trig.lat, trig.lon, trig.alt, trig.max_off_nadir_deg,
-                    trig.negate, _to_py_goal(getattr(trig, "goal", None)),
-                )
-            elif tname == "Completion":
-                py_trig = Completion()
-            elif tname == "After":
-                py_trig = After(trig.duration)
-            elif tname == "FDIRTriggered":
-                py_trig = FDIRTriggered(getattr(trig, "monitor", None))
-            else:
-                continue
-            transitions.append(Transition(tr.source, tr.target, py_trig, tr.priority))
+        # Every trigger kind is recorded (condition transitions included), so
+        # to_satellite() rebuilds the machine that ran.
+        transitions = [
+            Transition(tr.source, tr.target, _to_py_trigger(tr.trigger), tr.priority)
+            for tr in sm.transitions
+        ]
         py_sm = StateMachine(
             initial=sm.initial, modes=modes, transitions=transitions,
             timeline=_conv_tl(getattr(sm, "timeline", None)),
@@ -143,10 +207,28 @@ def _to_py_obc(obc):
     fdir = getattr(obc, "fdir", None)
     py_fdir = None
     if fdir is not None:
-        mons = [
-            AngularRateMonitor(m.max_rate, m.name, getattr(m, "target_mode", None))
-            for m in fdir.monitors
-        ]
+        mons = []
+        for m in fdir.monitors:
+            mname = type(m).__name__
+            target = getattr(m, "target_mode", None)
+            if mname == "AngularRateMonitor":
+                mons.append(AngularRateMonitor(m.max_rate, m.name, target))
+            elif mname == "WheelSaturationMonitor":
+                mons.append(WheelSaturationMonitor(m.max_fraction, m.name, target))
+            elif mname == "ACEMonitor":
+                mons.append(
+                    ACEMonitor(
+                        m.max_ace,
+                        m.name,
+                        target,
+                        getattr(m, "duration", 0.0),
+                        getattr(m, "modes", None),
+                    )
+                )
+            elif mname == "CovarianceMonitor":
+                mons.append(CovarianceMonitor(m.max_trace, m.name, target))
+            else:
+                raise ValueError(f"unsupported FDIR monitor: {mname}")
         py_fdir = FDIR(mons, fdir.safe_mode)
 
     return OBCSubsystem(
@@ -235,7 +317,7 @@ def from_satellite(satellite, backend=None):
                        else _packed(adcs.estimator)) if getattr(adcs, "estimator", None) is not None else None,
         "state_machine": _packed(satellite.state_machine) if satellite.state_machine is not None else None,
         "adcs_state_machine": (
-            _packed(adcs.state_machine if backend == "Python" else _to_py_adcs_sm(adcs.state_machine))
+            _packed(_adcs_mode_metadata(adcs.state_machine, backend))
             if getattr(adcs, "state_machine", None) is not None
             else None
         ),
@@ -298,4 +380,9 @@ def to_satellite(config, backend):
         adcs.estimator = _unpacked(config["estimator"]) if config.get("estimator") else None
     state_machine = (_unpacked(config["state_machine"])
                      if config["state_machine"] is not None else None)
-    return hardware.Satellite(geometry, adcs, state_machine)
+    kwargs = {}
+    if state_machine is not None:
+        kwargs["state_machine"] = state_machine
+    if config.get("obc") is not None:
+        kwargs["obc"] = _unpacked(config["obc"])
+    return hardware.Satellite(geometry, adcs, **kwargs)

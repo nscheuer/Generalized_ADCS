@@ -7,10 +7,10 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import advance_bias
-from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
+    SUN_RADIUS_M,
     eclipse_state,
     ephemeris_position,
 )
@@ -26,6 +26,7 @@ from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 impo
 from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
     wmm_field_inertial_tesla,
 )
+from GenADCS.backends.python.helpers.math.time._time_grid import GRID_RTOL
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.python.helpers.math.vector import skew
 from GenADCS.backends.python.helpers.random.philox import standard_normals
@@ -233,7 +234,7 @@ def prepare_sensor_errors(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def advance_sensor_errors(
     sensor_errors: SensorErrors, seed: int | np.uint64, tick: int
 ) -> None:
@@ -260,7 +261,7 @@ def advance_sensor_errors(
     last_tick[0] = tick
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _scaled_bias(bias: np.ndarray, scale: np.ndarray, ideal: np.ndarray) -> np.ndarray:
     """Bias plus the scale-factor error of the unsaturated ideal value."""
     result = bias.copy()
@@ -268,7 +269,7 @@ def _scaled_bias(bias: np.ndarray, scale: np.ndarray, ideal: np.ndarray) -> np.n
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sample_sensors(
     y: np.ndarray,
     jd: float,
@@ -509,7 +510,7 @@ def expected_reading_width(config: SensorConfig) -> int:
     return int(np.sum((config[0] == 4) | (config[0] == 5)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def count_missing_expected_readings(
     estimator_kind: int,
     q: np.ndarray,
@@ -585,7 +586,7 @@ def count_missing_expected_readings(
         column += 1
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def attitude_references(pos, jd, p, config):
     """Inertial magnetic, Sun and Earth references at a measurement epoch.
 
@@ -634,12 +635,12 @@ def attitude_references(pos, jd, p, config):
     return np.vstack((field, sun, -pos, np.array((illumination, 0.0, 0.0))))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sensor_ticks(times_s, dt, every):
     """Sensor tick held by each recorded row, or -1 for a row between ticks.
 
     A row ends whole step ``k = round(t / dt)`` when ``t`` is ``k * dt`` within
-    the relative ``1e-12`` that decides a ``tf`` remainder step, and holds tick
+    the same rounding tolerance used to split ``tf`` into steps, and holds tick
     ``k // every`` when ``k % every == 0``. Matching the integer step keeps every
     tick on long runs. Matching seconds within ``1e-9`` misses ticks once float
     times are spaced more than ``1e-9`` s apart, past ``2**23`` s (97 days).
@@ -650,7 +651,7 @@ def sensor_ticks(times_s, dt, every):
     for row in range(times_s.size):
         time = times_s[row]
         step = np.rint(time / dt)
-        if abs(time - step * dt) <= 1e-12 * max(1.0, abs(time)):
+        if abs(time - step * dt) <= GRID_RTOL * abs(time):
             whole = np.int64(step)
             if whole % every == 0:
                 ticks[row] = whole // every
