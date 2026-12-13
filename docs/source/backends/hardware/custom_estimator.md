@@ -98,6 +98,21 @@ log. For repeated or constellation runs, use the supplied `state` array for
 memory that resets independently for each satellite. An object's attributes
 and a closure's variables keep their own lifetimes.
 
+## Covariance checks
+
+Both constructors check the initial covariance. By default they also
+check symmetry and positive semidefiniteness after every update, before
+the controller uses the estimate. Symmetry uses relative tolerance
+`1e-10` and absolute tolerance `1e-12`. Eigenvalues below `-1e-12` fail.
+Singular positive semidefinite matrices are valid.
+
+For a trusted filter, pass `validate_covariance=False` to
+`CustomEstimator(...)` or `CustomEstimator.from_python(...)` to skip
+these two checks on each tick. This avoids an eigensolve but allows
+finite, invalid covariances into the recorded results. Initial checks,
+quaternion normalization and checks for finite rates and finite 6×6
+covariances still run.
+
 ## Recording and replay
 
 Use `record` or `ResultsFormat` to request `estimated_attitude`,
@@ -108,7 +123,8 @@ filter-specific innovations, residuals, gains, NIS or NEES from these outputs
 and rejects requests for those diagnostics.
 
 For both compiled and regular Python estimators, saved results keep the
-initial estimate, covariance, parameters, state size and `record` fields.
+initial estimate, covariance, parameters, state size, `validate_covariance`
+and `record` fields. Older files default to strict validation.
 They omit user code and captured Python objects. After calling
 `satellite_result.to_satellite()`, set
 `satellite.adcs.estimator = original_estimator` before another run.

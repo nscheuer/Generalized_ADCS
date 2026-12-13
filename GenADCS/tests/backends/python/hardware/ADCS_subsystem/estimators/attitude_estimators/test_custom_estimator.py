@@ -204,6 +204,7 @@ def test_saved_estimator_requires_reattachment(build, tmp_path):
         np.eye(6),
         params=(0.01,),
         state_size=1,
+        validate_covariance=False,
         record=("estimated_rate",),
     )
     path = tmp_path / "estimator.h5"
@@ -219,12 +220,16 @@ def test_saved_estimator_requires_reattachment(build, tmp_path):
         assert "kernel" not in entry
         saved = SimulationResult.load(path).satellites["sat_000"]
         restored = saved.to_satellite().adcs.estimator
+        # Configurations saved before this option always used strict checks.
+        del saved.satellite_config["estimator"]["validate_covariance"]
+        assert saved.to_satellite().adcs.estimator.validate_covariance is True
     assert isinstance(restored, CustomEstimator)
     for field in ("quaternion", "rate", "covariance", "params"):
         np.testing.assert_array_equal(
             getattr(restored, field), getattr(estimator, field)
         )
     assert restored.state_size == 1
+    assert restored.validate_covariance is False
     assert restored.record == estimator.record
     if HAS_SATELLITE_JSON:
         with pytest.raises(ValueError, match="Reattach"):
@@ -245,6 +250,69 @@ def test_returned_estimates_are_not_silently_ignored(build):
 
     with pytest.raises(TypeError, match="return None"):
         _run(build(returns_rate, Q, ZERO, np.eye(6)))
+
+
+@pytest.mark.parametrize("build", BUILDERS)
+@pytest.mark.parametrize("asymmetric", [True, False])
+def test_only_posterior_symmetry_and_psd_checks_can_be_disabled(build, asymmetric):
+    def update(inputs, state, attitude, rate, covariance):
+        if asymmetric:
+            covariance[0, 1] = 1e-9
+        else:
+            # Positive diagonal with eigenvalues 3 and -1 in the first block.
+            covariance[0, 1] = covariance[1, 0] = 2.0
+
+    message = "symmetric" if asymmetric else "positive semidefinite"
+    with pytest.raises(ValueError, match=message):
+        _run(build(update, Q, ZERO, np.eye(6)))
+
+    estimator = build(update, Q, ZERO, np.eye(6), validate_covariance=False)
+    result = _run(estimator, estimated_covariance=True)
+    rows = result.estimated_covariance[::2].reshape(4, 6, 6)
+    np.testing.assert_array_equal(rows[:, 0, 1], 1e-9 if asymmetric else 2.0)
+    np.testing.assert_array_equal(rows[:, 1, 0], 0.0 if asymmetric else 2.0)
+
+
+@pytest.mark.parametrize("build", BUILDERS)
+def test_strict_checks_accept_singular_covariance(build):
+    def unchanged(inputs, state, attitude, rate, covariance):
+        pass
+
+    result = _run(build(unchanged, Q, ZERO, np.zeros((6, 6))), estimated_covariance=True)
+    np.testing.assert_array_equal(result.estimated_covariance[::2], 0.0)
+
+
+@pytest.mark.parametrize("build", BUILDERS)
+@pytest.mark.parametrize("validate_covariance", [True, False])
+def test_custom_initial_covariance_is_always_checked(build, validate_covariance):
+    initial = np.eye(6)
+    initial[0, 1] = 1e-9
+    with pytest.raises(ValueError, match="symmetric"):
+        build(_update, Q, ZERO, initial, validate_covariance=validate_covariance)
+    initial[1, 0] = initial[0, 1] = 2.0
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        build(_update, Q, ZERO, initial, validate_covariance=validate_covariance)
+
+
+@pytest.mark.parametrize("build", BUILDERS)
+def test_covariance_opt_out_requires_a_boolean(build):
+    with pytest.raises(TypeError, match="validate_covariance"):
+        build(_update, Q, ZERO, np.eye(6), validate_covariance=0)
+
+
+@pytest.mark.parametrize("build", BUILDERS)
+@pytest.mark.parametrize("field", ["quaternion", "rate", "covariance"])
+def test_nonfinite_updates_always_fail(build, field):
+    def update(inputs, state, attitude, rate, covariance):
+        if field == "quaternion":
+            attitude[0] = np.nan
+        elif field == "rate":
+            rate[0] = np.nan
+        else:
+            covariance[0, 0] = np.nan
+
+    with pytest.raises(ValueError, match=field):
+        _run(build(update, Q, ZERO, np.eye(6), validate_covariance=False))
 
 
 @pytest.mark.parametrize("field", ["quaternion", "rate", "asymmetry", "negative"])

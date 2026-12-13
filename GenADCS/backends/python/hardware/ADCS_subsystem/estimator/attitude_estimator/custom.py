@@ -13,6 +13,8 @@ from .base import AttitudeEstimator
 
 # Keep callbacks outside the sequential range used by built-in estimators.
 CUSTOM_ESTIMATOR = 100
+_SYMMETRY_RTOL = 1e-10
+_SYMMETRY_ATOL = 1e-12
 
 
 class EstimatorInput(NamedTuple):
@@ -56,6 +58,10 @@ class CustomEstimator(AttitudeEstimator):
     previous estimate in place and return None. The quaternion is scalar first,
     angular rates are in rad/s, and the 6x6 error covariance orders rotation
     before rate. Use ``from_python`` for an ordinary Python callable.
+
+    Set ``validate_covariance=False`` only for a trusted filter. It skips
+    symmetry and positive semidefiniteness checks after each update.
+    Initial covariance and per-update finiteness checks always run.
     """
 
     DIAGNOSTIC_FIELDS = frozenset(
@@ -83,10 +89,19 @@ class CustomEstimator(AttitudeEstimator):
         *,
         params: Sequence[float] | np.ndarray = (),
         state_size: int = 0,
+        validate_covariance: bool = True,
         record: tuple[str, ...] = (),
     ) -> None:
         # The user law owns the process model. No built-in process noise is applied.
         super().__init__(quaternion, rate, covariance, 0.0, record=record)
+        # Custom filters use tighter symmetry tolerances than the built-ins.
+        if not np.allclose(
+            self.covariance, self.covariance.T, rtol=_SYMMETRY_RTOL, atol=_SYMMETRY_ATOL
+        ):
+            raise ValueError("CustomEstimator covariance must be symmetric")
+        if not isinstance(validate_covariance, (bool, np.bool_)):
+            raise TypeError("validate_covariance must be a boolean")
+        self.validate_covariance = bool(validate_covariance)
         if not callable(kernel):
             raise TypeError("CustomEstimator requires a callable kernel")
         if (
@@ -111,12 +126,14 @@ class CustomEstimator(AttitudeEstimator):
         *,
         params: Sequence[float] | np.ndarray = (),
         state_size: int = 0,
+        validate_covariance: bool = True,
         record: tuple[str, ...] = (),
     ) -> CustomEstimator:
         """Call regular Python only for the estimate update, keeping propagation compiled.
 
         Use the supplied state vector for memory that resets between runs.
         Python object attributes and closures retain their own lifetimes.
+        The same ``validate_covariance`` option applies to both callback paths.
         """
         if not callable(callback):
             raise TypeError("CustomEstimator.from_python requires a callable")
@@ -140,6 +157,7 @@ class CustomEstimator(AttitudeEstimator):
             covariance,
             params=params,
             state_size=state_size,
+            validate_covariance=validate_covariance,
             record=record,
         )
 
@@ -148,13 +166,14 @@ class CustomEstimatorRuntime(NamedTuple):
     kernels: typed.List
     state: np.ndarray
     params: np.ndarray
+    validate_covariance: bool
 
 
 def prepare_custom_estimator(estimator, flags: int) -> CustomEstimatorRuntime:
     """Keep one solver signature across user laws and built-ins, with fresh memory."""
     kernels = typed.List.empty_list(types.FunctionType(_signature))
     if not isinstance(estimator, CustomEstimator):
-        return CustomEstimatorRuntime(kernels, np.empty(0), np.empty(0))
+        return CustomEstimatorRuntime(kernels, np.empty(0), np.empty(0), True)
     # Bits 4 to 9 request innovations, NIS, NEES, residuals or Kalman gain.
     if flags & 0x3F0:
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")
@@ -170,7 +189,10 @@ def prepare_custom_estimator(estimator, flags: int) -> CustomEstimatorRuntime:
             )
     kernels.append(kernel)
     return CustomEstimatorRuntime(
-        kernels, np.zeros(estimator.state_size), estimator.params.copy()
+        kernels,
+        np.zeros(estimator.state_size),
+        estimator.params.copy(),
+        estimator.validate_covariance,
     )
 
 
@@ -209,12 +231,15 @@ def step_custom_estimator(
     q[:] /= norm
     if not np.all(np.isfinite(w)):
         raise ValueError("CustomEstimator rate must be finite")
-    if not np.all(np.isfinite(covariance)) or not np.allclose(
-        covariance, covariance.T, rtol=1e-10, atol=1e-12
-    ):
-        raise ValueError("CustomEstimator covariance must be finite and symmetric")
-    if np.linalg.eigvalsh(covariance)[0] < -1e-12:
-        raise ValueError("CustomEstimator covariance must be positive semidefinite")
+    if covariance.shape != (6, 6) or not np.all(np.isfinite(covariance)):
+        raise ValueError("CustomEstimator covariance must be a finite 6x6 matrix")
+    if runtime.validate_covariance:
+        if not np.allclose(
+            covariance, covariance.T, rtol=_SYMMETRY_RTOL, atol=_SYMMETRY_ATOL
+        ):
+            raise ValueError("CustomEstimator covariance must be symmetric")
+        if np.linalg.eigvalsh(covariance)[0] < -1e-12:
+            raise ValueError("CustomEstimator covariance must be positive semidefinite")
     # The shared diagnostic view starts at column 43 of the estimates buffer.
     if flags & 4:
         diagnostics[35:44] = covariance[:3, :3].ravel()

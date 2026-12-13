@@ -208,6 +208,7 @@ def _estimator_snapshot(estimator, backend):
             "covariance": _values(estimator.covariance),
             "params": _values(estimator.params),
             "state_size": estimator.state_size,
+            "validate_covariance": estimator.validate_covariance,
             "record": sorted(estimator.record),
         }
     return _packed(estimator)
@@ -327,6 +328,7 @@ def to_satellite(config, backend):
             adcs.estimator = CustomEstimator.from_python(
                 _missing_estimator, entry["quaternion"], entry["rate"], entry["covariance"],
                 params=entry["params"], state_size=entry["state_size"], record=entry["record"],
+                validate_covariance=entry.get("validate_covariance", True),
             )
         else:
             adcs.estimator = _unpacked(entry) if entry else None
