@@ -1,4 +1,7 @@
-"""Full NRLMSISE-00 numerical core, transcribed from the 20041227 C model.
+"""Full NRLMSISE-00 numerical core, transcribed from Brodowski's C model.
+
+It carries every fix of the C releases up to 20190709 (the last one, the
+node fill at exactly 32.5 km, is the ``<=`` in ``_model_gtd7``).
 
 Lineage:
 

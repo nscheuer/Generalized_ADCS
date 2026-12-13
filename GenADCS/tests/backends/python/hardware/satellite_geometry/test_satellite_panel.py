@@ -1,14 +1,24 @@
 """Contract tests for the Python satellite panel dataclass."""
 
+import math
+
+import numpy as np
 import pytest
 
-from GenADCS.backends.python.hardware.satellite_geometry import SatellitePanel
+from GenADCS.backends.python.dynamics._geometry import prepare_panels
+from GenADCS.backends.python.hardware.satellite_geometry import (
+    SatelliteGeometry,
+    SatellitePanel,
+)
+
+# Extrinsic XYZ Euler angles (roll, pitch, yaw) in radians, not a normal vector.
+EULER_ANGLES = (math.pi / 6, 0.0, math.pi / 2)
 
 
 def test_panel_constructor_preserves_all_explicit_values() -> None:
     panel = SatellitePanel(
         position=(1.0, -2.0, 3.5),
-        orientation=(0.0, 0.6, 0.8),
+        orientation=EULER_ANGLES,
         dimensions=(2.5, 1.25),
         eta_s=0.2,
         eta_d=0.3,
@@ -16,9 +26,26 @@ def test_panel_constructor_preserves_all_explicit_values() -> None:
         cd=2.1,
     )
     assert panel.position == (1.0, -2.0, 3.5)
-    assert panel.orientation == (0.0, 0.6, 0.8)
+    assert panel.orientation == EULER_ANGLES
     assert panel.dimensions == (2.5, 1.25)
     assert (panel.eta_s, panel.eta_d, panel.eta_a, panel.cd) == (0.2, 0.3, 0.5, 2.1)
+
+
+def test_panel_orientation_is_euler_angles_rotating_plus_z_to_the_normal() -> None:
+    # Hand computation for (roll, pitch, yaw) = (30 deg, 0, 90 deg):
+    #   Rx(30 deg) [0, 0, 1] = [0, -1/2, sqrt(3)/2]
+    #   Ry(0) leaves it unchanged
+    #   Rz(90 deg) maps (x, y, z) to (-y, x, z), giving [1/2, 0, sqrt(3)/2]
+    panel = SatellitePanel(
+        position=(0.0, 0.0, 0.0), orientation=EULER_ANGLES, dimensions=(1.0, 1.0)
+    )
+    geometry = SatelliteGeometry(mass=1.0, inertia=np.eye(3), panels=[panel])
+    normals, _, _, _ = prepare_panels(geometry)
+    np.testing.assert_allclose(
+        normals[0], (0.5, 0.0, math.sqrt(3.0) / 2.0), rtol=0.0, atol=1e-15
+    )
+    # The same numbers read as a normal vector would give a different direction.
+    assert not np.allclose(normals[0], np.array(EULER_ANGLES) / np.linalg.norm(EULER_ANGLES))
 
 
 def test_panel_defaults_follow_dataclass_contract() -> None:
