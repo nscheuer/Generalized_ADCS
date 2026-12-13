@@ -61,5 +61,6 @@ double average_bstar(const Eigen::VectorXd &areas,
 /// Fixed-point fit of SGP4 mean elements to a GCRF state (0.2.2 _fit_tle).
 TleFit fit_tle(const Eigen::Vector3d &position, const Eigen::Vector3d &velocity,
                double julian_date, double bstar = 0.0, int fit_iterations = 20,
-               double fit_tol_m = 20.0, double mu = kTleEarthMu);
+               double fit_tol_m = 20.0, double mu = kTleEarthMu,
+               double residual_s = 0.0);
 } // namespace omni::propagation

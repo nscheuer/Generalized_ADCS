@@ -82,7 +82,7 @@ pub(super) fn integrate_uncoupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None,sgp4_residual_s=0.0))]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
     y: &PyAny,
@@ -106,6 +106,7 @@ pub(super) fn simulate_uncoupled(
     mu: f64,
     ignore_thruster_force: bool,
     sgp4_tle: Option<(String, String)>,
+    sgp4_residual_s: f64,
 ) -> PyResult<PyObject> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
@@ -205,7 +206,7 @@ pub(super) fn simulate_uncoupled(
                 })
             },
             &mut observe,
-            sgp4.as_ref(),
+            sgp4.as_ref().map(|record| (record, sgp4_residual_s)),
         );
         (
             result.map(|(times, states)| (times, states, sampler, ctrl_ctx)),

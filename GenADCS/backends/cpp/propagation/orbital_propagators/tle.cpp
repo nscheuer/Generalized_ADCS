@@ -364,7 +364,7 @@ double average_bstar(const Eigen::VectorXd &areas,
 
 TleFit fit_tle(const Eigen::Vector3d &position, const Eigen::Vector3d &velocity,
                double julian_date, double bstar, int fit_iterations,
-               double fit_tol_m, double mu) {
+               double fit_tol_m, double mu, double residual_s) {
   if (!std::isfinite(bstar)) throw std::invalid_argument("bstar must be finite");
   if (fit_iterations < 1)
     throw std::invalid_argument("fit_iterations must be a positive integer");
@@ -385,7 +385,9 @@ TleFit fit_tle(const Eigen::Vector3d &position, const Eigen::Vector3d &velocity,
                                   mean_motion, bstar);
     const Sgp4Record record = tle_record(lines.first, lines.second);
     Eigen::Vector3d r, v;
-    const int code = sgp4_gcrf(record, julian_date, r, v);
+    const double tsince =
+        (julian_date - record.elements.epoch_jd) * 1440.0 + residual_s / 60.0;
+    const int code = sgp4_gcrf_tsince(record, tsince, julian_date, r, v);
     if (code != 0)
       throw std::invalid_argument("TLE fit failed: " + sgp4_error_message(code));
     const double residual = (r - position).norm();
