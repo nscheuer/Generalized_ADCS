@@ -46,8 +46,9 @@ DT_S = 10.0
 EVERY = 90  # rows at 0, 900, ..., 3600 s
 MASS_KG = 12.0
 
-# Earth GM: WGS84 / IERS Conventions value.
-EARTH_GM = 3.986004418e14
+# Earth GM: the value the backends fly, the IERS Conventions (2010)
+# section 1.2 TT-compatible constant the Earth body carries.
+EARTH_GM = 3.986004415e14
 # GM of the Sun and Moon as the model's source states them: the DE405 solar
 # value and the DE421 lunar value.
 MODEL_GM = (1.32712440018e20, 4.902800076e12)
