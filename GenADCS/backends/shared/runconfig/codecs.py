@@ -232,6 +232,37 @@ def _decode_j(cls, config, backend):
     return cls()
 
 
+def _encode_nrlmsise00(model) -> dict:
+    """Keep pinned indices and the complete record, including estimated days."""
+    config = {}
+    for name in ("f107", "f107a", "ap"):
+        value = getattr(model, name, None)
+        if value is not None:
+            config[name] = float(value)
+    record = getattr(model, "space_weather", None)
+    if record is not None:
+        config["space_weather"] = {
+            "start_jd": float(record.start_jd),
+            "f107": _floats(record.f107),
+            "f107a": _floats(record.f107a),
+            "ap": _floats(record.ap),
+            "estimated": np.asarray(record.estimated, dtype=bool).tolist(),
+        }
+    return config
+
+
+def _decode_nrlmsise00(cls, config, backend):
+    kwargs = {key: config[key] for key in ("f107", "f107a", "ap") if key in config}
+    if "space_weather" in config:
+        record = config["space_weather"]
+        weather = resolve_class(backend, "atmosphere", "SpaceWeather")
+        kwargs["space_weather"] = weather.from_arrays(
+            record["start_jd"], _array(record["f107"]), _array(record["f107a"]),
+            _array(record["ap"]), np.asarray(record["estimated"], dtype=bool),
+        )
+    return cls(**kwargs)
+
+
 _ENV_MODELS: dict[str, tuple[str, Any, Any]] = {
     "Earth": ("planetary_body", lambda m: {}, lambda cls, c, b: cls()),
     "PlanetaryBody": (
@@ -241,7 +272,7 @@ _ENV_MODELS: dict[str, tuple[str, Any, Any]] = {
         lambda cls, c, b: cls(c["name"], c["gravitational_parameter"], c["reference_radius"]),
     ),
     "AtmosphericModel": ("atmosphere", lambda m: {}, lambda cls, c, b: cls()),
-    "NRLMSISE00": ("atmosphere", lambda m: {}, lambda cls, c, b: cls()),
+    "NRLMSISE00": ("atmosphere", _encode_nrlmsise00, _decode_nrlmsise00),
     "IGRF14": ("magnetic_field", lambda m: {}, lambda cls, c, b: cls()),
     "WMM": ("magnetic_field", lambda m: {}, lambda cls, c, b: cls()),
     "CHAOS8": ("magnetic_field", lambda m: {"include_static": bool(m.include_static)},

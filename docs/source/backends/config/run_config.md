@@ -17,6 +17,14 @@ unmarked `JGravityModel` array is treated as explicit, even if it happens
 to match the defaults. This preserves the choice of reference radius when
 constructing new zonal forces from a saved environment.
 
+When recorded space weather is available, the NRLMSISE-00 entry saves
+each pinned index, including zero, and the daily record used by the model.
+The record includes its UTC start date as a Julian date, the F10.7, F10.7A
+and Ap arrays and the flags identifying estimated days. Replay uses this
+snapshot without reading the original CSV or downloading newer data.
+A legacy empty entry still selects the default indices. Older documents
+cannot recover values that were never saved.
+
 With SGP4 installed, the solver saves supplied TLE lines or the original
 fit options. A cached fit is recomputed on replay. An explicit zero B*
 stays zero, while an omitted B* can be derived from drag panels. A state
