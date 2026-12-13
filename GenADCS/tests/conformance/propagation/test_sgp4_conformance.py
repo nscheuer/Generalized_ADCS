@@ -233,3 +233,27 @@ def test_standalone_integrate_and_step_apply_the_force_rule(backend: str) -> Non
     with pytest.warns(UserWarning, match="cannot derive B\\* from the drag model"):
         fitted.integrate(state, environment, drag, 120.0)
     assert fitted.bstar == 0.0
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+@pytest.mark.parametrize(
+    "tf, stride, expected",
+    [
+        (0.0, 1, [0.0]),
+        (5e-13, 1, [0.0, 5e-13]),
+        (0.3, 1, [0.0, 0.1, 0.2, 0.3]),
+        (0.3000000000001, 1, [0.0, 0.1, 0.2, 3 * 0.1, 0.3000000000001]),
+        (0.35, 2, [0.0, 0.2, 0.35]),
+    ],
+)
+def test_standalone_sgp4_preserves_partial_endpoints(
+    backend: str, tf: float, stride: int, expected: list[float]
+) -> None:
+    from importlib import import_module
+
+    cls = import_module(f"GenADCS.backends.{backend}.propagation").SGP4OrbitalPropagator
+    state, _ = _setup()
+    prop = cls(0.1, (LINE1, LINE2))
+    times, rows = prop.integrate(state, Environment(), DynamicsConfig(), tf, stride)
+    np.testing.assert_array_equal(times, expected)
+    assert len(rows) == len(expected)

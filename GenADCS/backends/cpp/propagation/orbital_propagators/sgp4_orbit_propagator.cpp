@@ -26,6 +26,7 @@
 
 #include "../../helpers/math/frames/conversions.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include "../../helpers/math/time/time_grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -813,10 +814,7 @@ SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_dat
     throw std::invalid_argument("record_every must be a positive integer");
   if (initial.size() < 13)
     throw std::invalid_argument("packed state must contain at least 13 values");
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt_));
-  double remainder = tf - static_cast<double>(full_steps) * dt_;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) remainder = 0.0;
-  const std::size_t total = full_steps + (remainder > 0.0 ? 1 : 0);
+  const std::size_t total = step_count(tf, dt_);
   const auto stride = static_cast<std::size_t>(record_every);
   const std::size_t rows = 1 + total / stride + (total % stride != 0 ? 1 : 0);
   const double offset = (julian_date - record_.elements.epoch_jd) * 1440.0;
@@ -831,16 +829,15 @@ SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_dat
   times.push_back(0.0);
   out.row(0) = y.transpose();
   for (std::size_t step = 0; step < total; ++step) {
-    const double elapsed = static_cast<double>(step) * dt_ +
-                           (step == full_steps ? remainder : dt_);
+    const std::size_t completed = step + 1;
+    const double elapsed = completed == total ? tf : static_cast<double>(completed) * dt_;
     throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + elapsed / 60.0,
                                          julian_date + elapsed / 86400.0, r, v));
     y.segment<3>(7) = r;
     y.segment<3>(10) = v;
-    const std::size_t completed = step + 1;
     if (completed % stride == 0 || completed == total) {
       out.row(static_cast<Eigen::Index>(times.size())) = y.transpose();
-      times.push_back(completed == total ? tf : std::min(completed * dt_, tf));
+      times.push_back(elapsed);
     }
     if (progress) progress(1);
   }

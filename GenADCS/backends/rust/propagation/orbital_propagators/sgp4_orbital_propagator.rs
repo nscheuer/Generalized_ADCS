@@ -33,6 +33,11 @@
 
 use std::f64::consts::PI;
 
+#[allow(dead_code)]
+#[path = "../../helpers/math/time/time_grid.rs"]
+mod time_grid;
+use self::time_grid::GRID_RTOL;
+
 const TWO_PI: f64 = 2.0 * PI;
 const DEG2RAD: f64 = PI / 180.0;
 const MU_KM3_S2: f64 = 398600.8;
@@ -1033,6 +1038,18 @@ pub fn sgp4_orbit_at(rec: &Sgp4Record, jd: f64, elapsed: f64) -> Result<([f64; 3
     Ok((r, v))
 }
 
+// This kernel also builds in the state crate without the coupled integrator.
+// Keep the final tick when binary rounding puts tf / dt just below it.
+fn split_duration(tf: f64, dt: f64) -> (usize, f64) {
+    let steps = tf / dt;
+    let nearest = steps.round();
+    if (tf - nearest * dt).abs() <= GRID_RTOL * tf {
+        return (nearest as usize, 0.0);
+    }
+    let full = steps.floor() as usize;
+    (full, tf - full as f64 * dt)
+}
+
 /// Evaluate SGP4 at every step; row 0 is SGP4 at `jd`. Returns times and rows.
 pub fn integrate_sgp4_native(
     mut y: Vec<f64>,
@@ -1046,25 +1063,20 @@ pub fn integrate_sgp4_native(
         return Err("invalid SGP4 integration arguments".into());
     }
     check_sgp4(rec.init_error)?;
-    let full = (tf / dt).floor() as usize;
-    let mut rem = tf - full as f64 * dt;
-    if rem <= 1e-12 * 1.0_f64.max(tf) {
-        rem = 0.0;
-    }
+    let (full, rem) = split_duration(tf, dt);
     let total = full + usize::from(rem > 0.0);
     let (r, v) = sgp4_orbit_at(rec, jd, 0.0)?;
     y[7..10].copy_from_slice(&r);
     y[10..13].copy_from_slice(&v);
     let mut times = vec![0.0];
     let mut states = vec![y.clone()];
-    for step in 0..total {
-        let elapsed = step as f64 * dt + if step == full { rem } else { dt };
+    for completed in 1..=total {
+        let elapsed = if completed == total { tf } else { completed as f64 * dt };
         let (r, v) = sgp4_orbit_at(rec, jd, elapsed)?;
         y[7..10].copy_from_slice(&r);
         y[10..13].copy_from_slice(&v);
-        let completed = step + 1;
         if completed % record_every == 0 || completed == total {
-            times.push(if completed == total { tf } else { (completed as f64 * dt).min(tf) });
+            times.push(elapsed);
             states.push(y.clone());
         }
     }

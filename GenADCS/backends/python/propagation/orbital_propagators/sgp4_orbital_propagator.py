@@ -14,6 +14,7 @@ from numba import njit
 
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
+from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
 )
@@ -41,16 +42,15 @@ def _integrate_sgp4(
     record: np.ndarray,
     initial_jd: float,
     dt: float,
-    full_steps: int,
-    remainder: float,
+    tf: float,
+    total_steps: int,
     record_every: int,
     output: np.ndarray,
 ) -> int:
     """Evaluate SGP4 at every step inside one Numba call; return an error code."""
     offset_min = (initial_jd - record[EPOCH_JD]) * 1440.0
-    total_steps = full_steps + int(remainder > 0.0)
-    for row in range(total_steps):
-        elapsed = row * dt + (remainder if row == full_steps else dt)
+    for completed in range(1, total_steps + 1):
+        elapsed = tf if completed == total_steps else completed * dt
         err, position, velocity = sgp4_gcrf_tsince(
             record, offset_min + elapsed / 60.0, initial_jd + elapsed / 86400.0
         )
@@ -58,7 +58,6 @@ def _integrate_sgp4(
             return err
         y[7:10] = position
         y[10:13] = velocity
-        completed = row + 1
         if completed % record_every == 0:
             output[completed // record_every] = y
         elif completed == total_steps:
@@ -258,10 +257,7 @@ class SGP4OrbitalPropagator:
         y = pack_state(state, state.internal.wheel_momentum.size)
         jd = state.orbit.julian_date
         self._overwrite_orbit(y, record, jd)
-        full_steps = math.floor(tf / self.dt)
-        remainder = tf - full_steps * self.dt
-        if remainder <= 1e-12 * max(1.0, tf):
-            remainder = 0.0
+        full_steps, remainder = split_duration(tf, self.dt)
         total_steps = full_steps + int(remainder > 0.0)
         sampled_steps = np.arange(0, total_steps + 1, record_every, dtype=np.int64)
         elapsed = np.minimum(sampled_steps.astype(np.float64) * self.dt, tf)
@@ -273,7 +269,7 @@ class SGP4OrbitalPropagator:
         output[0] = y
         if total_steps:
             code = _integrate_sgp4(
-                y, record, jd, self.dt, full_steps, remainder, record_every, output
+                y, record, jd, self.dt, tf, total_steps, record_every, output
             )
             if code:
                 raise ValueError(error_message(code))
