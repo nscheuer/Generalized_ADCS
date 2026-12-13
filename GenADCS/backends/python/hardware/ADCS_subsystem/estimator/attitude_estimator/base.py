@@ -7,8 +7,38 @@ numeric arrays and the compiled kernels supplied by a concrete estimator.
 import numpy as np
 
 
+def _validate_psd(value: np.ndarray, name: str) -> None:
+    """Test in correlation units so a large variance cannot hide a bad small one."""
+    diagonal = np.diag(value)
+    zero = diagonal == 0
+    if (
+        not np.isfinite(value).all()
+        or np.any(diagonal < 0)
+        or np.any(value[zero, :] != 0)
+        or np.any(value[:, zero] != 0)
+    ):
+        raise ValueError(f"{name} must be finite, symmetric and positive semidefinite")
+    # Rows and columns with zero variance are already zero.
+    scale = np.sqrt(np.where(zero, 1.0, diagonal))
+    with np.errstate(over="ignore"):
+        corr = value / scale[:, None] / scale[None, :]
+    tol = 64 * len(value) * np.finfo(np.float64).eps
+    if (
+        np.any(np.abs(corr) > 1 + tol)
+        or np.any(np.abs(corr - corr.T) > tol)
+        or np.linalg.eigvalsh((corr + corr.T) * 0.5)[0] < -tol
+    ):
+        raise ValueError(f"{name} must be finite, symmetric and positive semidefinite")
+
+
 class AttitudeEstimator:
-    """Shared validated inputs for attitude estimators with variable covariance size."""
+    """Shared validated inputs for attitude estimators with variable covariance size.
+
+    The initial covariance and angular acceleration spectral density must
+    be symmetric and positive semidefinite. A zero variance requires a zero
+    row and column. Validation scales positive variances to one so changing
+    units does not hide a negative eigenvalue in a low-variance coordinate.
+    """
 
     DIAGNOSTIC_FIELDS = frozenset(
         (
@@ -46,25 +76,16 @@ class AttitudeEstimator:
             raise ValueError("rate must be a finite 3-vector")
         size = self.COVARIANCE_SIZE
         if size is not None:
-            if p.shape != (size, size) or not np.all(np.isfinite(p)) or not np.allclose(p, p.T):
+            if p.shape != (size, size):
                 raise ValueError(f"covariance must be a finite symmetric {size}x{size} matrix")
-        else:
-            if (
-                p.ndim != 2
-                or p.shape[0] != p.shape[1]
-                or p.shape[0] < 6
-                or not np.all(np.isfinite(p))
-                or not np.allclose(p, p.T)
-            ):
-                raise ValueError("covariance must be a finite symmetric NxN matrix with N >= 6")
-        if np.linalg.eigvalsh(p).min() < -1e-12:
-            raise ValueError("covariance must be positive semidefinite")
+        elif p.ndim != 2 or p.shape[0] != p.shape[1] or p.shape[0] < 6:
+            raise ValueError("covariance must be a finite symmetric NxN matrix with N >= 6")
+        _validate_psd(p, "covariance")
         if a.ndim == 0:
             a = np.eye(3) * float(a)
-        if a.shape != (3, 3) or not np.all(np.isfinite(a)) or not np.allclose(a, a.T):
+        if a.shape != (3, 3):
             raise ValueError("acceleration_psd must be a finite symmetric 3x3 matrix")
-        if np.linalg.eigvalsh(a).min() < -1e-12:
-            raise ValueError("acceleration_psd must be positive semidefinite")
+        _validate_psd(a, "acceleration_psd")
         self.quaternion = np.ascontiguousarray(q / np.linalg.norm(q))
         self.rate = np.ascontiguousarray(w)
         self.covariance = np.ascontiguousarray(p)
