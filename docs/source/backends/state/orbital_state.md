@@ -31,8 +31,9 @@ $$a = -\frac{\mu}{2\mathcal{E}}, \quad \mathcal{E} = \frac{v^2}{2} - \frac{\mu}{
 
 $\Omega$, $\omega$ and $\nu$ are the angles from $\hat{\mathbf{x}}$ to $\mathbf{n}$,
 from $\mathbf{n}$ to $\mathbf{e}$ and from $\mathbf{e}$ to $\mathbf{r}$, measured
-about $\mathbf{h}$ with `atan2`. All angles are wrapped to $[0, 2\pi)$; values
-within $10^{-9}$ rad of $2\pi$ become 0.
+about $\mathbf{h}$ with `atan2`. All angles are wrapped to $[0, 2\pi)$. Only a result that rounds to
+$2\pi$ becomes zero. Keeping representable angles just below $2\pi$
+preserves the position when converting back to Cartesian coordinates.
 
 Circular ($e \le 10^{-12}$) and equatorial ($|\mathbf{n}| \le 10^{-12} |\mathbf{h}|$)
 orbits leave some angles undefined. They are set to zero, and the remaining
