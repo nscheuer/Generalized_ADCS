@@ -539,8 +539,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       // After a mode without an estimator the held attitude and rate carry
       // and the covariance is the prior. A determination takes the attitude
       // and rate only: it writes its own attitude covariance every tick.
-      target.quaternion = source.quaternion;
-      target.rate = source.rate;
+      est::set_held_mean(target, ekf_, source.quaternion, source.rate);
     } else {
       // A determination knows no rate covariance (its rate block is a
       // placeholder), so that block keeps the new estimator's prior.

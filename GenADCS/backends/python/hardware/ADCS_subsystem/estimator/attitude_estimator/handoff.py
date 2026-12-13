@@ -35,7 +35,7 @@ Import rules on the target estimator:
 
 The kernels below work on plain arrays so that compiled loops can switch
 estimators without Python. The object-level ``export_estimate`` and
-``import_estimate`` methods on ``AttitudeEstimator`` wrap them.
+``import_estimate`` methods on ``AttitudeFilter`` wrap them.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 )
 
 from .attitude_ekf import _skew, _state_error_jacobian
-from .base import AttitudeEstimator
+from .base import AttitudeEstimator, AttitudeFilter
 
 ATTITUDE = 0
 RATE = 1
@@ -266,6 +266,16 @@ def _quaternion_lift(q: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True)
+def recenter_ekf_covariance(p: np.ndarray, prior_q: np.ndarray, held_q: np.ndarray) -> None:
+    """Keep the body-frame prior and rate cross terms at a new quaternion."""
+    jacobian = _state_error_jacobian(prior_q)
+    tangent = jacobian @ p @ jacobian.T
+    lift = _quaternion_lift(held_q)
+    lifted = lift @ tangent @ lift.T
+    p[:, :] = 0.5 * (lifted + lifted.T)
+
+
+@njit(cache=True)
 def _tangent_state(
     full_quaternion: bool, q: np.ndarray, w: np.ndarray, aug_state: np.ndarray, p: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -474,6 +484,8 @@ def _sensor_list(sensors: Any) -> list[Any] | None:
 
 
 def _numeric_state(estimator: Any, sensors: Any) -> tuple[np.ndarray, ...]:
+    if not isinstance(estimator, AttitudeFilter):
+        raise TypeError("Manual estimate handoff requires a recursive attitude filter")
     q, w, p, _ = estimator.prepare()
     if hasattr(estimator, "build_augmented_config"):
         sensor_list = _sensor_list(sensors)

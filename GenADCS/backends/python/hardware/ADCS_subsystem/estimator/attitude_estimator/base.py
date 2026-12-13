@@ -83,6 +83,11 @@ class AttitudeEstimator:
             self.acceleration_psd.copy(),
         )
 
+
+
+class AttitudeFilter(AttitudeEstimator):
+    """A recursive filter with a configurable prior for manual handoff."""
+
     def export_estimate(self, sensors=None):
         """Return the configured initial estimate as an ``AttitudeEstimate``.
 

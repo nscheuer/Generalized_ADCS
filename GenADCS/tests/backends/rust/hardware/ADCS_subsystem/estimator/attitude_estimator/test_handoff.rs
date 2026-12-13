@@ -861,6 +861,23 @@ fn identity_flat(n: usize) -> Vec<f64> {
 }
 
 #[test]
+fn idle_to_ekf_keeps_the_tangent_prior_at_the_held_mean() {
+    // The target prior is anisotropic, with nonzero attitude-rate cross terms.
+    let prior_q = exp_map([-0.8, 0.4, 0.2]);
+    let tangent = random_spd(6, 25, 1e-3);
+    let prior = congruence(&numeric_lift(prior_q), &tangent);
+    let mut ekf = plain_carry(prior_q, [0.0; 3], prior, true);
+    let w = [0.01, -0.02, 0.03];
+    ekf.set_held_mean(q_hat(), w).unwrap();
+    assert!(max_diff(&ekf.quaternion, &q_hat()) < 1e-15);
+    assert_eq!(ekf.rate, w);
+    let expected = congruence(&numeric_lift(q_hat()), &tangent);
+    let scale = expected.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    assert!(ekf.covariance.iter().all(|x| x.is_finite()));
+    assert!(max_diff(&ekf.covariance, &expected) < 1e-8 * scale);
+}
+
+#[test]
 fn carry_mekf_to_ekf_is_the_jacobian_lift_and_back() {
     let w = [0.01, -0.02, 0.03];
     let p6 = random_spd(6, 21, 1e-3);

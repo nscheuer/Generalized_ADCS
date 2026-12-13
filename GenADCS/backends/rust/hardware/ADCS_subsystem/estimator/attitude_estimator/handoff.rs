@@ -726,6 +726,17 @@ pub struct CarryState {
 }
 
 impl CarryState {
+    /// Keep the incoming filter's body-frame covariance at a held attitude.
+    pub fn set_held_mean(&mut self, q: [f64; 4], rate: [f64; 3]) -> Result<(), String> {
+        if self.full_quaternion {
+            let (_, cov) = self.tangent()?;
+            self.covariance = sandwich(&lift_jacobian(q), &cov);
+        }
+        self.quaternion = q;
+        self.rate = rate;
+        Ok(())
+    }
+
     fn tangent(&self) -> Result<(Vec<f64>, Vec<f64>), String> {
         let n = 6 + self.aug_state.len();
         let mut mean = plain_mean(self.rate);

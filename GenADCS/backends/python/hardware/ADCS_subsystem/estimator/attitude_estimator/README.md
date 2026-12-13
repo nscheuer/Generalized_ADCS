@@ -79,7 +79,9 @@ quaternion that warm-starts a recursive filter.
 `handoff.py` defines `AttitudeEstimate`, the exchange format between
 estimators: a quaternion plus named blocks (`attitude`, `rate`,
 `sensor_bias:<i>`, `inertia`, `residual_dipole`, `external_torque`) with one
-joint covariance. `estimator.export_estimate()` returns the configured
+joint covariance. Manual export and import apply to recursive filters.
+QUEST and TRIAD participate in automatic mode changes and use `resolve`
+for offline initialization. `estimator.export_estimate()` returns the configured
 estimate, and `estimator.import_estimate(estimate)` returns a copy started
 from it plus a report of the copied, kept and dropped blocks. The attitude
 block uses the MEKF left rotation-vector error; `AttitudeEKF` converts at the

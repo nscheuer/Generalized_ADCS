@@ -79,6 +79,11 @@ struct EstimateHandoffReport {
 // sequential/batched UKF and SRUKF (6x6, all store P); a covariance of the
 // other size throws.
 AttitudeEstimate export_estimate(const State &state, bool full_quaternion);
+
+// Keep the incoming filter's body-frame covariance at a held attitude.
+void set_held_mean(AugmentedState &target, bool full_quaternion,
+                   const Eigen::Vector4d &q, const Eigen::Vector3d &rate);
+
 EstimateHandoffReport import_estimate(State &state,
                                       const AttitudeEstimate &estimate,
                                       bool full_quaternion);

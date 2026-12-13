@@ -24,7 +24,7 @@ from .attitude_estimator.attitude_determination import (
     step_determination,
 )
 from .attitude_estimator.attitude_ekf import step as ekf_step
-from .attitude_estimator.handoff import carry_estimate_arrays
+from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
 from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
@@ -418,6 +418,8 @@ def switch_estimator(
     p = est_rt.covariances[est_idx, : n * n].copy().reshape((n, n))
     aug = est_rt.aug_states[est_idx, :a_len].copy()
     if held:
+        if kind == EST_EKF:
+            recenter_ekf_covariance(p, q, live.q)
         q[:] = live.q
         w[:] = live.w
     if carry:

@@ -324,9 +324,20 @@ Limits:
 - The batched UKF, the EKF, the MEKF and the augmented estimators do not have this update. The offline C++ `sample` replay has no eclipse information and never applies it.
 ## Handing an estimate between estimators
 
-Every estimator can export its estimate to an `AttitudeEstimate` and start a
+Each recursive attitude filter can export an `AttitudeEstimate` and start a
 copy of itself from one. This lets you switch filters, or reset one, without
 losing the mean and covariance. The format is the same in all three backends.
+
+Manual handoff requires an EKF, MEKF, UKF or one of their augmented or
+square-root variants. QUEST and TRIAD participate in automatic mode changes
+but have no configurable filter prior. For a manual warm start, use their
+`resolve` methods to initialize a filter with your chosen covariance.
+
+After a mode with no estimator, the incoming EKF expresses its prior at the
+held quaternion. It converts the original 7×7 covariance to body attitude
+error and rate, then lifts it at that quaternion. This preserves the three
+attitude variances and the attitude–rate cross terms. Set `reset_estimator=True`
+to use the configured mean and covariance together.
 
 An `AttitudeEstimate` holds a quaternion (scalar-first Hamilton, inertial to
 body) and an ordered list of named blocks, their means, and one joint

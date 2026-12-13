@@ -230,6 +230,29 @@ def test_switch_rules() -> None:
     np.testing.assert_array_equal(live.p[:36], mekf.covariance.ravel())
 
 
+def test_idle_to_ekf_keeps_the_tangent_prior_at_the_held_mean() -> None:
+    # The source supplies only the means. The target supplies an anisotropic
+    # prior with attitude-rate cross terms, lifted at a different quaternion.
+    prior_q = _exp(np.array([-0.8, 0.4, 0.2]))
+    tangent = _spd(6, 25, 1e-3)
+    prior_lift = _lift(prior_q)
+    prior = prior_lift @ tangent @ prior_lift.T
+    table = EstimatorTable()
+    source = table.register(AttitudeMEKF(Q_HAT, W_HAT, np.eye(6) * 1e-5, 1e-8))
+    target = table.register(AttitudeEKF(prior_q, np.zeros(3), prior, 1e-8))
+    runtime = table.to_runtime()
+    live = table.allocate_live()
+    work = new_estimator_work()
+    switch_estimator(source, 0, False, work, runtime, live)
+    switch_estimator(0, 1, False, work, runtime, live)
+    switch_estimator(target, 2, False, work, runtime, live)
+    np.testing.assert_allclose(live.q, Q_HAT, atol=1e-15, rtol=0.0)
+    np.testing.assert_array_equal(live.w, W_HAT)
+    lift = _lift(Q_HAT)
+    expected = lift @ tangent @ lift.T
+    np.testing.assert_allclose(live.p[:49].reshape(7, 7), expected, atol=1e-12, rtol=1e-8)
+
+
 def test_no_estimator_first_then_an_estimator_takes_its_prior() -> None:
     table = EstimatorTable()
     mekf = AttitudeMEKF(Q_HAT, W_HAT, _spd(6, 6, 1e-3), 1e-8)

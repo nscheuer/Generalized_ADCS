@@ -1161,8 +1161,7 @@ impl SimulationSampler {
                     };
                     if let Some((q, w)) = held {
                         let mut target = next_est.to_carry();
-                        target.quaternion = q;
-                        target.rate = w;
+                        target.set_held_mean(q, w)?;
                         next_est.set_from_carry(&target);
                     }
                 }

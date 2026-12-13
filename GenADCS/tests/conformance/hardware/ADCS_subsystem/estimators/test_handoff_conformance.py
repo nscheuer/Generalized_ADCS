@@ -58,6 +58,13 @@ def _augmented(cls: Any, p: np.ndarray, q: np.ndarray = Q_HAT) -> Any:
     )
 
 
+@pytest.mark.parametrize("name", ("AttitudeQUEST", "AttitudeTRIAD"))
+def test_determination_has_no_manual_filter_prior(adcs_api: Any, name: str) -> None:
+    determination = getattr(adcs_api, name)()
+    assert not hasattr(determination, "export_estimate")
+    assert not hasattr(determination, "import_estimate")
+
+
 def test_quaternion_constant_is_the_rotation_vector() -> None:
     v = np.array([0.3, -0.7, 1.1])
     angle = np.linalg.norm(v)

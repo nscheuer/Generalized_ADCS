@@ -1,4 +1,5 @@
 #include "../../check.hpp"
+#include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.hpp"
 #include <cmath>
 #include <limits>
@@ -577,6 +578,35 @@ int main() {
     expect_invalid([&] { export_estimate(six, true); });
     State seven{identity, Eigen::Vector3d::Zero(), Eigen::MatrixXd::Identity(7, 7)};
     expect_invalid([&] { export_estimate(seven, false); });
+  }
+
+  // QUEST and TRIAD have no rate covariance to export, even through the
+  // base-class overload.
+  {
+    const AttitudeQUEST quest_filter;
+    const AttitudeTRIAD triad_filter;
+    const auto check_rejected = [](const AttitudeEstimator &filter) {
+      expect_invalid([&] { export_estimate(filter); });
+    };
+    check_rejected(quest_filter);
+    check_rejected(triad_filter);
+  }
+
+  // After an idle mode the EKF keeps its own tangent prior, including
+  // attitude-rate correlations, but at the held quaternion.
+  {
+    const Eigen::Vector4d prior_q = exp_map(Eigen::Vector3d(-0.8, 0.4, 0.2));
+    const Eigen::MatrixXd tangent = random_spd(6, 25, 1e-3);
+    const Eigen::MatrixXd prior_lift = numeric_lift(prior_q);
+    const Eigen::MatrixXd prior = prior_lift * tangent * prior_lift.transpose();
+    AugmentedState ekf{prior_q, Eigen::Vector3d::Zero(), Eigen::VectorXd(), prior};
+    set_held_mean(ekf, true, q_hat, w_hat);
+    CHECK((ekf.quaternion - q_hat).norm() < 1e-15);
+    CHECK((ekf.rate - w_hat).norm() < 1e-15);
+    const Eigen::MatrixXd lift = numeric_lift(q_hat);
+    const Eigen::MatrixXd expected = lift * tangent * lift.transpose();
+    CHECK(ekf.covariance.allFinite());
+    CHECK(max_abs(ekf.covariance - expected) < 1e-8 * max_abs(expected));
   }
 
   // The estimator switch (carry_estimate): MEKF -> EKF is the Jacobian lift

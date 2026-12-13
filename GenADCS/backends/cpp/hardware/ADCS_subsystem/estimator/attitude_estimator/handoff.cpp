@@ -493,6 +493,20 @@ void tangent_state(const AugmentedState &state, bool full,
 }
 } // namespace
 
+void set_held_mean(AugmentedState &target, bool full_quaternion,
+                   const Eigen::Vector4d &q, const Eigen::Vector3d &rate) {
+  if (full_quaternion) {
+    Eigen::VectorXd mean;
+    Eigen::MatrixXd cov;
+    tangent_state(target, true, mean, cov);
+    const auto g = lift_jacobian(q);
+    const Eigen::MatrixXd lifted = g * cov * g.transpose();
+    target.covariance = 0.5 * (lifted + lifted.transpose());
+  }
+  target.quaternion = q;
+  target.rate = rate;
+}
+
 void carry_estimate(const AugmentedState &source, bool source_full,
                     const AugmentedConfig *source_config,
                     AugmentedState &target, bool target_full,
@@ -554,6 +568,14 @@ void carry_estimate(const AugmentedState &source, bool source_full,
 }
 
 AttitudeEstimate export_estimate(const AttitudeEstimator &estimator) {
+  if (!dynamic_cast<const AttitudeMEKF *>(&estimator) &&
+      !dynamic_cast<const AttitudeEKF *>(&estimator) &&
+      !dynamic_cast<const AttitudeSequentialUKF *>(&estimator) &&
+      !dynamic_cast<const AttitudeBatchedUKF *>(&estimator) &&
+      !dynamic_cast<const AttitudeSequentialSRUKF *>(&estimator)) {
+    throw std::invalid_argument(
+        "Manual estimate handoff requires a filter and its block layout");
+  }
   return export_estimate(estimator.prepare(),
                          dynamic_cast<const AttitudeEKF *>(&estimator) != nullptr);
 }

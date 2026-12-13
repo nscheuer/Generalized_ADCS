@@ -488,6 +488,34 @@ def test_same_estimator_in_two_modes_resets_only_when_asked(backend: str) -> Non
 
 
 @pytest.mark.parametrize(("backend", "solver"), RUNS)
+@pytest.mark.parametrize("reset", [False, True])
+def test_ekf_after_idle_keeps_tangent_prior(backend: str, solver: str, reset: bool) -> None:
+    # At a half-turn about x the old q_x variance is entirely radial.
+    # The three body-axis variances must survive the change of mean.
+    held = np.array([0.0, 1.0, 0.0, 0.0])
+    prior = np.diag([0.0, 0.001, 0.002, 0.003, 0.0, 0.0, 0.0])
+    modes = [
+        ADCSMode(name="on", estimator=AttitudeMEKF(held, np.zeros(3), np.eye(6), NO_NOISE), sensors=OFF),
+        ADCSMode(name="idle"),
+        ADCSMode(
+            name="again",
+            estimator=AttitudeEKF(IDENTITY, np.zeros(3), prior, NO_NOISE),
+            sensors=OFF,
+            reset_estimator=reset,
+        ),
+    ]
+    fields = _run(
+        [_magnetometer(), *_cube()], modes, [(1.0, "idle"), (2.0, "again")], _state(held), 2.0, backend, solver
+    )
+    np.testing.assert_array_equal(fields["adcs_mode"][:, 0], [0, 1, 2])
+    q = fields["estimated_attitude"][-1]
+    assert _angle(q, IDENTITY if reset else held) < 1e-9
+    p = _covariances(fields, 7)[-1]
+    _assert_close(_tangent(p, q)[:3, :3], np.diag([0.004, 0.008, 0.012]))
+    np.testing.assert_allclose(q @ p[:4], 0.0, atol=1e-14)
+
+
+@pytest.mark.parametrize(("backend", "solver"), RUNS)
 def test_resume_after_a_mode_without_estimator(backend: str, solver: str) -> None:
     # MEKF, three ticks without an estimator, then another MEKF. The rows
     # without an estimator are NaN. The second MEKF takes the held attitude
