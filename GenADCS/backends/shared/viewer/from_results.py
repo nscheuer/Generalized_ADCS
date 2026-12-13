@@ -578,7 +578,9 @@ def _extract_mode_names(sat_res: SatelliteResult, goals: Optional[List[Any]] = N
         out["adcs"] = [m.name for m in adcs_sm.modes]
         for m in adcs_sm.modes:
             _reg_goal(getattr(m, "goal", None))
-        for _, target in getattr(adcs_sm, "timeline", None) or ():
+        # All three runtimes register timeline goals in stable time order.
+        timeline = getattr(adcs_sm, "timeline", None) or ()
+        for _, target in sorted(timeline, key=lambda entry: entry[0]):
             if not isinstance(target, str):
                 _reg_goal(target)
 

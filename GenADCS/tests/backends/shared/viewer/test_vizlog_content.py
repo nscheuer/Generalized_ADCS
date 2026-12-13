@@ -15,6 +15,7 @@ from GenADCS.backends.python.environment.ephemeris import DE421
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals.nadir_goal import NadirGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals.quaternion_goal import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals.sun_goal import SunGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import prepare_adcs_sm
 from GenADCS.backends.shared.simulationresult.satellite_configuration import from_satellite
 from GenADCS.backends.shared.simulationresult.simulationresult import (
     SatelliteResult,
@@ -186,6 +187,25 @@ def test_boresight_follows_the_active_goal(log):
     # adcs_goal is 1 (nadir with +X), 2 (Sun with +Y), 3 (quaternion goal), 0 (no goal).
     expected = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 1.0)]
     np.testing.assert_array_equal(log.read("sat_000", "boresight_body"), expected)
+
+
+def test_timeline_boresights_follow_runtime_goal_ids(tmp_path):
+    satellite = _satellite(goals=[QuaternionGoal((1.0, 0.0, 0.0, 0.0))])
+    machine = satellite.adcs.state_machine
+    machine.timeline = [
+        (20.0, NadirGoal(boresight=(1.0, 0.0, 0.0))),
+        (10.0, SunGoal(boresight=(0.0, 1.0, 0.0))),
+        (30.0, "mode0"),
+    ]
+    runtime = prepare_adcs_sm(machine)
+    ids = [runtime.mode_default_goal[0], *runtime.tl_goals[:-1]]
+    log = _vizlog(tmp_path, satellite, adcs_goal=np.asarray(ids, dtype=float)[:, None])
+    np.testing.assert_array_equal(
+        log.read("sat_000", "boresight_body"),
+        [(0, 0, 1), (0, 1, 0), (1, 0, 0), (0, 0, 1)],
+    )
+    assert log.scene["modes"]["goal"] == list(runtime.goal_names)
+    assert machine.timeline[0][0] == 20.0
 
 
 def test_default_overlays_offer_the_torque_and_momentum_arrows(log):
