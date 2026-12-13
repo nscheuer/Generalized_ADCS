@@ -67,7 +67,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
     if (r.srp_force || r.srp_torque) {
       illumination = std::get<0>(
-          omni::environment::eclipse_state(pos, sun, r.radius, 696340000.));
+          omni::environment::eclipse_state(pos, sun, r.radius, omni::environment::kSunRadiusM));
     }
   }
   if (r.residual_dipole || r.dipole_commands.size() > 0) {

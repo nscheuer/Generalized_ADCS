@@ -24,9 +24,11 @@ Sources, all opened on 2026-12-12:
   https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf
 * IAU 2015 Resolution B3 as printed in Prsa et al. (2016),
   https://arxiv.org/abs/1510.07674 : nominal total solar irradiance
-  ``1361 W/m^2`` (the measured value has a 2-sigma uncertainty of 1 W/m^2).
-* Emilio, Kuhn, Bush and Scholl (2012), https://arxiv.org/abs/1203.4898 :
-  solar radius ``696,342 +/- 65 km``.
+  ``1361 W/m^2`` (the measured value has a 2-sigma uncertainty of 1 W/m^2)
+  and nominal solar radius ``6.957e8 m``. (The transit measurement of Emilio,
+  Kuhn, Bush and Scholl (2012), https://arxiv.org/abs/1203.4898, is
+  ``696,342 +/- 65 km``; the code used 696,340 km until it was replaced by
+  the nominal value.)
 * IAGA Division V-MOD, "International Geomagnetic Reference Field",
   https://www.ngdc.noaa.gov/IAGA/vmod/igrf.html : ``a = 6371.2 km``.
 
@@ -96,8 +98,7 @@ DE405_GM_SUN_M3_S2 = DE405_GMS_AU3_DAY2 * (DE405_AU_KM * 1e3) ** 3 / 86400.0**2
 DE421_GM_MOON_M3_S2 = 4902.800076e9
 
 IAU_NOMINAL_SOLAR_IRRADIANCE_W_M2 = 1361.0
-EMILIO_SOLAR_RADIUS_M = 696_342e3
-EMILIO_SOLAR_RADIUS_SIGMA_M = 65e3
+IAU_NOMINAL_SOLAR_RADIUS_M = 6.957e8
 IGRF_REFERENCE_RADIUS_KM = 6371.2
 
 
@@ -200,10 +201,48 @@ def test_solar_radiation_constants(backend: str) -> None:
     assert srp.SOLAR_PRESSURE_AT_1_AU_PA == pytest.approx(
         IAU_NOMINAL_SOLAR_IRRADIANCE_W_M2 / IERS_SPEED_OF_LIGHT_M_S, rel=1e-15
     )
-    # 2 km from the measured radius, which is known to 65 km. (The IAU 2015
-    # nominal radius, 695,700 km, is 640 km smaller; the Python OBC eclipse
-    # condition uses that one.)
-    assert abs(srp.SUN_RADIUS_M - EMILIO_SOLAR_RADIUS_M) < EMILIO_SOLAR_RADIUS_SIGMA_M
+    # The IAU 2015 nominal radius, exactly. Each backend defines it once, in
+    # its ephemeris module; the SRP module re-exports that constant.
+    ephemeris = _module(backend, "environment.ephemeris")
+    assert ephemeris.SUN_RADIUS_M == IAU_NOMINAL_SOLAR_RADIUS_M
+    assert srp.SUN_RADIUS_M == IAU_NOMINAL_SOLAR_RADIUS_M
+
+
+def test_no_other_solar_radius_is_left_in_the_sources() -> None:
+    """The native kernels take the radius from one constant, not from literals.
+
+    Until the three backends were unified, the C++ and Rust control loops
+    carried 696,340 km as a literal in eleven places while the Python OBC
+    eclipse condition and the viewer used 695,700 km.
+    """
+    import inspect
+    import re
+    from pathlib import Path
+
+    import GenADCS.backends as backends
+    from GenADCS.backends.shared.viewer.shadow import shadow_factor
+
+    viewer_default_km = inspect.signature(shadow_factor).parameters["R_sun"].default
+    assert viewer_default_km * 1e3 == IAU_NOMINAL_SOLAR_RADIUS_M
+
+    root = Path(backends.__file__).parent
+    former = re.compile(r"696_?340")
+    nominal = re.compile(r"695_?700_?000")
+    definitions = []
+    for path in sorted(root.rglob("*")):
+        if path.suffix not in {".py", ".cpp", ".hpp", ".rs"}:
+            continue
+        if any(part in {"target", "build", "__pycache__"} for part in path.parts):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        assert not former.search(text), f"{path} still has the former solar radius"
+        if path.parts[-2] != "viewer" and nominal.search(text):
+            definitions.append(path.relative_to(root).as_posix())
+    assert definitions == [
+        "cpp/environment/native_models.hpp",
+        "python/environment/ephemeris/ephemeris_model.py",
+        "rust/environment/ephemeris/native.rs",
+    ]
 
 
 def test_solar_radiation_kernel_uses_the_published_pressure(backend: str) -> None:

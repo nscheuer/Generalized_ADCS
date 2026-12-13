@@ -184,7 +184,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       if (obc_rt.has_eclipse_cond) {
         const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
             Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-            696340000.0);
+            omni::environment::kSunRadiusM);
         (void)sf;
         init_ecl = in_u || in_p;
       }
@@ -348,7 +348,7 @@ bool ControlLoopContext::on_step_pre_record(
       if (obc_rt.has_eclipse_cond) {
         const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
             Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-            696340000.0);
+            omni::environment::kSunRadiusM);
         (void)sf;
         in_eclipse = in_u || in_p;
       }
