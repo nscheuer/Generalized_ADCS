@@ -6,7 +6,7 @@ use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
 };
 use super::dynamics_py::{numbers, py_array};
-use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
+use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
 use super::{
     dop853_vec, integrate_dop853_native, integrate_dop853_observed, integrate_rk4_native,
     integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
@@ -189,6 +189,7 @@ pub(super) fn simulate_coupled(
         nees,
         false,
     )?;
+    attach_orbit_estimator(py, &mut sampler, adcs)?;
     let sensor_interval = dt * sensor_every as f64;
     let obc_every: usize = active_obc(obc)?
         .and_then(|o| o.getattr("N").ok())
@@ -354,6 +355,7 @@ pub(super) fn simulate_constellation_coupled(
             nees,
             false,
         )?;
+        attach_orbit_estimator(py, &mut sampler, adcs_list[i])?;
         runtime.validate().map_err(PyValueError::new_err)?;
         let expected = runtime.state_len();
         if y.len() != expected {

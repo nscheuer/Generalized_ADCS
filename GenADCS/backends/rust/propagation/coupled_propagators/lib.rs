@@ -154,5 +154,7 @@ mod test_control_loop;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_estimate.rs"]
 mod test_control_loop_estimate;
+#[path = "../../../../tests/backends/rust/propagation/test_orbit_sampling.rs"]
+mod test_orbit_sampling;
 #[path = "../../../../tests/backends/rust/propagation/test_body_disturbances.rs"]
 mod test_body_disturbances;

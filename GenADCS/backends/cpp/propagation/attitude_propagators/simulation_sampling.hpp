@@ -7,6 +7,7 @@
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_mekf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.hpp"
+#include "../../hardware/ADCS_subsystem/estimator/orbit_estimator/base.hpp"
 #include "../coupled_propagators/sensor_sampling.hpp"
 
 namespace omni::propagation {
@@ -24,7 +25,10 @@ public:
       const omni::hardware::estimator::AttitudeEstimator *estimator,
       double epoch, std::uint64_t seed, std::set<std::string> fields,
       std::vector<const omni::hardware::estimator::AttitudeEstimator *>
-          mode_estimators = {});
+          mode_estimators = {},
+      const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
+          nullptr,
+      bool use_estimated_orbit = true);
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick);
   void record(Eigen::Index row);
@@ -32,6 +36,15 @@ public:
   const Eigen::VectorXd &readings() const { return readings_; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
+  /// Position and velocity the attitude references and the goal use: the
+  /// orbit estimate when it exists and is selected, otherwise the truth.
+  Eigen::Matrix<double, 6, 1> orbit_reference(const Vector &state) const;
+  /// `state` with [7:13] replaced by orbit_reference(state).
+  Vector goal_state(const Vector &state) const;
+  bool has_orbit_estimator() const { return orbit_estimator_ != nullptr; }
+  const omni::hardware::estimator::orbit::OrbitEstimate &orbit_estimate() const {
+    return orbit_estimate_;
+  }
   // Make `estimator` the live one. It starts from its prior; unless `reset`
   // is set or no estimator ran before, the live estimate is carried into it
   // through named blocks (estimator::carry_estimate).
@@ -91,5 +104,18 @@ private:
   std::vector<double> expected_missing_;
   void count_missing_expected_readings(const Eigen::Vector3d &pos,
                                        const Eigen::Vector3d &sun);
+  struct GNSSDevice {
+    int sensor_index;
+    int offset;
+    bool enabled;
+    omni::hardware::estimator::orbit::Matrix6 noise;
+  };
+  const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator_ =
+      nullptr;
+  bool use_estimated_orbit_ = true;
+  omni::hardware::estimator::orbit::OrbitEstimate orbit_estimate_;
+  std::vector<GNSSDevice> gnss_devices_;
+  double orbit_previous_time_ = 0.0;
+  void update_orbit(double time);
 };
 } // namespace omni::propagation

@@ -819,6 +819,21 @@ omni::propagation::ControlLoopContext build_control_context(
   return ctx;
 }
 
+// The ADCS object's optional orbit estimator (a native C++ OrbitEstimator)
+// and whether its estimate replaces the true orbit in the references.
+std::pair<const hardware::estimator::orbit::OrbitEstimator *, bool>
+orbit_option(const py::object &adcs) {
+  if (!py::hasattr(adcs, "orbit_estimator"))
+    return {nullptr, true};
+  const py::object value = adcs.attr("orbit_estimator");
+  const bool use = py::hasattr(adcs, "use_estimated_orbit")
+                       ? adcs.attr("use_estimated_orbit").cast<bool>()
+                       : true;
+  if (value.is_none())
+    return {nullptr, use};
+  return {value.cast<const hardware::estimator::orbit::OrbitEstimator *>(), use};
+}
+
 } // namespace
 
 void bind_uncoupled(py::module_ &module) {
@@ -846,6 +861,7 @@ void bind_uncoupled(py::module_ &module) {
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
+        const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
         std::unique_ptr<omni::environment::DE421> own_eph;
         auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime,
                                               sensors, own_eph);
@@ -854,7 +870,7 @@ void bind_uncoupled(py::module_ &module) {
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
             progress, chunk_steps, &ctrl_ctx, ignore_thruster_force,
-            sgp4 ? &*sgp4 : nullptr);
+            sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
@@ -885,10 +901,12 @@ void bind_uncoupled(py::module_ &module) {
             (sensors.empty() && estimator == nullptr && !ctrl_ctx.active)
                 ? 0
                 : adcs.attr("N").cast<int>();
+        const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
         py::gil_scoped_release release;
         return omni::propagation::simulate_coupled(initial, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
-            sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps, &ctrl_ctx);
+            sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps, &ctrl_ctx,
+            orbit_estimator, use_estimated_orbit);
       }, py::arg("initial"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
@@ -931,6 +949,7 @@ void bind_uncoupled(py::module_ &module) {
                   ? 0
                   : adcs.attr("N").cast<int>();
           m.seed = seeds[i];
+          std::tie(m.orbit_estimator, m.use_estimated_orbit) = orbit_option(adcs);
           members.push_back(std::move(m));
         }
         py::gil_scoped_release release;

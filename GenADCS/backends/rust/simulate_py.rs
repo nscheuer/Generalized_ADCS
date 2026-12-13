@@ -85,6 +85,17 @@ pub fn simulate(
             .call((format,), Some(flags))?
             .into_py(py);
     }
+    if adcs.hasattr("orbit_estimator")? && !adcs.getattr("orbit_estimator")?.is_none() {
+        let flags = PyDict::new(py);
+        for name in adcs.getattr("orbit_estimator")?.getattr("record")?.iter()? {
+            flags.set_item(name?, true)?;
+        }
+        format = py
+            .import("dataclasses")?
+            .getattr("replace")?
+            .call((format,), Some(flags))?
+            .into_py(py);
+    }
     let n: usize = format.as_ref(py).getattr("N")?.extract()?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("progress", solver_ref.getattr("progress")?)?;
@@ -139,11 +150,6 @@ pub fn simulate(
     let nees = format
         .as_ref(py)
         .getattr("normalized_estimation_error_squared")?;
-    let sensor_every = if has_sensor || !estimator.is_none(py) {
-        sensor_n
-    } else {
-        0
-    };
     let coupled_mod = py.import("GenADCS.backends.rust.propagation.coupled_propagators._coupled")?;
     let prepared = py
         .import("GenADCS.backends.rust.propagation.coupled_propagators._coupled_dynamics")?

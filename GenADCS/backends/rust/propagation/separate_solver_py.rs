@@ -6,7 +6,7 @@ use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
 };
 use super::dynamics_py::numbers;
-use super::sensor_sampling::{build_sampler_and_runtime, sampler_to_pydict};
+use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
 use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_on_orbit};
 use super::{tick_index, Runtime};
 
@@ -134,6 +134,7 @@ pub(super) fn simulate_uncoupled(
         nees,
         reference_mode == 2,
     )?;
+    attach_orbit_estimator(py, &mut sampler, adcs)?;
     let sensor_interval = dt * sensor_every as f64;
     let obc_every: usize = active_obc(obc)?
         .and_then(|o| o.getattr("N").ok())

@@ -271,7 +271,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
             "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
       }
       const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
+          active_adcs_goal, adcs_sm_rt, sampler.goal_state(y), initial_jd,
+          goal_runtime);
       if (static_cast<int>(ctrl_idx) != prev_ctrl_idx) {
         ctrl_work.setZero();
         prev_ctrl_idx = static_cast<int>(ctrl_idx);
@@ -441,7 +442,8 @@ bool ControlLoopContext::on_step_pre_record(
             "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
       }
       const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
+          active_adcs_goal, adcs_sm_rt, sampler.goal_state(y), epoch_now,
+          goal_runtime);
       if (static_cast<int>(ctrl_idx) != prev_ctrl_idx) {
         ctrl_work.setZero();
         prev_ctrl_idx = static_cast<int>(ctrl_idx);

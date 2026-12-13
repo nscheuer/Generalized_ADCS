@@ -436,6 +436,57 @@ pub(super) fn build_sampler_and_runtime(
     ))
 }
 
+/// Read the ADCS object's optional orbit estimator (any backend's OrbitGNSS
+/// or OrbitEKF, by type name and attributes) into the sampler.
+pub(super) fn attach_orbit_estimator(
+    py: Python<'_>,
+    sampler: &mut SimulationSampler,
+    adcs: Option<&PyAny>,
+) -> PyResult<()> {
+    let Some(adcs) = adcs.filter(|a| !a.is_none()) else {
+        return Ok(());
+    };
+    if !adcs.hasattr("orbit_estimator")? {
+        return Ok(());
+    }
+    let e = adcs.getattr("orbit_estimator")?;
+    if e.is_none() {
+        return Ok(());
+    }
+    let use_estimated = if adcs.hasattr("use_estimated_orbit")? {
+        adcs.getattr("use_estimated_orbit")?.extract::<bool>()?
+    } else {
+        true
+    };
+    let record: Vec<String> = e
+        .getattr("record")?
+        .iter()?
+        .map(|v| v?.extract::<String>())
+        .collect::<PyResult<_>>()?;
+    let frame: String = e.getattr("measurement_noise_frame")?.extract()?;
+    let estimator = match e.get_type().name()? {
+        "OrbitGNSS" => adcs_subsystem::estimator::orbit_estimator::orbit_gnss::orbit_gnss(&frame, record),
+        "OrbitEKF" => {
+            let p = array::<36>(py, e, "covariance")?;
+            let q = array::<36>(py, e, "process_noise")?;
+            adcs_subsystem::estimator::orbit_estimator::orbit_ekf::orbit_ekf(
+                array(py, e, "position")?,
+                array(py, e, "velocity")?,
+                std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
+                std::array::from_fn(|i| std::array::from_fn(|j| q[6 * i + j])),
+                e.getattr("gravity_degree")?.extract()?,
+                &frame,
+                record,
+            )
+        }
+        other => return Err(PyValueError::new_err(format!("unsupported Rust orbit estimator {other}"))),
+    }
+    .map_err(PyValueError::new_err)?;
+    sampler
+        .set_orbit_estimator(estimator, use_estimated)
+        .map_err(PyValueError::new_err)
+}
+
 pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> PyResult<PyObject> {
     let result = PyDict::new(py);
     let rows = sampler.recorded_rows;
@@ -450,6 +501,21 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             format!("{}_reading", SENSOR_NAMES[k]),
             reading.into_pyarray(py),
         )?;
+    }
+    if let Some(orbit) = sampler.orbit.as_ref() {
+        let width = adcs_subsystem::estimator::orbit_estimator::base::ORBIT_RECORD_WIDTH;
+        let values = Array2::from_shape_vec((rows, width), orbit.recorded.clone())
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        for (name, start, end) in [
+            ("estimated_position", 0, 3),
+            ("estimated_velocity", 3, 6),
+            ("estimated_orbit_covariance", 6, 42),
+        ] {
+            result.set_item(
+                name,
+                values.slice(numpy::ndarray::s![.., start..end]).to_owned().into_pyarray(py),
+            )?;
+        }
     }
     let layout = &sampler.layout;
     if layout.width > 0 {

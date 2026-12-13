@@ -10,6 +10,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     new_estimator_work,
     switch_estimator,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+    goal_state,
+    orbit_record_width,
+    orbit_tick,
+    prepare_orbit_runtime,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     EXPECTED_READING_FLAG,
     SensorConfig,
@@ -119,6 +126,7 @@ def _integrate_chunk(
     cmd_wheel_log: np.ndarray,
     cmd_dipole_log: np.ndarray,
     sensor_errors: SensorErrors,
+    orbit_rt: OrbitRuntime,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
@@ -126,6 +134,7 @@ def _integrate_chunk(
         step_dt = remainder if row == full_steps else dt
         refresh_body_disturbances(p, seed, row)
         y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
+        goal_y = y
         completed = row + 1
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
         on_adcs = (
@@ -190,6 +199,16 @@ def _integrate_chunk(
                 index,
                 sensor_errors,
             )
+            orbit = orbit_tick(
+                orbit_rt,
+                y,
+                jd_now,
+                dt * sensor_every,
+                reading[index],
+                sensor_config,
+                estimates[index],
+            )
+            goal_y = goal_state(y, orbit)
             mode = int(sm_scalars[2])
             est_idx = (
                 adcs_sm_runtime.mode_default_estimator[mode]
@@ -218,6 +237,8 @@ def _integrate_chunk(
                 estimates,
                 index,
                 cov_start,
+                orbit[0:3],
+                orbit_record_width(orbit_rt),
             )
             if ctrl_rt.enabled:
                 (
@@ -249,6 +270,7 @@ def _integrate_chunk(
                     last_ff_q,
                     last_ff_w,
                     last_ref_torque,
+                    goal_y,
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -418,6 +440,11 @@ class CoupledRK4Propagator:
         live = est_table.allocate_live()
         cov_start, cov_width = est_table.record_layout()
         cov_extra = cov_width if cov_start != 7 else 0
+        orbit_rt = prepare_orbit_runtime(
+            getattr(satellite.adcs, "orbit_estimator", None),
+            getattr(satellite.adcs, "use_estimated_orbit", True),
+            satellite.adcs.sensors,
+        )
         estimates = np.full(
             (sensor_rows, 96 + est_table.max_augmented_size + cov_extra), np.nan
         )
@@ -427,6 +454,12 @@ class CoupledRK4Propagator:
                 (sensor_rows, expected_reading_width(sensor_config)), np.nan
             )
             estimates = np.hstack((estimates, expected_columns))
+        if orbit_record_width(orbit_rt):
+            # The orbit estimate always takes the last columns.
+            orbit_columns = np.full(
+                (sensor_rows, orbit_record_width(orbit_rt)), np.nan
+            )
+            estimates = np.hstack((estimates, orbit_columns))
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work()
@@ -520,6 +553,16 @@ class CoupledRK4Propagator:
                 0,
                 sensor_errors,
             )
+            orbit = orbit_tick(
+                orbit_rt,
+                y,
+                state.orbit.julian_date,
+                0.0,
+                reading[0],
+                sensor_config,
+                estimates[0],
+            )
+            goal_y = goal_state(y, orbit)
             kind = estimator_tick(
                 est_idx,
                 active_adcs_mode,
@@ -537,6 +580,8 @@ class CoupledRK4Propagator:
                 estimates,
                 0,
                 cov_start,
+                orbit[0:3],
+                orbit_record_width(orbit_rt),
             )
             if ctrl_rt.enabled:
                 (
@@ -568,6 +613,7 @@ class CoupledRK4Propagator:
                     last_ff_q,
                     last_ff_w,
                     last_ref_torque,
+                    goal_y=goal_state(y, orbit),
                 )
                 last_ff_torque[:] = ff_t
                 last_ff_q[:] = ff_q
@@ -647,6 +693,7 @@ class CoupledRK4Propagator:
                     cmd_wheel_log,
                     cmd_dipole_log,
                     sensor_errors,
+                    orbit_rt,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
@@ -699,6 +746,7 @@ class CoupledRK4Propagator:
                         cmd_wheel_log,
                         cmd_dipole_log,
                         sensor_errors,
+                        orbit_rt,
                     )
                     bar.update(count)
         elif step_count:
@@ -749,10 +797,11 @@ class CoupledRK4Propagator:
                 cmd_wheel_log,
                 cmd_dipole_log,
                 sensor_errors,
+                orbit_rt,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)
-            if np.any(est_rt.kinds != 0)
+            if np.any(est_rt.kinds != 0) or orbit_rt.kind
             else (elapsed, output, clean, reading)
             if sensor_every
             else (elapsed, output)

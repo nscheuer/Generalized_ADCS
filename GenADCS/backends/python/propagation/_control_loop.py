@@ -467,12 +467,17 @@ def step_ctrl(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
+    goal_y=None,
 ):
     """Step the controller with the post-update estimate and the current mode.
 
     Runs after the tick's sensor sample and estimator update. Returns the
     (possibly reset) controller work index and the feedforward/reference
     outputs to remember for the next tick.
+
+    ``goal_y`` is the state the controller's goal is evaluated on. It differs
+    from ``y`` only in ``[7:13]`` when an orbit estimate replaces the true
+    orbit; ``None`` means ``y``.
     """
     if on_ctrl and ctrl_rt.enabled:
         ctrl_idx = (
@@ -491,14 +496,24 @@ def step_ctrl(
                 raise ValueError(
                     "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
                 )
-            q_g, w_g = evaluate_goal(
-                active_adcs_goal,
-                adcs_sm_runtime.goal_kinds,
-                adcs_sm_runtime.goal_params,
-                y,
-                cur_jd,
-                runtime,
-            )
+            if goal_y is None:
+                q_g, w_g = evaluate_goal(
+                    active_adcs_goal,
+                    adcs_sm_runtime.goal_kinds,
+                    adcs_sm_runtime.goal_params,
+                    y,
+                    cur_jd,
+                    runtime,
+                )
+            else:
+                q_g, w_g = evaluate_goal(
+                    active_adcs_goal,
+                    adcs_sm_runtime.goal_kinds,
+                    adcs_sm_runtime.goal_params,
+                    goal_y,
+                    cur_jd,
+                    runtime,
+                )
         else:
             q_g = np.full(4, np.nan, dtype=np.float64)
             w_g = np.full(3, np.nan, dtype=np.float64)

@@ -107,6 +107,8 @@ def estimator_tick(
     estimates: np.ndarray,
     index: int,
     cov_start: int,
+    orbit_pos: np.ndarray,
+    orbit_width: int,
 ) -> int:
     """Switch to table row ``est_idx``, update it with ``reading_row`` and record.
 
@@ -114,7 +116,10 @@ def estimator_tick(
     covariance is recorded row-major from column ``cov_start``: its first
     ``n**2`` columns, the rest of a wider layout staying NaN. Augmented
     states go to columns ``96:96 + aug_len`` and stay NaN while a plain
-    filter runs.
+    filter runs. The measurement references evaluate on ``orbit_pos``, the
+    estimated position when an orbit estimate runs and the true ``y[7:10]``
+    otherwise; the last ``orbit_width`` columns hold the orbit estimate and
+    stay untouched.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     if kind == EST_NONE:
@@ -124,7 +129,7 @@ def estimator_tick(
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
-        refs = _estimator_references(y[7:10], jd, p, sensor_config, aug_meta)
+        refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
         applied_t, wheel_h = _estimator_actuator_state(y, live.q, p, refs)
         update_augmented_estimator(
             live.q,
@@ -166,7 +171,7 @@ def estimator_tick(
             y[:4],
             y[4:7],
             estimates[index, 43:],
-            references=attitude_references(y[7:10], jd, p, sensor_config),
+            references=attitude_references(orbit_pos, jd, p, sensor_config),
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
             memory=live.mem,
@@ -190,7 +195,8 @@ def estimator_tick(
             jd,
             p,
             sensor_config,
-            estimates,
+            # The orbit estimate keeps the last columns.
+            estimates[:, : estimates.shape[1] - orbit_width],
             index,
         )
     return kind

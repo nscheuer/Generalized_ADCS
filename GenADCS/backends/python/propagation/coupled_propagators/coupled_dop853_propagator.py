@@ -28,6 +28,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     sample_sensors,
     expected_reading_width,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+    goal_state,
+    orbit_record_width,
+    orbit_tick,
+    prepare_orbit_runtime,
+)
 from GenADCS.backends.python.state import State
 
 from ._coupled_dynamics import (
@@ -207,6 +214,7 @@ def _integrate_adaptive_chunk(
     ctrl_log_flags: int = 0,
     sensor_errors: SensorErrors | None = None,
     sample_idx: int = 0,
+    orbit_rt: OrbitRuntime | None = None,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -358,6 +366,7 @@ def _integrate_adaptive_chunk(
             if save:
                 sensor_index = 0
                 on_ctrl = False
+                goal_y = y
                 if sensor_interval > 0.0:
                     assert clean is not None and reading is not None
                     sensor_index = int(np.round(t / sensor_interval))
@@ -433,6 +442,16 @@ def _integrate_adaptive_chunk(
                         sensor_index,
                         sensor_errors,
                     )
+                    orbit = orbit_tick(
+                        orbit_rt,
+                        y,
+                        jd_now,
+                        sensor_interval,
+                        reading[sensor_index],
+                        sensor_config,
+                        estimates[sensor_index],
+                    )
+                    goal_y = goal_state(y, orbit)
                     has_mode = (
                         adcs_sm_runtime is not None
                         and adcs_sm_runtime.enabled
@@ -466,6 +485,8 @@ def _integrate_adaptive_chunk(
                         estimates,
                         sensor_index,
                         cov_start,
+                        orbit[0:3],
+                        orbit_record_width(orbit_rt),
                     )
                     if ctrl_rt.enabled:
                         (
@@ -497,6 +518,7 @@ def _integrate_adaptive_chunk(
                             last_ff_q,
                             last_ff_w,
                             last_ref_torque,
+                            goal_y,
                         )
                         last_ff_torque[:] = ff_t
                         last_ff_q[:] = ff_q
@@ -701,6 +723,11 @@ class CoupledDOP853Propagator:
         live = est_table.allocate_live()
         cov_start, cov_width = est_table.record_layout()
         cov_extra = cov_width if cov_start != 7 else 0
+        orbit_rt = prepare_orbit_runtime(
+            getattr(satellite.adcs, "orbit_estimator", None),
+            getattr(satellite.adcs, "use_estimated_orbit", True),
+            satellite.adcs.sensors,
+        )
         estimates = np.full(
             (sensor_rows, 96 + est_table.max_augmented_size + cov_extra), np.nan
         )
@@ -710,6 +737,12 @@ class CoupledDOP853Propagator:
                 (sensor_rows, expected_reading_width(sensor_config)), np.nan
             )
             estimates = np.hstack((estimates, expected_columns))
+        if orbit_record_width(orbit_rt):
+            # The orbit estimate always takes the last columns.
+            orbit_columns = np.full(
+                (sensor_rows, orbit_record_width(orbit_rt)), np.nan
+            )
+            estimates = np.hstack((estimates, orbit_columns))
         init_kind = int(est_rt.kinds[est_inherit])
         init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
         init_n = int(est_rt.p_dims[est_inherit])
@@ -790,6 +823,15 @@ class CoupledDOP853Propagator:
                 0,
                 sensor_errors,
             )
+            orbit = orbit_tick(
+                orbit_rt,
+                y,
+                state.orbit.julian_date,
+                0.0,
+                reading[0],
+                sensor_config,
+                estimates[0],
+            )
             kind = estimator_tick(
                 est_idx,
                 mode,
@@ -807,6 +849,8 @@ class CoupledDOP853Propagator:
                 estimates,
                 0,
                 cov_start,
+                orbit[0:3],
+                orbit_record_width(orbit_rt),
             )
         if obc_every > 0 or adcs_sm_every > 0:
             (
@@ -871,6 +915,7 @@ class CoupledDOP853Propagator:
                 last_ff_q,
                 last_ff_w,
                 last_ref_torque,
+                goal_y=goal_state(y, orbit),
             )
             last_ff_torque[:] = ff_t
             last_ff_q[:] = ff_q
@@ -922,7 +967,7 @@ class CoupledDOP853Propagator:
 
         if tf == 0.0:
             result: tuple[np.ndarray, ...] = (np.array([0.0]), y.reshape(1, y.size))
-            if np.any(est_rt.kinds != 0):
+            if np.any(est_rt.kinds != 0) or orbit_rt.kind:
                 result = (*result, clean, reading, estimates)
             elif sensor_every:
                 result = (*result, clean, reading)
@@ -990,6 +1035,7 @@ class CoupledDOP853Propagator:
                     ctrl_log_flags,
                     sensor_errors,
                     0,
+                    orbit_rt,
                 )
                 bar.update(1)
             time_parts = [np.array([0.0])]
@@ -1070,6 +1116,7 @@ class CoupledDOP853Propagator:
                         ctrl_log_flags,
                         sensor_errors,
                         sample_idx,
+                        orbit_rt,
                     )
                     time_parts.append(times[1:])
                     state_parts.append(states[1:, :])
@@ -1107,7 +1154,7 @@ class CoupledDOP853Propagator:
                 if ctrl_log_flags & 64:
                     cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
             result = (times, states)
-            if np.any(est_rt.kinds != 0):
+            if np.any(est_rt.kinds != 0) or orbit_rt.kind:
                 result = (*result, clean, reading, estimates)
             elif sensor_every:
                 result = (*result, clean, reading)
@@ -1177,6 +1224,7 @@ class CoupledDOP853Propagator:
             ctrl_log_flags,
             sensor_errors,
             0,
+            orbit_rt,
         )
         if has_sm:
             sm_trace[0] = init_sm_trace[0]
@@ -1198,7 +1246,7 @@ class CoupledDOP853Propagator:
             if ctrl_log_flags & 64:
                 cmd_dipole_log = np.vstack((cmd_dipole_log, cmd_dipole_log[-1:]))
         result = (times, states)
-        if np.any(est_rt.kinds != 0):
+        if np.any(est_rt.kinds != 0) or orbit_rt.kind:
             result = (*result, clean, reading, estimates)
         elif sensor_every:
             result = (*result, clean, reading)

@@ -129,9 +129,30 @@ def _to_cpp_estimator(estimator, est_mod):
     raise TypeError(f"unsupported estimator {name!r}")
 
 
+def _to_cpp_orbit_estimator(estimator, orbit_mod):
+    if estimator is None:
+        return None
+    name = type(estimator).__name__
+    cls = getattr(orbit_mod, name, None)
+    if cls is None or name == "OrbitEstimator":
+        raise TypeError(f"unsupported orbit estimator {name!r}")
+    if isinstance(estimator, cls):
+        return estimator
+    record = set(getattr(estimator, "record", ()))
+    frame = estimator.measurement_noise_frame
+    if name == "OrbitGNSS":
+        return cls(measurement_noise_frame=frame, record=record)
+    return cls(
+        estimator.position, estimator.velocity, estimator.covariance,
+        estimator.process_noise, gravity_degree=estimator.gravity_degree,
+        measurement_noise_frame=frame, record=record,
+    )
+
+
 def _as_cpp_adcs(adcs):
     from .hardware.ADCS_subsystem import sensors as sensors_mod
     from .hardware.ADCS_subsystem.estimator import attitude_estimator as est_mod
+    from .hardware.ADCS_subsystem.estimator import orbit_estimator as orbit_mod
 
     # The native loop detects estimator changes by pointer. Reuse the same
     # conversion across this subsystem and its modes so REQUEST keeps its history.
@@ -143,8 +164,15 @@ def _as_cpp_adcs(adcs):
             converted[key] = _to_cpp_estimator(source, est_mod)
         return converted[key]
 
+    def convert_orbit_estimator(source):
+        key = id(source)
+        if key not in converted:
+            converted[key] = _to_cpp_orbit_estimator(source, orbit_mod)
+        return converted[key]
+
     sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
     estimator = convert_estimator(getattr(adcs, "estimator", None))
+    orbit_estimator = convert_orbit_estimator(getattr(adcs, "orbit_estimator", None))
     sm = getattr(adcs, "state_machine", None)
     sm_changed = False
     if sm is not None:
@@ -176,6 +204,7 @@ def _as_cpp_adcs(adcs):
     if (
         sensors == tuple(getattr(adcs, "sensors", ()))
         and estimator is getattr(adcs, "estimator", None)
+        and orbit_estimator is getattr(adcs, "orbit_estimator", None)
         and not sm_changed
     ):
         return adcs
@@ -188,6 +217,8 @@ def _as_cpp_adcs(adcs):
         estimator=estimator,
         controller=getattr(adcs, "controller", None),
         state_machine=sm,
+        orbit_estimator=orbit_estimator,
+        use_estimated_orbit=bool(getattr(adcs, "use_estimated_orbit", True)),
     )
 
 
@@ -220,6 +251,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     estimator = getattr(adcs, "estimator", None)
     if estimator is not None and estimator.record:
         resultsformat = replace(resultsformat, **{name: True for name in estimator.record})
+    orbit_estimator = getattr(adcs, "orbit_estimator", None)
+    if orbit_estimator is not None and orbit_estimator.record:
+        resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
     sensors = getattr(adcs, "sensors", ())
     sensor_every = getattr(adcs, "N", 1)
     if isinstance(sensor_every, bool) or sensor_every < 1:
@@ -239,6 +273,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             "estimated_attitude_covariance", "estimated_rate_covariance",
             "estimated_sensor_biases", "estimated_inertia",
             "estimated_residual_dipole", "estimated_external_torque",
+            "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
             "measurement_innovation", "measurement_innovation_covariance",
             "normalized_innovation_squared", "normalized_estimation_error_squared",
             "measurement_residual", "kalman_gain", "expected_reading_missing",
