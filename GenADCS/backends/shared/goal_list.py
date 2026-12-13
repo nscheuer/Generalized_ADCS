@@ -77,6 +77,25 @@ def _jd_to_j2000_seconds(jd: float) -> Decimal:
     return Decimal(str(seconds))
 
 
+def _jd_instant(jd: float, start: float | None) -> Decimal:
+    """Use the same UTC instant for lookup, insertion and timeline generation."""
+    instant = _jd_to_j2000_seconds(jd)
+    if start is None:
+        return instant
+    # The run can begin between UTC millisecond boundaries. Recover an
+    # elapsed millisecond only if it encodes exactly the given Julian date.
+    origin = _jd_to_j2000_seconds(start)
+    elapsed = instant - origin
+    candidate = round(float(elapsed), 3)
+    if start + candidate / _SECONDS_PER_DAY == jd:
+        return origin + Decimal(str(candidate))
+    if elapsed == Decimal(str(candidate)):
+        # A neighbouring JD can round to a UTC millisecond without being
+        # the corresponding tick of this run.
+        return origin + Decimal(str((jd - start) * _SECONDS_PER_DAY))
+    return instant
+
+
 class GoalList:
     """Piecewise-constant goal schedule over mission time.
 
@@ -195,20 +214,12 @@ class GoalList:
                 )
             offset = _jd_to_j2000_seconds(jd0)
         elapsed = [float(t - offset) for t in self._times]
-        if jd0 is not None and self._julian_dates:
-            # A JD constructed as jd0 + dt / 86400 can start between UTC
-            # millisecond boundaries. Test against that origin as well.
+        if jd0 is not None and jd0 != self.start_julian_date:
+            # An explicit run epoch can change which intervals round-trip.
             for i, instant in enumerate(self._times):
                 jd = self._julian_dates.get(instant)
-                if jd is None:
-                    continue
-                candidate = round(elapsed[i], 3)
-                if jd0 + candidate / _SECONDS_PER_DAY == jd:
-                    elapsed[i] = candidate
-                elif elapsed[i] == candidate:
-                    # A neighbouring JD can round to a UTC millisecond
-                    # without being the corresponding tick of this run.
-                    elapsed[i] = (jd - jd0) * _SECONDS_PER_DAY
+                if jd is not None:
+                    elapsed[i] = float(_jd_instant(jd, jd0) - offset)
         self._assert_strictly_increasing(elapsed)
         # The goal active at the start: the latest one at or before it, else
         # the first goal (0.2.2 returns goals[0] before the first time), whose
@@ -298,7 +309,7 @@ class GoalList:
         if self.relative:
             raise ValueError(self._mix_message(key))
         if units == "julian_date":
-            return _jd_to_j2000_seconds(value)
+            return _jd_instant(value, self.start_julian_date)
         return self._tt_centuries_to_j2000_seconds(value)
 
     def _tt_centuries_to_j2000_seconds(self, centuries: float) -> Decimal:

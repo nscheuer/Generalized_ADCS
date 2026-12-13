@@ -206,6 +206,38 @@ def test_julian_date_interval_recovers_tick_from_fractional_start() -> None:
     assert gl.get_active_goal(at) is B
 
 
+@pytest.mark.parametrize("elapsed", [0.1, 2.0])
+def test_fractional_origin_matches_jd_lookup_insertion_and_seconds(elapsed) -> None:
+    start = JD0 + 0.0005 * SECOND_DAY
+    at = start + elapsed * SECOND_DAY
+    earlier = np.nextafter(at, -np.inf)
+    later = np.nextafter(at, np.inf)
+    gl = GoalList({0.0: A, elapsed: B}, start_julian_date=start)
+    assert gl.get_active_goal(earlier, time_units="julian_date") is A
+    assert gl.get_active_goal(at, time_units="julian_date") is B
+    gl.add_goal(at, C, time_units="julian_date")
+    assert gl.timeline() == [(0.0, A), (elapsed, C)]
+
+    gl = GoalList({start: A, at: B, later: C}, time_units="julian_date", start_julian_date=start)
+    assert gl.get_active_goal(elapsed - 1e-6, time_units="seconds") is A
+    assert gl.get_active_goal(elapsed, time_units="seconds") is B
+    assert gl.get_active_goal(later) is C
+    gl.add_goal(elapsed, C, time_units="seconds")
+    assert len(gl) == 3
+    assert gl.timeline()[1] == (elapsed, C)
+
+
+def test_jd_keys_recompute_elapsed_seconds_for_a_different_run_start() -> None:
+    start = JD0 + 0.0005 * SECOND_DAY
+    at = start + 0.1 * SECOND_DAY
+    gl = GoalList({start: A, at: B}, time_units="julian_date", start_julian_date=start)
+    assert gl.timeline()[1] == (0.1, B)
+    # The earlier origin is midnight. The exact elapsed interval is no
+    # longer a whole millisecond, so keep the precision of the supplied JD.
+    assert gl.timeline(JD0)[-1][0] == pytest.approx((at - JD0) * 86400, rel=0, abs=1e-7)
+    assert gl.timeline()[1] == (0.1, B)
+
+
 def test_next_representable_julian_date_is_a_later_switch() -> None:
     at = JD0 + 2.0 * SECOND_DAY
     later = np.nextafter(at, np.inf)

@@ -84,14 +84,16 @@ on. Otherwise days are 86400 s, as in the simulation loop.
   Two entries 0.4 ms apart stay distinct, even when added separately.
 - **Conversion.** A Julian date near 2026 has about 40 µs between adjacent
   representable values. We recover a whole millisecond only when converting
-  it back gives the identical Julian date. Seconds and UTC datetimes keep
+  it back gives the identical Julian date. Set `start_julian_date` when
+  mixing elapsed seconds and absolute dates so insertion, lookup and
+  simulation all use the same origin. Seconds and UTC datetimes keep
   their finer resolution. TT centuries allow one last-place error when
   converting back to seconds. Use elapsed seconds for precise scheduling.
 - **Tick comparisons.** The solver, ADCS and OBC allow for binary roundoff
   within four times machine epsilon times the elapsed time. With 0.3 s
   ticks, a 0.9 s switch is due at the third tick after startup. A 0.9004 s
-  switch waits until 1.2 s. The same rule keeps a real final partial step
-  from creating an extra sample.
+  switch waits until 1.2 s. A real final partial step is recorded once.
+  Roundoff at an exact endpoint adds no extra sample.
 - **Cadence.** Switches happen on ADCS ticks (`ADCSSubsystem(N=...)`). With
   `N > 1` a switch waits for the next tick, and of several entries due on one
   tick the last one wins.
