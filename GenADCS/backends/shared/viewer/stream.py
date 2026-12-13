@@ -370,27 +370,33 @@ def _close_quietly(sock: socket.socket) -> None:
 
 def _ephemeris_state(ephem, manifest: Dict[str, Any], t_s: float) -> Dict[str, Any]:
     """Celestial state at the viewer clock time, relative to Earth in metres."""
-    from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+    from GenADCS.backends.python.helpers.math.time.conversions import (
+        tt_jd_to_utc_jd,
+        utc_jd_to_tdb_jd,
+    )
     from GenADCS.backends.shared.viewer.derive import derive_environment
     from GenADCS.backends.shared.viewer.planetary import orientation
 
     epoch = manifest["epoch"]
-    jd_tt = float(epoch["jd_tt_whole"]) + float(epoch["jd_tt_frac"]) + t_s / 86400.0
-    jd_tdb = float(utc_jd_to_tdb_jd(jd_tt))
-    environment = derive_environment(ephem, np.array([jd_tt]))
+    # The manifest epoch is TT; the ephemeris helpers take UTC Julian dates,
+    # as results_to_vizlog does when it writes the same channels.
+    epoch_utc = float(tt_jd_to_utc_jd(float(epoch["jd_tt_whole"]) + float(epoch["jd_tt_frac"])))
+    jd_utc = epoch_utc + t_s / 86400.0
+    jd_tdb = float(utc_jd_to_tdb_jd(jd_utc))
+    environment = derive_environment(ephem, np.array([jd_utc]))
     state: Dict[str, Any] = {
         "t_s": t_s,
         "r_sun": environment["r_sun"][0] * 1000.0,
         "r_moon": environment["r_moon"][0] * 1000.0,
         "q_itrs_gcrs": environment["q_itrs_gcrs"][0],
-        "q_moon_gcrs": orientation("moon", np.array([jd_tt]))[0],
-        "q_sun_gcrs": orientation("sun", np.array([jd_tt]))[0],
+        "q_moon_gcrs": orientation("moon", np.array([jd_utc]))[0],
+        "q_sun_gcrs": orientation("sun", np.array([jd_utc]))[0],
     }
     if hasattr(ephem, "position_eci"):
         for name in ("mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune"):
             position = ephem.position_eci(name, jd_tdb)
             state[f"r_{name}"] = np.asarray(position, dtype=float) * 1000.0
-            state[f"q_{name}_gcrs"] = orientation(name, np.array([jd_tt]))[0]
+            state[f"q_{name}_gcrs"] = orientation(name, np.array([jd_utc]))[0]
     return state
 
 
