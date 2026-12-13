@@ -441,19 +441,25 @@ pub fn simulate(
             }
         }
     }
+    let record_kwargs = PyDict::new(py);
+    record_kwargs.set_item("seed", seed)?;
+    record_kwargs.set_item("dt", dt)?;
     let result = py
         .import("GenADCS.backends.shared.simulationresult.record")?
         .getattr("record_samples")?
-        .call1((
-            sampled_times,
-            sampled_vectors,
-            format,
-            satellite_for_record,
-            environment_for_record,
-            dynamics_for_record,
-            epoch_jd,
-            backend,
-            selected,
-        ))?;
+        .call(
+            (
+                sampled_times,
+                sampled_vectors,
+                format,
+                satellite_for_record,
+                environment_for_record,
+                dynamics_for_record,
+                epoch_jd,
+                backend,
+                selected,
+            ),
+            Some(record_kwargs),
+        )?;
     Ok(result.into_py(py))
 }
