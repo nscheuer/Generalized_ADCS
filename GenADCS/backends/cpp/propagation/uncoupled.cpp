@@ -251,7 +251,7 @@ SeparateTrajectory integrate_separate_reference(
     const SeparateProgress &progress, const SignalCheck &check_signal) {
   return integrate_uncoupled(initial, mu, initial_julian_date, dt, tf,
                              record_every, mode, progress, nullptr, nullptr,
-                             1, nullptr, check_signal);
+                             1, nullptr, false, nullptr, check_signal);
 }
 
 SeparateTrajectory integrate_separate_rk4(

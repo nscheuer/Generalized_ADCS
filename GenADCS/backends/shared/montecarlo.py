@@ -232,7 +232,7 @@ def _apply_mc_config(
     dynamics: Any,
     state: Any,
     config: MonteCarloConfig | None,
-    mu: float = 3.986004418e14,
+    mu: float = 3.986004415e14,
     environment: Any = None,
     recorded: dict[str, Any] | None = None,
 ) -> tuple[Any, Any, Any, dict[str, Any]]:

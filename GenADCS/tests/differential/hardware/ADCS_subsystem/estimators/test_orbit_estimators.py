@@ -76,8 +76,12 @@ def test_update_sequences_agree(frame: str, degree: int) -> None:
     reference = _sequence(_module("python"), frame, degree)
     for name in ("cpp", "rust"):
         other = _sequence(_module(name), frame, degree)
-        np.testing.assert_allclose(other[:, :6], reference[:, :6], rtol=1e-12, atol=1e-6)
-        np.testing.assert_allclose(other[:, 6:], reference[:, 6:], rtol=1e-9, atol=1e-12)
+        # Position and velocity: cross-backend FMA contraction leaves ~1e-12
+        # relative differences that compound through the EKF updates.
+        np.testing.assert_allclose(other[:, :6], reference[:, :6], rtol=1e-10, atol=1e-6)
+        # The covariance compounds the same ulp-level differences through the
+        # gradient products, and its smallest entries are ~1e-2.
+        np.testing.assert_allclose(other[:, 6:], reference[:, 6:], rtol=1e-8, atol=1e-10)
 
 
 def _simulate(backend: str, gnss_noise: np.ndarray) -> dict:

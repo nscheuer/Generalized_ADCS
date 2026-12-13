@@ -9,9 +9,9 @@ pub type Mat6 = [[f64; 6]; 6];
 pub type Mat3 = [[f64; 3]; 3];
 
 /// Earth constants of the GenADCS J-gravity model (environment/gravity).
-pub const EARTH_MU: f64 = 3.986004418e14;
+pub const EARTH_MU: f64 = 3.986004415e14;
 pub const EARTH_RADIUS: f64 = 6_378_137.0;
-pub const EARTH_J2: f64 = 1.08262668e-3;
+pub const EARTH_J2: f64 = 1.082626173852222e-3;
 
 pub const ORBIT_NONE: i32 = 0;
 pub const ORBIT_GNSS: i32 = 1;
