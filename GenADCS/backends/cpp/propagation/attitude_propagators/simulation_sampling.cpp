@@ -205,7 +205,7 @@ void SimulationSampler::count_missing_expected_readings(
       sun_checked = true;
       sunlit = runtime_.ephemeris &&
                std::get<0>(omni::environment::eclipse_state(
-                   pos, sun + pos, runtime_.radius, 696340000.)) > 0;
+                   pos, sun + pos, runtime_.radius, omni::environment::kSunRadiusM)) > 0;
     }
     const Eigen::Vector3d direction = device.code == 4 ? sun : -pos;
     const bool expected = kernels::fine_direction_expected(
@@ -269,7 +269,7 @@ void SimulationSampler::sample(const Vector &state, double time,
   bool sun_lit = false;
   if (no_reading_update && runtime_.ephemeris)
     sun_lit = std::get<0>(omni::environment::eclipse_state(
-                  pos, sun + pos, runtime_.radius, 696340000.)) > 0;
+                  pos, sun + pos, runtime_.radius, omni::environment::kSunRadiusM)) > 0;
   for (auto &device : devices_) {
     if (device.code == 1)
       device.reference = field;

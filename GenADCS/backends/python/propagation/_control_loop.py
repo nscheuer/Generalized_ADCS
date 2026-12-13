@@ -8,6 +8,7 @@ from numba import njit
 
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
+    SUN_RADIUS_M,
     eclipse_state,
     ephemeris_position,
 )
@@ -171,7 +172,7 @@ def compute_obc_cond_inputs(
                 runtime.ephemeris_times,
                 runtime.ephemeris_data,
             )
-            _, in_u, in_p = eclipse_state(y[7:10], sun_pos, 6378137.0, 695700000.0)
+            _, in_u, in_p = eclipse_state(y[7:10], sun_pos, 6378137.0, SUN_RADIUS_M)
             in_eclipse = in_u or in_p
     return ace_rad, cov_trace, in_eclipse
 

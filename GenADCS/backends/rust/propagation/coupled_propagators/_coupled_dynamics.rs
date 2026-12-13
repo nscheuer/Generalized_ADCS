@@ -291,7 +291,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 return Err("spacecraft and Sun positions coincide".to_owned());
             }
             let direction = mv3(rot, scale3(delta, 1. / distance));
-            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, 696340000.).0;
+            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, ephemeris_native::SUN_RADIUS_M).0;
             let pressure = (1361. / 299792458.) * (149597870700. / distance).powi(2) * illumination;
             for i in 0..p.areas.len() {
                 let normal = p.normals[i];

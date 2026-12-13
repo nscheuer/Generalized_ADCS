@@ -55,7 +55,7 @@ fn compute_obc_cond_inputs(
                     let sp = super::scale3(sp_km, 1000.0);
                     let pos = [y[7], y[8], y[9]];
                     let (_sf, in_u, in_p) =
-                        ephemeris_native::native_eclipse(pos, sp, radius, 696340000.0);
+                        ephemeris_native::native_eclipse(pos, sp, radius, ephemeris_native::SUN_RADIUS_M);
                     in_eclipse = in_u || in_p;
                 }
             }

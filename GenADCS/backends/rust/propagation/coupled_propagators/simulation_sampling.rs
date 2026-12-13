@@ -427,7 +427,7 @@ impl SimulationSampler {
                 let inv = 1.0 / sun_norm;
                 sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
             }
-            visible = ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.0).0 > 0.0;
+            visible = ephemeris_native::native_eclipse(pos, sp, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.0;
         }
         let need_aug_mag = self
             .estimate

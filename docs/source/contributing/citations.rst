@@ -83,6 +83,10 @@ Environment models
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL).
      - `doi:10.1029/2002JA009430 <https://doi.org/10.1029/2002JA009430>`__
+   * - Solar radius of the eclipse and Sun-visibility tests
+     - ``SUN_RADIUS_M``
+     - International Astronomical Union, "Resolution B3 on Recommended Nominal Conversion Constants for Selected Solar and Planetary Properties," XXIXth General Assembly (2015): nominal solar radius :math:`6.957 \times 10^8` m.
+     - `arXiv:1510.07674 <https://arxiv.org/abs/1510.07674>`__
 
 Single-frame attitude determination
 -----------------------------------

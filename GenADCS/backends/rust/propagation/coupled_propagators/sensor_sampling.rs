@@ -834,7 +834,7 @@ pub fn sample_sensors(
                         sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
                     }
                     visible =
-                        ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.).0 > 0.;
+                        ephemeris_native::native_eclipse(pos, sp, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.;
                 }
                 let field = if counts[1] > 0 {
                     r.magnetic
