@@ -4,6 +4,44 @@ ADCS pointing goals compute the target body-to-inertial attitude quaternion $\ma
 
 $$\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}}^{-1} \otimes \mathbf{q}, \qquad \boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \mathbf{C}(\mathbf{q}_{\text{err}}) \, \boldsymbol{\omega}_{\text{ref}}.$$
 
+## Forward-motion compensation
+
+`CoordinateFMCGoal` slows the boresight footprint so that it moves along the satellite's ground track at $1/n$ of the ground speed, where $n \ge 1$ is `fmc_level`. A slower footprint means less smear for a given exposure time.
+
+Let $t_c$ be the time of closest approach to the target coordinate. At time $t$ body $+Z$ points at the ground point that the target's along-track position had at the slowed time
+
+$$\tau = t_c + \frac{t - t_c}{n}.$$
+
+The sub-satellite point moves from its place at $t_c$ to its place at $\tau$ by a rotation of the Earth-fixed frame; the same rotation carries the target to the aim point, which is kept at the target's height above the WGS84 ellipsoid. The footprint therefore crosses the target at $t_c$ and, if the target is off the ground track, runs parallel to the track through it. The aim point is fixed to the rotating Earth.
+
+- $n = 1$ is nadir pointing when the target is on the ground track. Otherwise it is nadir plus the target's constant cross-track offset.
+- Large $n$ approaches `CoordinateGoal` staring at the target.
+- Body $+X$ follows the velocity projected normal to the line of sight, as in `CoordinateGoal`.
+- Near nadir the pitch rate is larger than the nadir-pointing rate by about $(v_\text{ground}/h)(1 - 1/n)$, for ground speed $v_\text{ground}$ and height $h$. The reference rate is the derivative of the reference attitude.
+
+**Pass window.** The off-nadir angle grows with $|t - t_c|$. The goal follows the pass only while all three hold:
+
+1. the target is above the satellite's horizon;
+2. the line of sight is within `max_off_nadir_deg` of nadir (default 45°);
+3. the satellite is at least 1° above the horizon as seen from the aim point, so the line of sight never leaves the Earth.
+
+Outside the window the goal returns nadir pointing, with the nadir-pointing rate. The reference steps between the two at the window edges, so the controller sees a slew command there. The test uses only the current position, velocity and time. The goal keeps no memory of the pass.
+
+**Two-body step.** The orbit at $t_c$ and $\tau$ comes from a two-body Kepler step of the current position and velocity, in every backend. On a 500 km orbit with $J_2$ the resulting pointing error is below 0.01° within 90 s of closest approach. It grows roughly with the square of the time from closest approach.
+
+```python
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateFMCGoal
+
+# Image Zurich with the footprint slowed to a fifth of the ground speed,
+# out to 30 deg off nadir.
+goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt=0.4, fmc_level=5, max_off_nadir_deg=30.0)
+state_machine = ADCSStateMachine(
+    initial="image",
+    modes=[ADCSMode("image", goal=goal, controller=controller)],
+)
+```
+
 ## API Reference
 
 ::::{tab-set}
@@ -133,7 +171,10 @@ $$\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}}^{-1} \otimes \mathbf{q}, \qq
 
 .. cpp:class:: CoordinateFMCGoal
 
-   Forward-motion-compensated geodetic target pointing goal.
+   Forward-motion compensation over a WGS84 geodetic target: the boresight
+   footprint follows the ground track at ``1 / fmc_level`` of the ground speed
+   and crosses the target at closest approach. Constructor:
+   ``CoordinateFMCGoal(lat, lon, alt = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0)``.
 
 .. cpp:class:: VectorGoal
 
@@ -196,7 +237,10 @@ $$\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}}^{-1} \otimes \mathbf{q}, \qq
 
 .. describe:: struct CoordinateFMCGoal
 
-   Forward-motion-compensated geodetic target pointing goal.
+   Forward-motion compensation over a WGS84 geodetic target: the boresight
+   footprint follows the ground track at ``1 / fmc_level`` of the ground speed
+   and crosses the target at closest approach. Constructor:
+   ``CoordinateFMCGoal::new(lat, lon, alt, fmc_level, max_off_nadir_deg)``.
 
 .. describe:: struct VectorGoal
 

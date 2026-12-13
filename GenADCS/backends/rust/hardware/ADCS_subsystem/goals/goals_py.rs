@@ -601,22 +601,28 @@ pub struct PyCoordinateFMCGoal {
 #[pymethods]
 impl PyCoordinateFMCGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=None))]
-    fn new(lat: f64, lon: f64, alt: f64, fmc_level: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
+    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=None, max_off_nadir_deg=45.0))]
+    fn new(
+        lat: f64,
+        lon: f64,
+        alt: f64,
+        fmc_level: Option<&PyAny>,
+        max_off_nadir_deg: f64,
+    ) -> PyResult<(Self, PyGoal)> {
         let level = match fmc_level {
-            None => 1,
+            None => 1.0,
             Some(val) => {
                 if val.is_instance_of::<PyBool>() {
                     return Err(PyValueError::new_err(
-                        "fmc_level must be an integer from 1 through 10",
+                        "fmc_level must be a finite number of at least 1",
                     ));
                 }
-                val.extract::<i64>().map_err(|_| {
-                    PyValueError::new_err("fmc_level must be an integer from 1 through 10")
+                val.extract::<f64>().map_err(|_| {
+                    PyValueError::new_err("fmc_level must be a finite number of at least 1")
                 })?
             }
         };
-        let inner = NativeCoordinateFMCGoal::new(lat, lon, Some(alt), Some(level))
+        let inner = NativeCoordinateFMCGoal::new(lat, lon, Some(alt), Some(level), Some(max_off_nadir_deg))
             .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
     }
@@ -642,8 +648,13 @@ impl PyCoordinateFMCGoal {
     }
 
     #[getter]
-    fn fmc_level(&self) -> i64 {
+    fn fmc_level(&self) -> f64 {
         self.inner.fmc_level
+    }
+
+    #[getter]
+    fn max_off_nadir_deg(&self) -> f64 {
+        self.inner.max_off_nadir_deg
     }
 
     #[pyo3(signature = (state, epoch_jd, runtime=None))]

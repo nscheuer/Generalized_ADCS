@@ -277,28 +277,169 @@ fn test_coordinate_goal() {
     assert!(eq.reference(&state, f64::INFINITY, DEFAULT_MU).is_err());
 }
 
+// ---- CoordinateFMCGoal: forward-motion compensation -----------------------
+
+const WGS84_A: f64 = 6378137.0;
+const WGS84_B: f64 = WGS84_A * (1.0 - 1.0 / 298.257223563);
+const FMC_EPOCH_JD: f64 = 2461000.5;
+
+/// State `t` seconds after a 500 km, 51.6 deg circular orbit crosses its node.
+fn fmc_orbit_state(t: f64) -> [f64; 13] {
+    let radius = 6_878_137.0_f64;
+    let rate = (DEFAULT_MU / radius.powi(3)).sqrt();
+    let inclination = 51.6_f64.to_radians();
+    let (s, c) = (rate * t).sin_cos();
+    let in_plane = [0.0, inclination.cos(), inclination.sin()];
+    let mut state = [0.0; 13];
+    state[0] = 1.0;
+    state[7] = radius * c;
+    state[8] = radius * s * in_plane[1];
+    state[9] = radius * s * in_plane[2];
+    state[10] = -radius * rate * s;
+    state[11] = radius * rate * c * in_plane[1];
+    state[12] = radius * rate * c * in_plane[2];
+    state
+}
+
+fn fmc_inertial_to_fixed(t: f64) -> nalgebra::Matrix3<f64> {
+    let jd = FMC_EPOCH_JD + t / 86400.0;
+    frames_native::ecef_to_gcrf_matrix_native(jd, jd, 0.0, 0.0).transpose()
+}
+
+/// Ellipsoid point on the line from Earth's centre to the satellite.
+fn fmc_sub_point(t: f64) -> nalgebra::Vector3<f64> {
+    let state = fmc_orbit_state(t);
+    let direction = (fmc_inertial_to_fixed(t)
+        * nalgebra::Vector3::new(state[7], state[8], state[9]))
+    .normalize();
+    let radius = 1.0
+        / ((direction[0] * direction[0] + direction[1] * direction[1]) / (WGS84_A * WGS84_A)
+            + direction[2] * direction[2] / (WGS84_B * WGS84_B))
+            .sqrt();
+    direction * radius
+}
+
+fn fmc_dcm(goal: &dyn Goal, t: f64) -> (nalgebra::Matrix3<f64>, [f64; 3]) {
+    let (q, rate) = goal
+        .reference(&fmc_orbit_state(t), FMC_EPOCH_JD + t / 86400.0, DEFAULT_MU)
+        .unwrap();
+    (inertial_to_body_matrix_native(q.unwrap()), rate.unwrap())
+}
+
+/// First intersection of the boresight with the ellipsoid, Earth-fixed.
+fn fmc_footprint(goal: &dyn Goal, t: f64) -> nalgebra::Vector3<f64> {
+    let state = fmc_orbit_state(t);
+    let (dcm, _) = fmc_dcm(goal, t);
+    let to_fixed = fmc_inertial_to_fixed(t);
+    let origin = to_fixed * nalgebra::Vector3::new(state[7], state[8], state[9]);
+    let direction = to_fixed * dcm.row(2).transpose();
+    let scale = nalgebra::Vector3::new(1.0 / WGS84_A, 1.0 / WGS84_A, 1.0 / WGS84_B);
+    let o = origin.component_mul(&scale);
+    let d = direction.component_mul(&scale);
+    let (a, b, c) = (d.dot(&d), 2.0 * o.dot(&d), o.dot(&o) - 1.0);
+    let discriminant = b * b - 4.0 * a * c;
+    assert!(discriminant >= 0.0);
+    origin + direction * ((-b - discriminant.sqrt()) / (2.0 * a))
+}
+
+fn fmc_nadir_dcm(t: f64) -> nalgebra::Matrix3<f64> {
+    let state = fmc_orbit_state(t);
+    let z = -nalgebra::Vector3::new(state[7], state[8], state[9]).normalize();
+    let velocity = nalgebra::Vector3::new(state[10], state[11], state[12]);
+    let x = (velocity - z * velocity.dot(&z)).normalize();
+    let y = z.cross(&x);
+    nalgebra::Matrix3::from_rows(&[x.transpose(), y.transpose(), z.transpose()])
+}
+
 #[test]
 fn test_coordinate_fmc_goal() {
-    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(0)).is_err());
-    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(11)).is_err());
-    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(-1)).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(0.0), None).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(0.99), None).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(-1.0), None).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(f64::NAN), None).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(f64::INFINITY), None).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(2.0), Some(0.0)).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(2.0), Some(90.0)).is_err());
+    assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(2.0), Some(f64::NAN)).is_err());
+    let defaults = CoordinateFMCGoal::new(10.0, 20.0, None, None, None).unwrap();
+    assert_eq!(defaults.fmc_level, 1.0);
+    assert_eq!(defaults.max_off_nadir_deg, 45.0);
 
-    let state = circular_equatorial_state();
-    // FMC level 1 -> tilt = acos(1) = 0 -> body +Z points straight nadir (-X)
-    let fmc1 = CoordinateFMCGoal::new(10.0, 20.0, Some(0.0), Some(1)).unwrap();
-    let (q1, r1) = fmc1.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
-    let q1 = q1.unwrap();
-    assert!((norm4(q1) - 1.0).abs() < 1e-12);
-    assert!(r1.unwrap().iter().all(|v| v.is_finite()));
-    let z1 = body_axis_in_inertial(q1, [0.0, 0.0, 1.0]);
-    assert!(dot3(z1, [-1.0, 0.0, 0.0]) > 1.0 - 1e-12);
+    // Target: the ground point under the satellite at t = 0 (closest approach).
+    let target = fmc_sub_point(0.0);
+    let e2 = 1.0 - (WGS84_B * WGS84_B) / (WGS84_A * WGS84_A);
+    let lat = target[2]
+        .atan2((1.0 - e2) * target[0].hypot(target[1]))
+        .to_degrees();
+    let lon = target[1].atan2(target[0]).to_degrees();
 
-    // FMC level 2 -> tilt = acos(0.5) = 60 deg from nadir -> dot(z, nadir) == 0.5
-    let fmc2 = CoordinateFMCGoal::new(10.0, 20.0, Some(0.0), Some(2)).unwrap();
-    let (q2, r2) = fmc2.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
-    let q2 = q2.unwrap();
-    assert!((norm4(q2) - 1.0).abs() < 1e-12);
-    assert!(r2.unwrap().iter().all(|v| v.is_finite()));
-    let z2 = body_axis_in_inertial(q2, [0.0, 0.0, 1.0]);
-    assert!((dot3(z2, [-1.0, 0.0, 0.0]) - 0.5).abs() < 1e-12);
+    // Level 1 is nadir pointing, in and out of the pass.
+    let fmc1 = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(1.0), None).unwrap();
+    for t in [-900.0, -40.0, 0.0, 70.0] {
+        let (dcm, _) = fmc_dcm(&fmc1, t);
+        assert!((dcm - fmc_nadir_dcm(t)).norm() < 1e-7);
+    }
+
+    // Level 4: the footprint is the sub-point of the slowed time t / 4, it moves
+    // at a quarter of the ground speed, and it is on the target at t = 0.
+    let level = 4.0;
+    let fmc = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(level), None).unwrap();
+    assert!((fmc_footprint(&fmc, 0.0) - target).norm() < 0.05);
+    for t in [-60.0, -20.0, 30.0, 80.0] {
+        assert!((fmc_footprint(&fmc, t) - fmc_sub_point(t / level)).norm() < 1.0);
+        let footprint_speed = (fmc_footprint(&fmc, t + 0.5) - fmc_footprint(&fmc, t - 0.5)).norm();
+        let ground_speed = (fmc_sub_point(t + 0.5) - fmc_sub_point(t - 0.5)).norm();
+        assert!(ground_speed > 6000.0);
+        assert!((footprint_speed * level / ground_speed - 1.0).abs() < 2e-3);
+
+        // The rate is the derivative of the attitude.
+        let step = 0.25;
+        let (dcm, rate) = fmc_dcm(&fmc, t);
+        let skew = -((fmc_dcm(&fmc, t + step).0 - fmc_dcm(&fmc, t - step).0) / (2.0 * step))
+            * dcm.transpose();
+        let expected = [
+            0.5 * (skew[(2, 1)] - skew[(1, 2)]),
+            0.5 * (skew[(0, 2)] - skew[(2, 0)]),
+            0.5 * (skew[(1, 0)] - skew[(0, 1)]),
+        ];
+        assert!(norm3(rate) > 5e-3);
+        assert!(norm3([rate[0] - expected[0], rate[1] - expected[1], rate[2] - expected[2]]) < 1e-6);
+    }
+
+    // The pass ends at the maximum off-nadir angle; outside it the goal is nadir.
+    let narrow = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(4.0), Some(10.0)).unwrap();
+    let off_nadir_deg = |t: f64| {
+        let state = fmc_orbit_state(t);
+        let (dcm, _) = fmc_dcm(&narrow, t);
+        let nadir = -nalgebra::Vector3::new(state[7], state[8], state[9]).normalize();
+        dcm.row(2).transpose().dot(&nadir).min(1.0).acos().to_degrees()
+    };
+    let mut largest: f64 = 0.0;
+    for i in 0..=960 {
+        let angle = off_nadir_deg(-120.0 + 0.25 * i as f64);
+        assert!(angle <= 10.0 + 1e-9);
+        largest = largest.max(angle);
+    }
+    assert!(largest > 9.8);
+    assert!(off_nadir_deg(-120.0) < 1e-5);
+    assert!(off_nadir_deg(120.0) < 1e-5);
+    assert!(off_nadir_deg(10.0) > 3.0);
+
+    // A target on the far side of the Earth gives nadir pointing.
+    let far_lon = if lon > 0.0 { lon - 180.0 } else { lon + 180.0 };
+    let far = CoordinateFMCGoal::new(-lat, far_lon, Some(0.0), Some(4.0), None).unwrap();
+    assert!((fmc_dcm(&far, 0.0).0 - fmc_nadir_dcm(0.0)).norm() < 1e-7);
+
+    // A very large level stares at the target, like CoordinateGoal.
+    let stare_fmc = CoordinateFMCGoal::new(lat, lon, Some(0.0), Some(1.0e6), None).unwrap();
+    let stare = CoordinateGoal::new(lat, lon, Some(0.0)).unwrap();
+    for t in [-50.0, 0.0, 60.0] {
+        let (dcm_fmc, rate_fmc) = fmc_dcm(&stare_fmc, t);
+        let (dcm, rate) = fmc_dcm(&stare, t);
+        assert!((dcm_fmc - dcm).norm() < 1e-5);
+        // CoordinateGoal differentiates over +/-1 s, good to about 1e-6 rad/s here.
+        assert!(
+            norm3([rate_fmc[0] - rate[0], rate_fmc[1] - rate[1], rate_fmc[2] - rate[2]]) < 5e-6
+        );
+    }
 }

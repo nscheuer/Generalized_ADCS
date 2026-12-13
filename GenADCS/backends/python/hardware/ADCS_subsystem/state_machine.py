@@ -100,7 +100,8 @@ class GoalTable:
             kind = GOAL_COORDINATE_FMC
             p[0:3] = goal.target_ecef_m
             p[3] = float(goal.fmc_level)
-            label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level})"
+            p[4] = math.radians(goal.max_off_nadir_deg)
+            label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level:g})"
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
             p[0:3] = goal.target_ecef_m
@@ -513,7 +514,8 @@ def evaluate_goal(
             epoch_jd,
             goal_params[goal_idx, :3],
             runtime.mu,
-            int(goal_params[goal_idx, 3]),
+            goal_params[goal_idx, 3],
+            goal_params[goal_idx, 4],
         )
     if kind == GOAL_QUATERNION:
         return goal_params[goal_idx, :4].copy(), nan_w

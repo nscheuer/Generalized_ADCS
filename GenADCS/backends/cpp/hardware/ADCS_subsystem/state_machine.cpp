@@ -63,11 +63,12 @@ int GoalTable::register_goal(const std::shared_ptr<goals::Goal> &goal) {
                  dynamic_cast<const goals::CoordinateFMCGoal *>(goal.get())) {
     kind = GOAL_COORDINATE_FMC;
     p.head<3>() = cfmc->target_ecef_m();
-    p[3] = static_cast<double>(cfmc->fmc_level());
+    p[3] = cfmc->fmc_level();
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(2) << "CoordinateFMCGoal("
-        << cfmc->lat_deg() << ", " << cfmc->lon_deg()
-        << ", fmc=" << cfmc->fmc_level() << ")";
+        << cfmc->lat_deg() << ", " << cfmc->lon_deg() << ", fmc=";
+    oss.unsetf(std::ios_base::floatfield);
+    oss << std::setprecision(6) << cfmc->fmc_level() << ")";
     label = oss.str();
   } else if (const auto *coord =
                  dynamic_cast<const goals::CoordinateGoal *>(goal.get())) {

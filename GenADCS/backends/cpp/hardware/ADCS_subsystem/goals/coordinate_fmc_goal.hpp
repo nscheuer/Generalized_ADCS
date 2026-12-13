@@ -5,19 +5,30 @@
 
 namespace omni::hardware::goals {
 
+/// Forward-motion compensation over a geodetic coordinate.
+///
+/// With t_c the time of closest approach to the target, body +Z points at the
+/// ground point that the target's along-track position had at the slowed time
+/// tau = t_c + (t - t_c) / fmc_level. The footprint follows the ground track
+/// at 1 / fmc_level of the ground speed and crosses the target at t_c.
+/// Outside the pass window (target above the horizon, line of sight within
+/// max_off_nadir_deg of nadir and at least 1 degree inside the limb) the goal
+/// returns nadir pointing.
 class CoordinateFMCGoal final : public CoordinateGoal {
 public:
   CoordinateFMCGoal(double lat, double lon, double alt = 0.0,
-                    int fmc_level = 1);
+                    double fmc_level = 1.0, double max_off_nadir_deg = 45.0);
 
   GoalReference reference(const Eigen::Ref<const Eigen::VectorXd> &state,
                           double epoch_jd,
                           const GoalRuntime &runtime = {}) const override;
 
-  int fmc_level() const { return fmc_level_; }
+  double fmc_level() const { return fmc_level_; }
+  double max_off_nadir_deg() const { return max_off_nadir_deg_; }
 
 private:
-  int fmc_level_;
+  double fmc_level_;
+  double max_off_nadir_deg_;
 };
 
 } // namespace omni::hardware::goals
