@@ -307,10 +307,12 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
     :param binary: Viewer executable (see :func:`~GenADCS.backends.shared.viewer.binary_manager.find_viewer`).
     :param codec: ``h264`` (default), ``h265``, ``prores`` (10-bit, for editing), ``gif`` or ``none`` (PNG frames only).
     :param crf: Quality for h264/h265 (lower is better; 16 is visually lossless).
-    :param keep_frames: Keep the final PNG frames next to the video (``<out>_frames``).
+    :param keep_frames: Keep the final PNG frames next to the video, in a new directory ``<out stem>_frames``.
+        An existing directory of that name is never replaced: the call stops before rendering.
     :param keep_work: Keep the viewer's raw images and the job (for debugging); their folder is in the metadata.
     :return: Paths and the metadata also written to ``<out>.json``.
     :raises RuntimeError: If the viewer fails, or ffmpeg is needed but not found.
+    :raises FileExistsError: If ``keep_frames`` is set and ``<out stem>_frames`` already exists.
     """
     from PIL import Image
 
@@ -335,6 +337,11 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
     out = Path(out)
     if codec != "none":
         out = out.with_suffix(CODECS[codec][0])
+        if keep_frames and out.with_name(out.stem + "_frames").exists():
+            # Checked before the render so no time is lost. The directory may hold anything, so it is left alone.
+            raise FileExistsError(
+                f"{out.with_name(out.stem + '_frames')} already exists and keep_frames would write there; "
+                "move or delete it, or choose another output name")
     vlog = VizLog.open(log_path)
     rid = str(run_id) if run_id is not None else str(vlog.run_ids[0])
     ts = vlog.read(rid, "t_s")[:, 0]
@@ -399,9 +406,7 @@ def render_video(log_path: str | Path, job: RenderJob, out: str | Path, *, binar
         video = out
         if keep_frames:
             kept = out.with_name(out.stem + "_frames")
-            if kept.exists():
-                shutil.rmtree(kept)
-            shutil.copytree(frames_dir, kept)
+            shutil.copytree(frames_dir, kept)  # raises if it appeared during the render; never replaced
             frames_dir = kept
     meta = {"format": "adcs-viz-render", "version": 1, "log": str(Path(log_path).resolve()), "run": rid,
             "log_epoch": vlog.manifest.get("epoch"), "job": job.to_json(), "job_sha256_16": job_hash,

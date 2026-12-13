@@ -81,25 +81,36 @@ Accelerometer::V Accelerometer::noisy_biased_measurement(const V &a, const V &g,
   return measure(a, g, q, true, true);
 }
 
+Accelerometer::V Accelerometer::body_force(const V &a, const V &g,
+                                           const Q &q) const {
+  return kernels::multiply(kernels::quaternion_matrix(kernels::normalize(q)),
+                           specific_force(a, g));
+}
+
+// The attitude Jacobians are for a body-frame attitude error: the reading is
+// M R(delta) R(q) f, so the mounting M multiplies the body-frame Jacobian.
+Accelerometer::M Accelerometer::mounted(const M &body_jacobian) const {
+  return kernels::multiply(
+      kernels::quaternion_matrix(kernels::multiply(misalignment, orientation)),
+      body_jacobian);
+}
+
 Accelerometer::M
 Accelerometer::jacobian_relative_quaternion(const V &a, const V &g, const Q &q,
                                             const Q &delta) const {
-  const V force = kernels::rotate_inertial_to_sensor(specific_force(a, g), q,
-                                                     orientation, misalignment);
-  return kernels::attitude_vector_jacobian_quaternion(force, delta);
+  return mounted(
+      kernels::attitude_vector_jacobian_quaternion(body_force(a, g, q), delta));
 }
 Accelerometer::M Accelerometer::jacobian_relative_mrp(const V &a, const V &g,
                                                       const Q &q,
                                                       const V &delta) const {
-  const V force = kernels::rotate_inertial_to_sensor(specific_force(a, g), q,
-                                                     orientation, misalignment);
-  return kernels::attitude_vector_jacobian_mrp(force, delta);
+  return mounted(
+      kernels::attitude_vector_jacobian_mrp(body_force(a, g, q), delta));
 }
 Accelerometer::M Accelerometer::jacobian_relative_angle_vector(
     const V &a, const V &g, const Q &q, const V &delta) const {
-  const V force = kernels::rotate_inertial_to_sensor(specific_force(a, g), q,
-                                                     orientation, misalignment);
-  return kernels::attitude_vector_jacobian_angle(force, delta);
+  return mounted(
+      kernels::attitude_vector_jacobian_angle(body_force(a, g, q), delta));
 }
 Accelerometer::M Accelerometer::jacobian_bias() const {
   return kernels::identity();

@@ -17,6 +17,10 @@ publishing). Run on a quiet, plugged-in machine; the hardware, OS, tool
 versions, date and git commit are stored in `results.json` and printed under
 every chart.
 
+If no tool produces a final state, the command exits with an explanation
+and leaves the previous results intact. Run the regression checks with
+`python -m unittest discover -s benchmarks -p test_reference.py`.
+
 ## Scenario
 
 | | |
@@ -37,7 +41,8 @@ Two scenarios:
 ## Method
 
 * **Speed**: wall-clock time of the propagation call (including each tool's per-step recording), after building the simulation and a warm-up run, both untimed. The headline uses one full orbit and the median of at least 3 runs; fast tools repeat until 2 s of samples are collected (max 20 runs). Reported as simulation steps per second.
-* **Accuracy**: final position and attitude error against a high-precision reference that integrates exactly the same equations with SciPy's DOP853 at rtol = 1e-13 (`benchmarks/scenario.py`). Attitude error is the rotation angle between the final inertial-to-body DCMs.
+* **Accuracy** uses 40-digit decimal RK4 at three step sizes and two Richardson extrapolations. The reference matches the final orbital epoch (`reference_time_s`) and, when present, the attitude epoch (`attitude_reference_time_s`). The two can differ by nanoseconds in 2.x. Attitude error is the angle between the final inertial-to-body rotation matrices.
+* **Precision** is reported as the last extrapolation correction before float64 rounding. This estimates integration convergence. The earlier published tables and charts used SciPy DOP853 at a relative tolerance of 1e-13 and the nominal grid time. Regenerate them together with the results before comparing absolute errors across versions.
 * **Isolation**: each tool runs in its own virtual environment (`.bench/<tool>`), launched by `run_all.py` as a subprocess.
 
 ## Per-tool notes
