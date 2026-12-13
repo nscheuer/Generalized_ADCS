@@ -9,6 +9,16 @@
 using namespace omni::environment;
 
 int main() {
+  // Upstream fix 20190709. This must be the first model call of the process:
+  // before the fix the lower nodes were not filled at exactly 32.5 km, and a
+  // first call there returned NaN. Expected value: upstream C release
+  // 20190709 compiled on its own (gtd7, total mass density, kg/m^3).
+  {
+    const std::array<double, 7> no_history{-1, -1, -1, -1, -1, -1, -1};
+    const double at_node = nrlmsise_density_geodetic(
+        172, 29000.0, 32.5, 60.0, -70.0, 150.0, 150.0, 4.0, false, no_history);
+    CHECK(std::abs(at_node / 1.334577126224269e-02 - 1.0) < 1e-12);
+  }
   const Eigen::Vector3d position(6'778'137.0, 0.0, 0.0);
   const double epoch = 2458849.5;
   const std::array<double, 7> ap_history{-1, -1, -1, -1, -1, -1, -1};
