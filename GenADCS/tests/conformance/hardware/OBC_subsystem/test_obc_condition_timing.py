@@ -346,6 +346,22 @@ def test_t0_covariance_condition_sees_the_full_augmented_covariance(kind: str):
 
 
 @pytest.mark.parametrize("kind", _SOLVERS)
+def test_one_obc_transition_per_tick_at_startup(kind: str):
+    obc = OBCSubsystem(
+        state_machine=StateMachine(
+            initial="a",
+            modes=_modes("free"),
+            transitions=[Transition("a", "b", _TRUE), Transition("b", "safe", _TRUE)],
+        )
+    )
+    # Both guards hold throughout. The second transition must wait for tick 1.
+    results = _obc_modes(_sat(obc), _state(), kind, 2 * _DT)
+    for backend, (times, modes) in results.items():
+        np.testing.assert_array_equal(times, [0.0, _DT, 2 * _DT], err_msg=backend)
+        np.testing.assert_array_equal(modes, [1, 2, 2], err_msg=backend)
+
+
+@pytest.mark.parametrize("kind", _SOLVERS)
 def test_estimator_valid_at_t0(kind: str):
     obc = OBCSubsystem(
         state_machine=StateMachine(
