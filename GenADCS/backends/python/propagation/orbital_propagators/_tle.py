@@ -14,8 +14,8 @@ from numba import njit
 
 from ._sgp4_kernel import TWOPI, sgp4_gcrf_tsince, sgp4_init
 
-#: Standard Earth gravitational parameter, m^3/s^2 (as ``OrbitalState`` uses).
-EARTH_MU = 3.986004418e14
+#: TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
+EARTH_MU = 3.986004415e14
 #: SGP4 reference density 2.461e-5 kg/m^2/km, expressed per Earth radius.
 SGP4_RHO0 = 0.15696615
 _XPDOTP = 1440.0 / TWOPI

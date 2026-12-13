@@ -349,9 +349,22 @@ def test_standalone_sgp4_preserves_partial_endpoints(
     assert len(rows) == len(expected)
 
 
+def test_tle_conversion_and_first_fit_use_earth_gm(propagation_backend) -> None:
+    # A circular orbit with exactly 15 revolutions per day. The first fit
+    # formats its osculating elements before applying any SGP4 correction.
+    mu = 3.986004415e14
+    radius = (mu * (86400.0 / (2.0 * math.pi * 15.0)) ** 2) ** (1.0 / 3.0)
+    orbit = propagation_backend.state.OrbitalState.from_cartesian(
+        [radius, 0, 0], [0, math.sqrt(mu / radius), 0], EPOCH
+    )
+    lines, _, _ = propagation_backend.propagation.fit_tle(orbit, fit_iterations=1)
+    assert orbit.to_tle()[1][52:63] == "15.00000000"
+    assert lines[1][52:63] == "15.00000000"
+
+
 def test_to_tle_rejects_escape_speed(state_backend) -> None:
     radius = 6_778_137.0
-    speed = math.sqrt(2 * 3.986004418e14 / radius)
+    speed = math.sqrt(2 * 3.986004415e14 / radius)
     orbit = state_backend.OrbitalState.from_cartesian([radius, 0, 0], [0, speed, 0], EPOCH)
     with pytest.raises(ValueError, match="require a bound orbit"):
         orbit.to_tle()
@@ -370,7 +383,7 @@ def test_to_tle_rejects_escape_speed(state_backend) -> None:
 )
 def test_to_tle_checks_rounded_fields(state_backend, eccentricity, motion, field) -> None:
     # Synthetic apoapsis states from Kepler's third law and vis-viva.
-    mu = 3.986004418e14
+    mu = 3.986004415e14
     a = (mu * (86400.0 / (2.0 * math.pi * motion)) ** 2) ** (1.0 / 3.0)
     radius = a * (1.0 + eccentricity)
     speed = math.sqrt(mu * (1.0 - eccentricity) / radius)

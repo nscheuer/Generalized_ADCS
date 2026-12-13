@@ -10,8 +10,8 @@
 #include <utility>
 
 namespace omni::propagation {
-/// Standard Earth gravitational parameter, m^3/s^2 (as OrbitalState uses).
-inline constexpr double kTleEarthMu = 3.986004418e14;
+/// TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
+inline constexpr double kTleEarthMu = 3.986004415e14;
 
 /// Parsed TLE: SGP4 elements plus catalogue identification.
 struct TleElements {

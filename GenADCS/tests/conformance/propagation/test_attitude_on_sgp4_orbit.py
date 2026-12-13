@@ -39,7 +39,7 @@ solve_ivp = pytest.importorskip("scipy.integrate").solve_ivp
 
 LINE1, LINE2, EPOCH, _, _ = GCRF_CASES[4]  # 28057, near-circular LEO
 DT, TF = 60.0, 3000.0
-MU = 3.986004418e14  # EGM-96/WGS-84 Earth mu [m^3/s^2], the package default
+MU = 3.986004415e14  # TT-compatible Earth GM [m^3/s^2] for gravity-gradient torque
 INERTIA = np.array([[2.0, 0.1, 0.0], [0.1, 3.0, 0.2], [0.0, 0.2, 4.0]])
 Q0 = np.array([0.8, 0.2, -0.4, 0.4]) / np.linalg.norm([0.8, 0.2, -0.4, 0.4])
 W0 = np.array([1e-3, -2e-3, 1.5e-3])
