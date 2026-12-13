@@ -12,6 +12,9 @@ pub mod coordinate_goal;
 pub mod cross_track_goal;
 pub mod goal;
 pub mod goals_py;
+// Two-body Kepler step shared with the orbital propagators (same source file).
+#[path = "../../../propagation/orbital_propagators/keplerian_orbital_propagator.rs"]
+mod kepler;
 pub mod nadir_goal;
 pub mod no_goal;
 pub mod perp_bfield_goal;

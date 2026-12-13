@@ -210,13 +210,14 @@ fn extract_goal(
             let lat: f64 = obj.getattr("lat_deg")?.extract()?;
             let lon: f64 = obj.getattr("lon_deg")?.extract()?;
             let alt: f64 = obj.getattr("alt_km")?.extract()?;
-            let fmc: i64 = obj.getattr("fmc_level")?.extract()?;
-            let g = CoordinateFMCGoal::new(lat, lon, Some(alt), Some(fmc))
+            let fmc: f64 = obj.getattr("fmc_level")?.extract()?;
+            let max_off_nadir: f64 = obj.getattr("max_off_nadir_deg")?.extract()?;
+            let g = CoordinateFMCGoal::new(lat, lon, Some(alt), Some(fmc), Some(max_off_nadir))
                 .map_err(PyValueError::new_err)?;
             Ok((
                 Arc::new(g),
                 GOAL_COORDINATE_FMC,
-                [lat, lon, alt, fmc as f64],
+                [lat, lon, alt, fmc],
                 "CoordinateFMCGoal".to_string(),
             ))
         }

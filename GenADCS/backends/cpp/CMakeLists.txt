@@ -540,6 +540,7 @@ add_library(goals_native_core STATIC
     hardware/ADCS_subsystem/goals/two_vector_goal.cpp
     hardware/ADCS_subsystem/goals/coordinate_goal.cpp
     hardware/ADCS_subsystem/goals/coordinate_fmc_goal.cpp
+    propagation/orbital_propagators/keplerian_orbit_propagator.cpp
     helpers/math/rotations/quaternion/conversions.cpp
     helpers/math/rotations/quaternion/algebra.cpp
     helpers/math/vector.cpp
