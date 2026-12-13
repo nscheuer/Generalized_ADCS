@@ -38,7 +38,7 @@ field of zeros.
      - Frame
      - Units
    * - ``gravity_force``
-     - Two-body central gravity, :math:`-\mu m \mathbf r / r^3`. Always acts, with or without a force model.
+     - Two-body central gravity, :math:`-\mu m \mathbf r / r^3`. Always acts, with or without a force model. Part of ``total_force``, not of ``environmental_force``.
      - Inertial
      - N
    * - ``J2_force`` ... ``J6_force``
@@ -62,7 +62,7 @@ field of zeros.
      - Inertial
      - N
    * - ``environmental_force``
-     - Sum of the seven rows above (ten fields), central gravity included.
+     - Sum of the perturbing forces: the nine fields ``J2_force`` to ``body_fixed_force`` above. ``gravity_force`` is not included.
      - Inertial
      - N
    * - ``thruster_force``
@@ -74,7 +74,7 @@ field of zeros.
      - Inertial
      - N
    * - ``total_force``
-     - ``environmental_force + AOCS_force``. ``total_force / mass`` is the acceleration of the centre of mass.
+     - ``gravity_force + environmental_force + AOCS_force``. ``total_force / mass`` is the acceleration of the centre of mass.
      - Inertial
      - N
    * - ``gravity_gradient_torque``
@@ -129,11 +129,20 @@ field of zeros.
 Notes:
 
 * ``total_force`` and ``total_torque`` include the actuators. Before these
-  fields were split they held the environment sums only, which are now
-  ``environmental_force`` and ``environmental_torque``.
-* Two-body gravity is part of ``environmental_force`` and ``total_force``, as
-  it always was in ``total_force``. For the perturbing force alone, subtract
-  ``gravity_force``.
+  fields were split they held the environment only: the old ``total_force``
+  is now ``gravity_force + environmental_force``, and the old
+  ``total_torque`` is ``environmental_torque``.
+* Two-body central gravity is not part of ``environmental_force``. In low
+  Earth orbit it is about four orders of magnitude larger than every other
+  force, so a sum that included it would be gravity to four digits and would
+  say nothing about the disturbances, or how they compare with what the
+  actuators can deliver. It has its own field, ``gravity_force``.
+* ``total_force`` does include central gravity, as it always did. That keeps
+  Newton's law for the recorded total: ``total_force / mass`` is the
+  acceleration of the centre of mass.
+* The torques have no such split. Central gravity exerts no torque about the
+  centre of mass; ``gravity_gradient_torque`` is a disturbance like the
+  others and is part of ``environmental_torque``.
 * ``total_torque`` is the torque in Euler's equation for the whole satellite:
   :math:`\frac{d}{dt}\left(J_\text{bus}\,\boldsymbol\omega\right) =
   \boldsymbol\tau_\text{total} - \boldsymbol\omega \times (J \boldsymbol\omega + \sum_i \mathbf a_i h_i)`,

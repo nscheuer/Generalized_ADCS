@@ -29,7 +29,7 @@ The diagram below shows the full object hierarchy from top-level inputs on the l
 | `CoupledSolver` / `Solver` | `CoupledSolver` with `CoupledRK4Propagator` or `CoupledDOP853Propagator`, or split `Solver` with `OrbitalSolver` + `AttitudeSolver` | — |
 | `ResultsFormat` | Omitted (`None` records default state history) | Custom recording cadence `N` and diagnostic flags (`estimated_*`, `commanded_*`, one force or torque field per model, `environmental_force`/`AOCS_force`/`total_force` and the same three for torque, etc.) |
 
-`total_force` and `total_torque` are the environment plus the satellite's own actuators (`environmental_*` + `AOCS_*`); the environment alone is `environmental_force` and `environmental_torque`. The field table is in {doc}`/backends/shared/simulationresult`.
+`total_torque` is the environment plus the satellite's own actuators (`environmental_torque` + `AOCS_torque`). `total_force` is `gravity_force` + `environmental_force` + `AOCS_force`, so `total_force / mass` is the acceleration of the centre of mass. `environmental_force` holds the perturbing forces only (zonal terms, third bodies, drag, radiation pressure, leaks): two-body central gravity is about four orders of magnitude larger in low Earth orbit and would hide them, so it is recorded on its own as `gravity_force`. The field table is in {doc}`/backends/shared/simulationresult`.
 
 `SentmanDragForceModel` and `SentmanDragTorqueModel` can take the place of the projected-area drag models; see {doc}`/backends/dynamics/drag_model`.
 

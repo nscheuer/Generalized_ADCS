@@ -9,8 +9,11 @@ from .satellite_configuration import from_satellite
 from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
 
 ZONAL_FORCE_FIELDS = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force")
-# Parts of each aggregate, in the order they are summed.
-ENVIRONMENT_FORCE_FIELDS = ("gravity_force", *ZONAL_FORCE_FIELDS, "lunisolar_force", "aerodynamic_force",
+# Parts of each aggregate, in the order they are summed. Two-body central
+# gravity is not a part of ``environmental_force``: it is about four orders of
+# magnitude larger than the perturbing forces and would hide them. It is added
+# in ``total_force`` only.
+ENVIRONMENT_FORCE_FIELDS = (*ZONAL_FORCE_FIELDS, "lunisolar_force", "aerodynamic_force",
                             "solar_radiation_force", "body_fixed_force")
 AOCS_FORCE_FIELDS = ("thruster_force",)
 ENVIRONMENT_TORQUE_FIELDS = ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque",
@@ -242,7 +245,7 @@ def record_samples(
         sun_fields = {"relative_sun_vector", "eclipse_state"}
         atmosphere_fields = {"atmospheric_density", "relative_atmospheric_velocity"}
         zonal_fields = ZONAL_FORCE_FIELDS
-        force_fields = {*ENVIRONMENT_FORCE_FIELDS, *AOCS_FORCE_FIELDS}
+        force_fields = {"gravity_force", *ENVIRONMENT_FORCE_FIELDS, *AOCS_FORCE_FIELDS}
         torque_fields = {*ENVIRONMENT_TORQUE_FIELDS, *AOCS_TORQUE_FIELDS}
         force_sums = {"environmental_force", "AOCS_force", "total_force"}
         torque_sums = {"environmental_torque", "AOCS_torque", "total_torque"}
@@ -251,6 +254,8 @@ def record_samples(
             needed_forces |= set(ENVIRONMENT_FORCE_FIELDS)
         if diagnostics & {"AOCS_force", "total_force"}:
             needed_forces |= set(AOCS_FORCE_FIELDS)
+        if "total_force" in diagnostics:
+            needed_forces.add("gravity_force")
         needed_torques = diagnostics & (torque_fields | torque_sums)
         if diagnostics & {"environmental_torque", "total_torque"}:
             needed_torques |= set(ENVIRONMENT_TORQUE_FIELDS)
@@ -408,7 +413,7 @@ def record_samples(
                 if needed_forces & {"AOCS_force", "total_force"}:
                     values["AOCS_force"] = sum((values[name] for name in AOCS_FORCE_FIELDS), np.zeros(3))
                 if "total_force" in diagnostics:
-                    values["total_force"] = values["environmental_force"] + values["AOCS_force"]
+                    values["total_force"] = values["gravity_force"] + values["environmental_force"] + values["AOCS_force"]
             if needed_torques:
                 for name, model_name in torque_models.items():
                     if name not in needed_torques:

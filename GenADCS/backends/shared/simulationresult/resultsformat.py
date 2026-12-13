@@ -11,19 +11,24 @@ class ResultsFormat:
     in newton metres in the body frame, about the centre of mass. Each
     ``DynamicsConfig`` model has its own field, and three aggregates sum them:
 
-    * ``environmental_force`` = ``gravity_force`` (two-body central gravity)
-      + ``J2_force`` ... ``J6_force`` + ``lunisolar_force``
-      + ``aerodynamic_force`` + ``solar_radiation_force`` + ``body_fixed_force``;
+    * ``gravity_force`` = two-body central gravity, a field of its own;
+    * ``environmental_force`` = the perturbing forces only: ``J2_force`` ...
+      ``J6_force`` + ``lunisolar_force`` + ``aerodynamic_force``
+      + ``solar_radiation_force`` + ``body_fixed_force``. Central gravity is
+      left out: in low Earth orbit it is about four orders of magnitude
+      larger than the rest, so a sum that included it would show gravity alone;
     * ``AOCS_force`` = ``thruster_force``;
-    * ``total_force`` = ``environmental_force`` + ``AOCS_force``, so that
-      ``total_force / mass`` is the acceleration of the centre of mass;
+    * ``total_force`` = ``gravity_force`` + ``environmental_force``
+      + ``AOCS_force``, so that ``total_force / mass`` is the acceleration of
+      the centre of mass;
     * ``environmental_torque`` = ``gravity_gradient_torque``
       + ``aerodynamic_torque`` + ``solar_radiation_torque``
       + ``magnetic_torque`` (residual dipole) + ``disturbance_torque``
       (``ConstantTorqueModel``) + ``body_fixed_torque``;
     * ``AOCS_torque`` = ``thruster_torque`` + ``magnetorquer_torque``
       + ``reaction_wheel_torque`` (the motor torque of the wheels on the body);
-    * ``total_torque`` = ``environmental_torque`` + ``AOCS_torque``.
+    * ``total_torque`` = ``environmental_torque`` + ``AOCS_torque``. Central
+      gravity exerts no torque, so the torque sums have no such split.
 
     ``thruster_enabled`` has one column per thruster (1 firing, 0 off).
     """

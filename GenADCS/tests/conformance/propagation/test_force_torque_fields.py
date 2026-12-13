@@ -112,8 +112,10 @@ LEAK_FORCE = np.array([2e-4, 1e-4, -3e-4])
 LEAK_POINT = np.array([0.05, -0.02, 0.1])
 # One thruster off the centre of mass: (position, direction, thrust, bias).
 THRUSTER = (np.array([0.0, 0.1, 0.05]), np.array([0.6, 0.0, 0.8]), 1.2e-3, -0.2e-3)
-FORCE_PARTS = ("gravity_force", "J2_force", "J3_force", "J4_force", "J5_force", "J6_force", "lunisolar_force",
-               "aerodynamic_force", "solar_radiation_force", "body_fixed_force")
+# Parts of environmental_force: the perturbing forces, without two-body central gravity.
+PERTURBING_FORCE_PARTS = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force", "lunisolar_force",
+                          "aerodynamic_force", "solar_radiation_force", "body_fixed_force")
+FORCE_PARTS = ("gravity_force", *PERTURBING_FORCE_PARTS)
 TORQUE_PARTS = ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
                 "disturbance_torque", "body_fixed_torque")
 AOCS_TORQUE_PARTS = ("thruster_torque", "magnetorquer_torque", "reaction_wheel_torque")
@@ -265,13 +267,74 @@ def test_each_environment_field_matches_its_closed_form(backend: str, kind: str)
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_aggregates_are_the_sums_of_their_parts(backend: str, kind: str) -> None:
     out = _environment_run(backend, kind)
-    np.testing.assert_allclose(out["environmental_force"], sum(out[name] for name in FORCE_PARTS), rtol=1e-14)
+    np.testing.assert_allclose(out["environmental_force"], sum(out[name] for name in PERTURBING_FORCE_PARTS),
+                               rtol=1e-14)
     np.testing.assert_allclose(out["environmental_torque"], sum(out[name] for name in TORQUE_PARTS),
                                rtol=1e-12, atol=1e-22)
     np.testing.assert_array_equal(out["AOCS_force"], out["thruster_force"])
     np.testing.assert_allclose(out["AOCS_torque"], sum(out[name] for name in AOCS_TORQUE_PARTS), rtol=1e-14)
-    np.testing.assert_array_equal(out["total_force"], out["environmental_force"] + out["AOCS_force"])
+    np.testing.assert_array_equal(out["total_force"],
+                                  out["gravity_force"] + out["environmental_force"] + out["AOCS_force"])
     np.testing.assert_array_equal(out["total_torque"], out["environmental_torque"] + out["AOCS_torque"])
+    # Central gravity exerts no torque: gravity gradient is a disturbance and stays in the environment sum.
+    assert np.all(np.linalg.norm(out["gravity_gradient_torque"], axis=1) > 0.0)
+    without = sum(out[name] for name in TORQUE_PARTS if name != "gravity_gradient_torque")
+    np.testing.assert_allclose(out["environmental_torque"] - without, out["gravity_gradient_torque"],
+                               rtol=1e-9, atol=1e-22)
+
+
+@pytest.mark.parametrize("kind", COUPLED)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_environmental_force_excludes_central_gravity(backend: str, kind: str) -> None:
+    """With J2 and third bodies only, ``environmental_force`` is their hand-computed sum.
+
+    Two-body gravity is about 87 N on this 10 kg satellite and the perturbing
+    forces about 0.1 N, so a sum that held gravity could not pass.
+    """
+    geometry = _geometry(False)
+    environment = Environment(planetary_body=Earth(), ephemeris=DE421())
+    dynamics = DynamicsConfig(forces=[ZonalForceModel(geometry, environment, degrees=(2,)),
+                                      LunisolarForceModel(geometry, environment.ephemeris)])
+    satellite = Satellite(geometry, ADCSSubsystem(thrusters=[_thruster()], N=1))
+    state = State(AttitudeState((0.9, 0.1, -0.3, 0.2), (0.02, -0.03, 0.01)), _orbit())
+    names = ("environmental_force", "gravity_force", "AOCS_force", "total_force", "satellite_position",
+             "relative_sun_vector")
+    out = _fields(simulate(satellite, environment, dynamics, state, _solver(kind, 0.5, 10.0), backend=backend,
+                           resultsformat=ResultsFormat(N=1, **{name: True for name in names})))
+    ephemeris = DE421()
+    expected = np.empty_like(out["environmental_force"])
+    for k, t in enumerate(out["t"]):
+        r = out["satellite_position"][k]
+        radius = np.linalg.norm(r)
+        z2 = (r[2] / radius) ** 2
+        j2 = -1.5 * J2 * MU * RADIUS**2 / radius**5 * r * np.array([1 - 5 * z2, 1 - 5 * z2, 3 - 5 * z2])
+        sun = out["relative_sun_vector"][k] + r
+        moon = 1000.0 * np.asarray(ephemeris.position(BODY_MOON, utc_jd_to_tdb_jd(EPOCH + t / 86400.0)))
+        third = sum(mu * ((body - r) / np.linalg.norm(body - r) ** 3 - body / np.linalg.norm(body) ** 3)
+                    for body, mu in ((sun, SUN_MU), (moon, MOON_MU)))
+        expected[k] = MASS * (j2 + third)
+    np.testing.assert_allclose(out["environmental_force"], expected, rtol=1e-9)
+    magnitude = np.linalg.norm(out["environmental_force"], axis=1)
+    np.testing.assert_allclose(magnitude, np.linalg.norm(expected, axis=1), rtol=1e-9)
+    gravity = np.linalg.norm(out["gravity_force"], axis=1)
+    assert np.all(gravity > 80.0) and np.all(magnitude < 0.5) and np.all(magnitude > 0.01)
+    # The subtraction loses the digits gravity takes: 87 N in doubles leaves about 1e-14 N.
+    np.testing.assert_allclose(out["total_force"] - out["gravity_force"] - out["AOCS_force"],
+                               out["environmental_force"], rtol=0, atol=1e-13)
+    assert np.all(np.linalg.norm(out["AOCS_force"], axis=1) > 0.0)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_environmental_force_alone_does_not_record_gravity(backend: str) -> None:
+    satellite = Satellite(_geometry(False), ADCSSubsystem(N=1))
+    state = State(AttitudeState(IDENTITY, (0.0, 0.0, 0.0)), _orbit())
+    result = simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
+                      _solver("coupled_rk4", 1.0, 3.0), backend=backend,
+                      resultsformat=ResultsFormat(N=1, environmental_force=True))
+    out = _fields(result)
+    # Two-body motion has no perturbing force, and gravity is neither added nor returned.
+    np.testing.assert_array_equal(out["environmental_force"], 0.0)
+    assert "gravity_force" not in out and "total_force" not in out
 
 
 @pytest.mark.parametrize("kind", COUPLED)
@@ -309,7 +372,8 @@ def test_trajectory_obeys_newton_and_euler_with_the_total_fields(backend: str, k
     np.testing.assert_allclose(euler, out["total_torque"][inner], rtol=0, atol=2e-8)
     # The actuators matter at this tolerance: the environment alone does not close the balance.
     thrust = THRUSTER[2] + THRUSTER[3]
-    assert np.all(np.linalg.norm(acceleration - out["environmental_force"][inner] / MASS, axis=1) > 0.9 * thrust / MASS)
+    environment = out["gravity_force"][inner] + out["environmental_force"][inner]
+    assert np.all(np.linalg.norm(acceleration - environment / MASS, axis=1) > 0.9 * thrust / MASS)
     assert np.all(np.linalg.norm(euler - out["environmental_torque"][inner], axis=1) > 5e-5)
 
 
@@ -521,6 +585,7 @@ def test_split_solver_reports_the_thruster_torque_and_no_thruster_force(backend:
     r = out["satellite_position"]
     central = -MU * MASS * r / np.linalg.norm(r, axis=1, keepdims=True) ** 3
     np.testing.assert_allclose(out["total_force"], central, rtol=1e-13)
+    np.testing.assert_array_equal(out["environmental_force"], 0.0)
     np.testing.assert_allclose(out["thruster_torque"], np.tile(np.cross(position, force_b), (r.shape[0], 1)),
                                rtol=1e-12, atol=1e-20)
     np.testing.assert_array_equal(out["total_torque"], out["gravity_gradient_torque"] + out["thruster_torque"])
@@ -578,5 +643,6 @@ def test_constellation_totals_include_each_satellites_actuators(backend: str) ->
         np.testing.assert_allclose(out["total_torque"], mtq + np.cross(position, force_b), rtol=1e-9, atol=1e-20)
         np.testing.assert_allclose(out["thruster_force"], np.einsum("kji,j->ki", dcms, force_b), rtol=1e-12)
         np.testing.assert_array_equal(out["total_force"], out["gravity_force"] + out["thruster_force"])
+        np.testing.assert_array_equal(out["environmental_force"], 0.0)
         torques.append(out["magnetorquer_torque"])
     assert not np.array_equal(torques[0], torques[1])
