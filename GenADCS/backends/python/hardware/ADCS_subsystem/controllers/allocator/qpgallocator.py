@@ -38,6 +38,8 @@ def allocate_qpg(
 
     Returns ``(u_rw, u_mtq)``.
     """
+    if omega.ndim != 1 or omega.size != 3:
+        raise ValueError("omega must be a vector with 3 entries")
     om2 = omega[0] * omega[0] + omega[1] * omega[1] + omega[2] * omega[2]
     w = np.zeros((3, 3), dtype=np.float64)
     for i in range(3):

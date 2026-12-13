@@ -21,7 +21,7 @@ $$
 
 subject to $|\mathbf{u}_{\text{rw}}| \le \mathbf{u}_{\text{rw},\max}$ and $|\mathbf{u}_{\text{mtq}}| \le \mathbf{m}_{\max}$. The weighted columns $WM$ and target $W\boldsymbol{\tau}_{\text{ref}}$ go to the same primal active-set solver as `QPAllocator`. This is the weighted least-squares allocation of Härkegård (2002); see also Johansen and Fossen (2013) and the {doc}`citations page </contributing/citations>`.
 
-- `parallel_weight` $w_\parallel$ (default `1.0`) and `perpendicular_weight` $w_\perp$ (default `100.0`) are 0.2.2's values. Both must be finite and positive. Only their ratio changes the solution, so the compiled controller stores $w_\perp / w_\parallel$.
+- `parallel_weight` $w_\parallel$ (default `1.0`) and `perpendicular_weight` $w_\perp$ (default `100.0`) are 0.2.2's values. Both weights and their ratio must be finite and positive. The direct function and compiled controller both use a parallel weight of 1 and a perpendicular weight of $w_\perp / w_\parallel$. This removes the common scale before the solver checks the torque magnitude.
 - $w_\perp = w_\parallel$ gives `QPAllocator`'s problem.
 - A zero request returns zero commands.
 - In `AttitudeController`, the request is the feedback torque minus any known magnetorquer dump torque, and the Hogan-Schaub desaturation stage runs after allocation, as for `LPAllocator` and `QPAllocator`.
@@ -61,7 +61,7 @@ ctrl = AttitudeController(feedback=MRPFeedbackLinearized(kp=0.05, kd=0.08), allo
 
 .. cpp:class:: QPWAllocator
 
-   Direction-weighted QP combined RW + MTQ torque allocator. ``QPWAllocator(parallel_weight = 1.0, perpendicular_weight = 100.0)``; throws ``std::invalid_argument`` unless both weights are finite and positive. Free function ``allocate_qpw(tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole, parallel_weight, perpendicular_weight)``.
+   Direction-weighted QP combined RW + MTQ torque allocator. ``QPWAllocator(parallel_weight = 1.0, perpendicular_weight = 100.0)``; throws ``std::invalid_argument`` unless both weights and their ratio are finite and positive. Free function ``allocate_qpw(tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole, parallel_weight, perpendicular_weight)``.
 ```
 
 :::

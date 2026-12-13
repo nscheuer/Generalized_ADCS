@@ -85,15 +85,15 @@ pub fn allocate_qpw(
     if tau_norm <= 1e-15 {
         return (vec![0.0; a_rw.ncols()], vec![0.0; a_mtq.ncols()]);
     }
-    let s_par = parallel_weight.sqrt();
-    let s_perp = perpendicular_weight.sqrt();
+    // Normalize before the solver checks the weighted torque for zero.
+    let s_perp = (perpendicular_weight / parallel_weight).sqrt();
     let mut w = [[0.0; 3]; 3];
     for i in 0..3 {
         let ti = tau_ref[i] / tau_norm;
         for j in 0..3 {
             let p_par = ti * (tau_ref[j] / tau_norm);
             let eye = if i == j { 1.0 } else { 0.0 };
-            w[i][j] = s_par * p_par + s_perp * (eye - p_par);
+            w[i][j] = p_par + s_perp * (eye - p_par);
         }
     }
     allocate_weighted_qp(&w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole)
@@ -115,6 +115,10 @@ impl QPWAllocator {
         }
         if !perpendicular_weight.is_finite() || perpendicular_weight <= 0.0 {
             return Err("QPWAllocator perpendicular_weight must be finite and positive".into());
+        }
+        let ratio = perpendicular_weight / parallel_weight;
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return Err("QPWAllocator weight ratio must be finite and positive".into());
         }
         Ok(Self {
             parallel_weight,

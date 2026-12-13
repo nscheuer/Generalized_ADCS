@@ -1203,6 +1203,8 @@ fn allocate_qpw<'py>(
 ) -> PyResult<(&'py PyArray1<f64>, &'py PyArray1<f64>)> {
     let (tr, arw, amtq, bb, rw_max, mtq_max) =
         extract_combined_args(py, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole)?;
+    super::allocator::QPWAllocator::new(parallel_weight, perpendicular_weight)
+        .map_err(PyValueError::new_err)?;
     let (u_rw, u_mtq) = super::allocator::allocate_qpw(
         tr,
         &arw,

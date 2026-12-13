@@ -155,6 +155,37 @@ def test_allocate_qpg_matches_scipy_weighted_lsq(
     )
 
 
+@pytest.mark.parametrize("scale", [1.0, 1e-32, 1e30])
+def test_qpw_common_weight_scale_preserves_saturation(adcs_api: Any, scale: float) -> None:
+    # With x at its upper bound, differentiating the weighted squared error
+    # for tau=(2, 1, 0) gives (1 + 4 r) y = 3 + 2 r, r = 100.
+    u, _ = _alloc_module(adcs_api).allocate_qpw(
+        np.array([2.0, 1.0, 0.0]), np.eye(3), np.empty((3, 0)), _B,
+        np.ones(3), np.empty(0), scale, 100.0 * scale,
+    )
+    np.testing.assert_allclose(u, [1.0, 203.0 / 401.0, 0.0], rtol=0.0, atol=1e-10)
+
+
+@pytest.mark.parametrize("weights", [(1e-300, 1e300), (1e300, 1e-300)])
+def test_qpw_rejects_unrepresentable_ratio(adcs_api: Any, weights: tuple[float, float]) -> None:
+    with pytest.raises(ValueError, match="ratio"):
+        adcs_api.QPWAllocator(*weights)
+    with pytest.raises(ValueError, match="ratio"):
+        _alloc_module(adcs_api).allocate_qpw(
+            np.zeros(3), np.eye(3), np.empty((3, 0)), _B, np.ones(3), np.empty(0), *weights
+        )
+
+
+@pytest.mark.parametrize("size", [2, 4])
+def test_qpg_requires_three_rates(adcs_api: Any, size: int) -> None:
+    # Eigen's fixed-size argument is checked by pybind11 at dispatch.
+    with pytest.raises((TypeError, ValueError)):
+        _alloc_module(adcs_api).allocate_qpg(
+            np.zeros(3), np.eye(3), np.empty((3, 0)), _B, np.ones(3), np.empty(0),
+            np.zeros(size), 1.0,
+        )
+
+
 def test_weighted_qp_allocator_classes_conformance(adcs_api: Any) -> None:
     qpw = adcs_api.QPWAllocator()
     assert qpw.kind == 4

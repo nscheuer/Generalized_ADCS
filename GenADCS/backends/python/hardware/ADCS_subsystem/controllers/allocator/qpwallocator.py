@@ -99,6 +99,18 @@ def allocate_weighted_qp(
 
 
 @njit(cache=True)
+def _weight_ratio(parallel_weight: float, perpendicular_weight: float) -> float:
+    if not math.isfinite(parallel_weight) or parallel_weight <= 0.0:
+        raise ValueError("QPWAllocator parallel_weight must be finite and positive")
+    if not math.isfinite(perpendicular_weight) or perpendicular_weight <= 0.0:
+        raise ValueError("QPWAllocator perpendicular_weight must be finite and positive")
+    ratio = perpendicular_weight / parallel_weight
+    if not math.isfinite(ratio) or ratio <= 0.0:
+        raise ValueError("QPWAllocator weight ratio must be finite and positive")
+    return ratio
+
+
+@njit(cache=True)
 def allocate_qpw(
     tau_ref: np.ndarray,
     a_rw: np.ndarray,
@@ -117,27 +129,29 @@ def allocate_qpw(
     ``parallel_weight |e_par|^2 + perpendicular_weight |e_perp|^2`` for the torque
     error ``e``, within the actuator bounds. A large perpendicular weight keeps the
     achieved torque close to the requested direction when the request saturates.
-    Both weights must be positive. A zero request returns zeros.
+    Both weights and their ratio must be finite and positive. A zero request returns zeros.
 
     Returns ``(u_rw, u_mtq)``.
     """
     check_combined_sizes(tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole)
     n_rw = a_rw.shape[1]
     n_mtq = a_mtq.shape[1]
+    ratio = _weight_ratio(parallel_weight, perpendicular_weight)
     tau_norm = np.sqrt(
         tau_ref[0] * tau_ref[0] + tau_ref[1] * tau_ref[1] + tau_ref[2] * tau_ref[2]
     )
     if tau_norm <= 1e-15:
         return np.zeros(n_rw, dtype=np.float64), np.zeros(n_mtq, dtype=np.float64)
-    s_par = np.sqrt(parallel_weight)
-    s_perp = np.sqrt(perpendicular_weight)
+    # Match the controller's unit parallel weight before the solver tests
+    # the weighted request against its absolute zero-torque threshold.
+    s_perp = np.sqrt(ratio)
     w = np.empty((3, 3), dtype=np.float64)
     for i in range(3):
         ti = tau_ref[i] / tau_norm
         for j in range(3):
             p_par = ti * (tau_ref[j] / tau_norm)
             eye = 1.0 if i == j else 0.0
-            w[i, j] = s_par * p_par + s_perp * (eye - p_par)
+            w[i, j] = p_par + s_perp * (eye - p_par)
     return allocate_weighted_qp(
         w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque, mtq_max_dipole
     )
@@ -159,15 +173,9 @@ class QPWAllocator(Allocator):
     def __post_init__(self) -> None:
         self.parallel_weight = float(self.parallel_weight)
         self.perpendicular_weight = float(self.perpendicular_weight)
-        if not math.isfinite(self.parallel_weight) or self.parallel_weight <= 0.0:
-            raise ValueError("QPWAllocator parallel_weight must be finite and positive")
-        if not math.isfinite(self.perpendicular_weight) or self.perpendicular_weight <= 0.0:
-            raise ValueError(
-                "QPWAllocator perpendicular_weight must be finite and positive"
-            )
+        _weight_ratio(self.parallel_weight, self.perpendicular_weight)
 
     def to_params(self) -> np.ndarray:
         """Return ``[perpendicular_weight / parallel_weight]``."""
-        return np.array(
-            [self.perpendicular_weight / self.parallel_weight], dtype=np.float64
-        )
+        ratio = _weight_ratio(self.parallel_weight, self.perpendicular_weight)
+        return np.array([ratio], dtype=np.float64)

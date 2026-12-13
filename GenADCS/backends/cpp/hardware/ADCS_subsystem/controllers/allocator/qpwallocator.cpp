@@ -13,6 +13,25 @@
 
 namespace omni::hardware::controllers {
 
+namespace {
+double weight_ratio(double parallel_weight, double perpendicular_weight) {
+  if (!std::isfinite(parallel_weight) || parallel_weight <= 0.0) {
+    throw std::invalid_argument(
+        "QPWAllocator parallel_weight must be finite and positive");
+  }
+  if (!std::isfinite(perpendicular_weight) || perpendicular_weight <= 0.0) {
+    throw std::invalid_argument(
+        "QPWAllocator perpendicular_weight must be finite and positive");
+  }
+  const double ratio = perpendicular_weight / parallel_weight;
+  if (!std::isfinite(ratio) || ratio <= 0.0) {
+    throw std::invalid_argument(
+        "QPWAllocator weight ratio must be finite and positive");
+  }
+  return ratio;
+}
+} // namespace
+
 std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_weighted_qp(
     const Eigen::Ref<const Eigen::Matrix3d> &weight_sqrt,
     const Eigen::Ref<const Eigen::Vector3d> &tau_ref,
@@ -76,6 +95,7 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qpw(
     const Eigen::Ref<const Eigen::VectorXd> &mtq_max_dipole,
     double parallel_weight, double perpendicular_weight) {
   check_combined_sizes(a_rw, a_mtq, rw_max_torque, mtq_max_dipole);
+  const double ratio = weight_ratio(parallel_weight, perpendicular_weight);
   const double tau_norm =
       std::sqrt(tau_ref[0] * tau_ref[0] + tau_ref[1] * tau_ref[1] +
                 tau_ref[2] * tau_ref[2]);
@@ -83,15 +103,15 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qpw(
     return {Eigen::VectorXd::Zero(a_rw.cols()),
             Eigen::VectorXd::Zero(a_mtq.cols())};
   }
-  const double s_par = std::sqrt(parallel_weight);
-  const double s_perp = std::sqrt(perpendicular_weight);
+  // Normalize before the solver checks the weighted torque for zero.
+  const double s_perp = std::sqrt(ratio);
   Eigen::Matrix3d w;
   for (int i = 0; i < 3; ++i) {
     const double ti = tau_ref[i] / tau_norm;
     for (int j = 0; j < 3; ++j) {
       const double p_par = ti * (tau_ref[j] / tau_norm);
       const double eye = (i == j) ? 1.0 : 0.0;
-      w(i, j) = s_par * p_par + s_perp * (eye - p_par);
+      w(i, j) = p_par + s_perp * (eye - p_par);
     }
   }
   return allocate_weighted_qp(w, tau_ref, a_rw, a_mtq, b_body, rw_max_torque,
@@ -101,14 +121,7 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> allocate_qpw(
 QPWAllocator::QPWAllocator(double parallel_weight, double perpendicular_weight)
     : parallel_weight_(parallel_weight),
       perpendicular_weight_(perpendicular_weight) {
-  if (!std::isfinite(parallel_weight_) || parallel_weight_ <= 0.0) {
-    throw std::invalid_argument(
-        "QPWAllocator parallel_weight must be finite and positive");
-  }
-  if (!std::isfinite(perpendicular_weight_) || perpendicular_weight_ <= 0.0) {
-    throw std::invalid_argument(
-        "QPWAllocator perpendicular_weight must be finite and positive");
-  }
+  weight_ratio(parallel_weight_, perpendicular_weight_);
 }
 
 Eigen::VectorXd QPWAllocator::to_params() const {
