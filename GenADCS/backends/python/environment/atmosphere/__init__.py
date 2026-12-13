@@ -9,3 +9,4 @@ from .atmospheric_model import (
 )
 from .NRMLSISE00 import NRLMSISE00 as NRLMSISE00
 from .NRMLSISE00 import NRMLSISE as NRMLSISE
+from .SMAD import SMADAtmosphere as SMADAtmosphere

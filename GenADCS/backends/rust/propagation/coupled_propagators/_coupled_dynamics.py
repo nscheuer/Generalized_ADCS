@@ -10,6 +10,26 @@ SECONDS_PER_DAY=86400.0
 _FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","SentmanDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel","BodyFixedForceModel"})
 _TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","SentmanDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel","ConstantTorqueModel"})
 
+_ATMOSPHERE_KINDS={"NRLMSISE00":1,"SMADAtmosphere":2}
+
+
+def _atmosphere_fields(atmosphere, has_drag):
+    """Select the native drag atmosphere; drag with any other model raises."""
+    if atmosphere is None:
+        if has_drag:
+            raise ValueError("drag requires environment.atmosphere")
+        return {"atmosphere_kind":0,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
+    kind=_ATMOSPHERE_KINDS.get(type(atmosphere).__name__,0)
+    if has_drag and kind==0:
+        raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
+    if kind==2:
+        return {
+            "atmosphere_kind":2,
+            "atmosphere_altitude_km":np.ascontiguousarray(atmosphere.altitude_range,dtype=np.float64),
+            "atmosphere_density":np.ascontiguousarray(atmosphere.rho_range,dtype=np.float64),
+        }
+    return {"atmosphere_kind":kind,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
+
 
 def _thruster_direction_with_misalignment(orientation, misalignment):
     axis = np.asarray(orientation, dtype=np.float64)
@@ -80,6 +100,10 @@ def _prepare(satellite, environment, dynamics):
     dt=next((m for m in torques if type(m).__name__ in _DRAG_TORQUE_NAMES),None)
     if (df is not None or dt is not None) and environment.atmosphere is None:
         raise ValueError("drag requires environment.atmosphere")
+    atmosphere_fields=_atmosphere_fields(
+        environment.atmosphere,
+        any(type(m).__name__ in _DRAG_FORCE_NAMES + _DRAG_TORQUE_NAMES for m in forces+torques),
+    )
     if any(type(m).__name__ in ("ProjectedAreaSRPForceModel","ProjectedAreaSRPTorqueModel","LunisolarForceModel") for m in forces+torques) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
     if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
@@ -130,6 +154,7 @@ def _prepare(satellite, environment, dynamics):
         drag_force=df is not None,
         drag_torque=dt is not None,
         **_sentman_fields(df,dt),
+        **atmosphere_fields,
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),

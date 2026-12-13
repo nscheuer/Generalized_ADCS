@@ -54,6 +54,18 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
   r.third_body = p.attr("third_body").cast<bool>();
   r.magnetic_include_static = p.attr("magnetic_include_static").cast<bool>();
   r.magnetic_kind = p.attr("magnetic_kind").cast<int>();
+  if (pybind11::hasattr(p, "atmosphere_kind")) {
+    r.atmosphere_kind = p.attr("atmosphere_kind").cast<int>();
+    if (r.atmosphere_kind == 2) {
+      try {
+        r.smad = std::make_shared<const omni::environment::SMADAtmosphere>(
+            p.attr("atmosphere_altitude_km").cast<Vector>(),
+            p.attr("atmosphere_density").cast<Vector>());
+      } catch (const std::invalid_argument &error) {
+        throw pybind11::value_error(error.what());
+      }
+    }
+  }
   if (pybind11::hasattr(p, "thruster_axes")) {
     r.thruster_axes = p.attr("thruster_axes").cast<Eigen::MatrixXd>();
     r.thruster_arms = p.attr("thruster_arms").cast<Eigen::MatrixXd>();

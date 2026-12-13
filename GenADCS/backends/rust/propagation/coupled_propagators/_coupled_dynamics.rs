@@ -141,6 +141,8 @@ pub struct Runtime {
     pub srp_torque: bool,
     pub gravity_gradient: bool,
     pub third_body: bool,
+    /// Drag atmosphere (NRLMSISE-00 by default).
+    pub atmosphere: atmosphere_native::NativeAtmosphere,
     pub ephemeris: Option<ephemeris_native::NativeEphemeris>,
     pub magnetic: Option<magnetic_native::NativeMagneticField>,
     pub wheel_axes: Vec<[f64; 3]>,
@@ -319,7 +321,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
         .map_err(|error| error.to_string())?;
     if p.drag_force || p.drag_torque {
         let density =
-            atmosphere_native::native_density(pos, jd).map_err(|error| error.to_string())?;
+            p.atmosphere.density(pos, jd).map_err(|error| error.to_string())?;
         let relative = sub3(vel, atmosphere_native::native_corotation(pos));
         let sentman_force = p.drag_force && p.sentman.is_some_and(|s| s.force);
         let sentman_torque = p.drag_torque && p.sentman.is_some_and(|s| s.torque);
@@ -591,6 +593,7 @@ mod rw_tests {
             srp_torque: false,
             gravity_gradient: false,
             third_body: false,
+            atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
             ephemeris: None,
             magnetic: None,
             wheel_axes: vec![[0.0, 0.0, 1.0]],

@@ -291,6 +291,7 @@ package "environment" {
   package "atmosphere" {
     class AtmosphericModel
     class NRLMSISE00
+    class SMADAtmosphere
   }
   package "magnetic_field_model" {
     class MagneticFieldModel
@@ -433,6 +434,7 @@ Environment o-- JGravityModel
 Environment o-- EphemerisModel
 PlanetaryBody <|-- Earth
 AtmosphericModel <|-- NRLMSISE00
+AtmosphericModel <|-- SMADAtmosphere
 MagneticFieldModel <|-- WMM
 MagneticFieldModel <|-- IGRF14
 MagneticFieldModel <|-- CHAOS8

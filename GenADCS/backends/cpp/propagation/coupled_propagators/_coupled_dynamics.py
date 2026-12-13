@@ -25,6 +25,27 @@ _SUPPORTED_TORQUE_NAMES = frozenset({
     "ConstantTorqueModel",
 })
 
+_ATMOSPHERE_KINDS = {"NRLMSISE00": 1, "SMADAtmosphere": 2}
+
+
+def _atmosphere_fields(atmosphere, has_drag):
+    """Select the native drag atmosphere; drag with any other model raises."""
+    if atmosphere is None:
+        if has_drag:
+            raise ValueError("drag requires environment.atmosphere")
+        return {"atmosphere_kind": 0, "atmosphere_altitude_km": np.empty(0), "atmosphere_density": np.empty(0)}
+    kind = _ATMOSPHERE_KINDS.get(type(atmosphere).__name__, 0)
+    if has_drag and kind == 0:
+        raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
+    if kind == 2:
+        return {
+            "atmosphere_kind": 2,
+            "atmosphere_altitude_km": np.ascontiguousarray(atmosphere.altitude_range, dtype=np.float64),
+            "atmosphere_density": np.ascontiguousarray(atmosphere.rho_range, dtype=np.float64),
+        }
+    return {"atmosphere_kind": kind, "atmosphere_altitude_km": np.empty(0), "atmosphere_density": np.empty(0)}
+
+
 def _prepare(satellite, environment, dynamics):
     forces = dynamics.forces
     torques = dynamics.torques
@@ -127,8 +148,7 @@ def _prepare(satellite, environment, dynamics):
     rd = pick(torques, "StaticResidualDipoleModel")
     tb = pick(forces, "LunisolarForceModel")
     zm = pick(forces, "ZonalForceModel")
-    if (df or dt) and environment.atmosphere is None:
-        raise ValueError("drag requires environment.atmosphere")
+    atmosphere_fields = _atmosphere_fields(environment.atmosphere, bool(df or dt))
     if (sf or st or tb) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
     if rd and environment.magnetic_field is None:
@@ -143,6 +163,7 @@ def _prepare(satellite, environment, dynamics):
         mu=mu, radius=radius, mass=mass, inertia=inertia,
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
         zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
+        **atmosphere_fields,
         drag_force=bool(df), drag_torque=bool(dt), srp_force=bool(sf), srp_torque=bool(st),
         gravity_gradient=bool(gg), residual_dipole=bool(rd), third_body=bool(tb),
         normals=normals, arms=arms, areas=areas,
