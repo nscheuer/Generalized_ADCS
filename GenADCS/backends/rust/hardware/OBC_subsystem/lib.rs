@@ -8,17 +8,29 @@ pub mod obc_subsystem;
 pub mod runtime;
 pub mod state_machine;
 
-pub use fdir::{AngularRateMonitor, FDIRMonitor, FDIR};
+pub use fdir::{
+    ACEMonitor, AngularRateMonitor, CovarianceMonitor, FDIRMonitor, FdirMonitorSpec,
+    WheelSaturationMonitor, FDIR,
+};
 pub use obc_subsystem::OBCSubsystem;
-pub use runtime::{init_obc_work, prepare_obc, step_obc, step_obc_core, GoalTable, OBCRuntime};
+pub use runtime::{
+    init_obc_work, prepare_obc, prepare_obc_with_rw_limits, step_obc, step_obc_core, GoalTable,
+    OBCRuntime,
+};
 pub use state_machine::{
-    ADCSBinding, After, Completion, FDIRTriggered, HardwareMaskSpec, InFOV, Mode, ModeBindings,
-    StateMachine, Telecommand, TimelineEntry, Transition, Trigger,
+    ADCSBinding, After, Completion, EstimatorValid, FDIRTriggered, GroundStationElevationAbove,
+    HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter, Mode, ModeBindings,
+    StateMachine, SunAngleAbove, SunAngleBelow, Telecommand, ThresholdTrigger, TimelineEntry,
+    Transition, Trigger,
 };
 
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/hardware/OBC_subsystem/test_obc_and_adcs_state_machine.rs"]
 mod test_obc_and_adcs_state_machine;
+
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/hardware/OBC_subsystem/test_obc_conditions.rs"]
+mod test_obc_conditions;
 
 #[pymodule]
 fn _obc_subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {

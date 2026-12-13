@@ -692,6 +692,10 @@ class CoupledDOP853Propagator:
         estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd = (
             prepare_estimator(satellite.adcs.estimator)
         )
+        # The t=0 OBC conditions see the initial estimate, as on the other
+        # paths; the t=0 update below runs before the OBC init step here.
+        estimate_q0 = estimate_q.copy()
+        estimate_p0 = estimate_p.copy()
         aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia = (
             prepare_augmented_estimator(
                 satellite.adcs.estimator, satellite.adcs.sensors, p.inertia
@@ -815,6 +819,7 @@ class CoupledDOP853Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            p,
         ) = prepare_control_loop(
             satellite,
             p,
@@ -849,6 +854,9 @@ class CoupledDOP853Propagator:
             mtq_enabled,
             base_wheel_max,
             base_mtq_max,
+            estimator_kind,
+            estimate_q0,
+            estimate_p0,
         )
         sm_scalars = np.array(
             [
