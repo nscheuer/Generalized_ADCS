@@ -10,6 +10,8 @@ from typing import NamedTuple, cast
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
+
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
 from .estimator.attitude_estimator.base import AttitudeEstimator
@@ -490,7 +492,7 @@ def step_adcs_sm(
 
     # 2. Apply standalone ADCS timeline events if due.
     tl_idx = work[2]
-    while elapsed_s >= adcs_sm.tl_times[tl_idx]:
+    while time_reached(elapsed_s, adcs_sm.tl_times[tl_idx]):
         next_m = adcs_sm.tl_modes[tl_idx]
         next_g = adcs_sm.tl_goals[tl_idx]
         if next_m >= 0:

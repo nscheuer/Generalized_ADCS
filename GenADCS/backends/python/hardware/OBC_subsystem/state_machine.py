@@ -137,12 +137,21 @@ class InFOV(Trigger):
 
 @dataclass(frozen=True, slots=True)
 class Completion(Trigger):
-    """Transition automatically when the current mode's ``duration`` elapses."""
+    """Transition automatically when the source mode's ``duration`` elapses.
+
+    The source mode needs a ``duration``. From a parent mode the parent's
+    ``duration`` is used, counted from the entry of the parent; if the parent
+    has none, every submode needs its own.
+    """
 
 
 @dataclass(frozen=True, slots=True)
 class After(Trigger):
-    """Transition automatically after ``duration`` seconds in the source mode."""
+    """Transition automatically after ``duration`` seconds in the source mode.
+
+    Each ``After`` has its own clock. It starts when the source mode is
+    entered; from a parent mode it keeps running while the submodes switch.
+    """
 
     duration: float
 
@@ -416,7 +425,12 @@ class EstimatorValid(Trigger):
 
 @dataclass(slots=True)
 class Mode:
-    """Operating mode (optionally containing nested submodes)."""
+    """Operating mode (optionally containing nested submodes).
+
+    With ``duration`` and ``auto_target`` the mode is left for ``auto_target``
+    after ``duration`` seconds. On a mode with submodes the time counts from
+    the entry of the parent and keeps running while the submodes switch.
+    """
 
     name: str
     submodes: list[Mode] = field(default_factory=lambda: cast(list[Mode], []))

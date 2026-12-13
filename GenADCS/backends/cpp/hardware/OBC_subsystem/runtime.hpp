@@ -80,9 +80,18 @@ struct OBCRuntime {
   std::vector<int> fov_target;
   std::vector<int> fov_goal;
 
-  // Auto-completion / timed transitions per state:
-  std::vector<double> state_duration;
-  std::vector<int> state_auto_target;
+  // Timed transitions, one clock each: a top-level After, a Completion, a
+  // Mode.duration with auto_target, or an After inside a condition (target -1,
+  // only its clock is used). after_src_mask[i * n_states + s] != 0 when timer
+  // i belongs to a transition (or mode) whose source set contains leaf state
+  // s. A clock starts when its source set is entered and keeps running while
+  // the old and the new state are both in the set (a parent-level timer across
+  // a submode switch), the rule of the HoldFor timers below.
+  int n_after_timers = 0;
+  std::vector<std::uint8_t> after_src_mask;
+  std::vector<double> after_duration;
+  std::vector<int> after_target;
+  std::vector<int> after_priority;
 
   // ADCS bindings per OBC state (-1 means no override):
   std::vector<int> state_adcs_mode;

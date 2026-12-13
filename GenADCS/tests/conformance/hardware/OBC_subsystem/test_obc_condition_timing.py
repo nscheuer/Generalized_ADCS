@@ -1,7 +1,7 @@
 """Switch times of the OBC condition triggers and FDIR monitors through ``simulate``.
 
 Every case runs in Python, C++ and Rust with the split, coupled RK4 and
-coupled DOP853 solvers (dt = 0.5 s, OBC every step). The expected switch times
+coupled DOP853 solvers (default dt = 0.5 s, OBC every step). The expected switch times
 are derived by hand from the scenario and the tick order below; none is taken
 from a backend.
 
@@ -69,6 +69,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     ACEMonitor,
     After,
     AngularRateMonitor,
+    Completion,
     CovarianceAbove,
     CovarianceBelow,
     CovarianceMonitor,
@@ -103,18 +104,18 @@ _SUN_DIR = _SUN_KM / np.linalg.norm(_SUN_KM)
 _TRUE = RateBelow(10.0)
 
 
-def _solver(kind: str, tf: float) -> Solver:
+def _solver(kind: str, tf: float, dt: float = _DT) -> Solver:
     if kind == "split":
         return Solver(
-            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt=_DT)),
-            attitude=AttitudeSolver(RK4AttitudePropagator(dt=_DT)),
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt=dt)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(dt=dt)),
             tf=tf,
         )
     if kind == "rk4":
-        return Solver(coupled=CoupledSolver(CoupledRK4Propagator(_DT), tf=tf, progress=False))
+        return Solver(coupled=CoupledSolver(CoupledRK4Propagator(dt), tf=tf, progress=False))
     return Solver(
         coupled=CoupledSolver(
-            CoupledDOP853Propagator(_DT, rtol=1e-10, atol=1e-12), tf=tf, progress=False
+            CoupledDOP853Propagator(dt, rtol=1e-10, atol=1e-12), tf=tf, progress=False
         )
     )
 
@@ -183,12 +184,14 @@ def _modes(adcs: str, names=("a", "b", "safe")) -> list[Mode]:
     return [Mode(n, bindings={"adcs": adcs}) for n in names]
 
 
-def _obc_modes(sat, state, kind, tf, env=_ENV_DE421) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+def _obc_modes(
+    sat, state, kind, tf, env=_ENV_DE421, *, dt=_DT
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Recorded (times, OBC leaf index) per backend."""
     out = {}
     for backend in _BACKENDS:
         res = simulate(
-            sat, env, DynamicsConfig(forces=[], torques=[]), state, _solver(kind, tf),
+            sat, env, DynamicsConfig(forces=[], torques=[]), state, _solver(kind, tf, dt),
             backend=backend, resultsformat=ResultsFormat(N=1, obc_mode=True),
         )
         s = res.satellites["sat_000"]
@@ -228,6 +231,55 @@ def _fdir_sat(monitor, adcs: str, **kw) -> Satellite:
 
 # 30 deg about x from the identity goal: ACE = pi/6 = 0.524 rad.
 _Q30 = (math.cos(math.radians(15.0)), math.sin(math.radians(15.0)), 0.0, 0.0)
+
+
+@pytest.mark.parametrize("kind", _SOLVERS)
+@pytest.mark.parametrize(
+    "source", ("telecommand", "after", "combined", "completion", "auto", "mission", "hold", "ace")
+)
+@pytest.mark.parametrize(("deadline", "first_tick"), [(0.9, 3), (0.9004, 4)])
+def test_decimal_condition_deadline(kind: str, source: str, deadline: float, first_tick: int):
+    # Both machines start at rest. Without any bindings each changes mode on
+    # its own clock. The 300 ms ticks bracket 900.4 ms at 900 and 1200 ms.
+    triggers = {
+        "telecommand": Telecommand("GO"),
+        "after": After(deadline),
+        "combined": After(deadline) & _TRUE,
+        "completion": Completion(),
+        "mission": MissionTimeAfter(deadline),
+        "hold": HoldFor(_TRUE, deadline),
+    }
+    mode = Mode(
+        "a",
+        duration=deadline if source in ("auto", "completion") else None,
+        auto_target="b" if source == "auto" else None,
+    )
+    machine = StateMachine(
+        initial="a",
+        modes=[mode, Mode("b")],
+        transitions=[Transition("a", "b", triggers[source])] if source in triggers else [],
+    )
+    # The 30 degree pointing error exceeds 0.2 rad throughout.
+    monitor = FDIR([ACEMonitor(0.2, duration=deadline)], safe_mode="b") if source == "ace" else None
+    sat = _sat(OBCSubsystem(
+        state_machine=machine, fdir=monitor,
+        timeline=[(deadline, "GO")] if source == "telecommand" else [],
+    ))
+    sat.adcs.state_machine = ADCSStateMachine(
+        initial="x",
+        modes=[ADCSMode(name, goal=QuaternionGoal(np.array(_IDENTITY))) for name in ("x", "y")],
+        timeline=[(deadline, "y")],
+    )
+    for backend in _BACKENDS:
+        result = simulate(
+            sat, _ENV_DE421, DynamicsConfig(forces=[], torques=[]), _state(q=_Q30),
+            _solver(kind, 1.2, dt=0.3), backend=backend,
+            resultsformat=ResultsFormat(N=1, adcs_mode=True, obc_mode=True),
+        ).satellites["sat_000"]
+        expected = np.arange(5) >= first_tick
+        np.testing.assert_array_equal(result.adcs_mode[:, 0], expected, err_msg=backend)
+        np.testing.assert_array_equal(result.obc_mode[:, 0], expected, err_msg=backend)
+
 
 # Monitor cases: (monitor, OBC binding, initial state, expected switch to "safe").
 #  * rate: |w| = 0.02 > 0.015 from the start, no control -> 0.0.

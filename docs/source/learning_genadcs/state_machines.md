@@ -76,8 +76,8 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | Trigger | Fires when |
 |---|---|
 | `Telecommand("NAME")` | the command arrives from the timeline. It can also switch sensors or actuators, or set a goal. |
-| `After(seconds)` | the source mode has been active this long. |
-| `Completion()` | the source mode's own `duration` has run out. |
+| `After(seconds)` | the source mode has been active this long. It can also be combined with conditions: `After(60) & RateBelow(0.01)`. |
+| `Completion()` | the source mode's own `duration` has run out. The source mode needs a `duration`. |
 | `MissionTimeAfter(time_s)` | mission elapsed time reaches `time_s` seconds. |
 | `HoldFor(trigger, duration)` | a condition trigger stays continuously true for `duration` seconds. |
 | `InFOV(lat, lon, max_off_nadir_deg)` | a ground point comes into view. `~InFOV(...)` fires when it leaves. |
@@ -109,6 +109,38 @@ A few geometry notes:
 `source` can be a mode name, `"parent.child"`, `"parent.*"` for every submode,
 or `"*"` for any mode.
 
+Timed transitions (`After`, `Completion`, and a `Mode` with `duration` and
+`auto_target`):
+
+- Each one has its own clock, so a mode can have several: with
+  `After(2)` to `"b"` and `After(5)` to `"c"` on one mode, the satellite goes to
+  `"b"` at 2 s; if the first is `After(2) & condition` and the condition never
+  holds, it goes to `"c"` at 5 s.
+- The clock starts when the mode the transition is declared on is entered. On a
+  submode (`"parent.child"`) it restarts each time that submode is entered. On a
+  parent (`"parent"` or `"parent.*"`), or on a parent `Mode` with `duration`, it
+  starts when the parent is entered from outside and keeps running while the
+  submodes switch. A clock on `"*"` runs across every mode switch.
+- A transition that fires restarts its own clock, so a parent-level `After(60)`
+  back to the parent's first submode fires every 60 s.
+- `Completion()` from a parent uses the parent's `duration`. If the parent has
+  none, or the source is `"parent.*"`, every matched submode needs its own
+  `duration` and each counts from its own entry.
+- When several are due on the same tick, the highest `priority` fires. Ties go
+  to the earlier deadline, then to the clock that started first (the outer
+  mode), then to the order of declaration, with `auto_target` last.
+  An `auto_target` has priority zero. On the same mode, a `Completion()` with
+  default priority wins the tie. Giving it negative priority lets the
+  `auto_target` win.
+- At most one fires per tick, and none on a tick a telecommand already switched
+  the mode.
+
+Each subsystem checks deadlines on its own ticks. With 0.3 s between ticks,
+an event at 0.9 s is due on the third tick after startup, even though
+`3 * 0.3` is slightly less than `0.9` in floating-point arithmetic. An event
+at 0.9004 s waits until 1.2 s. This applies to ADCS timelines, OBC commands
+and timers, including `HoldFor` and the duration of an `ACEMonitor`.
+
 `HoldFor` timing:
 
 - A mode's conditions are checked on the tick the mode is entered, whatever
@@ -118,6 +150,7 @@ or `"*"` for any mode.
   transition that is active in both the old and the new mode keeps running, so
   a `HoldFor` from `"parent.*"` survives switches between the submodes, while a
   `HoldFor` from `"parent.child"` restarts each time that child is entered.
+- A `HoldFor` transition that fires restarts its timer, like a timed transition.
 
 ## What happens on each step
 
@@ -171,7 +204,8 @@ The C++ and Rust backends print the same mode changes.
   changes, its switches apply last. The C++ and Rust split paths use the same
   order. Only the Python split path differs: it applies the ADCS mode's
   switches first, then the OBC mode's, then the telecommand's.
-- **Priorities** order transitions within one trigger type only.
+- **Priorities** order transitions within one trigger type only. `After`,
+  `Completion` and `auto_target` count as one type.
 - **Device keys** in `sensors={...}` and `actuators={...}` can be a class name
   (`"Magnetometer"`), a group (`"reaction_wheels"`, `"thrusters"`, `"*"`), a
   device's `name`, or the device object itself.

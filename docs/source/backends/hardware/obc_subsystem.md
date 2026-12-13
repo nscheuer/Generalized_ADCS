@@ -8,6 +8,31 @@ Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$
 
+## Timed transitions
+
+`After`, `Completion` and a `Mode` with `duration` and `auto_target` each keep
+their own clock $t_{0,i}$ and become due on the first OBC tick with
+$t \ge t_{0,i} + d_i$. With $S_i$ the set of leaf modes the transition is
+declared on (one leaf, all submodes of a parent, or every mode for `"*"`), a
+switch from leaf $p$ to leaf $q$ sets
+
+$$t_{0,i} \leftarrow \begin{cases} t_{0,i} & p \ne q,\ p \in S_i,\ q \in S_i \\ t & \text{otherwise, if } q \in S_i \end{cases}$$
+
+so a clock on a parent runs across its submode switches and a clock on a leaf
+restarts on each entry. A transition that fires also restarts its own clock.
+`HoldFor` timers and an `After` inside a condition follow the same rule. When
+several timed transitions are due on one tick, the highest priority wins.
+Ties go to the earlier deadline, then to the earlier $t_{0,i}$, then to
+declaration order. An `auto_target` has priority zero and comes after explicit
+transitions in declaration order.
+
+All three backends allow for floating-point roundoff when checking OBC and
+ADCS deadlines. At elapsed time $t$, a deadline $D$ is due if
+$D - t \le 4 \epsilon |t|$, where $\epsilon = 2^{-52}$ is binary64 machine
+epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
+seconds as tied. Two genuinely different deadlines can fall on the same tick
+and still be ordered by time.
+
 ## API Reference
 
 ::::{tab-set}

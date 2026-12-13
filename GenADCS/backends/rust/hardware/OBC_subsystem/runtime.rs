@@ -9,6 +9,10 @@ use super::fdir::FdirMonitorSpec;
 use super::obc_subsystem::OBCSubsystem;
 use super::state_machine::{ADCSBinding, HardwareMaskSpec, Mode, Trigger};
 
+#[path = "../../helpers/math/time/time_grid.rs"]
+mod time_grid;
+use self::time_grid::time_reached;
+
 pub const FDIR_ANGULAR_RATE: i64 = 1;
 pub const FDIR_WHEEL_SAT: i64 = 2;
 pub const FDIR_ACE: i64 = 3;
@@ -93,8 +97,19 @@ pub struct OBCRuntime {
     pub fov_negate: Vec<bool>,
     pub fov_target: Vec<usize>,
     pub fov_goal: Vec<i64>,
-    pub state_duration: Vec<f64>,
-    pub state_auto_target: Vec<i64>,
+    /// Timed transitions, one clock each: a top-level After, a Completion, a
+    /// Mode.duration with auto_target, or an After inside a condition (target
+    /// -1, only its clock is used). `after_src_mask[i * n_states + s]` is true
+    /// when timer `i` belongs to a transition (or mode) whose source set
+    /// contains leaf state `s`. A clock starts when its source set is entered
+    /// and keeps running while the old and the new state are both in the set (a
+    /// parent-level timer across a submode switch), the rule of the HoldFor
+    /// timers below.
+    pub n_after_timers: usize,
+    pub after_src_mask: Vec<bool>,
+    pub after_duration: Vec<f64>,
+    pub after_target: Vec<i64>,
+    pub after_priority: Vec<i32>,
     pub state_adcs_mode: Vec<i64>,
     pub state_adcs_goal: Vec<i64>,
     pub state_sensor_mask: Vec<Vec<i8>>,
@@ -171,8 +186,11 @@ fn disabled_runtime() -> OBCRuntime {
         fov_negate: Vec::new(),
         fov_target: Vec::new(),
         fov_goal: Vec::new(),
-        state_duration: Vec::new(),
-        state_auto_target: Vec::new(),
+        n_after_timers: 0,
+        after_src_mask: Vec::new(),
+        after_duration: Vec::new(),
+        after_target: Vec::new(),
+        after_priority: Vec::new(),
         state_adcs_mode: Vec::new(),
         state_adcs_goal: Vec::new(),
         state_sensor_mask: Vec::new(),
@@ -400,8 +418,33 @@ pub fn prepare_obc_with_rw_limits(
         }
     };
 
-    let mut state_duration = vec![-1.0; n_states];
-    let mut state_auto_target = vec![-1_i64; n_states];
+    // Timed transitions; the index is the work slot of the clock. Mode.duration
+    // timers go last, so a Completion on the same mode wins a tie against that
+    // mode's auto_target.
+    struct AfterTimer {
+        duration: f64,
+        target: i64,
+        priority: i32,
+        sources: Vec<usize>,
+    }
+    let mut mode_auto_timers: Vec<AfterTimer> = Vec::new();
+    for m in &sm.modes {
+        if let (false, Some(dur), Some(auto_t)) =
+            (m.submodes.is_empty(), m.duration, m.auto_target.as_ref())
+        {
+            let prefix = format!("{}.", m.name);
+            mode_auto_timers.push(AfterTimer {
+                duration: dur,
+                target: resolve_target(auto_t, &modes_by_name, &leaf_ids)? as i64,
+                priority: 0,
+                sources: leaf_names
+                    .iter()
+                    .filter(|n| n.starts_with(&prefix))
+                    .map(|n| leaf_ids[n])
+                    .collect(),
+            });
+        }
+    }
     let mut state_adcs_mode = vec![-1_i64; n_states];
     let mut state_adcs_goal = vec![-1_i64; n_states];
     let mut state_sensor_mask = vec![vec![-1_i8; sensor_names.len()]; n_states];
@@ -413,21 +456,22 @@ pub fn prepare_obc_with_rw_limits(
         let leaf = leaf_modes[idx];
         let parent = leaf_parents[idx];
 
-        if let Some(dur) = leaf.duration {
-            state_duration[idx] = dur;
-            if let Some(ref auto_t) = leaf.auto_target {
-                let mut target_name = auto_t.clone();
-                if let Some(p) = parent {
-                    if !target_name.contains('.') {
-                        let scoped = format!("{}.{}", p.name, target_name);
-                        if leaf_ids.contains_key(&scoped) {
-                            target_name = scoped;
-                        }
+        if let (Some(dur), Some(auto_t)) = (leaf.duration, leaf.auto_target.as_ref()) {
+            let mut target_name = auto_t.clone();
+            if let Some(p) = parent {
+                if !target_name.contains('.') {
+                    let scoped = format!("{}.{}", p.name, target_name);
+                    if leaf_ids.contains_key(&scoped) {
+                        target_name = scoped;
                     }
                 }
-                state_auto_target[idx] =
-                    resolve_target(&target_name, &modes_by_name, &leaf_ids)? as i64;
             }
+            mode_auto_timers.push(AfterTimer {
+                duration: dur,
+                target: resolve_target(&target_name, &modes_by_name, &leaf_ids)? as i64,
+                priority: 0,
+                sources: vec![idx],
+            });
         }
 
         let binding = leaf
@@ -554,6 +598,9 @@ pub fn prepare_obc_with_rw_limits(
         sun_boresights: Vec<[f64; 3]>,
         sun_cos: Vec<f64>,
         n_hold_timers: usize,
+        after_timers: Vec<AfterTimer>,
+        // Source leaves of the transition being compiled.
+        cur_sources: Vec<usize>,
         has_ace_cond: bool,
         has_eclipse_cond: bool,
         has_sun_cond: bool,
@@ -656,7 +703,13 @@ pub fn prepare_obc_with_rw_limits(
             Trigger::After(a) => {
                 c.op_kind.push(COND_AFTER);
                 c.op_param.push(a.duration);
-                c.op_fov_idx.push(-1);
+                c.op_fov_idx.push(c.after_timers.len() as i64);
+                c.after_timers.push(AfterTimer {
+                    duration: a.duration,
+                    target: -1,
+                    priority: 0,
+                    sources: c.cur_sources.clone(),
+                });
                 Ok(())
             }
             Trigger::HoldFor(hf) => {
@@ -851,21 +904,44 @@ pub fn prepare_obc_with_rw_limits(
                 }
             }
             Trigger::Completion(_) => {
-                for src in sources {
-                    if state_duration[src] <= 0.0 {
-                        return Err(format!(
-                            "Completion transition from {:?} requires Mode.duration",
-                            leaf_names[src]
-                        ));
+                let parent_duration = modes_by_name
+                    .get(&tr.source)
+                    .filter(|m| !m.submodes.is_empty())
+                    .and_then(|m| m.duration);
+                if let Some(dur) = parent_duration {
+                    // The parent's own duration, counted from the entry of the parent.
+                    cctx.after_timers.push(AfterTimer {
+                        duration: dur,
+                        target: target_id as i64,
+                        priority: tr.priority,
+                        sources,
+                    });
+                } else {
+                    // One clock per source leaf, each with that leaf's duration.
+                    for src in sources {
+                        let Some(dur) = leaf_modes[src].duration else {
+                            return Err(completion_error(
+                                &tr.source,
+                                &tr.target,
+                                &leaf_names[src],
+                            ));
+                        };
+                        cctx.after_timers.push(AfterTimer {
+                            duration: dur,
+                            target: target_id as i64,
+                            priority: tr.priority,
+                            sources: vec![src],
+                        });
                     }
-                    state_auto_target[src] = target_id as i64;
                 }
             }
             Trigger::After(after) => {
-                for src in sources {
-                    state_duration[src] = after.duration;
-                    state_auto_target[src] = target_id as i64;
-                }
+                cctx.after_timers.push(AfterTimer {
+                    duration: after.duration,
+                    target: target_id as i64,
+                    priority: tr.priority,
+                    sources,
+                });
             }
             Trigger::FDIRTriggered(fdir_tr) => {
                 let mon_idx = match &fdir_tr.monitor {
@@ -890,6 +966,7 @@ pub fn prepare_obc_with_rw_limits(
             other => {
                 let op_start = cctx.op_kind.len();
                 let hold_start = cctx.n_hold_timers;
+                cctx.cur_sources = sources.clone();
                 compile_cond(other, &mut cctx)?;
                 let op_end = cctx.op_kind.len();
                 for _ in hold_start..cctx.n_hold_timers {
@@ -1031,7 +1108,10 @@ pub fn prepare_obc_with_rw_limits(
             let mut durations = vec![0.0f64; n_mon];
             let mut ace_slot = vec![-1i64; n_mon];
             let mut scope = vec![vec![true; leaf_names.len()]; n_mon];
-            let ace_timer_base = OBC_WORK_BASE + cctx.n_hold_timers;
+            let ace_timer_base = OBC_WORK_BASE
+                + cctx.n_hold_timers
+                + cctx.after_timers.len()
+                + mode_auto_timers.len();
             let mut n_ace_timers = 0usize;
             for (i, spec) in fdir.monitor_specs.iter().enumerate() {
                 let (kind, thresh, tm) = match spec {
@@ -1115,6 +1195,15 @@ pub fn prepare_obc_with_rw_limits(
         }
     }
 
+    let mut after_timers = std::mem::take(&mut cctx.after_timers);
+    after_timers.extend(mode_auto_timers);
+    let mut after_src_mask = vec![false; after_timers.len() * n_states];
+    for (a, timer) in after_timers.iter().enumerate() {
+        for &src in &timer.sources {
+            after_src_mask[a * n_states + src] = true;
+        }
+    }
+
     Ok(OBCRuntime {
         enabled: true,
         initial_state,
@@ -1131,8 +1220,11 @@ pub fn prepare_obc_with_rw_limits(
         fov_negate,
         fov_target,
         fov_goal,
-        state_duration,
-        state_auto_target,
+        n_after_timers: after_timers.len(),
+        after_src_mask,
+        after_duration: after_timers.iter().map(|t| t.duration).collect(),
+        after_target: after_timers.iter().map(|t| t.target).collect(),
+        after_priority: after_timers.iter().map(|t| t.priority).collect(),
         state_adcs_mode,
         state_adcs_goal,
         state_sensor_mask,
@@ -1184,21 +1276,89 @@ pub fn prepare_obc_with_rw_limits(
     })
 }
 
+/// Mutable scalar state: `[state, tc_idx, next_timed_t, fdir_latched,
+/// next_fov_t, enter_t, *hold_t, *after_t, *ace_t]`. `after_t[i]` is the start
+/// time of timed transition `i` (-1 while its source set is not occupied);
+/// `next_timed_t` is the earliest deadline among the ones that can fire in the
+/// current state.
 pub fn init_obc_work(runtime: &OBCRuntime) -> Vec<f64> {
-    let auto_t = if runtime.enabled && runtime.state_duration[runtime.initial_state] > 0.0 {
-        runtime.state_duration[runtime.initial_state]
-    } else {
-        f64::INFINITY
-    };
     let n_ace = runtime.fdir_monitor_ace_slot.iter().filter(|&&s| s >= 0).count();
-    let mut work = vec![-1.0; OBC_WORK_BASE + runtime.n_hold_timers + n_ace];
+    let after_base = OBC_WORK_BASE + runtime.n_hold_timers;
+    let mut work = vec![-1.0; after_base + runtime.n_after_timers + n_ace];
     work[0] = runtime.initial_state as f64;
     work[1] = 0.0;
-    work[2] = auto_t;
+    work[2] = f64::INFINITY;
     work[3] = 0.0;
     work[4] = 0.0;
     work[5] = 0.0;
+    for i in 0..runtime.n_after_timers {
+        if runtime.after_src_mask[i * runtime.n_states + runtime.initial_state] {
+            work[after_base + i] = 0.0;
+            if runtime.after_target[i] >= 0 {
+                work[2] = work[2].min(runtime.after_duration[i]);
+            }
+        }
+    }
     work
+}
+
+/// Store the earliest deadline of the timed transitions of `state`.
+#[inline]
+fn refresh_next_timed(state: usize, obc: &OBCRuntime, work: &mut [f64]) {
+    let after_base = OBC_WORK_BASE + obc.n_hold_timers;
+    let mut next_t = f64::INFINITY;
+    for i in 0..obc.n_after_timers {
+        if obc.after_target[i] >= 0 && obc.after_src_mask[i * obc.n_states + state] {
+            let deadline = work[after_base + i] + obc.after_duration[i];
+            if deadline < next_t {
+                next_t = deadline;
+            }
+        }
+    }
+    work[2] = next_t;
+}
+
+/// Restart the After and HoldFor timers of a condition transition that fired.
+/// Taking a transition leaves its source, so its timers start again even when
+/// the target lies inside its own source set (a parent-level or `*` transition
+/// into one of its own leaves).
+#[inline]
+fn restart_fired_timers(
+    op_start: usize,
+    op_end: usize,
+    state: usize,
+    elapsed_s: f64,
+    obc: &OBCRuntime,
+    work: &mut [f64],
+) {
+    let after_base = OBC_WORK_BASE + obc.n_hold_timers;
+    for idx in op_start..op_end {
+        match obc.cond_op_kind[idx] {
+            COND_AFTER => {
+                let timer = obc.cond_op_fov_idx[idx] as usize;
+                if obc.after_src_mask[timer * obc.n_states + state] {
+                    work[after_base + timer] = elapsed_s;
+                }
+            }
+            COND_HOLD_FOR => {
+                work[OBC_WORK_BASE + obc.cond_op_fov_idx[idx] as usize] = -1.0;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn completion_error(source: &str, target: &str, leaf: &str) -> String {
+    let location = if leaf == source {
+        format!("mode '{leaf}'")
+    } else {
+        format!("mode '{leaf}' (matched by source '{source}')")
+    };
+    format!(
+        "Completion transition '{source}' -> '{target}': {location} has no duration. \
+         Completion fires when the Mode.duration of its source mode has elapsed: \
+         set Mode(duration=...) on that mode, or use After(seconds) instead."
+    )
 }
 
 #[inline]
@@ -1211,12 +1371,6 @@ fn enter_state(
 ) -> (usize, i64, i64) {
     let prev = work[0] as usize;
     work[0] = target as f64;
-    let dur = obc.state_duration[target];
-    work[2] = if dur > 0.0 {
-        elapsed_s + dur
-    } else {
-        f64::INFINITY
-    };
     work[4] = elapsed_s;
     work[5] = elapsed_s;
     // Entering a state restarts the HoldFor timers of its transitions. A timer
@@ -1232,9 +1386,23 @@ fn enter_state(
             work[OBC_WORK_BASE + i] = -1.0;
         }
     }
+    // The clocks of the timed transitions follow the same rule: one starts when
+    // its source set is entered and stops when the set is left.
+    let after_base = OBC_WORK_BASE + n_hold;
+    for i in 0..obc.n_after_timers {
+        if obc.after_src_mask[i * ns + target] {
+            let keep = prev != target && obc.after_src_mask[i * ns + prev];
+            if !keep {
+                work[after_base + i] = elapsed_s;
+            }
+        } else {
+            work[after_base + i] = -1.0;
+        }
+    }
+    refresh_next_timed(target, obc, work);
     // ACE debounce timers restart when the top-level mode changes.
     if obc.state_root[prev] != obc.state_root[target] {
-        for slot in work.iter_mut().skip(OBC_WORK_BASE + n_hold) {
+        for slot in work.iter_mut().skip(after_base + obc.n_after_timers) {
             *slot = -1.0;
         }
     }
@@ -1256,7 +1424,6 @@ fn eval_cond_rpn(
     epoch_jd: f64,
     obc: &OBCRuntime,
     work: &mut [f64],
-    enter_t: f64,
     ace_rad: f64,
     cov_trace: f64,
     in_eclipse: bool,
@@ -1348,7 +1515,10 @@ fn eval_cond_rpn(
                 sp += 1;
             }
             COND_AFTER => {
-                stack[sp] = (elapsed_s - enter_t) >= param;
+                // The clock of this transition, started when its source set was entered.
+                let start_t =
+                    work[OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[idx] as usize];
+                stack[sp] = start_t >= 0.0 && time_reached(elapsed_s, start_t + param);
                 sp += 1;
             }
             COND_HOLD_FOR => {
@@ -1357,14 +1527,14 @@ fn eval_cond_rpn(
                     if work[slot] < 0.0 {
                         work[slot] = elapsed_s;
                     }
-                    stack[sp - 1] = (elapsed_s - work[slot]) >= param;
+                    stack[sp - 1] = time_reached(elapsed_s, work[slot] + param);
                 } else {
                     work[slot] = -1.0;
                     stack[sp - 1] = false;
                 }
             }
             COND_MISSION_TIME_AFTER => {
-                stack[sp] = elapsed_s >= param;
+                stack[sp] = time_reached(elapsed_s, param);
                 sp += 1;
             }
             COND_IN_FOV => {
@@ -1492,7 +1662,7 @@ fn eval_cond_rpn(
 /// Evaluate a just-entered state's condition transitions without firing them.
 /// Only the side effect matters: a HoldFor whose condition holds at the entry
 /// tick starts its timer there, as After counts from the entry. Entries through
-/// a telecommand or After get this from the condition step; FDIR, InFOV and
+/// a telecommand or a timed transition get this from the condition step; FDIR, InFOV and
 /// condition entries return early and call this instead.
 #[allow(clippy::too_many_arguments)]
 fn eval_entry_conditions(
@@ -1509,7 +1679,6 @@ fn eval_entry_conditions(
     sun_pos: [f64; 3],
     est_valid: bool,
 ) {
-    let enter_t = work[5];
     for k in obc.cond_trans_start[state]..obc.cond_trans_end[state] {
         let _ = eval_cond_rpn(
             obc.cond_trans_op_start[k],
@@ -1519,7 +1688,6 @@ fn eval_entry_conditions(
             epoch_jd,
             obc,
             work,
-            enter_t,
             ace_rad,
             cov_trace,
             in_eclipse,
@@ -1589,8 +1757,10 @@ pub fn step_obc_core(
                                 if work[ace_slot as usize] < 0.0 {
                                     work[ace_slot as usize] = elapsed_s;
                                 }
-                                (elapsed_s - work[ace_slot as usize])
-                                    >= obc.fdir_monitor_durations[i]
+                                time_reached(
+                                    elapsed_s,
+                                    work[ace_slot as usize] + obc.fdir_monitor_durations[i],
+                                )
                             } else {
                                 work[ace_slot as usize] = -1.0;
                                 false
@@ -1628,8 +1798,8 @@ pub fn step_obc_core(
     let mut tc_idx = work[1] as usize;
     let next_tc_t = obc.tc_times[tc_idx];
     let auto_t = work[2];
-    if elapsed_s >= next_tc_t || elapsed_s >= auto_t {
-        while elapsed_s >= obc.tc_times[tc_idx] {
+    if time_reached(elapsed_s, next_tc_t) || time_reached(elapsed_s, auto_t) {
+        while time_reached(elapsed_s, obc.tc_times[tc_idx]) {
             let cmd = obc.tc_codes[tc_idx];
             let tl_goal = obc.tc_goals[tc_idx];
             tc_idx += 1;
@@ -1659,15 +1829,52 @@ pub fn step_obc_core(
             }
         }
 
-        if elapsed_s >= work[2] {
-            let auto_target = obc.state_auto_target[state];
-            if auto_target >= 0 {
-                let tgt = auto_target as usize;
+        // Timed transitions (After, Completion, Mode.duration), one clock each.
+        // Among the ones that are due the highest priority fires; ties go to the
+        // earlier deadline, then to the clock that started first (the outer
+        // mode), then to declaration order. None fires on a tick a telecommand
+        // already switched the state.
+        if entered_state < 0 && time_reached(elapsed_s, work[2]) {
+            let ns = obc.n_states;
+            let after_base = OBC_WORK_BASE + obc.n_hold_timers;
+            // (timer, priority, deadline, start)
+            let mut best: Option<(usize, i32, f64, f64)> = None;
+            for i in 0..obc.n_after_timers {
+                if obc.after_target[i] < 0 || !obc.after_src_mask[i * ns + state] {
+                    continue;
+                }
+                let start_t = work[after_base + i];
+                let deadline = start_t + obc.after_duration[i];
+                if start_t < 0.0 || !time_reached(elapsed_s, deadline) {
+                    continue;
+                }
+                let prio = obc.after_priority[i];
+                let better = match best {
+                    None => true,
+                    Some((_, bp, bd, bs)) => {
+                        prio > bp
+                            || (prio == bp
+                                && (!time_reached(deadline, bd)
+                                    || (time_reached(bd, deadline) && start_t < bs)))
+                    }
+                };
+                if better {
+                    best = Some((i, prio, deadline, start_t));
+                }
+            }
+            if let Some((timer, _, _, _)) = best {
+                let tgt = obc.after_target[timer] as usize;
                 if tgt != state {
                     work[3] = 0.0;
                 }
                 let (st, cm, cg) = enter_state(tgt, elapsed_s, obc, work, -1);
                 state = st;
+                // The transition that fired starts again even when its target
+                // lies inside its own source set.
+                if obc.after_src_mask[timer * ns + state] {
+                    work[after_base + timer] = elapsed_s;
+                    refresh_next_timed(state, obc, work);
+                }
                 entered_state = st as i64;
                 if cm >= 0 {
                     cmd_mode = cm;
@@ -1681,7 +1888,7 @@ pub fn step_obc_core(
 
     let fov_start = obc.fov_trans_start[state];
     let fov_end = obc.fov_trans_end[state];
-    if fov_start < fov_end && elapsed_s >= work[4] {
+    if fov_start < fov_end && time_reached(elapsed_s, work[4]) {
         let r_sat = [y[7], y[8], y[9]];
         let v_sat = [y[10], y[11], y[12]];
         let r_norm = (r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2]).sqrt();
@@ -1750,7 +1957,6 @@ pub fn step_obc_core(
         let c_start = obc.cond_trans_start[state];
         let c_end = obc.cond_trans_end[state];
         if c_start < c_end {
-            let enter_t = work[5];
             for k in c_start..c_end {
                 if eval_cond_rpn(
                     obc.cond_trans_op_start[k],
@@ -1760,7 +1966,6 @@ pub fn step_obc_core(
                     epoch_jd,
                     obc,
                     work,
-                    enter_t,
                     ace_rad,
                     cov_trace,
                     in_eclipse,
@@ -1781,6 +1986,14 @@ pub fn step_obc_core(
                             obc.cond_trans_goal[k],
                         );
                         state = st;
+                        restart_fired_timers(
+                            obc.cond_trans_op_start[k],
+                            obc.cond_trans_op_end[k],
+                            state,
+                            elapsed_s,
+                            obc,
+                            work,
+                        );
                         entered_state = st as i64;
                         if cm >= 0 {
                             cmd_mode = cm;

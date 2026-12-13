@@ -22,6 +22,7 @@ from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 
 from .fdir import (
     ACEMonitor,
@@ -124,9 +125,18 @@ class OBCRuntime(NamedTuple):
     fov_negate: np.ndarray
     fov_target: np.ndarray
     fov_goal: np.ndarray
-    # Auto-completion / timed transitions per state:
-    state_duration: np.ndarray
-    state_auto_target: np.ndarray
+    # Timed transitions, one clock each: a top-level After, a Completion, a
+    # Mode.duration with auto_target, or an After inside a condition (target -1,
+    # only its clock is used). after_src_mask[i, s] is True when timer i belongs
+    # to a transition (or mode) whose source set contains leaf state s. A clock
+    # starts when its source set is entered and keeps running while the old and
+    # the new state are both in the set (a parent-level timer across a submode
+    # switch), the rule of the HoldFor timers below:
+    n_after_timers: int
+    after_src_mask: np.ndarray
+    after_duration: np.ndarray
+    after_target: np.ndarray
+    after_priority: np.ndarray
     # ADCS bindings per OBC state (-1 means no override):
     state_adcs_mode: np.ndarray
     state_adcs_goal: np.ndarray
@@ -224,6 +234,15 @@ def _resolve_sources(
     raise ValueError(f"unknown transition source {pattern!r}")
 
 
+def _completion_error(source: str, target: str, leaf: str) -> str:
+    where = f"mode {leaf!r}" if leaf == source else f"mode {leaf!r} (matched by source {source!r})"
+    return (
+        f"Completion transition {source!r} -> {target!r}: {where} has no duration. "
+        "Completion fires when the Mode.duration of its source mode has elapsed: "
+        "set Mode(duration=...) on that mode, or use After(seconds) instead."
+    )
+
+
 def _disabled_runtime() -> OBCRuntime:
     empty_i = np.zeros(0, dtype=np.int64)
     empty_f = np.zeros(0, dtype=np.float64)
@@ -244,8 +263,11 @@ def _disabled_runtime() -> OBCRuntime:
         fov_negate=np.zeros(0, dtype=np.bool_),
         fov_target=empty_i,
         fov_goal=empty_i,
-        state_duration=empty_f,
-        state_auto_target=empty_i,
+        n_after_timers=0,
+        after_src_mask=np.zeros((0, 0), dtype=np.bool_),
+        after_duration=empty_f,
+        after_target=empty_i,
+        after_priority=empty_i,
         state_adcs_mode=empty_i,
         state_adcs_goal=empty_i,
         state_sensor_mask=empty_m,
@@ -353,8 +375,22 @@ def prepare_obc(
             cmd_to_code[cmd] = code
         return code
 
-    state_duration = np.full(n_states, -1.0, dtype=np.float64)
-    state_auto_target = np.full(n_states, -1, dtype=np.int64)
+    # Timed transitions as (duration, target, priority, source leaves); the
+    # index is the work slot of the clock. Mode.duration timers go last, so a
+    # Completion on the same mode wins a tie against that mode's auto_target.
+    after_timers: list[tuple[float, int, int, list[int]]] = []
+    mode_auto_timers: list[tuple[float, int, int, list[int]]] = []
+    for mode in sm.modes:
+        if mode.submodes and mode.duration is not None and mode.auto_target is not None:
+            prefix = f"{mode.name}."
+            mode_auto_timers.append(
+                (
+                    float(mode.duration),
+                    _resolve_target(mode.auto_target, modes_by_name, leaf_ids),
+                    0,
+                    [leaf_ids[n] for n in leaf_names if n.startswith(prefix)],
+                )
+            )
     state_adcs_mode = np.full(n_states, -1, dtype=np.int64)
     state_adcs_goal = np.full(n_states, -1, dtype=np.int64)
     state_sensor_mask = np.full((n_states, n_sensors), -1, dtype=np.int8)
@@ -363,13 +399,18 @@ def prepare_obc(
     state_thruster_mask = np.full((n_states, n_thr), -1, dtype=np.int8)
 
     for idx, (leaf, parent) in enumerate(zip(leaf_modes, leaf_parents)):
-        if leaf.duration is not None:
-            state_duration[idx] = float(leaf.duration)
-            if leaf.auto_target is not None:
-                target_name = leaf.auto_target
-                if parent is not None and "." not in target_name and f"{parent.name}.{target_name}" in leaf_ids:
-                    target_name = f"{parent.name}.{target_name}"
-                state_auto_target[idx] = _resolve_target(target_name, modes_by_name, leaf_ids)
+        if leaf.duration is not None and leaf.auto_target is not None:
+            target_name = leaf.auto_target
+            if parent is not None and "." not in target_name and f"{parent.name}.{target_name}" in leaf_ids:
+                target_name = f"{parent.name}.{target_name}"
+            mode_auto_timers.append(
+                (
+                    float(leaf.duration),
+                    _resolve_target(target_name, modes_by_name, leaf_ids),
+                    0,
+                    [idx],
+                )
+            )
 
         binding = leaf.bindings.get("adcs")
         if binding is None and parent is not None:
@@ -434,6 +475,7 @@ def prepare_obc(
     flat_cond_sun_cos: list[float] = []
     n_hold_timers = 0
     hold_sources: list[list[int]] = []
+    cond_sources: list[int] = []
     has_ace_cond = False
     has_eclipse_cond = False
     has_sun_cond = False
@@ -506,7 +548,8 @@ def prepare_obc(
         elif isinstance(trig, After):
             flat_cond_op_kind.append(_COND_AFTER)
             flat_cond_op_param.append(float(trig.duration))
-            flat_cond_op_fov_idx.append(-1)
+            flat_cond_op_fov_idx.append(len(after_timers))
+            after_timers.append((float(trig.duration), -1, 0, list(cond_sources)))
         elif isinstance(trig, HoldFor):
             _compile_cond(trig.trigger)
             hold_idx = n_hold_timers
@@ -623,16 +666,26 @@ def prepare_obc(
                 per_state_fov[src].append(
                     (tr.priority, coord.target_ecef_m, cos_limit, tr.trigger.negate, target_id, g_idx)
                 )
-        elif isinstance(tr.trigger, (Completion, After)):
-            dur = float(tr.trigger.duration) if isinstance(tr.trigger, After) else None
-            for src in sources:
-                if dur is not None:
-                    state_duration[src] = dur
-                elif state_duration[src] <= 0.0:
-                    raise ValueError(
-                        f"Completion transition from {leaf_names[src]!r} requires Mode.duration"
+        elif isinstance(tr.trigger, After):
+            after_timers.append(
+                (float(tr.trigger.duration), target_id, int(tr.priority), list(sources))
+            )
+        elif isinstance(tr.trigger, Completion):
+            named = modes_by_name.get(tr.source)
+            if named is not None and named.submodes and named.duration is not None:
+                # The parent's own duration, counted from the entry of the parent.
+                after_timers.append(
+                    (float(named.duration), target_id, int(tr.priority), list(sources))
+                )
+            else:
+                # One clock per source leaf, each with that leaf's duration.
+                for src in sources:
+                    leaf_duration = leaf_modes[src].duration
+                    if leaf_duration is None:
+                        raise ValueError(_completion_error(tr.source, tr.target, leaf_names[src]))
+                    after_timers.append(
+                        (float(leaf_duration), target_id, int(tr.priority), [src])
                     )
-                state_auto_target[src] = target_id
         elif isinstance(tr.trigger, FDIRTriggered):
             if tr.trigger.monitor is None:
                 mon_idx = -1
@@ -647,6 +700,7 @@ def prepare_obc(
         else:
             op_start = len(flat_cond_op_kind)
             hold_start = n_hold_timers
+            cond_sources = list(sources)
             _compile_cond(tr.trigger)
             op_end = len(flat_cond_op_kind)
             hold_sources.extend([list(sources)] * (n_hold_timers - hold_start))
@@ -778,7 +832,7 @@ def prepare_obc(
         durations = np.zeros(n_mon, dtype=np.float64)
         ace_slot = np.full(n_mon, -1, dtype=np.int64)
         scope = np.ones((n_mon, n_states), dtype=np.bool_)
-        ace_timer_base = _OBC_WORK_BASE + n_hold_timers
+        ace_timer_base = _OBC_WORK_BASE + n_hold_timers + len(after_timers) + len(mode_auto_timers)
         n_ace_timers = 0
         for i, mon in enumerate(fdir.monitors):
             if isinstance(mon, AngularRateMonitor):
@@ -826,6 +880,18 @@ def prepare_obc(
     for i, srcs in enumerate(hold_sources):
         hold_src_mask[i, srcs] = True
 
+    after_timers.extend(mode_auto_timers)
+    n_after_timers = len(after_timers)
+    after_src_mask = np.zeros((n_after_timers, n_states), dtype=np.bool_)
+    after_duration = np.empty(n_after_timers, dtype=np.float64)
+    after_target = np.empty(n_after_timers, dtype=np.int64)
+    after_priority = np.empty(n_after_timers, dtype=np.int64)
+    for i, (dur, tgt, prio, srcs) in enumerate(after_timers):
+        after_src_mask[i, srcs] = True
+        after_duration[i] = dur
+        after_target[i] = tgt
+        after_priority[i] = prio
+
     return OBCRuntime(
         enabled=True,
         initial_state=initial_state,
@@ -842,8 +908,11 @@ def prepare_obc(
         fov_negate=np.asarray(flat_neg, dtype=np.bool_),
         fov_target=np.asarray(flat_fov_targets, dtype=np.int64),
         fov_goal=np.asarray(flat_fov_goals, dtype=np.int64),
-        state_duration=state_duration,
-        state_auto_target=state_auto_target,
+        n_after_timers=n_after_timers,
+        after_src_mask=after_src_mask,
+        after_duration=after_duration,
+        after_target=after_target,
+        after_priority=after_priority,
         state_adcs_mode=state_adcs_mode,
         state_adcs_goal=state_adcs_goal,
         state_sensor_mask=state_sensor_mask,
@@ -895,21 +964,44 @@ def prepare_obc(
 
 
 def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
-    """Allocate mutable scalar state: ``[state, tc_idx, auto_t, fdir_latched, next_fov_t, enter_t, *hold_t, *ace_t]``."""
+    """Allocate mutable scalar state.
+
+    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t,
+    *hold_t, *after_t, *ace_t]``. ``after_t[i]`` is the start time of timed
+    transition ``i`` (-1 while its source set is not occupied) and
+    ``next_timed_t`` the earliest deadline among the ones that can fire in the
+    current state.
+    """
     n_ace = int(np.count_nonzero(runtime.fdir_monitor_ace_slot >= 0))
-    work = np.empty(_OBC_WORK_BASE + runtime.n_hold_timers + n_ace, dtype=np.float64)
+    after_base = _OBC_WORK_BASE + runtime.n_hold_timers
+    work = np.empty(after_base + runtime.n_after_timers + n_ace, dtype=np.float64)
     work[0] = float(runtime.initial_state)
     work[1] = 0.0
-    if runtime.enabled and runtime.state_duration[runtime.initial_state] > 0.0:
-        work[2] = runtime.state_duration[runtime.initial_state]
-    else:
-        work[2] = np.inf
+    work[2] = np.inf
     work[3] = 0.0
     work[4] = 0.0
     work[5] = 0.0
     for i in range(_OBC_WORK_BASE, work.size):
         work[i] = -1.0
+    for i in range(runtime.n_after_timers):
+        if runtime.after_src_mask[i, runtime.initial_state]:
+            work[after_base + i] = 0.0
+            if runtime.after_target[i] >= 0:
+                work[2] = min(work[2], runtime.after_duration[i])
     return work
+
+
+@njit(cache=True, inline="always")
+def _refresh_next_timed(state: int, obc: OBCRuntime, work: np.ndarray) -> None:
+    """Store the earliest deadline of the timed transitions of ``state``."""
+    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    next_t = np.inf
+    for i in range(obc.n_after_timers):
+        if obc.after_target[i] >= 0 and obc.after_src_mask[i, state]:
+            deadline = work[after_base + i] + obc.after_duration[i]
+            if deadline < next_t:
+                next_t = deadline
+    work[2] = next_t
 
 
 @njit(cache=True, inline="always")
@@ -922,8 +1014,6 @@ def _enter_state(
 ) -> tuple[int, int, int]:
     prev = int(work[0])
     work[0] = float(target)
-    dur = obc.state_duration[target]
-    work[2] = elapsed_s + dur if dur > 0.0 else np.inf
     work[4] = elapsed_s  # Allow immediate FOV evaluation in newly entered state.
     work[5] = elapsed_s
     # Entering a state restarts the HoldFor timers of its transitions. A timer
@@ -933,13 +1023,50 @@ def _enter_state(
         keep = prev != target and obc.hold_src_mask[i, prev] and obc.hold_src_mask[i, target]
         if not keep:
             work[_OBC_WORK_BASE + i] = -1.0
+    # The clocks of the timed transitions follow the same rule: one starts when
+    # its source set is entered and stops when the set is left.
+    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    for i in range(obc.n_after_timers):
+        if obc.after_src_mask[i, target]:
+            keep = prev != target and obc.after_src_mask[i, prev]
+            if not keep:
+                work[after_base + i] = elapsed_s
+        else:
+            work[after_base + i] = -1.0
+    _refresh_next_timed(target, obc, work)
     # ACE debounce timers restart when the top-level mode changes.
     if obc.state_root[prev] != obc.state_root[target]:
-        for i in range(_OBC_WORK_BASE + obc.n_hold_timers, work.size):
+        for i in range(after_base + obc.n_after_timers, work.size):
             work[i] = -1.0
     adcs_m = obc.state_adcs_mode[target]
     adcs_g = goal_override if goal_override >= 0 else obc.state_adcs_goal[target]
     return target, adcs_m, adcs_g
+
+
+@njit(cache=True, inline="always")
+def _restart_fired_timers(
+    op_start: int,
+    op_end: int,
+    state: int,
+    elapsed_s: float,
+    obc: OBCRuntime,
+    work: np.ndarray,
+) -> None:
+    """Restart the After and HoldFor timers of a condition transition that fired.
+
+    Taking a transition leaves its source, so its timers start again even when
+    the target lies inside its own source set (a parent-level or ``*``
+    transition into one of its own leaves).
+    """
+    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    for op_i in range(op_start, op_end):
+        kind = obc.cond_op_kind[op_i]
+        if kind == _COND_AFTER:
+            idx = obc.cond_op_fov_idx[op_i]
+            if obc.after_src_mask[idx, state]:
+                work[after_base + idx] = elapsed_s
+        elif kind == _COND_HOLD_FOR:
+            work[_OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
 
 
 @njit(cache=True, inline="always")
@@ -951,7 +1078,6 @@ def _eval_cond_rpn(
     epoch_jd: float,
     obc: OBCRuntime,
     work: np.ndarray,
-    enter_t: float,
     ace_rad: float,
     cov_trace: float,
     in_eclipse: bool,
@@ -1023,19 +1149,21 @@ def _eval_cond_rpn(
             stack[sp] = in_eclipse
             sp += 1
         elif kind == _COND_AFTER:
-            stack[sp] = (elapsed_s - enter_t) >= param
+            # The clock of this transition, started when its source set was entered.
+            start_t = work[_OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
+            stack[sp] = start_t >= 0.0 and time_reached(elapsed_s, start_t + param)
             sp += 1
         elif kind == _COND_HOLD_FOR:
             slot = _OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
             if stack[sp - 1]:
                 if work[slot] < 0.0:
                     work[slot] = elapsed_s
-                stack[sp - 1] = (elapsed_s - work[slot]) >= param
+                stack[sp - 1] = time_reached(elapsed_s, work[slot] + param)
             else:
                 work[slot] = -1.0
                 stack[sp - 1] = False
         elif kind == _COND_MISSION_TIME_AFTER:
-            stack[sp] = elapsed_s >= param
+            stack[sp] = time_reached(elapsed_s, param)
             sp += 1
         elif kind == _COND_IN_FOV:
             fidx = obc.cond_op_fov_idx[op_i]
@@ -1147,8 +1275,8 @@ def _eval_entry_conditions(
 
     Only the side effect matters: a HoldFor whose condition holds at the entry
     tick starts its timer there, as After counts from the entry. Entries
-    through a telecommand or After get this from step 4; FDIR, InFOV and
-    condition entries return early and call this instead.
+    through a telecommand or a timed transition get this from step 4; FDIR,
+    InFOV and condition entries return early and call this instead.
     """
     for k in range(obc.cond_trans_start[state], obc.cond_trans_end[state]):
         _eval_cond_rpn(
@@ -1159,7 +1287,6 @@ def _eval_entry_conditions(
             epoch_jd,
             obc,
             work,
-            work[5],
             ace_rad,
             cov_trace,
             in_eclipse,
@@ -1231,7 +1358,9 @@ def _step_obc_core(
                         if above:
                             if work[ace_slot] < 0.0:
                                 work[ace_slot] = elapsed_s
-                            tripped = (elapsed_s - work[ace_slot]) >= obc.fdir_monitor_durations[i]
+                            tripped = time_reached(
+                                elapsed_s, work[ace_slot] + obc.fdir_monitor_durations[i]
+                            )
                         else:
                             work[ace_slot] = -1.0
                     else:
@@ -1259,8 +1388,8 @@ def _step_obc_core(
     tc_idx = int(work[1])
     next_tc_t = obc.tc_times[tc_idx]
     auto_t = work[2]
-    if elapsed_s >= next_tc_t or elapsed_s >= auto_t:
-        while elapsed_s >= obc.tc_times[tc_idx]:
+    if time_reached(elapsed_s, next_tc_t) or time_reached(elapsed_s, auto_t):
+        while time_reached(elapsed_s, obc.tc_times[tc_idx]):
             cmd = obc.tc_codes[tc_idx]
             tl_goal = obc.tc_goals[tc_idx]
             tc_idx += 1
@@ -1283,12 +1412,51 @@ def _step_obc_core(
                         cmd_goal = cg
                     break
 
-        if elapsed_s >= work[2]:
-            auto_target = obc.state_auto_target[state]
-            if auto_target >= 0:
+        # Timed transitions (After, Completion, Mode.duration), one clock each.
+        # Among the ones that are due the highest priority fires; ties go to the
+        # earlier deadline, then to the clock that started first (the outer
+        # mode), then to declaration order. None fires on a tick a telecommand
+        # already switched the state.
+        if entered_state < 0 and time_reached(elapsed_s, work[2]):
+            after_base = _OBC_WORK_BASE + obc.n_hold_timers
+            best = -1
+            best_prio = 0
+            best_deadline = 0.0
+            best_start = 0.0
+            for i in range(obc.n_after_timers):
+                if obc.after_target[i] < 0 or not obc.after_src_mask[i, state]:
+                    continue
+                start_t = work[after_base + i]
+                deadline = start_t + obc.after_duration[i]
+                if start_t < 0.0 or not time_reached(elapsed_s, deadline):
+                    continue
+                prio = obc.after_priority[i]
+                if (
+                    best < 0
+                    or prio > best_prio
+                    or (
+                        prio == best_prio
+                        and (
+                            # Treat roundoff in the sum as a tie, e.g. 0.3 + 0.6 vs 0.9.
+                            not time_reached(deadline, best_deadline)
+                            or (time_reached(best_deadline, deadline) and start_t < best_start)
+                        )
+                    )
+                ):
+                    best = i
+                    best_prio = prio
+                    best_deadline = deadline
+                    best_start = start_t
+            if best >= 0:
+                auto_target = obc.after_target[best]
                 if auto_target != state:
                     work[3] = 0.0
                 state, cm, cg = _enter_state(auto_target, elapsed_s, obc, work, -1)
+                # The transition that fired starts again even when its target
+                # lies inside its own source set.
+                if obc.after_src_mask[best, state]:
+                    work[after_base + best] = elapsed_s
+                    _refresh_next_timed(state, obc, work)
                 entered_state = state
                 if cm >= 0:
                     cmd_mode = cm
@@ -1298,7 +1466,7 @@ def _step_obc_core(
     # 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state]
-    if fov_start < fov_end and elapsed_s >= work[4]:
+    if fov_start < fov_end and time_reached(elapsed_s, work[4]):
         r_sat = y[7:10]
         v_sat = y[10:13]
         r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
@@ -1367,7 +1535,6 @@ def _step_obc_core(
             epoch_jd,
             obc,
             work,
-            work[5],
             ace_rad,
             cov_trace,
             in_eclipse,
@@ -1382,6 +1549,10 @@ def _step_obc_core(
                 if c_target != state:
                     work[3] = 0.0
                 state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1)
+                _restart_fired_timers(
+                    obc.cond_trans_op_start[k], obc.cond_trans_op_end[k],
+                    state, elapsed_s, obc, work,
+                )
                 entered_state = state
                 if cm >= 0:
                     cmd_mode = cm

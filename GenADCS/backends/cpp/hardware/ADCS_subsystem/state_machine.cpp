@@ -12,6 +12,7 @@
 #include "goals/vector_goal.hpp"
 #include "goals/velocity_goal.hpp"
 #include "goals/zenith_goal.hpp"
+#include "helpers/math/time/time_grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,8 @@
 #include <utility>
 
 namespace omni::hardware {
+
+using omni::propagation::time_reached;
 
 GoalTable::GoalTable() {
   kinds.push_back(GOAL_NONE);
@@ -374,7 +377,7 @@ std::pair<int, int> step_adcs_sm(double elapsed_s, const ADCSSMRuntime &adcs_sm,
   }
 
   auto tl_idx = static_cast<std::size_t>(work[2]);
-  while (elapsed_s >= adcs_sm.tl_times[tl_idx]) {
+  while (time_reached(elapsed_s, adcs_sm.tl_times[tl_idx])) {
     const int next_m = adcs_sm.tl_modes[tl_idx];
     const int next_g = adcs_sm.tl_goals[tl_idx];
     if (next_m >= 0) {

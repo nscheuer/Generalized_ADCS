@@ -12,6 +12,10 @@ use crate::estimator::attitude_estimator::{
 };
 use crate::goals::{Goal, NoGoal, DEFAULT_MU};
 
+#[path = "../../helpers/math/time/time_grid.rs"]
+mod time_grid;
+use self::time_grid::time_reached;
+
 pub const GOAL_NONE: i32 = 0;
 pub const GOAL_NADIR: i32 = 1;
 pub const GOAL_ZENITH: i32 = 2;
@@ -477,7 +481,7 @@ pub fn step_adcs_sm(
     }
 
     let mut tl_idx = work[2];
-    while elapsed_s >= adcs_sm.tl_times[tl_idx] {
+    while time_reached(elapsed_s, adcs_sm.tl_times[tl_idx]) {
         let next_m = adcs_sm.tl_modes[tl_idx];
         let next_g = adcs_sm.tl_goals[tl_idx];
         if next_m >= 0 {

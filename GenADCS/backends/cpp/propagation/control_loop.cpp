@@ -127,6 +127,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
         [](int slot) { return slot >= 0; }));
     if (obc_work.size() < omni::hardware::obc::OBC_WORK_BASE +
                               static_cast<std::size_t>(obc_rt.n_hold_timers) +
+                              static_cast<std::size_t>(obc_rt.n_after_timers) +
                               n_ace) {
       obc_work = omni::hardware::obc::init_obc_work(obc_rt);
     }
