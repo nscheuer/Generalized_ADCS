@@ -419,7 +419,12 @@ def test_estimator_resumes_after_a_mode_without_one(backend: str) -> None:
     assert idle.sum() >= 2 and resumed.sum() >= 2
     assert np.all(np.isnan(fields["estimated_attitude"][idle]))
     errors = [_angle(q, t) for q, t in zip(fields["estimated_attitude"][resumed], fields["satellite_attitude"][resumed])]
-    assert max(errors) < math.radians(1.0)
+    # The first resumed tick still carries the attitude held through the idle
+    # mode (the satellite tumbles about 6 degrees in 3 s), and the censored
+    # coarse Sun readings (#305) only pull it partly back on the first update.
+    # The filter is back within half a degree by the next tick.
+    assert errors[0] < math.radians(2.5)
+    assert max(errors[1:]) < math.radians(0.5)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
