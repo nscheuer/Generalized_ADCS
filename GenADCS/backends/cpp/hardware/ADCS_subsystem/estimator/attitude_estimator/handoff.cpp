@@ -612,7 +612,8 @@ import_estimate(const AttitudeSequentialUKF &e,
   return import_plain(e, estimate, [&](const State &s) {
     return AttitudeSequentialUKF(s.quaternion, s.rate, s.covariance,
                                  e.acceleration_psd, e.alpha, e.beta, e.kappa,
-                                 e.record, e.fine_sensor_underweighting);
+                                 e.record, e.fine_sensor_underweighting,
+                                 e.fine_sensor_no_reading_update);
   });
 }
 std::pair<AttitudeBatchedUKF, EstimateHandoffReport>
@@ -629,7 +630,8 @@ import_estimate(const AttitudeSequentialSRUKF &e,
   return import_plain(e, estimate, [&](const State &s) {
     return AttitudeSequentialSRUKF(s.quaternion, s.rate, s.covariance,
                                    e.acceleration_psd, e.alpha, e.beta,
-                                   e.kappa, e.record, e.fine_sensor_underweighting);
+                                   e.kappa, e.record, e.fine_sensor_underweighting,
+                                   e.fine_sensor_no_reading_update);
   });
 }
 std::pair<AugmentedAttitudeMEKF, EstimateHandoffReport>

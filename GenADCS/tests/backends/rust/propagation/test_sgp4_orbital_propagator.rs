@@ -531,7 +531,7 @@ fn errors_and_absolute_time_integration() {
 fn torque_free_runtime() -> crate::Runtime {
     let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     crate::Runtime {
-        mu: 3.986_004_418e14,
+        mu: 3.986_004_415e14,
         radius: 6_378_137.0,
         mass: 10.0,
         inertia: eye,
@@ -592,12 +592,12 @@ fn split_loop_flies_sgp4_and_rejects_orbit_forces() {
         false,
         || true,
         |_, _, _, _, _| Ok(()),
-        Some(&leo),
+        Some((&leo, 1e-5)),
     )
     .unwrap();
     assert_eq!(times, vec![0.0, 30.0, 60.0, 90.0, 95.0]);
     for (t, row) in times.iter().zip(&rows) {
-        let (r, v) = sgp4_orbit_at(&leo, jd, *t).unwrap();
+        let (r, v) = sgp4_orbit_at(&leo, jd, 1e-5 + *t).unwrap();
         assert!(norm(diff([row[7], row[8], row[9]], r)) < 1e-6);
         assert!(norm(diff([row[10], row[11], row[12]], v)) < 1e-9);
     }
@@ -609,14 +609,14 @@ fn split_loop_flies_sgp4_and_rejects_orbit_forces() {
     let mut zonal = torque_free_runtime();
     zonal.zonals = vec![0.0, 0.0, 1.08262668e-3, 0.0, 0.0];
     let error = integrate_uncoupled_on_orbit(
-        y.clone(), jd, 10.0, 20.0, &mut zonal, -1, false, 500, 1, false, || true, |_, _, _, _, _| Ok(()), Some(&leo),
+        y.clone(), jd, 10.0, 20.0, &mut zonal, -1, false, 500, 1, false, || true, |_, _, _, _, _| Ok(()), Some((&leo, 0.0)),
     )
     .unwrap_err();
     assert!(error.contains("cannot apply zonal gravity terms"));
     let mut drag = torque_free_runtime();
     drag.drag_force = true;
     assert!(integrate_uncoupled_on_orbit(
-        y, jd, 10.0, 20.0, &mut drag, -1, false, 500, 1, false, || true, |_, _, _, _, _| Ok(()), Some(&leo),
+        y, jd, 10.0, 20.0, &mut drag, -1, false, 500, 1, false, || true, |_, _, _, _, _| Ok(()), Some((&leo, 0.0)),
     )
     .is_ok());
 }

@@ -136,6 +136,14 @@ int main() {
   CHECK(std::isnan(result.at("estimated_rate")(1, 0)));
   CHECK(std::isnan(result.at("measurement_residual")(2, 0)));
   CHECK(std::abs(result.at("estimated_rate")(2, 0) - 0.5) < 1e-12);
+
+  // At 10 Hz the sample just before 300 ms must not update the estimate.
+  times << 0.0, 0.3 - 1e-11, 0.3;
+  const auto decimal = AttitudeMEKF::sample(
+      estimator, times, truth, samples, {sensor}, 0.1, {"estimated_rate"});
+  CHECK(std::isnan(decimal.at("estimated_rate")(1, 0)));
+  CHECK(std::abs(decimal.at("estimated_rate")(2, 0) - 0.5) < 1e-12);
+
   rejected = false;
   try {
     (void)AttitudeMEKF::sample(estimator, times, truth, samples, {sensor}, 0,

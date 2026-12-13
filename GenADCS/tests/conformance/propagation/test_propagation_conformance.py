@@ -78,3 +78,17 @@ def test_coupled_propagators_contract(
         assert times[0] == 0.0
         assert times[-1] == pytest.approx(1.0)
         assert states.shape[1] == 13
+
+
+def test_standalone_propagators_record_final_time_once(
+    propagation_backend: SimpleNamespace,
+) -> None:
+    # The third step gives 0.8999999999999999 in binary64. It is the endpoint.
+    state, sat, env, dyn = _setup(propagation_backend)
+    prop = propagation_backend.propagation
+    times, _ = prop.KeplerianOrbitalPropagator(0.3).integrate(state, env, dyn, tf=0.9)
+    np.testing.assert_array_equal(times, [0.0, 0.3, 0.6, 0.9])
+    # Rust exposes RK4 attitude only through the split solver.
+    if propagation_backend.name != "rust":
+        times, _ = prop.RK4AttitudePropagator(0.3).integrate(state, sat, env, dyn, tf=0.9)
+        np.testing.assert_array_equal(times, [0.0, 0.3, 0.6, 0.9])
