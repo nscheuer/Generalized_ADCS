@@ -26,7 +26,7 @@ py::tuple output(const Trajectory &result) {
 struct ProgressBar {
   py::object bar = py::none();
   std::size_t pending = 0;
-  ProgressBar(bool enabled, double total, const char *description) {
+  ProgressBar(bool enabled, std::size_t total, const char *description) {
     if (enabled) {
       bar = py::module_::import("tqdm").attr("tqdm")(
           py::arg("total") = total, py::arg("desc") = description,
