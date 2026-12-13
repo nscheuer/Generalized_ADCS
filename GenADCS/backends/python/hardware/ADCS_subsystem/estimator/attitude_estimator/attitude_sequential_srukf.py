@@ -27,7 +27,7 @@ from .attitude_sequential_ukf import (
     _second_order_noise,
     _wrap_angles,
 )
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .direction_updates import (
     coarse_sun_censoring,
     ungated_latent_measurement as latent_measurement,
@@ -36,7 +36,7 @@ from .direction_updates import (
 )
 
 
-class AttitudeSequentialSRUKF(AttitudeEstimator):
+class AttitudeSequentialSRUKF(AttitudeFilter):
     """Multiplicative square-root unscented Kalman attitude estimator.
 
     The state is the Hamilton quaternion (scalar first) q_B←I, which maps

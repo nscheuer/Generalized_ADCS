@@ -279,6 +279,27 @@ def test_atmosphere_co_rotates_at_the_nominal_earth_rate(backend: str) -> None:
 
 @pytest.mark.parametrize("name", ("python", "cpp"))
 def test_magnetic_reference_radius(name: str) -> None:
-    """Rust keeps this radius private; its field values are checked elsewhere."""
+    """Check the public Python constants in addition to all three kernels below."""
     harmonics = _module(name, "environment.magnetic_field_model._spherical_harmonics")
     assert harmonics.RE == IGRF_REFERENCE_RADIUS_KM
+
+
+def test_magnetic_kernel_uses_igrf_reference_radius(backend: str) -> None:
+    """Recover the radial scaling of a degree-one axial dipole in any frame.
+
+    |B|² = g10² (a/r)⁶ (1 + 3 cos² θ). For three orthogonal positions,
+    the three squared direction cosines to the dipole axis sum to one.
+    The sum of squared fields is thus 6 g10² (a/r)⁶ independent of rotation.
+    """
+    magnetic = _module(backend, "environment.magnetic_field_model")
+    radius_m = 7.0e6
+    g = np.zeros((2, 2))
+    g[1, 0] = -29_350.0  # nT
+    h = np.zeros_like(g)
+    fields = [
+        magnetic.magnetic_field_inertial_tesla(position, 2_461_000.5, g, h, 1)
+        for position in radius_m * np.eye(3)
+    ]
+    scale = (1e3 * IGRF_REFERENCE_RADIUS_KM / radius_m) ** 3
+    expected_t = math.sqrt(6.0) * abs(g[1, 0]) * 1e-9 * scale
+    np.testing.assert_allclose(np.linalg.norm(fields), expected_t, rtol=1e-12, atol=0.0)

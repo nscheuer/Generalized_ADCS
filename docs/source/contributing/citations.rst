@@ -113,6 +113,9 @@ derived and implemented in the Learning ADCS lessons.
    * - QUEST and the optimal attitude covariance
      - M\. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control*, Vol. 4, No. 1, 1981, pp. 70-77.
      - `doi:10.2514/3.19717 <https://doi.org/10.2514/3.19717>`__
+   * - Recursive QUEST (REQUEST), ``AttitudeREQUEST``
+     - I\. Y. Bar-Itzhack, "REQUEST: A Recursive QUEST Algorithm for Sequential Attitude Determination," *Journal of Guidance, Control, and Dynamics*, Vol. 19, No. 5, 1996, pp. 1034-1038. GenADCS fades the weight sum with the memory (``m <- rho m + dm``), where the paper's summary stores ``m + dm``; the two agree for ``rho = 1``.
+     - `doi:10.2514/3.21742 <https://doi.org/10.2514/3.21742>`__
    * - Survey of single-frame attitude estimators
      - F\. L. Markley and D. Mortari, "Quaternion Attitude Estimation Using Vector Observations," *Journal of the Astronautical Sciences*, Vol. 48, No. 2-3, 2000, pp. 359-380.
      - (journal article)
@@ -135,7 +138,7 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - E\. J. Lefferts, F. L. Markley and M. D. Shuster, "Kalman Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 5, No. 5, 1982, pp. 417-429. GenADCS's MEKF differs from this formulation: it keeps the body rate as a state and treats the gyro as a measurement, instead of driving the propagation with the gyro and estimating its bias.
      - `doi:10.2514/3.56190 <https://doi.org/10.2514/3.56190>`__
    * - Attitude error representations (multiplicative error state)
-     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
+     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``; the attitude block of ``AttitudeEstimate`` (estimate handoff between estimators)
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
    * - Residual dipole estimation
