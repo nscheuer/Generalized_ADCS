@@ -61,11 +61,13 @@ def magnetic_field_inertial_tesla(
 
     ``g`` and ``h`` are 2-D arrays indexed ``[n, m]`` with at least
     ``nmax + 1`` rows and columns. Raises ``ValueError`` for a negative
-    ``nmax``, a non-finite position or epoch, or coefficient arrays that are
-    too small for ``nmax``.
+    ``nmax``, a position with shape other than ``(3,)``, non-finite position
+    or epoch, or coefficient arrays that are too small for ``nmax``.
     """
     if nmax < 0:
         raise ValueError("nmax must be nonnegative")
+    if position_inertial_m.ndim != 1 or position_inertial_m.size != 3:
+        raise ValueError("position must have shape (3,)")
     if not (
         np.isfinite(position_inertial_m[0])
         and np.isfinite(position_inertial_m[1])

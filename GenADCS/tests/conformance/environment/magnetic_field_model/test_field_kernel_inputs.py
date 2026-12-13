@@ -48,6 +48,15 @@ def test_exactly_sized_arrays_give_the_axial_dipole_field(magnetic_api: Any) -> 
     assert field[2] < -0.99 * ON_AXIS_FIELD_T
 
 
+@pytest.mark.parametrize("size", (0, 2, 4))
+def test_position_must_have_three_entries(magnetic_api: Any, size: int) -> None:
+    # The C++ binding rejects a wrong-sized Eigen vector during conversion.
+    with pytest.raises((ValueError, TypeError)):
+        magnetic_api.magnetic_field_inertial_tesla(
+            np.ones(size), EPOCH_JD, *_dipole(2), 1
+        )
+
+
 def test_larger_arrays_than_nmax_needs_are_accepted(magnetic_api: Any) -> None:
     small = magnetic_api.magnetic_field_inertial_tesla(
         POSITION, EPOCH_JD, *_dipole(2), 1

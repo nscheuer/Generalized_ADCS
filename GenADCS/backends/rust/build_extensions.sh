@@ -25,6 +25,8 @@ if [[ -z "$python_bin" ]]; then
     echo "No Python interpreter found; set PYO3_PYTHON" >&2
     exit 1
 fi
+# Build against the interpreter whose ABI tag we install.
+export PYO3_PYTHON="$python_bin"
 ext_suffix="$("$python_bin" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX") or "")')"
 if [[ -z "$ext_suffix" ]]; then
     echo "Could not read EXT_SUFFIX from $python_bin" >&2
