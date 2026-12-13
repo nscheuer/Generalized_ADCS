@@ -260,6 +260,13 @@ format_tle(double epoch_jd, double inclination, double ascending_node,
   const double argp = mod360(argument_of_periapsis * rad);
   const double ma = mod360(mean_anomaly * rad);
   const long long e7 = static_cast<long long>(std::nearbyint(eccentricity * 1e7));
+  if (e7 >= 10000000)
+    throw std::invalid_argument("eccentricity cannot be represented in a TLE");
+  // Check the rounded field, since even a value below 100 can need 12 columns.
+  const std::string motion = format("%11.8f", mean_motion_rev_per_day);
+  if (!std::isfinite(mean_motion_rev_per_day) || mean_motion_rev_per_day <= 0.0 ||
+      motion.size() != 11 || motion == " 0.00000000")
+    throw std::invalid_argument("mean motion cannot be represented in a TLE");
   std::string line1 = "1 " + format_int("%05lld", satellite_number) +
                       classification + " 00000A   " +
                       format_int("%02lld", year % 100) +
@@ -269,7 +276,7 @@ format_tle(double epoch_jd, double inclination, double ascending_node,
                       format("%8.4f", inc) + " " + format("%8.4f", raan) + " " +
                       format_int("%07lld", e7) + " " + format("%8.4f", argp) +
                       " " + format("%8.4f", ma) + " " +
-                      format("%11.8f", mean_motion_rev_per_day) + "00000";
+                      motion + "00000";
   line1 += std::to_string(tle_checksum(line1));
   line2 += std::to_string(tle_checksum(line2));
   return {line1, line2};
@@ -288,8 +295,11 @@ Eigen::Matrix<double, 6, 1> classical_from_rv(const Eigen::Vector3d &r,
     throw std::invalid_argument("Keplerian elements are undefined for a radial state");
   const Eigen::Vector3d evec = v.cross(h) / mu - r / rn;
   const double e = evec.norm();
-  const double energy = vn * vn / 2.0 - mu / rn;
-  if (energy >= 0.0)
+  const double potential = mu / rn;
+  const double energy = vn * vn / 2.0 - potential;
+  // Near escape speed the two terms can cancel to either sign.
+  if (!std::isfinite(energy) ||
+      energy >= -8.0 * std::numeric_limits<double>::epsilon() * potential)
     throw std::invalid_argument("classical elliptic elements require a bound orbit");
   const double a = -mu / (2.0 * energy);
   const double inc = std::acos(std::clamp(h[2] / hn, -1.0, 1.0));

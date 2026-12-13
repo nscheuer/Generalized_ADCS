@@ -265,13 +265,25 @@ pub fn format_tle(
     let argp = py_mod(argument_of_periapsis * rad, 360.0);
     let ma = py_mod(mean_anomaly * rad, 360.0);
     let e7 = (eccentricity * 1e7).round_ties_even() as i64;
+    if e7 >= 10_000_000 {
+        return Err("eccentricity cannot be represented in a TLE".into());
+    }
+    // Check the rounded field, since even a value below 100 can need 12 columns.
+    let motion = format!("{mean_motion_rev_per_day:11.8}");
+    if !mean_motion_rev_per_day.is_finite()
+        || mean_motion_rev_per_day <= 0.0
+        || motion.len() != 11
+        || motion == " 0.00000000"
+    {
+        return Err("mean motion cannot be represented in a TLE".into());
+    }
     let mut line1 = format!(
         "1 {satellite_number:05}{classification} 00000A   {:02}{epoch_day:012.8}  .00000000  00000-0 {} 0  999",
         year % 100,
         tle_bstar_field(bstar)?
     );
     let mut line2 = format!(
-        "2 {satellite_number:05} {inc:8.4} {raan:8.4} {e7:07} {argp:8.4} {ma:8.4} {mean_motion_rev_per_day:11.8}00000"
+        "2 {satellite_number:05} {inc:8.4} {raan:8.4} {e7:07} {argp:8.4} {ma:8.4} {motion}00000"
     );
     let c1 = tle_checksum(&line1);
     let c2 = tle_checksum(&line2);
@@ -305,8 +317,10 @@ pub fn classical_from_rv(r: [f64; 3], v: [f64; 3], mu: f64) -> Result<[f64; 6], 
     let vh = cross(v, h);
     let evec = [vh[0] / mu - r[0] / rn, vh[1] / mu - r[1] / rn, vh[2] / mu - r[2] / rn];
     let e = norm(evec);
-    let energy = vn * vn / 2.0 - mu / rn;
-    if energy >= 0.0 {
+    let potential = mu / rn;
+    let energy = vn * vn / 2.0 - potential;
+    // Near escape speed the two terms can cancel to either sign.
+    if !energy.is_finite() || energy >= -8.0 * f64::EPSILON * potential {
         return Err("classical elliptic elements require a bound orbit".into());
     }
     let a = -mu / (2.0 * energy);

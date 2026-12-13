@@ -202,13 +202,24 @@ def format_tle(
         math.degrees(x) % 360.0 for x in (ascending_node, argument_of_periapsis, mean_anomaly)
     )
     e7 = _round_half_even(eccentricity * 1e7)
+    if e7 >= 10_000_000:
+        raise ValueError("eccentricity cannot be represented in a TLE")
+    # Check the rounded field, since even a value below 100 can need 12 columns.
+    motion = f"{mean_motion_rev_per_day:11.8f}"
+    if not (
+        math.isfinite(mean_motion_rev_per_day)
+        and mean_motion_rev_per_day > 0.0
+        and len(motion) == 11
+        and motion != " 0.00000000"
+    ):
+        raise ValueError("mean motion cannot be represented in a TLE")
     line1 = (
         f"1 {satnum:05d}{classification} 00000A   {year % 100:02d}{epoch_day:012.8f}"
         f"  .00000000  00000-0 {bstar_field(bstar)} 0  999"
     )
     line2 = (
         f"2 {satnum:05d} {inc:8.4f} {raan:8.4f} {e7:07d} {argp:8.4f} {ma:8.4f}"
-        f" {mean_motion_rev_per_day:11.8f}00000"
+        f" {motion}00000"
     )
     return line1 + str(tle_checksum(line1)), line2 + str(tle_checksum(line2))
 
@@ -236,8 +247,10 @@ def classical_from_rv(r: np.ndarray, v: np.ndarray, mu: float) -> np.ndarray:
         raise ValueError("Keplerian elements are undefined for a radial state")
     evec = np.cross(v, h) / mu - r / rn
     e = math.sqrt(evec[0] * evec[0] + evec[1] * evec[1] + evec[2] * evec[2])
-    energy = vn * vn / 2.0 - mu / rn
-    if energy >= 0.0:
+    potential = mu / rn
+    energy = vn * vn / 2.0 - potential
+    # Near escape speed the two terms can cancel to either sign.
+    if not math.isfinite(energy) or energy >= -8.0 * np.finfo(np.float64).eps * potential:
         raise ValueError("classical elliptic elements require a bound orbit")
     a = -mu / (2.0 * energy)
     inc = math.acos(min(1.0, max(-1.0, h[2] / hn)))

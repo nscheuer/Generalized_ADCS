@@ -257,3 +257,39 @@ def test_standalone_sgp4_preserves_partial_endpoints(
     times, rows = prop.integrate(state, Environment(), DynamicsConfig(), tf, stride)
     np.testing.assert_array_equal(times, expected)
     assert len(rows) == len(expected)
+
+
+def test_to_tle_rejects_escape_speed(state_backend) -> None:
+    radius = 6_778_137.0
+    speed = math.sqrt(2 * 3.986004418e14 / radius)
+    orbit = state_backend.OrbitalState.from_cartesian([radius, 0, 0], [0, speed, 0], EPOCH)
+    with pytest.raises(ValueError, match="require a bound orbit"):
+        orbit.to_tle()
+
+
+@pytest.mark.parametrize(
+    "eccentricity, motion, field",
+    [
+        (0.99999996, 15.0, "eccentricity"),
+        (0.0, 99.999999999, "mean motion"),
+        (0.0, 1e-9, "mean motion"),
+        (0.9999999, 15.0, None),
+        (0.0, 99.99999999, None),
+        (0.0, 1e-8, None),
+    ],
+)
+def test_to_tle_checks_rounded_fields(state_backend, eccentricity, motion, field) -> None:
+    # Synthetic apoapsis states from Kepler's third law and vis-viva.
+    mu = 3.986004418e14
+    a = (mu * (86400.0 / (2.0 * math.pi * motion)) ** 2) ** (1.0 / 3.0)
+    radius = a * (1.0 + eccentricity)
+    speed = math.sqrt(mu * (1.0 - eccentricity) / radius)
+    orbit = state_backend.OrbitalState.from_cartesian([radius, 0, 0], [0, speed, 0], EPOCH)
+    if field is not None:
+        with pytest.raises(ValueError, match=f"{field} cannot be represented"):
+            orbit.to_tle()
+        return
+    _, line2 = orbit.to_tle()
+    assert len(line2) == 69
+    assert int(line2[26:33]) == round(eccentricity * 1e7)
+    assert float(line2[52:63]) == motion
