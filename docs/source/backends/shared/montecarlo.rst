@@ -26,6 +26,16 @@ Fields accept either a sampler callable ``fn(rng) -> value`` (drawn once per
 run) or a fixed value reused for every run. Short aliases ``q`` (``attitude``),
 ``w`` (``rate``), and ``h`` (``wheel_momentum``) are supported.
 
+For a constellation, pass a single satellite, dynamics configuration or
+Monte Carlo configuration to share it across the states. A sequence must
+have one entry per state. The entire run shares one time grid. For each of
+``dt`` and ``tf``, the first configuration to supply that field sets it for
+all satellites. For example, ``[MCConfig(dt=0.25), MCConfig(tf=1.0)]``
+runs both satellites for one second at quarter-second intervals.
+
+A complete ``orbit`` supplies its own epoch. To draw ``julian_date`` separately,
+use Cartesian or Keplerian inputs or retain the initial orbit's coordinates.
+
 Example
 -------
 

@@ -129,6 +129,8 @@ class MonteCarloConfig:
             raise ValueError("specify either 'rate' or 'w', not both")
         if self.wheel_momentum is not None and self.h is not None:
             raise ValueError("specify either 'wheel_momentum' or 'h', not both")
+        if self.orbit is not None and self.julian_date is not None:
+            raise ValueError("specify either orbit or julian_date")
         if self.orbit is not None and (
             self.keplerian_elements is not None
             or self.position is not None
@@ -509,7 +511,11 @@ def _apply_timing(
         new_solver = _retune_solver_dt(new_solver, drawn_dt)
         recorded["dt"] = drawn_dt
     if drawn_tf is not None:
-        new_solver = replace(new_solver, tf=drawn_tf)
+        coupled = getattr(new_solver, "coupled", None)
+        if coupled is None:
+            new_solver = replace(new_solver, tf=drawn_tf)
+        else:
+            new_solver = replace(new_solver, coupled=replace(coupled, tf=drawn_tf))
         recorded["tf"] = drawn_tf
     return new_solver
 
@@ -585,6 +591,8 @@ def _mute_progress(solver: Any) -> Any:
     inner = getattr(quiet, "coupled", None)
     if inner is not None and getattr(inner, "progress", False):
         try:
+            if quiet is solver:
+                quiet = copy.copy(solver)
             inner = copy.copy(inner)
             inner.progress = False
             quiet.coupled = inner
@@ -650,6 +658,9 @@ def simulate_mc(
             if isinstance(dynamics, Sequence) and not isinstance(dynamics, (str, bytes))
             else [dynamics] * n_sats
         )
+        for name, entries in (("satellite", sat_list), ("dynamics", dyn_list)):
+            if len(entries) != n_sats:
+                raise ValueError(f"expected {n_sats} {name} entries, got {len(entries)}")
         if isinstance(mc_config, Sequence):
             cfg_list: list[MonteCarloConfig | None] = list(mc_config)
             if len(cfg_list) != n_sats:
@@ -660,10 +671,13 @@ def simulate_mc(
         if isinstance(mc_config, Sequence):
             raise TypeError("mc_config sequence is only valid for constellation simulations")
 
-    # Solver timing (dt/tf) is a run-level property shared by every satellite in
-    # a constellation, so it is drawn from the first config that defines it.
+    # Each timing field is shared across the constellation. The first config
+    # that specifies a field supplies it, even if dt and tf come from different configs.
     if is_constellation:
-        timing_config = next((cfg for cfg in cfg_list if cfg is not None), None)
+        timing_config = MonteCarloConfig(
+            dt=next((cfg.dt for cfg in cfg_list if cfg is not None and cfg.dt is not None), None),
+            tf=next((cfg.tf for cfg in cfg_list if cfg is not None and cfg.tf is not None), None),
+        )
     else:
         timing_config = mc_config
     base_solver = _mute_progress(solver)
@@ -785,7 +799,11 @@ def simulate_mc(
             # caps Numba scaling); native backends release the GIL, so threads
             # avoid per-task pickling.
             executor: Executor = (
-                ProcessPoolExecutor(max_workers=max_workers)
+                ProcessPoolExecutor(
+                    max_workers=max_workers,
+                    initializer=_init_mc_worker,
+                    initargs=(environment, base_solver, resultsformat, backend, is_constellation),
+                )
                 if backend == "Python"
                 else ThreadPoolExecutor(max_workers=max_workers)
             )
