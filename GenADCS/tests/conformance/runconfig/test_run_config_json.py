@@ -136,10 +136,13 @@ KEPLERIAN_STATE = {
 
 
 def test_default_earth_keeps_its_compact_entry(api) -> None:
-    assert codecs.encode_model(api.env.Earth(), "planetary_body") == builtin("Earth")
+    default = api.env.Earth()
+    assert codecs.encode_model(default, "planetary_body") == builtin("Earth")
     body = codecs.decode_model(builtin("Earth"), "planetary_body", api.backend)
     assert isinstance(body, api.env.Earth)
-    assert (body.name, body.gravitational_parameter, body.reference_radius) == ("Earth", MU, RADIUS)
+    assert body.name == default.name
+    assert body.gravitational_parameter == default.gravitational_parameter
+    assert body.reference_radius == default.reference_radius
 
 
 @pytest.mark.parametrize("change", [
@@ -149,9 +152,11 @@ def test_default_earth_keeps_its_compact_entry(api) -> None:
 ])
 def test_modified_earth_preserves_planetary_body_parameters(api, change) -> None:
     earth = api.env.Earth()
+    # Check the codec independently of changes to the default Earth model.
+    expected = {"name": earth.name, "gravitational_parameter": earth.gravitational_parameter,
+                "reference_radius": earth.reference_radius, **change}
     for field, value in change.items():
         setattr(earth, field, value)
-    expected = {"name": "Earth", "gravitational_parameter": MU, "reference_radius": RADIUS, **change}
     document = api.env.Environment(planetary_body=earth).to_json()
     assert json.loads(document)["planetary_body"] == builtin("PlanetaryBody", **expected)
     restored = api.env.Environment.from_json(document).planetary_body
