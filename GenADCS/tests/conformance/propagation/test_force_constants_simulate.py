@@ -24,9 +24,9 @@ constants. Nothing is read from GenADCS, so a wrong constant in any backend's
 Sources and the values copied from them are listed in
 ``tests/conformance/environment/test_physical_constants.py``.
 
-The Sun and Moon are not flown here: the lunar GM is known to be 0.042% above
-the DE421 value, and a test of the lunisolar force through ``simulate()`` is
-kept with that finding.
+The Sun and Moon are not flown here: the lunisolar force has its own test
+through ``simulate()`` in
+``tests/conformance/dynamics/third_body_model/test_lunisolar_simulate.py``.
 """
 
 import math

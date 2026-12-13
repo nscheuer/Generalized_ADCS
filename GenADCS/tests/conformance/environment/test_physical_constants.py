@@ -42,8 +42,8 @@ Three things the numbers show, kept visible in the tests below:
   with EGM2008 values for J3 and J4, and pair them with the WGS 84 radius.)
 * The Earth body keeps the WGS 84 radius, 6378137 m, for geometry; the
   radius of the zonal coefficients is a separate constant.
-* The lunar GM is 0.042% above the DE421 value, so that check is a strict
-  expected failure.
+* The lunar GM is the DE421 value. (Until it was corrected the code carried
+  4.9048695e12 m^3/s^2, 0.042% higher.)
 
 The geodetic flattening and the Earth rotation rate used by the OBC
 conditions (7.2921159e-5 rad/s) are not checked: no primary source for them
@@ -191,13 +191,6 @@ def test_sun_gravitational_parameter_is_the_de405_value(backend: str) -> None:
     assert lunisolar.SUN_MU_M3_S2 == pytest.approx(DE405_GM_SUN_M3_S2, rel=1e-11)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the model's lunar GM (4.9048695e12 m^3/s^2) is 0.042% above the DE421 "
-        "value (4.902800e12) of the ephemeris it is used with"
-    ),
-)
 def test_moon_gravitational_parameter_is_the_de421_value(backend: str) -> None:
     lunisolar = _module(backend, "dynamics.third_body_model.lunisolar")
     assert lunisolar.MOON_MU_M3_S2 == pytest.approx(DE421_GM_MOON_M3_S2, rel=1e-9)

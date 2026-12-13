@@ -12,7 +12,7 @@ fn lunisolar_acceleration_is_plausible_and_rejects_collisions() {
             s.as_ref(py),
             m.as_ref(py),
             1.3271244e20,
-            4.9048695e12,
+            4.902800076e12,
         )
         .unwrap();
         let a: Vec<f64> = out
