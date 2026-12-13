@@ -101,6 +101,8 @@ void bind_sensors_autonomous_star_tracker(py::module_ &module) {
                     &sensors::AutonomousStarTracker::star_fov_half_angle)
       .def_readonly("moon_exclusion_half_angle",
                     &sensors::AutonomousStarTracker::moon_exclusion_half_angle)
+      .def_readonly("use_environment_catalogue",
+                    &sensors::AutonomousStarTracker::use_environment_catalogue)
       .def_property_readonly("star_catalogue",
                              [](const sensors::AutonomousStarTracker &s) {
                                return omni::environment::python::

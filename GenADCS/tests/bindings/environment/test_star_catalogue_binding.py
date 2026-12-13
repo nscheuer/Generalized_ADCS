@@ -62,14 +62,17 @@ def test_tracker_takes_catalogues_from_any_backend(name) -> None:
             min_stars=2, star_catalogue=catalogue, moon_exclusion_half_angle=0.1,
         )
         assert (tracker.min_stars, tracker.moon_exclusion_half_angle) == (2, 0.1)
+        assert not tracker.use_environment_catalogue
         assert len(tracker.star_catalogue) == 2
         assert tracker.availability(IDENTITY)
         assert not tracker.availability(IDENTITY, moon_inertial=np.array([0.0, 0.0, 3.8e8]))
     plain = AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), np.zeros(3))
     assert plain.star_catalogue is None and plain.min_stars == 0
     assert plain.star_fov_half_angle == pytest.approx(np.deg2rad(10.0), abs=0.0)
-    assert len(AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3),
-                                     np.zeros(3), min_stars=1).star_catalogue) == 30
+    inherited = AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3),
+                                      np.zeros(3), min_stars=1)
+    assert inherited.use_environment_catalogue
+    assert len(inherited.star_catalogue) == 30
     with pytest.raises(TypeError):  # the gates are keyword-only
         AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3),
                               np.zeros(3), np.pi, False, 0.0, 2)
@@ -136,3 +139,17 @@ def test_saved_configuration_round_trips_the_gates(
     if kind == "custom":
         np.testing.assert_array_equal(restored.directions, catalogue.directions)
         np.testing.assert_array_equal(restored.vmag, catalogue.vmag)
+
+
+@pytest.mark.parametrize("name", NATIVE)
+def test_environment_catalogue_constructor_and_assignment(name) -> None:
+    env = _environment(name)
+    assert env.Environment().star_catalogue is None
+    for source in ("python", "cpp", "rust"):
+        stars = _environment(source).StarCatalogue([[0, 0, 1]], [1.0], [42])
+        sky = env.Environment(star_catalogue=stars)
+        np.testing.assert_array_equal(sky.star_catalogue.ids, [42])
+        sky.star_catalogue = env.StarCatalogue.default()
+        assert len(sky.star_catalogue) == 30
+        sky.star_catalogue = None
+        assert sky.star_catalogue is None

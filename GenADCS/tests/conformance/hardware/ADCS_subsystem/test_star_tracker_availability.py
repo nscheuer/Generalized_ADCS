@@ -23,6 +23,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
 )
 from GenADCS.backends.shared.backend_names import BACKENDS
+from GenADCS.backends.shared.viewer import VizLog, results_to_vizlog
 
 JD = 2460335.25  # 2024-01-25 18:00 UTC, full Moon at 17:54 UTC
 TT_MINUS_UTC = 69.184  # 37 leap seconds + 32.184 s (TDB - TT < 2 ms)
@@ -201,7 +202,7 @@ def test_backends_agree_on_readings(runs: dict[str, dict]) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_limb_and_wide_moon_exclusions(backend: str) -> None:
+def test_limb_and_wide_moon_exclusions(backend: str, tmp_path: Path) -> None:
     """A smaller eclipse sphere must not expose a star behind the tracker limb."""
     def direction(degrees):
         angle = np.deg2rad(degrees)
@@ -241,12 +242,16 @@ def test_limb_and_wide_moon_exclusions(backend: str) -> None:
     result = GenADCS.simulate(
         satellite, env, GenADCS.DynamicsConfig(), state,
         GenADCS.CoupledSolver(GenADCS.CoupledRK4Propagator(0.1), tf=0.1, progress=False),
-        backend=backend, resultsformat=GenADCS.ResultsFormat(autonomous_star_tracker_clean=True),
+        backend=backend, resultsformat=GenADCS.ResultsFormat(
+            satellite_position=True, satellite_attitude=True, autonomous_star_tracker_clean=True,
+        ),
     )
     clean = result.satellites["sat_000"].fields["autonomous_star_tracker_clean"]
     first = clean[0].reshape(-1, 4)
     assert np.isnan(first[[0, 2]]).all()
     assert np.isfinite(first[[1, 3]]).all()
+    log = VizLog.open(results_to_vizlog(result, tmp_path / "log"), mmap=False)
+    np.testing.assert_array_equal(log.read("sat_000", "user_sensor_active")[0], [0, 1, 0, 1])
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -267,3 +272,75 @@ def test_default_gates_leave_runs_unchanged(backend: str) -> None:
     for field in ("autonomous_star_tracker_clean", "autonomous_star_tracker_reading"):
         np.testing.assert_array_equal(first[field], second[field])
     assert np.isfinite(first["autonomous_star_tracker_clean"]).any()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_environment_catalogue_and_tracker_overrides(backend: str, tmp_path: Path) -> None:
+    """At this epoch +Z clears the Earth, Sun and Moon. Only the catalogue changes."""
+    def tracker(**kwargs):
+        return AutonomousStarTracker(
+            np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-10 * np.eye(3), np.zeros(3), CONE,
+            star_fov_half_angle=np.deg2rad(0.1), **kwargs,
+        )
+
+    # No star in the built-in catalogue is within 0.1 deg of the north pole.
+    north = StarCatalogue([[0, 0, 1]], [1.0], [42])
+    south = StarCatalogue([[0, 0, -1]], [1.0], [43])
+    inherited = tracker(min_stars=1)
+    trackers = [
+        inherited,
+        tracker(min_stars=1, star_catalogue=north),
+        tracker(min_stars=1, star_catalogue=StarCatalogue.default()),
+        tracker(),
+    ]
+    sat = GenADCS.Satellite(
+        GenADCS.SatelliteGeometry(4.0, np.diag([0.05, 0.05, 0.05])),
+        adcs=GenADCS.ADCSSubsystem(N=1, sensors=trackers),
+    )
+    state = GenADCS.State(
+        GenADCS.AttitudeState(IDENTITY, np.zeros(3)),
+        GenADCS.OrbitalState.from_cartesian([RADIUS, 0, 0], [0, 7600, 0], 2460321.25),
+    )
+    env = GenADCS.Environment(ephemeris=GenADCS.DE421(), star_catalogue=north)
+    solver = GenADCS.CoupledSolver(GenADCS.CoupledRK4Propagator(0.1), tf=0.1, progress=False)
+    fmt = GenADCS.ResultsFormat(
+        satellite_position=True, satellite_attitude=True, autonomous_star_tracker_clean=True,
+    )
+    for i, (stars, expected) in enumerate((
+        (north, [1, 1, 0, 1]),
+        (south, [0, 1, 0, 1]),
+        (None, [0, 1, 0, 1]),
+    )):
+        env.star_catalogue = stars
+        result = GenADCS.simulate(
+            sat, env, GenADCS.DynamicsConfig(), state, solver, backend=backend, resultsformat=fmt,
+        )
+        clean = result.satellites["sat_000"].fields["autonomous_star_tracker_clean"]
+        np.testing.assert_array_equal(np.isfinite(clean[0, ::4]), expected)
+        saved = GenADCS.SimulationResult.load(result.save(tmp_path / f"run-{i}.h5"))
+        log = VizLog.open(results_to_vizlog(saved, tmp_path / f"log-{i}"), mmap=False)
+        np.testing.assert_array_equal(log.read("sat_000", "user_sensor_active")[0], expected)
+        assert len(inherited.star_catalogue) == 30
+
+    env.star_catalogue = north
+    for other in (
+        GenADCS.CoupledSolver(GenADCS.CoupledDOP853Propagator(0.1), tf=0.1, progress=False),
+        GenADCS.Solver(
+            orbital=GenADCS.OrbitalSolver(GenADCS.KeplerianOrbitalPropagator(0.1)),
+            attitude=GenADCS.AttitudeSolver(GenADCS.RK4AttitudePropagator(0.1)),
+            tf=0.1,
+        ),
+    ):
+        result = GenADCS.simulate(
+            sat, env, GenADCS.DynamicsConfig(), state, other, backend=backend, resultsformat=fmt,
+        )
+        clean = result.satellites["sat_000"].fields["autonomous_star_tracker_clean"]
+        np.testing.assert_array_equal(np.isfinite(clean[0, ::4]), [1, 1, 0, 1])
+
+    constellation = GenADCS.simulate_constellation(
+        sat, env, GenADCS.DynamicsConfig(), [state, state], solver, backend=backend, resultsformat=fmt,
+    )
+    assert len(constellation.satellites) == 2
+    for member in constellation.satellites.values():
+        clean = member.fields["autonomous_star_tracker_clean"]
+        np.testing.assert_array_equal(np.isfinite(clean[0, ::4]), [1, 1, 0, 1])

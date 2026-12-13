@@ -129,6 +129,7 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("gravity gradient inertia differs from satellite.geometry")
     return SimpleNamespace(
         mu=mu, radius=radius, mass=mass, inertia=inertia,
+        star_catalogue=getattr(environment, "star_catalogue", None),
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
         zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
         drag_force=bool(df), drag_torque=bool(dt), srp_force=bool(sf), srp_torque=bool(st),

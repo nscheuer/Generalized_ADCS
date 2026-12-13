@@ -160,7 +160,11 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
 }
 
 /// A star tracker's gates, or `None` when it uses none (the default).
-fn star_gate(py: Python<'_>, s: &PyAny) -> PyResult<Option<super::simulation_sampling::StarGate>> {
+fn star_gate(
+    py: Python<'_>,
+    s: &PyAny,
+    environment: &PyAny,
+) -> PyResult<Option<super::simulation_sampling::StarGate>> {
     let read = |name: &str| -> PyResult<f64> {
         Ok(if s.hasattr(name)? { s.getattr(name)?.extract()? } else { 0.0 })
     };
@@ -170,7 +174,14 @@ fn star_gate(py: Python<'_>, s: &PyAny) -> PyResult<Option<super::simulation_sam
         return Ok(None);
     }
     let directions = if min_stars > 0 {
-        star_catalogue_native::star_catalogue_from_py(py, s.getattr("star_catalogue")?)?
+        let catalogue = if s.getattr("use_environment_catalogue")?.extract::<bool>()?
+            && !environment.getattr("star_catalogue")?.is_none()
+        {
+            environment.getattr("star_catalogue")?
+        } else {
+            s.getattr("star_catalogue")?
+        };
+        star_catalogue_native::star_catalogue_from_py(py, catalogue)?
             .directions()
             .to_vec()
     } else {
@@ -206,7 +217,7 @@ pub(super) fn build_sampler_and_runtime(
             .position(|x| *x == name)
             .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
         specs.push(sensor_spec(py, s, kind, counts[kind])?);
-        star_gates.push(if kind == 2 { star_gate(py, s)? } else { None });
+        star_gates.push(if kind == 2 { star_gate(py, s, environment)? } else { None });
         counts[kind] += SENSOR_WIDTH[kind];
     }
     let estimate = match estimator.filter(|e| !e.is_none()) {
@@ -577,7 +588,7 @@ pub fn sample_sensors(
             .position(|x| *x == name)
             .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
         config.push(sensor_spec(py, s, kind, counts[kind])?);
-        star_gates.push(if kind == 2 { star_gate(py, s)? } else { None });
+        star_gates.push(if kind == 2 { star_gate(py, s, environment)? } else { None });
         counts[kind] += WIDTH[kind];
     }
     enum EstimateState {

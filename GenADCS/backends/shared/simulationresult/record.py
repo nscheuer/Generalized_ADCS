@@ -164,7 +164,7 @@ def record_samples(
             for name in diagnostics:
                 output[name].append(values[name])
         fields.update({name: np.asarray(values, dtype=np.float64) for name, values in output.items()})
-    sat_config = from_satellite(satellite, backend)
+    sat_config = from_satellite(satellite, backend, environment)
     dipole_model = next(
         (m for m in getattr(dynamics, "torques", ()) if type(m).__name__ == "StaticResidualDipoleModel"),
         None,

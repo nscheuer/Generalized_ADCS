@@ -209,7 +209,7 @@ SensorErrors = tuple[
 
 
 def prepare_sensor_errors(
-    sensors: Sequence[object], interval_seconds: float
+    sensors: Sequence[object], interval_seconds: float, environment: Environment | None = None
 ) -> SensorErrors:
     """Pack each sensor's bias model and its initial bias for one simulation run.
 
@@ -239,9 +239,11 @@ def prepare_sensor_errors(
                 getattr(sensor, "moon_exclusion_half_angle", 0.0),
             )
             if min_stars > 0:
-                directions = np.asarray(
-                    sensor.star_catalogue.directions, dtype=np.float64
-                ).reshape(-1, 3)
+                catalogue = sensor.star_catalogue
+                if (sensor.use_environment_catalogue and environment is not None
+                        and environment.star_catalogue is not None):
+                    catalogue = environment.star_catalogue
+                directions = np.asarray(catalogue.directions, dtype=np.float64).reshape(-1, 3)
                 star_rows[i] = star_total, directions.shape[0]
                 star_blocks.append(directions)
                 star_total += directions.shape[0]

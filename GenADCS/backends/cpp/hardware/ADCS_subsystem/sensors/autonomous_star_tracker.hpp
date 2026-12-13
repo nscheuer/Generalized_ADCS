@@ -60,6 +60,7 @@ struct AutonomousStarTracker {
   // Clearance in radians beyond Earth's apparent disk; 0 rejects the disk.
   double earth_limb_margin = 0.0;
   std::size_t min_stars = 0;
+  bool use_environment_catalogue = false;
   double star_fov_half_angle = 0.17453292519943295; // 10 deg
   double moon_exclusion_half_angle = 0.0;
   std::shared_ptr<const omni::environment::StarCatalogue> star_catalogue;

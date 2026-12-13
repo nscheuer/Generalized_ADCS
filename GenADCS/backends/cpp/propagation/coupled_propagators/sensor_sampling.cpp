@@ -32,8 +32,11 @@ SensorSampler::SensorSampler(Runtime &runtime,
   }
   need_sun = counts[3] || counts[4] || counts[7];
   // The Moon is looked up only when a star tracker gates on it or on stars.
-  for (const auto &sensor : sensors) {
-    if (const auto *tracker = std::get_if<AutonomousStarTracker>(&sensor)) {
+  for (auto &sensor : sensors) {
+    if (auto *tracker = std::get_if<AutonomousStarTracker>(&sensor)) {
+      if (tracker->use_environment_catalogue && r.star_catalogue) {
+        tracker->star_catalogue = r.star_catalogue;
+      }
       need_moon = need_moon || tracker->needs_moon();
     }
   }
