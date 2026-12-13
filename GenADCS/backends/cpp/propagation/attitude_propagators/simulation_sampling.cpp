@@ -240,8 +240,12 @@ void SimulationSampler::sample(const Vector &state, double time,
             .transpose();
     offset += reading.width;
   }
-  if (!estimator_)
+  if (!estimator_) {
+    // A mode without an estimator still advances the clock, so the next
+    // estimator predicts over one sensor interval, as in Python.
+    previous_time_ = time;
     return;
+  }
   const Eigen::Vector3d pos = state.segment<3>(7);
   const double jd = epoch_ + time / 86400.0;
   Eigen::Vector3d field = Eigen::Vector3d::Constant(
