@@ -139,7 +139,9 @@ def _satellite() -> Satellite:
     return Satellite(geometry=geometry, adcs=adcs, obc=obc)
 
 
-def _obc_modes(backend: str, position: np.ndarray, velocity: np.ndarray) -> list[int]:
+def _obc_modes(
+    backend: str, position: np.ndarray, velocity: np.ndarray, *, radius: float = EARTH_RADIUS_M
+) -> list[int]:
     state = State(
         attitude=AttitudeState(orientation=(1.0, 0.0, 0.0, 0.0), rates=(0.0, 0.0, 0.0)),
         orbit=OrbitalState.from_cartesian(
@@ -152,9 +154,11 @@ def _obc_modes(backend: str, position: np.ndarray, velocity: np.ndarray) -> list
         attitude=AttitudeSolver(RK4AttitudePropagator(dt=0.5)),
         tf=1.0,
     )
+    environment = _environment()
+    environment.planetary_body.reference_radius = radius
     result = simulate(
         _satellite(),
-        _environment(),
+        environment,
         DynamicsConfig(forces=[], torques=[]),
         state,
         solver,
@@ -189,6 +193,9 @@ def test_in_eclipse_fires_on_the_same_tick_on_every_backend(backend: str) -> Non
     # In the band: sunlit at every recorded tick with the nominal radius. With
     # 696,340 km the condition is true from the first tick.
     assert _obc_modes(backend, centre, velocity) == [DAY, DAY, DAY]
+    # A larger occulting body puts that same orbit inside the penumbra.
+    # The OBC must use the configured radius even when the Sun is unchanged.
+    assert _obc_modes(backend, centre, velocity, radius=EARTH_RADIUS_M + 1000.0) == [NIGHT] * 3
     # 60 m further into the shadow both radii give penumbra.
     assert _obc_modes(backend, centre - 60.0 * outward, velocity)[-1] == NIGHT
     # 60 m further out both radii give sunlight.
