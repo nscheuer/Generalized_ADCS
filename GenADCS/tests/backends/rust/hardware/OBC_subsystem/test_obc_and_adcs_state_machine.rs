@@ -415,6 +415,9 @@ fn test_combined_dispatch_guard() {
             ace,
             trace,
             eclipse,
+            f64::NAN,
+            [0.0, 0.0, 1.5e11],
+            true,
         );
         rt.mode_names[mode] == "observe"
     };
