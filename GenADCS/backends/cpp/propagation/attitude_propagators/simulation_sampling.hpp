@@ -1,5 +1,6 @@
 #pragma once
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_batched_ukf.hpp"
+#include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_srukf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_sequential_ukf.hpp"
@@ -27,6 +28,12 @@ public:
   const Eigen::VectorXd &readings() const { return readings_; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
+  void switch_estimator(const omni::hardware::estimator::AttitudeEstimator *estimator,
+                        bool reset = false);
+  // Throws std::invalid_argument when ``estimator`` cannot run on this
+  // sampler's sensors (AttitudeQUEST weights need one entry per sensor).
+  void validate_estimator(
+      const omni::hardware::estimator::AttitudeEstimator *estimator) const;
   SampleRows output;
 
 private:
@@ -41,6 +48,8 @@ private:
   const omni::hardware::estimator::AugmentedAttitudeMEKF *aug_mekf_ = nullptr;
   const omni::hardware::estimator::AugmentedAttitudeUKF *aug_ukf_ = nullptr;
   const omni::hardware::estimator::AugmentedAttitudeSRUKF *aug_srukf_ = nullptr;
+  const omni::hardware::estimator::AttitudeQUEST *quest_ = nullptr;
+  const omni::hardware::estimator::AttitudeTRIAD *triad_ = nullptr;
   omni::hardware::estimator::State estimate_;
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;
@@ -54,6 +63,10 @@ private:
   std::vector<Reading> reading_layout_;
   Eigen::VectorXd readings_;
   SampleRows scratch_;
+  std::size_t sensor_count_ = 0;
+  // Whether an estimator state has been loaded; it survives switches to
+  // modes without an estimator.
+  bool loaded_ = false;
   // Consecutive ticks on which each fine Sun or Earth sensor gave no reading
   // although the estimate, after that tick's update, expected one; empty when
   // not recorded. The estimate itself is not changed.

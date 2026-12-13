@@ -59,3 +59,18 @@ positive, with the moments of the truncated normal distribution
 (`non_detection_moments`). The Sun sensor is used this way only while the Sun
 is not eclipsed. This keeps the estimate consistent with the silence; it does
 not recover a lost filter on its own.
+
+`AttitudeQUEST` and `AttitudeTRIAD` are the non-recursive determinations: they
+re-resolve attitude from one frame of vector observations at every tick instead
+of propagating a state, and are cheap enough for compute-constrained operation
+such as safe mode. Each direction is weighted by its sensor's noise, and the
+Shuster-Oh covariance of the body-frame error is recorded (NaN on ticks
+without a solution). Attach them like any other
+estimator, or select them per state machine mode with
+`ADCSMode(name=..., estimator=AttitudeQUEST())` — a mode change hot-swaps the
+estimator at the next tick, preserving the live attitude and rate to warm-start
+the new estimator (unless `reset_estimator=True` is set on the mode). Every estimator in
+one runtime table must share a covariance size (6×6 for the six-state filters
+and the determinations), so augmented states and the 7×7 EKF cannot mix with
+them. Offline, `AttitudeQUEST.resolve` and `AttitudeTRIAD.resolve` return a
+quaternion that warm-starts a recursive filter.

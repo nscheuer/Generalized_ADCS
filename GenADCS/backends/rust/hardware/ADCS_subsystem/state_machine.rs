@@ -2,6 +2,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use crate::controllers::{Controller, ControllerTable, NoController, CTRL_MAGSPIN};
+use crate::estimator::attitude_estimator::{
+    attitude_determination::{AttitudeQUEST, AttitudeTRIAD},
+    attitude_batched_ukf::AttitudeBatchedUKF,
+    attitude_ekf::AttitudeEKF,
+    attitude_sequential_srukf::AttitudeSequentialSRUKF,
+    attitude_sequential_ukf::AttitudeSequentialUKF,
+    base::AttitudeEstimator,
+};
 use crate::goals::{Goal, NoGoal, DEFAULT_MU};
 
 pub const GOAL_NONE: i32 = 0;
@@ -162,6 +170,26 @@ pub fn apply_hw_mask(mask: &[i8], enabled: &mut [bool]) {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum ModeEstimator {
+    Mekf(AttitudeEstimator),
+    Ekf(AttitudeEKF),
+    Ukf(AttitudeSequentialUKF),
+    BatchedUkf(AttitudeBatchedUKF),
+    Srukf(AttitudeSequentialSRUKF),
+    Quest(AttitudeQUEST),
+    Triad(AttitudeTRIAD),
+}
+
+impl ModeEstimator {
+    pub fn covariance_size(&self) -> usize {
+        match self {
+            ModeEstimator::Ekf(_) => 7,
+            _ => 6,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ADCSMode {
     pub name: String,
@@ -170,6 +198,8 @@ pub struct ADCSMode {
     pub goal_params: [f64; GOAL_PARAM_WIDTH],
     pub goal_label: String,
     pub controller: Arc<dyn Controller>,
+    pub estimator: Option<ModeEstimator>,
+    pub reset_estimator: bool,
     pub sensors: DeviceMaskSpec,
     pub actuators: DeviceMaskSpec,
 }
@@ -202,9 +232,21 @@ impl ADCSMode {
             goal_params,
             goal_label,
             controller: ctrl,
+            estimator: None,
+            reset_estimator: false,
             sensors,
             actuators,
         })
+    }
+
+    pub fn with_estimator(
+        mut self,
+        estimator: Option<ModeEstimator>,
+        reset_estimator: bool,
+    ) -> Self {
+        self.estimator = estimator;
+        self.reset_estimator = reset_estimator;
+        self
     }
 }
 
@@ -268,6 +310,8 @@ pub struct ADCSSMRuntime {
     pub initial_mode: usize,
     pub mode_default_goal: Vec<usize>,
     pub mode_default_controller: Vec<usize>,
+    pub mode_default_estimator: Vec<Option<ModeEstimator>>,
+    pub mode_reset_estimator: Vec<bool>,
     pub mode_sensor_mask: Vec<Vec<i8>>,
     pub mode_rw_mask: Vec<Vec<i8>>,
     pub mode_mtq_mask: Vec<Vec<i8>>,
@@ -302,6 +346,8 @@ pub fn prepare_adcs_sm(
             initial_mode: 0,
             mode_default_goal: vec![0],
             mode_default_controller: vec![0],
+            mode_default_estimator: vec![None],
+            mode_reset_estimator: vec![false],
             mode_sensor_mask: vec![vec![-1_i8; sensor_names.len()]],
             mode_rw_mask: vec![vec![-1_i8; rw_names.len()]],
             mode_mtq_mask: vec![vec![-1_i8; mtq_names.len()]],
@@ -322,6 +368,8 @@ pub fn prepare_adcs_sm(
     let mut mode_names = Vec::with_capacity(n_modes);
     let mut mode_default_goal = Vec::with_capacity(n_modes);
     let mut mode_default_controller = Vec::with_capacity(n_modes);
+    let mut mode_default_estimator = Vec::with_capacity(n_modes);
+    let mut mode_reset_estimator = Vec::with_capacity(n_modes);
     let mut mode_sensor_mask = vec![vec![-1_i8; sensor_names.len()]; n_modes];
     let mut mode_rw_mask = vec![vec![-1_i8; rw_names.len()]; n_modes];
     let mut mode_mtq_mask = vec![vec![-1_i8; mtq_names.len()]; n_modes];
@@ -338,6 +386,8 @@ pub fn prepare_adcs_sm(
         );
         mode_default_goal.push(g_idx);
         mode_default_controller.push(ct.register(Some(m.controller.clone())));
+        mode_default_estimator.push(m.estimator.clone());
+        mode_reset_estimator.push(m.reset_estimator);
         if !m.sensors.is_empty() {
             mode_sensor_mask[idx] = compile_sensor_mask(&m.sensors, sensor_names)?;
         }
@@ -383,6 +433,8 @@ pub fn prepare_adcs_sm(
         initial_mode: mode_to_id[&sm.initial],
         mode_default_goal,
         mode_default_controller,
+        mode_default_estimator,
+        mode_reset_estimator,
         mode_sensor_mask,
         mode_rw_mask,
         mode_mtq_mask,

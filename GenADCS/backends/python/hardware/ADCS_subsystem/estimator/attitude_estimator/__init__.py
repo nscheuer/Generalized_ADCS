@@ -1,4 +1,5 @@
 from .attitude_batched_ukf import AttitudeBatchedUKF
+from .attitude_determination import AttitudeQUEST, AttitudeTRIAD, quest, triad
 from .attitude_ekf import AttitudeEKF
 from .attitude_mekf import (
     AttitudeMEKF,
@@ -32,6 +33,8 @@ __all__ = [
     "AttitudeBatchedUKF",
     "AttitudeEKF",
     "AttitudeEstimator",
+    "AttitudeQUEST",
+    "AttitudeTRIAD",
     "AttitudeMEKF",
     "AttitudeSequentialSRUKF",
     "AttitudeSequentialUKF",
@@ -46,8 +49,10 @@ __all__ = [
     "predict_augmented",
     "predict_augmented_srukf",
     "predict_augmented_ukf",
+    "quest",
     "step",
     "step_augmented",
     "step_augmented_srukf",
     "step_augmented_ukf",
+    "triad",
 ]

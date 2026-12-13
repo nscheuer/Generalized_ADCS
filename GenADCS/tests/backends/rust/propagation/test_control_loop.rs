@@ -194,14 +194,14 @@ fn two_control_ticks(
         vz,
     ];
 
-    ctx.step_state_machines(0.0, &y0, sampler, runtime, false, true);
+    ctx.step_state_machines(0.0, &y0, sampler, runtime, false, true).unwrap();
     sampler.sample(&y0, 0.0, 0, runtime).unwrap();
     let readings = sampler.readings_flat();
     let field_0 = [readings[0], readings[1], readings[2]];
     ctx.step_control(0.0, &y0, sampler, runtime).unwrap();
     let command_0 = runtime.dipole_commands.clone();
 
-    ctx.step_state_machines(DT, &y1, sampler, runtime, false, true);
+    ctx.step_state_machines(DT, &y1, sampler, runtime, false, true).unwrap();
     sampler.sample(&y1, DT, 1, runtime).unwrap();
     let readings = sampler.readings_flat();
     let field_1 = [readings[0], readings[1], readings[2]];
