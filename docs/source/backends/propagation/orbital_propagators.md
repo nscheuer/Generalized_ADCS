@@ -27,8 +27,12 @@ the 12 h and 24 h resonances).
   40 microseconds apart. A 10-microsecond step can therefore change the
   position while leaving the displayed date unchanged.
 - **Chaining steps.** `step()` stores the fractional seconds lost to date
-  rounding on the returned orbit. Pass that state directly to the next
-  `step()` or `integrate()` to keep them. For example, 1,000 steps of
+  rounding on the returned orbit. Pass that state directly to `step()`,
+  `integrate()` or `simulate()` with an SGP4 orbit to keep them. A new run
+  still starts at zero elapsed seconds. SGP4 evaluates the first row and
+  subsequent stages at the full orbit time. When fitting a new TLE,
+  `fit_residual_m` measures the position error at that same time.
+  For example, 1,000 steps of
   10 microseconds advance the orbit by 0.01 seconds. Each state carries its
   own time, so calls on different states can be interleaved. Changing
   `julian_date` or rebuilding a state from that date alone starts at the
