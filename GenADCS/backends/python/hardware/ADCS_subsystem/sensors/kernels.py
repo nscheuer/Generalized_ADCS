@@ -7,6 +7,7 @@ from GenADCS.backends.python.bias.bias import add_bias
 from GenADCS.backends.python.environment.gravity.j_gravity_model import (
     EARTH_REFERENCE_RADIUS_M,
 )
+from GenADCS.backends.python.helpers.math.rotations.mrp.kernels import mrp_to_quaternion
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
@@ -14,6 +15,9 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    rotation_vector_to_quaternion,
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     coarse_sun_attitude_jacobian,
@@ -179,12 +183,18 @@ def earthshine_attitude_jacobian(
     1 MRP, 2 angle vector).
     """
     factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius)
-    if factor == 0.0 or (
-        coarse_sun_measurement(
-            -position, attitude, orientation, misalignment, normal, sensitivity
-        )
-        <= 0.0
-    ):
+    if factor == 0.0:
+        return np.zeros(3)
+    # Test visibility at the same left perturbation used by the Jacobian.
+    if kind == 0:
+        delta = parameter
+    elif kind == 1:
+        delta = mrp_to_quaternion(parameter)
+    else:
+        delta = rotation_vector_to_quaternion(parameter)
+    if coarse_sun_measurement(
+        -position, multiply(delta, attitude), orientation, misalignment, normal, sensitivity
+    ) <= 0.0:
         return np.zeros(3)
     return factor * coarse_sun_attitude_jacobian(
         -position,

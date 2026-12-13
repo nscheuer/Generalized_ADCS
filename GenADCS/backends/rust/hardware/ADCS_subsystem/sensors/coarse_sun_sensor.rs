@@ -209,6 +209,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             param,
+            false,
         );
         if self.albedo == 0. {
             return Ok(row);
@@ -340,6 +341,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             Parameter::Quaternion(delta),
+            false,
         )
     }
     pub fn jacobian_relative_mrp(&self, sun: Vec3, attitude: [f64; 4], delta: Vec3) -> Vec3 {
@@ -351,6 +353,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             Parameter::Mrp(delta),
+            false,
         )
     }
     pub fn jacobian_relative_angle_vector(
@@ -367,6 +370,7 @@ impl CoarseSunSensor {
             self.normal,
             self.sensitivity,
             Parameter::Angle(delta),
+            false,
         )
     }
     pub fn availability(&self, sun: Vec3, attitude: [f64; 4], visible: bool) -> bool {
@@ -431,22 +435,7 @@ fn earthshine_attitude_jacobian(
 ) -> Vec3 {
     let factor = kernels::earthshine_scale(sun_from_earth, position, albedo, earth_radius);
     let nadir = position.map(|x| -x);
-    if factor == 0.
-        || kernels::scalar_sun_measurement(
-            nadir,
-            attitude,
-            orientation,
-            misalignment,
-            normal,
-            sensitivity,
-            0.,
-            0.,
-            f64::INFINITY,
-            false,
-            false,
-            None,
-        ) <= 0.
-    {
+    if factor == 0. {
         return [0.; 3];
     }
     coarse_attitude_jacobian(
@@ -457,9 +446,11 @@ fn earthshine_attitude_jacobian(
         normal,
         sensitivity,
         param,
+        true,
     )
     .map(|x| factor * x)
 }
+#[allow(clippy::too_many_arguments)]
 fn coarse_attitude_jacobian(
     sun: Vec3,
     attitude: [f64; 4],
@@ -468,6 +459,7 @@ fn coarse_attitude_jacobian(
     normal: Vec3,
     sensitivity: f64,
     param: Parameter,
+    front_only: bool,
 ) -> Vec3 {
     let sun_norm = dot(sun, sun).sqrt();
     if sun_norm <= 0. {
@@ -518,7 +510,11 @@ fn coarse_attitude_jacobian(
             (p, scale(matmul(skew(p), j), -1.))
         }
     };
-    let _ = rot;
+    // Only earthshine clips the derivative behind the photodiode. Use the
+    // rotated nadir direction, since the perturbation may change visibility.
+    if front_only && dot(nb, rot) <= 0. {
+        return [0.; 3];
+    }
     let mut out = [0.; 3];
     for j in 0..3 {
         out[j] = sensitivity * (0..3).map(|i| nb[i] * derivative[i][j]).sum::<f64>();

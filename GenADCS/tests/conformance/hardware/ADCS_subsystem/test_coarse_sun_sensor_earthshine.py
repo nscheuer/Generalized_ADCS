@@ -89,6 +89,33 @@ def test_object_jacobian_adds_the_nadir_term(adcs_api: Any) -> None:
     assert abs(extra[2]) == pytest.approx(NOON_EARTHSHINE / np.sqrt(2.0), rel=1e-12)
 
 
+@pytest.mark.parametrize("sign", [-1.0, 1.0])
+def test_earthshine_jacobian_uses_perturbed_attitude(adcs_api: Any, sign: float) -> None:
+    # The +z turn brings nadir into view, the -z turn takes it out. Direct
+    # sunlight stays in front and the total reading stays below saturation.
+    angle = sign * 0.2
+    c, s = np.cos(angle), np.sin(angle)
+    normal = np.array([sign * 0.1, -np.sqrt(0.99), 0.0])
+    sensor = _css(adcs_api, normal, albedo=0.3)
+    sun = AU * np.array([0.5, -np.sqrt(0.75), 0.0]) - POSITION
+    rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    # d(n . Rz(angle) v)/d(angle) = (Rz(angle) v x n)_z.
+    expected = 0.5 * np.cross(rotation @ (sun / np.linalg.norm(sun)), normal)
+    if sign > 0:
+        # The geocentric Sun has elevation cosine 0.5.
+        expected += 0.5 * NOON_EARTHSHINE * np.cross([-c, -s, 0.0], normal)
+    z = np.array([0.0, 0.0, 1.0])
+    mrp = np.tan(angle / 4.0)
+    q = np.array([np.cos(angle / 2.0), 0.0, 0.0, np.sin(angle / 2.0)])
+    for jacobian, delta, scale in (
+        (sensor.jacobian_relative_angle_vector, angle * z, 1.0),
+        (sensor.jacobian_relative_mrp, mrp * z, 4.0 / (1.0 + mrp**2)),
+        (sensor.jacobian_relative_quaternion, q, 2.0 / q[0]),
+    ):
+        row = jacobian(sun, IDENTITY, delta, POSITION)
+        np.testing.assert_allclose(row, scale * expected, atol=1e-12, rtol=0.0)
+
+
 def test_parameters_are_validated(adcs_api: Any) -> None:
     with pytest.raises(ValueError, match="albedo"):
         _css(adcs_api, (1.0, 0.0, 0.0), albedo=-0.1)

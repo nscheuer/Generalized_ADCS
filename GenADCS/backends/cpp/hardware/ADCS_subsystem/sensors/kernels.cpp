@@ -213,6 +213,16 @@ double nadir_cosine(const V &position, const Q &attitude, const Q &orientation,
                                 std::numeric_limits<double>::infinity(), false,
                                 false, 0.0);
 }
+Q earthshine_delta(const Q &delta, int) { return delta; }
+Q earthshine_delta(const V &delta, int kind) {
+  if (kind != 1) {
+    return rotation_vector_quaternion(delta);
+  }
+  const double s = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+  const double den = 1.0 + s;
+  return {{(1.0 - s) / den, 2.0 * delta[0] / den, 2.0 * delta[1] / den,
+           2.0 * delta[2] / den}};
+}
 template <typename Delta>
 V earthshine_jacobian(const V &sun_from_earth, const V &position,
                       const Q &attitude, const Q &orientation,
@@ -221,8 +231,13 @@ V earthshine_jacobian(const V &sun_from_earth, const V &position,
                       const Delta &delta, int kind) {
   const double factor =
       earthshine_scale(sun_from_earth, position, albedo, earth_radius);
-  if (factor == 0.0 || nadir_cosine(position, attitude, orientation,
-                                    misalignment, normal, sensitivity) <= 0.0) {
+  if (factor == 0.0) {
+    return {};
+  }
+  // Test visibility at the same left perturbation used by the Jacobian.
+  const Q perturbed = multiply(earthshine_delta(delta, kind), attitude);
+  if (nadir_cosine(position, perturbed, orientation, misalignment, normal,
+                   sensitivity) <= 0.0) {
     return {};
   }
   const V row = coarse_sun_attitude_jacobian(nadir_of(position), attitude,
