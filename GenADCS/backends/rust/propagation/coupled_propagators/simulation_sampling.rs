@@ -820,6 +820,9 @@ impl SimulationSampler {
         let earth = pos.map(|x| -x);
         let mut sun = [0.0; 3];
         let mut sun_dir = [0.0; 3];
+        let sunlit = |position, sun_position| {
+            ephemeris_native::native_eclipse(position, sun_position, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.0
+        };
         let mut visible = false;
         if self.sun_needed {
             let eph = r
@@ -834,7 +837,7 @@ impl SimulationSampler {
                 let inv = 1.0 / sun_norm;
                 sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
             }
-            visible = ephemeris_native::native_eclipse(pos, sp, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.0;
+            visible = sunlit(pos, sp);
         }
         let need_aug_mag = self
             .estimate
@@ -991,6 +994,9 @@ impl SimulationSampler {
                 })?;
                 let tdb = magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?;
                 let sp = super::scale3(eph.position_km(0, tdb).map_err(|e| e.to_string())?, 1000.0);
+                // The sensor used true illumination. Missing-reading updates and
+                // counters use the illumination predicted by the selected orbit.
+                visible = sunlit(ref_pos, sp);
                 super::sub3(sp, ref_pos)
             } else {
                 sun

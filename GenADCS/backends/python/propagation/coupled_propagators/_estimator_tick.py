@@ -116,10 +116,10 @@ def estimator_tick(
     covariance is recorded row-major from column ``cov_start``: its first
     ``n**2`` columns, the rest of a wider layout staying NaN. Augmented
     states go to columns ``96:96 + aug_len`` and stay NaN while a plain
-    filter runs. The measurement references evaluate on ``orbit_pos``, the
-    estimated position when an orbit estimate runs and the true ``y[7:10]``
-    otherwise; the last ``orbit_width`` columns hold the orbit estimate and
-    stay untouched.
+    filter runs. Measurement references and missing-reading counters use
+    ``orbit_pos``, the estimated position when available and selected, or
+    the true ``y[7:10]`` otherwise. The last ``orbit_width`` columns hold
+    the orbit estimate and stay untouched.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     if kind == EST_NONE:
@@ -191,7 +191,7 @@ def estimator_tick(
             live.q,
             covariance,
             reading_row,
-            y[7:10],
+            orbit_pos,
             jd,
             p,
             sensor_config,

@@ -1,3 +1,4 @@
+#include "../check_trajectory.hpp"
 #include "propagation/coupled_propagators/coupled_dop853_propagator.hpp"
 #include "propagation/coupled_propagators/integrate.hpp"
 
@@ -25,6 +26,7 @@ void stops_stay_on_the_dt_grid(const Runtime &runtime, const Vector &state,
       integrate_dop853(state, 2451545.0, dt, tf, runtime, 1e-9,
                        Vector::Constant(13, 1e-12), max_step, 1e-6, {},
                        record_every);
+  check_finite_trajectory(trajectory, state.size());
   const auto steps = static_cast<std::size_t>(std::llround(tf / dt));
   if (trajectory.times.size() != steps / record_every + 1) {
     throw std::runtime_error("coupled DOP853 dropped or added grid stops");
@@ -66,14 +68,15 @@ int main() {
   const Vector atol = Vector::Constant(13, 1e-12);
   const auto [next, f_next, err] =
       dop853_attempt(state, deriv, 2451545.0, 0.5, runtime, 1e-9, atol);
-  (void)f_next;
-  if (!std::isfinite(err) || err < 0.0 ||
+  if (next.size() != state.size() || !next.allFinite() || !f_next.allFinite() ||
+      !std::isfinite(err) || err < 0.0 ||
       std::abs(next[0] - std::cos(0.025)) > 1e-10 || next[8] <= 0.0) {
     throw std::runtime_error("coupled DOP853 attempt mismatch");
   }
 
   const auto trajectory = integrate_dop853(
       state, 2451545.0, 0.5, 1.0, runtime, 1e-9, atol, 10.0, 1e-6, {}, 500);
+  check_finite_trajectory(trajectory, state.size());
   if (trajectory.times.empty() ||
       std::abs(trajectory.times.back() - 1.0) > 1e-12 ||
       std::abs(trajectory.states.back()[0] - std::cos(0.05)) > 1e-10 ||

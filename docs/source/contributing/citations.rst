@@ -111,6 +111,19 @@ Environment models
      - ``WMM``
      - U.S. National Oceanic and Atmospheric Administration (NOAA), National Centers for Environmental Information (NCEI), *World Magnetic Model 2025*; developed with the British Geological Survey (BGS).
      - `NOAA WMM 2025 <https://www.ncei.noaa.gov/products/world-magnetic-model>`__
+   * - TDB − TT (barycentric dynamical time minus terrestrial time)
+     - ``tt_jd_to_tdb_jd``, ``utc_jd_to_tdb_jd``
+     - G\. H. Kaplan, *The IAU Resolutions on Astronomical Reference Systems, Time Scales, and Earth Rotation Models*, U.S. Naval Observatory Circular No. 179, 2005, eq. 2.6.
+       GenADCS uses the annual and semiannual coefficients in
+       :math:`0.001657 \sin g + 0.000014 \sin 2g` seconds, with its own
+       approximation for the Earth's mean anomaly :math:`g`.
+       Replacing the former 22 microsecond coefficient of :math:`\sin 2g`
+       with 14 changes the formula by at most 8 microseconds. The conversion
+       returns one double-precision Julian date. Near J2000, adjacent dates
+       are about 40.23 microseconds apart, so a smaller shift can change
+       the rounded result by one step. This describes the time argument of
+       the ephemeris. A spacecraft position error requires a propagation comparison.
+     - `arXiv:astro-ph/0602086 <https://arxiv.org/abs/astro-ph/0602086>`__
    * - CHAOS-8.7 internal geomagnetic field
      - ``CHAOS8``
      - C\. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet and A. Grayver, "The CHAOS-8 geomagnetic field model," *Earth, Planets and Space*, 78, 21 (2026). Coefficient data: CHAOS-8.7 (CC BY 4.0).
@@ -322,3 +335,31 @@ The orbit estimators are described in :doc:`../backends/hardware/orbit_estimator
      - ``OrbitGNSS``, ``OrbitEKF`` (``measurement_noise_frame="ecef"``)
      - G\. Petit and B. Luzum (eds.), *IERS Conventions (2010)*, IERS Technical Note No. 36, Verlag des Bundesamts für Kartographie und Geodäsie, Frankfurt am Main, 2010, eq. 5.14.
      - `IERS Conventions Centre <https://iers-conventions.obspm.fr/>`__
+
+Reference data used by tests
+----------------------------
+
+The tests use stored atmosphere and magnetic field values from the sources
+below. The orbit tests integrate a separate force model with SciPy using
+the tide-free EGM2008 coefficients and model radius cited above.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Reference
+     - Checks
+     - Source
+     - Link
+   * - NRLMSISE-00 official test output (17 cases)
+     - ``NRLMSISE00`` core
+     - D\. Brodowski, C release of NRLMSISE-00 (release 20151122), ``DOCUMENTATION`` section 7 "Testing Output", the output of ``nrlmsise-00_test.c``. The release notes report agreement with the official NRL Fortran package.
+     - `NRLMSISE-00 C release <https://www.brodo.de/space/nrlmsise/>`__
+   * - NRL Fortran NRLMSISE-00 through pymsis
+     - ``NRLMSISE00`` on all backends
+     - G\. Lucas, *pymsis* 0.13.0, a Python wrapper of the NRL MSIS Fortran models (``version=0`` is NRLMSISE-00).
+     - `pymsis <https://github.com/SWxTREC/pymsis>`__
+   * - CHAOS-8.7 through chaosmagpy
+     - ``CHAOS8`` on all backends
+     - C\. Kloss, *ChaosMagPy* 0.16, the DTU Space package for evaluating the CHAOS model, with the official ``CHAOS-8.7.mat``.
+     - `ChaosMagPy <https://chaosmagpy.readthedocs.io/en/master/>`__, `CHAOS-8 model files <https://www.spacecenter.dk/files/magnetic-models/CHAOS-8/>`__

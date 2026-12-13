@@ -15,6 +15,32 @@ from .allocator import (
     check_nullspace_sizes,
     saturate_wheels,
 )
+from .lpallocator import allocate_lp
+
+
+@njit(cache=True)
+def _bounded_candidate(u, u_base, a_pinv, null_proj, max_torque):
+    """Recover a feasible torque before clipping, minimizing peak fractional load."""
+    # B = (A+)^T has the same null space as A. For B v = s B u_base,
+    # u_base.T v = s ||u_base||^2, so the box gives an upper bound on s.
+    norm_sq = np.dot(u_base, u_base)
+    support = np.dot(np.abs(u_base), max_torque)
+    if norm_sq == 0.0 or support < norm_sq or not np.isfinite(support):
+        return u
+    axes = a_pinv.T
+    target = (support / norm_sq) * (axes @ u_base)
+    peak, _ = allocate_lp(
+        target, axes, np.empty((3, 0)), np.zeros(3), max_torque, np.empty(0)
+    )
+    # Scale the boundary point back to the request. Keep the original
+    # saturation policy when the request is infeasible or the solve failed.
+    gain = np.dot(peak, u_base) / norm_sq
+    if gain >= 1.0 - 1e-12:
+        trial = peak / max(gain, 1.0)
+        delta = trial - u_base
+        if np.linalg.norm(delta - null_proj @ delta) <= 1e-10 * np.sqrt(norm_sq):
+            return trial
+    return u
 
 
 @njit(cache=True, nogil=True)
@@ -95,12 +121,20 @@ def allocate_linfinity(
             u = u_base + null_basis @ z
         u = best_u
 
+    for i in range(n_w):
+        if abs(u[i]) > max_torque[i]:
+            u = _bounded_candidate(u, u_base, a_pinv, null_proj, max_torque)
+            break
     u_null = null_proj @ u_0
     return apply_nullspace_desaturation(u, u_null, max_torque)
 
 
 @dataclass(slots=True)
 class LInfinityAllocator(Allocator):
-    """Minimum-L-infinity-norm (min-max wheel torque) allocator."""
+    """Minimum-L-infinity-norm (min-max wheel torque) allocator.
+
+    If the fast candidate exceeds a limit, try minimizing the maximum
+    fraction of each wheel's available torque before resorting to clipping.
+    """
 
     kind: ClassVar[int] = ALLOC_LINFINITY

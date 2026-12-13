@@ -83,3 +83,28 @@ fn test_quaternion_pd_step_shortest_path_sign_flip() {
         assert!((tau_pos[i] - tau_neg[i]).abs() < 1e-12);
     }
 }
+
+#[test]
+fn test_noncommuting_quarter_turns_and_target_sign() {
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let kp = [[0.8, 0.0, 0.0], [0.0, 0.4, 0.0], [0.0, 0.0, 0.6]];
+    // Rotating from x to y gives vector part (-1, 1, 1)/2.0
+    for s in [-c, c] {
+        let u = quaternion_pd_step(
+            [c, c, 0.0, 0.0],
+            [0.0; 3],
+            [s, 0.0, s, 0.0],
+            [0.0; 3],
+            [0.0; 3],
+            &[0.0; 3],
+            &eye,
+            &eye,
+            &kp,
+            &eye,
+        );
+        for (actual, expected) in u.iter().zip([0.4, -0.2, -0.3]) {
+            assert!((actual - expected).abs() < 2e-14);
+        }
+    }
+}

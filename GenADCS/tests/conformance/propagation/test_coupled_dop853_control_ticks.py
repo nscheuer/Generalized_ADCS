@@ -81,9 +81,14 @@ def _bdot_run(backend, dt, n, tf):
 def test_dop853_bdot_commands_on_every_tick_past_2_23_steps(backend):
     # A 10 us dt with a 1 s control tick (N = 100,000) reaches 4e7 steps in
     # 400 ticks.
-    result = _bdot_run(backend, dt=1e-5, n=100_000, tf=400.0)
-    t = np.asarray(result.times_s, dtype=float)
-    np.testing.assert_array_equal(t, np.arange(401.0))
+    dt, n, tf = 1e-5, 100_000, 400.0
+    result = _bdot_run(backend, dt=dt, n=n, tf=tf)
+    # Row k ends plant step k * n. Rounding n * dt to one second first
+    # changes some timestamps by one ulp, starting at step 300,000.
+    steps = np.arange(401, dtype=np.int64) * n
+    expected = steps * dt
+    expected[-1] = tf
+    np.testing.assert_array_equal(result.times_s, expected)
     dipole = np.asarray(result.commanded_magnetic_dipole, dtype=float)
     updated = np.any(np.diff(dipole, axis=0) != 0.0, axis=1)
     assert int(updated.sum()) == 400

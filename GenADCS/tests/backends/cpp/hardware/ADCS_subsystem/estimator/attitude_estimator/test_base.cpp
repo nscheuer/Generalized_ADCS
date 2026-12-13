@@ -34,4 +34,22 @@ int main() {
     rejected = true;
   }
   CHECK(rejected);
+
+  auto valid = [&](const Matrix6 &p, const Eigen::Matrix3d &a) {
+    try {
+      AttitudeEstimator candidate(q, Eigen::Vector3d::Zero(), p, a);
+      return true;
+    } catch (const std::invalid_argument &) {
+      return false;
+    }
+  };
+  Matrix6 p = Matrix6::Identity();
+  p(0, 0) = 1e-24;
+  p(0, 1) = p(1, 0) = 1e-12;
+  CHECK(valid(p, Eigen::Matrix3d::Zero()));
+  p(0, 0) = 0.9e-24;
+  CHECK(!valid(p, Eigen::Matrix3d::Zero()));
+  p(0, 0) = 0.0;
+  CHECK(!valid(p, Eigen::Matrix3d::Zero()));
+  CHECK(!valid(Matrix6::Identity(), -5e-13 * Eigen::Matrix3d::Identity()));
 }
