@@ -142,7 +142,7 @@ pub(super) fn integrate_dop853(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_coupled(
     py: Python<'_>,
@@ -288,7 +288,7 @@ pub(super) fn simulate_coupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004418e14))]
+#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004415e14))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_constellation_coupled(
     py: Python<'_>,

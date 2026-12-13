@@ -5,6 +5,7 @@ from numba import njit
 
 from GenADCS.backends.cpp.dynamics._dynamics import zonal_gravity_force
 from GenADCS.backends.cpp.environment.gravity.j_gravity_model import (
+    EARTH_REFERENCE_RADIUS_M,
     EARTH_ZONAL_COEFFICIENTS,
     gravity_acceleration_inertial_m_s2,
 )
@@ -16,8 +17,9 @@ class ZonalForceModel:
     """Central gravity force with any selected subset of J2 through J6.
 
     ``environment.j_gravity`` supplies configured coefficients when present;
-    otherwise the standard Earth coefficients are used. The central body's
-    ``mu`` and reference radius always come from the environment.
+    otherwise the standard Earth coefficients (EGM2008) are used, with that
+    model's own reference radius. ``mu`` comes from the environment's body,
+    and so does the reference radius of coefficients supplied by the caller.
     """
 
     def __init__(self, geometry, environment, degrees=(2, 3, 4, 5, 6)):
@@ -42,6 +44,27 @@ class ZonalForceModel:
             coefficients[degree - 2] = source[degree - 2]
         self.degrees = degrees
         self.zonal_coefficients = np.ascontiguousarray(coefficients)
+        # The default coefficients are defined with the gravity model's own
+        # reference radius, not with the body's geometric radius. Coefficients
+        # supplied by the caller keep the body's reference radius.
+        if all(
+            value == 0.0 or value == EARTH_ZONAL_COEFFICIENTS[index]
+            for index, value in enumerate(coefficients)
+        ):
+            self.reference_radius = float(EARTH_REFERENCE_RADIUS_M)
+
+    def coefficients_for_radius(self, radius):
+        """Return the same field written with another reference radius.
+
+        Only ``J_n R^n`` enters the potential, so ``J_n (R / radius)^n`` with
+        ``radius`` gives the same acceleration. The simulation runtime carries
+        one radius, the body's, which it also uses for eclipse and limb
+        geometry.
+        """
+        orders = np.arange(2.0, 7.0)
+        return np.ascontiguousarray(
+            self.zonal_coefficients * (self.reference_radius / float(radius)) ** orders
+        )
 
     def evaluate(self, position_i, epoch_jd=0.0):
         position_i = np.ascontiguousarray(position_i, dtype=np.float64)

@@ -10,7 +10,10 @@ Sources, all opened on 2026-12-12:
 * IERS Conventions (2010), IERS Technical Note 36, Chapter 1,
   https://iers-conventions.obspm.fr/content/chapter1/icc1.pdf
   Table 1.1: ``GM_earth = 3.986004418e14 m^3/s^2`` (uncertainty 8e5,
-  TCG-compatible), ``c = 299792458 m/s`` (defining),
+  TCG-compatible); section 1.2 gives the TT-compatible value,
+  ``3.986004415e14``, "to compute orbits in a TT-compatible reference
+  frame", and section 6.1 says it and ``6378136.3 m`` are the scaling
+  parameters of the EGM2008 coefficients. ``c = 299792458 m/s`` (defining),
   ``au = 1.49597870700e11 m``. Table 1.2 (GRS80): ``a_E = 6378137 m``,
   ``omega = 7.292115e-5 rad/s``.
 * EGM96 and EGM2008 coefficient files from ICGEM (fully normalized,
@@ -32,11 +35,11 @@ Sources, all opened on 2026-12-12:
 
 Three things the numbers show, kept visible in the tests below:
 
-* The zonal set mixes two models: J2, J5 and J6 are EGM96 values and J3 and
-  J4 are EGM2008 values. Each is checked against the model it comes from.
-* The shipped J2 is the EGM96 value rounded to nine digits; it is 3.6e-12
-  (3.3e-9 of J2) below ``sqrt(5) * 0.484165371736e-3``. The tolerance for each
-  coefficient is half a unit of the last digit of the shipped literal.
+* The zonal set is EGM2008 (tide free) for every degree, with that model's
+  own GM and reference radius. (It used to mix EGM96 values for J2, J5 and J6
+  with EGM2008 values for J3 and J4, and pair them with the WGS 84 radius.)
+* The Earth body keeps the WGS 84 radius, 6378137 m, for geometry; the
+  radius of the zonal coefficients is a separate constant.
 * The lunar GM is 0.042% above the DE421 value, so that check is a strict
   expected failure.
 
@@ -56,7 +59,11 @@ import pytest
 BACKENDS = ("python", "cpp", "rust")
 
 # IERS Conventions (2010), Table 1.1.
-IERS_GM_EARTH_M3_S2 = 3.986004418e14
+IERS_GM_EARTH_M3_S2 = 3.986004418e14  # TCG-compatible
+# IERS Conventions (2010), sections 1.2 and 6.1: TT-compatible GM and the
+# scaling radius of the EGM2008 coefficients (also the header of the ICGEM file).
+IERS_GM_EARTH_TT_M3_S2 = 3.986004415e14
+EGM2008_REFERENCE_RADIUS_M = 6_378_136.3
 IERS_SPEED_OF_LIGHT_M_S = 299_792_458.0
 IERS_AU_M = 1.49597870700e11
 # IERS Conventions (2010), Table 1.2 (GRS80); the WGS84 semi-major axis is the same.
@@ -78,14 +85,14 @@ EGM2008_C_N0 = (
     0.686702913736681e-07,
     -0.149953927978527e-06,
 )
-# degree: (model the shipped value comes from, half a unit of the last digit
-# of the shipped literal).
+# degree: (model the shipped value comes from, tolerance). The shipped
+# literals carry sixteen digits, so the tolerance is one part in 1e14.
 ZONAL_SOURCE = {
-    2: ("EGM96", 5e-12),
-    3: ("EGM2008", 5e-14),
-    4: ("EGM2008", 5e-14),
-    5: ("EGM96", 5e-15),
-    6: ("EGM96", 5e-14),
+    2: ("EGM2008", 1e-17),
+    3: ("EGM2008", 1e-20),
+    4: ("EGM2008", 1e-20),
+    5: ("EGM2008", 1e-21),
+    6: ("EGM2008", 1e-21),
 }
 
 # DE405 header: GMS [au^3/day^2] and AU [km].
@@ -137,22 +144,22 @@ def test_zonal_coefficient_matches_its_gravity_model(backend: str, degree: int) 
     gravity = _module(backend, "environment.gravity.j_gravity_model")
     shipped = float(np.asarray(gravity.EARTH_ZONAL_COEFFICIENTS)[degree - 2])
     model, tolerance = ZONAL_SOURCE[degree]
-    # Worst: J2, 3.6e-12 against 5e-12.
     assert abs(shipped - _zonal(model, degree)) < tolerance
-    # The tolerance separates the two models for every degree, so the test
-    # also records which model each coefficient belongs to.
+    # EGM96 is 1.5e-11 (J6) to 5.1e-10 (J2) away, so the test also
+    # records which model the coefficients belong to.
     other = "EGM2008" if model == "EGM96" else "EGM96"
     assert abs(shipped - _zonal(other, degree)) > 2.0 * tolerance
 
 
 def test_earth_gravitational_parameter_and_radius(backend: str) -> None:
     gravity = _module(backend, "environment.gravity.j_gravity_model")
-    assert gravity.EARTH_MU_M3_S2 == pytest.approx(IERS_GM_EARTH_M3_S2, rel=1e-12)
-    assert gravity.EARTH_REFERENCE_RADIUS_M == GRS80_EQUATORIAL_RADIUS_M
+    # One GM, the TT-compatible one, for the central term and the zonals.
+    assert gravity.EARTH_MU_M3_S2 == IERS_GM_EARTH_TT_M3_S2
     earth = _module(backend, "environment.planetary_body").Earth()
-    assert earth.gravitational_parameter == pytest.approx(
-        IERS_GM_EARTH_M3_S2, rel=1e-12
-    )
+    assert earth.gravitational_parameter == IERS_GM_EARTH_TT_M3_S2
+    # Two radii on purpose: the EGM2008 scaling radius goes with the zonal
+    # coefficients, the WGS 84 (GRS80) semi-major axis with geometry.
+    assert gravity.EARTH_REFERENCE_RADIUS_M == EGM2008_REFERENCE_RADIUS_M
     assert earth.reference_radius == GRS80_EQUATORIAL_RADIUS_M
 
 
@@ -167,12 +174,13 @@ def test_default_gravity_kernel_uses_the_published_j2(backend: str) -> None:
     acceleration = np.asarray(
         gravity.J2().evaluate(np.array([radius, 0.0, 0.0]), 2_461_000.5)
     )
-    j2 = _zonal("EGM96", 2)
-    expected = -(IERS_GM_EARTH_M3_S2 / radius**2) * (
-        1.0 + 1.5 * j2 * (GRS80_EQUATORIAL_RADIUS_M / radius) ** 2
+    j2 = _zonal("EGM2008", 2)
+    expected = -(IERS_GM_EARTH_TT_M3_S2 / radius**2) * (
+        1.0 + 1.5 * j2 * (EGM2008_REFERENCE_RADIUS_M / radius) ** 2
     )
-    # A 3.3e-9 relative J2 difference is 4e-12 of the total; 1% in J2 is 1.3e-5.
-    assert acceleration[0] == pytest.approx(expected, rel=1e-10)
+    # The EGM96 J2 (4.7e-7 higher) would be 6e-10 of the total away, and the
+    # WGS 84 radius 3e-10; the TCG-compatible GM 7.5e-10.
+    assert acceleration[0] == pytest.approx(expected, rel=1e-12)
     np.testing.assert_allclose(acceleration[1:], 0.0, atol=1e-12)
 
 

@@ -5,10 +5,12 @@
 #include <stdexcept>
 namespace omni::environment {
 namespace {
-constexpr double kMu = 3.986004418e14;
-constexpr double kRadius = 6378137.0;
+constexpr double kMu = kEarthGravityMuM3S2;
+constexpr double kRadius = kEarthGravityReferenceRadiusM;
 constexpr std::array<double, 5> kEarthCoefficients{
-    1.08262668e-3, -2.5324105e-6, -1.6198976e-6, -2.2729608e-7, 5.406812e-7};
+    kEarthZonalCoefficients[0], kEarthZonalCoefficients[1],
+    kEarthZonalCoefficients[2], kEarthZonalCoefficients[3],
+    kEarthZonalCoefficients[4]};
 } // namespace
 Eigen::Vector3d gravity_acceleration_inertial_m_s2(
     const Eigen::Vector3d &position, double epoch_jd, double mu,

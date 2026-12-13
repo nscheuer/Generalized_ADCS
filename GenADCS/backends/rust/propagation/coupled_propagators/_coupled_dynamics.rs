@@ -464,7 +464,7 @@ mod rw_tests {
 
     fn test_runtime_with_wheel() -> Runtime {
         Runtime {
-            mu: 3.986004418e14,
+            mu: 3.986004415e14,
             radius: 6_378_137.0,
             mass: 10.0,
             inertia: [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],

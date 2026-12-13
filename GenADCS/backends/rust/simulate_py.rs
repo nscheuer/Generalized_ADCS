@@ -179,12 +179,12 @@ pub fn simulate(
     let mu: f64 = if environment_for_record.as_ref(py).hasattr("gravity")? {
         let grav = environment_for_record.as_ref(py).getattr("gravity")?;
         if !grav.is_none() && grav.hasattr("mu")? {
-            grav.getattr("mu")?.extract::<f64>().unwrap_or(3.986004418e14)
+            grav.getattr("mu")?.extract::<f64>().unwrap_or(3.986004415e14)
         } else {
-            3.986004418e14
+            3.986004415e14
         }
     } else {
-        3.986004418e14
+        3.986004415e14
     };
     let eff_sensor_every = if has_sensor || !estimator.is_none(py) || has_control_or_sm {
         sensor_n

@@ -112,7 +112,7 @@ def _prepare(satellite, environment, dynamics):
         thruster_enabled = np.zeros(0, dtype=np.bool_)
     return SimpleNamespace(
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
-        zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
+        zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
         normals=normals,arms=arms,areas=areas,
         drag_coefficients=np.ascontiguousarray(coefficients[:,0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:,1:4]),

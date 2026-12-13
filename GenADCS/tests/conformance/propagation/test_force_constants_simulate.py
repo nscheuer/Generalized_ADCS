@@ -7,13 +7,13 @@ right-hand side is written here from the published formula and published
 constants. Nothing is read from GenADCS, so a wrong constant in any backend's
 ``simulate()`` path moves the result.
 
-* ``two_body``: the arc itself, ``a = -GM r / |r|^3`` with the IERS
-  Conventions (2010) ``GM = 3.986004418e14 m^3/s^2``.
+* ``two_body``: the arc itself, ``a = -GM r / |r|^3`` with the TT-compatible
+  ``GM = 3.986004415e14 m^3/s^2`` (IERS Conventions (2010), sections 1.2 and
+  6.1), which is also the GM of EGM2008.
 * ``J2`` to ``J6``: ``ZonalForceModel(degrees=(n,))``. The reference is the
-  gradient of ``-(GM / r) J_n (R / r)^n P_n(z / r)`` with ``R = 6378137 m``
-  (GRS80; IERS Conventions (2010) Table 1.2) and ``J_n = -sqrt(2n + 1) C_n0``
-  from the ICGEM coefficient files: EGM96 for J2, J5 and J6, EGM2008 for J3
-  and J4, which is the mix GenADCS ships.
+  gradient of ``-(GM / r) J_n (R / r)^n P_n(z / r)`` with the EGM2008 scaling
+  radius ``R = 6378136.3 m`` and ``J_n = -sqrt(2n + 1) C_n0`` from the
+  tide-free EGM2008 coefficient file of ICGEM.
 * ``srp``: ``ProjectedAreaSRPForceModel`` on a fully absorbing cube held at
   the identity attitude, for which
   ``a = -(S / c) (au / d)^2 (A / m) (|s_x| + |s_y| + |s_z|) s`` with ``s`` the
@@ -66,15 +66,15 @@ TF_S = 600.0
 EVERY = 150  # rows at 0, 150, ..., 600 s
 TIMES = np.arange(0.0, TF_S + 1.0, EVERY * DT_S)
 
-GM_EARTH = 3.986004418e14  # m^3/s^2, IERS Conventions (2010) Table 1.1
-EARTH_RADIUS = 6_378_137.0  # m, GRS80 (IERS Conventions (2010) Table 1.2)
-# -sqrt(2n + 1) C_n0 from the ICGEM files: EGM96 (n = 2, 5, 6), EGM2008 (n = 3, 4).
+GM_EARTH = 3.986004415e14  # m^3/s^2, TT-compatible; IERS Conventions (2010) sec. 1.2
+EARTH_RADIUS = 6_378_136.3  # m, scaling radius of the EGM2008 coefficients
+# -sqrt(2n + 1) C_n0 from the tide-free EGM2008 file of ICGEM.
 ZONALS = {
-    2: math.sqrt(5.0) * 0.484165371736e-03,
+    2: math.sqrt(5.0) * 0.484165143790815e-03,
     3: -math.sqrt(7.0) * 0.957161207093473e-06,
     4: -math.sqrt(9.0) * 0.539965866638991e-06,
-    5: -math.sqrt(11.0) * 0.685323475630e-07,
-    6: math.sqrt(13.0) * 0.149957994714e-06,
+    5: -math.sqrt(11.0) * 0.686702913736681e-07,
+    6: math.sqrt(13.0) * 0.149953927978527e-06,
 }
 SOLAR_IRRADIANCE = 1361.0  # W/m^2, IAU 2015 Resolution B3
 SPEED_OF_LIGHT = 299_792_458.0  # m/s
@@ -90,8 +90,8 @@ VELOCITY = np.array([5.20e3, -1.40e3, -4.80e3])
 # Relative tolerance on the displacement each force causes, and its floor [m]
 # for the first rows, where two float64 runs are subtracted. Worst seen, the
 # same on all three backends:
-#   J2  3.3e-9 of 1.6 km: the shipped J2 is the EGM96 value rounded to nine
-#       digits, 3.3e-9 below it, and the tolerance is set just above that;
+#   J2  of 1.6 km: the EGM96 J2 is 4.7e-7 away and the WGS 84 radius 2.2e-7,
+#       both far above the tolerance;
 #   J3  2.0e-8 of 4.8 m, J4 6.3e-8 of 2.6 m, J5 1.9e-7 of 0.34 m,
 #   J6  2.7e-7 of 0.83 m (EGM96 and EGM2008 differ by 2.7e-5 to 6e-3 there);
 #   srp 2.7e-7 of 0.36 m (the irradiance itself is known to 7e-4).
@@ -238,12 +238,13 @@ def test_displacement_by_one_force_matches_published_constants(
 
 
 def test_tolerance_separates_the_two_gravity_models() -> None:
-    """EGM96 and EGM2008 differ by more than the tolerance in J3 to J6."""
+    """EGM96 and EGM2008 differ by more than the tolerance in every degree."""
     other = {
+        2: math.sqrt(5.0) * 0.484165371736e-03,
         3: -math.sqrt(7.0) * 0.957254173792e-06,
         4: -math.sqrt(9.0) * 0.539873863789e-06,
-        5: -math.sqrt(11.0) * 0.686702913736681e-07,
-        6: math.sqrt(13.0) * 0.149953927978527e-06,
+        5: -math.sqrt(11.0) * 0.685323475630e-07,
+        6: math.sqrt(13.0) * 0.149957994714e-06,
     }
     for degree, value in other.items():
         assert abs(value / ZONALS[degree] - 1.0) > 10.0 * TOLERANCE[f"J{degree}"]

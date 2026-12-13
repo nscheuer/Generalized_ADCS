@@ -130,7 +130,7 @@ def _prepare(satellite, environment, dynamics):
     return SimpleNamespace(
         mu=mu, radius=radius, mass=mass, inertia=inertia,
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
-        zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
+        zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
         drag_force=bool(df), drag_torque=bool(dt), srp_force=bool(sf), srp_torque=bool(st),
         gravity_gradient=bool(gg), residual_dipole=bool(rd), third_body=bool(tb),
         normals=normals, arms=arms, areas=areas,
