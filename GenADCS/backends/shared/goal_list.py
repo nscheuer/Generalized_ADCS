@@ -34,9 +34,11 @@ an empty list means no goal.
 from __future__ import annotations
 
 import bisect
+import math
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-import math
+from decimal import Decimal
 from typing import Any, ClassVar, Literal
 
 __all__ = ["GoalList"]
@@ -48,11 +50,8 @@ _J2000_JD = 2451545.0
 _SECONDS_PER_DAY = 86400.0
 _DAYS_PER_CENTURY = 36525.0
 _J2000_DATETIME = datetime(2000, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-# add_goal replaces an entry closer than 1e-12 Julian centuries (0.2.2 rule).
-_REPLACE_TOLERANCE_S = 1e-12 * _DAYS_PER_CENTURY * _SECONDS_PER_DAY
-# Elapsed times built from absolute epochs are rounded to this step. A Julian
-# date near 2.46e6 resolves only about 40 microseconds.
-_EPOCH_ROUNDING_DECIMALS = 3
+# Match the native ADCS and OBC comparisons, scaled to elapsed seconds only.
+_GRID_RTOL = 4.0 * sys.float_info.epsilon
 
 
 def _normalize_units(time_units: object) -> TimeUnits:
@@ -62,14 +61,20 @@ def _normalize_units(time_units: object) -> TimeUnits:
     return units  # type: ignore[return-value]
 
 
-def _datetime_to_j2000_seconds(value: datetime) -> float:
+def _datetime_to_j2000_seconds(value: datetime) -> Decimal:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
-    return (value - _J2000_DATETIME).total_seconds()
+    delta = value - _J2000_DATETIME
+    return Decimal(delta.days * 86400 + delta.seconds) + Decimal(delta.microseconds) / 1_000_000
 
 
-def _jd_to_j2000_seconds(jd: float) -> float:
-    return (jd - _J2000_JD) * _SECONDS_PER_DAY
+def _jd_to_j2000_seconds(jd: float) -> Decimal:
+    """Recover a millisecond only if it encodes exactly the supplied UTC JD."""
+    seconds = (jd - _J2000_JD) * _SECONDS_PER_DAY
+    candidate = round(seconds, 3)
+    if _J2000_JD + candidate / _SECONDS_PER_DAY == jd:
+        seconds = candidate
+    return Decimal(str(seconds))
 
 
 class GoalList:
@@ -109,7 +114,10 @@ class GoalList:
         # Relative lists count seconds from the run start; absolute lists count
         # seconds from J2000 (2000-01-01 12:00 UTC).
         self.relative: bool = self.time_units == "seconds" and start_julian_date is None
-        self.times: list[float] = []
+        # Subtract epochs before converting to binary64. Adding 0.1 s directly
+        # to a modern J2000 timestamp can otherwise delay a switch by a tick.
+        self._times: list[Decimal] = []
+        self._julian_dates: dict[Decimal, float] = {}
         self.goals: list[Any] = []
 
         if not goal_timeline:
@@ -119,28 +127,32 @@ class GoalList:
         for key, goal in items:
             if goal is None:
                 raise ValueError(f"Goal timeline contains None goal at time {key!r}.")
-            converted.append((self._to_storage(key, None), goal))
+            converted.append((self._entry_time(key, None), goal))
         converted.sort(key=lambda item: item[0])
-        self.times = [t for t, _ in converted]
+        self._times = [t for t, _ in converted]
         self.goals = [g for _, g in converted]
-        self._assert_strictly_increasing(self.times)
+        self._assert_strictly_increasing(self._times)
 
     # ---------------- Public API ----------------
+
+    @property
+    def times(self) -> list[float]:
+        """Activation seconds from the run start (relative) or J2000 (absolute)."""
+        return [float(t) for t in self._times]
 
     def __len__(self) -> int:
         return len(self.goals)
 
     def add_goal(self, time: Any, goal: Any, *, time_units: TimeUnits | None = None) -> None:
-        """Insert ``goal`` at ``time``, replacing an entry closer than 1e-12 centuries."""
+        """Insert ``goal`` at ``time``, replacing only an entry at that same instant."""
         if goal is None:
             raise ValueError("goal must not be None")
-        t = self._to_storage(time, time_units)
-        idx = bisect.bisect_left(self.times, t)
-        for j in (idx - 1, idx):
-            if 0 <= j < len(self.times) and abs(self.times[j] - t) < _REPLACE_TOLERANCE_S:
-                self.goals[j] = goal
-                return
-        self.times.insert(idx, t)
+        t = self._entry_time(time, time_units)
+        idx = bisect.bisect_left(self._times, t)
+        if idx < len(self._times) and self._times[idx] == t:
+            self.goals[idx] = goal
+            return
+        self._times.insert(idx, t)
         self.goals.insert(idx, goal)
 
     def get_active_goal(self, t: Any, *, time_units: TimeUnits | None = None) -> Any:
@@ -151,7 +163,11 @@ class GoalList:
         """
         if not self.goals:
             return self._backend("_NoGoal")()
-        idx = bisect.bisect_right(self.times, self._to_storage(t, time_units)) - 1
+        instant = self._to_storage(t, time_units)
+        units = self.time_units if time_units is None else _normalize_units(time_units)
+        if units == "seconds" and not isinstance(t, datetime):
+            instant += Decimal(str(_GRID_RTOL * abs(float(t))))
+        idx = bisect.bisect_right(self._times, instant) - 1
         return self.goals[max(idx, 0)]
 
     def timeline(self, start_julian_date: float | None = None) -> list[tuple[float, Any]]:
@@ -168,7 +184,8 @@ class GoalList:
         """
         if not self.goals:
             return []
-        offset = 0.0
+        offset = Decimal(0)
+        jd0 = None
         if not self.relative:
             jd0 = self.start_julian_date if start_julian_date is None else float(start_julian_date)
             if jd0 is None or not math.isfinite(jd0):
@@ -177,9 +194,22 @@ class GoalList:
                     "start_julian_date=state.orbit.julian_date"
                 )
             offset = _jd_to_j2000_seconds(jd0)
-        elapsed = [t - offset for t in self.times]
-        if not self.relative:
-            elapsed = [round(e, _EPOCH_ROUNDING_DECIMALS) + 0.0 for e in elapsed]
+        elapsed = [float(t - offset) for t in self._times]
+        if jd0 is not None and self._julian_dates:
+            # A JD constructed as jd0 + dt / 86400 can start between UTC
+            # millisecond boundaries. Test against that origin as well.
+            for i, instant in enumerate(self._times):
+                jd = self._julian_dates.get(instant)
+                if jd is None:
+                    continue
+                candidate = round(elapsed[i], 3)
+                if jd0 + candidate / _SECONDS_PER_DAY == jd:
+                    elapsed[i] = candidate
+                elif elapsed[i] == candidate:
+                    # A neighbouring JD can round to a UTC millisecond
+                    # without being the corresponding tick of this run.
+                    elapsed[i] = (jd - jd0) * _SECONDS_PER_DAY
+        self._assert_strictly_increasing(elapsed)
         # The goal active at the start: the latest one at or before it, else
         # the first goal (0.2.2 returns goals[0] before the first time), whose
         # own later entry would then only repeat it.
@@ -234,7 +264,16 @@ class GoalList:
             )
         return value
 
-    def _to_storage(self, key: Any, time_units: TimeUnits | None) -> float:
+    def _entry_time(self, key: Any, time_units: TimeUnits | None) -> Decimal:
+        instant = self._to_storage(key, time_units)
+        units = self.time_units if time_units is None else _normalize_units(time_units)
+        if units == "julian_date" and not isinstance(key, datetime):
+            self._julian_dates[instant] = float(key)
+        else:
+            self._julian_dates.pop(instant, None)
+        return instant
+
+    def _to_storage(self, key: Any, time_units: TimeUnits | None) -> Decimal:
         """Convert a key to seconds after the run start (relative) or J2000 (absolute)."""
         units = self.time_units if time_units is None else _normalize_units(time_units)
         if isinstance(key, datetime):
@@ -249,27 +288,33 @@ class GoalList:
             raise ValueError(f"Goal timeline time key {key!r} must be finite.")
         if units == "seconds":
             if self.relative:
-                return value
+                return Decimal(str(value))
             if self.start_julian_date is None:
                 raise ValueError(
                     "start_julian_date must be provided to use time_units='seconds' "
                     "in an absolute goal schedule."
                 )
-            return _jd_to_j2000_seconds(self.start_julian_date) + value
+            return _jd_to_j2000_seconds(self.start_julian_date) + Decimal(str(value))
         if self.relative:
             raise ValueError(self._mix_message(key))
         if units == "julian_date":
             return _jd_to_j2000_seconds(value)
         return self._tt_centuries_to_j2000_seconds(value)
 
-    def _tt_centuries_to_j2000_seconds(self, centuries: float) -> float:
+    def _tt_centuries_to_j2000_seconds(self, centuries: float) -> Decimal:
         """Convert J2000 centuries on TT (0.2.2's unit) to UTC seconds after J2000."""
         tt_jd = _J2000_JD + _DAYS_PER_CENTURY * centuries
         utc_jd = float(self._backend("_tt_jd_to_utc_jd")(tt_jd))
         # TT - UTC is 32.184 s plus whole leap seconds; rounding to 1 ms drops
         # the ~40 us round-off of a Julian date double.
         tt_minus_utc = round((tt_jd - utc_jd) * _SECONDS_PER_DAY, 3)
-        return centuries * _DAYS_PER_CENTURY * _SECONDS_PER_DAY - tt_minus_utc
+        tt = centuries * (_DAYS_PER_CENTURY * _SECONDS_PER_DAY)
+        # A century key may have been formed by adding a small interval
+        # before multiplying back to seconds. Allow one last-place error.
+        candidate = round(tt, 3)
+        if abs(tt - candidate) <= math.ulp(tt):
+            tt = candidate
+        return Decimal(str(tt)) - Decimal(str(tt_minus_utc))
 
     @staticmethod
     def _mix_message(key: Any) -> str:
@@ -279,7 +324,7 @@ class GoalList:
         )
 
     @staticmethod
-    def _assert_strictly_increasing(times: list[float]) -> None:
+    def _assert_strictly_increasing(times: list[float] | list[Decimal]) -> None:
         for i in range(1, len(times)):
             if not times[i] > times[i - 1]:
                 raise ValueError(

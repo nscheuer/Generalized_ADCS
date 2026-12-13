@@ -80,10 +80,18 @@ on. Otherwise days are 86400 s, as in the simulation loop.
 - **Epochs before the start.** The latest goal at or before the run start
   becomes the mode's goal at `t = 0`.
 - **Duplicates.** Two keys at the same time after conversion raise
-  `ValueError`. `add_goal` replaces an entry closer than 1e-12 centuries
-  (3.16 ms).
-- **Rounding.** Absolute epochs are converted to elapsed seconds and rounded
-  to 1 ms, because a Julian date double resolves only about 40 µs.
+  `ValueError`. `add_goal` replaces only an entry at the same converted time.
+  Two entries 0.4 ms apart stay distinct, even when added separately.
+- **Conversion.** A Julian date near 2026 has about 40 µs between adjacent
+  representable values. We recover a whole millisecond only when converting
+  it back gives the identical Julian date. Seconds and UTC datetimes keep
+  their finer resolution. TT centuries allow one last-place error when
+  converting back to seconds. Use elapsed seconds for precise scheduling.
+- **Tick comparisons.** The solver, ADCS and OBC allow for binary roundoff
+  within four times machine epsilon times the elapsed time. With 0.3 s
+  ticks, a 0.9 s switch is due at the third tick after startup. A 0.9004 s
+  switch waits until 1.2 s. The same rule keeps a real final partial step
+  from creating an extra sample.
 - **Cadence.** Switches happen on ADCS ticks (`ADCSSubsystem(N=...)`). With
   `N > 1` a switch waits for the next tick, and of several entries due on one
   tick the last one wins.

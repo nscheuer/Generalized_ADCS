@@ -55,8 +55,8 @@ def _goals(entries):
 def test_julian_date_key_is_elapsed_seconds_from_start() -> None:
     gl = GoalList({JD0: A, JD0 + 30.0 * SECOND_DAY: B}, time_units="julian_date")
     entries = gl.timeline(JD0)
-    # A Julian date double near 2.46e6 only resolves ~40 us; the 1 ms
-    # rounding returns the exact 30 s the schedule asked for.
+    # A Julian date double near 2.46e6 only resolves ~40 us; converting
+    # 30 s back gives exactly the supplied date.
     assert _times(entries) == [0.0, 30.0]
     assert _goals(entries) == [A, B]
 
@@ -177,19 +177,58 @@ def test_relative_and_absolute_keys_do_not_mix() -> None:
         absolute.add_goal(5.0, B, time_units="seconds")
 
 
-def test_add_goal_replaces_within_022_tolerance() -> None:
-    # 0.2.2 replaces entries closer than 1e-12 centuries = 3.15576 ms
-    # (|T_i - T| < 1e-12), on either side of the new time.
+def test_add_goal_preserves_close_entries_and_replaces_matching_time() -> None:
     gl = GoalList({10.0: A})
-    gl.add_goal(10.003, B)
-    assert gl.times == [10.0] and gl.goals == [B]
-    gl.add_goal(9.997, C)
-    assert gl.times == [10.0] and gl.goals == [C]
-    gl.add_goal(10.004, A)
-    assert gl.times == [10.0, 10.004] and gl.goals == [C, A]
-    gl.add_goal(5.0, B)
-    assert gl.times == [5.0, 10.0, 10.004]
+    gl.add_goal(10.0004, B)
+    gl.add_goal(9.9996, C)
+    gl.add_goal(10.0, B)
+    assert gl.times == [9.9996, 10.0, 10.0004]
+    assert gl.goals == [C, B, B]
     assert len(gl) == 3
+
+
+def test_lookup_and_timeline_keep_microseconds_and_anchored_seconds() -> None:
+    gl = GoalList({0.0: A, 0.1: B}, start_julian_date=JD0)
+    gl.add_goal(datetime(2026, 1, 1, microsecond=100001), C)
+    assert gl.timeline() == [(0.0, A), (0.1, B), (0.100001, C)]
+    assert gl.get_active_goal(0.1) is B
+    assert gl.get_active_goal(0.100001) is C
+    assert gl.get_active_goal(JD0 + 0.1 * SECOND_DAY, time_units="julian_date") is B
+
+
+def test_julian_date_interval_recovers_tick_from_fractional_start() -> None:
+    start = 2461041.523456
+    at = start + 0.1 * SECOND_DAY
+    later = np.nextafter(at, np.inf)
+    gl = GoalList([(start, A), (at, B), (later, C)], time_units="julian_date")
+    assert gl.timeline(start)[1] == (0.1, B)
+    assert gl.timeline(start)[2][0] > 0.1
+    assert gl.get_active_goal(at) is B
+
+
+def test_next_representable_julian_date_is_a_later_switch() -> None:
+    at = JD0 + 2.0 * SECOND_DAY
+    later = np.nextafter(at, np.inf)
+    gl = GoalList([(JD0, A), (at, B), (later, C)], time_units="julian_date")
+    assert gl.timeline(JD0)[1] == (2.0, B)
+    assert gl.timeline(JD0)[2][0] > 2.0
+    assert gl.get_active_goal(at) is B
+    assert gl.get_active_goal(later) is C
+
+
+@pytest.mark.parametrize("anchor", [None, JD0])
+def test_seconds_lookup_accepts_binary_roundoff_only(anchor) -> None:
+    gl = GoalList({0.0: A, 0.9: B, 0.9004: C}, start_julian_date=anchor)
+    assert gl.get_active_goal(3 * 0.3) is B
+    assert gl.get_active_goal(0.9 - 1e-12) is A
+    assert gl.timeline() == [(0.0, A), (0.9, B), (0.9004, C)]
+
+
+def test_tt_switch_just_after_tick_stays_later() -> None:
+    start = 2459580.5 - TT_MINUS_UTC * SECOND_DAY
+    gl = GoalList({0.22: A, 0.22 + 2.0004 * SECOND_CENTURY: B}, time_units="centuries")
+    assert gl.timeline(start)[1][0] == pytest.approx(2.0004, rel=0.0, abs=2e-7)
+    assert gl.get_active_goal(0.22 + 2.0 * SECOND_CENTURY) is A
 
 
 def test_get_active_goal_matches_022_table() -> None:

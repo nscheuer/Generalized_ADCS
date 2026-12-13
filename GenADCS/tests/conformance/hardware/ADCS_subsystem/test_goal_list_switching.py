@@ -122,6 +122,18 @@ def test_julian_date_schedule_switches_on_hand_rows(backend: SimpleNamespace) ->
     _assert_rows(sat, [QA, QA, QB, QC, QC, QC, QC])
 
 
+def test_absolute_schedule_just_after_tick_waits_for_next_tick(backend: SimpleNamespace) -> None:
+    # 400 microseconds is about ten Julian-date steps at this epoch.
+    # The new goal is still in the future when the ADCS runs at t = 2 s.
+    a, b = backend.goals.QuaternionGoal(QA), backend.goals.QuaternionGoal(QB)
+    gl = backend.hardware.GoalList(
+        {JD0: a, JD0 + 2.0004 * SECOND_DAY: b}, time_units="julian_date"
+    )
+    assert gl.get_active_goal(JD0 + 2.0 * SECOND_DAY) is a
+    sat = _run(backend, gl.adcs_state_machine(_controller(backend.hardware), JD0), jd0=JD0, tf=4.0)
+    _assert_rows(sat, [QA, QA, QA, QB, QB])
+
+
 def test_relative_schedule_switches_on_hand_rows(backend: SimpleNamespace) -> None:
     g = backend.goals
     gl = backend.hardware.GoalList(
