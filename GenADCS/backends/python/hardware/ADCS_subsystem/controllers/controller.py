@@ -31,7 +31,7 @@ CTRL_WISNIEWSKI = 5
 CTRL_MAGSPIN = 6
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def magnetic_attitude_error(
     q: np.ndarray,
     omega: np.ndarray,
@@ -58,7 +58,7 @@ def magnetic_attitude_error(
     return e_q, w_e
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def read_first_sensor_body(
     target_code: int,
     readings: np.ndarray,
@@ -79,7 +79,7 @@ def read_first_sensor_body(
     return False, np.zeros(3, dtype=np.float64)
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def allocate_dipoles(
     dipole_body: np.ndarray,
     mtq_pinv: np.ndarray,

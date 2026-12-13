@@ -4,6 +4,10 @@
 #include <vector>
 #include <functional>
 namespace omni::propagation {
+/// Cooperative Ctrl-C flag checked by native integration loops.
+void set_interrupted(bool value);
+/// Whether the cooperative Ctrl-C flag is set.
+bool interrupted();
 /// Coupled integration output containing elapsed times (s) and state vectors.
 struct Trajectory {
   std::vector<double> times;

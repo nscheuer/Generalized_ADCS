@@ -1,0 +1,179 @@
+Generalized ADCS (GenADCS): third-party notice
+==============================================
+
+The source code of Generalized ADCS is released under the MIT License; see
+the LICENSE file.
+
+The package also contains the material listed below. It was produced by
+other people and is NOT covered by the MIT License. Each item stays under its
+own terms, given here with the credit its source asks for. Sections 1 to 4
+are data files; they live in GenADCS/kernels/environment/. The Python and C++
+backends read them from there, and the Rust backend compiles three geomagnetic
+models (CHAOS-8.7, IGRF-14 and WMM2025) into its extension modules.
+Sections 5 and 6 cover code and constants from other projects.
+
+
+1. CHAOS-8.7 geomagnetic field model
+
+   Files:    magnetic_field_model/chaos8/CHAOS-8.7_core.shc
+             magnetic_field_model/chaos8/CHAOS-8.7_static.shc
+   Creators: Clemens Kloss, Christopher C. Finlay, Nils Olsen,
+             Lars Tøffner-Clausen, Nicolas Gillet, Alexander Grayver
+   Title:    "CHAOS-8 geomagnetic field model", version 8.7, Zenodo (2026)
+   Source:   https://doi.org/10.5281/zenodo.22959079
+   Licence:  Creative Commons Attribution 4.0 International (CC BY 4.0)
+             https://creativecommons.org/licenses/by/4.0/
+   Changes:  none. Both files are identical to the files of the Zenodo record.
+   Paper:    C. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet
+             and A. Grayver, "The CHAOS-8 geomagnetic field model",
+             Earth, Planets and Space (2026).
+             https://doi.org/10.1186/s40623-025-02352-0
+
+
+2. IGRF-14, International Geomagnetic Reference Field, 14th generation
+
+   File:     magnetic_field_model/igrf14/IGRF14.shc
+   Creator:  International Association of Geomagnetism and Aeronomy (IAGA)
+   Title:    "IGRF-14", Zenodo (2024)
+   Source:   https://doi.org/10.5281/zenodo.14218973
+             (all versions: https://doi.org/10.5281/zenodo.14012302)
+   Licence:  Creative Commons Attribution 4.0 International (CC BY 4.0)
+             https://creativecommons.org/licenses/by/4.0/
+   Changes:  none. The file is identical to the file of the Zenodo record.
+   Paper:    C. D. Beggan, C. Kloss, P. Amblard et al., "International
+             Geomagnetic Reference Field: the fourteenth generation",
+             Earth, Planets and Space 78, 127 (2026).
+             https://doi.org/10.1186/s40623-025-02360-0
+
+
+3. JPL planetary and lunar ephemeris DE421
+
+   File:     ephemeris/de421/de421.bsp
+   Producer: William M. Folkner, Solar System Dynamics Group, Jet Propulsion
+             Laboratory, California Institute of Technology (created
+             February 2008). Distributed as a SPICE kernel by NASA's
+             Navigation and Ancillary Information Facility (NAIF).
+   Source:   https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/a_old_versions/
+   Terms:    DE421 carries no Creative Commons or other named licence. The
+             NAIF rules (https://naif.jpl.nasa.gov/naif/rules.html) say that
+             SPICE kernels on the NAIF server "may be downloaded and used by
+             anyone", that redistribution "is permitted as long as they have
+             not been modified", and that acknowledgement of the teams that
+             provided the data "is encouraged".
+   Changes:  none made by this project.
+   Paper:    W. M. Folkner, J. G. Williams and D. H. Boggs, "The Planetary
+             and Lunar Ephemeris DE 421", IPN Progress Report 42-178 (2009).
+             https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf
+
+
+4. World Magnetic Model 2025 (WMM2025)
+
+   File:     magnetic_field_model/wmm/WMM2025.COF
+   Producer: NOAA National Centers for Environmental Information (NCEI)
+             Geomagnetic Modeling Team and the British Geological Survey
+   Source:   https://www.ncei.noaa.gov/products/world-magnetic-model
+             (coefficient file WMM.COF, header "2025.0 WMM-2025 11/13/2024")
+   Terms:    Material produced by the U.S. Government; not subject to
+             copyright protection in the United States. The NCEI page says:
+             "The WMM source code is in the public domain and not licensed
+             or under copyright. The information and software may be used
+             freely by the public."
+   Changes:  none. The file is identical to the WMM.COF that NOAA serves.
+   Citation: NOAA NCEI Geomagnetic Modeling Team; British Geological Survey.
+             2024: World Magnetic Model 2025. NOAA National Centers for
+             Environmental Information. https://doi.org/10.25921/aqfd-sd83
+
+
+5. NRLMSISE-00 atmosphere model, Python implementation
+
+   Files:    GenADCS/backends/python/environment/atmosphere/NRMLSISE00/
+             _nrlmsise00_core.py and _nrlmsise00_data.py
+   Model:    J. M. Picone, A. E. Hedin, D. P. Drob and A. C. Aikin,
+             "NRLMSISE-00 empirical model of the atmosphere: Statistical
+             comparisons and scientific issues", J. Geophys. Res. 107(A12),
+             1468 (2002). https://doi.org/10.1029/2002JA009430
+             Developed at the U.S. Naval Research Laboratory.
+   Lineage:  C implementation of the model by Dominik Brodowski (release
+             20041227, https://git.linta.de/~brodo/nrlmsise-00.git/). The U.S.
+             Naval Research Laboratory's Tracker Component Library carries it
+             as 3rd_Party_Libraries/nrlmsise-00-bc9a2fe
+             (https://github.com/USNavalResearchLaboratory/TrackerComponentLibrary).
+             N. Donatelli's Python port of that library
+             (https://github.com/nedonatelli/TCL) transcribed it to Python,
+             and it was adapted here for Numba.
+   Terms:    Brodowski's own C package states no licence: its legal notice is
+             a warranty disclaimer ("distributed in the hope that it will be
+             useful, but WITHOUT ANY WARRANTY") and a request to send him
+             patches and bug fixes. The Tracker Component Library copy adds a
+             License.txt reproducing a 16 June 2016 e-mail from Brodowski: "I
+             am placing my NRLMSISE-00 C code into the public domain
+             contingent on the original Fortran code not being subject to US
+             copyright." The Fortran model is a work of the U.S. Naval
+             Research Laboratory. The LICENSE file of the Python port says
+             "This work is in the public domain."
+
+
+6. Dormand-Prince 8(5,3) coefficients
+
+   File:     GenADCS/backends/python/propagation/coupled_propagators/
+             _dop853_coefficients.py
+   Source:   SciPy, scipy/integrate/_ivp/dop853_coefficients.py
+             (https://github.com/scipy/scipy), BSD-3-Clause.
+   Content:  the numerical constants of the method only.
+   SciPy licence text follows.
+
+   Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.
+   All rights reserved.
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions
+   are met:
+
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+
+   3. Neither the name of the copyright holder nor the names of its
+      contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+   "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+   LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+   A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+   OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+   SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+   LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+   DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+   THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+Viewer downloads
+
+   GenADCS/backends/shared/viewer/bin/ holds the licence texts of the Godot
+   engine (MIT, with its third-party notices). The viewer downloads the
+   engine on first use. It can also download Earth, Moon and planet textures,
+   star data and NASA spacecraft models on request. See the viewer README
+   and GenADCS/backends/shared/viewer/assets/sources.json for credits.
+
+
+Optional star catalogue for the simulator
+
+   This entry applies only to distributions containing
+   GenADCS/kernels/environment/star_catalogue/bsc5/bsc5_catalog.dat.
+   The simulator reads this file independently of viewer downloads.
+
+   Authors:  D. Hoffleit and W. H. Warren Jr.
+   Title:    The Bright Star Catalogue, 5th Revised Edition,
+             Yale University Observatory (1991).
+   Source:   Centre de Données astronomiques de Strasbourg (CDS),
+             catalogue V/50, https://cdsarc.cds.unistra.fr/ftp/V/50/
+   Changes:  the file catalog.gz is decompressed and renamed.
+             The catalogue records are unchanged.
+   Terms:    No explicit licence is recorded in the catalogue source note.

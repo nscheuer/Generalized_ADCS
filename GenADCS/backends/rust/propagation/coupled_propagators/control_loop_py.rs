@@ -23,26 +23,32 @@ use adcs_subsystem::goals::{
     ZenithGoal,
 };
 use adcs_subsystem::state_machine::{
-    prepare_adcs_sm, ADCSMode, ADCSStateMachine, ADCSTimelineTarget, DeviceMaskSpec, GoalTable as AdcsGoalTable,
-    GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE, GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK,
-    GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR,
-    GOAL_VECTOR, GOAL_VELOCITY, GOAL_ZENITH,
+    prepare_adcs_sm, ADCSMode, ADCSStateMachine, ADCSTimelineTarget, DeviceMaskSpec,
+    GoalTable as AdcsGoalTable, ModeEstimator, GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE,
+    GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK, GOAL_NADIR, GOAL_NONE,
+    GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR, GOAL_VECTOR, GOAL_VELOCITY,
+    GOAL_ZENITH,
 };
 use numpy::IntoPyArray;
-use obc_subsystem::fdir::{AngularRateMonitor, FDIR};
+use obc_subsystem::fdir::{
+    ACEMonitor, AngularRateMonitor, CovarianceMonitor, FdirMonitorSpec, WheelSaturationMonitor,
+    FDIR,
+};
 use obc_subsystem::obc_subsystem::OBCSubsystem;
-use obc_subsystem::runtime::{prepare_obc, GoalTable as ObcGoalTable};
+use obc_subsystem::runtime::{prepare_obc_with_rw_limits, GoalTable as ObcGoalTable};
 use obc_subsystem::state_machine::{
-    ADCSBinding, After, And, Completion, FDIRTriggered, HardwareMaskSpec, InEclipse, InFOV, Mode,
-    ModeBindings, Not, Or, StateMachine, Telecommand, ThresholdTrigger, TimelineEntry, Transition,
-    Trigger,
+    ADCSBinding, After, And, Completion, EstimatorValid, FDIRTriggered,
+    GroundStationElevationAbove, HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter,
+    Mode, ModeBindings, Not, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand,
+    ThresholdTrigger, TimelineEntry, Transition, Trigger,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::control_loop::ControlLoopContext;
-use super::simulation_sampling::SimulationSampler;
+use super::sensor_sampling::estimate_state_from_py;
+use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
 fn vec3_from_py(obj: &PyAny) -> PyResult<[f64; 3]> {
@@ -422,6 +428,128 @@ fn parse_opt_mask(obj: &PyAny) -> PyResult<Option<HardwareMaskSpec>> {
     Ok(Some(parse_device_mask(obj)?))
 }
 
+fn extract_f64_vec(py: Python<'_>, obj: &PyAny, attr: &str) -> PyResult<Vec<f64>> {
+    let val = obj.getattr(attr)?;
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?
+        .call_method0("ravel")?;
+    arr.call_method0("tolist")?.extract()
+}
+
+fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEstimator>> {
+    if obj.is_none() {
+        return Ok(None);
+    }
+    let name = obj.get_type().name()?;
+    let est = match name {
+        "AttitudeQUEST" => {
+            let weights = if obj.getattr("weights")?.is_none() {
+                None
+            } else {
+                Some(extract_f64_vec(py, obj, "weights")?)
+            };
+            ModeEstimator::Quest(
+                adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeQUEST::new(
+                    weights,
+                    Vec::new(),
+                )
+                .map_err(PyValueError::new_err)?,
+            )
+        }
+        "AttitudeTRIAD" => ModeEstimator::Triad(
+            adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeTRIAD::new(
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?,
+        ),
+        "AttitudeMEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF" | "AttitudeSequentialSRUKF" => {
+            let qv = extract_f64_vec(py, obj, "quaternion")?;
+            let wv = extract_f64_vec(py, obj, "rate")?;
+            let pv = extract_f64_vec(py, obj, "covariance")?;
+            let av = extract_f64_vec(py, obj, "acceleration_psd")?;
+            let q: [f64; 4] = qv.try_into().map_err(|_| PyValueError::new_err("invalid quaternion"))?;
+            let w: [f64; 3] = wv.try_into().map_err(|_| PyValueError::new_err("invalid rate"))?;
+            let p = std::array::from_fn(|i| std::array::from_fn(|j| pv[6 * i + j]));
+            let a = std::array::from_fn(|i| std::array::from_fn(|j| av[3 * i + j]));
+            let base = adcs_subsystem::estimator::attitude_estimator::base::AttitudeEstimator::new(
+                q,
+                w,
+                p,
+                a,
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?;
+            match name {
+                "AttitudeMEKF" => ModeEstimator::Mekf(base),
+                "AttitudeSequentialUKF" => ModeEstimator::Ukf(
+                    adcs_subsystem::estimator::attitude_estimator::attitude_sequential_ukf::AttitudeSequentialUKF::new(
+                        base,
+                        obj.getattr("alpha")?.extract()?,
+                        obj.getattr("beta")?.extract()?,
+                        obj.getattr("kappa")?.extract()?,
+                    )
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(
+                        obj.getattr("fine_sensor_underweighting")?.extract()?,
+                    ),
+                ),
+                "AttitudeBatchedUKF" => ModeEstimator::BatchedUkf(
+                    adcs_subsystem::estimator::attitude_estimator::attitude_batched_ukf::AttitudeBatchedUKF::new(
+                        base,
+                        obj.getattr("alpha")?.extract()?,
+                        obj.getattr("beta")?.extract()?,
+                        obj.getattr("kappa")?.extract()?,
+                    )
+                    .map_err(PyValueError::new_err)?,
+                ),
+                _ => ModeEstimator::Srukf(
+                    adcs_subsystem::estimator::attitude_estimator::attitude_sequential_srukf::AttitudeSequentialSRUKF::new(
+                        base,
+                        obj.getattr("alpha")?.extract()?,
+                        obj.getattr("beta")?.extract()?,
+                        obj.getattr("kappa")?.extract()?,
+                    )
+                    .map_err(PyValueError::new_err)?
+                    .with_fine_sensor_underweighting(
+                        obj.getattr("fine_sensor_underweighting")?.extract()?,
+                    ),
+                ),
+            }
+        }
+        "AttitudeEKF" => {
+            let qv = extract_f64_vec(py, obj, "quaternion")?;
+            let wv = extract_f64_vec(py, obj, "rate")?;
+            let pv = extract_f64_vec(py, obj, "covariance")?;
+            let av = extract_f64_vec(py, obj, "acceleration_psd")?;
+            let q: [f64; 4] = qv.try_into().map_err(|_| PyValueError::new_err("invalid quaternion"))?;
+            let w: [f64; 3] = wv.try_into().map_err(|_| PyValueError::new_err("invalid rate"))?;
+            let p = std::array::from_fn(|i| std::array::from_fn(|j| pv[7 * i + j]));
+            let a = std::array::from_fn(|i| std::array::from_fn(|j| av[3 * i + j]));
+            ModeEstimator::Ekf(
+                adcs_subsystem::estimator::attitude_estimator::attitude_ekf::AttitudeEKF::new(
+                    q,
+                    w,
+                    p,
+                    a,
+                    Vec::new(),
+                )
+                .map_err(PyValueError::new_err)?,
+            )
+        }
+        // The loop builds the runtime state of every mode estimator itself
+        // (build_control_loop_context); the native mode keeps none for these.
+        "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF"
+        | "AttitudeREQUEST" => return Ok(None),
+        _ => {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "unsupported ADCSMode estimator: {name}"
+            )))
+        }
+    };
+    Ok(Some(est))
+}
+
 fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
     let initial: String = obj.getattr("initial")?.extract()?;
     let mut modes = Vec::new();
@@ -432,6 +560,16 @@ fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
         let ctrl_arc = extract_controller(m.getattr("controller")?)?;
         let sensors = parse_device_mask(m.getattr("sensors")?)?;
         let actuators = parse_device_mask(m.getattr("actuators")?)?;
+        let mode_est = if m.hasattr("estimator")? {
+            extract_mode_estimator(obj.py(), m.getattr("estimator")?)?
+        } else {
+            None
+        };
+        let reset_est = if m.hasattr("reset_estimator")? {
+            m.getattr("reset_estimator")?.extract::<bool>()?
+        } else {
+            false
+        };
         modes.push(
             ADCSMode::new(
                 name,
@@ -443,7 +581,8 @@ fn extract_adcs_sm(obj: &PyAny) -> PyResult<ADCSStateMachine> {
                 sensors,
                 actuators,
             )
-            .map_err(PyValueError::new_err)?,
+            .map_err(PyValueError::new_err)?
+            .with_estimator(mode_est, reset_est),
         );
     }
     let mut timeline = Vec::new();
@@ -624,6 +763,78 @@ fn extract_obc_trigger(trig_obj: &PyAny) -> PyResult<Trigger> {
             let negate: bool = trig_obj.getattr("negate")?.extract()?;
             Ok(Trigger::InEclipse(InEclipse::new(negate)))
         }
+        "HoldFor" => {
+            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?)?;
+            let duration: f64 = trig_obj.getattr("duration")?.extract()?;
+            Ok(Trigger::HoldFor(
+                HoldFor::new(sub, duration).map_err(PyValueError::new_err)?,
+            ))
+        }
+        "MissionTimeAfter" => {
+            let time_s: f64 = trig_obj.getattr("time_s")?.extract()?;
+            Ok(Trigger::MissionTimeAfter(
+                MissionTimeAfter::new(time_s).map_err(PyValueError::new_err)?,
+            ))
+        }
+        "GroundStationElevationAbove" => {
+            let lat: f64 = trig_obj.getattr("lat")?.extract()?;
+            let lon: f64 = trig_obj.getattr("lon")?.extract()?;
+            let alt: f64 = trig_obj.getattr("alt")?.extract()?;
+            let min_el_deg: f64 = trig_obj.getattr("min_el_deg")?.extract()?;
+            let negate: bool = trig_obj.getattr("negate")?.extract()?;
+            Ok(Trigger::GroundStationElevationAbove(
+                GroundStationElevationAbove::new(lat, lon, alt, min_el_deg, negate)
+                    .map_err(PyValueError::new_err)?,
+            ))
+        }
+        "SunAngleBelow" => {
+            let boresight: [f64; 3] = trig_obj.getattr("boresight")?.extract()?;
+            let max_deg: f64 = trig_obj.getattr("max_deg")?.extract()?;
+            Ok(Trigger::SunAngleBelow(
+                SunAngleBelow::new(boresight, max_deg).map_err(PyValueError::new_err)?,
+            ))
+        }
+        "SunAngleAbove" => {
+            let boresight: [f64; 3] = trig_obj.getattr("boresight")?.extract()?;
+            let min_deg: f64 = trig_obj.getattr("min_deg")?.extract()?;
+            Ok(Trigger::SunAngleAbove(
+                SunAngleAbove::new(boresight, min_deg).map_err(PyValueError::new_err)?,
+            ))
+        }
+        "AltitudeBelow" => Ok(Trigger::AltitudeBelow(
+            ThresholdTrigger::new(trig_obj.getattr("alt_m")?.extract()?, "AltitudeBelow")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "AltitudeAbove" => Ok(Trigger::AltitudeAbove(
+            ThresholdTrigger::new(trig_obj.getattr("alt_m")?.extract()?, "AltitudeAbove")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "WheelSaturationBelow" => Ok(Trigger::WheelSaturationBelow(
+            ThresholdTrigger::new(
+                trig_obj.getattr("fraction")?.extract()?,
+                "WheelSaturationBelow",
+            )
+            .map_err(PyValueError::new_err)?,
+        )),
+        "WheelSaturationAbove" => Ok(Trigger::WheelSaturationAbove(
+            ThresholdTrigger::new(
+                trig_obj.getattr("fraction")?.extract()?,
+                "WheelSaturationAbove",
+            )
+            .map_err(PyValueError::new_err)?,
+        )),
+        "RateErrorBelow" => Ok(Trigger::RateErrorBelow(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "RateErrorBelow")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "RateErrorAbove" => Ok(Trigger::RateErrorAbove(
+            ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "RateErrorAbove")
+                .map_err(PyValueError::new_err)?,
+        )),
+        "EstimatorValid" => {
+            let negate: bool = trig_obj.getattr("negate")?.extract()?;
+            Ok(Trigger::EstimatorValid(EstimatorValid::new(negate)))
+        }
         other => Err(PyValueError::new_err(format!(
             "unsupported trigger type: {other}"
         ))),
@@ -659,18 +870,46 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
         None
     } else {
         let safe_mode: String = fdir_obj.getattr("safe_mode")?.extract()?;
-        let mut mons: Vec<AngularRateMonitor> = Vec::new();
+        let mut specs: Vec<FdirMonitorSpec> = Vec::new();
         for item in fdir_obj.getattr("monitors")?.iter()? {
             let m = item?;
+            let name: String = m.getattr("name")?.extract()?;
+            let target_mode: Option<String> = m.getattr("target_mode")?.extract()?;
             match m.get_type().name()? {
                 "AngularRateMonitor" => {
                     let threshold: f64 = m.getattr("max_rate")?.extract()?;
-                    let name: String = m.getattr("name")?.extract()?;
-                    let target_mode: Option<String> = m.getattr("target_mode")?.extract()?;
-                    mons.push(
+                    specs.push(FdirMonitorSpec::AngularRate(
                         AngularRateMonitor::new(threshold, Some(name), target_mode)
                             .map_err(PyValueError::new_err)?,
-                    );
+                    ));
+                }
+                "WheelSaturationMonitor" => {
+                    let threshold: f64 = m.getattr("max_fraction")?.extract()?;
+                    specs.push(FdirMonitorSpec::WheelSaturation(
+                        WheelSaturationMonitor::new(threshold, Some(name), target_mode)
+                            .map_err(PyValueError::new_err)?,
+                    ));
+                }
+                "ACEMonitor" => {
+                    let threshold: f64 = m.getattr("max_ace")?.extract()?;
+                    let duration: f64 = m.getattr("duration")?.extract()?;
+                    let modes_obj = m.getattr("modes")?;
+                    let modes: Option<Vec<String>> = if modes_obj.is_none() {
+                        None
+                    } else {
+                        Some(modes_obj.extract()?)
+                    };
+                    specs.push(FdirMonitorSpec::ACE(
+                        ACEMonitor::with_scope(threshold, Some(name), target_mode, duration, modes)
+                            .map_err(PyValueError::new_err)?,
+                    ));
+                }
+                "CovarianceMonitor" => {
+                    let threshold: f64 = m.getattr("max_trace")?.extract()?;
+                    specs.push(FdirMonitorSpec::Covariance(
+                        CovarianceMonitor::new(threshold, Some(name), target_mode)
+                            .map_err(PyValueError::new_err)?,
+                    ));
                 }
                 other => {
                     return Err(PyValueError::new_err(format!(
@@ -679,7 +918,7 @@ fn extract_obc_subsystem(obj: &PyAny) -> PyResult<OBCSubsystem> {
                 }
             }
         }
-        Some(FDIR::new(mons, Some(safe_mode)).map_err(PyValueError::new_err)?)
+        Some(FDIR::from_specs(specs, Some(safe_mode)).map_err(PyValueError::new_err)?)
     };
 
     let n_val: usize = obj.getattr("N")?.extract()?;
@@ -697,7 +936,7 @@ pub(super) fn active_obc(obc: Option<&PyAny>) -> PyResult<Option<&PyAny>> {
 
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
-    sampler: &SimulationSampler,
+    sampler: &mut SimulationSampler,
     runtime: &Runtime,
     adcs_opt: Option<&PyAny>,
     obc_opt: Option<&PyAny>,
@@ -739,6 +978,7 @@ pub(super) fn build_control_loop_context(
     let sensor_type_refs: Vec<&str> = sensor_types.iter().map(String::as_str).collect();
 
     let mut rw_names: Vec<String> = Vec::new();
+    let mut rw_max_momentum: Vec<f64> = Vec::new();
     let mut rw_max_torque: Vec<f64> = Vec::new();
     let mut rw_enabled_init: Vec<bool> = Vec::new();
     let rws_py = adcs.getattr("reaction_wheels")?;
@@ -757,7 +997,13 @@ pub(super) fn build_control_loop_context(
             } else {
                 true
             };
+            let h_max = if rw.hasattr("max_momentum")? {
+                rw.getattr("max_momentum")?.extract::<f64>()?
+            } else {
+                0.0
+            };
             rw_names.push(name);
+            rw_max_momentum.push(h_max);
             rw_max_torque.push(rw.getattr("max_torque")?.extract::<f64>()?);
             rw_enabled_init.push(en);
         }
@@ -855,7 +1101,7 @@ pub(super) fn build_control_loop_context(
         Some(o) => Some(extract_obc_subsystem(o)?),
         None => None,
     };
-    let obc_rt = prepare_obc(
+    let obc_rt = prepare_obc_with_rw_limits(
         obc_native.as_ref(),
         &adcs_mode_to_id,
         Some(&mut obc_gt),
@@ -863,6 +1109,7 @@ pub(super) fn build_control_loop_context(
         &rw_name_refs,
         &mtq_name_refs,
         &thruster_name_refs,
+        &rw_max_momentum,
     )
     .map_err(PyValueError::new_err)?;
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
@@ -909,6 +1156,40 @@ pub(super) fn build_control_loop_context(
     )
     .map_err(PyValueError::new_err)?;
 
+    // The runtime state of every mode estimator, one slot per object (slot 0
+    // is the subsystem estimator), and the recorded columns sized for all.
+    let mut mode_states: Vec<Option<EstimateState>> = Vec::new();
+    let mut mode_slot: Vec<usize> = Vec::new();
+    if has_adcs_sm {
+        let subsystem = adcs.getattr("estimator")?;
+        let inertia_py = pyo3::types::PyList::new(
+            _py,
+            runtime.inertia.iter().map(|row| pyo3::types::PyList::new(_py, row)),
+        );
+        let mut objects: Vec<&PyAny> = Vec::new();
+        for item in sm_obj.getattr("modes")?.iter()? {
+            let est = item?.getattr("estimator")?;
+            if est.is_none() || (!subsystem.is_none() && est.is(subsystem)) {
+                mode_slot.push(0);
+            } else if let Some(k) = objects.iter().position(|o| o.is(est)) {
+                mode_slot.push(1 + k);
+            } else {
+                objects.push(est);
+                mode_states.push(estimate_state_from_py(
+                    _py,
+                    est,
+                    sampler.specs.len(),
+                    sensors_py,
+                    inertia_py,
+                )?);
+                mode_slot.push(objects.len());
+            }
+        }
+    }
+    let reserved: Vec<EstimateState> = mode_states.iter().flatten().cloned().collect();
+    sampler
+        .reserve_estimators(&reserved)
+        .map_err(PyValueError::new_err)?;
     let mut ctx = ControlLoopContext::new(
         has_obc,
         obc_rt,
@@ -928,8 +1209,10 @@ pub(super) fn build_control_loop_context(
         rw_enabled_init,
         mtq_enabled_init,
         thruster_enabled_init,
+        mode_states,
+        mode_slot,
     );
-    if ctx.obc_rt.has_eclipse_cond && runtime.ephemeris.is_none() {
+    if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         let package_file: String = _py.import("GenADCS")?.getattr("__file__")?.extract()?;
         let path = std::path::Path::new(&package_file)
             .parent()
