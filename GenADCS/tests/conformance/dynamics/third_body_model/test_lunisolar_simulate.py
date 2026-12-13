@@ -46,8 +46,8 @@ DT_S = 10.0
 EVERY = 90  # rows at 0, 900, ..., 3600 s
 MASS_KG = 12.0
 
-# Earth GM: WGS84 / IERS Conventions value.
-EARTH_GM = 3.986004418e14
+# TT-compatible Earth GM from the EGM2008 header, in m^3/s^2.
+EARTH_GM = 3.986004415e14
 # GM of the Sun and Moon as the model's source states them: the DE405 solar
 # value and the DE421 lunar value.
 MODEL_GM = (1.32712440018e20, 4.902800076e12)
