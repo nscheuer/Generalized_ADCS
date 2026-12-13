@@ -12,14 +12,15 @@ $$\mathbf{r}_{\mathrm{PQW}} = \begin{bmatrix} r\cos\nu \\ r\sin\nu \\ 0 \end{bma
 
 and are rotated to the inertial frame by $R_3(-\Omega) R_1(-i) R_3(-\omega)$
 (Vallado 2013, Algorithm 10, COE2RV). A state built with `from_keplerian`
-converts lazily when `position` or `velocity` is read, using Earth's
-$\mu = 3.986004418 \times 10^{14}\ \mathrm{m^3/s^2}$. Elements are in metres and
+converts lazily when `position` or `velocity` is read, using the TT-compatible Earth GM from EGM2008
+$\mu = 3.986004415 \times 10^{14}\ \mathrm{m^3/s^2}$. SGP4 retains WGS-72 internally.
+Elements are in metres and
 radians. The forward map also accepts hyperbolic elements ($a < 0$, $e > 1$)
 as long as $p > 0$ and $1 + e\cos\nu > 0$.
 
 ## Cartesian to Keplerian elements
 
-`to_keplerian(mu=3.986004418e14)` returns
+`to_keplerian(mu=3.986004415e14)` returns
 `(semi_major_axis, eccentricity, inclination, ascending_node, argument_of_periapsis, true_anomaly)`,
 the same order and units as `from_keplerian`, so the pair round-trips. It
 follows Vallado's RV2COE (Algorithm 9):
@@ -94,9 +95,9 @@ the propagation package fits one.
 ```{eval-rst}
 .. cpp:namespace:: omni
 
-.. cpp:var:: inline constexpr double kEarthMu = 3.986004418e14
+.. cpp:var:: inline constexpr double kEarthMu = 3.986004415e14
 
-   Standard Earth gravitational parameter in m^3/s^2.
+   TT-compatible Earth gravitational parameter in m^3/s^2.
 
 .. cpp:function:: std::pair<Vector3, Vector3> keplerian_to_cartesian(const KeplerianElements &elements, double mu)
 
@@ -182,7 +183,7 @@ the propagation package fits one.
 ```{eval-rst}
 .. describe:: const EARTH_MU: f64
 
-   Standard Earth gravitational parameter $\mu$ in $\mathrm{m}^3/\mathrm{s}^2$.
+   TT-compatible Earth gravitational parameter $\mu$ in $\mathrm{m}^3/\mathrm{s}^2$.
 
 .. describe:: const KM_TO_M: f64
 

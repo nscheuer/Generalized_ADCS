@@ -531,7 +531,7 @@ fn errors_and_absolute_time_integration() {
 fn torque_free_runtime() -> crate::Runtime {
     let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     crate::Runtime {
-        mu: 3.986_004_418e14,
+        mu: 3.986_004_415e14,
         radius: 6_378_137.0,
         mass: 10.0,
         inertia: eye,

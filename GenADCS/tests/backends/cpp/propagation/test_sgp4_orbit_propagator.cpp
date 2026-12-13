@@ -363,7 +363,7 @@ void test_split_loop() {
   const Sgp4Record leo = prop::tle_record(kTeme[21].line1, kTeme[21].line2);
   const double jd = leo.elements.epoch_jd + 0.25;
   prop::Runtime runtime;
-  runtime.mu = 3.986004418e14;
+  runtime.mu = 3.986004415e14;
   runtime.radius = 6378137.0;
   runtime.mass = 10.0;
   runtime.zonals = Eigen::VectorXd::Zero(5);

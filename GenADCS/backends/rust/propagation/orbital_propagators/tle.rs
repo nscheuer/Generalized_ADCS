@@ -12,8 +12,8 @@ const TWO_PI: f64 = 2.0 * PI;
 const XPDOTP: f64 = 1440.0 / TWO_PI;
 const RHO0: f64 = 0.15696615;
 const ALPHA5: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-/// Standard Earth gravitational parameter, m^3/s^2 (as `OrbitalState` uses).
-pub const TLE_EARTH_MU: f64 = 3.986004418e14;
+/// TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
+pub const TLE_EARTH_MU: f64 = 3.986004415e14;
 
 /// Parsed TLE: SGP4 elements plus catalogue identification.
 #[derive(Clone, Copy, Debug)]
