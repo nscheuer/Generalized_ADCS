@@ -610,16 +610,6 @@ OBCRuntime prepare_obc(const OBCSubsystem *obc,
       rt.cond_op_kind.push_back(COND_MISSION_TIME_AFTER);
       rt.cond_op_param.push_back(mt->time_s());
       rt.cond_op_fov_idx.push_back(-1);
-    } else if (const auto *hf = dynamic_cast<const HoldFor *>(trig)) {
-      compile_cond(hf->trigger().get());
-      const int hold_idx = rt.n_hold_timers++;
-      rt.cond_op_kind.push_back(COND_HOLD_FOR);
-      rt.cond_op_param.push_back(hf->duration());
-      rt.cond_op_fov_idx.push_back(hold_idx);
-    } else if (const auto *mt = dynamic_cast<const MissionTimeAfter *>(trig)) {
-      rt.cond_op_kind.push_back(COND_MISSION_TIME_AFTER);
-      rt.cond_op_param.push_back(mt->time_s());
-      rt.cond_op_fov_idx.push_back(-1);
     } else if (const auto *fv = dynamic_cast<const InFOV *>(trig)) {
       auto coord = std::make_shared<omni::hardware::goals::CoordinateGoal>(
           fv->lat(), fv->lon(), fv->alt());
