@@ -120,7 +120,7 @@ class EstimatorLive(NamedTuple):
     p: np.ndarray  # covariance, row-major in the first n**2 entries
     aug: np.ndarray  # augmented state, first aug_len entries
     psd: np.ndarray  # 3x3 angular acceleration PSD
-    mem: np.ndarray  # REQUEST memory [m, n, B, F, U]
+    mem: np.ndarray  # REQUEST memory [m, n, B, F, U, G, N, X]
 
 
 def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:

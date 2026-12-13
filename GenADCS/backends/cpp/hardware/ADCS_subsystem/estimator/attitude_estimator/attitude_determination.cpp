@@ -762,6 +762,19 @@ Eigen::Matrix3d gyro_noise(const Eigen::VectorXd &readings,
   return covariance;
 }
 
+// Each direction's projector has trace two. Normalize by the total weight
+// so the numerical rank test is independent of the sensor weight scale.
+// The reciprocal inverse trace bounds the weakest eigenvalue from below.
+bool request_inverse(const Eigen::Matrix3d &info, double weight, double count,
+                     Eigen::Matrix3d &inverse) {
+  if (!inverse3(info / weight, inverse) || !(inverse.diagonal().minCoeff() > 0.0))
+    return false;
+  const double scatter = inverse.trace() * count;
+  inverse /= weight;
+  return scatter * (8.0 * std::numeric_limits<double>::epsilon()) < 1.0 &&
+         scatter * REQUEST_MIN_INFORMATION <= weight;
+}
+
 } // namespace
 
 void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
@@ -773,7 +786,7 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
                   const Eigen::Vector3d &earth_ref,
                   const Eigen::VectorXd &weights) {
   if (memory.size() != REQUEST_MEMORY_SIZE) {
-    throw std::invalid_argument("REQUEST memory must hold 47 values");
+    throw std::invalid_argument("REQUEST memory must hold 56 values");
   }
   bool has_rate = false;
   Eigen::Vector3d rate = Eigen::Vector3d::Zero();
@@ -785,19 +798,26 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
   Eigen::Matrix3d spread = Eigen::Map<const RowMatrix3>(memory.data() + 20);
   Eigen::Matrix3d inertial = Eigen::Map<const RowMatrix3>(memory.data() + 29);
   Eigen::Matrix3d rate_noise = Eigen::Map<const RowMatrix3>(memory.data() + 38);
+  Eigen::Matrix3d cross = Eigen::Map<const RowMatrix3>(memory.data() + 47);
   if (memory[0] > 0.0 && dt > 0.0) {
     const Eigen::Matrix3d turn = body_turn(-w * dt);
     const Eigen::Matrix3d back = turn.transpose();
     profile = turn * profile;
     information = turn * information * back;
-    // The gyro error of the step: the white noise of the rate that turned the
-    // memory (the previous tick's), held over dt.
-    const Eigen::Matrix3d noise = turn * rate_noise * back * (dt * dt);
-    spread = turn * spread * back + information * noise * information;
+    // The weighted error becomes turn * error + gain * gyro_error.
+    // The same held sample is correlated with every earlier use of it.
+    const Eigen::Matrix3d gain = (information * turn) * dt;
+    const Eigen::Matrix3d moved = turn * cross;
+    const Eigen::Matrix3d added = gain * rate_noise;
+    const Eigen::Matrix3d mixed = moved * gain.transpose();
+    spread = turn * spread * back + added * gain.transpose() + mixed +
+             mixed.transpose();
+    cross = moved + added;
   }
   if (has_rate) {
     w = rate;
     rate_noise = gyro_noise(readings, sensors);
+    cross.setZero();
   }
   if (!obs.empty()) {
     double added_weight = 0.0;
@@ -818,6 +838,7 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
     profile = (faded * profile + added_profile) / total;
     information = rho * information + added_information;
     spread = rho * rho * spread + added_information;
+    cross *= rho;
     inertial = rho * inertial + added_inertial;
     memory[0] = total;
     memory[1] = rho * memory[1] + static_cast<double>(obs.size());
@@ -827,6 +848,7 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
   inertial = (0.5 * (inertial + inertial.transpose())).eval();
   Eigen::Map<RowMatrix3>(memory.data() + 29) = inertial;
   Eigen::Map<RowMatrix3>(memory.data() + 38) = rate_noise;
+  Eigen::Map<RowMatrix3>(memory.data() + 47) = cross;
   Eigen::Map<RowMatrix3>(memory.data() + 2) = profile;
   Eigen::Map<RowMatrix3>(memory.data() + 11) = information;
   Eigen::Map<RowMatrix3>(memory.data() + 20) = spread;
@@ -835,34 +857,11 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
   if (!(memory[0] > 0.0)) {
     return;
   }
-  Eigen::Matrix3d inverse;
-  if (!inverse3(information, inverse)) {
-    return;
-  }
-  // A singular F can still invert to round-off, with either sign: the
-  // variances must be positive.
-  if (!(inverse(0, 0) > 0.0 && inverse(1, 1) > 0.0 && inverse(2, 2) > 0.0)) {
-    return;
-  }
-  const double scatter = inverse.trace() * memory[1];
-  if (!(scatter * REQUEST_MIN_INFORMATION <= 1.0)) {
-    return;
-  }
-  // The body vectors are only as good as the gyro that turned them, so they
-  // can look independent when the references are not. The inertial
-  // information G is never turned: F = A G A^T for consistent vectors, so G
-  // has the spectrum of F without any gyro in it, and must pass the same
-  // test.
-  Eigen::Matrix3d inertial_inverse;
-  if (!inverse3(inertial, inertial_inverse)) {
-    return;
-  }
-  if (!(inertial_inverse(0, 0) > 0.0 && inertial_inverse(1, 1) > 0.0 &&
-        inertial_inverse(2, 2) > 0.0)) {
-    return;
-  }
-  const double inertial_scatter = inertial_inverse.trace() * memory[1];
-  if (!(inertial_scatter * REQUEST_MIN_INFORMATION <= 1.0)) {
+  // The gyro can turn copies of one direction apart. The inertial
+  // information is never turned and must independently pass both tests.
+  Eigen::Matrix3d inverse, inertial_inverse;
+  if (!request_inverse(information, memory[0], memory[1], inverse) ||
+      !request_inverse(inertial, memory[0], memory[1], inertial_inverse)) {
     return;
   }
   Eigen::Matrix3d p_att = inverse * spread * inverse;

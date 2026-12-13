@@ -52,11 +52,12 @@ public:
   const std::optional<Eigen::VectorXd> weights;
 };
 
-// REQUEST memory: [m, n, B (9), F (9), U (9), G (9), N (9)], matrices
+// REQUEST memory: [m, n, B (9), F (9), U (9), G (9), N (9), X (9)], matrices
 // row-major. F is the body-frame information, G the inertial-frame information
 // of the same references (never turned by the gyro), N the body-frame noise of
-// the rate that turns the memory over the next tick.
-inline constexpr Eigen::Index REQUEST_MEMORY_SIZE = 47;
+// the rate that turns the memory over the next tick. X is the cross covariance
+// between the weighted attitude error and the held rate error.
+inline constexpr Eigen::Index REQUEST_MEMORY_SIZE = 56;
 
 void step_determination(int kind, Eigen::Vector4d &q, Eigen::Vector3d &w,
                         Eigen::MatrixXd &covariance,

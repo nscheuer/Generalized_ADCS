@@ -635,14 +635,15 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
 # REQUEST: recursive QUEST (Bar-Itzhack 1996)
 # ---------------------------------------------------------------------------
 
-# REQUEST memory: ``[m, n, B (9), F (9), U (9), G (9), N (9)]``, matrices
+# REQUEST memory: ``[m, n, B (9), F (9), U (9), G (9), N (9), X (9)]``, matrices
 # row-major. ``F`` is the body-frame information, ``G`` the inertial-frame
 # information of the same references (never turned by the gyro), ``N`` the
-# body-frame noise of the rate that turns the memory over the next tick.
-REQUEST_MEMORY_SIZE = 47
+# noise covariance of the held rate, and ``X`` the cross covariance of
+# the weighted attitude error with that rate error.
+REQUEST_MEMORY_SIZE = 56
 # A REQUEST attitude counts as resolved when ``tr(I^-1) n <= 1 /
 # REQUEST_MIN_INFORMATION`` for both the body information ``I = F`` and the
-# inertial information ``I = G`` (see :func:`_information_resolves`): noise
+# inertial information ``I = G`` (see :func:`_request_inverse`): noise
 # alone scatters ``n`` measurements of one direction enough to give
 # ``tr(I^-1) n`` of about 1/2, so the information on the weakest axis must be
 # well above what noise produces.
@@ -691,33 +692,34 @@ def _gyro_noise(readings, config):
 
 
 @njit(cache=True)
-def _information_resolves(information, n):
-    """Whether an information matrix leaves every axis well determined.
+def _request_inverse(information, weight, count):
+    """Return the inverse and whether the geometry and precision suffice.
 
-    The matrix must invert to positive variances (a singular one can still
-    invert to round-off, with either sign) and ``tr(I^-1) n`` must not exceed
-    ``1 / REQUEST_MIN_INFORMATION``.
+    Each unit-vector projector has trace two. Normalize by the total weight
+    so a large weight cannot turn roundoff into a measured direction.
+    The reciprocal inverse trace bounds the weakest eigenvalue from below.
+    Allow eight machine epsilons per faded observation for roundoff.
     """
-    inverse, ok = _inverse3(information)
-    if not ok:
-        return False
-    if not (inverse[0, 0] > 0.0 and inverse[1, 1] > 0.0 and inverse[2, 2] > 0.0):
-        return False
-    scatter = (inverse[0, 0] + inverse[1, 1] + inverse[2, 2]) * n
-    return scatter * REQUEST_MIN_INFORMATION <= 1.0
+    inverse, ok = _inverse3(information / weight)
+    if not ok or not (inverse[0, 0] > 0.0 and inverse[1, 1] > 0.0 and inverse[2, 2] > 0.0):
+        return inverse, False
+    scatter = (inverse[0, 0] + inverse[1, 1] + inverse[2, 2]) * count
+    full_rank = scatter * (8.0 * np.finfo(np.float64).eps) < 1.0
+    return inverse / weight, full_rank and scatter * REQUEST_MIN_INFORMATION <= weight
 
 
 @njit(cache=True)
 def step_request(q, w, covariance, memory, rho, dt, readings, config, references, weights):
     """One REQUEST tick: turn the memory, add this tick's directions, solve.
 
-    ``memory`` is ``[m, n, B, F, U, G, N]`` (see ``REQUEST_MEMORY_SIZE``) and
+    ``memory`` is ``[m, n, B, F, U, G, N, X]`` (see ``REQUEST_MEMORY_SIZE``) and
     is updated in place; all zeros is an empty memory. ``w`` is the rate of the
     previous tick, which turns the memory over ``dt``, and ``N`` is the noise
     of that same rate: the interval is propagated with the rate and the noise
     of the tick that began it, never with the sample arriving at its end. A
-    tick without a gyro reading holds both ``w`` and ``N``, so a held rate
-    keeps the noise of the reading it came from (zero before any reading).
+    missing gyro reading keeps the previous rate and noise (zero before
+    the first reading). ``X`` tracks the correlation with that same sample
+    until a fresh reading replaces it, even across direction updates.
 
     Observability. The body vectors are only as good as the gyro that turned
     them, so they can look independent when the references are not: a gyro
@@ -728,7 +730,7 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     ``G`` has the spectrum of ``F`` but no gyro in it: it is rank 3 exactly
     when the references span two independent directions. The attitude counts
     as resolved only when ``G`` (faded like ``F``) and ``F`` both pass the
-    covariance test of :func:`_information_resolves`; in a consistent history
+    covariance test of :func:`_request_inverse`; in a consistent history
     the two spectra agree, so the extra test removes false solutions only.
     Returns
     ``(q, w, covariance)`` like :func:`step_determination`: the attitude
@@ -743,18 +745,24 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     spread = np.ascontiguousarray(memory[20:29]).reshape(3, 3)
     inertial = np.ascontiguousarray(memory[29:38]).reshape(3, 3)
     rate_noise = np.ascontiguousarray(memory[38:47]).reshape(3, 3)
+    cross = np.ascontiguousarray(memory[47:56]).reshape(3, 3)
     if memory[0] > 0.0 and dt > 0.0:
         turn = _body_turn(-w * dt)
         back = np.ascontiguousarray(turn.T)
         profile = turn @ profile
         information = turn @ information @ back
-        # The gyro error of the step: the white noise of the rate that turned
-        # the memory (the previous tick's), held over dt.
-        noise = turn @ rate_noise @ back * (dt * dt)
-        spread = turn @ spread @ back + information @ noise @ information
+        # Weighted error propagates as turn @ error + gain @ gyro_error.
+        # A held gyro sample is correlated with every earlier use of it.
+        gain = (information @ turn) * dt
+        moved = turn @ cross
+        added = gain @ rate_noise
+        mixed = moved @ gain.T
+        spread = turn @ spread @ back + added @ gain.T + mixed + mixed.T
+        cross = moved + added
     if has_rate:
         w = rate
         rate_noise = _gyro_noise(readings, config)
+        cross = np.zeros((3, 3))
     if n > 0:
         added_weight = 0.0
         added_profile = np.zeros((3, 3))
@@ -771,6 +779,7 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
         profile = (faded * profile + added_profile) / total
         information = rho * information + added_information
         spread = rho * rho * spread + added_information
+        cross = rho * cross
         inertial = rho * inertial + added_inertial
         memory[0] = total
         memory[1] = rho * memory[1] + n
@@ -782,20 +791,15 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     inertial = 0.5 * (inertial + inertial.T)
     memory[29:38] = inertial.ravel()
     memory[38:47] = rate_noise.ravel()
+    memory[47:56] = cross.ravel()
     covariance[0:3, 0:3] = np.nan
     if not memory[0] > 0.0:
         return q, w, covariance
-    inverse, ok = _inverse3(information)
+    inverse, ok = _request_inverse(information, memory[0], memory[1])
     if not ok:
         return q, w, covariance
-    # A singular F can still invert to round-off, with either sign: the
-    # variances must be positive.
-    if not (inverse[0, 0] > 0.0 and inverse[1, 1] > 0.0 and inverse[2, 2] > 0.0):
-        return q, w, covariance
-    scatter = (inverse[0, 0] + inverse[1, 1] + inverse[2, 2]) * memory[1]
-    if not scatter * REQUEST_MIN_INFORMATION <= 1.0:
-        return q, w, covariance
-    if not _information_resolves(inertial, memory[1]):
+    _, ok = _request_inverse(inertial, memory[0], memory[1])
+    if not ok:
         return q, w, covariance
     p_att = inverse @ spread @ inverse
     p_att = 0.5 * (p_att + p_att.T)
@@ -949,30 +953,33 @@ class AttitudeREQUEST(AttitudeEstimator):
     attitude, and the error falls as more ticks come in. A direction fixed
     in inertial space never fixes the rotation about itself.
 
-    Memory (empty at the start, on a reset and when a mode switches to this
-    estimator): ``m`` the faded weight sum, ``n`` the faded number of
-    directions, ``B`` normalized by ``m``, ``F = sum a_i (I - b_i b_i^T)``
-    the attitude information, and ``U`` with ``P = F^-1 U F^-1``. Each tick,
-    with ``dt`` since the last one and ``w`` the previous rate:
+    Memory starts empty on first use, on reset and on a switch to a
+    different estimator instance. It holds the faded weight sum ``m``,
+    faded direction count ``n``, normalized profile ``B``, body and inertial
+    information matrices ``F`` and ``G``, and the covariance ``U`` of the
+    weighted attitude error. It also holds the rate noise covariance ``N``
+    and cross covariance ``X`` between that weighted error and the rate error.
 
-    1. ``Phi = exp(-[w x] dt)`` turns body vectors over the step:
-       ``B <- Phi B``, ``F <- Phi F Phi^T`` and
-       ``U <- Phi U Phi^T + F Q F`` with ``Q = dt^2 Phi C Phi^T`` and ``C``
-       the gyroscope noise covariance (the rate is held over ``dt``, with
-       white noise from tick to tick). This is the paper's
-       ``K <- Phi K Phi^T`` written for ``B``.
-    2. A gyroscope reading sets the rate.
-    3. With this tick's directions, ``dm = sum a_i``,
-       ``dB = sum a_i b_i r_i^T`` and ``H = sum a_i (I - b_i b_i^T)``:
-       ``B <- (rho m B + dB) / (rho m + dm)``, ``m <- rho m + dm``,
-       ``n <- rho n + count``, ``F <- rho F + H`` and
-       ``U <- rho^2 U + H``. Fading happens only on ticks with a direction.
-    4. The attitude is resolved when ``tr(F^-1) n <= 1/25``. Then the
-       attitude is the QUEST solution of ``B`` and the attitude block of the
-       covariance is ``F^-1 U F^-1``, the covariance of the body-frame
-       rotation error ``AttitudeMEKF`` uses. Otherwise the attitude is held
-       and the attitude block is NaN, as for :class:`AttitudeQUEST`. The
-       rate block stays zero.
+    1. Use the previous rate ``w`` to turn the profile and body information
+       with ``Phi = exp(-[w x] dt)``. Set ``B <- Phi B`` and ``F <- Phi F Phi^T``.
+       With ``L = dt F Phi`` and ``Y = Phi X``, propagate
+       ``U <- Phi U Phi^T + L N L^T + Y L^T + L Y^T`` and ``X <- Y + L N``.
+    2. A fresh gyroscope reading sets ``w`` and ``N`` and clears ``X``.
+       If no reading arrives, reuse the same sample and its error. At rest,
+       holding a sample for ``T`` seconds without a new direction adds
+       ``T^2 N`` to the attitude covariance when the sample starts independent.
+    3. With new directions, fade the existing weights by ``rho`` and add
+       the new terms to ``m``, ``n``, ``m B``, ``F`` and ``G``. Each pair adds
+       ``a_i (I - b_i b_i^T)`` to ``F`` and ``a_i (I - r_i r_i^T)`` to ``G``.
+       For the sum ``H`` of the new body terms, set ``U <- rho^2 U + H``
+       and ``X <- rho X``. Ticks without new directions skip this step.
+    4. For each of ``M = F`` and ``M = G``, require positive variances,
+       ``n tr(M^-1) <= 1/25`` and numerical full rank. The rank test uses
+       ``8 eps n tr((M/m)^-1) < 1`` with double-precision machine epsilon,
+       independent of the overall weight scale. The QUEST solution of ``B``
+       then has body-frame attitude covariance ``F^-1 U F^-1``. Otherwise
+       the attitude is held and its covariance block is NaN. The rate block
+       stays zero.
 
     With ``rho = 1`` and a noise-free gyroscope, ``U = F`` and the covariance
     is Shuster and Oh's ``[sum_i sigma_i^-2 (I - b_i b_i^T)]^-1`` over every

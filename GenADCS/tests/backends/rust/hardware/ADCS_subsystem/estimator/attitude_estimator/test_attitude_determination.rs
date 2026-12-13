@@ -427,8 +427,8 @@ fn request_propagation_noise_is_that_of_the_rate_used() {
 
 #[test]
 fn request_missing_previous_gyro_holds_the_rate_and_its_noise() {
-    // Valid at tick 0, missing at ticks 1 and 2: the held rate keeps the noise
-    // of the reading it came from, so the last interval still adds 1e-6.
+    // The old gyro error's share after the y field is diag(0, 1, 1/2).
+    // Reusing it for another second adds 1 + twice that share per axis.
     let run = fixed_run(
         &[[0.0; 3], NAN3, NAN3],
         &[Some(X_FIELD), Some(Y_FIELD), None],
@@ -436,9 +436,10 @@ fn request_missing_previous_gyro_holds_the_rate_and_its_noise() {
     assert_diag_close(&run[1].0, &expected_after_perpendicular_references(), 1e-9);
     let added: [[f64; 3]; 3] =
         std::array::from_fn(|i| std::array::from_fn(|j| run[2].0[i][j] - run[1].0[i][j]));
-    let noise =
-        std::array::from_fn(|i| std::array::from_fn(|j| if i == j { G_STD * G_STD } else { 0.0 }));
-    assert_diag_close(&added, &noise, 1e-6);
+    let noise = std::array::from_fn(|i| {
+        std::array::from_fn(|j| if i == j { [1., 3., 2.][i] * G_STD * G_STD } else { 0. })
+    });
+    assert_diag_close(&added, &noise, 1e-9);
     // No gyro reading ever: no rate noise, no added covariance.
     let none = fixed_run(&[NAN3, NAN3, NAN3], &[Some(X_FIELD), Some(Y_FIELD), None]);
     let s2 = (B_STD / B_FIELD) * (B_STD / B_FIELD);
@@ -447,6 +448,49 @@ fn request_missing_previous_gyro_holds_the_rate_and_its_noise() {
     });
     assert_diag_close(&none[1].0, &bare, 1e-9);
     assert_diag_close(&none[2].0, &bare, 1e-9);
+}
+
+#[test]
+fn request_held_gyro_accumulates_one_error_over_ten_seconds() {
+    for (arrival, factor) in [(NAN3, 100.), ([0.; 3], 10.)] {
+        let mut gyros = [arrival; 12];
+        gyros[..2].fill([0.; 3]);
+        let mut fields = [None; 12];
+        fields[0] = Some(X_FIELD);
+        fields[1] = Some(Y_FIELD);
+        let run = fixed_run(&gyros, &fields);
+        for i in 0..3 {
+            let added = run[11].0[i][i] - run[1].0[i][i];
+            assert!((added - factor * G_STD * G_STD).abs() < 1e-15);
+        }
+    }
+}
+
+#[test]
+fn request_large_weight_cannot_resolve_parallel_references() {
+    let mut cfg = noisy_gyro_magnetometer();
+    for i in 0..3 {
+        cfg.noise_cholesky[1][i][i] = 1e-12;
+    }
+    let field = [2e-5, 1e-5, 2e-5];
+    let mut q = [1., 0., 0., 0.];
+    let mut w = [0.; 3];
+    let mut covariance = [[0.; 6]; 6];
+    let mut memory = [0.; REQUEST_MEMORY_SIZE];
+    for reference in [field, field, Y_FIELD] {
+        let readings = [[0.; 3], reference].concat();
+        step_request(
+            &mut q, &mut w, &mut covariance, &mut memory, 1., 1., &readings, &cfg,
+            reference, [0.; 3], [0.; 3], &[1., 1e6],
+        );
+        for row in &covariance[..3] {
+            if reference == Y_FIELD {
+                assert!(row[..3].iter().all(|x| x.is_finite()));
+            } else {
+                assert!(row[..3].iter().all(|x| x.is_nan()));
+            }
+        }
+    }
 }
 
 #[test]

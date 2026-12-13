@@ -880,10 +880,11 @@ pub fn step_determination(
     }
 }
 
-/// REQUEST memory: ``[m, n, B (9), F (9), U (9), G (9), N (9)]``, matrices
+/// REQUEST memory: ``[m, n, B (9), F (9), U (9), G (9), N (9), X (9)]``, matrices
 /// row-major (``G`` the inertial information, ``N`` the noise of the rate that
-/// turns the memory next; see the Python backend).
-pub const REQUEST_MEMORY_SIZE: usize = 47;
+/// turns the memory next, ``X`` the cross covariance of the weighted attitude
+/// error with the held rate error).
+pub const REQUEST_MEMORY_SIZE: usize = 56;
 /// A REQUEST attitude counts as resolved when ``tr(I^-1) n <= 1 /
 /// REQUEST_MIN_INFORMATION`` for both the body information ``F`` and the
 /// inertial information ``G``; see the Python backend.
@@ -944,9 +945,29 @@ fn gyro_noise(readings: &[f64], config: &SensorConfig) -> [[f64; 3]; 3] {
     covariance
 }
 
+/// Normalize the information by total weight (trace two) to test rank
+/// independently of the weights. The reciprocal inverse trace bounds the
+/// weakest eigenvalue from below.
+fn request_inverse(
+    info: [[f64; 3]; 3],
+    weight: f64,
+    count: f64,
+) -> Option<[[f64; 3]; 3]> {
+    let inverse = inverse3(info.map(|row| row.map(|x| x / weight)))?;
+    let scatter = trace3(inverse) * count;
+    if (0..3).all(|i| inverse[i][i] > 0.0)
+        && scatter * (8.0 * f64::EPSILON) < 1.0
+        && scatter * REQUEST_MIN_INFORMATION <= weight
+    {
+        Some(inverse.map(|row| row.map(|x| x / weight)))
+    } else {
+        None
+    }
+}
+
 /// One REQUEST tick: turn the memory, add this tick's directions, solve.
 ///
-/// See the Python ``step_request``: ``memory`` is ``[m, n, B, F, U, G, N]`` and is
+/// See the Python ``step_request``: ``memory`` is ``[m, n, B, F, U, G, N, X]`` and is
 /// updated in place; without a solution the attitude is held and the attitude
 /// block of ``covariance`` is NaN; the other blocks are untouched.
 #[allow(clippy::too_many_arguments)]
@@ -974,23 +995,31 @@ pub fn step_request(
     let mut spread = load(20);
     let mut inertial = load(29);
     let mut rate_noise = load(38);
+    let mut cross = load(47);
     if memory[0] > 0.0 && dt > 0.0 {
         let turn = body_turn([-w[0] * dt, -w[1] * dt, -w[2] * dt]);
         let back = transpose3(turn);
         profile = mat3_mul(turn, profile);
         information = mat3_mul(mat3_mul(turn, information), back);
-        // The gyro error of the step: the white noise of the rate that turned
-        // the memory (the previous tick's), held over dt.
-        let turned = mat3_mul(mat3_mul(turn, rate_noise), back);
-        let noise: [[f64; 3]; 3] =
-            std::array::from_fn(|r| std::array::from_fn(|c| turned[r][c] * (dt * dt)));
-        let moved = mat3_mul(mat3_mul(turn, spread), back);
-        let added = mat3_mul(mat3_mul(information, noise), information);
-        spread = std::array::from_fn(|r| std::array::from_fn(|c| moved[r][c] + added[r][c]));
+        // Weighted error becomes turn * error + gain * gyro_error.
+        // The same held sample is correlated with every earlier use of it.
+        let gain = mat3_mul(information, turn).map(|row| row.map(|x| x * dt));
+        let moved = mat3_mul(turn, cross);
+        let added = mat3_mul(gain, rate_noise);
+        let mixed = mat3_mul(moved, transpose3(gain));
+        let rotated = mat3_mul(mat3_mul(turn, spread), back);
+        let noise = mat3_mul(added, transpose3(gain));
+        for r in 0..3 {
+            for c in 0..3 {
+                spread[r][c] = rotated[r][c] + noise[r][c] + mixed[r][c] + mixed[c][r];
+                cross[r][c] = moved[r][c] + added[r][c];
+            }
+        }
     }
     if let Some(r) = rate {
         *w = r;
         rate_noise = gyro_noise(readings, config);
+        cross = [[0.0; 3]; 3];
     }
     if !obs.is_empty() {
         let mut added_weight = 0.0;
@@ -1016,6 +1045,7 @@ pub fn step_request(
                 profile[r][c] = (faded * profile[r][c] + added_profile[r][c]) / total;
                 information[r][c] = rho * information[r][c] + added_information[r][c];
                 spread[r][c] = rho * rho * spread[r][c] + added_information[r][c];
+                cross[r][c] *= rho;
                 inertial[r][c] = rho * inertial[r][c] + added_inertial[r][c];
             }
         }
@@ -1029,6 +1059,7 @@ pub fn step_request(
         for c in 0..3 {
             memory[29 + 3 * r + c] = inertial[r][c];
             memory[38 + 3 * r + c] = rate_noise[r][c];
+            memory[47 + 3 * r + c] = cross[r][c];
             memory[2 + 3 * r + c] = profile[r][c];
             memory[11 + 3 * r + c] = information[r][c];
             memory[20 + 3 * r + c] = spread[r][c];
@@ -1042,34 +1073,12 @@ pub fn step_request(
     if !(memory[0] > 0.0) {
         return;
     }
-    let Some(inverse) = inverse3(information) else {
+    // The gyro can turn copies of one direction apart. The inertial
+    // information is never turned and must independently pass both tests.
+    let Some(inverse) = request_inverse(information, memory[0], memory[1]) else {
         return;
     };
-    // A singular F can still invert to round-off, with either sign: the
-    // variances must be positive.
-    if !(inverse[0][0] > 0.0 && inverse[1][1] > 0.0 && inverse[2][2] > 0.0) {
-        return;
-    }
-    let scatter = trace3(inverse) * memory[1];
-    if !(scatter * REQUEST_MIN_INFORMATION <= 1.0) {
-        return;
-    }
-    // The body vectors are only as good as the gyro that turned them, so they
-    // can look independent when the references are not. The inertial
-    // information G is never turned: F = A G A^T for consistent vectors, so G
-    // has the spectrum of F without any gyro in it, and must pass the same
-    // test.
-    let Some(inertial_inverse) = inverse3(inertial) else {
-        return;
-    };
-    if !(inertial_inverse[0][0] > 0.0
-        && inertial_inverse[1][1] > 0.0
-        && inertial_inverse[2][2] > 0.0)
-    {
-        return;
-    }
-    let inertial_scatter = trace3(inertial_inverse) * memory[1];
-    if !(inertial_scatter * REQUEST_MIN_INFORMATION <= 1.0) {
+    if request_inverse(inertial, memory[0], memory[1]).is_none() {
         return;
     }
     let p_att = symmetric3(mat3_mul(mat3_mul(inverse, spread), inverse));
@@ -1096,7 +1105,7 @@ pub fn step_request(
 /// directions of earlier ticks, turned with the gyroscope rate and faded by
 /// ``rho``; see the Python ``AttitudeREQUEST``. ``weights`` holds one weight
 /// per sensor of the ADCS subsystem. ``memory`` is the running state
-/// ``[m, n, B, F, U]`` and starts empty.
+/// ``[m, n, B, F, U, G, N, X]`` and starts empty.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeREQUEST {
     pub base: AttitudeEstimator,

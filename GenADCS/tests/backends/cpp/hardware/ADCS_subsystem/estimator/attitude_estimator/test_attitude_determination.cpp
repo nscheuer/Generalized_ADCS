@@ -327,16 +327,50 @@ int main() {
       CHECK((blocks[1] - expected_p1).norm() < 1e-9 * expected_p1.norm());
       CHECK(((blocks[2] - blocks[1]) - noise).norm() < 1e-6 * noise.norm());
     }
-    // A missing previous gyro holds the rate and its noise (valid at tick 0).
+    // The same sample turns the first field for two ticks and the second
+    // for one. The old error's share is diag(0, 1, 1/2) after the y field.
     run({{zero, x_field}, {no_gyro, y_field}, {no_gyro, no_field}}, blocks,
         quats);
     CHECK((blocks[1] - expected_p1).norm() < 1e-9 * expected_p1.norm());
-    CHECK(((blocks[2] - blocks[1]) - noise).norm() < 1e-6 * noise.norm());
+    const Eigen::Matrix3d correlated =
+        Eigen::Vector3d(1, 3, 2).asDiagonal() * (g_std * g_std);
+    CHECK((blocks[2] - blocks[1] - correlated).norm() < 1e-9 * noise.norm());
+
+    // Ten independent errors add ten variances, one held for 10 s adds 100.
+    for (bool fresh : {false, true}) {
+      std::vector<Tick> coast{{zero, x_field}, {zero, y_field}};
+      coast.insert(coast.end(), 10, Tick{fresh ? zero : no_gyro, no_field});
+      run(coast, blocks, quats);
+      const double factor = fresh ? 10.0 : 100.0;
+      CHECK((blocks.back() - blocks[1] - factor * noise).norm() <
+            1e-9 * noise.norm());
+    }
+
     // No gyro reading ever: no rate noise.
     run({{no_gyro, x_field}, {no_gyro, y_field}, {no_gyro, no_field}}, blocks,
         quats);
     CHECK((blocks[1] - bare_p1).norm() < 1e-9 * bare_p1.norm());
     CHECK((blocks[2] - bare_p1).norm() < 1e-9 * bare_p1.norm());
+
+    // Even a large weight cannot turn one non-aligned field into two.
+    {
+      Sensor precise = mag;
+      precise.sensor_index = 1;
+      precise.noise_cholesky = 1e-12 * Eigen::Matrix3d::Identity();
+      const Eigen::Vector3d field(2e-5, 1e-5, 2e-5);
+      Eigen::Vector4d q(1, 0, 0, 0);
+      Eigen::Vector3d w = zero;
+      Eigen::MatrixXd p = Eigen::MatrixXd::Zero(6, 6);
+      Eigen::VectorXd memory = Eigen::VectorXd::Zero(REQUEST_MEMORY_SIZE);
+      for (const auto &ref : {field, field, y_field}) {
+        Eigen::VectorXd readings(6);
+        readings << zero, ref;
+        step_request(q, w, p, memory, 1.0, 1.0, readings, {gyro, precise},
+                     ref, zero, zero, Eigen::Vector2d(1.0, 1e6));
+        const Eigen::Matrix3d block = p.topLeftCorner<3, 3>();
+        CHECK(ref == y_field ? block.allFinite() : block.array().isNaN().all());
+      }
+    }
 
     // Positive control: a field turning 4e-3 rad per tick resolves, with the
     // first gyro sample 1 sigma off; the error is within a few sigma of the

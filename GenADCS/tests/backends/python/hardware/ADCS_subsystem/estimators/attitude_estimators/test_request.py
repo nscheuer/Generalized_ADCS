@@ -422,14 +422,82 @@ def test_propagation_noise_is_that_of_the_rate_used(arrival: str) -> None:
     assert np.linalg.norm(_log(_rotation(ticks[2][1]) @ _rotation(ticks[1][1]).T)) < 1e-12
 
 
-def test_a_missing_previous_gyro_holds_the_rate_and_its_noise() -> None:
-    # The gyro is valid at tick 0, missing at tick 1 (so the rate and its
-    # noise are held) and missing again at tick 2: both intervals used the
-    # held rate of tick 0, each adds its noise, 1e-6 rad^2 per axis.
-    ticks = _fixed_run([np.zeros(3), NAN3, NAN3], [X_AXIS, Y_AXIS, None])
+@pytest.mark.parametrize("rho", [1.0, 0.4])
+def test_held_gyro_correlation_survives_a_direction_update(rho: float) -> None:
+    # The same gyro error moves the first observation for two seconds and
+    # the second for one. In the attitude solution the first direction's
+    # share is F1^-1 rho F0 = diag(0, 1, rho/(1+rho)). Each axis gains
+    # (1 + share)^2 - share^2 times the gyro variance in the last second.
+    ticks = _fixed_run([np.zeros(3), NAN3, NAN3], [X_AXIS, Y_AXIS, None], rho)
     added = ticks[2][2] - ticks[1][2]
-    np.testing.assert_allclose(added, G_STD**2 * np.eye(3), rtol=1e-6)
-    np.testing.assert_allclose(ticks[1][2], _expected_after_two_perpendicular_references(), rtol=1e-9)
+    expected = G_STD**2 * np.diag([1.0, 3.0, 1.0 + 2.0 * rho / (1.0 + rho)])
+    np.testing.assert_allclose(added, expected, rtol=1e-9)
+
+
+@pytest.mark.parametrize("intervals", [2, 10])
+def test_held_gyro_variance_tracks_elapsed_time(intervals: int) -> None:
+    # Reusing one sample for T seconds gives Var(T e) = T^2 Var(e),
+    # independent of the number of intervening ticks. Independent samples
+    # give Var(sum e_i) = T Var(e) for T steps of one second.
+    config = _config(G_STD, B_STD, css=False)
+    zero = np.zeros(3)
+    for steps, arrival, factor in (
+        (1, NAN3, intervals**2),
+        (intervals, NAN3, intervals**2),
+        (intervals, zero, intervals),
+    ):
+        run = Run()
+        run.step(0.0, np.concatenate([zero, X_AXIS]), config, X_AXIS)
+        run.step(1.0, np.concatenate([zero, Y_AXIS]), config, Y_AXIS)
+        before = run.p[:3, :3].copy()
+        for _ in range(steps):
+            run.step(intervals / steps, np.concatenate([arrival, NAN3]), config, Y_AXIS)
+        expected = factor * G_STD**2 * np.eye(3)
+        np.testing.assert_allclose(run.p[:3, :3] - before, expected, rtol=1e-9)
+
+
+def test_held_gyro_cross_covariance_turns_with_the_body() -> None:
+    # A single anisotropic sample drives two unequal turns. Sum the two
+    # sensitivities to its error before taking the covariance.
+    config = _config(G_STD, B_STD, css=False)
+    std = G_STD * np.array([1.0, 2.0, 3.0])
+    config[4][0, :3, :3] = np.diag(std)
+    noise = np.diag(std**2)
+    run = Run()
+    rate = np.array([0.1, -0.2, 0.3])
+    run.step(0.0, np.concatenate([np.zeros(3), X_AXIS]), config, X_AXIS)
+    run.step(1.0, np.concatenate([rate, Y_AXIS]), config, Y_AXIS)
+    before = run.p[:3, :3].copy()
+    run.step(0.4, np.concatenate([NAN3, NAN3]), config, X_AXIS)
+    run.step(0.7, np.concatenate([np.zeros(3), NAN3]), config, X_AXIS)
+    turn = _rodrigues(-1.1 * rate)
+    sensitivity = 0.4 * turn + 0.7 * _rodrigues(-0.7 * rate)
+    expected = turn @ before @ turn.T + sensitivity @ noise @ sensitivity.T
+    np.testing.assert_allclose(run.p[:3, :3], expected, atol=1e-15, rtol=1e-10)
+    # An independent reading arrived at the end of the second interval.
+    run.step(0.3, np.concatenate([NAN3, NAN3]), config, X_AXIS)
+    np.testing.assert_allclose(run.p[:3, :3], expected + 0.3**2 * noise, atol=1e-15, rtol=1e-10)
+
+
+def test_large_weight_cannot_resolve_parallel_references() -> None:
+    # A non-axis-aligned unit vector gives a nonzero determinant to roundoff.
+    # Scaling its projector, even repeatedly, cannot constrain roll about it.
+    config = _config(G_STD, 1e-12, css=False)
+    run = Run()
+    field = np.array([2e-5, 1e-5, 2e-5])
+    weights = np.array([1.0, 1e6])
+    for i, ref in enumerate((field, field, -field, Y_AXIS)):
+        readings = np.concatenate([np.zeros(3), ref])
+        run.q, run.w, _ = step_request(
+            run.q, run.w, run.p, run.memory, run.rho, float(i > 0),
+            readings, config, _references(ref), weights,
+        )
+        if i < 3:
+            assert np.all(np.isnan(run.p[:3, :3]))
+        else:
+            # A genuine change in field direction resolves the same history.
+            assert run.resolved
+            np.testing.assert_allclose(_rotation(run.q), np.eye(3), atol=1e-10)
 
 
 def test_without_any_gyro_the_propagation_adds_no_noise() -> None:
