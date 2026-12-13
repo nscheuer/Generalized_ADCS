@@ -724,14 +724,12 @@ class CoupledDOP853Propagator:
         last_ref_torque = np.full(3, np.nan, dtype=np.float64)
 
         dt_ctrl = self.dt * sensor_every if sensor_every else 0.0
-        dt_obc = self.dt * obc_every if obc_every else 0.0
         # [loaded estimator table row, ADCS mode of the last switch]: a mode
         # change switches the estimator exactly once.
         est_work = new_estimator_work()
         kind = 0
-        # At t = 0 the estimator of the initial mode starts from its own prior
-        # and takes the first sample; the state machines and the controller
-        # step after it.
+        # init_control_loop_state already stepped the OBC and ADCS at t = 0.
+        # Sample and control in the selected mode without advancing either again.
         mode = int(sm_scalars[2])
         est_idx = (
             adcs_sm_runtime.mode_default_estimator[mode]
@@ -768,39 +766,6 @@ class CoupledDOP853Propagator:
                 estimates,
                 0,
                 cov_start,
-            )
-        if obc_every > 0 or adcs_sm_every > 0:
-            (
-                sm_scalars[1],
-                sm_scalars[2],
-                sm_scalars[3],
-                sm_scalars[4],
-                sm_scalars[5],
-            ) = step_obc_and_sm(
-                y,
-                0.0,
-                state.orbit.julian_date,
-                dt_obc,
-                obc_every > 0,
-                adcs_sm_every > 0,
-                p,
-                sensor_config,
-                adcs_sm_runtime,
-                obc_runtime,
-                obc_work,
-                adcs_work,
-                kind,
-                live.q,
-                int(sm_scalars[1]),
-                int(sm_scalars[2]),
-                int(sm_scalars[3]),
-                int(sm_scalars[4]),
-                int(sm_scalars[5]),
-                rw_enabled,
-                mtq_enabled,
-                base_wheel_max,
-                base_mtq_max,
-                ctrl_rt,
             )
         if ctrl_rt.enabled and sensor_every > 0:
             (
