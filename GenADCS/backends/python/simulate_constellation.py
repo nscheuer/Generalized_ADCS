@@ -12,7 +12,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
+from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 from .config import DynamicsConfig
@@ -45,6 +45,7 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     orbit_tick,
     prepare_orbit_runtime,
 )
+from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.random.philox import validate_seed
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,

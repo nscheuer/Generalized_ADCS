@@ -42,22 +42,6 @@ from .state import State
 __all__ = ["SimulationResult", "simulate"]
 
 
-def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
-    """Indices of the rows that end a whole step ``k`` with ``k % every == 0``.
-
-    ``k = round(t / dt)`` is an integer, so the selection keeps its resolution
-    on long runs. A row ends step ``k`` when its time is ``k * dt`` within the
-    relative ``1e-12`` that decides a ``tf`` remainder step, so only a final
-    row off the step grid is left out.
-    """
-    if not math.isfinite(dt) or dt <= 0.0 or isinstance(every, bool) or every < 1:
-        raise ValueError("dt must be positive and every a positive integer")
-    times_s = np.asarray(times_s, dtype=np.float64)
-    steps = np.rint(times_s / dt).astype(np.int64)
-    whole = np.abs(times_s - steps * dt) <= 1e-12 * np.maximum(1.0, np.abs(times_s))
-    return np.flatnonzero(whole & (steps % every == 0))
-
-
 def _record_orbit_estimates(
     sensor_rows: dict[str, np.ndarray],
     resultsformat: ResultsFormat,
@@ -76,6 +60,22 @@ def _record_orbit_estimates(
             values = np.full((len(ticks), last - first), np.nan)
             values[valid] = estimates[ticks[valid], start + first : start + last]
             sensor_rows[name] = values
+
+
+def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
+    """Indices of the rows that end a whole step ``k`` with ``k % every == 0``.
+
+    ``k = round(t / dt)`` is an integer, so the selection keeps its resolution
+    on long runs. A row ends step ``k`` when its time is ``k * dt`` within the
+    relative ``1e-12`` that decides a ``tf`` remainder step, so only a final
+    row off the step grid is left out.
+    """
+    if not math.isfinite(dt) or dt <= 0.0 or isinstance(every, bool) or every < 1:
+        raise ValueError("dt must be positive and every a positive integer")
+    times_s = np.asarray(times_s, dtype=np.float64)
+    steps = np.rint(times_s / dt).astype(np.int64)
+    whole = np.abs(times_s - steps * dt) <= 1e-12 * np.maximum(1.0, np.abs(times_s))
+    return np.flatnonzero(whole & (steps % every == 0))
 
 
 def simulate(
