@@ -45,12 +45,16 @@ double tai_minus_utc(double utc_jd) {
   return offset;
 }
 
+// Two largest annual terms of TDB - TT in seconds, with the Earth's mean
+// anomaly as argument. Coefficients: G. H. Kaplan, USNO Circular 179 (2005),
+// eq. 2.6 (arXiv:astro-ph/0602086), terms 1 and 3 (arguments g and 2g; 6.2401
+// rad is 357.53 deg). The terms left out reach about 36 microseconds.
 double tdb_minus_tt_seconds(double tt_jd) {
   const double days = tt_jd - kJ2000;
   const double mean_anomaly =
       (357.53 + 0.9856003 * days) * (3.14159265358979323846 / 180.0);
   return 0.001657 * std::sin(mean_anomaly) +
-         0.000022 * std::sin(2.0 * mean_anomaly);
+         0.000014 * std::sin(2.0 * mean_anomaly);
 }
 
 bool leap_year(int year) {

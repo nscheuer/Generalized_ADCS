@@ -75,6 +75,10 @@ Environment models
      - ``WMM``
      - U.S. National Oceanic and Atmospheric Administration (NOAA), National Centers for Environmental Information (NCEI), *World Magnetic Model 2025*; developed with the British Geological Survey (BGS).
      - `NOAA WMM 2025 <https://www.ncei.noaa.gov/products/world-magnetic-model>`__
+   * - TDB − TT periodic terms (time argument of the ephemeris)
+     - ``tt_jd_to_tdb_jd``
+     - G\. H. Kaplan, "The IAU Resolutions on Astronomical Reference Systems, Time Scales, and Earth Rotation Models: Explanation and Implementation," *U.S. Naval Observatory Circular* No. 179 (2005), eq. 2.6. GenADCS keeps the two annual terms, :math:`0.001657 \sin g + 0.000014 \sin 2g` seconds with :math:`g` the Earth's mean anomaly; the terms left out reach about 36 microseconds.
+     - `arXiv:astro-ph/0602086 <https://arxiv.org/abs/astro-ph/0602086>`__
    * - CHAOS-8.7 internal geomagnetic field
      - ``CHAOS8``
      - C\. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet and A. Grayver, "The CHAOS-8 geomagnetic field model," *Earth, Planets and Space*, 78, 21 (2026). Coefficient data: CHAOS-8.7 (CC BY 4.0).
