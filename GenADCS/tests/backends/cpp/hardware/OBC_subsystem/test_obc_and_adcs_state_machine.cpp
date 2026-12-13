@@ -6,6 +6,7 @@
 
 #include <Eigen/Core>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -219,6 +220,68 @@ void test_obc_fdir_triggered_unknown_monitor_raises() {
   CHECK(threw);
 }
 
+void test_angular_rate_threshold() {
+  auto sm = std::make_shared<StateMachine>(
+      "nominal", std::vector<Mode>{Mode("nominal"), Mode("safe_mode")});
+  auto fdir = std::make_shared<FDIR>(std::vector<std::shared_ptr<FDIRMonitor>>{
+      std::make_shared<AngularRateMonitor>(0.125, "rate_mon")});
+  OBCSubsystem obc(sm, fdir);
+  GoalTable gt;
+  const auto rt = prepare_obc(&obc, {}, &gt);
+  const auto mode = [&](const Eigen::Vector3d &rates) {
+    auto work = init_obc_work(rt);
+    const auto sample =
+        step_obc(make_state_vec(rates), 0.0, 2451545.0, 0.5, rt, work);
+    return rt.mode_names.at(static_cast<std::size_t>(std::get<0>(sample)));
+  };
+  CHECK(mode({0, 0, 0.125}) == "nominal");
+  CHECK(mode({0, 0, -std::nextafter(0.125, 1.0)}) == "safe_mode");
+  CHECK(mode({0.08, -0.08, 0.08}) == "safe_mode");
+  CHECK(mode({-0.08, 0.08, 0}) == "nominal");
+}
+
+void test_combined_dispatch_guard() {
+  using Conditions = std::vector<std::shared_ptr<Trigger>>;
+  auto quality =
+      std::make_shared<Or>(Conditions{std::make_shared<ACEBelow>(0.02),
+                                      std::make_shared<CovarianceBelow>(0.2)});
+  auto ready = std::make_shared<And>(
+      Conditions{std::make_shared<After>(2.0), std::make_shared<RateBelow>(0.1),
+                 std::make_shared<WheelBelow>(0.05), quality,
+                 std::make_shared<Not>(std::make_shared<InEclipse>())});
+  auto sm = std::make_shared<StateMachine>(
+      "wait", std::vector<Mode>{Mode("wait"), Mode("observe")},
+      std::vector<Transition>{Transition("wait", "observe", ready)});
+  GoalTable gt;
+  OBCSubsystem obc(sm);
+  const auto rt = prepare_obc(&obc, {}, &gt);
+  const double missing = std::numeric_limits<double>::quiet_NaN();
+  const auto allow = [&](double time, double spin, double momentum, double ace,
+                         double trace, bool eclipse) {
+    Eigen::VectorXd state = make_state_vec({0, 0, spin});
+    if (std::isfinite(momentum)) {
+      state.conservativeResize(14);
+      state[13] = -momentum;
+    }
+    auto work = init_obc_work(rt);
+    const auto step = step_obc_core(state, time, 2451545.0, 0.1, rt, work, ace,
+                                    trace, eclipse);
+    return rt.mode_names.at(static_cast<std::size_t>(std::get<0>(step))) ==
+           "observe";
+  };
+  CHECK(allow(2, 0.05, 0.04, 0.01, 0.1, false));
+  CHECK(!allow(1.9, 0.05, 0.04, 0.01, 0.1, false));
+  CHECK(!allow(2, 0.10, 0.04, 0.01, 0.1, false));
+  CHECK(!allow(2, 0.05, 0.05, 0.01, 0.1, false));
+  CHECK(allow(2, 0.05, 0.0, 0.01, 0.1, false));
+  CHECK(!allow(2, 0.05, missing, 0.01, 0.1, false));
+  CHECK(!allow(2, 0.05, 0.04, 0.01, 0.1, true));
+  CHECK(!allow(2, 0.05, 0.04, 0.02, 0.2, false));
+  CHECK(!allow(2, 0.05, 0.04, missing, missing, false));
+  CHECK(allow(2, 0.05, 0.04, missing, 0.1, false));
+  CHECK(allow(2, 0.05, 0.04, 0.01, missing, false));
+}
+
 } // namespace
 
 static void test_earth_rotation_rate_is_the_nominal_value() {
@@ -230,6 +293,8 @@ static void test_earth_rotation_rate_is_the_nominal_value() {
 
 int main() {
   test_earth_rotation_rate_is_the_nominal_value();
+  test_angular_rate_threshold();
+  test_combined_dispatch_guard();
   test_obc_telecommand_same_step_preserves_adcs_binding_and_goal();
   test_obc_after_and_completion_transitions();
   test_obc_infov_entry_and_exit();
