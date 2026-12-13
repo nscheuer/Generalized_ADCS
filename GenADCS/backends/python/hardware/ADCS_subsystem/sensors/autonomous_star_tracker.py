@@ -45,8 +45,9 @@ class AutonomousStarTracker:
       within that angle of the boresight, including angles beyond 90 degrees.
     - ``min_stars > 0``: unavailable while fewer than ``min_stars`` catalogue
       stars lie within ``star_fov_half_angle`` of the boresight and outside
-      the Earth and Moon discs. ``star_catalogue`` defaults to
-      :meth:`StarCatalogue.default` (30 bright stars) when ``min_stars > 0``.
+      the Earth and Moon discs. With no explicit ``star_catalogue``, a run
+      uses the environment's catalogue, then :meth:`StarCatalogue.default`
+      (30 bright stars). Standalone availability uses the tracker alone.
 
     Bright-body exclusion cones and minimum star counts follow Liebe (2002),
     "Accuracy performance of star trackers - a tutorial", IEEE TAES 38(2).
@@ -109,9 +110,16 @@ class AutonomousStarTracker:
         self.min_stars = int(min_stars)
         self.star_fov_half_angle = float(star_fov_half_angle)
         self.moon_exclusion_half_angle = float(moon_exclusion_half_angle)
-        if star_catalogue is None and self.min_stars > 0:
-            star_catalogue = StarCatalogue.default()
         self.star_catalogue = star_catalogue
+
+    @property
+    def star_catalogue(self) -> StarCatalogue | None:
+        return self._star_catalogue
+
+    @star_catalogue.setter
+    def star_catalogue(self, value: StarCatalogue | None) -> None:
+        self.use_environment_catalogue = value is None and self.min_stars > 0
+        self._star_catalogue = StarCatalogue.default() if self.use_environment_catalogue else value
 
     @property
     def earth_limb_margin(self) -> float:
@@ -200,6 +208,7 @@ class AutonomousStarTracker:
             if in_forward_cone(vector, self.moon_exclusion_half_angle):
                 return False
         if self.min_stars > 0:
+            assert self.star_catalogue is not None
             count = count_visible_stars(
                 self.star_catalogue.directions,
                 sensor_boresight_inertial(attitude, self.orientation, self.misalignment),

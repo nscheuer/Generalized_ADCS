@@ -43,7 +43,8 @@ void AutonomousStarTracker::set_star_gates(
   if (!std::isfinite(moon_angle) || moon_angle < 0.0 || moon_angle > pi) {
     throw std::invalid_argument("moon_exclusion_half_angle must be in [0, pi]");
   }
-  if (!catalogue && stars > 0) {
+  use_environment_catalogue = !catalogue && stars > 0;
+  if (use_environment_catalogue) {
     catalogue = std::make_shared<const omni::environment::StarCatalogue>(
         omni::environment::StarCatalogue::default_catalogue());
   }
