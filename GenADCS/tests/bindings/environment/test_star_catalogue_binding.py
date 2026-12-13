@@ -5,9 +5,8 @@ from importlib import import_module
 import numpy as np
 import pytest
 
-from GenADCS.backends.python.environment import StarCatalogue as PythonStarCatalogue
 from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-    _cpp_sensor_config,
+    from_satellite,
     to_satellite,
 )
 
@@ -82,26 +81,58 @@ def test_tracker_takes_catalogues_from_any_backend(name) -> None:
 
 
 @pytest.mark.parametrize("backend, name", (("C", "cpp"), ("Rust", "rust")))
-def test_saved_configuration_round_trips_the_gates(backend, name) -> None:
-    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import AutonomousStarTracker
-
-    plain = AutonomousStarTracker(np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), np.zeros(3))
-    assert "kwargs" not in _cpp_sensor_config(plain)  # unchanged for existing runs
-    custom = PythonStarCatalogue([[0.0, 0.0, 1.0]], [1.0], [42])
-    for catalogue, expected in ((PythonStarCatalogue.bright_star(4.0), "bright_star"),
-                                (PythonStarCatalogue.default(), "default"), (custom, "arrays")):
-        tracker = AutonomousStarTracker(
-            np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), np.zeros(3), 0.5,
-            min_stars=2, star_fov_half_angle=0.2, star_catalogue=catalogue,
+@pytest.mark.parametrize("kind", ("plain", "default", "bright_star", "custom"))
+def test_saved_configuration_round_trips_the_gates(
+    backend: str, name: str, kind: str
+) -> None:
+    hardware = import_module(f"GenADCS.backends.{name}.hardware")
+    tracker_type = _sensors(name).AutonomousStarTracker
+    catalogue_type = _environment(name).StarCatalogue
+    args = (np.zeros(3), IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), np.zeros(3))
+    catalogue = None
+    source = None
+    if kind == "plain":
+        tracker = tracker_type(*args)
+    else:
+        if kind == "default":
+            catalogue = catalogue_type.default()
+            source = {"kind": "default"}
+        elif kind == "bright_star":
+            catalogue = catalogue_type.bright_star(4.0)
+            source = {"kind": "bright_star", "max_vmag": 4.0}
+        else:
+            catalogue = catalogue_type([[0.0, 0.0, 1.0]], [1.0], [42])
+        tracker = tracker_type(
+            *args,
+            fov_half_angle=0.5,
+            min_stars=2,
+            star_fov_half_angle=0.2,
+            star_catalogue=catalogue,
             moon_exclusion_half_angle=0.3,
         )
-        entry = _cpp_sensor_config(tracker)
-        assert entry["kwargs"]["star_catalogue"]["kind"] == expected
-        geometry = {"mass": 1.0, "inertia": np.eye(3).tolist(), "center_of_mass": [0.0] * 3, "panels": []}
-        config = {"geometry": geometry, "reaction_wheels": [], "magnetorquers": [], "sensors": [entry],
-                  "estimator": None, "state_machine": None}
-        rebuilt = to_satellite(config, backend).adcs.sensors[0]
-        assert isinstance(rebuilt, _sensors(name).AutonomousStarTracker)
-        assert (rebuilt.min_stars, rebuilt.star_fov_half_angle, rebuilt.moon_exclusion_half_angle) == (2, 0.2, 0.3)
-        assert len(rebuilt.star_catalogue) == len(catalogue)
-        np.testing.assert_array_equal(rebuilt.star_catalogue.ids, catalogue.ids)
+
+    satellite = hardware.Satellite(
+        hardware.SatelliteGeometry(1.0, np.eye(3), []),
+        hardware.ADCSSubsystem(sensors=[tracker]),
+    )
+    config = from_satellite(satellite, backend)
+    rebuilt = to_satellite(config, backend).adcs.sensors[0]
+    assert isinstance(rebuilt, tracker_type)
+    assert rebuilt.fov_half_angle == tracker.fov_half_angle
+    if catalogue is None:
+        assert rebuilt.star_catalogue is None
+        assert rebuilt.min_stars == 0
+        assert rebuilt.star_fov_half_angle == pytest.approx(np.deg2rad(10.0))
+        assert rebuilt.moon_exclusion_half_angle == 0.0
+        return
+
+    assert rebuilt.min_stars == 2
+    assert rebuilt.star_fov_half_angle == 0.2
+    assert rebuilt.moon_exclusion_half_angle == 0.3
+    restored = rebuilt.star_catalogue
+    assert restored.source == source
+    assert len(restored) == len(catalogue)
+    np.testing.assert_array_equal(restored.ids, catalogue.ids)
+    if kind == "custom":
+        np.testing.assert_array_equal(restored.directions, catalogue.directions)
+        np.testing.assert_array_equal(restored.vmag, catalogue.vmag)
