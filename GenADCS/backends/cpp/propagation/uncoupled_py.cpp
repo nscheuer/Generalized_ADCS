@@ -36,12 +36,14 @@
 #include "../hardware/ADCS_subsystem/goals/zenith_goal.hpp"
 
 #include <pybind11/eigen.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <cmath>
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <stdexcept>
 
 namespace py = pybind11;
 
@@ -208,6 +210,48 @@ goal_field_model(const std::vector<int> &goal_kinds,
                         "environment.magnetic_field (IGRF14, CHAOS8 or WMM)");
 }
 
+// Gain attribute of a Python controller or feedback object as a 3x3 matrix.
+// A scalar k means k * I, a 3-vector means diag(v), a 3x3 matrix is used as
+// given: the same rule as the Python ``to_gain_matrix`` and the Rust
+// ``gain_input_from_py``. The native constructors then validate the matrix
+// (finite, symmetric, definiteness).
+Eigen::Matrix3d extract_gain_matrix(const py::handle &owner,
+                                    const char *name) {
+  const std::string shape_error =
+      std::string(name) + " must be a scalar, 3-vector, or 3x3 matrix";
+  using GainArray =
+      py::array_t<double, py::array::c_style | py::array::forcecast>;
+  const py::object value = owner.attr(name);
+  GainArray arr = GainArray::ensure(value);
+  if (!arr) {
+    PyErr_Clear();
+    throw std::invalid_argument(shape_error);
+  }
+  Eigen::Matrix3d mat = Eigen::Matrix3d::Zero();
+  if (arr.ndim() == 0) {
+    const double k = *arr.data();
+    for (int i = 0; i < 3; ++i) {
+      mat(i, i) = k;
+    }
+    return mat;
+  }
+  if (arr.ndim() == 1 && arr.shape(0) == 3) {
+    for (int i = 0; i < 3; ++i) {
+      mat(i, i) = arr.at(i);
+    }
+    return mat;
+  }
+  if (arr.ndim() == 2 && arr.shape(0) == 3 && arr.shape(1) == 3) {
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        mat(r, c) = arr.at(r, c);
+      }
+    }
+    return mat;
+  }
+  throw std::invalid_argument(shape_error);
+}
+
 std::shared_ptr<hardware::controllers::Controller>
 extract_controller(const py::handle &obj) {
   namespace c = hardware::controllers;
@@ -225,13 +269,13 @@ extract_controller(const py::handle &obj) {
     return std::make_shared<c::BCross>(obj.attr("gain").cast<double>());
   if (tname == "Lovera")
     return std::make_shared<c::Lovera>(
-        obj.attr("kp").cast<Eigen::Matrix3d>(),
-        obj.attr("kd").cast<Eigen::Matrix3d>(),
+        extract_gain_matrix(obj, "kp"),
+        extract_gain_matrix(obj, "kd"),
         obj.attr("epsilon").cast<double>());
   if (tname == "Wisniewski")
     return std::make_shared<c::Wisniewski>(
-        obj.attr("kp").cast<Eigen::Matrix3d>(),
-        obj.attr("kd").cast<Eigen::Matrix3d>());
+        extract_gain_matrix(obj, "kp"),
+        extract_gain_matrix(obj, "kd"));
   if (tname == "MagSpin") {
     std::optional<double> max_dip;
     if (!obj.attr("max_dipole").is_none()) {
@@ -254,12 +298,12 @@ extract_controller(const py::handle &obj) {
     std::shared_ptr<c::Feedback> fb;
     if (fb_name == "MRPFeedbackLinearized") {
       fb = std::make_shared<c::MRPFeedbackLinearized>(
-          fb_obj.attr("kp").cast<Eigen::Matrix3d>(),
-          fb_obj.attr("kd").cast<Eigen::Matrix3d>());
+          extract_gain_matrix(fb_obj, "kp"),
+          extract_gain_matrix(fb_obj, "kd"));
     } else if (fb_name == "QuaternionPD") {
       fb = std::make_shared<c::QuaternionPD>(
-          fb_obj.attr("kp").cast<Eigen::Matrix3d>(),
-          fb_obj.attr("kd").cast<Eigen::Matrix3d>());
+          extract_gain_matrix(fb_obj, "kp"),
+          extract_gain_matrix(fb_obj, "kd"));
     } else {
       throw py::type_error("unsupported Feedback: " + fb_name);
     }

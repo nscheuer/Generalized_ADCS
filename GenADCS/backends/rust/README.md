@@ -30,7 +30,9 @@ The script builds the state, math helpers and frames, hardware, environment,
 dynamics, configuration, solver, coupled propagator, and simulation extensions.
 Build output is placed in each crate's `target/` directory; the importable
 libraries are copied into their corresponding package directories under
-`GenADCS/backends/rust/`.
+`GenADCS/backends/rust/`, named with the extension suffix of the interpreter
+they were built for (`PYO3_PYTHON`, otherwise the `python` on `PATH`), for
+example `_state.cpython-312-darwin.so`.
 
 After building, run Python from the repository root so the `GenADCS` package
 is importable. For example:
