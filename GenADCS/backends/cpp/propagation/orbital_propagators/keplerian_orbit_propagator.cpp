@@ -1,4 +1,5 @@
 #include "keplerian_orbit_propagator.hpp"
+#include "../../helpers/math/time/time_grid.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -39,7 +40,8 @@ std::pair<std::vector<double>,Eigen::MatrixXd> KeplerianOrbitPropagator::integra
  if(!std::isfinite(tf)||tf<0) throw std::invalid_argument("tf must be finite and nonnegative seconds");
  if(record<1) throw std::invalid_argument("record_every must be a positive integer");
  if(initial.size()<13) throw std::invalid_argument("packed state must contain at least 13 values");
- const int full=static_cast<int>(std::floor(tf/dt_)); double rem=tf-full*dt_; if(rem<=1e-12*std::max(1.0,tf)) rem=0;
+ const auto [whole, rem] = split_duration(tf, dt_);
+ const int full = static_cast<int>(whole);
  const int total=full+(rem>0); std::vector<int> rows{0}; for(int k=record;k<=total;k+=record) rows.push_back(k); if(rows.back()!=total) rows.push_back(total);
  std::vector<double> times; Eigen::MatrixXd output(rows.size(),initial.size()); Eigen::VectorXd y=initial; output.row(0)=y.transpose(); times.push_back(0);
  for(int k=1;k<=total;++k){ Eigen::Vector3d vout; double h=(k==full+1&&rem>0)?rem:dt_; auto r=keplerian_position_velocity_step(y.segment<3>(7),y.segment<3>(10),mu,h,vout); y.segment<3>(7)=r;y.segment<3>(10)=vout;

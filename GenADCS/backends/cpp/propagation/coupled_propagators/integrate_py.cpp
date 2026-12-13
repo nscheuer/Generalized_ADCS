@@ -1,4 +1,5 @@
 #include "integrate.hpp"
+#include "../../helpers/math/time/time_grid.hpp"
 #include "runtime_python.hpp"
 #include "sensor_sampling.hpp"
 #include <cmath>
@@ -25,7 +26,7 @@ py::tuple output(const Trajectory &result) {
 struct ProgressBar {
   py::object bar = py::none();
   std::size_t pending = 0;
-  ProgressBar(bool enabled, double total, const char *description) {
+  ProgressBar(bool enabled, std::size_t total, const char *description) {
     if (enabled) {
       bar = py::module_::import("tqdm").attr("tqdm")(
           py::arg("total") = total, py::arg("desc") = description,
@@ -120,7 +121,7 @@ void bind_integrate(py::module_ &m) {
       [check_interrupted](Vector y, double jd, double dt, double tf, py::object p, bool progress,
          std::size_t every) {
         auto r = runtime_from_python(p);
-        ProgressBar bar(progress, dt > 0 ? std::ceil(tf / dt) : 0,
+        ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0,
                         "Running C++ (native)");
         return output(integrate_rk4(y, jd, dt, tf, r, bar.callback(), every,
                                     {}, check_interrupted));
@@ -134,7 +135,7 @@ void bind_integrate(py::module_ &m) {
          Vector atol, double max_step, double min_step, bool progress,
          std::size_t every) {
         auto r = runtime_from_python(p);
-        ProgressBar bar(progress, dt > 0 ? std::ceil(tf / dt) : 0,
+        ProgressBar bar(progress, dt > 0 ? step_count(tf, dt) : 0,
                         "Running C++ (native)");
         return output(integrate_dop853(y, jd, dt, tf, r, rtol, atol, max_step,
                                        min_step, bar.callback(), every, {},

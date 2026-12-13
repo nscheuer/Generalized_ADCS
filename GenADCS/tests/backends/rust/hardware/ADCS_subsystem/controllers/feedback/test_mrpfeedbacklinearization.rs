@@ -42,3 +42,56 @@ fn test_mrp_feedback_linearized_step_produces_restoring_torque() {
     assert!(tau[1].abs() < 1e-12);
     assert!(tau[2].abs() < 1e-12);
 }
+
+#[test]
+fn test_identity_damping_and_desired_acceleration() {
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let j = [[0.15, 0.0, 0.0], [0.0, 0.15, 0.0], [0.0, 0.0, 0.15]];
+    let kd = [[0.1, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.3]];
+    let u = mrp_feedback_linearized_step(
+        q,
+        [0.1, -0.2, 0.3],
+        q,
+        [-0.1, 0.25, 0.0],
+        [0.05, -0.03, 0.08],
+        [0.0, 0.0, 0.004],
+        &[0.0; 3],
+        &j,
+        &j,
+        &eye,
+        &eye,
+        &kd,
+    );
+    // For spherical inertia the command is J (a_d - Kd (w - w_d)) + feedforward.
+    for (actual, expected) in u.iter().zip([0.0045, 0.009, 0.0025]) {
+        assert!((actual - expected).abs() < 2e-14);
+    }
+}
+
+#[test]
+fn test_short_way_across_shadow_boundary() {
+    let half = 85.0 * PI / 180.0;
+    let s = (half / 2.0).tan();
+    let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let j = [[0.15, 0.0, 0.0], [0.0, 0.15, 0.0], [0.0, 0.0, 0.15]];
+    let kp = [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]];
+    let zero = [0.0; 3];
+    let u = mrp_feedback_linearized_step(
+        [half.cos(), half.sin(), 0.0, 0.0],
+        zero,
+        [half.cos(), -half.sin(), 0.0, 0.0],
+        zero,
+        zero,
+        zero,
+        &zero,
+        &j,
+        &j,
+        &eye,
+        &kp,
+        &eye,
+    );
+    let expected = -0.3 * (1.0 / s - s) / (1.0 + s * s);
+    assert!((u[0] - expected).abs() < 2e-14);
+    assert!(u[1].abs() < 2e-14 && u[2].abs() < 2e-14);
+}

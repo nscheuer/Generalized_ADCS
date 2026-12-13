@@ -380,9 +380,46 @@ void test_coordinate_goals() {
   }
 }
 
+void test_nadir_rate_and_target_geometry() {
+  const auto state = circular_leo_state();
+  const goals::GoalRuntime runtime{};
+  const double n = state[11] / state[7];
+  for (const bool roll : {false, true}) {
+    for (const Eigen::Vector3d &axis :
+         {Eigen::Vector3d(0, 0, -1), Eigen::Vector3d(1, 2, -3)}) {
+      const auto [q, w] =
+          goals::NadirGoal(axis, roll).reference(state, 2451545.0, runtime);
+      CHECK(q && w);
+      const Eigen::Matrix3d dcm = rot::quaternion_to_dcm(*q);
+      CHECK((-dcm.col(0) - axis.normalized()).norm() < 2e-14);
+      CHECK((*w - n * dcm.col(2)).norm() < 2e-15);
+    }
+  }
+  const goals::CoordinateGoal target(0, 90, 1.5);
+  CHECK((target.target_ecef_m() - Eigen::Vector3d(0, 6379637, 0)).norm() <
+        1e-8);
+  const auto [q, w] = goals::CoordinateFMCGoal(0, 90, 1.5, 10)
+                          .reference(state, 2451545.0, runtime);
+  CHECK(q && w && w->allFinite());
+  CHECK(std::abs(rot::quaternion_to_dcm(*q)(2, 0) + 0.1) < 2e-14);
+
+  // A quarter turn about z maps two nonorthogonal, independently scaled
+  // vectors.
+  Eigen::Matrix<double, 2, 3> inertial, body;
+  inertial << 2, -1, 0, 3, 1, 2;
+  body << 1.5, 3, 0, -0.2, 0.6, 0.4;
+  const auto [att, rate] =
+      goals::TwoVectorGoal(inertial, body).reference(state, 2451545.0);
+  CHECK(att && rate && rate->isZero());
+  Eigen::Matrix3d expected;
+  expected << 0, -1, 0, 1, 0, 0, 0, 0, 1;
+  CHECK((rot::quaternion_to_dcm(*att) - expected).norm() < 2e-14);
+}
+
 } // namespace
 
 int main() {
+  test_nadir_rate_and_target_geometry();
   test_validation_helpers();
   test_no_goal();
   test_quaternion_goal();
