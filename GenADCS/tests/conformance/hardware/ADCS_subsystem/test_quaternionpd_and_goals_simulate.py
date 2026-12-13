@@ -313,44 +313,6 @@ def test_single_axis_rate_error_shrinks_by_the_closed_form_factor(
     assert abs(rate[-1, 2] - AXIS_RATE_GOAL) < 1e-6
 
 
-# Python's constellation recorder does not expose goal_rate yet.
-@pytest.mark.parametrize(
-    ("backend", "path"),
-    [(b, s) for b in BACKENDS for s in SOLVERS] + [("C", "constellation"), ("Rust", "constellation")],
-)
-def test_velocity_goal_uses_configured_mu(backend: str, path: str) -> None:
-    # For transverse motion, the velocity direction turns at |a| / |v|.
-    mu, speed = 2.0e14, 6_000.0
-    environment = Environment()
-    environment.planetary_body.gravitational_parameter = mu
-    machine = ADCSStateMachine(
-        initial="track", modes=[ADCSMode("track", goal=VelocityGoal())]
-    )
-    satellite = Satellite(
-        geometry=SatelliteGeometry(mass=6.0, inertia=INERTIA),
-        adcs=ADCSSubsystem(N=1, state_machine=machine),
-    )
-    state = State(
-        attitude=AttitudeState(orientation=IDENTITY, rates=(0.0, 0.0, 0.0)),
-        orbit=OrbitalState.from_cartesian(
-            position=(RADIUS, 0.0, 0.0), velocity=(0.0, speed, 0.0), julian_date=EPOCH_UTC_JD
-        ),
-    )
-    fmt = ResultsFormat(goal_rate=True)
-    if path == "constellation":
-        result = simulate_constellation(
-            [satellite], environment, DynamicsConfig(), [state], _solver("rk4"),
-            backend=backend, resultsformat=fmt,
-        )
-    else:
-        result = simulate(
-            satellite, environment, DynamicsConfig(), state, _solver(path),
-            backend=backend, resultsformat=fmt,
-        )
-    rate = result.satellites["sat_000"].fields["goal_rate"][0]
-    assert np.linalg.norm(rate) == pytest.approx(mu / RADIUS**2 / speed, rel=1e-10)
-
-
 def _target_inertial(times_s: np.ndarray) -> np.ndarray:
     """Target position in GCRS [m] from Skyfield, with UT1 = UTC."""
     api = pytest.importorskip("skyfield.api")
@@ -409,3 +371,41 @@ def test_coordinate_goal_rate_is_the_turn_rate_of_the_goal_frame(
     # The limit is the 1 s central difference used here (and the 2 s one in
     # the model) on a rate that changes over minutes. Worst seen 5.3e-8 rad/s.
     np.testing.assert_allclose(recorded, turn_rate, rtol=0.0, atol=COORDINATE_RATE_TOLERANCE)
+
+
+# Python's constellation recorder does not expose goal_rate yet.
+@pytest.mark.parametrize(
+    ("backend", "path"),
+    [(b, s) for b in BACKENDS for s in SOLVERS] + [("C", "constellation"), ("Rust", "constellation")],
+)
+def test_velocity_goal_uses_configured_mu(backend: str, path: str) -> None:
+    # For transverse motion, the velocity direction turns at |a| / |v|.
+    mu, speed = 2.0e14, 6_000.0
+    environment = Environment()
+    environment.planetary_body.gravitational_parameter = mu
+    machine = ADCSStateMachine(
+        initial="track", modes=[ADCSMode("track", goal=VelocityGoal())]
+    )
+    satellite = Satellite(
+        geometry=SatelliteGeometry(mass=6.0, inertia=INERTIA),
+        adcs=ADCSSubsystem(N=1, state_machine=machine),
+    )
+    state = State(
+        attitude=AttitudeState(orientation=IDENTITY, rates=(0.0, 0.0, 0.0)),
+        orbit=OrbitalState.from_cartesian(
+            position=(RADIUS, 0.0, 0.0), velocity=(0.0, speed, 0.0), julian_date=EPOCH_UTC_JD
+        ),
+    )
+    fmt = ResultsFormat(goal_rate=True)
+    if path == "constellation":
+        result = simulate_constellation(
+            [satellite], environment, DynamicsConfig(), [state], _solver("rk4"),
+            backend=backend, resultsformat=fmt,
+        )
+    else:
+        result = simulate(
+            satellite, environment, DynamicsConfig(), state, _solver(path),
+            backend=backend, resultsformat=fmt,
+        )
+    rate = result.satellites["sat_000"].fields["goal_rate"][0]
+    assert np.linalg.norm(rate) == pytest.approx(mu / RADIUS**2 / speed, rel=1e-10, abs=0.0)
