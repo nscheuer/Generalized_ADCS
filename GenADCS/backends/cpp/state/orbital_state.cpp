@@ -18,17 +18,15 @@ constexpr double kKmToM = 1000.0;
 // Tolerance on the eccentricity (dimensionless) and on |n|/|h| below which an
 // orbit is treated as circular or equatorial (same values as GenADCS 0.2.2).
 constexpr double kSingularTolerance = 1e-12;
-// Wrapped angles within this many radians of 2*pi are snapped to 0.
-constexpr double kWrapSnap = 1e-9;
 constexpr double kTwoPi = 6.28318530717958647692;
 
-// Wrap to [0, 2*pi) and snap values within rounding of 2*pi back to 0.
+// Adding 2*pi to a tiny negative angle can round to the excluded endpoint.
 double wrap_angle(double angle) {
   double wrapped = std::fmod(angle, kTwoPi);
   if (wrapped < 0.0) {
     wrapped += kTwoPi;
   }
-  return (kTwoPi - wrapped < kWrapSnap) ? 0.0 : wrapped;
+  return wrapped == kTwoPi ? 0.0 : wrapped;
 }
 
 void require_mu(double mu) {

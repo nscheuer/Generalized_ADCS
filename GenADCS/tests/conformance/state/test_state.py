@@ -58,5 +58,5 @@ def test_default_internal_and_keplerian_record(state_backend: Any) -> None:
     # Circular equatorial orbit at nu = 0: r = a x, v = sqrt(mu / a) y.
     np.testing.assert_allclose(np.ravel(record["position"]), [7e6, 0, 0], atol=1e-6)
     np.testing.assert_allclose(
-        np.ravel(record["velocity"]), [0, (3.986004418e14 / 7e6) ** 0.5, 0], atol=1e-9
+        np.ravel(record["velocity"]), [0, (3.986004415e14 / 7e6) ** 0.5, 0], rtol=0.0, atol=1e-9
     )

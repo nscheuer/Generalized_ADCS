@@ -44,19 +44,11 @@ impl AttitudeEstimator {
         if !rate.iter().all(|x| x.is_finite()) {
             return Err("rate must be a finite 3-vector");
         }
-        if !covariance.iter().flatten().all(|x| x.is_finite()) || !symmetric6(covariance) {
-            return Err("covariance must be a finite symmetric 6x6 matrix");
+        if !is_psd(&covariance) {
+            return Err("covariance must be finite, symmetric and positive semidefinite");
         }
-        if min_eigenvalue6(covariance) < -1e-12 {
-            return Err("covariance must be positive semidefinite");
-        }
-        if !acceleration_psd.iter().flatten().all(|x| x.is_finite())
-            || !symmetric3(acceleration_psd)
-        {
-            return Err("acceleration_psd must be a finite symmetric 3x3 matrix");
-        }
-        if min_eigenvalue3(acceleration_psd) < -1e-12 {
-            return Err("acceleration_psd must be positive semidefinite");
+        if !is_psd(&acceleration_psd) {
+            return Err("acceleration_psd must be finite, symmetric and positive semidefinite");
         }
         if record
             .iter()
@@ -86,9 +78,6 @@ impl AttitudeEstimator {
 fn norm4(q: [f64; 4]) -> f64 {
     q.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
-fn symmetric6(a: Mat6) -> bool {
-    (0..6).all(|i| (0..6).all(|j| close(a[i][j], a[j][i])))
-}
 pub(crate) fn symmetric3(a: Mat3) -> bool {
     (0..3).all(|i| (0..3).all(|j| close(a[i][j], a[j][i])))
 }
@@ -96,12 +85,49 @@ pub(crate) fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-8 + 1e-5 * b.abs()
 }
 
-pub(crate) fn min_eigenvalue3(a: Mat3) -> f64 {
-    min_eigenvalue(a.iter().map(|r| r.to_vec()).collect())
+// Scale by the standard deviations before testing symmetry and PSD.
+// Constructors have checked the shape. A zero variance forces its row and column to zero.
+pub(crate) fn is_psd<Row: AsRef<[f64]>>(rows: &[Row]) -> bool {
+    let n = rows.len();
+    let tol = 64.0 * n as f64 * f64::EPSILON;
+    let scale: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| row.as_ref()[i].sqrt())
+        .collect();
+    if !scale.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    let mut corr = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let value = rows[i].as_ref()[j];
+            if scale[i] == 0.0 || scale[j] == 0.0 {
+                if value != 0.0 {
+                    return false;
+                }
+            } else {
+                let c = value / scale[i] / scale[j];
+                if !c.is_finite() || c.abs() > 1.0 + tol {
+                    return false;
+                }
+                corr[i][j] = c;
+            }
+        }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            if (corr[i][j] - corr[j][i]).abs() > tol {
+                return false;
+            }
+            let mean = (corr[i][j] + corr[j][i]) * 0.5;
+            corr[i][j] = mean;
+            corr[j][i] = mean;
+        }
+    }
+    min_eigenvalue(corr) >= -tol
 }
-fn min_eigenvalue6(a: Mat6) -> f64 {
-    min_eigenvalue(a.iter().map(|r| r.to_vec()).collect())
-}
+
 pub(crate) fn min_eigenvalue(mut a: Vec<Vec<f64>>) -> f64 {
     let n = a.len();
     for _ in 0..(64 * n * n) {
