@@ -393,7 +393,7 @@ def test_estimator_table_registers_and_flattens():
     assert runtime.quaternions.shape == (4, 4)
     assert runtime.covariances.shape == (4, 6, 6)
     assert runtime.psds.shape == (4, 3, 3)
-    assert runtime.ukf_params.shape == (4, 4)
+    assert runtime.ukf_params.shape == (4, 5)
     np.testing.assert_allclose(runtime.covariances[idx_mekf], np.eye(6) * 1e-4)
     np.testing.assert_allclose(runtime.covariances[idx_quest], np.zeros((6, 6)))
     with pytest.raises(TypeError):

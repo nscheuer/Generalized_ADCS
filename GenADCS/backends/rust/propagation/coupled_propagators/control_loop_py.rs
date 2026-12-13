@@ -488,6 +488,9 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
                     .map_err(PyValueError::new_err)?
                     .with_fine_sensor_underweighting(
                         obj.getattr("fine_sensor_underweighting")?.extract()?,
+                    )
+                    .with_fine_sensor_no_reading_update(
+                        obj.getattr("fine_sensor_no_reading_update")?.extract()?,
                     ),
                 ),
                 "AttitudeBatchedUKF" => ModeEstimator::BatchedUkf(
@@ -509,6 +512,9 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
                     .map_err(PyValueError::new_err)?
                     .with_fine_sensor_underweighting(
                         obj.getattr("fine_sensor_underweighting")?.extract()?,
+                    )
+                    .with_fine_sensor_no_reading_update(
+                        obj.getattr("fine_sensor_no_reading_update")?.extract()?,
                     ),
                 ),
             }

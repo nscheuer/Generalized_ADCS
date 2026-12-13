@@ -759,9 +759,11 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
+        // A mode without an estimator still advances the clock, so the next
+        // estimator predicts over one sensor interval, as in Python.
+        let dt = time - self.previous_time;
+        self.previous_time = time;
         if let Some(est) = self.estimate.as_mut() {
-            let dt = time - self.previous_time;
-            self.previous_time = time;
             match est {
                 EstimateState::Mekf(mekf) => {
                     let values = super::attitude_mekf::step_diagnostics(

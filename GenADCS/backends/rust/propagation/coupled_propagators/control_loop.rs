@@ -212,7 +212,8 @@ fn mode_estimator_to_state(m: &ModeEstimator) -> EstimateState {
                     base, u.alpha, u.beta, u.kappa,
                 )
                 .expect("validated ModeEstimator")
-                .with_fine_sensor_underweighting(u.fine_sensor_underweighting),
+                .with_fine_sensor_underweighting(u.fine_sensor_underweighting)
+                .with_fine_sensor_no_reading_update(u.fine_sensor_no_reading_update),
             )
         }
         ModeEstimator::BatchedUkf(u) => {
@@ -245,7 +246,8 @@ fn mode_estimator_to_state(m: &ModeEstimator) -> EstimateState {
                     base, u.alpha, u.beta, u.kappa,
                 )
                 .expect("validated ModeEstimator")
-                .with_fine_sensor_underweighting(u.fine_sensor_underweighting),
+                .with_fine_sensor_underweighting(u.fine_sensor_underweighting)
+                .with_fine_sensor_no_reading_update(u.fine_sensor_no_reading_update),
             )
         }
     }
