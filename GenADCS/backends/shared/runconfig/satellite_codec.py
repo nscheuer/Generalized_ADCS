@@ -19,7 +19,10 @@ Values that plain JSON cannot hold are tagged: ``{"ndarray": ..., "dtype":
 ..., "shape": ...}``, ``{"tuple": [...]}``, ``{"dict": [[key, value], ...]}``,
 ``{"set": [...]}``, ``{"type": <class name>}`` and ``{"device": [<list>,
 <index>]}`` for a mode table that names a sensor or actuator by the object
-itself. A custom controller or estimator stores its constructor settings
+itself. When several modes share an attitude estimator, the first occurrence
+has an ``estimator_id`` and later ones use ``{"estimator_ref": <id>}``. Equal
+settings alone do not imply shared filter history.
+A custom controller or estimator stores its constructor settings
 except for the kernel. Its entry sets ``requires_reattachment`` so the user
 must supply the callback again before replay.
 
@@ -244,7 +247,7 @@ def _spec(name: str) -> tuple[list[tuple[str, Any]], list[str]]:
 # --------------------------------------------------------------------------
 
 class _Context:
-    """Device lists used to save a mode table key that is a device object."""
+    """Device and estimator references scoped to one satellite."""
 
     def __init__(self, backend: str, allow_custom: bool = False, keep_backends: bool = True) -> None:
         self.backend = backend
@@ -252,6 +255,8 @@ class _Context:
         self.keep_backends = keep_backends
         self.devices: dict[int, list] = {}
         self.objects: dict[tuple[str, int], Any] = {}
+        self.encoded_estimators: list[tuple[Any, dict]] = []
+        self.decoded_estimators: dict[int, tuple[dict, Any]] = {}
 
     def add_devices(self, group: str, devices) -> None:
         for index, device in enumerate(devices or ()):
@@ -273,6 +278,13 @@ def _get(obj, attribute):
 
 _DTYPES = frozenset({"float64", "float32", "int64", "int32", "int16", "int8", "uint64", "uint32",
                      "uint16", "uint8", "bool"})
+
+
+def _is_attitude_estimator(name: str) -> bool:
+    # The native bindings use the same class names as their Python models.
+    cls = resolve("Python", name)
+    base = resolve("Python", "AttitudeEstimator")
+    return cls is not None and base is not None and issubclass(cls, base)
 
 
 def encode_value(value, ctx: _Context):
@@ -308,6 +320,14 @@ def encode_value(value, ctx: _Context):
         return {"type": value.__name__}
     if id(value) in ctx.devices:
         return {"device": list(ctx.devices[id(value)])}
+    if _is_attitude_estimator(type(value).__name__) and _builtin_backend(value) is not None:
+        for index, (original, first) in enumerate(ctx.encoded_estimators):
+            if value is original:
+                first["estimator_id"] = index
+                return {"estimator_ref": index}
+        entry = encode_object(value, ctx)
+        ctx.encoded_estimators.append((value, entry))
+        return entry
     return encode_object(value, ctx)
 
 
@@ -326,6 +346,25 @@ def decode_value(value, ctx: _Context):
         return [decode_value(item, ctx) for item in value]
     if not isinstance(value, dict):
         raise CodecError(f"unexpected value {value!r}")
+    if "estimator_ref" in value:
+        ref = value["estimator_ref"]
+        if len(value) != 1 or type(ref) is not int or ref not in ctx.decoded_estimators:
+            raise CodecError(f"invalid estimator reference {ref!r}")
+        return ctx.decoded_estimators[ref][1]
+    if "estimator_id" in value:
+        index = value["estimator_id"]
+        if (type(index) is not int or index < 0 or value.get("kind") != "builtin"
+                or not isinstance(value.get("name"), str) or not _is_attitude_estimator(value["name"])):
+            raise CodecError(f"invalid estimator id {index!r}")
+        if index in ctx.decoded_estimators:
+            # decode_object reads the same entry for construction and attribute restoration.
+            first, estimator = ctx.decoded_estimators[index]
+            if value is not first:
+                raise CodecError(f"duplicate estimator id {index}")
+            return estimator
+        estimator = decode_object(value, ctx)
+        ctx.decoded_estimators[index] = (value, estimator)
+        return estimator
     if "float64" in value:
         return codecs._read_float(value)
     if "kind" in value:

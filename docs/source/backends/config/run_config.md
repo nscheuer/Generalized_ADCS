@@ -24,6 +24,14 @@ returned by standalone SGP4 stepping also saves any fractional second lost
 to rounding the public date as `sgp4_remainder_s`. Older states with only
 a Julian date start at that date.
 
+When several ADCS modes share one built-in attitude estimator, the satellite
+block saves the instance once and refers to it from the other modes. This
+lets filters that track history by instance keep that history on a mode
+change. Separately constructed estimators stay distinct even if all their
+settings match. Older files remain readable. If a file saved two copies
+without recording the link between them, replay treats them as separate
+estimators.
+
 ## API Reference
 
 ::::{tab-set}

@@ -247,6 +247,50 @@ def test_every_hardware_object_round_trips(api, target) -> None:
         assert satellite_codec._differences(rebuilt, twice, name) == []
 
 
+def test_shared_estimator_identity_round_trips(api) -> None:
+    """Mode changes preserve history only when the estimator is the same instance."""
+    first = _estimator(api, "AttitudeMEKF")
+    second = _estimator(api, "AttitudeMEKF")
+    single = _estimator(api, "AttitudeMEKF")
+    models = [first, second, first, single, second]
+    encoded = satellite_codec.encode_value(models, satellite_codec._Context(api.backend))
+    assert "estimator_id" not in encoded[3]
+    restored = satellite_codec.decode_value(json.loads(json.dumps(encoded)), satellite_codec._Context(api.backend))
+    assert restored[0] is restored[2]
+    assert restored[1] is restored[4]
+    assert len({id(estimator) for estimator in restored}) == 3
+
+
+def test_shared_mode_estimators_survive_satellite_json() -> None:
+    api = load_backend("python")
+    hw = api.hardware
+    if not hasattr(hw.ADCSMode("probe"), "estimator"):
+        pytest.skip("This version of ADCSMode has no per-mode estimator")
+    sat = rich_satellite(api)
+    shared = _estimator(api, "AttitudeMEKF")
+    sat.adcs.state_machine = hw.ADCSStateMachine(initial="detumble", modes=[
+        hw.ADCSMode("detumble", estimator=sat.adcs.estimator),
+        hw.ADCSMode("point", estimator=shared),
+        hw.ADCSMode("safe", estimator=shared),
+    ], timeline=[(1.0, "point"), (2.0, "safe")])
+    restored = satellite_codec.satellite_from_json(satellite_codec.satellite_to_json(sat))
+    detumble, point, safe = restored.adcs.state_machine.modes
+    assert detumble.estimator is restored.adcs.estimator
+    assert point.estimator is safe.estimator
+    assert point.estimator is not detumble.estimator
+    _assert_identical(_run(api, sat), _run(api, restored))
+
+
+def test_invalid_estimator_references_are_rejected() -> None:
+    api = load_backend("python")
+    estimator = _estimator(api, "AttitudeMEKF")
+    first, ref = satellite_codec.encode_value([estimator, estimator], satellite_codec._Context(api.backend))
+    for entries in ([ref], [first, dict(first)], [first, {"estimator_ref": False}],
+                    [dict(first, name="NoController")]):
+        with pytest.raises(CodecError, match="estimator"):
+            satellite_codec.decode_value(entries, satellite_codec._Context(api.backend))
+
+
 def test_tracker_catalogues_round_trip_when_available(api) -> None:
     if not hasattr(api.env, "StarCatalogue"):
         return
