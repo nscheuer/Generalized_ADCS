@@ -17,6 +17,7 @@ from GenADCS.backends.cpp.propagation._separate import fit_tle as _fit_tle
 from GenADCS.backends.cpp.propagation._separate import parse_tle
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import pack_state
 from GenADCS.backends.python.state import OrbitalState, State
+from GenADCS.backends.shared._sgp4_time import advance_epoch, start_epoch
 
 
 def average_bstar(areas, drag_coefficients, mass):
@@ -156,18 +157,21 @@ class SGP4OrbitalPropagator:
         if isinstance(record_every, bool) or not isinstance(record_every, int) or record_every < 1:
             raise ValueError("record_every must be a positive integer")
         self._bind_standalone(state.orbit, dynamics)
+        jd, residual_s = start_epoch(state.orbit)
         times, values = self._native.integrate(
-            pack_state(state, state.internal.wheel_momentum.size),
-            float(state.orbit.julian_date), float(tf), record_every)
+            pack_state(state, state.internal.wheel_momentum.size), jd, float(tf), record_every, residual_s
+        )
         return np.asarray(times, dtype=float), np.asarray(values, dtype=float)
 
     def step(self, state, environment, dynamics):
         _check_standalone_dynamics(dynamics)
         if self._native is None:
             self._bind_standalone(state.orbit, dynamics)
-        y = self._native.step(pack_state(state, state.internal.wheel_momentum.size),
-                              float(state.orbit.julian_date))
-        orbit = OrbitalState.from_cartesian(y[7:10], y[10:13],
-                                            state.orbit.julian_date + self.dt / 86400.0,
-                                            state.orbit.ephemeris)
+        jd, residual_s = start_epoch(state.orbit)
+        y = self._native.step(pack_state(state, state.internal.wheel_momentum.size), jd, residual_s)
+        epoch = advance_epoch(jd, residual_s + self._native.dt)
+        orbit = OrbitalState.from_cartesian(
+            y[7:10], y[10:13], epoch[0], state.orbit.ephemeris
+        )
+        orbit._sgp4_epoch = epoch
         return State(state.attitude, orbit, state.internal)

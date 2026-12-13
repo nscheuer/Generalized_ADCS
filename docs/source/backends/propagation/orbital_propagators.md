@@ -22,12 +22,17 @@ the 12 h and 24 h resonances).
 - **Time.** At each step and RK4 midpoint, SGP4 uses the elapsed seconds $t$
   and the initial UTC Julian date separately,
   $t_\text{since} = (\mathrm{JD}_0 - \mathrm{JD}_\text{epoch})\cdot 1440 + t/60$
-  minutes. `step()` uses the full `dt` for propagation, but the frame rotation
-  and the returned `julian_date` use a single floating-point date. Near modern
-  epochs adjacent dates are about 40 microseconds apart, so a 10-microsecond
-  step can change the position while leaving the date unchanged. For a sequence
-  of samples use `integrate()` or `simulate()` to avoid accumulating date
-  rounding across calls to `step()`.
+  minutes. The frame rotation and the public `julian_date` use a single
+  floating-point date. Near modern epochs, adjacent dates are about
+  40 microseconds apart. A 10-microsecond step can therefore change the
+  position while leaving the displayed date unchanged.
+- **Chaining steps.** `step()` stores the fractional seconds lost to date
+  rounding on the returned orbit. Pass that state directly to the next
+  `step()` or `integrate()` to keep them. For example, 1,000 steps of
+  10 microseconds advance the orbit by 0.01 seconds. Each state carries its
+  own time, so calls on different states can be interleaved. Changing
+  `julian_date` or rebuilding a state from that date alone starts at the
+  supplied date. `integrate()` returns times relative to its input state.
 - **Frame.** SGP4 returns TEME. Position and velocity are rotated to GCRF with
   the package's IAU-76/80 model at TT (`teme_to_gcrf_matrix`). TEME is
   quasi-inertial, so velocity needs no transport term. This agrees with

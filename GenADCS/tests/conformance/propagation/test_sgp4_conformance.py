@@ -187,9 +187,18 @@ def test_sgp4_error_mid_run_raises(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
-@pytest.mark.parametrize("dt, displacement_m", [(1e-5, 0.074658118), (0.1, 746.581094392)])
+@pytest.mark.parametrize(
+    "dt, count, displacement_m",
+    [
+        (1e-5, 1, 0.074658118),
+        (0.1, 1, 746.581094392),
+        (1e-5, 1000, 74.658105533),
+        (0.1, 1000, 746283.222013239),
+        (60.0, 2, 895370.007564661),
+    ],
+)
 def test_standalone_step_keeps_elapsed_seconds(
-    backend: str, dt: float, displacement_m: float
+    backend: str, dt: float, count: int, displacement_m: float
 ) -> None:
     from importlib import import_module
 
@@ -201,15 +210,51 @@ def test_standalone_step_keeps_elapsed_seconds(
         state = RustState.from_python(state)
     env, dynamics = Environment(), DynamicsConfig()
     prop = cls(dt, (LINE1, LINE2))
-    stepped = prop.step(state, env, dynamics).orbit
-    _, rows = prop.integrate(state, env, dynamics, dt)
-    assert stepped.julian_date == EPOCH + dt / 86400.0
-    # TEME displacement from sgp4 2.27 Satrec.sgp4_tsince at 0 and dt/60
-    # minutes. Allow 0.1 mm for rotation of the frame during the step.
+    current = state
+    for _ in range(count):
+        current = prop.step(current, env, dynamics)
+    stepped = current.orbit
+    tf = count * dt
+    _, rows = prop.integrate(state, env, dynamics, tf, record_every=count)
+    assert stepped.julian_date == EPOCH + tf / 86400.0
+    # TEME displacement from sgp4 2.27 Satrec.sgp4_tsince at 0 and tf/60
+    # minutes. Allow for frame rotation, up to 5 mm over the two-minute case.
     distance = np.linalg.norm(stepped.position - rows[0, 7:10])
-    assert distance == pytest.approx(displacement_m, rel=0, abs=1e-4)
+    assert distance == pytest.approx(displacement_m, rel=0, abs=1e-4 if tf < 1 else 5e-3)
     np.testing.assert_allclose(stepped.position, rows[-1, 7:10], rtol=0, atol=1e-6)
     np.testing.assert_allclose(stepped.velocity, rows[-1, 10:13], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("backend", ["python", "cpp", "rust"])
+def test_standalone_step_keeps_each_orbits_epoch(backend: str) -> None:
+    from importlib import import_module
+
+    cls = import_module(f"GenADCS.backends.{backend}.propagation").SGP4OrbitalPropagator
+    first, _ = _setup()
+    other, _ = _setup()
+    other.orbit.julian_date += 0.125
+    if backend == "rust":
+        from GenADCS.backends.rust.state import State as RustState
+
+        first, other = RustState.from_python(first), RustState.from_python(other)
+    env, dynamics = Environment(), DynamicsConfig()
+    dt = 1e-5
+    prop = cls(dt, (LINE1, LINE2))
+    a = prop.step(first, env, dynamics)
+    b = prop.step(other, env, dynamics)
+    a2 = prop.step(a, env, dynamics)
+    b2 = prop.step(b, env, dynamics)
+    # Each pair of steps still fits inside the rounding interval of its date.
+    for start, one, two in [(first, a, a2), (other, b, b2)]:
+        _, reference = prop.integrate(start, env, dynamics, 2 * dt)
+        np.testing.assert_allclose(two.orbit.position, reference[-1, 7:10], rtol=0, atol=1e-6)
+        times, resumed = prop.integrate(one, env, dynamics, dt)
+        np.testing.assert_array_equal(times, [0.0, dt])
+        np.testing.assert_allclose(resumed[:, 7:13], reference[1:, 7:13], rtol=0, atol=1e-6)
+    # Replacing the public date must discard the old date's remainder.
+    a.orbit.julian_date = other.orbit.julian_date
+    restarted = prop.step(a, env, dynamics)
+    np.testing.assert_allclose(restarted.orbit.position, b.orbit.position, rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("backend", ["python", "cpp", "rust"])

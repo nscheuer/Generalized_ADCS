@@ -31,14 +31,14 @@ void bind_sgp4_orbit_propagator(py::module_ &m) {
         return self.record().elements.epoch_jd;
       })
       .def("step", &SGP4OrbitPropagator::step, py::arg("state"),
-           py::arg("julian_date"))
+           py::arg("julian_date"), py::arg("residual_s") = 0.0)
       .def("integrate",
            [](const SGP4OrbitPropagator &self, const Eigen::VectorXd &state,
-              double julian_date, double tf, int record_every) {
-             return self.integrate(state, julian_date, tf, record_every);
+              double julian_date, double tf, int record_every, double residual_s) {
+             return self.integrate(state, julian_date, tf, record_every, {}, residual_s);
            },
            py::arg("state"), py::arg("julian_date"), py::arg("tf"),
-           py::arg("record_every") = 1);
+           py::arg("record_every") = 1, py::arg("residual_s") = 0.0);
   m.def("sgp4_tle_teme",
         [](const std::string &line1, const std::string &line2, double tsince,
            bool verify_checksum) {

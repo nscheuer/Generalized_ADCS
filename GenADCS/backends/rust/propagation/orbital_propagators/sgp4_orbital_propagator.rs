@@ -1052,8 +1052,21 @@ fn split_duration(tf: f64, dt: f64) -> (usize, f64) {
 
 /// Evaluate SGP4 at every step; row 0 is SGP4 at `jd`. Returns times and rows.
 pub fn integrate_sgp4_native(
+    y: Vec<f64>,
+    jd: f64,
+    dt: f64,
+    tf: f64,
+    record_every: usize,
+    rec: &Sgp4Record,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
+    integrate_sgp4_from_epoch(y, jd, 0.0, dt, tf, record_every, rec)
+}
+
+/// Row 0 uses jd plus residual_s. Elapsed times start at zero.
+pub(crate) fn integrate_sgp4_from_epoch(
     mut y: Vec<f64>,
     jd: f64,
+    residual_s: f64,
     dt: f64,
     tf: f64,
     record_every: usize,
@@ -1065,14 +1078,14 @@ pub fn integrate_sgp4_native(
     check_sgp4(rec.init_error)?;
     let (full, rem) = split_duration(tf, dt);
     let total = full + usize::from(rem > 0.0);
-    let (r, v) = sgp4_orbit_at(rec, jd, 0.0)?;
+    let (r, v) = sgp4_orbit_at(rec, jd, residual_s)?;
     y[7..10].copy_from_slice(&r);
     y[10..13].copy_from_slice(&v);
     let mut times = vec![0.0];
     let mut states = vec![y.clone()];
     for completed in 1..=total {
         let elapsed = if completed == total { tf } else { completed as f64 * dt };
-        let (r, v) = sgp4_orbit_at(rec, jd, elapsed)?;
+        let (r, v) = sgp4_orbit_at(rec, jd, residual_s + elapsed)?;
         y[7..10].copy_from_slice(&r);
         y[10..13].copy_from_slice(&v);
         if completed % record_every == 0 || completed == total {

@@ -791,14 +791,15 @@ SGP4OrbitPropagator::SGP4OrbitPropagator(double dt, Sgp4Record record)
 }
 
 Eigen::VectorXd SGP4OrbitPropagator::step(const Eigen::VectorXd &state,
-                                          double julian_date) const {
+                                          double julian_date, double residual_s) const {
   if (state.size() < 13)
     throw std::invalid_argument("packed state must contain at least 13 values");
   Eigen::VectorXd out = state;
   Eigen::Vector3d r, v;
   const double offset = (julian_date - record_.elements.epoch_jd) * 1440.0;
-  throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + dt_ / 60.0,
-                                       julian_date + dt_ / 86400.0, r, v));
+  const double elapsed = residual_s + dt_;
+  throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + elapsed / 60.0,
+                                       julian_date + elapsed / 86400.0, r, v));
   out.segment<3>(7) = r;
   out.segment<3>(10) = v;
   return out;
@@ -807,7 +808,8 @@ Eigen::VectorXd SGP4OrbitPropagator::step(const Eigen::VectorXd &state,
 std::pair<std::vector<double>, Eigen::MatrixXd>
 SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_date,
                                double tf, int record_every,
-                               const std::function<void(std::size_t)> &progress) const {
+                               const std::function<void(std::size_t)> &progress,
+                               double residual_s) const {
   if (!std::isfinite(tf) || tf < 0)
     throw std::invalid_argument("tf must be finite and nonnegative seconds");
   if (record_every < 1)
@@ -820,7 +822,8 @@ SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_dat
   const double offset = (julian_date - record_.elements.epoch_jd) * 1440.0;
   Eigen::VectorXd y = initial;
   Eigen::Vector3d r, v;
-  throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset, julian_date, r, v));
+  throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + residual_s / 60.0,
+                                       julian_date, r, v));
   y.segment<3>(7) = r;
   y.segment<3>(10) = v;
   std::vector<double> times;
@@ -831,8 +834,9 @@ SGP4OrbitPropagator::integrate(const Eigen::VectorXd &initial, double julian_dat
   for (std::size_t step = 0; step < total; ++step) {
     const std::size_t completed = step + 1;
     const double elapsed = completed == total ? tf : static_cast<double>(completed) * dt_;
-    throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + elapsed / 60.0,
-                                         julian_date + elapsed / 86400.0, r, v));
+    const double t = residual_s + elapsed;
+    throw_if_sgp4_error(sgp4_gcrf_tsince(record_, offset + t / 60.0,
+                                         julian_date + t / 86400.0, r, v));
     y.segment<3>(7) = r;
     y.segment<3>(10) = v;
     if (completed % stride == 0 || completed == total) {

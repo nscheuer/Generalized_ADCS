@@ -19,6 +19,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
     pack_state,
 )
 from GenADCS.backends.python.state import OrbitalState, State
+from GenADCS.backends.shared._sgp4_time import advance_epoch, start_epoch
 
 from ._sgp4_kernel import (
     EPOCH_JD,
@@ -41,6 +42,7 @@ def _integrate_sgp4(
     y: np.ndarray,
     record: np.ndarray,
     initial_jd: float,
+    residual_s: float,
     dt: float,
     tf: float,
     total_steps: int,
@@ -50,7 +52,7 @@ def _integrate_sgp4(
     """Evaluate SGP4 at every step inside one Numba call; return an error code."""
     offset_min = (initial_jd - record[EPOCH_JD]) * 1440.0
     for completed in range(1, total_steps + 1):
-        elapsed = tf if completed == total_steps else completed * dt
+        elapsed = residual_s + (tf if completed == total_steps else completed * dt)
         err, position, velocity = sgp4_gcrf_tsince(
             record, offset_min + elapsed / 60.0, initial_jd + elapsed / 86400.0
         )
@@ -96,9 +98,10 @@ def _check_standalone_dynamics(dynamics: DynamicsConfig) -> bool:
 class SGP4OrbitalPropagator:
     r"""SGP4/SDP4 orbital propagator from a two-line element set (TLE).
 
-    For a sequence of samples use ``integrate`` or ``simulate`` to keep
-    elapsed seconds separate from the initial Julian date. Chaining ``step``
-    calls accumulates rounding in the returned Julian dates.
+    Each ``step`` carries the Julian date's rounding error on the returned
+    orbit. Pass that state directly to the next ``step`` or ``integrate``
+    to retain sub-tick precision. Rebuilding from ``julian_date`` alone
+    starts at the rounded epoch.
 
     Positions and velocities are GCRF metres and
     metres per second; SGP4's TEME output is rotated with the package's
@@ -255,8 +258,8 @@ class SGP4OrbitalPropagator:
             raise ValueError("record_every must be a positive integer")
         record = self._bind_standalone(state.orbit, dynamics)
         y = pack_state(state, state.internal.wheel_momentum.size)
-        jd = state.orbit.julian_date
-        self._overwrite_orbit(y, record, jd)
+        jd, residual_s = start_epoch(state.orbit)
+        self._overwrite_orbit(y, record, jd, residual_s)
         full_steps, remainder = split_duration(tf, self.dt)
         total_steps = full_steps + int(remainder > 0.0)
         sampled_steps = np.arange(0, total_steps + 1, record_every, dtype=np.int64)
@@ -269,17 +272,18 @@ class SGP4OrbitalPropagator:
         output[0] = y
         if total_steps:
             code = _integrate_sgp4(
-                y, record, jd, self.dt, tf, total_steps, record_every, output
+                y, record, jd, residual_s, self.dt, tf, total_steps, record_every, output
             )
             if code:
                 raise ValueError(error_message(code))
         return elapsed, output
 
     @staticmethod
-    def _overwrite_orbit(y: np.ndarray, record: np.ndarray, jd: float) -> None:
-        code, position, velocity = sgp4_gcrf_tsince(
-            record, (jd - record[EPOCH_JD]) * 1440.0, jd
-        )
+    def _overwrite_orbit(
+        y: np.ndarray, record: np.ndarray, jd: float, residual_s: float
+    ) -> None:
+        offset = (jd - record[EPOCH_JD]) * 1440.0
+        code, position, velocity = sgp4_gcrf_tsince(record, offset + residual_s / 60.0, jd)
         if code:
             raise ValueError(error_message(code))
         y[7:10] = position
@@ -298,15 +302,17 @@ class SGP4OrbitalPropagator:
             self._bind_standalone(state.orbit, dynamics)
         record = self._record
         assert record is not None
-        initial_jd = state.orbit.julian_date
-        jd = initial_jd + self.dt / 86400.0
+        initial_jd, residual_s = start_epoch(state.orbit)
+        elapsed = residual_s + self.dt
+        epoch = advance_epoch(initial_jd, elapsed)
         offset = (initial_jd - record[EPOCH_JD]) * 1440.0
         code, position, velocity = sgp4_gcrf_tsince(
-            record, offset + self.dt / 60.0, jd
+            record, offset + elapsed / 60.0, epoch[0]
         )
         if code:
             raise ValueError(error_message(code))
-        orbit = OrbitalState.from_cartesian(position, velocity, jd, state.orbit.ephemeris)
+        orbit = OrbitalState.from_cartesian(position, velocity, epoch[0], state.orbit.ephemeris)
+        orbit._sgp4_epoch = epoch
         return State(state.attitude, orbit, state.internal)
 
 

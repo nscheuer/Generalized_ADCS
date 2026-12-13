@@ -336,6 +336,16 @@ void test_errors_and_propagator() {
   y[0] = 1.0;
   const auto [times, rows] = p.integrate(y, leo.elements.epoch_jd, 86400.0, 1440);
   CHECK(times.size() == 2 && times.back() == 86400.0);
+  // Two 10 us steps fit within one Julian-date tick. Distances from
+  // Satrec.sgp4_tsince (sgp4 2.27) at 10 and 20 us for 28057.
+  const prop::SGP4OrbitPropagator fine(1e-5, leo);
+  const auto step = fine.step(y, leo.elements.epoch_jd, 1e-5);
+  const auto resumed = fine.integrate(y, leo.elements.epoch_jd, 1e-5, 1, {}, 1e-5);
+  const Eigen::Vector3d start = rows.row(0).segment<3>(7).transpose();
+  CHECK(std::abs((step.segment<3>(7) - start).norm() - 0.149316217) < 1e-6);
+  CHECK(std::abs((resumed.second.row(0).segment<3>(7).transpose() - start).norm()
+                 - 0.074658118) < 1e-6);
+  CHECK((resumed.second.row(1).transpose() - step).norm() < 1e-6);
   Eigen::Vector3d r, v;
   prop::sgp4_gcrf_tsince(leo, 1440.0, leo.elements.epoch_jd + 1.0, r, v);
   CHECK((rows.row(1).segment<3>(7).transpose() - r).norm() < 1e-3);

@@ -105,12 +105,14 @@ public:
   double dt() const noexcept { return dt_; }
   const Sgp4Record &record() const noexcept { return record_; }
   /// Orbit of @p state one step after UTC Julian date @p julian_date.
-  Eigen::VectorXd step(const Eigen::VectorXd &state, double julian_date) const;
-  /// Elapsed times and packed rows; row 0 is SGP4 at @p julian_date.
+  Eigen::VectorXd step(const Eigen::VectorXd &state, double julian_date,
+                       double residual_s = 0.0) const;
+  /// Row 0 uses julian_date plus residual_s. Elapsed times start at zero.
   std::pair<std::vector<double>, Eigen::MatrixXd>
   integrate(const Eigen::VectorXd &state, double julian_date, double tf,
             int record_every = 1,
-            const std::function<void(std::size_t)> &progress = {}) const;
+            const std::function<void(std::size_t)> &progress = {},
+            double residual_s = 0.0) const;
 
 private:
   double dt_;

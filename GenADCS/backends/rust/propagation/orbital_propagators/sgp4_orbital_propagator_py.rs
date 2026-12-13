@@ -3,7 +3,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::sgp4_orbital_propagator::{
-    check_sgp4, integrate_sgp4_native, sgp4_gcrf, sgp4_orbit_at, sgp4_teme, Sgp4Record,
+    check_sgp4, integrate_sgp4_from_epoch, integrate_sgp4_native, sgp4_gcrf, sgp4_orbit_at,
+    sgp4_teme, Sgp4Record,
 };
 use super::tle;
 
@@ -51,17 +52,20 @@ impl Sgp4OrbitPropagatorPy {
     fn epoch_jd(&self) -> f64 {
         self.record.elements.epoch_jd
     }
-    fn step(&self, y: Vec<f64>, julian_date: f64) -> PyResult<Vec<f64>> {
+    #[pyo3(signature=(y, julian_date, residual_s=0.0))]
+    fn step(&self, y: Vec<f64>, julian_date: f64, residual_s: f64) -> PyResult<Vec<f64>> {
         if y.len() < 13 {
             return Err(PyValueError::new_err("packed state must contain at least 13 values"));
         }
-        let (r, v) = sgp4_orbit_at(&self.record, julian_date, self.dt).map_err(value_error)?;
+        let (r, v) = sgp4_orbit_at(&self.record, julian_date, residual_s + self.dt)
+            .map_err(value_error)?;
         let mut out = y;
         out[7..10].copy_from_slice(&r);
         out[10..13].copy_from_slice(&v);
         Ok(out)
     }
-    #[pyo3(signature=(y, julian_date, tf, record_every=1))]
+    #[pyo3(signature=(y, julian_date, tf, record_every=1, residual_s=0.0))]
+    #[allow(clippy::too_many_arguments)]
     fn integrate(
         &self,
         py: Python<'_>,
@@ -69,11 +73,18 @@ impl Sgp4OrbitPropagatorPy {
         julian_date: f64,
         tf: f64,
         record_every: usize,
+        residual_s: f64,
     ) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
         let record = self.record.clone();
         let dt = self.dt;
-        py.allow_threads(move || integrate_sgp4_native(y, julian_date, dt, tf, record_every, &record))
-            .map_err(value_error)
+        py.allow_threads(move || {
+            if residual_s == 0.0 {
+                integrate_sgp4_native(y, julian_date, dt, tf, record_every, &record)
+            } else {
+                integrate_sgp4_from_epoch(y, julian_date, residual_s, dt, tf, record_every, &record)
+            }
+        })
+        .map_err(value_error)
     }
 }
 

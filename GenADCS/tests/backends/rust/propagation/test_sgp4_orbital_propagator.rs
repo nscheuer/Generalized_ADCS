@@ -8,7 +8,8 @@
 use std::f64::consts::PI;
 
 use crate::orbital_propagators::sgp4_orbital_propagator::{
-    integrate_sgp4_native, sgp4_gcrf, sgp4_gcrf_tsince, sgp4_init, sgp4_teme,
+    integrate_sgp4_from_epoch, integrate_sgp4_native, sgp4_gcrf, sgp4_gcrf_tsince,
+    sgp4_init, sgp4_teme,
 };
 use crate::orbital_propagators::tle::{
     average_bstar, fit_tle, format_tle, parse_tle, tle_bstar_field, tle_checksum, tle_record,
@@ -512,11 +513,19 @@ fn errors_and_absolute_time_integration() {
     assert!(error.starts_with("SGP4 error 3"));
     // A 60 s grid lands on the 28057 reference row at tsince 1440 min.
     let leo = tle_record(TEME[21].line1, TEME[21].line2, true).unwrap();
-    let (times, rows) = integrate_sgp4_native(y, leo.elements.epoch_jd, 60.0, 86400.0, 1440, &leo).unwrap();
+    let jd = leo.elements.epoch_jd;
+    let (times, rows) = integrate_sgp4_native(y.clone(), jd, 60.0, 86400.0, 1440, &leo).unwrap();
     assert_eq!(times.len(), 2);
     assert_eq!(times[1], 86400.0);
     let (_, r, _) = sgp4_gcrf_tsince(&leo, 1440.0, leo.elements.epoch_jd + 1.0).unwrap();
     assert!(norm(diff([rows[1][7], rows[1][8], rows[1][9]], r)) < 1e-3);
+    // Satrec.sgp4_tsince (sgp4 2.27) displacements at 10 and 20 us for 28057.
+    let start = [rows[0][7], rows[0][8], rows[0][9]];
+    let (times, resumed) = integrate_sgp4_from_epoch(y, jd, 1e-5, 1e-5, 1e-5, 1, &leo).unwrap();
+    assert_eq!(times, [0.0, 1e-5]);
+    for (row, expected) in resumed.iter().zip([0.074658118, 0.149316217]) {
+        assert!((norm(diff([row[7], row[8], row[9]], start)) - expected).abs() < 1e-6);
+    }
 }
 
 fn torque_free_runtime() -> crate::Runtime {

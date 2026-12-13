@@ -45,6 +45,11 @@ class OrbitalState:
         default=None, init=False, repr=False, compare=False
     )
 
+    # Standalone SGP4 keeps the public Julian date and its rounding error (s).
+    _sgp4_epoch: tuple[float, float] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
     def __post_init__(self) -> None:
         self.julian_date = float(self.julian_date)
         if not np.isfinite(self.julian_date):
