@@ -97,7 +97,8 @@ def box_geometry(
     """
     if inertia is None:
         inertia = box_inertia(mass, dimensions)
-    inertia = np.asarray(inertia, dtype=float)
+    # A preset can be perturbed in place without changing other spacecraft.
+    inertia = np.array(inertia, dtype=float, copy=True)
     if inertia.shape != (3, 3):
         raise ValueError("inertia must be a 3x3 matrix")
     com = np.asarray(center_of_mass, dtype=float)

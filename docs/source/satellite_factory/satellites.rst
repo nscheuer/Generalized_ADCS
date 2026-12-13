@@ -6,8 +6,16 @@ Each preset returns a
 ``Satellite``, its disturbance torques (gravity gradient, drag and solar
 radiation pressure, plus MOVE-II's residual dipole) and its payload boresight.
 Pass ``preset.dynamics()`` as the ``DynamicsConfig``. Presets with random
-default sensor biases take ``rng`` (a seed or ``numpy.random.Generator``);
-``estimated=True`` turns on ``estimate_bias`` for every sensor.
+default sensor biases take ``rng`` (a seed or ``numpy.random.Generator``).
+Each preset owns its inertia tensor, so changing one spacecraft's inertia
+leaves other spacecraft and future presets unchanged.
+
+``estimated=True`` enables bias estimation for sensors with bias states in
+the augmented attitude filters. For BRITE-Austria this adds 12 states, three
+each for the gyro and magnetometer and one for each of six Sun sensors.
+The star tracker still reports noisy attitude measurements and has no bias
+state. On the BeaverCube 2 variants, ``include_biases=False`` disables bias
+estimation even with ``estimated=True``.
 
 .. code-block:: python
 

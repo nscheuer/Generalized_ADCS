@@ -38,7 +38,6 @@ def _tracker(
     boresight: ArrayLike,
     noise: ArrayLike,
     sun_exclusion: float,
-    estimate_bias: bool = False,
 ) -> AutonomousStarTracker:
     return AutonomousStarTracker(
         np.zeros(3),
@@ -48,7 +47,6 @@ def _tracker(
         np.asarray(noise, dtype=float),
         np.zeros(3),
         fov_half_angle=sun_exclusion,
-        estimate_bias=estimate_bias,
     )
 
 
@@ -72,14 +70,18 @@ def create_aeroastro_mst(
     tracker-frame covariance [rad^2]; it takes the place of 0.2.2's
     ``anisotropic_noise``. ``bias`` keeps its 0.2.2 position but must be
     ``None``, because 3.0's :class:`AutonomousStarTracker` applies no bias.
+    Its measurement noise is independent of bias estimation. The augmented
+    filters have no tracker bias states, so ``estimate_bias`` must be false.
     """
     if bias is not None:
         raise ValueError(
             "create_aeroastro_mst: AutonomousStarTracker applies no bias; pass bias=None"
         )
+    if estimate_bias:
+        raise ValueError("AutonomousStarTracker has no bias states. Set estimate_bias=False.")
     if noise is None:
         noise = _anisotropic(10.0, 50.0)
-    return _tracker(boresight, noise, np.deg2rad(30.0), estimate_bias)
+    return _tracker(boresight, noise, np.deg2rad(30.0))
 
 
 def create_bct_nst(boresight: ArrayLike = np.array([0.0, 0.0, 1.0])) -> AutonomousStarTracker:

@@ -316,6 +316,8 @@ def test_star_tracker_positional_calls_keep_022_meaning() -> None:
     np.testing.assert_allclose(mst.noise, cov)
     with pytest.raises(ValueError, match="no bias"):
         sensors.create_aeroastro_mst(b, np.zeros(3))
+    with pytest.raises(ValueError, match="no bias states"):
+        sensors.create_aeroastro_mst(estimate_bias=True)
 
 
 def test_satellite_factory_import_path() -> None:

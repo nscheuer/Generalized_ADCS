@@ -18,6 +18,11 @@ from GenADCS.backends.python.dynamics import (
     StaticGravityGradientModel,
     StaticResidualDipoleModel,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator import (
+    AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
     CoarseSunSensor,
@@ -153,7 +158,44 @@ def test_estimated_flag_sets_estimate_bias(name: str) -> None:
     plain = getattr(satellite_factory, name)()
     estimated = getattr(satellite_factory, name)(estimated=True)
     assert not any(s.estimate_bias for s in plain.satellite.adcs.sensors)
-    assert all(s.estimate_bias for s in estimated.satellite.adcs.sensors)
+    assert [type(s) for s in estimated.satellite.adcs.sensors] == [
+        type(s) for s in plain.satellite.adcs.sensors
+    ]
+    for sensor in estimated.satellite.adcs.sensors:
+        assert sensor.estimate_bias == (not isinstance(sensor, AutonomousStarTracker))
+
+
+@pytest.mark.parametrize("filter_type", [AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF])
+def test_brite_estimates_biases_and_keeps_tracker(filter_type: type) -> None:
+    satellite = satellite_factory.create_brite_austria(estimated=True).satellite
+    sensors = satellite.adcs.sensors
+    tracker = next(s for s in sensors if isinstance(s, AutonomousStarTracker))
+    arcsec = np.pi / (180.0 * 3600.0)
+    np.testing.assert_allclose(tracker.noise, np.diag([10.0, 10.0, 50.0]) ** 2 * arcsec**2)
+    # Six attitude/rate states, three gyro and three magnetometer biases,
+    # and one bias for each of six photodiodes. The tracker has no bias.
+    estimator = filter_type(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(18), 1e-6)
+    state, _, _, bias_map, _ = estimator.build_augmented_config(sensors, satellite.geometry.inertia)
+    assert state.shape == (12,)
+    np.testing.assert_array_equal(bias_map[sensors.index(tracker)], [-1, -1])
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("create_beavercube1_cubesat", "create_beavercube2_cubesat"),
+        ("create_beavercube2_cubesat", "create_3_3_beavercube2_cubesat"),
+        ("create_rax1_cubesat", "create_rax2_cubesat"),
+    ],
+)
+def test_preset_inertias_are_independent(first: str, second: str) -> None:
+    perturbed = getattr(satellite_factory, first)()
+    factory = getattr(satellite_factory, second)
+    existing = factory()
+    perturbed.satellite.geometry.inertia[0, 0] *= 1.1
+    for preset in (existing, factory()):
+        np.testing.assert_array_equal(preset.satellite.geometry.inertia, EXPECTED[second][1])
+        np.testing.assert_array_equal(preset.torques[0].inertia_b, EXPECTED[second][1])
 
 
 @pytest.mark.parametrize("name", ["create_beavercube2_cubesat", "create_3_3_beavercube2_cubesat"])

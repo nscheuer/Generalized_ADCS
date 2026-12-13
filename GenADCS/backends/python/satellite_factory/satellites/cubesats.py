@@ -4,7 +4,8 @@ Each preset returns a :class:`SatellitePreset`: the :class:`Satellite`, its
 gravity-gradient, drag and SRP torque models (plus MOVE-II's residual dipole)
 and its payload boresight. Masses, inertias, centres of mass, part lists,
 box dimensions and boresights are 0.2.2's. ``estimated=True`` sets
-``estimate_bias`` on every sensor. Random default biases draw from ``rng``
+``estimate_bias`` on sensors with bias states in the augmented attitude
+filters, unless ``include_biases=False``. Random default biases draw from ``rng``
 (a ``numpy.random.Generator`` or a seed), so a seed reproduces a preset.
 """
 
@@ -182,7 +183,9 @@ def create_brite_austria(estimated: bool = False) -> SatellitePreset:
     Tracker. The representative BRITE/GNB inertia tensor is used. No
     defensible numerical COM vector was found, so ``COM = 0``. Disturbances use
     a 20 cm cube with generic optical and aerodynamic coefficients; the
-    boresight is +Z.
+    boresight is +Z. With ``estimated=True``, the gyro, magnetometer and
+    six Sun sensors contribute 12 bias states. The tracker keeps its
+    measurement noise and has no bias state.
     """
     J = np.array(
         [
@@ -196,7 +199,7 @@ def create_brite_austria(estimated: bool = False) -> SatellitePreset:
     gyros = create_gnb_rate_sensors(estimate_bias=estimated)
     mtms = create_gnb_magnetometer(estimate_bias=estimated)
     suns = create_gnb_sun_sensors(estimate_bias=estimated)
-    trackers = [create_aeroastro_mst(estimate_bias=estimated)]
+    trackers = [create_aeroastro_mst()]
     geometry = box_geometry((0.2, 0.2, 0.2), 6.9, J)
     return _preset(
         geometry,
