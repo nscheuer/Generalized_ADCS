@@ -93,17 +93,11 @@ class EstimatorRuntime(NamedTuple):
 
 
 def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
-    """``[alpha, beta, kappa, underweighting]`` for one table entry."""
-    if isinstance(estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF)):
-        return np.append(
-            estimator.ukf_params, 1.0 if estimator.fine_sensor_underweighting else 0.0
-        )
-    if isinstance(
-        estimator,
-        (AttitudeBatchedUKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
-    ):
-        return np.append(estimator.ukf_params, 0.0)
-    return np.array([1.0, 2.0, 0.0, 0.0], dtype=np.float64)
+    """One fixed-width mode row with both sequential fine-sensor settings."""
+    params = prepare_ukf_params(estimator)
+    row = np.zeros(5, dtype=np.float64)
+    row[: params.size] = params
+    return row
 
 
 def _entry_determination_weights(
@@ -137,7 +131,7 @@ class EstimatorTable:
         self.rates: list[np.ndarray] = [np.zeros(3)]
         self.covariances: list[np.ndarray] = [np.zeros((covariance_size, covariance_size))]
         self.psds: list[np.ndarray] = [np.zeros((3, 3))]
-        self.ukf_params: list[np.ndarray] = [np.array([1.0, 2.0, 0.0, 0.0])]
+        self.ukf_params: list[np.ndarray] = [_entry_ukf_params(None)]
         self.weights: list[np.ndarray] = [
             _entry_determination_weights(None, sensor_count)
         ]
