@@ -62,17 +62,29 @@ from GenADCS 0.2.2, are off by default so existing runs do not change:
   stars lie within `star_fov_half_angle` (default 10 deg) of +Z and outside
   the Earth and Moon discs. In `simulate()`, star occlusion uses the same
   6,378,137 m sphere as the boresight limb check, even when the environment
-  has a different reference radius. `star_catalogue` defaults to
-  `StarCatalogue.default()`, the 30 bright stars of 0.2.2.
+  has a different reference radius.
+
+Set `Environment.star_catalogue` once to give all trackers a common sky.
+For `min_stars > 0`, a tracker uses its own explicit catalogue first, then
+the environment catalogue. If neither is set it uses `StarCatalogue.default()`,
+the 30 bright stars of 0.2.2. Passing `StarCatalogue.default()` directly to
+a tracker pins that catalogue even when the environment supplies another.
+With `min_stars=0`, the catalogue has no effect.
 
 ```python
-from GenADCS.backends.python.environment import StarCatalogue
+from GenADCS.backends.python.environment import DE421, Environment, StarCatalogue
 
+env = Environment(ephemeris=DE421(), star_catalogue=StarCatalogue.bright_star(5.0))
 tracker = AutonomousStarTracker(position, orientation, misalignment, 1.0, noise, bias,
                                 np.deg2rad(30.0), min_stars=3,
-                                star_catalogue=StarCatalogue.bright_star(5.0),
                                 moon_exclusion_half_angle=np.deg2rad(20.0))
 ```
+
+Pass `env` to `simulate()` or `simulate_constellation()`. The simulation resolves
+the catalogue at setup and leaves the original tracker unchanged. A standalone
+`tracker.availability(...)` has no environment, so it uses the tracker's own
+catalogue or the 30-star fallback. The saved result retains the catalogue used
+by the run for `to_satellite()` and the viewer.
 
 `simulate()` looks the Moon up in DE421 only when a tracker uses a gate. The
 same keywords work on the C++ and Rust trackers, and each backend accepts a

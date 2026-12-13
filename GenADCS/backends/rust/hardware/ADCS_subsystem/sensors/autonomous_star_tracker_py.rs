@@ -143,6 +143,10 @@ impl PyAutonomousStarTracker {
         self.inner.moon_exclusion_half_angle
     }
     #[getter]
+    fn use_environment_catalogue(&self) -> bool {
+        self.inner.min_stars > 0 && self.star_catalogue.is_none()
+    }
+    #[getter]
     fn star_catalogue(&self, py: Python<'_>) -> PyResult<PyObject> {
         if let Some(c) = &self.star_catalogue {
             return Ok(c.clone_ref(py));

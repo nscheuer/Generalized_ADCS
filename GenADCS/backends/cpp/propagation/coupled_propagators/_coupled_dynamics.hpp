@@ -4,6 +4,9 @@
 #include <memory>
 #include <utility>
 #include <vector>
+namespace omni::environment {
+class StarCatalogue;
+}
 namespace omni::propagation {
 using Vector = Eigen::VectorXd;
 struct Runtime {
@@ -23,6 +26,7 @@ struct Runtime {
        third_body = false, magnetic_include_static = false;
   int magnetic_kind = 0;
   std::unique_ptr<omni::environment::DE421> ephemeris;
+  std::shared_ptr<const omni::environment::StarCatalogue> star_catalogue;
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;
   std::unique_ptr<omni::environment::WMM> wmm;
