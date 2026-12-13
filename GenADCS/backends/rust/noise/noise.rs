@@ -3,12 +3,34 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Gaussian covariance noise model with Cholesky factorization.
+///
+/// `apply` adds `n = clip(mean + L z, lower, upper)` with `z ~ N(0, I)`. The
+/// mean and bounds are optional (zero mean, no clipping) and clip the noise
+/// sample, not the output.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Noise {
     /// Configured covariance matrix, if any.
     pub covariance: Option<Vec<Vec<f64>>>,
     /// Lower-triangular Cholesky factor of the covariance matrix, if configured.
     pub cholesky_factor: Option<Vec<Vec<f64>>>,
+    /// Constant noise offset, if configured.
+    pub mean: Option<Vec<f64>>,
+    /// Per-axis `(lower, upper)` limits on the noise sample, if configured.
+    pub bounds: Option<(Vec<f64>, Vec<f64>)>,
+}
+
+fn broadcast(
+    value: Vec<f64>,
+    size: usize,
+    message: &'static str,
+) -> Result<Vec<f64>, &'static str> {
+    if value.len() == 1 {
+        return Ok(vec![value[0]; size]);
+    }
+    if value.len() != size {
+        return Err(message);
+    }
+    Ok(value)
 }
 
 impl Noise {
@@ -18,6 +40,8 @@ impl Noise {
             return Ok(Self {
                 covariance: None,
                 cholesky_factor: None,
+                mean: None,
+                bounds: None,
             });
         };
         let n = cov.len();
@@ -47,7 +71,72 @@ impl Noise {
         Ok(Self {
             covariance: Some(cov),
             cholesky_factor: Some(l),
+            mean: None,
+            bounds: None,
         })
+    }
+    /// Set a constant noise offset `mean` and `(lower, upper)` sample `bounds`.
+    ///
+    /// Each vector is one value per axis or a single value that broadcasts;
+    /// bounds may be infinite. `None` keeps zero mean or no clipping.
+    pub fn with_mean_and_bounds(
+        mut self,
+        mean: Option<Vec<f64>>,
+        bounds: Option<(Vec<f64>, Vec<f64>)>,
+    ) -> Result<Self, &'static str> {
+        if mean.is_none() && bounds.is_none() {
+            return Ok(self);
+        }
+        let size = self
+            .cholesky_factor
+            .as_ref()
+            .ok_or("mean and bounds require a covariance")?
+            .len();
+        if let Some(m) = mean {
+            let m = broadcast(
+                m,
+                size,
+                "mean must be a scalar or match the covariance dimension",
+            )?;
+            if m.iter().any(|x| !x.is_finite()) {
+                return Err("mean must be finite");
+            }
+            self.mean = Some(m);
+        }
+        if let Some((lo, hi)) = bounds {
+            let lo = broadcast(
+                lo,
+                size,
+                "lower bound must be a scalar or match the covariance dimension",
+            )?;
+            let hi = broadcast(
+                hi,
+                size,
+                "upper bound must be a scalar or match the covariance dimension",
+            )?;
+            if lo.iter().chain(hi.iter()).any(|x| x.is_nan()) {
+                return Err("bounds must not be NaN");
+            }
+            if lo.iter().zip(&hi).any(|(l, h)| l > h) {
+                return Err("each lower bound must be <= the upper bound");
+            }
+            self.bounds = Some((lo, hi));
+        }
+        Ok(self)
+    }
+    /// Apply the mean offset and bounds to a zero-mean sample `L z`.
+    pub fn shape(&self, mut sample: Vec<f64>) -> Vec<f64> {
+        if let Some(m) = &self.mean {
+            for (s, m) in sample.iter_mut().zip(m) {
+                *s += m;
+            }
+        }
+        if let Some((lo, hi)) = &self.bounds {
+            for ((s, l), h) in sample.iter_mut().zip(lo).zip(hi) {
+                *s = s.max(*l).min(*h);
+            }
+        }
+        sample
     }
     /// Draw a correlated zero-mean Gaussian noise sample for a given `seed` and `tick`.
     pub fn gaussian_sample(&self, seed: u64, tick: u64) -> Result<Vec<f64>, &'static str> {
@@ -69,8 +158,13 @@ impl Noise {
         if value.len() != l.len() || draw.len() != l.len() {
             return Err("value length must match noise covariance");
         }
-        Ok((0..l.len())
-            .map(|i| value[i] + (0..=i).map(|j| l[i][j] * draw[j]).sum::<f64>())
+        let sample: Vec<f64> = (0..l.len())
+            .map(|i| (0..=i).map(|j| l[i][j] * draw[j]).sum::<f64>())
+            .collect();
+        Ok(value
+            .iter()
+            .zip(self.shape(sample))
+            .map(|(v, n)| v + n)
             .collect())
     }
     /// Apply additive correlated Gaussian noise to `value` using an internal tick counter.
@@ -81,7 +175,11 @@ impl Noise {
         if value.len() != sample.len() {
             return Err("value length must match noise covariance");
         }
-        Ok(value.iter().zip(sample).map(|(v, n)| v + n).collect())
+        Ok(value
+            .iter()
+            .zip(self.shape(sample))
+            .map(|(v, n)| v + n)
+            .collect())
     }
 }
 

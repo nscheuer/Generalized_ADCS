@@ -544,10 +544,31 @@ pub struct PyCoordinateGoal {
 #[pymethods]
 impl PyCoordinateGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0))]
-    fn new(lat: f64, lon: f64, alt: f64) -> PyResult<(Self, PyGoal)> {
-        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt)).map_err(PyValueError::new_err)?;
+    #[pyo3(signature = (lat, lon, alt=0.0, boresight=None))]
+    fn new(
+        py: Python<'_>,
+        lat: f64,
+        lon: f64,
+        alt: f64,
+        boresight: Option<&PyAny>,
+    ) -> PyResult<(Self, PyGoal)> {
+        let b = match boresight {
+            Some(val) => Some(extract_vec::<3>(
+                py,
+                val,
+                "boresight must be a finite 3-element vector",
+            )?),
+            None => None,
+        };
+        let inner = NativeCoordinateGoal::new(lat, lon, Some(alt))
+            .and_then(|g| g.with_boresight(b))
+            .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
+    }
+
+    #[getter]
+    fn _boresight(&self, py: Python<'_>) -> PyObject {
+        self.inner.boresight().to_pyarray(py).into_py(py)
     }
 
     #[getter]
@@ -598,26 +619,30 @@ pub struct PyCoordinateFMCGoal {
     inner: NativeCoordinateFMCGoal,
 }
 
+fn fmc_number(value: &PyAny) -> PyResult<f64> {
+    if value.is_instance_of::<PyBool>()
+        || value.is_instance(value.py().import("numpy")?.getattr("bool_")?)?
+    {
+        return Err(PyValueError::new_err("FMC parameters cannot be booleans"));
+    }
+    value.extract::<f64>()
+}
+
 #[pymethods]
 impl PyCoordinateFMCGoal {
     #[new]
-    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=None))]
-    fn new(lat: f64, lon: f64, alt: f64, fmc_level: Option<&PyAny>) -> PyResult<(Self, PyGoal)> {
-        let level = match fmc_level {
-            None => 1,
-            Some(val) => {
-                if val.is_instance_of::<PyBool>() {
-                    return Err(PyValueError::new_err(
-                        "fmc_level must be an integer from 1 through 10",
-                    ));
-                }
-                val.extract::<i64>().map_err(|_| {
-                    PyValueError::new_err("fmc_level must be an integer from 1 through 10")
-                })?
-            }
-        };
-        let inner = NativeCoordinateFMCGoal::new(lat, lon, Some(alt), Some(level))
-            .map_err(PyValueError::new_err)?;
+    #[pyo3(signature = (lat, lon, alt=0.0, fmc_level=1.0, max_off_nadir_deg=45.0))]
+    fn new(
+        lat: f64,
+        lon: f64,
+        alt: f64,
+        #[pyo3(from_py_with = "fmc_number")] fmc_level: f64,
+        #[pyo3(from_py_with = "fmc_number")] max_off_nadir_deg: f64,
+    ) -> PyResult<(Self, PyGoal)> {
+        let inner = NativeCoordinateFMCGoal::new(
+            lat, lon, Some(alt), Some(fmc_level), Some(max_off_nadir_deg),
+        )
+        .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
     }
 
@@ -642,8 +667,13 @@ impl PyCoordinateFMCGoal {
     }
 
     #[getter]
-    fn fmc_level(&self) -> i64 {
+    fn fmc_level(&self) -> f64 {
         self.inner.fmc_level
+    }
+
+    #[getter]
+    fn max_off_nadir_deg(&self) -> f64 {
+        self.inner.max_off_nadir_deg
     }
 
     #[pyo3(signature = (state, epoch_jd, runtime=None))]

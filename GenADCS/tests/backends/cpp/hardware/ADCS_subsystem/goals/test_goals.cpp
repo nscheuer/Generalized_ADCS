@@ -6,10 +6,12 @@
 #include "helpers/math/time/conversions.hpp"
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -312,25 +314,268 @@ void test_coordinate_goals() {
     CHECK((dcm.row(2).transpose() - expected_z).norm() < 1e-12);
   }
 
-  expect_invalid_argument([]() { goals::CoordinateFMCGoal(0.0, 0.0, 0.0, 0); });
-  expect_invalid_argument(
-      []() { goals::CoordinateFMCGoal(0.0, 0.0, 0.0, 11); });
-
+  // Boresight option: the chosen body axis points at the coordinate, and the
+  // frame and rate are the +Z frame rotated by the hand-written minimal
+  // rotation (+X: e_z -> e_x about +Y; -Z: 180 degrees about +X).
   {
-    goals::CoordinateFMCGoal fmc1(0.0, 45.0, 0.0, 1);
-    const auto [q1, w1] = fmc1.reference(state, epoch_jd, runtime);
-    CHECK(q1.has_value() && w1.has_value());
-    const Eigen::Matrix3d dcm1 = rot::quaternion_to_dcm(*q1);
-    const Eigen::Vector3d nadir = -state.segment<3>(7).normalized();
-    CHECK((dcm1.row(2).transpose() - nadir).norm() < 1e-12);
+    goals::CoordinateGoal plain(10.0, 20.0, 0.5);
+    const auto [q0, w0] = plain.reference(state, epoch_jd, runtime);
+    const Eigen::Matrix3d dcm0 = rot::quaternion_to_dcm(*q0);
+    const Eigen::Vector3d los = dcm0.row(2).transpose();
+    Eigen::Matrix3d r_plus_x;
+    r_plus_x << 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0;
+    const Eigen::Matrix3d r_minus_z =
+        Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal();
+    const std::pair<Eigen::Vector3d, Eigen::Matrix3d> cases[] = {
+        {Eigen::Vector3d(2.0, 0.0, 0.0), r_plus_x},
+        {Eigen::Vector3d(0.0, 0.0, -1.0), r_minus_z}};
+    for (const auto &[b, r] : cases) {
+      goals::CoordinateGoal coord(10.0, 20.0, 0.5, b);
+      CHECK((coord.boresight() - b.normalized()).norm() < 1e-15);
+      const auto [q, w] = coord.reference(state, epoch_jd, runtime);
+      const Eigen::Matrix3d dcm = rot::quaternion_to_dcm(*q);
+      CHECK((dcm - r * dcm0).norm() < 1e-12);
+      CHECK((*w - r * *w0).norm() < 1e-15);
+      CHECK((dcm.transpose() * b.normalized() - los).norm() < 1e-12);
+    }
+    const Eigen::Vector3d diagonal = Eigen::Vector3d(1.0, 1.0, 1.0).normalized();
+    goals::CoordinateGoal oblique(10.0, 20.0, 0.5, diagonal);
+    const auto [q3, w3] = oblique.reference(state, epoch_jd, runtime);
+    CHECK((rot::quaternion_to_dcm(*q3).transpose() * diagonal - los).norm() <
+          1e-12);
+    CHECK(w3.has_value());
+    // Default boresight is +Z and leaves the reference bit-identical.
+    goals::CoordinateGoal explicit_z(10.0, 20.0, 0.5, Eigen::Vector3d::UnitZ());
+    const auto [qz, wz] = explicit_z.reference(state, epoch_jd, runtime);
+    CHECK(*qz == *q0 && *wz == *w0);
+    CHECK(plain.boresight() == Eigen::Vector3d::UnitZ());
+    expect_invalid_argument([]() {
+      goals::CoordinateGoal(0.0, 0.0, 0.0, Eigen::Vector3d::Zero());
+    });
+    expect_invalid_argument([]() {
+      goals::CoordinateGoal(
+          0.0, 0.0, 0.0,
+          Eigen::Vector3d(std::numeric_limits<double>::quiet_NaN(), 0.0, 1.0));
+    });
+  }
+}
 
-    goals::CoordinateFMCGoal fmc2(0.0, 45.0, 0.0, 2);
-    const auto [q2, w2] = fmc2.reference(state, epoch_jd, runtime);
-    CHECK(q2.has_value() && w2.has_value());
-    CHECK(std::abs(q2->norm() - 1.0) < 1e-12);
-    CHECK(w2->allFinite() && w2->norm() > 0.0);
-    const Eigen::Matrix3d dcm2 = rot::quaternion_to_dcm(*q2);
-    CHECK(std::abs(dcm2.row(2).transpose().dot(nadir) - 0.5) < 1e-12);
+// ---- CoordinateFMCGoal: forward-motion compensation -----------------------
+
+constexpr double kWgs84A = 6378137.0;
+constexpr double kWgs84B = kWgs84A * (1.0 - 1.0 / 298.257223563);
+constexpr double kFmcEpochJd = 2461000.5;
+constexpr double kFmcMu = 3.986004418e14;
+
+// State t seconds after a 500 km, 51.6 deg circular orbit crosses its node.
+Eigen::VectorXd fmc_orbit_state(double t) {
+  const double radius = 6878137.0;
+  const double rate = std::sqrt(kFmcMu / (radius * radius * radius));
+  const double inclination = 51.6 * 3.14159265358979323846 / 180.0;
+  const Eigen::Vector3d x_axis(1.0, 0.0, 0.0);
+  const Eigen::Vector3d in_plane(0.0, std::cos(inclination),
+                                 std::sin(inclination));
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(13);
+  state[0] = 1.0;
+  state.segment<3>(7) =
+      radius * (std::cos(rate * t) * x_axis + std::sin(rate * t) * in_plane);
+  state.segment<3>(10) = radius * rate *
+                         (-std::sin(rate * t) * x_axis +
+                          std::cos(rate * t) * in_plane);
+  return state;
+}
+
+Eigen::Matrix3d fmc_earth_fixed_to_inertial(double t) {
+  const double jd = kFmcEpochJd + t / 86400.0;
+  return omni::frames::ecef_to_gcrf_matrix(jd, jd);
+}
+
+// Ellipsoid point on the line from Earth's centre to the satellite.
+Eigen::Vector3d fmc_sub_point(double t) {
+  const Eigen::Vector3d direction =
+      (fmc_earth_fixed_to_inertial(t).transpose() *
+       fmc_orbit_state(t).segment<3>(7))
+          .normalized();
+  const double radius =
+      1.0 / std::sqrt((direction[0] * direction[0] +
+                       direction[1] * direction[1]) /
+                          (kWgs84A * kWgs84A) +
+                      direction[2] * direction[2] / (kWgs84B * kWgs84B));
+  return radius * direction;
+}
+
+// First intersection of the boresight with the ellipsoid, Earth-fixed.
+Eigen::Vector3d fmc_footprint(const goals::Goal &goal, double t) {
+  goals::GoalRuntime runtime;
+  runtime.mu = kFmcMu;
+  const Eigen::VectorXd state = fmc_orbit_state(t);
+  const auto [q, w] = goal.reference(state, kFmcEpochJd + t / 86400.0, runtime);
+  const Eigen::Matrix3d to_fixed = fmc_earth_fixed_to_inertial(t).transpose();
+  const Eigen::Vector3d scale(1.0 / kWgs84A, 1.0 / kWgs84A, 1.0 / kWgs84B);
+  const Eigen::Vector3d origin_fixed = to_fixed * state.segment<3>(7);
+  const Eigen::Vector3d direction_fixed =
+      to_fixed * rot::quaternion_to_dcm(*q).row(2).transpose();
+  const Eigen::Vector3d o = origin_fixed.cwiseProduct(scale);
+  const Eigen::Vector3d d = direction_fixed.cwiseProduct(scale);
+  const double a = d.dot(d);
+  const double b = 2.0 * o.dot(d);
+  const double c = o.dot(o) - 1.0;
+  const double discriminant = b * b - 4.0 * a * c;
+  CHECK(discriminant >= 0.0);
+  return origin_fixed +
+         (-b - std::sqrt(discriminant)) / (2.0 * a) * direction_fixed;
+}
+
+void test_coordinate_fmc_goal() {
+  expect_invalid_argument(
+      []() { goals::CoordinateFMCGoal(0.0, 0.0, 0.0, 0.0); });
+  expect_invalid_argument(
+      []() { goals::CoordinateFMCGoal(0.0, 0.0, 0.0, 0.99); });
+  expect_invalid_argument([]() {
+    goals::CoordinateFMCGoal(0.0, 0.0, 0.0,
+                             std::numeric_limits<double>::quiet_NaN());
+  });
+  expect_invalid_argument([]() {
+    goals::CoordinateFMCGoal(0.0, 0.0, 0.0,
+                             std::numeric_limits<double>::infinity());
+  });
+  expect_invalid_argument(
+      []() { goals::CoordinateFMCGoal(0.0, 0.0, 0.0, 2.0, 0.0); });
+  expect_invalid_argument(
+      []() { goals::CoordinateFMCGoal(0.0, 0.0, 0.0, 2.0, 90.0); });
+  {
+    const goals::CoordinateFMCGoal defaults(10.0, 20.0);
+    CHECK(defaults.fmc_level() == 1.0);
+    CHECK(defaults.max_off_nadir_deg() == 45.0);
+  }
+
+  goals::GoalRuntime runtime;
+  runtime.mu = kFmcMu;
+  // Target: the ground point under the satellite at t = 0 (closest approach).
+  const Eigen::Vector3d target = fmc_sub_point(0.0);
+  const double e2 = 1.0 - (kWgs84B * kWgs84B) / (kWgs84A * kWgs84A);
+  const double degrees = 180.0 / 3.14159265358979323846;
+  const double lat =
+      std::atan2(target[2], (1.0 - e2) * std::hypot(target[0], target[1])) *
+      degrees;
+  const double lon = std::atan2(target[1], target[0]) * degrees;
+  const auto nadir_dcm = [](const Eigen::VectorXd &state) {
+    const Eigen::Vector3d z = -state.segment<3>(7).normalized();
+    const Eigen::Vector3d velocity = state.segment<3>(10);
+    const Eigen::Vector3d x = (velocity - velocity.dot(z) * z).normalized();
+    Eigen::Matrix3d dcm;
+    dcm.row(0) = x;
+    dcm.row(1) = z.cross(x);
+    dcm.row(2) = z;
+    return dcm;
+  };
+
+  // Level 1 is nadir pointing, in and out of the pass.
+  {
+    const goals::CoordinateFMCGoal fmc1(lat, lon, 0.0, 1.0);
+    for (const double t : {-900.0, -40.0, 0.0, 70.0}) {
+      const Eigen::VectorXd state = fmc_orbit_state(t);
+      const auto [q, w] =
+          fmc1.reference(state, kFmcEpochJd + t / 86400.0, runtime);
+      CHECK(q.has_value() && w.has_value());
+      CHECK((rot::quaternion_to_dcm(*q) - nadir_dcm(state)).norm() < 1e-7);
+    }
+  }
+
+  // At overflight a radial velocity changes slant range but the WGS84
+  // sub-point still crosses the target at this instant.
+  {
+    Eigen::VectorXd state = fmc_orbit_state(0.0);
+    state[10] = 0.01 * state.segment<3>(10).norm();
+    for (const double level : {1.0, 5.0}) {
+      const goals::CoordinateFMCGoal fmc(lat, lon, 0.0, level);
+      const auto result = fmc.reference(state, kFmcEpochJd, runtime);
+      CHECK((rot::quaternion_to_dcm(*result.first) - nadir_dcm(state)).norm() <
+            1e-9);
+    }
+  }
+
+  // Level 4: the footprint is the sub-point of the slowed time t / 4, it moves
+  // at a quarter of the ground speed, and it is on the target at t = 0.
+  {
+    const double level = 4.0;
+    const goals::CoordinateFMCGoal fmc(lat, lon, 0.0, level);
+    CHECK((fmc_footprint(fmc, 0.0) - target).norm() < 0.05);
+    for (const double t : {-60.0, -20.0, 30.0, 80.0}) {
+      CHECK((fmc_footprint(fmc, t) - fmc_sub_point(t / level)).norm() < 1.0);
+      const double footprint_speed =
+          (fmc_footprint(fmc, t + 0.5) - fmc_footprint(fmc, t - 0.5)).norm();
+      const double ground_speed =
+          (fmc_sub_point(t + 0.5) - fmc_sub_point(t - 0.5)).norm();
+      CHECK(ground_speed > 6000.0);
+      CHECK(std::abs(footprint_speed * level / ground_speed - 1.0) < 2e-3);
+
+      // The rate is the derivative of the attitude.
+      const double step = 0.25;
+      const auto dcm_at = [&](double time) {
+        const auto [q, w] = fmc.reference(
+            fmc_orbit_state(time), kFmcEpochJd + time / 86400.0, runtime);
+        return rot::quaternion_to_dcm(*q);
+      };
+      const auto [q, w] = fmc.reference(fmc_orbit_state(t),
+                                        kFmcEpochJd + t / 86400.0, runtime);
+      const Eigen::Matrix3d skew =
+          -((dcm_at(t + step) - dcm_at(t - step)) / (2.0 * step)) *
+          rot::quaternion_to_dcm(*q).transpose();
+      const Eigen::Vector3d rate(0.5 * (skew(2, 1) - skew(1, 2)),
+                                 0.5 * (skew(0, 2) - skew(2, 0)),
+                                 0.5 * (skew(1, 0) - skew(0, 1)));
+      CHECK(w->norm() > 5e-3);
+      CHECK((*w - rate).norm() < 1e-6);
+    }
+  }
+
+  // The pass ends at the maximum off-nadir angle; outside it the goal is nadir.
+  {
+    const goals::CoordinateFMCGoal narrow(lat, lon, 0.0, 4.0, 10.0);
+    const auto off_nadir_deg = [&](double t) {
+      const Eigen::VectorXd state = fmc_orbit_state(t);
+      const auto [q, w] =
+          narrow.reference(state, kFmcEpochJd + t / 86400.0, runtime);
+      const Eigen::Vector3d z = rot::quaternion_to_dcm(*q).row(2).transpose();
+      return std::acos(std::min(1.0, -z.dot(state.segment<3>(7).normalized()))) *
+             degrees;
+    };
+    double largest = 0.0;
+    for (double t = -120.0; t <= 120.0; t += 0.25) {
+      const double angle = off_nadir_deg(t);
+      CHECK(angle <= 10.0 + 1e-9);
+      largest = std::max(largest, angle);
+    }
+    CHECK(largest > 9.8);
+    CHECK(off_nadir_deg(-120.0) < 1e-5);
+    CHECK(off_nadir_deg(120.0) < 1e-5);
+    CHECK(off_nadir_deg(10.0) > 3.0);
+  }
+
+  // A target on the far side of the Earth gives nadir pointing.
+  {
+    const goals::CoordinateFMCGoal far(-lat, lon > 0.0 ? lon - 180.0 : lon + 180.0,
+                                       0.0, 4.0);
+    const Eigen::VectorXd state = fmc_orbit_state(0.0);
+    const auto [q, w] = far.reference(state, kFmcEpochJd, runtime);
+    CHECK((rot::quaternion_to_dcm(*q) - nadir_dcm(state)).norm() < 1e-7);
+  }
+
+  // A very large level stares at the target, like CoordinateGoal.
+  {
+    const goals::CoordinateFMCGoal stare_fmc(lat, lon, 0.0, 1.0e6);
+    const goals::CoordinateGoal stare(lat, lon, 0.0);
+    for (const double t : {-50.0, 0.0, 60.0}) {
+      const Eigen::VectorXd state = fmc_orbit_state(t);
+      const double jd = kFmcEpochJd + t / 86400.0;
+      const auto [q_fmc, w_fmc] = stare_fmc.reference(state, jd, runtime);
+      const auto [q, w] = stare.reference(state, jd, runtime);
+      CHECK((rot::quaternion_to_dcm(*q_fmc) - rot::quaternion_to_dcm(*q))
+                .norm() < 1e-5);
+      // CoordinateGoal differentiates over +/-1 s, good to about 1e-6 rad/s here.
+      CHECK((*w_fmc - *w).norm() < 5e-6);
+    }
   }
 }
 
@@ -344,6 +589,7 @@ int main() {
   test_vector_and_two_vector_goals();
   test_orbit_goals();
   test_coordinate_goals();
+  test_coordinate_fmc_goal();
   std::cout << "All C++ ADCS goals tests passed.\n";
   return 0;
 }

@@ -101,12 +101,15 @@ class GoalTable:
             label = "SunGoal"
         elif isinstance(goal, CoordinateFMCGoal):
             kind = GOAL_COORDINATE_FMC
-            p[0:3] = goal.target_ecef_m
+            p[0:3] = goal._geodetic_to_ecef(goal.lat_deg, goal.lon_deg, 0.0)
             p[3] = float(goal.fmc_level)
-            label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level})"
+            p[4] = math.radians(goal.max_off_nadir_deg)
+            p[5] = goal.alt_km * 1000.0
+            label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level:g})"
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
             p[0:3] = goal.target_ecef_m
+            p[3:6] = goal._boresight
             label = f"CoordinateGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f})"
         elif isinstance(goal, QuaternionGoal):
             kind = GOAL_QUATERNION
@@ -534,7 +537,11 @@ def evaluate_goal(
         )
     if kind == GOAL_COORDINATE:
         return _coordinate_reference(
-            state, epoch_jd, goal_params[goal_idx, :3], runtime.mu
+            state,
+            epoch_jd,
+            goal_params[goal_idx, :3],
+            runtime.mu,
+            goal_params[goal_idx, 3:6],
         )
     if kind == GOAL_COORDINATE_FMC:
         return _coordinate_fmc_rate(
@@ -542,7 +549,9 @@ def evaluate_goal(
             epoch_jd,
             goal_params[goal_idx, :3],
             runtime.mu,
-            int(goal_params[goal_idx, 3]),
+            goal_params[goal_idx, 3],
+            goal_params[goal_idx, 4],
+            goal_params[goal_idx, 5],
         )
     if kind == GOAL_QUATERNION:
         return goal_params[goal_idx, :4].copy(), goal_params[goal_idx, 4:7].copy()

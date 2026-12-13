@@ -8,6 +8,47 @@ Each controller forms its own error from the reference, and none of them rotates
 - `QuaternionPD` uses $\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}} \otimes \mathbf{q}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
 - `MRPFeedbackLinearized` uses the difference of modified Rodrigues parameters, $\boldsymbol{\sigma} - \boldsymbol{\sigma}_{\text{ref}}$.
 
+## Forward-motion compensation
+
+At level $n$ (`fmc_level`, at least 1), `CoordinateFMCGoal` advances an imaging footprint along the ground track using a clock slowed by a factor of $n$. This reduces image smear during exposure.
+
+The sub-satellite point $P(t)$ is where geocentric nadir intersects WGS84. In Earth-fixed coordinates, let $T$ be the target at zero altitude. The centre of this pass minimizes the straight-line distance between those two surface points.
+
+$$t_c = \arg\min_t \|P(t)-T\|^2, \qquad \tau = t_c + \frac{t-t_c}{n}.$$
+
+A climbing spacecraft can reach minimum slant range before it passes overhead. Using the two surface points keeps the footprint on target at ground-track crossing even when the orbit is eccentric.
+
+Apply the shortest rotation from the direction of $P(t_c)$ to that of $P(\tau)$ to the target direction. Intersect the resulting direction with WGS84 and add the target height along the local ellipsoid normal. Body $+Z$ points at this aim point.
+
+- For an on-track surface target, $n=1$ gives nadir pointing. At higher levels the footprint speed is the ground speed at $\tau$ divided by $n$.
+- For an off-track target, the rotation carries its offset along the track. The speed reduction is approximate.
+- Large $n$ approaches `CoordinateGoal` staring at the target.
+- Body $+X$ follows the velocity projected normal to the line of sight, as in `CoordinateGoal`.
+- Near nadir the pitch rate is larger than the nadir-pointing rate by about $(v_\text{ground}/h)(1 - 1/n)$, for ground speed $v_\text{ground}$ and height $h$. The reference rate is the derivative of the reference attitude.
+
+**Pass window.** The goal tracks the footprint while all three conditions hold.
+
+1. The spacecraft is above the target's local WGS84 horizon.
+2. The angle from nadir to the aim point is at most `max_off_nadir_deg` (default 45°).
+3. The spacecraft is at least 1° above the aim point's local WGS84 horizon. This margin applies at the requested altitude.
+
+Outside the window the goal returns nadir pointing with the nadir rate. The reference steps at the boundaries. Allow time for the controller to settle before exposing an image. The goal keeps no memory of earlier passes.
+
+**Two-body step.** The orbit at $t_c$ and $\tau$ comes from a two-body Kepler step of the current position and velocity, in every backend. On a 500 km orbit with $J_2$, at level 5, the resulting pointing error is about 0.001° at 90 s from closest approach and smaller nearer to it. It grows with the time from closest approach, so a wide window (small $n$ or a large `max_off_nadir_deg`) has a larger error at its edges.
+
+```python
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateFMCGoal
+
+# Image Zurich with the footprint slowed to a fifth of the ground speed,
+# out to 30 deg off nadir.
+goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt=0.4, fmc_level=5, max_off_nadir_deg=30.0)
+state_machine = ADCSStateMachine(
+    initial="image",
+    modes=[ADCSMode("image", goal=goal, controller=controller)],
+)
+```
+
 ## API Reference
 
 ::::{tab-set}
@@ -133,11 +174,15 @@ Each controller forms its own error from the reference, and none of them rotates
 
 .. cpp:class:: CoordinateGoal
 
-   Point a body axis toward a WGS84 geodetic target.
+   Point a body axis toward a WGS84 geodetic target. The optional
+   ``boresight`` constructor argument picks the body axis (default +Z).
 
 .. cpp:class:: CoordinateFMCGoal
 
-   Forward-motion-compensated geodetic target pointing goal.
+   Forward-motion compensation over a WGS84 geodetic target: the boresight
+   footprint follows the ground track at ``1 / fmc_level`` of the ground speed
+   and crosses the target at closest ground-track approach.
+   ``CoordinateFMCGoal(lat, lon, alt = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0)``.
 
 .. cpp:class:: VectorGoal
 
@@ -196,11 +241,15 @@ Each controller forms its own error from the reference, and none of them rotates
 
 .. describe:: struct CoordinateGoal
 
-   Point a body axis toward a WGS84 geodetic target.
+   Point a body axis toward a WGS84 geodetic target. ``with_boresight(Some(b))``
+   picks the body axis (default +Z).
 
 .. describe:: struct CoordinateFMCGoal
 
-   Forward-motion-compensated geodetic target pointing goal.
+   Forward-motion compensation over a WGS84 geodetic target: the boresight
+   footprint follows the ground track at ``1 / fmc_level`` of the ground speed
+   and crosses the target at closest ground-track approach.
+   ``CoordinateFMCGoal::new(lat, lon, alt, fmc_level, max_off_nadir_deg)``.
 
 .. describe:: struct VectorGoal
 
