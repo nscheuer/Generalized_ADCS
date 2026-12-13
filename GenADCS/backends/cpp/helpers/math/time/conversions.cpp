@@ -45,10 +45,10 @@ double tai_minus_utc(double utc_jd) {
   return offset;
 }
 
-// Two largest annual terms of TDB - TT in seconds, with the Earth's mean
-// anomaly as argument. Coefficients: G. H. Kaplan, USNO Circular 179 (2005),
-// eq. 2.6 (arXiv:astro-ph/0602086), terms 1 and 3 (arguments g and 2g; 6.2401
-// rad is 357.53 deg). The terms left out reach about 36 microseconds.
+// Annual and semiannual approximation to TDB - TT in seconds.
+// The coefficients follow Kaplan, USNO Circular 179 (2005), eq. 2.6
+// (arXiv:astro-ph/0602086), terms 1 and 3. The phase uses the
+// GenADCS approximation for the Earth's mean anomaly g.
 double tdb_minus_tt_seconds(double tt_jd) {
   const double days = tt_jd - kJ2000;
   const double mean_anomaly =

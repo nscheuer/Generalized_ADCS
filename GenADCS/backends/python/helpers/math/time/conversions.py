@@ -189,10 +189,10 @@ def ut1_jd_to_utc_jd(ut1_jd: float, dut1_seconds: float) -> float:
 
 @njit(cache=True)
 def _tdb_minus_tt_seconds(tt_jd: float) -> float:
-    # Two largest annual terms of TDB - TT in seconds, with g the Earth's mean
-    # anomaly. Coefficients: G. H. Kaplan, USNO Circular 179 (2005), eq. 2.6
-    # (arXiv:astro-ph/0602086), terms 1 and 3 (arguments g and 2g; 6.2401 rad
-    # is 357.53 deg). The terms left out reach about 36 microseconds.
+    # Annual and semiannual approximation to TDB - TT in seconds.
+    # The coefficients follow Kaplan, USNO Circular 179 (2005), eq. 2.6
+    # (arXiv:astro-ph/0602086), terms 1 and 3. The phase uses the
+    # GenADCS approximation for the Earth's mean anomaly g.
     days = tt_jd - _J2000
     g = np.deg2rad(357.53 + 0.9856003 * days)
     return 0.001657 * np.sin(g) + 0.000014 * np.sin(2.0 * g)

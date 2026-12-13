@@ -75,9 +75,18 @@ Environment models
      - ``WMM``
      - U.S. National Oceanic and Atmospheric Administration (NOAA), National Centers for Environmental Information (NCEI), *World Magnetic Model 2025*; developed with the British Geological Survey (BGS).
      - `NOAA WMM 2025 <https://www.ncei.noaa.gov/products/world-magnetic-model>`__
-   * - TDB − TT periodic terms (time argument of the ephemeris)
-     - ``tt_jd_to_tdb_jd``
-     - G\. H. Kaplan, "The IAU Resolutions on Astronomical Reference Systems, Time Scales, and Earth Rotation Models: Explanation and Implementation," *U.S. Naval Observatory Circular* No. 179 (2005), eq. 2.6. GenADCS keeps the two annual terms, :math:`0.001657 \sin g + 0.000014 \sin 2g` seconds with :math:`g` the Earth's mean anomaly; the terms left out reach about 36 microseconds.
+   * - TDB − TT (barycentric dynamical time minus terrestrial time)
+     - ``tt_jd_to_tdb_jd``, ``utc_jd_to_tdb_jd``
+     - G\. H. Kaplan, *The IAU Resolutions on Astronomical Reference Systems, Time Scales, and Earth Rotation Models*, U.S. Naval Observatory Circular No. 179, 2005, eq. 2.6.
+       GenADCS uses the annual and semiannual coefficients in
+       :math:`0.001657 \sin g + 0.000014 \sin 2g` seconds, with its own
+       approximation for the Earth's mean anomaly :math:`g`.
+       Replacing the former 22 microsecond coefficient of :math:`\sin 2g`
+       with 14 changes the formula by at most 8 microseconds. The conversion
+       returns one double-precision Julian date. Near J2000, adjacent dates
+       are about 40.23 microseconds apart, so a smaller shift can change
+       the rounded result by one step. This describes the time argument of
+       the ephemeris. A spacecraft position error requires a propagation comparison.
      - `arXiv:astro-ph/0602086 <https://arxiv.org/abs/astro-ph/0602086>`__
    * - CHAOS-8.7 internal geomagnetic field
      - ``CHAOS8``
