@@ -532,7 +532,9 @@ fn test_nadir_rate_and_target_geometry() {
     let fmc = CoordinateFMCGoal::new(0.0, 90.0, Some(1.5), Some(10.0), None).unwrap();
     let (q, w) = fmc.reference(&state, 2451545.0, DEFAULT_MU).unwrap();
     assert!(w.unwrap().iter().all(|v| v.is_finite()));
-    assert!((body_axis_in_inertial(q.unwrap(), [0.0, 0.0, 1.0])[0] + 0.1).abs() < 2e-14);
+    // The target sits below the satellite's horizon at this epoch, so the
+    // goal falls back to nadir pointing: body +Z is the radial direction -X.
+    assert!((body_axis_in_inertial(q.unwrap(), [0.0, 0.0, 1.0])[0] + 1.0).abs() < 2e-14);
 }
 
 #[test]
