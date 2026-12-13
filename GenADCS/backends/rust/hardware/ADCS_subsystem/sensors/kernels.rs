@@ -458,6 +458,11 @@ pub fn attitude_vector_jacobian_angle(v: Vec3, d: Vec3) -> Mat3 {
 pub fn mounting(o: [f64; 4], m: [f64; 4]) -> Mat3 {
     dcm(mul(m, o))
 }
+/// Mounting times a body-frame attitude Jacobian: the Jacobian of the mounted
+/// reading `M R(delta) R(q) v` for a body-frame attitude error `delta`.
+pub fn mounted_jacobian(orientation: [f64; 4], misalignment: [f64; 4], body_jacobian: Mat3) -> Mat3 {
+    matmul(mounting(orientation, misalignment), body_jacobian)
+}
 pub fn rotate_inertial_to_sensor(
     v: Vec3,
     attitude: [f64; 4],

@@ -18,10 +18,18 @@ Magnetometer::Magnetometer(V p, Q q, Q mis, double saturation, M covariance,
   }
 }
 
-Magnetometer::V Magnetometer::sensor_field(const V &field,
-                                           const Q &attitude) const {
-  return kernels::rotate_inertial_to_sensor(field, attitude, orientation,
-                                            misalignment);
+Magnetometer::V Magnetometer::body_field(const V &field,
+                                         const Q &attitude) const {
+  return kernels::multiply(
+      kernels::quaternion_matrix(kernels::normalize(attitude)), field);
+}
+
+// The attitude Jacobians are for a body-frame attitude error: the reading is
+// M R(delta) R(q) b, so the mounting M multiplies the body-frame Jacobian.
+Magnetometer::M Magnetometer::mounted(const M &body_jacobian) const {
+  return kernels::multiply(
+      kernels::quaternion_matrix(kernels::multiply(misalignment, orientation)),
+      body_jacobian);
 }
 
 void Magnetometer::set_bias_model(const omni::bias::Bias &model) {
@@ -78,20 +86,20 @@ Magnetometer::M Magnetometer::jacobian_bias() const {
 Magnetometer::M
 Magnetometer::jacobian_relative_quaternion(const V &field, const Q &attitude,
                                            const Q &delta) const {
-  return kernels::attitude_vector_jacobian_quaternion(
-      sensor_field(field, attitude), delta);
+  return mounted(kernels::attitude_vector_jacobian_quaternion(
+      body_field(field, attitude), delta));
 }
 Magnetometer::M Magnetometer::jacobian_relative_mrp(const V &field,
                                                     const Q &attitude,
                                                     const V &delta) const {
-  return kernels::attitude_vector_jacobian_mrp(sensor_field(field, attitude),
-                                               delta);
+  return mounted(kernels::attitude_vector_jacobian_mrp(
+      body_field(field, attitude), delta));
 }
 Magnetometer::M
 Magnetometer::jacobian_relative_angle_vector(const V &field, const Q &attitude,
                                              const V &delta) const {
-  return kernels::attitude_vector_jacobian_angle(sensor_field(field, attitude),
-                                                 delta);
+  return mounted(kernels::attitude_vector_jacobian_angle(
+      body_field(field, attitude), delta));
 }
 bool Magnetometer::availability() const { return enabled; }
 Magnetometer::M
