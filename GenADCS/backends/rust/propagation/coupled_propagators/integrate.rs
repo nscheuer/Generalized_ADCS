@@ -279,6 +279,7 @@ where
         }
         let elapsed = i as f64 * dt;
         let h = if i == full { remainder } else { dt };
+        runtime.as_ref().body_disturbances.refresh(i as u64);
         y = rk4_vec(&y, jd + elapsed / 86400., h, runtime.as_ref())?;
         let recorded = (i + 1) % record_every == 0 || i + 1 == total_steps;
         let t_now = if i + 1 == total_steps {
@@ -465,6 +466,16 @@ where
     };
     let mut sample_idx: usize = 1;
     let mut next_sample = sample_interval;
+    // Noisy constant torques and leak forces are held over each plant step
+    // dt, so steps stop at every multiple of dt and the draw is refreshed there.
+    let hold = if runtime.as_ref().body_disturbances.factors.is_empty() {
+        0.
+    } else {
+        dt
+    };
+    let mut hold_tick: u64 = 0;
+    let mut next_hold = hold;
+    runtime.as_ref().body_disturbances.refresh(0);
     let mut h = dt.min(max_step);
     let mut f = derivative_vec(&y, jd, runtime.as_ref())?;
     let mut trials = 0usize;
@@ -494,6 +505,9 @@ where
         if sample_interval > 0. && next_sample < tf {
             step = step.min(next_sample - t);
         }
+        if hold > 0. && next_hold < tf {
+            step = step.min(next_hold - t);
+        }
         let event_step = wheel_saturation_step(
             &mut y,
             &mut f,
@@ -510,8 +524,10 @@ where
                 "DOP853 step is too small to advance simulation time".to_owned(),
             ));
         }
-        let boundary_limited =
-            sample_interval > 0. && next_sample < tf && next_sample - t <= min_step;
+        let boundary_limited = (sample_interval > 0.
+            && next_sample < tf
+            && next_sample - t <= min_step)
+            || (hold > 0. && next_hold < tf && next_hold - t <= min_step);
         if step < min_step && remaining > min_step && !boundary_limited && !event_limited {
             return Err(IntegrationError::Native(
                 "DOP853 reached min_step before satisfying tolerances".to_owned(),
@@ -527,8 +543,13 @@ where
         if error <= 1. {
             let hit_sample = sample_interval > 0.
                 && ((t + step) - next_sample).abs() <= 1e-10 * next_sample.max(1.);
+            let hit_hold = hold > 0.
+                && next_hold < tf
+                && ((t + step) - next_hold).abs() <= 1e-10 * next_hold.max(1.);
             t = if hit_sample {
                 next_sample.min(tf)
+            } else if hit_hold {
+                next_hold
             } else {
                 t + step
             };
@@ -549,6 +570,12 @@ where
                     sample_idx += 1;
                     next_sample = sample_idx as f64 * sample_interval;
                 }
+            }
+            if hit_hold {
+                hold_tick += 1;
+                next_hold = (hold_tick + 1) as f64 * hold;
+                runtime.as_ref().body_disturbances.refresh(hold_tick);
+                f = derivative_vec(&y, jd + t / 86400., runtime.as_ref())?;
             }
             if let Some(bar) = bar.as_mut() {
                 bar.advance(step);

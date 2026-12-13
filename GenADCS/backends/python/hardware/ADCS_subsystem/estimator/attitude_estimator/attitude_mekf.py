@@ -20,11 +20,11 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 
 
-class AttitudeMEKF(AttitudeEstimator):
+class AttitudeMEKF(AttitudeFilter):
     """Constant-rate MEKF with gyro, magnetic, Sun, Earth and tracker corrections.
 
     ``acceleration_psd`` is continuous white angular-acceleration spectral

@@ -10,11 +10,11 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     quaternion_to_rotation_vector, rotation_vector_to_quaternion,
 )
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 
 
-class AttitudeEKF(AttitudeEstimator):
+class AttitudeEKF(AttitudeFilter):
     """Full quaternion state ``[q (scalar first), body rate]`` with 7x7 covariance."""
 
     COVARIANCE_SIZE = 7

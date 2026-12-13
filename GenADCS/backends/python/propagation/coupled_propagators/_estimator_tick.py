@@ -1,0 +1,202 @@
+"""One estimator tick of the coupled loops: switch, update and record.
+
+The RK4 and DOP853 loops call :func:`estimator_tick` at every sensor tick,
+after the OBC and ADCS state machines have stepped, so a mode change switches
+the estimator on the tick it happens (as in the C++ and Rust backends).
+"""
+
+import numpy as np
+from numba import njit
+
+from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 import (
+    chaos8_field_inertial_tesla,
+)
+from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
+    igrf14_field_inertial_tesla,
+)
+from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
+    wmm_field_inertial_tesla,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EST_AUGMENTED_MEKF,
+    EST_AUGMENTED_SRUKF,
+    EST_AUGMENTED_UKF,
+    EST_NONE,
+    live_augmented,
+    live_covariance,
+    switch_estimator,
+    update_augmented_estimator,
+    update_estimator,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    EXPECTED_READING_FLAG,
+    SensorConfig,
+    attitude_references,
+    count_missing_expected_readings,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
+)
+
+from ._coupled_dynamics import RuntimeParameters as _Runtime
+
+
+@njit(cache=True)
+def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig, aug_meta: np.ndarray) -> np.ndarray:
+    refs = attitude_references(pos, jd, p, config)
+    if aug_meta[3] == 1 and p.magnetic_kind != 0 and not np.any(config[0] == 1):
+        if p.magnetic_kind == 1:
+            refs[0] = igrf14_field_inertial_tesla(
+                pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
+            )
+        elif p.magnetic_kind == 3:
+            refs[0] = wmm_field_inertial_tesla(
+                pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
+            )
+        else:
+            refs[0] = chaos8_field_inertial_tesla(
+                pos,
+                jd,
+                p.magnetic_times,
+                p.magnetic_g,
+                p.magnetic_h,
+                p.magnetic_static_g,
+                p.magnetic_static_h,
+                p.magnetic_include_static,
+            )
+    return refs
+
+
+@njit(cache=True)
+def _estimator_actuator_state(
+    y: np.ndarray,
+    q_est: np.ndarray,
+    p: _Runtime,
+    references,
+) -> tuple[np.ndarray, np.ndarray]:
+    applied_torque = np.zeros(3)
+    wheel_momentum = np.zeros(3)
+    for w_i in range(p.wheel_commands.size):
+        applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
+        wheel_momentum += p.wheel_axes[w_i] * y[13 + w_i]
+    if p.dipole_commands.size > 0 and references is not None:
+        mag_i = references[0]
+        if np.all(np.isfinite(mag_i)):
+            mtq_dipole = np.zeros(3)
+            for m_i in range(p.dipole_commands.size):
+                mtq_dipole += p.mtq_axes[m_i] * p.dipole_commands[m_i]
+            applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
+    return applied_torque, wheel_momentum
+
+
+@njit(cache=True)
+def estimator_tick(
+    est_idx: int,
+    mode: int,
+    reset: bool,
+    est_work: np.ndarray,
+    est_rt,
+    live,
+    y: np.ndarray,
+    jd: float,
+    dt: float,
+    p: _Runtime,
+    sensor_config: SensorConfig,
+    reading_row: np.ndarray,
+    estimator_flags: int,
+    estimates: np.ndarray,
+    index: int,
+    cov_start: int,
+    orbit_pos: np.ndarray,
+    orbit_width: int,
+) -> int:
+    """Switch to table row ``est_idx``, update it with ``reading_row`` and record.
+
+    Returns the estimator kind (0: none, nothing updated or recorded). The
+    covariance is recorded row-major from column ``cov_start``: its first
+    ``n**2`` columns, the rest of a wider layout staying NaN. Augmented
+    states go to columns ``96:96 + aug_len`` and stay NaN while a plain
+    filter runs. The measurement references evaluate on ``orbit_pos``, the
+    estimated position when an orbit estimate runs and the true ``y[7:10]``
+    otherwise; the last ``orbit_width`` columns hold the orbit estimate and
+    stay untouched.
+    """
+    kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
+    if kind == EST_NONE:
+        return kind
+    covariance = live_covariance(est_rt, live, est_idx)
+    if kind == EST_AUGMENTED_MEKF or kind == EST_AUGMENTED_UKF or kind == EST_AUGMENTED_SRUKF:
+        aug_state = live_augmented(est_rt, live, est_idx)
+        aug_len = est_rt.aug_lens[est_idx]
+        aug_meta = est_rt.aug_metas[est_idx]
+        refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
+        applied_t, wheel_h = _estimator_actuator_state(y, live.q, p, refs)
+        update_augmented_estimator(
+            live.q,
+            live.w,
+            aug_state,
+            covariance,
+            live.psd,
+            est_rt.aug_psds[est_idx, :aug_len],
+            aug_meta,
+            est_rt.bias_maps[est_idx],
+            est_rt.nom_inertias[est_idx],
+            applied_t,
+            wheel_h,
+            dt,
+            reading_row,
+            sensor_config,
+            references=refs,
+            estimator_kind=kind,
+            ukf_params=est_rt.ukf_params[est_idx],
+        )
+        if estimator_flags & 4:
+            estimates[index, 78:87] = covariance[:3, :3].ravel()
+        if estimator_flags & 8:
+            estimates[index, 87:96] = np.ascontiguousarray(covariance[3:6, 3:6]).ravel()
+        if aug_len > 0:
+            estimates[index, 96 : 96 + aug_len] = aug_state
+        live.aug[:aug_len] = aug_state
+    else:
+        update_estimator(
+            kind,
+            live.q,
+            live.w,
+            covariance,
+            live.psd,
+            dt,
+            reading_row,
+            sensor_config,
+            estimator_flags,
+            y[:4],
+            y[4:7],
+            estimates[index, 43:],
+            references=attitude_references(orbit_pos, jd, p, sensor_config),
+            ukf_params=est_rt.ukf_params[est_idx],
+            weights=est_rt.weights[est_idx],
+            memory=live.mem,
+        )
+    # The update worked on contiguous copies; store the covariance back.
+    n = covariance.shape[0]
+    live.p[: n * n] = covariance.ravel()
+    if estimator_flags & 1:
+        estimates[index, :4] = live.q
+    if estimator_flags & 2:
+        estimates[index, 4:7] = live.w
+    if estimator_flags & 1024:
+        estimates[index, cov_start : cov_start + n * n] = covariance.ravel()
+    if estimator_flags & EXPECTED_READING_FLAG:
+        count_missing_expected_readings(
+            kind,
+            live.q,
+            covariance,
+            reading_row,
+            y[7:10],
+            jd,
+            p,
+            sensor_config,
+            # The orbit estimate keeps the last columns.
+            estimates[:, : estimates.shape[1] - orbit_width],
+            index,
+        )
+    return kind

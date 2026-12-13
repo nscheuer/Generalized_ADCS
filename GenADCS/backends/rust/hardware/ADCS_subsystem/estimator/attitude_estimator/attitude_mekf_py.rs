@@ -1,9 +1,12 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf::{self, AttitudeMEKF, SensorConfig};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::base_py::PyAttitudeEstimator;
+use super::handoff::EstimateHandoff;
+use super::handoff_py;
 
 fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -188,6 +191,36 @@ pub struct PyAttitudeMEKF {
 
 #[pymethods]
 impl PyAttitudeMEKF {
+    /// Configured initial estimate as an `AttitudeEstimate`; `sensors` names
+    /// the sensor bias blocks of augmented filters.
+    #[pyo3(signature=(sensors=None))]
+    fn export_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let _ = sensors;
+        handoff_py::estimate_to_py(py, slf.as_ref().inner.export_estimate())
+    }
+
+    /// `(estimator, report)`: a copy with the same settings started from
+    /// `estimate` (copied, kept and dropped blocks in the report).
+    #[pyo3(signature=(estimate, sensors=None))]
+    fn import_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        estimate: &PyAny,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let estimate = handoff_py::estimate_from_py(py, estimate)?;
+        let _ = sensors;
+        let mut base = slf.as_ref().inner.clone();
+        let report = base.import_estimate(&estimate).map_err(PyValueError::new_err)?;
+        let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base.clone() })
+            .add_subclass(Self { _inner: AttitudeMEKF::new(base) });
+        handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
+    }
+
     #[new]
     #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None))]
     fn new(

@@ -6,6 +6,10 @@ from numba import njit
 BODY_SUN = 0
 BODY_EARTH = 1
 BODY_MOON = 2
+# Nominal solar radius of IAU 2015 Resolution B3 (text: arXiv:1510.07674):
+# 6.957e8 m. Every eclipse and Sun-visibility test of this
+# backend uses this one value.
+SUN_RADIUS_M = 695_700_000.0
 _SECONDS_PER_DAY = 86400.0
 _J2000 = 2451545.0
 _EARTH_TARGET = 399

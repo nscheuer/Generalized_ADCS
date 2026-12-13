@@ -30,6 +30,9 @@ class ResultsFormat:
     aerodynamic_torque: bool = False
     solar_radiation_torque: bool = False
     magnetic_torque: bool = False
+    disturbance_torque: bool = False
+    body_fixed_force: bool = False
+    body_fixed_torque: bool = False
     total_force: bool = False
     total_torque: bool = False
     gyroscope_clean: bool = False

@@ -12,6 +12,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
+from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config
 
 from .simulate import simulate as _rust_simulate
@@ -66,6 +67,7 @@ def simulate_constellation(
     for idx, st in enumerate(state_list):
         if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
+    warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
 
     for sat in sat_list:
         validate_simulation_config(sat, "Rust")
@@ -105,7 +107,7 @@ def simulate_constellation(
             if getattr(resultsformat, attr, False):
                 ctrl_log_flags |= bit
 
-        mu = float(getattr(getattr(environment, "gravity", None), "mu", 3.986004418e14))
+        mu = float(environment.planetary_body.gravitational_parameter)
         nees = bool(getattr(resultsformat, "normalized_estimation_error_squared", False))
 
         ys, sensor_everys, runtimes, sensorss, seeds, estimators, adcss, obcs = (
@@ -168,9 +170,11 @@ def simulate_constellation(
             on_grid = recorded_rows(times_arr, dt, resultsformat.N)
             s_rows = {name: np.asarray(values)[on_grid] for name, values in sensor_rows.items()} if sensor_rows else None
             single = (
-                record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "Rust")
+                record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "Rust",
+                               seed=seeds[i], dt=dt)
                 if s_rows is None
-                else record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "Rust", s_rows)
+                else record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "Rust", s_rows,
+                                    seed=seeds[i], dt=dt)
             )
             sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 

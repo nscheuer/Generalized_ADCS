@@ -19,32 +19,56 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     compile_thruster_mask,
 )
 from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
+    quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 
-from .fdir import AngularRateMonitor
+from .fdir import (
+    ACEMonitor,
+    AngularRateMonitor,
+    CovarianceMonitor,
+    WheelSaturationMonitor,
+)
 from .obc_subsystem import OBCSubsystem
 from .state_machine import (
     ACEAbove,
     ACEBelow,
     After,
+    AltitudeAbove,
+    AltitudeBelow,
     And,
     Completion,
     CovarianceAbove,
     CovarianceBelow,
+    EstimatorValid,
     FDIRTriggered,
+    GroundStationElevationAbove,
+    HoldFor,
     InEclipse,
     InFOV,
+    MissionTimeAfter,
     Mode,
     Not,
     Or,
     RateAbove,
     RateBelow,
+    RateErrorAbove,
+    RateErrorBelow,
+    SunAngleAbove,
+    SunAngleBelow,
     Telecommand,
     WheelAbove,
     WheelBelow,
+    WheelSaturationAbove,
+    WheelSaturationBelow,
 )
 
 # FDIR monitor kinds.
 _FDIR_ANGULAR_RATE = 1
+_FDIR_WHEEL_SAT = 2
+_FDIR_ACE = 3
+_FDIR_COV = 4
 
 # Condition RPN opcodes.
 _COND_AND = 1
@@ -61,6 +85,21 @@ _COND_COV_BELOW = 11
 _COND_IN_ECLIPSE = 12
 _COND_IN_FOV = 13
 _COND_AFTER = 14
+_COND_HOLD_FOR = 15
+_COND_MISSION_TIME_AFTER = 16
+_COND_GS_ELEV_ABOVE = 17
+_COND_SUN_ANGLE_BELOW = 18
+_COND_SUN_ANGLE_ABOVE = 19
+_COND_ALT_BELOW = 20
+_COND_ALT_ABOVE = 21
+_COND_WHEEL_SAT_BELOW = 22
+_COND_WHEEL_SAT_ABOVE = 23
+_COND_RATE_ERR_BELOW = 24
+_COND_RATE_ERR_ABOVE = 25
+_COND_EST_VALID = 26
+
+_OBC_WORK_BASE = 6
+_R_EARTH_M = 6378137.0
 
 # Earth rotation rate (rad/s) for conservative swath wake-up skipping.
 _OMEGA_EARTH = 7.2921159e-5
@@ -86,9 +125,18 @@ class OBCRuntime(NamedTuple):
     fov_negate: np.ndarray
     fov_target: np.ndarray
     fov_goal: np.ndarray
-    # Auto-completion / timed transitions per state:
-    state_duration: np.ndarray
-    state_auto_target: np.ndarray
+    # Timed transitions, one clock each: a top-level After, a Completion, a
+    # Mode.duration with auto_target, or an After inside a condition (target -1,
+    # only its clock is used). after_src_mask[i, s] is True when timer i belongs
+    # to a transition (or mode) whose source set contains leaf state s. A clock
+    # starts when its source set is entered and keeps running while the old and
+    # the new state are both in the set (a parent-level timer across a submode
+    # switch), the rule of the HoldFor timers below:
+    n_after_timers: int
+    after_src_mask: np.ndarray
+    after_duration: np.ndarray
+    after_target: np.ndarray
+    after_priority: np.ndarray
     # ADCS bindings per OBC state (-1 means no override):
     state_adcs_mode: np.ndarray
     state_adcs_goal: np.ndarray
@@ -97,6 +145,9 @@ class OBCRuntime(NamedTuple):
     state_rw_mask: np.ndarray
     state_mtq_mask: np.ndarray
     state_thruster_mask: np.ndarray
+    # Top-level mode index per OBC state; an ACE debounce timer resets when the
+    # top-level mode changes:
+    state_root: np.ndarray
     tc_trans_sensor_mask: np.ndarray
     tc_trans_rw_mask: np.ndarray
     tc_trans_mtq_mask: np.ndarray
@@ -111,6 +162,12 @@ class OBCRuntime(NamedTuple):
     fdir_monitor_kinds: np.ndarray
     fdir_monitor_thresholds: np.ndarray
     fdir_monitor_targets: np.ndarray
+    # Per-monitor ACE debounce (seconds, 0 = trip immediately) and the work slot
+    # holding "above threshold since" (-1 when no debounce timer is needed):
+    fdir_monitor_durations: np.ndarray
+    fdir_monitor_ace_slot: np.ndarray
+    # Per (monitor, state) scope: True while the monitor is evaluated in that state:
+    fdir_monitor_scope: np.ndarray
     # CSR-indexed FDIRTriggered transitions per state:
     fdir_trans_start: np.ndarray
     fdir_trans_end: np.ndarray
@@ -128,8 +185,19 @@ class OBCRuntime(NamedTuple):
     cond_fov_ecef: np.ndarray
     cond_fov_cos: np.ndarray
     cond_fov_negate: np.ndarray
+    cond_sun_boresights: np.ndarray
+    cond_sun_cos: np.ndarray
+    rw_max_momentum: np.ndarray
+    n_hold_timers: int
+    # hold_src_mask[i, s] is True when HoldFor timer i belongs to a transition
+    # whose source set contains leaf state s. Entering a state restarts every
+    # timer except those whose transition is active in both the old and the new
+    # state (a parent-level HoldFor across a submode switch):
+    hold_src_mask: np.ndarray
     has_ace_cond: bool
     has_eclipse_cond: bool
+    has_sun_cond: bool
+    has_rate_err_cond: bool
     # Human-readable state names (Python-side metadata):
     mode_names: tuple[str, ...]
 
@@ -166,6 +234,15 @@ def _resolve_sources(
     raise ValueError(f"unknown transition source {pattern!r}")
 
 
+def _completion_error(source: str, target: str, leaf: str) -> str:
+    where = f"mode {leaf!r}" if leaf == source else f"mode {leaf!r} (matched by source {source!r})"
+    return (
+        f"Completion transition {source!r} -> {target!r}: {where} has no duration. "
+        "Completion fires when the Mode.duration of its source mode has elapsed: "
+        "set Mode(duration=...) on that mode, or use After(seconds) instead."
+    )
+
+
 def _disabled_runtime() -> OBCRuntime:
     empty_i = np.zeros(0, dtype=np.int64)
     empty_f = np.zeros(0, dtype=np.float64)
@@ -186,14 +263,18 @@ def _disabled_runtime() -> OBCRuntime:
         fov_negate=np.zeros(0, dtype=np.bool_),
         fov_target=empty_i,
         fov_goal=empty_i,
-        state_duration=empty_f,
-        state_auto_target=empty_i,
+        n_after_timers=0,
+        after_src_mask=np.zeros((0, 0), dtype=np.bool_),
+        after_duration=empty_f,
+        after_target=empty_i,
+        after_priority=empty_i,
         state_adcs_mode=empty_i,
         state_adcs_goal=empty_i,
         state_sensor_mask=empty_m,
         state_rw_mask=empty_m,
         state_mtq_mask=empty_m,
         state_thruster_mask=empty_m,
+        state_root=empty_i,
         tc_trans_sensor_mask=empty_m,
         tc_trans_rw_mask=empty_m,
         tc_trans_mtq_mask=empty_m,
@@ -206,6 +287,9 @@ def _disabled_runtime() -> OBCRuntime:
         fdir_monitor_kinds=empty_i,
         fdir_monitor_thresholds=empty_f,
         fdir_monitor_targets=empty_i,
+        fdir_monitor_durations=empty_f,
+        fdir_monitor_ace_slot=empty_i,
+        fdir_monitor_scope=np.zeros((0, 0), dtype=np.bool_),
         fdir_trans_start=empty_i,
         fdir_trans_end=empty_i,
         fdir_trans_monitor=empty_i,
@@ -221,8 +305,15 @@ def _disabled_runtime() -> OBCRuntime:
         cond_fov_ecef=np.zeros((0, 3), dtype=np.float64),
         cond_fov_cos=empty_f,
         cond_fov_negate=np.zeros(0, dtype=np.bool_),
+        cond_sun_boresights=np.zeros((0, 3), dtype=np.float64),
+        cond_sun_cos=empty_f,
+        rw_max_momentum=empty_f,
+        n_hold_timers=0,
+        hold_src_mask=np.zeros((0, 0), dtype=np.bool_),
         has_ace_cond=False,
         has_eclipse_cond=False,
+        has_sun_cond=False,
+        has_rate_err_cond=False,
         mode_names=(),
     )
 
@@ -257,16 +348,19 @@ def prepare_obc(
     leaf_names: list[str] = []
     leaf_modes: list[Mode] = []
     leaf_parents: list[Mode | None] = []
-    for mode in sm.modes:
+    leaf_roots: list[int] = []
+    for root_idx, mode in enumerate(sm.modes):
         if mode.submodes:
             for sub in mode.submodes:
                 leaf_names.append(f"{mode.name}.{sub.name}")
                 leaf_modes.append(sub)
                 leaf_parents.append(mode)
+                leaf_roots.append(root_idx)
         else:
             leaf_names.append(mode.name)
             leaf_modes.append(mode)
             leaf_parents.append(None)
+            leaf_roots.append(root_idx)
 
     leaf_ids = {name: idx for idx, name in enumerate(leaf_names)}
     n_states = len(leaf_names)
@@ -281,8 +375,22 @@ def prepare_obc(
             cmd_to_code[cmd] = code
         return code
 
-    state_duration = np.full(n_states, -1.0, dtype=np.float64)
-    state_auto_target = np.full(n_states, -1, dtype=np.int64)
+    # Timed transitions as (duration, target, priority, source leaves); the
+    # index is the work slot of the clock. Mode.duration timers go last, so a
+    # Completion on the same mode wins a tie against that mode's auto_target.
+    after_timers: list[tuple[float, int, int, list[int]]] = []
+    mode_auto_timers: list[tuple[float, int, int, list[int]]] = []
+    for mode in sm.modes:
+        if mode.submodes and mode.duration is not None and mode.auto_target is not None:
+            prefix = f"{mode.name}."
+            mode_auto_timers.append(
+                (
+                    float(mode.duration),
+                    _resolve_target(mode.auto_target, modes_by_name, leaf_ids),
+                    0,
+                    [leaf_ids[n] for n in leaf_names if n.startswith(prefix)],
+                )
+            )
     state_adcs_mode = np.full(n_states, -1, dtype=np.int64)
     state_adcs_goal = np.full(n_states, -1, dtype=np.int64)
     state_sensor_mask = np.full((n_states, n_sensors), -1, dtype=np.int8)
@@ -291,13 +399,18 @@ def prepare_obc(
     state_thruster_mask = np.full((n_states, n_thr), -1, dtype=np.int8)
 
     for idx, (leaf, parent) in enumerate(zip(leaf_modes, leaf_parents)):
-        if leaf.duration is not None:
-            state_duration[idx] = float(leaf.duration)
-            if leaf.auto_target is not None:
-                target_name = leaf.auto_target
-                if parent is not None and "." not in target_name and f"{parent.name}.{target_name}" in leaf_ids:
-                    target_name = f"{parent.name}.{target_name}"
-                state_auto_target[idx] = _resolve_target(target_name, modes_by_name, leaf_ids)
+        if leaf.duration is not None and leaf.auto_target is not None:
+            target_name = leaf.auto_target
+            if parent is not None and "." not in target_name and f"{parent.name}.{target_name}" in leaf_ids:
+                target_name = f"{parent.name}.{target_name}"
+            mode_auto_timers.append(
+                (
+                    float(leaf.duration),
+                    _resolve_target(target_name, modes_by_name, leaf_ids),
+                    0,
+                    [idx],
+                )
+            )
 
         binding = leaf.bindings.get("adcs")
         if binding is None and parent is not None:
@@ -358,11 +471,18 @@ def prepare_obc(
     flat_cond_fov_ecef: list[np.ndarray] = []
     flat_cond_fov_cos: list[float] = []
     flat_cond_fov_neg: list[bool] = []
+    flat_cond_sun_boresights: list[np.ndarray] = []
+    flat_cond_sun_cos: list[float] = []
+    n_hold_timers = 0
+    hold_sources: list[list[int]] = []
+    cond_sources: list[int] = []
     has_ace_cond = False
     has_eclipse_cond = False
+    has_sun_cond = False
+    has_rate_err_cond = False
 
     def _compile_cond(trig: object) -> None:
-        nonlocal has_ace_cond, has_eclipse_cond
+        nonlocal has_ace_cond, has_eclipse_cond, has_sun_cond, has_rate_err_cond, n_hold_timers
         if isinstance(trig, And):
             _compile_cond(trig.triggers[0])
             for sub in trig.triggers[1:]:
@@ -428,6 +548,18 @@ def prepare_obc(
         elif isinstance(trig, After):
             flat_cond_op_kind.append(_COND_AFTER)
             flat_cond_op_param.append(float(trig.duration))
+            flat_cond_op_fov_idx.append(len(after_timers))
+            after_timers.append((float(trig.duration), -1, 0, list(cond_sources)))
+        elif isinstance(trig, HoldFor):
+            _compile_cond(trig.trigger)
+            hold_idx = n_hold_timers
+            n_hold_timers += 1
+            flat_cond_op_kind.append(_COND_HOLD_FOR)
+            flat_cond_op_param.append(float(trig.duration))
+            flat_cond_op_fov_idx.append(hold_idx)
+        elif isinstance(trig, MissionTimeAfter):
+            flat_cond_op_kind.append(_COND_MISSION_TIME_AFTER)
+            flat_cond_op_param.append(float(trig.time_s))
             flat_cond_op_fov_idx.append(-1)
         elif isinstance(trig, InFOV):
             coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
@@ -438,6 +570,62 @@ def prepare_obc(
             flat_cond_op_kind.append(_COND_IN_FOV)
             flat_cond_op_param.append(0.0)
             flat_cond_op_fov_idx.append(fov_idx)
+        elif isinstance(trig, GroundStationElevationAbove):
+            coord = CoordinateGoal(trig.lat, trig.lon, trig.alt)
+            gs_idx = len(flat_cond_fov_ecef)
+            flat_cond_fov_ecef.append(coord.target_ecef_m)
+            flat_cond_fov_cos.append(math.sin(math.radians(trig.min_el_deg)))
+            flat_cond_fov_neg.append(bool(trig.negate))
+            flat_cond_op_kind.append(_COND_GS_ELEV_ABOVE)
+            flat_cond_op_param.append(0.0)
+            flat_cond_op_fov_idx.append(gs_idx)
+        elif isinstance(trig, (SunAngleBelow, SunAngleAbove)):
+            has_sun_cond = True
+            b = np.asarray(trig.boresight, dtype=np.float64)
+            b = b / np.linalg.norm(b)
+            s_idx = len(flat_cond_sun_boresights)
+            flat_cond_sun_boresights.append(b)
+            deg = trig.max_deg if isinstance(trig, SunAngleBelow) else trig.min_deg
+            flat_cond_sun_cos.append(math.cos(math.radians(deg)))
+            flat_cond_op_kind.append(
+                _COND_SUN_ANGLE_BELOW if isinstance(trig, SunAngleBelow) else _COND_SUN_ANGLE_ABOVE
+            )
+            flat_cond_op_param.append(0.0)
+            flat_cond_op_fov_idx.append(s_idx)
+        elif isinstance(trig, AltitudeBelow):
+            flat_cond_op_kind.append(_COND_ALT_BELOW)
+            flat_cond_op_param.append(float(trig.alt_m))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, AltitudeAbove):
+            flat_cond_op_kind.append(_COND_ALT_ABOVE)
+            flat_cond_op_param.append(float(trig.alt_m))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, WheelSaturationBelow):
+            flat_cond_op_kind.append(_COND_WHEEL_SAT_BELOW)
+            flat_cond_op_param.append(float(trig.fraction))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, WheelSaturationAbove):
+            flat_cond_op_kind.append(_COND_WHEEL_SAT_ABOVE)
+            flat_cond_op_param.append(float(trig.fraction))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, RateErrorBelow):
+            has_rate_err_cond = True
+            flat_cond_op_kind.append(_COND_RATE_ERR_BELOW)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, RateErrorAbove):
+            has_rate_err_cond = True
+            flat_cond_op_kind.append(_COND_RATE_ERR_ABOVE)
+            flat_cond_op_param.append(float(trig.threshold))
+            flat_cond_op_fov_idx.append(-1)
+        elif isinstance(trig, EstimatorValid):
+            flat_cond_op_kind.append(_COND_EST_VALID)
+            flat_cond_op_param.append(0.0)
+            flat_cond_op_fov_idx.append(-1)
+            if trig.negate:
+                flat_cond_op_kind.append(_COND_NOT)
+                flat_cond_op_param.append(0.0)
+                flat_cond_op_fov_idx.append(-1)
         else:
             raise TypeError(f"unsupported condition trigger: {type(trig).__name__}")
 
@@ -478,16 +666,26 @@ def prepare_obc(
                 per_state_fov[src].append(
                     (tr.priority, coord.target_ecef_m, cos_limit, tr.trigger.negate, target_id, g_idx)
                 )
-        elif isinstance(tr.trigger, (Completion, After)):
-            dur = float(tr.trigger.duration) if isinstance(tr.trigger, After) else None
-            for src in sources:
-                if dur is not None:
-                    state_duration[src] = dur
-                elif state_duration[src] <= 0.0:
-                    raise ValueError(
-                        f"Completion transition from {leaf_names[src]!r} requires Mode.duration"
+        elif isinstance(tr.trigger, After):
+            after_timers.append(
+                (float(tr.trigger.duration), target_id, int(tr.priority), list(sources))
+            )
+        elif isinstance(tr.trigger, Completion):
+            named = modes_by_name.get(tr.source)
+            if named is not None and named.submodes and named.duration is not None:
+                # The parent's own duration, counted from the entry of the parent.
+                after_timers.append(
+                    (float(named.duration), target_id, int(tr.priority), list(sources))
+                )
+            else:
+                # One clock per source leaf, each with that leaf's duration.
+                for src in sources:
+                    leaf_duration = leaf_modes[src].duration
+                    if leaf_duration is None:
+                        raise ValueError(_completion_error(tr.source, tr.target, leaf_names[src]))
+                    after_timers.append(
+                        (float(leaf_duration), target_id, int(tr.priority), [src])
                     )
-                state_auto_target[src] = target_id
         elif isinstance(tr.trigger, FDIRTriggered):
             if tr.trigger.monitor is None:
                 mon_idx = -1
@@ -501,8 +699,11 @@ def prepare_obc(
                 per_state_fdir[src].append((tr.priority, mon_idx, target_id))
         else:
             op_start = len(flat_cond_op_kind)
+            hold_start = n_hold_timers
+            cond_sources = list(sources)
             _compile_cond(tr.trigger)
             op_end = len(flat_cond_op_kind)
+            hold_sources.extend([list(sources)] * (n_hold_timers - hold_start))
             for src in sources:
                 per_state_cond[src].append((tr.priority, op_start, op_end, target_id))
 
@@ -597,6 +798,15 @@ def prepare_obc(
         if flat_cond_fov_ecef
         else np.zeros((0, 3), dtype=np.float64)
     )
+    cond_sun_boresights_arr = (
+        np.vstack(flat_cond_sun_boresights)
+        if flat_cond_sun_boresights
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    rw_max_momentum_arr = np.asarray(
+        [float(getattr(rw, "max_momentum", 0.0)) for rw in reaction_wheels],
+        dtype=np.float64,
+    )
 
     # Merge timelines from OBCSubsystem and StateMachine, sorted by time.
     combined_timeline = list(sm.timeline) + list(obc.timeline)
@@ -615,13 +825,40 @@ def prepare_obc(
     if fdir is not None and fdir.monitors:
         fdir_enabled = True
         fdir_safe_state = _resolve_target(fdir.safe_mode, modes_by_name, leaf_ids)
-        kinds = np.empty(len(fdir.monitors), dtype=np.int64)
-        thresholds = np.empty(len(fdir.monitors), dtype=np.float64)
-        targets = np.empty(len(fdir.monitors), dtype=np.int64)
+        n_mon = len(fdir.monitors)
+        kinds = np.empty(n_mon, dtype=np.int64)
+        thresholds = np.empty(n_mon, dtype=np.float64)
+        targets = np.empty(n_mon, dtype=np.int64)
+        durations = np.zeros(n_mon, dtype=np.float64)
+        ace_slot = np.full(n_mon, -1, dtype=np.int64)
+        scope = np.ones((n_mon, n_states), dtype=np.bool_)
+        ace_timer_base = _OBC_WORK_BASE + n_hold_timers + len(after_timers) + len(mode_auto_timers)
+        n_ace_timers = 0
         for i, mon in enumerate(fdir.monitors):
             if isinstance(mon, AngularRateMonitor):
                 kinds[i] = _FDIR_ANGULAR_RATE
                 thresholds[i] = float(mon.max_rate)
+            elif isinstance(mon, WheelSaturationMonitor):
+                kinds[i] = _FDIR_WHEEL_SAT
+                thresholds[i] = float(mon.max_fraction)
+            elif isinstance(mon, ACEMonitor):
+                has_ace_cond = True
+                kinds[i] = _FDIR_ACE
+                thresholds[i] = float(mon.max_ace)
+                durations[i] = float(mon.duration)
+                if mon.duration > 0.0:
+                    ace_slot[i] = ace_timer_base + n_ace_timers
+                    n_ace_timers += 1
+                if mon.modes is not None:
+                    allowed = set(mon.modes)
+                    for idx in range(n_states):
+                        root_name = sm.modes[leaf_roots[idx]].name
+                        scope[i, idx] = bool(
+                            {leaf_names[idx], leaf_modes[idx].name, root_name} & allowed
+                        )
+            elif isinstance(mon, CovarianceMonitor):
+                kinds[i] = _FDIR_COV
+                thresholds[i] = float(mon.max_trace)
             else:
                 raise TypeError(f"unsupported FDIR monitor: {type(mon).__name__}")
             targets[i] = (
@@ -635,6 +872,25 @@ def prepare_obc(
         kinds = np.zeros(0, dtype=np.int64)
         thresholds = np.zeros(0, dtype=np.float64)
         targets = np.zeros(0, dtype=np.int64)
+        durations = np.zeros(0, dtype=np.float64)
+        ace_slot = np.zeros(0, dtype=np.int64)
+        scope = np.zeros((0, 0), dtype=np.bool_)
+
+    hold_src_mask = np.zeros((n_hold_timers, n_states), dtype=np.bool_)
+    for i, srcs in enumerate(hold_sources):
+        hold_src_mask[i, srcs] = True
+
+    after_timers.extend(mode_auto_timers)
+    n_after_timers = len(after_timers)
+    after_src_mask = np.zeros((n_after_timers, n_states), dtype=np.bool_)
+    after_duration = np.empty(n_after_timers, dtype=np.float64)
+    after_target = np.empty(n_after_timers, dtype=np.int64)
+    after_priority = np.empty(n_after_timers, dtype=np.int64)
+    for i, (dur, tgt, prio, srcs) in enumerate(after_timers):
+        after_src_mask[i, srcs] = True
+        after_duration[i] = dur
+        after_target[i] = tgt
+        after_priority[i] = prio
 
     return OBCRuntime(
         enabled=True,
@@ -652,14 +908,18 @@ def prepare_obc(
         fov_negate=np.asarray(flat_neg, dtype=np.bool_),
         fov_target=np.asarray(flat_fov_targets, dtype=np.int64),
         fov_goal=np.asarray(flat_fov_goals, dtype=np.int64),
-        state_duration=state_duration,
-        state_auto_target=state_auto_target,
+        n_after_timers=n_after_timers,
+        after_src_mask=after_src_mask,
+        after_duration=after_duration,
+        after_target=after_target,
+        after_priority=after_priority,
         state_adcs_mode=state_adcs_mode,
         state_adcs_goal=state_adcs_goal,
         state_sensor_mask=state_sensor_mask,
         state_rw_mask=state_rw_mask,
         state_mtq_mask=state_mtq_mask,
         state_thruster_mask=state_thruster_mask,
+        state_root=np.asarray(leaf_roots, dtype=np.int64),
         tc_trans_sensor_mask=tc_trans_sensor_mask,
         tc_trans_rw_mask=tc_trans_rw_mask,
         tc_trans_mtq_mask=tc_trans_mtq_mask,
@@ -672,6 +932,9 @@ def prepare_obc(
         fdir_monitor_kinds=kinds,
         fdir_monitor_thresholds=thresholds,
         fdir_monitor_targets=targets,
+        fdir_monitor_durations=durations,
+        fdir_monitor_ace_slot=ace_slot,
+        fdir_monitor_scope=scope,
         fdir_trans_start=fdir_trans_start,
         fdir_trans_end=fdir_trans_end,
         fdir_trans_monitor=np.asarray(flat_fdir_mon, dtype=np.int64),
@@ -687,25 +950,58 @@ def prepare_obc(
         cond_fov_ecef=cond_fov_ecef_arr,
         cond_fov_cos=np.asarray(flat_cond_fov_cos, dtype=np.float64),
         cond_fov_negate=np.asarray(flat_cond_fov_neg, dtype=np.bool_),
+        cond_sun_boresights=cond_sun_boresights_arr,
+        cond_sun_cos=np.asarray(flat_cond_sun_cos, dtype=np.float64),
+        rw_max_momentum=rw_max_momentum_arr,
+        n_hold_timers=n_hold_timers,
+        hold_src_mask=hold_src_mask,
         has_ace_cond=has_ace_cond,
         has_eclipse_cond=has_eclipse_cond,
+        has_sun_cond=has_sun_cond,
+        has_rate_err_cond=has_rate_err_cond,
         mode_names=tuple(leaf_names),
     )
 
 
 def init_obc_work(runtime: OBCRuntime) -> np.ndarray:
-    """Allocate mutable scalar state: ``[state, tc_idx, auto_t, fdir_latched, next_fov_t, enter_t]``."""
-    work = np.empty(6, dtype=np.float64)
+    """Allocate mutable scalar state.
+
+    Layout: ``[state, tc_idx, next_timed_t, fdir_latched, next_fov_t, enter_t,
+    *hold_t, *after_t, *ace_t]``. ``after_t[i]`` is the start time of timed
+    transition ``i`` (-1 while its source set is not occupied) and
+    ``next_timed_t`` the earliest deadline among the ones that can fire in the
+    current state.
+    """
+    n_ace = int(np.count_nonzero(runtime.fdir_monitor_ace_slot >= 0))
+    after_base = _OBC_WORK_BASE + runtime.n_hold_timers
+    work = np.empty(after_base + runtime.n_after_timers + n_ace, dtype=np.float64)
     work[0] = float(runtime.initial_state)
     work[1] = 0.0
-    if runtime.enabled and runtime.state_duration[runtime.initial_state] > 0.0:
-        work[2] = runtime.state_duration[runtime.initial_state]
-    else:
-        work[2] = np.inf
+    work[2] = np.inf
     work[3] = 0.0
     work[4] = 0.0
     work[5] = 0.0
+    for i in range(_OBC_WORK_BASE, work.size):
+        work[i] = -1.0
+    for i in range(runtime.n_after_timers):
+        if runtime.after_src_mask[i, runtime.initial_state]:
+            work[after_base + i] = 0.0
+            if runtime.after_target[i] >= 0:
+                work[2] = min(work[2], runtime.after_duration[i])
     return work
+
+
+@njit(cache=True, inline="always")
+def _refresh_next_timed(state: int, obc: OBCRuntime, work: np.ndarray) -> None:
+    """Store the earliest deadline of the timed transitions of ``state``."""
+    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    next_t = np.inf
+    for i in range(obc.n_after_timers):
+        if obc.after_target[i] >= 0 and obc.after_src_mask[i, state]:
+            deadline = work[after_base + i] + obc.after_duration[i]
+            if deadline < next_t:
+                next_t = deadline
+    work[2] = next_t
 
 
 @njit(cache=True, inline="always")
@@ -716,14 +1012,61 @@ def _enter_state(
     work: np.ndarray,
     goal_override: int,
 ) -> tuple[int, int, int]:
+    prev = int(work[0])
     work[0] = float(target)
-    dur = obc.state_duration[target]
-    work[2] = elapsed_s + dur if dur > 0.0 else np.inf
     work[4] = elapsed_s  # Allow immediate FOV evaluation in newly entered state.
     work[5] = elapsed_s
+    # Entering a state restarts the HoldFor timers of its transitions. A timer
+    # whose transition is active in both the old and the new state (a
+    # parent-level HoldFor across a submode switch) keeps running.
+    for i in range(obc.n_hold_timers):
+        keep = prev != target and obc.hold_src_mask[i, prev] and obc.hold_src_mask[i, target]
+        if not keep:
+            work[_OBC_WORK_BASE + i] = -1.0
+    # The clocks of the timed transitions follow the same rule: one starts when
+    # its source set is entered and stops when the set is left.
+    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    for i in range(obc.n_after_timers):
+        if obc.after_src_mask[i, target]:
+            keep = prev != target and obc.after_src_mask[i, prev]
+            if not keep:
+                work[after_base + i] = elapsed_s
+        else:
+            work[after_base + i] = -1.0
+    _refresh_next_timed(target, obc, work)
+    # ACE debounce timers restart when the top-level mode changes.
+    if obc.state_root[prev] != obc.state_root[target]:
+        for i in range(after_base + obc.n_after_timers, work.size):
+            work[i] = -1.0
     adcs_m = obc.state_adcs_mode[target]
     adcs_g = goal_override if goal_override >= 0 else obc.state_adcs_goal[target]
     return target, adcs_m, adcs_g
+
+
+@njit(cache=True, inline="always")
+def _restart_fired_timers(
+    op_start: int,
+    op_end: int,
+    state: int,
+    elapsed_s: float,
+    obc: OBCRuntime,
+    work: np.ndarray,
+) -> None:
+    """Restart the After and HoldFor timers of a condition transition that fired.
+
+    Taking a transition leaves its source, so its timers start again even when
+    the target lies inside its own source set (a parent-level or ``*``
+    transition into one of its own leaves).
+    """
+    after_base = _OBC_WORK_BASE + obc.n_hold_timers
+    for op_i in range(op_start, op_end):
+        kind = obc.cond_op_kind[op_i]
+        if kind == _COND_AFTER:
+            idx = obc.cond_op_fov_idx[op_i]
+            if obc.after_src_mask[idx, state]:
+                work[after_base + idx] = elapsed_s
+        elif kind == _COND_HOLD_FOR:
+            work[_OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]] = -1.0
 
 
 @njit(cache=True, inline="always")
@@ -734,10 +1077,15 @@ def _eval_cond_rpn(
     elapsed_s: float,
     epoch_jd: float,
     obc: OBCRuntime,
-    enter_t: float,
+    work: np.ndarray,
     ace_rad: float,
     cov_trace: float,
     in_eclipse: bool,
+    rate_err: float,
+    sun_x: float,
+    sun_y: float,
+    sun_z: float,
+    est_valid: bool,
 ) -> bool:
     stack = np.zeros(32, dtype=np.bool_)
     sp = 0
@@ -746,6 +1094,22 @@ def _eval_cond_rpn(
     for j in range(13, y.size):
         w_sq += y[j] * y[j]
     wheel_norm = np.sqrt(w_sq)
+    max_sat = 0.0
+    has_sat = (y.size > 13) and (obc.rw_max_momentum.size > 0)
+    if has_sat:
+        n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
+        for j in range(n_rw_check):
+            h_max = obc.rw_max_momentum[j]
+            if h_max > 0.0:
+                sat = abs(y[13 + j]) / h_max
+                if sat > max_sat:
+                    max_sat = sat
+            else:
+                has_sat = False
+                break
+    r_sat = y[7:10]
+    r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
+    alt_m = r_norm - _R_EARTH_M
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         param = obc.cond_op_param[op_i]
@@ -785,15 +1149,27 @@ def _eval_cond_rpn(
             stack[sp] = in_eclipse
             sp += 1
         elif kind == _COND_AFTER:
-            stack[sp] = (elapsed_s - enter_t) >= param
+            # The clock of this transition, started when its source set was entered.
+            start_t = work[_OBC_WORK_BASE + obc.n_hold_timers + obc.cond_op_fov_idx[op_i]]
+            stack[sp] = start_t >= 0.0 and time_reached(elapsed_s, start_t + param)
+            sp += 1
+        elif kind == _COND_HOLD_FOR:
+            slot = _OBC_WORK_BASE + obc.cond_op_fov_idx[op_i]
+            if stack[sp - 1]:
+                if work[slot] < 0.0:
+                    work[slot] = elapsed_s
+                stack[sp - 1] = time_reached(elapsed_s, work[slot] + param)
+            else:
+                work[slot] = -1.0
+                stack[sp - 1] = False
+        elif kind == _COND_MISSION_TIME_AFTER:
+            stack[sp] = time_reached(elapsed_s, param)
             sp += 1
         elif kind == _COND_IN_FOV:
             fidx = obc.cond_op_fov_idx[op_i]
             t_ecef = obc.cond_fov_ecef[fidx]
             rot = ecef_to_gcrf_matrix(epoch_jd, epoch_jd)
             t_eci = rot @ t_ecef
-            r_sat = y[7:10]
-            r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
             dx = t_eci[0] - r_sat[0]
             dy = t_eci[1] - r_sat[1]
             dz = t_eci[2] - r_sat[2]
@@ -807,7 +1183,119 @@ def _eval_cond_rpn(
                 in_cone = cos_off >= obc.cond_fov_cos[fidx]
             stack[sp] = (not in_cone) if obc.cond_fov_negate[fidx] else in_cone
             sp += 1
+        elif kind == _COND_GS_ELEV_ABOVE:
+            gs_idx = obc.cond_op_fov_idx[op_i]
+            gs_ecef = obc.cond_fov_ecef[gs_idx]
+            rot = ecef_to_gcrf_matrix(epoch_jd, epoch_jd)
+            gs_eci = rot @ gs_ecef
+            rx = r_sat[0] - gs_eci[0]
+            ry = r_sat[1] - gs_eci[1]
+            rz = r_sat[2] - gs_eci[2]
+            dist = np.sqrt(rx * rx + ry * ry + rz * rz)
+            gs_norm = np.sqrt(
+                gs_eci[0] * gs_eci[0] + gs_eci[1] * gs_eci[1] + gs_eci[2] * gs_eci[2]
+            )
+            if dist > 0.0 and gs_norm > 0.0:
+                sin_el = (
+                    rx * gs_eci[0] + ry * gs_eci[1] + rz * gs_eci[2]
+                ) / (dist * gs_norm)
+                in_el = sin_el >= obc.cond_fov_cos[gs_idx]
+            else:
+                in_el = False
+            stack[sp] = (not in_el) if obc.cond_fov_negate[gs_idx] else in_el
+            sp += 1
+        elif kind == _COND_SUN_ANGLE_BELOW or kind == _COND_SUN_ANGLE_ABOVE:
+            ok = False
+            if not np.isnan(sun_x) and not np.isnan(sun_y) and not np.isnan(sun_z):
+                sx = sun_x - r_sat[0]
+                sy = sun_y - r_sat[1]
+                sz = sun_z - r_sat[2]
+                s_norm = np.sqrt(sx * sx + sy * sy + sz * sz)
+                if s_norm > 0.0:
+                    u_sun_eci = np.array(
+                        [sx / s_norm, sy / s_norm, sz / s_norm], dtype=np.float64
+                    )
+                    dcm_b_from_i = quaternion_to_dcm(y[0:4])
+                    u_sun_body = dcm_b_from_i @ u_sun_eci
+                    s_idx = obc.cond_op_fov_idx[op_i]
+                    b = obc.cond_sun_boresights[s_idx]
+                    cos_ang = (
+                        b[0] * u_sun_body[0]
+                        + b[1] * u_sun_body[1]
+                        + b[2] * u_sun_body[2]
+                    )
+                    if kind == _COND_SUN_ANGLE_BELOW:
+                        ok = cos_ang > obc.cond_sun_cos[s_idx]
+                    else:
+                        ok = cos_ang < obc.cond_sun_cos[s_idx]
+            stack[sp] = ok
+            sp += 1
+        elif kind == _COND_ALT_BELOW:
+            stack[sp] = alt_m < param
+            sp += 1
+        elif kind == _COND_ALT_ABOVE:
+            stack[sp] = alt_m > param
+            sp += 1
+        elif kind == _COND_WHEEL_SAT_BELOW:
+            stack[sp] = has_sat and (max_sat < param)
+            sp += 1
+        elif kind == _COND_WHEEL_SAT_ABOVE:
+            stack[sp] = has_sat and (max_sat > param)
+            sp += 1
+        elif kind == _COND_RATE_ERR_BELOW:
+            stack[sp] = (not np.isnan(rate_err)) and (rate_err < param)
+            sp += 1
+        elif kind == _COND_RATE_ERR_ABOVE:
+            stack[sp] = (not np.isnan(rate_err)) and (rate_err > param)
+            sp += 1
+        elif kind == _COND_EST_VALID:
+            stack[sp] = est_valid
+            sp += 1
     return stack[0] if sp > 0 else False
+
+
+@njit(cache=True)
+def _eval_entry_conditions(
+    state: int,
+    y: np.ndarray,
+    elapsed_s: float,
+    epoch_jd: float,
+    obc: OBCRuntime,
+    work: np.ndarray,
+    ace_rad: float,
+    cov_trace: float,
+    in_eclipse: bool,
+    rate_err: float,
+    sun_x: float,
+    sun_y: float,
+    sun_z: float,
+    est_valid: bool,
+) -> None:
+    """Evaluate a just-entered state's condition transitions without firing them.
+
+    Only the side effect matters: a HoldFor whose condition holds at the entry
+    tick starts its timer there, as After counts from the entry. Entries
+    through a telecommand or a timed transition get this from step 4; FDIR,
+    InFOV and condition entries return early and call this instead.
+    """
+    for k in range(obc.cond_trans_start[state], obc.cond_trans_end[state]):
+        _eval_cond_rpn(
+            obc.cond_trans_op_start[k],
+            obc.cond_trans_op_end[k],
+            y,
+            elapsed_s,
+            epoch_jd,
+            obc,
+            work,
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+        )
 
 
 @njit(cache=True)
@@ -821,12 +1309,19 @@ def _step_obc_core(
     ace_rad: float = -1.0,
     cov_trace: float = -1.0,
     in_eclipse: bool = False,
+    rate_err: float = -1.0,
+    sun_x: float = np.nan,
+    sun_y: float = np.nan,
+    sun_z: float = np.nan,
+    est_valid: bool = True,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
     if ace_rad < 0.0:
         ace_rad = np.nan
     if cov_trace < 0.0:
         cov_trace = np.nan
+    if rate_err < 0.0:
+        rate_err = np.nan
     state = int(work[0])
     cmd_mode = -1
     cmd_goal = -1
@@ -836,10 +1331,43 @@ def _step_obc_core(
     # 1. Fast FDIR check.
     if obc.fdir_enabled and work[3] == 0.0:
         for i in range(obc.fdir_monitor_kinds.size):
-            if obc.fdir_monitor_kinds[i] == _FDIR_ANGULAR_RATE:
+            mkind = obc.fdir_monitor_kinds[i]
+            limit = obc.fdir_monitor_thresholds[i]
+            tripped = False
+            if mkind == _FDIR_ANGULAR_RATE:
                 wx, wy, wz = y[4], y[5], y[6]
-                limit = obc.fdir_monitor_thresholds[i]
-                if wx * wx + wy * wy + wz * wz > limit * limit:
+                tripped = wx * wx + wy * wy + wz * wz > limit * limit
+            elif mkind == _FDIR_WHEEL_SAT:
+                if y.size > 13 and obc.rw_max_momentum.size > 0:
+                    n_rw_check = min(y.size - 13, obc.rw_max_momentum.size)
+                    for j in range(n_rw_check):
+                        h_max = obc.rw_max_momentum[j]
+                        if h_max > 0.0 and abs(y[13 + j]) / h_max > limit:
+                            tripped = True
+                            break
+            elif mkind == _FDIR_ACE:
+                ace_slot = obc.fdir_monitor_ace_slot[i]
+                if not obc.fdir_monitor_scope[i, state]:
+                    if ace_slot >= 0:
+                        work[ace_slot] = -1.0
+                else:
+                    above = (not np.isnan(ace_rad)) and (ace_rad > limit)
+                    if ace_slot >= 0:
+                        # Debounce: the error must stay above the limit for the
+                        # monitor duration before commanding the target mode.
+                        if above:
+                            if work[ace_slot] < 0.0:
+                                work[ace_slot] = elapsed_s
+                            tripped = time_reached(
+                                elapsed_s, work[ace_slot] + obc.fdir_monitor_durations[i]
+                            )
+                        else:
+                            work[ace_slot] = -1.0
+                    else:
+                        tripped = above
+            elif mkind == _FDIR_COV:
+                tripped = (not np.isnan(cov_trace)) and (cov_trace > limit)
+            if tripped:
                     work[3] = 1.0
                     fdir_target = obc.fdir_monitor_targets[i]
                     f_start = obc.fdir_trans_start[state]
@@ -850,14 +1378,18 @@ def _step_obc_core(
                             fdir_target = obc.fdir_trans_target[k]
                             break
                     st, cm, cg = _enter_state(fdir_target, elapsed_s, obc, work, -1)
+                    _eval_entry_conditions(
+                        st, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                        in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                    )
                     return st, cm, cg, st, -1
 
     # 2. Telecommand & auto-completion wake-up check.
     tc_idx = int(work[1])
     next_tc_t = obc.tc_times[tc_idx]
     auto_t = work[2]
-    if elapsed_s >= next_tc_t or elapsed_s >= auto_t:
-        while elapsed_s >= obc.tc_times[tc_idx]:
+    if time_reached(elapsed_s, next_tc_t) or time_reached(elapsed_s, auto_t):
+        while time_reached(elapsed_s, obc.tc_times[tc_idx]):
             cmd = obc.tc_codes[tc_idx]
             tl_goal = obc.tc_goals[tc_idx]
             tc_idx += 1
@@ -880,12 +1412,51 @@ def _step_obc_core(
                         cmd_goal = cg
                     break
 
-        if elapsed_s >= work[2]:
-            auto_target = obc.state_auto_target[state]
-            if auto_target >= 0:
+        # Timed transitions (After, Completion, Mode.duration), one clock each.
+        # Among the ones that are due the highest priority fires; ties go to the
+        # earlier deadline, then to the clock that started first (the outer
+        # mode), then to declaration order. None fires on a tick a telecommand
+        # already switched the state.
+        if entered_state < 0 and time_reached(elapsed_s, work[2]):
+            after_base = _OBC_WORK_BASE + obc.n_hold_timers
+            best = -1
+            best_prio = 0
+            best_deadline = 0.0
+            best_start = 0.0
+            for i in range(obc.n_after_timers):
+                if obc.after_target[i] < 0 or not obc.after_src_mask[i, state]:
+                    continue
+                start_t = work[after_base + i]
+                deadline = start_t + obc.after_duration[i]
+                if start_t < 0.0 or not time_reached(elapsed_s, deadline):
+                    continue
+                prio = obc.after_priority[i]
+                if (
+                    best < 0
+                    or prio > best_prio
+                    or (
+                        prio == best_prio
+                        and (
+                            # Treat roundoff in the sum as a tie, e.g. 0.3 + 0.6 vs 0.9.
+                            not time_reached(deadline, best_deadline)
+                            or (time_reached(best_deadline, deadline) and start_t < best_start)
+                        )
+                    )
+                ):
+                    best = i
+                    best_prio = prio
+                    best_deadline = deadline
+                    best_start = start_t
+            if best >= 0:
+                auto_target = obc.after_target[best]
                 if auto_target != state:
                     work[3] = 0.0
                 state, cm, cg = _enter_state(auto_target, elapsed_s, obc, work, -1)
+                # The transition that fired starts again even when its target
+                # lies inside its own source set.
+                if obc.after_src_mask[best, state]:
+                    work[after_base + best] = elapsed_s
+                    _refresh_next_timed(state, obc, work)
                 entered_state = state
                 if cm >= 0:
                     cmd_mode = cm
@@ -895,7 +1466,7 @@ def _step_obc_core(
     # 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
     fov_start = obc.fov_trans_start[state]
     fov_end = obc.fov_trans_end[state]
-    if fov_start < fov_end and elapsed_s >= work[4]:
+    if fov_start < fov_end and time_reached(elapsed_s, work[4]):
         r_sat = y[7:10]
         v_sat = y[10:13]
         r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
@@ -938,6 +1509,10 @@ def _step_obc_core(
                     cmd_mode = cm
                 if cg >= 0:
                     cmd_goal = cg
+                _eval_entry_conditions(
+                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
         if min_skip > dt_obc and not np.isinf(min_skip):
@@ -945,32 +1520,48 @@ def _step_obc_core(
         else:
             work[4] = elapsed_s + dt_obc
 
-    # 4. General boolean/threshold condition transitions.
-    if entered_state < 0:
-        c_start = obc.cond_trans_start[state]
-        c_end = obc.cond_trans_end[state]
-        for k in range(c_start, c_end):
-            if _eval_cond_rpn(
-                obc.cond_trans_op_start[k],
-                obc.cond_trans_op_end[k],
-                y,
-                elapsed_s,
-                epoch_jd,
-                obc,
-                work[5],
-                ace_rad,
-                cov_trace,
-                in_eclipse,
-            ):
+    # 4. General boolean/threshold condition transitions. These are evaluated
+    # even on the tick a state was entered so a HoldFor timer starts at entry;
+    # the transition itself only fires when the state was not entered this tick.
+    # A state entered here gets the same entry-tick evaluation.
+    c_start = obc.cond_trans_start[state]
+    c_end = obc.cond_trans_end[state]
+    for k in range(c_start, c_end):
+        if _eval_cond_rpn(
+            obc.cond_trans_op_start[k],
+            obc.cond_trans_op_end[k],
+            y,
+            elapsed_s,
+            epoch_jd,
+            obc,
+            work,
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+        ):
+            if entered_state < 0:
                 c_target = obc.cond_trans_target[k]
                 if c_target != state:
                     work[3] = 0.0
                 state, cm, cg = _enter_state(c_target, elapsed_s, obc, work, -1)
+                _restart_fired_timers(
+                    obc.cond_trans_op_start[k], obc.cond_trans_op_end[k],
+                    state, elapsed_s, obc, work,
+                )
                 entered_state = state
                 if cm >= 0:
                     cmd_mode = cm
                 if cg >= 0:
                     cmd_goal = cg
+                _eval_entry_conditions(
+                    state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
+                    in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
+                )
                 return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
 
     return state, cmd_mode, cmd_goal, entered_state, fired_tc_idx
