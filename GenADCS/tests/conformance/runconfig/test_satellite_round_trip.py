@@ -247,6 +247,40 @@ def test_every_hardware_object_round_trips(api, target) -> None:
         assert satellite_codec._differences(rebuilt, twice, name) == []
 
 
+def test_tracker_catalogues_round_trip_when_available(api) -> None:
+    if not hasattr(api.env, "StarCatalogue"):
+        return
+    catalogue = api.env.StarCatalogue
+    hw = api.hardware
+    for stars in (
+        catalogue.default(),
+        catalogue.bright_star(4.0),
+        catalogue(np.array([[1., 0., 0.]]), np.array([2.]), ids=[42], names=["Test"]),
+    ):
+        sensor = api.sensors.AutonomousStarTracker(
+            ZERO, IDENTITY, IDENTITY, 1.0, np.eye(3), ZERO, min_stars=1, star_catalogue=stars,
+            moon_exclusion_half_angle=0.2,
+        )
+        sat = hw.Satellite(geometry(api), hw.ADCSSubsystem(sensors=[sensor]))
+        text = satellite_codec.satellite_to_json(sat)
+        if stars.source is not None:
+            assert '"directions"' not in text
+        restored = satellite_codec.satellite_from_json(text).adcs.sensors[0]
+        assert restored.min_stars == 1
+        assert restored.moon_exclusion_half_angle == 0.2
+        assert type(restored.star_catalogue) is catalogue
+        assert restored.star_catalogue.source == stars.source
+        np.testing.assert_array_equal(restored.star_catalogue.ids, stars.ids)
+        np.testing.assert_array_equal(restored.star_catalogue.directions, stars.directions)
+        assert restored.star_catalogue.names == stars.names
+
+    ctx = satellite_codec._Context(api.backend)
+    entry = satellite_codec.encode_object(catalogue.default(), ctx)
+    entry["config"]["source"] = satellite_codec.encode_value({"kind": "bright_star", "path": "x"}, ctx)
+    with pytest.raises(CodecError, match="StarCatalogue source"):
+        satellite_codec.decode_object(entry, ctx)
+
+
 def test_gnss_and_available_orbit_estimators_round_trip(api) -> None:
     hw = api.hardware
     receiver = api.sensors.GNSS(np.eye(6), np.zeros(6))

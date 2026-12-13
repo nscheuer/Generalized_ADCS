@@ -68,6 +68,7 @@ _BACKENDS = {package: name for name, package in _PACKAGES.items()}
 # whose Python ``StateMachine`` is the satellite-level one.
 _HARDWARE_MODULES = (
     "hardware.ADCS_subsystem",
+    "environment.star_catalogue",
     "hardware.ADCS_subsystem.actuators",
     "hardware.ADCS_subsystem.sensors",
     "hardware.ADCS_subsystem.estimator.attitude_estimator",
@@ -375,7 +376,11 @@ def encode_object(obj, ctx: _Context) -> dict:
         except TypeError as exc:
             raise NotSavedYetError(str(exc)) from None
     name = type(obj).__name__
-    if backend == "Python" and type(obj).__module__.startswith(_SATELLITE_STATE_MACHINE):
+    if name == "StarCatalogue" and obj.source is not None:
+        # A bundled catalogue is identified by its source and magnitude limit.
+        # User catalogues (including files) store their actual arrays below.
+        entry = codecs._entry(name, {"source": encode_value(obj.source, ctx)})
+    elif backend == "Python" and type(obj).__module__.startswith(_SATELLITE_STATE_MACHINE):
         entry = codecs._entry(name, {"initial_mode": encode_value(obj.mode, ctx)})
         entry["role"] = "satellite"
     else:
@@ -428,6 +433,14 @@ def decode_object(entry: dict, ctx: _Context):
     cls = resolve(backend, name)
     if cls is None or resolve("Python", name) is None:
         raise CodecError(f"unknown hardware type {name!r} for the {backend} backend")
+    if name == "StarCatalogue" and "source" in config:
+        source = decode_value(config["source"], ctx)
+        if set(config) == {"source"} and isinstance(source, dict):
+            if source == {"kind": "default"}:
+                return cls.default()
+            if set(source) == {"kind", "max_vmag"} and source["kind"] == "bright_star":
+                return cls.bright_star(source["max_vmag"])
+        raise CodecError("unknown StarCatalogue source")
     fields, extra = _spec(name)
     known = {key for key, _ in fields} | {key for key, _ in extra}
     unknown = sorted(set(config) - known)
