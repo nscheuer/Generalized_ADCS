@@ -838,7 +838,9 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
-    determination_weights = prepare_determination_weights(satellite.adcs.estimator)
+    determination_weights = prepare_determination_weights(
+        satellite.adcs.estimator, len(satellite.adcs.sensors)
+    )
     cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
     estimates = np.full((sensor_rows, 96 + aug_state.size + cov_extra), np.nan)
     if estimator_flags & EXPECTED_READING_FLAG:

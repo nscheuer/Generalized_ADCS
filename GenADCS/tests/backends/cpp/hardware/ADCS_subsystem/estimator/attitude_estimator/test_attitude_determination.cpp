@@ -141,7 +141,9 @@ int main() {
     css.sensitivity = 1.0;
 
     Eigen::VectorXd readings(7);
-    readings << 0.01, -0.02, 0.03, mag_body[0], mag_body[1], mag_body[2], 0.9;
+    // The Sun lies along the coarse Sun normal, so the reading is the full
+    // sensitivity: a shorter reading would mean an unseen Sun component.
+    readings << 0.01, -0.02, 0.03, mag_body[0], mag_body[1], mag_body[2], 1.0;
 
     Eigen::Vector4d q(1, 0, 0, 0);
     Eigen::Vector3d w = Eigen::Vector3d::Zero();

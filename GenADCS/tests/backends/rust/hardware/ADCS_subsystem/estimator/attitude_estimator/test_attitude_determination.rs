@@ -116,7 +116,9 @@ fn step_determination_resolves_and_holds_in_eclipse() {
         offsets: vec![0, 3, 6],
         reference: vec![[0.0; 3]; 3],
     };
-    let mut readings = [0.01, -0.02, 0.03, mag_body[0], mag_body[1], mag_body[2], 0.9];
+    // The Sun lies along the coarse Sun normal, so the reading is the full
+    // sensitivity: a shorter reading would mean an unseen Sun component.
+    let mut readings = [0.01, -0.02, 0.03, mag_body[0], mag_body[1], mag_body[2], 1.0];
     let mut q = [1.0, 0.0, 0.0, 0.0];
     let mut w = [0.0; 3];
     let mut covariance = [[0.0; 6]; 6];

@@ -30,6 +30,10 @@ public:
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
   void switch_estimator(const omni::hardware::estimator::AttitudeEstimator *estimator,
                         bool reset = false);
+  // Throws std::invalid_argument when ``estimator`` cannot run on this
+  // sampler's sensors (AttitudeQUEST weights need one entry per sensor).
+  void validate_estimator(
+      const omni::hardware::estimator::AttitudeEstimator *estimator) const;
   SampleRows output;
 
 private:
@@ -59,6 +63,10 @@ private:
   std::vector<Reading> reading_layout_;
   Eigen::VectorXd readings_;
   SampleRows scratch_;
+  std::size_t sensor_count_ = 0;
+  // Whether an estimator state has been loaded; it survives switches to
+  // modes without an estimator.
+  bool loaded_ = false;
   // Consecutive ticks on which each fine Sun or Earth sensor gave no reading
   // although the estimate, after that tick's update, expected one; empty when
   // not recorded. The estimate itself is not changed.

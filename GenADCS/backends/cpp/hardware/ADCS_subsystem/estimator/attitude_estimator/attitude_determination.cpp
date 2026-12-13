@@ -3,22 +3,34 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 #include <algorithm>
-#include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace omni::hardware::estimator {
 
 namespace {
 
 constexpr int QUEST_ITERATIONS = 100;
-constexpr double DEGENERATE = 1e-12;
-constexpr int MAX_PAIRS = 8;
-constexpr double SUN_FACING_FRACTION = 0.5;
-// Tikhonov floor for the two small linear solves below (Sun-direction fit and
-// Wahba covariance), so a rank-deficient stack still yields a deterministic
-// minimum-norm answer instead of failing.
-constexpr double SOLVE_EPSILON = 1e-10;
+// Two directions count as parallel when the sine of the angle between them is
+// below this, in either frame: the rotation about a common direction is then
+// unobservable, and closer to it the eigenvector solve loses accuracy. The
+// sensor noise enters through the covariance (sigma / sin(angle)).
+constexpr double PARALLEL_SINE = 1e-3;
+// Smallest angular standard deviation of one direction, in rad, so a
+// noise-free sensor keeps a finite weight.
+constexpr double SIGMA_FLOOR = 1e-6;
+// A coarse Sun sensor counts as lit when its reading minus bias exceeds this
+// many noise standard deviations (any positive signal when the noise is zero).
+constexpr double CSS_LIT_SIGMAS = 3.0;
+// Relative ridge on the coarse Sun least squares (minimum-norm Sun component
+// along axes no lit normal sees).
+constexpr double CSS_RIDGE = 1e-8;
+// The fused Sun direction counts only when the lit sensors see at least this
+// much of the unit Sun vector (beyond noise).
+constexpr double CSS_MIN_SEEN = 0.7071067811865476;
+constexpr double HALF_PI = 1.5707963267948966;
 
 Eigen::Vector4d dcm_to_quat(const Eigen::Matrix3d &matrix) {
   Eigen::Quaterniond q(matrix);
@@ -37,6 +49,277 @@ Eigen::Vector3d rotate_back(const Eigen::Vector4d &ori,
 
 bool all_finite(const Eigen::Ref<const Eigen::MatrixXd> &m) {
   return m.allFinite();
+}
+
+// Inverse of a 3x3 matrix by its adjugate (the expression all backends use).
+bool inverse3(const Eigen::Matrix3d &m, Eigen::Matrix3d &inverse) {
+  Eigen::Matrix3d adj;
+  adj(0, 0) = m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1);
+  adj(0, 1) = m(0, 2) * m(2, 1) - m(0, 1) * m(2, 2);
+  adj(0, 2) = m(0, 1) * m(1, 2) - m(0, 2) * m(1, 1);
+  adj(1, 0) = m(1, 2) * m(2, 0) - m(1, 0) * m(2, 2);
+  adj(1, 1) = m(0, 0) * m(2, 2) - m(0, 2) * m(2, 0);
+  adj(1, 2) = m(0, 2) * m(1, 0) - m(0, 0) * m(1, 2);
+  adj(2, 0) = m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0);
+  adj(2, 1) = m(0, 1) * m(2, 0) - m(0, 0) * m(2, 1);
+  adj(2, 2) = m(0, 0) * m(1, 1) - m(0, 1) * m(1, 0);
+  const double det =
+      m(0, 0) * adj(0, 0) + m(0, 1) * adj(1, 0) + m(0, 2) * adj(2, 0);
+  if (!std::isfinite(det) || det == 0.0) {
+    inverse.setZero();
+    return false;
+  }
+  inverse = adj / det;
+  return true;
+}
+
+// Sine of the angle between two directions.
+double sine(const Eigen::Vector3d &a, const Eigen::Vector3d &b) {
+  return std::sqrt(a.cross(b).squaredNorm() /
+                   (a.squaredNorm() * b.squaredNorm()));
+}
+
+// Whether two pairs fix a frame: non-parallel in both frames.
+bool spans(const Eigen::Vector3d &b1, const Eigen::Vector3d &b2,
+           const Eigen::Vector3d &r1, const Eigen::Vector3d &r2) {
+  return sine(b1, b2) >= PARALLEL_SINE && sine(r1, r2) >= PARALLEL_SINE;
+}
+
+// Weight of a sensor by its index in the ADCS sensor list (1.0 when the
+// weights do not cover it).
+double sensor_weight(const Eigen::VectorXd &weights, const Sensor &s) {
+  if (s.sensor_index < 0 || s.sensor_index >= weights.size()) {
+    return 1.0;
+  }
+  return weights[s.sensor_index];
+}
+
+// Per-axis angular standard deviation of the direction of ``vector``:
+// sqrt(0.5 tr(T C T)) / |v| with T = I - u u^T.
+double angular_sigma(const Eigen::Vector3d &vector,
+                     const Eigen::Matrix3d &covariance) {
+  const double length2 = vector.squaredNorm();
+  const Eigen::Vector3d unit = vector / std::sqrt(length2);
+  const Eigen::Matrix3d tangent =
+      Eigen::Matrix3d::Identity() - unit * unit.transpose();
+  const double variance =
+      0.5 * (tangent * covariance * tangent).trace() / length2;
+  return std::sqrt(std::max(variance, 0.0));
+}
+
+struct Observation {
+  Eigen::Vector3d body;
+  Eigen::Vector3d reference;
+  double sigma;
+};
+
+struct CssRow {
+  Eigen::Vector3d axis;
+  double cosine;
+  double info;
+  double gate;
+  bool use;
+};
+
+// Ridge least-squares Sun direction over the used rows; see the Python
+// ``_css_solve``.
+bool css_solve(const std::vector<CssRow> &rows, Eigen::Vector3d &sun_out,
+               Eigen::Vector3d &unit_out, double &sigma_out) {
+  Eigen::Matrix3d information = Eigen::Matrix3d::Zero();
+  Eigen::Vector3d right = Eigen::Vector3d::Zero();
+  double gate = 0.0;
+  for (const auto &row : rows) {
+    if (!row.use) {
+      continue;
+    }
+    information += row.info * (row.axis * row.axis.transpose());
+    right += row.info * row.cosine * row.axis;
+    gate = std::max(gate, row.gate);
+  }
+  const double ridge = CSS_RIDGE * information.trace();
+  Eigen::Matrix3d inverse;
+  if (!inverse3(information + ridge * Eigen::Matrix3d::Identity(), inverse)) {
+    return false;
+  }
+  const Eigen::Vector3d sun = inverse * right;
+  const double length = sun.norm();
+  if (!std::isfinite(length) || length <= 0.0) {
+    return false;
+  }
+  const Eigen::Matrix3d noise_covariance = inverse * information * inverse;
+  const Eigen::Vector3d unit = sun / length;
+  const double length_sigma =
+      std::sqrt(std::max(unit.dot(noise_covariance * unit), 0.0));
+  const double shortfall =
+      std::max(0.0, 1.0 - length - CSS_LIT_SIGMAS * length_sigma);
+  if (1.0 - shortfall < CSS_MIN_SEEN) {
+    // Most of the Sun vector is unseen: no usable direction.
+    return false;
+  }
+  const double unseen = gate * gate + shortfall * (2.0 - shortfall);
+  const Eigen::Matrix3d covariance =
+      noise_covariance + unseen * ridge * inverse;
+  sun_out = sun;
+  unit_out = unit;
+  sigma_out = std::max(angular_sigma(sun, covariance), SIGMA_FLOOR);
+  return true;
+}
+
+// One body-frame Sun direction from all lit coarse Sun sensors; see the
+// Python ``coarse_sun_direction`` for the model. Sensors whose normal points
+// away from the first solution are dropped and the least squares solved once
+// more.
+bool coarse_sun_direction(const Eigen::VectorXd &readings,
+                          const std::vector<Sensor> &sensors,
+                          const Eigen::VectorXd &weights,
+                          Eigen::Vector3d &unit_out, double &sigma_out) {
+  std::vector<CssRow> rows;
+  for (const auto &s : sensors) {
+    if (!s.enabled || s.code != 3) {
+      continue;
+    }
+    if (s.offset >= readings.size()) {
+      continue;
+    }
+    const double value = readings[s.offset];
+    if (!std::isfinite(value) || s.sensitivity <= 0.0) {
+      continue;
+    }
+    const Eigen::Vector3d panel =
+        rotate_back(s.orientation, s.misalignment, s.normal);
+    const double panel_norm = panel.norm();
+    if (panel_norm <= 0.0) {
+      continue;
+    }
+    const double signal = value - s.bias[0];
+    if (!(signal > CSS_LIT_SIGMAS * s.noise_std)) {
+      continue;
+    }
+    const double scale = s.sensitivity * panel_norm;
+    const double sigma = std::max(s.noise_std / scale, SIGMA_FLOOR);
+    rows.push_back({panel / panel_norm, std::min(signal / scale, 1.0),
+                    sensor_weight(weights, s) / (sigma * sigma),
+                    CSS_LIT_SIGMAS * s.noise_std / scale, true});
+  }
+  if (rows.empty()) {
+    return false;
+  }
+  Eigen::Vector3d sun;
+  if (!css_solve(rows, sun, unit_out, sigma_out)) {
+    return false;
+  }
+  bool dropped = false;
+  for (auto &row : rows) {
+    if (row.axis.dot(sun) <= 0.0) {
+      row.use = false;
+      dropped = true;
+    }
+  }
+  if (dropped) {
+    return css_solve(rows, sun, unit_out, sigma_out);
+  }
+  return true;
+}
+
+// Body directions, reference directions and angular sigmas of one tick; see
+// the Python ``determination_observations``.
+std::vector<Observation>
+determination_observations(const Eigen::VectorXd &readings,
+                           const std::vector<Sensor> &sensors,
+                           const Eigen::Vector3d &mag_ref,
+                           const Eigen::Vector3d &sun_ref,
+                           const Eigen::Vector3d &earth_ref,
+                           const Eigen::VectorXd &weights, bool &has_rate,
+                           Eigen::Vector3d &rate) {
+  std::vector<Observation> out;
+  out.reserve(sensors.size() + 1);
+  has_rate = false;
+  for (const auto &s : sensors) {
+    if (!s.enabled) {
+      continue;
+    }
+    if (s.code == 0) {
+      if (s.offset + 3 <= readings.size()) {
+        const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
+        if (value.allFinite()) {
+          rate = rotate_back(s.orientation, s.misalignment, value);
+          has_rate = true;
+        }
+      }
+    } else if (s.code == 1) {
+      if (s.offset + 3 > readings.size()) {
+        continue;
+      }
+      const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
+      if (!value.allFinite()) {
+        continue;
+      }
+      const double length = value.norm();
+      const double ref_length = mag_ref.norm();
+      if (length <= 0.0 || !(ref_length > 0.0)) {
+        continue;
+      }
+      const Eigen::Matrix3d noise =
+          s.noise_cholesky * s.noise_cholesky.transpose();
+      const double sigma =
+          std::max(angular_sigma(value, noise), SIGMA_FLOOR);
+      out.push_back({rotate_back(s.orientation, s.misalignment, value / length),
+                     mag_ref / ref_length,
+                     sigma / std::sqrt(sensor_weight(weights, s))});
+    } else if (s.code == 4 || s.code == 5) {
+      if (s.offset + 2 > readings.size()) {
+        continue;
+      }
+      const double a0 = readings[s.offset] - s.bias[0];
+      const double a1 = readings[s.offset + 1] - s.bias[1];
+      if (!std::isfinite(a0) || !std::isfinite(a1)) {
+        continue;
+      }
+      if (std::abs(a0) >= HALF_PI || std::abs(a1) >= HALF_PI) {
+        continue;
+      }
+      const Eigen::Vector3d &ref = (s.code == 4) ? sun_ref : earth_ref;
+      const double ref_length = ref.norm();
+      if (!(ref_length > 0.0)) {
+        continue;
+      }
+      const Eigen::Vector3d tangents(std::tan(a0), std::tan(a1), 1.0);
+      const double length = tangents.norm();
+      const Eigen::Vector3d direction = tangents / length;
+      // d direction / d angles = (I - d d^T) diag(sec^2 a0, sec^2 a1) / |u|
+      Eigen::Matrix<double, 3, 2> slope = Eigen::Matrix<double, 3, 2>::Zero();
+      slope(0, 0) = 1.0 / (std::cos(a0) * std::cos(a0));
+      slope(1, 1) = 1.0 / (std::cos(a1) * std::cos(a1));
+      const Eigen::Matrix<double, 3, 2> jacobian =
+          (Eigen::Matrix3d::Identity() - direction * direction.transpose()) *
+          slope / length;
+      Eigen::Matrix2d noise;
+      for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 2; ++j) {
+          double sum = 0.0;
+          for (int k = 0; k < 2; ++k) {
+            sum += s.noise_cholesky(i, k) * s.noise_cholesky(j, k);
+          }
+          noise(i, j) = sum;
+        }
+      }
+      const Eigen::Matrix3d spread = jacobian * noise * jacobian.transpose();
+      const double sigma = std::max(
+          std::sqrt(std::max(0.5 * spread.trace(), 0.0)), SIGMA_FLOOR);
+      out.push_back(
+          {rotate_back(s.orientation, s.misalignment, direction),
+           ref / ref_length, sigma / std::sqrt(sensor_weight(weights, s))});
+    }
+  }
+  const double sun_length = sun_ref.norm();
+  if (sun_length > 0.0) {
+    Eigen::Vector3d sun;
+    double sigma = 0.0;
+    if (coarse_sun_direction(readings, sensors, weights, sun, sigma)) {
+      out.push_back({sun, sun_ref / sun_length, sigma});
+    }
+  }
+  return out;
 }
 
 } // namespace
@@ -68,17 +351,19 @@ Eigen::Vector4d quest(const Eigen::MatrixXd &bodies,
   if (total <= 0.0) {
     throw std::invalid_argument("quest weights must sum to a positive value");
   }
-  // The references must span at least a plane; a common direction leaves the
-  // roll about it unobservable.
-  double span = 0.0;
+  // Some pair must span a frame: not parallel in either frame (see
+  // PARALLEL_SINE); a common direction leaves the roll about it unobservable.
+  bool any_span = false;
   for (Eigen::Index i = 0; i < n; ++i) {
-    const Eigen::Vector3d ri = references.row(i).transpose().normalized();
     for (Eigen::Index j = i + 1; j < n; ++j) {
-      const Eigen::Vector3d rj = references.row(j).transpose().normalized();
-      span = std::max(span, ri.cross(rj).norm());
+      if (spans(bodies.row(i).transpose(), bodies.row(j).transpose(),
+                references.row(i).transpose(),
+                references.row(j).transpose())) {
+        any_span = true;
+      }
     }
   }
-  if (span < DEGENERATE) {
+  if (!any_span) {
     throw std::invalid_argument(
         "quest found no attitude; observations are degenerate");
   }
@@ -183,7 +468,8 @@ Eigen::Matrix3d triad(const Eigen::Vector3d &b1, const Eigen::Vector3d &b2,
   const Eigen::Vector3d r_cross = r1_u.cross(r2);
   const double b_norm = b_cross.norm();
   const double r_norm = r_cross.norm();
-  if (b_norm < DEGENERATE || r_norm < DEGENERATE) {
+  if (b_norm <= 0.0 || r_norm <= 0.0 || sine(b1, b2) < PARALLEL_SINE ||
+      sine(r1, r2) < PARALLEL_SINE) {
     throw std::invalid_argument(
         "triad needs two non-parallel directions in each frame");
   }
@@ -261,6 +547,38 @@ Eigen::Vector4d AttitudeTRIAD::resolve(const Eigen::Vector3d &b1,
   return dcm_to_quat(triad(b1, b2, r1, r2));
 }
 
+namespace {
+
+Eigen::Matrix3d wahba_covariance(const std::vector<Eigen::Vector3d> &bodies,
+                                 const std::vector<double> &sigmas, bool &ok) {
+  Eigen::Matrix3d information = Eigen::Matrix3d::Zero();
+  for (std::size_t i = 0; i < bodies.size(); ++i) {
+    information += (Eigen::Matrix3d::Identity() -
+                    bodies[i] * bodies[i].transpose()) /
+                   (sigmas[i] * sigmas[i]);
+  }
+  Eigen::Matrix3d covariance;
+  ok = inverse3(information, covariance);
+  return 0.5 * (covariance + covariance.transpose());
+}
+
+Eigen::Matrix3d triad_covariance(const Eigen::Vector3d &b1,
+                                 const Eigen::Vector3d &b2, double sigma1,
+                                 double sigma2) {
+  const double s2 = b1.cross(b2).squaredNorm();
+  const double c = b1.dot(b2);
+  const double v1 = sigma1 * sigma1;
+  const double v2 = sigma2 * sigma2;
+  const Eigen::Matrix3d covariance =
+      v1 * Eigen::Matrix3d::Identity() +
+      ((v2 - v1) * (b1 * b1.transpose()) +
+       v1 * c * (b1 * b2.transpose() + b2 * b1.transpose())) /
+          s2;
+  return 0.5 * (covariance + covariance.transpose());
+}
+
+} // namespace
+
 void step_determination(int kind, Eigen::Vector4d &q, Eigen::Vector3d &w,
                         Eigen::MatrixXd &covariance,
                         const Eigen::VectorXd &readings,
@@ -269,191 +587,99 @@ void step_determination(int kind, Eigen::Vector4d &q, Eigen::Vector3d &w,
                         const Eigen::Vector3d &sun_ref,
                         const Eigen::Vector3d &earth_ref,
                         const Eigen::VectorXd &weights) {
-  std::array<Eigen::Vector3d, MAX_PAIRS> bodies;
-  std::array<Eigen::Vector3d, MAX_PAIRS> refs_out;
-  std::array<double, MAX_PAIRS> pair_weights;
-  std::array<Eigen::Vector3d, MAX_PAIRS> css_normals;
-  std::array<double, MAX_PAIRS> css_cosines;
-  int n_css = 0;
-  int n = 0;
-  for (const auto &s : sensors) {
-    if (!s.enabled) {
-      continue;
-    }
-    if (s.code == 0) {
-      if (s.offset + 3 <= readings.size()) {
-        const Eigen::Vector3d val = readings.segment<3>(s.offset);
-        if (val.allFinite()) {
-          w = rotate_back(s.orientation, s.misalignment, val - s.bias);
-        }
+  bool has_rate = false;
+  Eigen::Vector3d rate = Eigen::Vector3d::Zero();
+  const std::vector<Observation> obs = determination_observations(
+      readings, sensors, mag_ref, sun_ref, earth_ref, weights, has_rate, rate);
+  if (has_rate) {
+    w = rate;
+  }
+  // No solution leaves a NaN attitude block, so covariance conditions cannot
+  // fire on it; the attitude is held.
+  covariance.block<3, 3>(0, 0).setConstant(
+      std::numeric_limits<double>::quiet_NaN());
+  const std::size_t n = obs.size();
+  bool any_span = false;
+  for (std::size_t a = 0; a + 1 < n; ++a) {
+    for (std::size_t b = a + 1; b < n; ++b) {
+      if (spans(obs[a].body, obs[b].body, obs[a].reference,
+                obs[b].reference)) {
+        any_span = true;
       }
-      continue;
-    }
-    if (s.code == 1) {
-      if (n >= MAX_PAIRS) {
-        continue;
-      }
-      if (s.offset + 3 > readings.size()) {
-        continue;
-      }
-      const Eigen::Vector3d val = readings.segment<3>(s.offset) - s.bias;
-      if (!val.allFinite()) {
-        continue;
-      }
-      const double norm = val.norm();
-      if (norm <= 0.0 || mag_ref.squaredNorm() <= 0.0) {
-        continue;
-      }
-      bodies[static_cast<std::size_t>(n)] =
-          rotate_back(s.orientation, s.misalignment, val / norm);
-      refs_out[static_cast<std::size_t>(n)] = mag_ref;
-      pair_weights[static_cast<std::size_t>(n)] =
-          weights[static_cast<Eigen::Index>(n)];
-      ++n;
-    } else if (s.code == 3) {
-      if (n_css >= MAX_PAIRS) {
-        continue;
-      }
-      if (s.offset >= readings.size()) {
-        continue;
-      }
-      const double value = readings[s.offset] - s.bias[0];
-      if (!std::isfinite(value)) {
-        continue;
-      }
-      const double sensitivity = s.sensitivity;
-      if (sensitivity <= 0.0) {
-        continue;
-      }
-      const Eigen::Vector3d panel =
-          rotate_back(s.orientation, s.misalignment, s.normal);
-      const double panel_norm = panel.norm();
-      if (panel_norm <= 0.0) {
-        continue;
-      }
-      const double cosine = value / (sensitivity * panel_norm);
-      if (cosine <= SUN_FACING_FRACTION) {
-        continue;
-      }
-      css_normals[static_cast<std::size_t>(n_css)] = panel / panel_norm;
-      css_cosines[static_cast<std::size_t>(n_css)] = std::min(cosine, 1.0);
-      ++n_css;
-    } else if (s.code == 4 || s.code == 5) {
-      if (n >= MAX_PAIRS) {
-        continue;
-      }
-      if (s.offset + 2 > readings.size()) {
-        continue;
-      }
-      const Eigen::Vector2d val = readings.segment<2>(s.offset);
-      if (!val.allFinite()) {
-        continue;
-      }
-      const Eigen::Vector3d sensor_frame(std::tan(val[0] - s.bias[0]),
-                                         std::tan(val[1] - s.bias[1]), 1.0);
-      if (!sensor_frame.allFinite()) {
-        continue;
-      }
-      const Eigen::Vector3d &ref = (s.code == 4) ? sun_ref : earth_ref;
-      if (ref.squaredNorm() <= 0.0) {
-        continue;
-      }
-      bodies[static_cast<std::size_t>(n)] =
-          rotate_back(s.orientation, s.misalignment, sensor_frame);
-      refs_out[static_cast<std::size_t>(n)] = ref;
-      pair_weights[static_cast<std::size_t>(n)] =
-          weights[static_cast<Eigen::Index>(n)];
-      ++n;
     }
   }
-  if (n_css > 0 && n < MAX_PAIRS && sun_ref.squaredNorm() > 0.0) {
-    // Fuse all lit coarse Sun panels into one body-frame Sun direction by
-    // least squares, so panels away from the boresight no longer masquerade
-    // as boresight pointing.
-    Eigen::Matrix3d gram = Eigen::Matrix3d::Identity() * SOLVE_EPSILON;
-    Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
-    for (int i = 0; i < n_css; ++i) {
-      const Eigen::Vector3d &panel = css_normals[static_cast<std::size_t>(i)];
-      gram += panel * panel.transpose();
-      rhs += css_cosines[static_cast<std::size_t>(i)] * panel;
-    }
-    const Eigen::Vector3d sun_body = gram.lu().solve(rhs);
-    const double norm = sun_body.norm();
-    if (norm > 0.0) {
-      bodies[static_cast<std::size_t>(n)] = sun_body / norm;
-      refs_out[static_cast<std::size_t>(n)] = sun_ref;
-      pair_weights[static_cast<std::size_t>(n)] =
-          weights[static_cast<Eigen::Index>(n)];
-      ++n;
-    }
-  }
-  if (n < 2) {
+  if (!any_span) {
     return;
   }
+  Eigen::Vector4d q_new;
+  Eigen::Matrix3d p_att;
   if (kind == 9) {
-    Eigen::MatrixXd b_mat(n, 3);
-    Eigen::MatrixXd r_mat(n, 3);
-    Eigen::VectorXd w_vec(n);
-    for (int i = 0; i < n; ++i) {
-      b_mat.row(i) = bodies[static_cast<std::size_t>(i)].transpose();
-      r_mat.row(i) = refs_out[static_cast<std::size_t>(i)].transpose();
-      w_vec[i] = pair_weights[static_cast<std::size_t>(i)];
+    std::vector<Eigen::Vector3d> bodies;
+    std::vector<double> sigmas;
+    for (const auto &o : obs) {
+      bodies.push_back(o.body);
+      sigmas.push_back(o.sigma);
+    }
+    bool ok = false;
+    p_att = wahba_covariance(bodies, sigmas, ok);
+    if (!ok) {
+      return;
+    }
+    double smallest = obs[0].sigma;
+    for (std::size_t k = 1; k < n; ++k) {
+      smallest = std::min(smallest, obs[k].sigma);
+    }
+    Eigen::MatrixXd b_mat(static_cast<Eigen::Index>(n), 3);
+    Eigen::MatrixXd r_mat(static_cast<Eigen::Index>(n), 3);
+    Eigen::VectorXd w_vec(static_cast<Eigen::Index>(n));
+    for (std::size_t k = 0; k < n; ++k) {
+      const auto row = static_cast<Eigen::Index>(k);
+      b_mat.row(row) = obs[k].body.transpose();
+      r_mat.row(row) = obs[k].reference.transpose();
+      const double ratio = smallest / obs[k].sigma;
+      w_vec[row] = ratio * ratio;
     }
     try {
-      const Eigen::Vector4d q_new = quest(b_mat, r_mat, w_vec);
-      if (q_new.allFinite()) {
-        q = q_new;
-      }
+      q_new = quest(b_mat, r_mat, w_vec);
     } catch (const std::exception &) {
       return;
     }
   } else {
-    // TRIAD: the most precise pair (largest weight, earliest on ties) is the
-    // primary; the first remaining pair that spans a frame in both coordinate
-    // systems completes it.
-    int primary = 0;
-    for (int i = 1; i < n; ++i) {
-      if (pair_weights[static_cast<std::size_t>(i)] >
-          pair_weights[static_cast<std::size_t>(primary)]) {
-        primary = i;
+    // TRIAD: the most precise direction is the primary, and the most precise
+    // direction that spans a frame with it is the secondary.
+    std::size_t first = 0;
+    for (std::size_t k = 1; k < n; ++k) {
+      if (obs[k].sigma < obs[first].sigma) {
+        first = k;
       }
     }
-    for (int b = 0; b < n; ++b) {
-      if (b == primary) {
+    std::size_t second = n;
+    for (std::size_t k = 0; k < n; ++k) {
+      if (k == first || !spans(obs[first].body, obs[k].body,
+                               obs[first].reference, obs[k].reference)) {
         continue;
       }
-      const Eigen::Vector3d &bp = bodies[static_cast<std::size_t>(primary)];
-      const Eigen::Vector3d &bb = bodies[static_cast<std::size_t>(b)];
-      const Eigen::Vector3d &rp = refs_out[static_cast<std::size_t>(primary)];
-      const Eigen::Vector3d &rb = refs_out[static_cast<std::size_t>(b)];
-      if (bp.cross(bb).squaredNorm() < 1e-16 ||
-          rp.cross(rb).squaredNorm() < 1e-16) {
-        continue;
-      }
-      try {
-        const Eigen::Vector4d q_new = dcm_to_quat(triad(bp, bb, rp, rb));
-        if (q_new.allFinite()) {
-          q = q_new;
-        }
-        break;
-      } catch (const std::exception &) {
-        continue;
+      if (second == n || obs[k].sigma < obs[second].sigma) {
+        second = k;
       }
     }
+    if (second == n) {
+      return;
+    }
+    try {
+      q_new = dcm_to_quat(triad(obs[first].body, obs[second].body,
+                                obs[first].reference, obs[second].reference));
+    } catch (const std::exception &) {
+      return;
+    }
+    p_att = triad_covariance(obs[first].body, obs[second].body,
+                             obs[first].sigma, obs[second].sigma);
   }
-  // Weighted least-squares (Wahba) attitude covariance from the collected
-  // pairs; the rate block keeps its previous (zero) value.
-  Eigen::Matrix3d information = Eigen::Matrix3d::Identity() * SOLVE_EPSILON;
-  for (int i = 0; i < n; ++i) {
-    const Eigen::Vector3d r_i =
-        refs_out[static_cast<std::size_t>(i)].normalized();
-    information += pair_weights[static_cast<std::size_t>(i)] *
-                   (Eigen::Matrix3d::Identity() - r_i * r_i.transpose());
+  if (!q_new.allFinite() || !p_att.allFinite()) {
+    return;
   }
-  const Eigen::Matrix3d p_att = information.inverse();
-  if (p_att.allFinite()) {
-    covariance.block<3, 3>(0, 0) = p_att;
-  }
+  q = q_new;
+  covariance.block<3, 3>(0, 0) = p_att;
 }
 
 } // namespace omni::hardware::estimator

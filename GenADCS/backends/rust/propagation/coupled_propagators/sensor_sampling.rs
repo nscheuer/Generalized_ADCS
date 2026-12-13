@@ -185,12 +185,19 @@ pub(super) fn build_sampler_and_runtime(
             "AttitudeQUEST" | "AttitudeTRIAD" => {
                 let name = e.get_type().name()?;
                 if name == "AttitudeQUEST" {
+                    let weights = optional_f64_vec(py, e, "weights")?;
+                    if let Some(ref w) = weights {
+                        if w.len() != specs.len() {
+                            return Err(PyValueError::new_err(format!(
+                                "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                                specs.len(),
+                                w.len()
+                            )));
+                        }
+                    }
                     Some(EstimateState::Quest(
-                        super::attitude_determination::AttitudeQUEST::new(
-                            optional_f64_vec(py, e, "weights")?,
-                            Vec::new(),
-                        )
-                        .map_err(PyValueError::new_err)?,
+                        super::attitude_determination::AttitudeQUEST::new(weights, Vec::new())
+                            .map_err(PyValueError::new_err)?,
                     ))
                 } else {
                     Some(EstimateState::Triad(
@@ -398,7 +405,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             reading.into_pyarray(py),
         )?;
     }
-    if let Some(ref est) = sampler.estimate {
+    if let Some(ref est) = sampler.layout_estimate {
         let est_width = sampler.est_width;
         let e = Array2::from_shape_vec((rows, est_width), sampler.recorded_estimates.clone())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -598,12 +605,19 @@ pub fn sample_sensors(
             "AttitudeQUEST" | "AttitudeTRIAD" => {
                 let name = e.get_type().name()?;
                 if name == "AttitudeQUEST" {
+                    let weights = optional_f64_vec(py, e, "weights")?;
+                    if let Some(ref w) = weights {
+                        if w.len() != config.len() {
+                            return Err(PyValueError::new_err(format!(
+                                "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                                config.len(),
+                                w.len()
+                            )));
+                        }
+                    }
                     Some(EstimateState::Quest(
-                        super::attitude_determination::AttitudeQUEST::new(
-                            optional_f64_vec(py, e, "weights")?,
-                            Vec::new(),
-                        )
-                        .map_err(PyValueError::new_err)?,
+                        super::attitude_determination::AttitudeQUEST::new(weights, Vec::new())
+                            .map_err(PyValueError::new_err)?,
                     ))
                 } else {
                     Some(EstimateState::Triad(
@@ -1101,11 +1115,9 @@ pub fn sample_sensors(
                             }
                         }
                         EstimateState::Quest(est) => {
-                            let mut det_weights = [1.0f64; 8];
-                            if let Some(ref w) = est.weights {
-                                let keep = w.len().min(8);
-                                det_weights[..keep].copy_from_slice(&w[..keep]);
-                            }
+                            // One weight per sensor, validated above; none
+                            // means 1.0 for every sensor.
+                            let det_weights: &[f64] = est.weights.as_deref().unwrap_or(&[]);
                             super::attitude_determination::step_determination(
                                 true,
                                 &mut est.base.quaternion,
@@ -1116,7 +1128,7 @@ pub fn sample_sensors(
                                 field,
                                 sun,
                                 earth,
-                                &det_weights,
+                                det_weights,
                             );
                             let out = estimates.as_mut().unwrap();
                             for j in 0..4 {
@@ -1142,7 +1154,7 @@ pub fn sample_sensors(
                                 field,
                                 sun,
                                 earth,
-                                &[1.0; 8],
+                                &[],
                             );
                             let out = estimates.as_mut().unwrap();
                             for j in 0..4 {

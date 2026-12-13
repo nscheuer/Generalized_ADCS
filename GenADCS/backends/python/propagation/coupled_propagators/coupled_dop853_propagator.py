@@ -837,7 +837,9 @@ class CoupledDOP853Propagator:
                     estimates[0, 43:],
                     references=attitude_references(y[7:10], state.orbit.julian_date, p, sensor_config),
                     ukf_params=ukf_params,
-                    weights=prepare_determination_weights(satellite.adcs.estimator),
+                    weights=prepare_determination_weights(
+                        satellite.adcs.estimator, len(satellite.adcs.sensors)
+                    ),
                 )
                 if estimator_flags & 1:
                     estimates[0, :4] = estimate_q

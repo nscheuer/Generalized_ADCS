@@ -67,7 +67,8 @@ def prepare_control_loop(
     # The runtime table shares one covariance size with the live estimator
     # state, so mode-selected estimators must match the subsystem's.
     est_table = EstimatorTable(
-        covariance_size=prepare_estimator(satellite.adcs.estimator)[3].shape[0]
+        covariance_size=prepare_estimator(satellite.adcs.estimator)[3].shape[0],
+        sensor_count=len(satellite.adcs.sensors),
     )
     est_inherit = est_table.register(satellite.adcs.estimator)
     adcs_sm_runtime = prepare_adcs_sm(

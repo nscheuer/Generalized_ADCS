@@ -20,7 +20,7 @@ from .attitude_estimator import (
 )
 from .attitude_estimator.attitude_batched_ukf import step as batched_ukf_step
 from .attitude_estimator.attitude_determination import (
-    _MAX_PAIRS,
+    determination_sensor_weights,
     step_determination,
 )
 from .attitude_estimator.attitude_ekf import step as ekf_step
@@ -106,20 +106,16 @@ def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     return np.array([1.0, 2.0, 0.0, 0.0], dtype=np.float64)
 
 
-def _entry_determination_weights(estimator: AttitudeEstimator | None) -> np.ndarray:
-    """Per-pair weights for one table entry, padded or truncated to ``_MAX_PAIRS``.
+def _entry_determination_weights(
+    estimator: AttitudeEstimator | None, sensor_count: int
+) -> np.ndarray:
+    """Per-sensor determination weights for one table entry.
 
-    The weights index the direction pairs collected at a sensor tick in
-    sensor-list order (magnetometer and fine sensors first, then the single
-    fused coarse Sun pair). An ``AttitudeQUEST`` with explicit weights keeps
-    its first ``_MAX_PAIRS`` entries; every other entry (and any pair beyond
-    the given weights) uses 1.0.
+    One weight per ADCS sensor, in sensor-list order: an ``AttitudeQUEST``
+    built with ``weights`` must give exactly one per sensor; every other
+    entry uses 1.0.
     """
-    row = np.ones(_MAX_PAIRS, dtype=np.float64)
-    if isinstance(estimator, AttitudeQUEST) and estimator.weights is not None:
-        keep = min(_MAX_PAIRS, estimator.weights.size)
-        row[:keep] = estimator.weights[:keep]
-    return row
+    return determination_sensor_weights(estimator, sensor_count)
 
 
 class EstimatorTable:
@@ -130,17 +126,21 @@ class EstimatorTable:
     7x7 for the EKF, larger for augmented states) and 6x6 otherwise. A running
     simulation hot-switches estimators by copying a table row into the live
     state when the ADCS state machine changes mode, so the live buffers and
-    the table rows must line up exactly.
+    the table rows must line up exactly. ``sensor_count`` is the number of
+    ADCS sensors: each entry stores one determination weight per sensor.
     """
 
-    def __init__(self, covariance_size: int = 6) -> None:
+    def __init__(self, covariance_size: int = 6, sensor_count: int = 0) -> None:
+        self.sensor_count: int = sensor_count
         self.kinds: list[int] = [EST_NONE]
         self.quaternions: list[np.ndarray] = [np.array([1.0, 0.0, 0.0, 0.0])]
         self.rates: list[np.ndarray] = [np.zeros(3)]
         self.covariances: list[np.ndarray] = [np.zeros((covariance_size, covariance_size))]
         self.psds: list[np.ndarray] = [np.zeros((3, 3))]
         self.ukf_params: list[np.ndarray] = [np.array([1.0, 2.0, 0.0, 0.0])]
-        self.weights: list[np.ndarray] = [_entry_determination_weights(None)]
+        self.weights: list[np.ndarray] = [
+            _entry_determination_weights(None, sensor_count)
+        ]
         self.objects: list[AttitudeEstimator | None] = [None]
         self.covariance_size: int = covariance_size
 
@@ -150,6 +150,7 @@ class EstimatorTable:
         if not isinstance(estimator, AttitudeEstimator):
             raise TypeError(f"unsupported estimator: {type(estimator).__name__}")
         kind, q, w, p, psd = prepare_estimator(estimator)
+        weights = _entry_determination_weights(estimator, self.sensor_count)
         size = p.shape[0]
         if size != self.covariance_size:
             raise ValueError(
@@ -164,7 +165,7 @@ class EstimatorTable:
         self.covariances.append(np.ascontiguousarray(p))
         self.psds.append(np.ascontiguousarray(psd))
         self.ukf_params.append(_entry_ukf_params(estimator))
-        self.weights.append(_entry_determination_weights(estimator))
+        self.weights.append(weights)
         self.objects.append(estimator)
         return idx
 
@@ -252,14 +253,16 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     return np.array([1.0, 2.0, 0.0], dtype=np.float64)
 
 
-def prepare_determination_weights(estimator: AttitudeEstimator | None) -> np.ndarray:
-    """Return the per-pair weight row for one attached estimator.
+def prepare_determination_weights(
+    estimator: AttitudeEstimator | None, sensor_count: int
+) -> np.ndarray:
+    """Return the per-sensor weight row for one attached estimator.
 
-    Mirrors the padded/truncated weights an ``EstimatorTable`` entry stores,
-    for the attached-estimator path that has no table (see
+    Mirrors the row an ``EstimatorTable`` entry stores, for the
+    attached-estimator path that has no table (see
     ``_entry_determination_weights``).
     """
-    return _entry_determination_weights(estimator)
+    return _entry_determination_weights(estimator, sensor_count)
 
 
 @njit(cache=True)
@@ -391,17 +394,23 @@ def update_estimator(
     elif kind == EST_QUEST or kind == EST_TRIAD:
         # Non-recursive: re-resolve attitude from this tick's directions and
         # hold the previous estimate when a determination is not available.
-        # On success the step also writes the weighted least-squares
-        # attitude covariance into the top-left block of ``covariance``.
+        # The step also writes the attitude covariance (NaN without a
+        # solution) into the top-left block of ``covariance``.
         if references is None:
             return
         if weights is None:
-            weights = np.ones(_MAX_PAIRS)
+            weights = np.ones(0)
         q_new, w_new, _ = step_determination(
             kind, q, w, covariance, readings, sensor_config, references, weights
         )
         q[:] = q_new
         w[:] = w_new
+        if diagnostics is not None:
+            # The attitude and rate blocks, as the filters record them.
+            if flags & 4:
+                diagnostics[35:44] = covariance[:3, :3].ravel()
+            if flags & 8:
+                diagnostics[44:53] = covariance[3:6, 3:6].ravel()
     else:
         raise ValueError("unsupported estimator kind")
 
