@@ -113,7 +113,7 @@ def build_release(tag: str, site: Path) -> bool:
     return True
 
 
-IMAGE_REF = re.compile(r"""((?:\.\./)*)_images/([^"'()\s?#,<>]+)""")
+IMAGE_REF = re.compile(r"""((?:\.\./)*)_images/([^"'()\s?#,<>]+)(?=["'?#])""")
 
 
 def dedupe_media(site: Path, tag: str) -> int:
@@ -160,8 +160,12 @@ def dedupe_media(site: Path, tag: str) -> int:
             changed = IMAGE_REF.sub(repoint, text)
             if changed != text:
                 file.write_text(changed, encoding="utf-8")
-        else:
-            still_used.update(unquote(match.group(2)) for match in IMAGE_REF.finditer(text))
+            text = changed
+        # Raw HTML and other assets can use literal commas or parentheses.
+        # Check the remaining paths directly, even when IMAGE_REF skipped them.
+        if "_images/" in text:
+            decoded = unquote(text)
+            still_used.update(name for name in twins if f"_images/{name}" in decoded)
     saved = 0
     for name in twins:
         if name not in still_used:
