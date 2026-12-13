@@ -73,6 +73,11 @@ class CustomController(Controller):
 
     kind: ClassVar[int] = CTRL_CUSTOM
 
+    @staticmethod
+    @njit
+    def _detached_kernel(inputs, state, wheel_torque, magnetic_dipole):
+        raise ValueError("Reattach the original CustomController before replay")
+
     def __init__(
         self,
         kernel: Callable[[ControllerInput, np.ndarray, np.ndarray, np.ndarray], None],
@@ -147,6 +152,8 @@ def prepare_custom(controllers: Sequence[Controller]) -> CustomRuntime:
     for i, controller in enumerate(controllers):
         if isinstance(controller, CustomController):
             kernel = controller.kernel
+            if kernel is CustomController._detached_kernel:
+                raise ValueError("Reattach the original CustomController before replay")
             if not config.DISABLE_JIT:
                 if _signature.args not in kernel.signatures:
                     kernel.compile(_signature.args)

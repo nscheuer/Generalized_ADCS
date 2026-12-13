@@ -1,12 +1,14 @@
 """User-defined control laws through the public simulation entry point."""
 
 from dataclasses import replace
+from importlib.util import find_spec
 from threading import Lock
 
 import numpy as np
 import pytest
 from numba import njit
 
+import GenADCS
 from GenADCS import (
     IGRF14,
     ADCSSubsystem,
@@ -27,6 +29,7 @@ from GenADCS import (
     RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
+    SimulationResult,
     Solver,
     State,
     WheelMomentumState,
@@ -47,7 +50,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     Gyroscope,
     Magnetometer,
 )
-from GenADCS.backends.shared.simulationresult.satellite_configuration import _unpacked
+
+# The earlier RunConfig API predates the satellite JSON codec.
+HAS_SATELLITE_JSON = hasattr(GenADCS, "RunConfig") and find_spec(
+    "GenADCS.backends.shared.runconfig.satellite_codec"
+) is not None
 
 DT = 0.25
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
@@ -55,7 +62,7 @@ ORIGIN = (0.0, 0.0, 0.0)
 Z_AXIS = (0.0, 0.0, 1.0)
 
 
-def _run(adcs, solver=None, backend="Python"):
+def _run(adcs, solver=None, backend="Python", *, save_to=None):
     adcs = replace(
         adcs,
         reaction_wheels=[ReactionWheel(ORIGIN, Z_AXIS, 1e-3, 0.025, 1.0)],
@@ -83,6 +90,8 @@ def _run(adcs, solver=None, backend="Python"):
             gyroscope_reading=any(isinstance(s, Gyroscope) for s in adcs.sensors),
         ),
     )
+    if save_to is not None:
+        result.save(save_to)
     return result.satellites["sat_000"]
 
 
@@ -125,6 +134,43 @@ def test_commands_are_computed_on_adcs_ticks_and_held_between_them(solver, build
             [0.1, 0.1, -0.2, -0.2, 0.0, 0.0, 0.0],
         )
         assert result.satellite_wheel_momenta[1, 0] < 0.0
+
+
+@pytest.mark.parametrize("build", [CustomController, CustomController.from_python])
+def test_saved_controller_requires_reattachment(build, tmp_path):
+    controller = build(_ramp, params=[0.0] * 8 + [0.02], state_size=5)
+    path = tmp_path / "controller.h5"
+    result = _run(ADCSSubsystem(N=2, controller=controller), save_to=path)
+    if not HAS_SATELLITE_JSON:
+        # Legacy files only contain hardware. Reattach the law explicitly.
+        saved = SimulationResult.load(path).satellites["sat_000"]
+        restored = saved.to_satellite().adcs
+        assert restored.controller is None
+        restored.controller = controller
+        replay = _run(restored)
+        np.testing.assert_array_equal(
+            replay.commanded_wheel_torque, saved.commanded_wheel_torque
+        )
+        return
+
+    entry = result.satellite_config["controller"]
+    assert entry["requires_reattachment"] is True
+    assert "kernel" not in entry["config"]
+    run = GenADCS.RunConfig.from_result(path)
+    restored = run.satellites[0].adcs
+    np.testing.assert_array_equal(restored.controller.params, controller.params)
+    assert restored.controller.state_size == controller.state_size
+    with pytest.raises(ValueError, match="Reattach the original CustomController"):
+        run.simulate()
+    restored.controller = controller
+    replay = run.simulate().satellites["sat_000"]
+    np.testing.assert_array_equal(
+        replay.commanded_wheel_torque, result.commanded_wheel_torque
+    )
+
+    del entry["requires_reattachment"]
+    with pytest.raises(ValueError, match="marked for reattachment"):
+        result.to_satellite()
 
 
 def _rate_goal(inputs, state, wheel_torque, magnetic_dipole):
@@ -301,14 +347,30 @@ def test_only_the_active_python_callback_runs_and_state_resets_after_bdot():
         [0.02, 0.025, 0.0, 0.0, 0.02, -0.02, -0.025],
     )
     assert result.commanded_magnetic_dipole[3, 0] != 0.0
-    snapshot = _unpacked(result.satellite_config["adcs_state_machine"])
+    restored = result.to_satellite()
+    if HAS_SATELLITE_JSON:
+        snapshot = restored.adcs.state_machine
+        expected = CustomController
+        assert snapshot.modes[0].controller.state_size == 1
+        with pytest.raises(ValueError, match="Reattach the original CustomController"):
+            _run(restored.adcs)
+    else:
+        # Legacy to_satellite() omits the ADCS mode table used for plotting.
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
+            _unpacked,
+        )
+
+        snapshot = _unpacked(result.satellite_config["adcs_state_machine"])
+        expected = NoController
+    assert snapshot.timeline == machine.timeline
     assert [m.name for m in snapshot.modes] == ["forward", "bdot", "reverse"]
-    assert [type(m.controller) for m in snapshot.modes] == [
-        NoController,
-        BDot,
-        NoController,
-    ]
+    assert [type(m.controller) for m in snapshot.modes] == [expected, BDot, expected]
     assert isinstance(machine.modes[0].controller, CustomController)
+    restored.adcs.state_machine = machine
+    replay = _run(restored.adcs)
+    np.testing.assert_array_equal(
+        replay.commanded_wheel_torque, result.commanded_wheel_torque
+    )
 
 
 def test_python_callback_exception_stops_the_simulation():

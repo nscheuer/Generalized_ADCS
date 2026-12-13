@@ -86,9 +86,19 @@ switch. Each mode registers its own controller, so switching modes resets
 the state even when the modes share a `CustomController` instance.
 Python object attributes and closure variables keep their own lifetimes.
 Copy any state or command arrays you want to log, since GenADCS reuses them.
-Saved results keep mode names, goals and hardware masks for plots. The
-metadata copy uses `NoController` in place of each custom law so it can
-be saved without serializing your code. Keep the original law for reruns.
+
+Saved results omit your controller code and any objects it captures.
+For both compiled and regular Python controllers, keep your original law.
+After `satellite_result.to_satellite()`, set
+`satellite.adcs.controller = original_controller` before rerunning. For a
+mode schedule, set `satellite.adcs.state_machine = original_machine` to
+reattach every law.
+
+The versioned satellite JSON format keeps parameters, state size, modes,
+goals and hardware masks. Replay stops before integration if a law is
+missing. Earlier builds retain mode information for plots and substitute
+`NoController` in the metadata copy. They do not restore the controller or
+mode schedule automatically.
 
 Write commands into the zeroed `wheel_torque` (N·m) and `magnetic_dipole`
 (A·m²) arrays in configured actuator order and return `None`. A positive wheel
