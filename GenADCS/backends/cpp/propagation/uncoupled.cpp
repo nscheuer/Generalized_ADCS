@@ -66,6 +66,19 @@ void require_two_body_orbit(const Runtime &runtime,
   }
 }
 
+namespace {
+// The split solver flies a two-body Keplerian orbit, so it cannot apply a
+// body-fixed force. Its torque alone can be given as a ConstantTorqueModel.
+void reject_body_fixed_force(const Runtime &runtime) {
+  if (runtime.body_fixed_force) {
+    throw std::invalid_argument(
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply "
+        "a body-fixed force; use a CoupledSolver, or a ConstantTorqueModel for "
+        "its torque alone");
+  }
+}
+} // namespace
+
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
@@ -78,7 +91,10 @@ SeparateTrajectory integrate_uncoupled(
   const bool rk4 = mode == "rk4";
   if (rk4 && !runtime)
     throw std::invalid_argument("RK4 requires a prepared runtime");
-  if (runtime && !sgp4) require_two_body_orbit(*runtime, ignore_thruster_force);
+  if (runtime) {
+    if (!sgp4) require_two_body_orbit(*runtime, ignore_thruster_force);
+    reject_body_fixed_force(*runtime);
+  }
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
@@ -178,6 +194,7 @@ SeparateTrajectory integrate_uncoupled(
 
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
+    if (runtime) refresh_body_disturbances(*runtime, step);
     const double step_start = static_cast<double>(step) * dt;
     Eigen::Vector3d next_velocity;
     const Eigen::Vector3d next_position =
@@ -255,6 +272,7 @@ SeparateTrajectory integrate_separate_rk4(
   if (initial.size() != 13 + runtime.wheel_commands.size()) {
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
+  reject_body_fixed_force(runtime);
   Vector state = initial;
   const double norm = state.head<4>().norm();
   if (!std::isfinite(norm) || norm <= 0.0) {
@@ -293,6 +311,7 @@ SeparateTrajectory integrate_separate_rk4(
   }
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
+    refresh_body_disturbances(runtime, step);
     // Match the Python split step: Keplerian propagation advances the orbit,
     // and each attitude RK4 stage sees that orbit at its own stage time.
     Eigen::Vector3d next_velocity;
@@ -364,8 +383,10 @@ SeparateSimulation simulate_uncoupled(
                        runtime.wheel_commands.size(),
                        runtime.dipole_commands.size(), fields);
   }
-  SimulationSampler sampler(runtime, std::move(sensors), estimator, epoch,
-                            seed, std::move(fields));
+  SimulationSampler sampler(
+      runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
+      ctrl_ctx ? ctrl_ctx->mode_estimators()
+               : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{});
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
@@ -418,8 +439,10 @@ SeparateSimulation simulate_coupled(
     ctrl_ctx->allocate(alloc_rows, runtime.wheel_commands.size(),
                        runtime.dipole_commands.size(), fields);
   }
-  SimulationSampler sampler(runtime, std::move(sensors), estimator, epoch,
-                            seed, std::move(fields));
+  SimulationSampler sampler(
+      runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
+      ctrl_ctx ? ctrl_ctx->mode_estimators()
+               : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{});
   sampler.allocate(alloc_rows);
   const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
   Eigen::Index row = 0;
@@ -547,7 +570,10 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       m.ctrl_ctx->allocate(alloc_rows, m.runtime.wheel_commands.size(),
                            m.runtime.dipole_commands.size(), fields);
     }
-    samplers.emplace_back(m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields);
+    samplers.emplace_back(
+        m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields,
+        m.ctrl_ctx ? m.ctrl_ctx->mode_estimators()
+                   : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{});
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
     project(y, m.runtime);
@@ -595,6 +621,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
 
     for (std::size_t s = 0; s < n_sats; ++s) {
       auto &m = members[s];
+      refresh_body_disturbances(m.runtime, step);
       states[s] = rk4_step(states[s], jd_step, h, m.runtime);
 
       long long tick = 0;

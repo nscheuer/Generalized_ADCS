@@ -175,6 +175,11 @@ pub(super) fn integrate_uncoupled_on_orbit(
     if reference_mode < -1 || reference_mode > 2 {
         return Err("reference_mode must be -1, 0, 1, or 2".into());
     }
+    if runtime.body_disturbances.body_fixed_force {
+        // The orbit is a two-body Keplerian step; its torque alone can be
+        // given as a ConstantTorqueModel.
+        return Err("the split (Keplerian) solver flies a two-body orbit and cannot apply a body-fixed force; use a CoupledSolver, or a ConstantTorqueModel for its torque alone".into());
+    }
     normalize_q(&mut y)?;
     if sgp4.is_some() {
         let (position, velocity) = orbit_after(&y, 0.0, 0.0, runtime.mu)?;
@@ -219,6 +224,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
         let elapsed = row as f64 * dt;
         let step_dt = if row == full { remainder } else { dt };
         let epoch = jd + elapsed / 86400.0;
+        runtime.body_disturbances.refresh(row as u64);
         let (position, velocity) = orbit_after(&y, elapsed, step_dt, runtime.mu)?;
         if reference_mode < 0 {
             // Each attitude RK4 stage sees the orbit at its own stage time.

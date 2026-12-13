@@ -8,6 +8,7 @@ import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult import SimulationResult, SatelliteResult
 from GenADCS.backends.shared.simulationresult.record import record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
@@ -83,6 +84,12 @@ def _to_cpp_estimator(estimator, est_mod):
     if isinstance(estimator, cls):
         return estimator
     record = set(getattr(estimator, "record", ()))
+    if name == "AttitudeQUEST":
+        return cls(weights=estimator.weights, record=record)
+    if name == "AttitudeTRIAD":
+        return cls(record=record)
+    if name == "AttitudeREQUEST":
+        return cls(rho=estimator.rho, weights=estimator.weights, record=record)
     if name in ("AttitudeMEKF", "AttitudeEKF"):
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
@@ -126,11 +133,50 @@ def _as_cpp_adcs(adcs):
     from .hardware.ADCS_subsystem import sensors as sensors_mod
     from .hardware.ADCS_subsystem.estimator import attitude_estimator as est_mod
 
+    # The native loop detects estimator changes by pointer. Reuse the same
+    # conversion across this subsystem and its modes so REQUEST keeps its history.
+    converted = {}
+
+    def convert_estimator(source):
+        key = id(source)
+        if key not in converted:
+            converted[key] = _to_cpp_estimator(source, est_mod)
+        return converted[key]
+
     sensors = tuple(_to_cpp_sensor(s, sensors_mod) for s in getattr(adcs, "sensors", ()))
-    estimator = _to_cpp_estimator(getattr(adcs, "estimator", None), est_mod)
+    estimator = convert_estimator(getattr(adcs, "estimator", None))
+    sm = getattr(adcs, "state_machine", None)
+    sm_changed = False
+    if sm is not None:
+        new_modes = []
+        for m in getattr(sm, "modes", ()):
+            m_est = getattr(m, "estimator", None)
+            cpp_m_est = convert_estimator(m_est)
+            if cpp_m_est is not m_est:
+                sm_changed = True
+                new_modes.append(
+                    SimpleNamespace(
+                        name=m.name,
+                        goal=m.goal,
+                        controller=m.controller,
+                        estimator=cpp_m_est,
+                        reset_estimator=getattr(m, "reset_estimator", False),
+                        sensors=m.sensors,
+                        actuators=m.actuators,
+                    )
+                )
+            else:
+                new_modes.append(m)
+        if sm_changed:
+            sm = SimpleNamespace(
+                initial=sm.initial,
+                modes=new_modes,
+                timeline=sm.timeline,
+            )
     if (
         sensors == tuple(getattr(adcs, "sensors", ()))
         and estimator is getattr(adcs, "estimator", None)
+        and not sm_changed
     ):
         return adcs
     return SimpleNamespace(
@@ -141,7 +187,7 @@ def _as_cpp_adcs(adcs):
         thrusters=getattr(adcs, "thrusters", ()),
         estimator=estimator,
         controller=getattr(adcs, "controller", None),
-        state_machine=getattr(adcs, "state_machine", None),
+        state_machine=sm,
     )
 
 
@@ -152,6 +198,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
     validate_simulation_config(satellite, backend)
     validate_simulation_config(satellite, backend)
+    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -318,8 +365,8 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     record_args = (times[on_grid], vectors[on_grid], resultsformat,
                    satellite, environment, dynamics, state.orbit.julian_date, "C")
     if sensor_rows is None:
-        return record_samples(*record_args)
-    return record_samples(*record_args, sensor_rows)
+        return record_samples(*record_args, seed=seed, dt=float(dt))
+    return record_samples(*record_args, sensor_rows, seed=seed, dt=float(dt))
 
 
 def _bind_sgp4(propagator, orbit, runtime):

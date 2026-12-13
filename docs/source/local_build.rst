@@ -3,7 +3,10 @@ Local Build
 
 Build the three backends and the HTML documentation from a source checkout.
 The first native build may take several minutes. Choose your operating system.
-Python 3.10 or newer is required.
+Python 3.10 or newer is required. The Rust backend builds on Python 3.10 to
+3.12 only: its ``pyo3`` 0.20 bindings refuse newer interpreters, so create the
+virtual environment with one of those versions (for example
+``python3.12 -m venv .venv``) if you want all three backends.
 
 .. tab-set::
 
@@ -111,7 +114,8 @@ Python 3.10 or newer is required.
       :sync: macos
 
       Install Xcode Command Line Tools and Homebrew. Use Python 3.10+ rather
-      than the system Python.
+      than the system Python, and Python 3.10 to 3.12 for the Rust backend
+      (Homebrew's ``python3`` may be newer).
 
       .. code-block:: bash
 

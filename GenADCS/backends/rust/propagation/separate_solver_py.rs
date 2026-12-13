@@ -82,7 +82,7 @@ pub(super) fn integrate_uncoupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004418e14,ignore_thruster_force=false,sgp4_tle=None))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None))]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
     y: &PyAny,
@@ -142,7 +142,7 @@ pub(super) fn simulate_uncoupled(
     let obc_interval = dt * obc_every as f64;
     let mut ctrl_ctx = build_control_loop_context(
         py,
-        &sampler,
+        &mut sampler,
         &runtime,
         adcs,
         obc,
@@ -167,7 +167,7 @@ pub(super) fn simulate_uncoupled(
                 let on_sensor = sensor_tick.is_some();
                 if let Some(ctx) = ctrl_ctx.as_mut() {
                     if on_obc || on_sensor {
-                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor);
+                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
                     }
                 }
                 if let Some(tick) = sensor_tick {

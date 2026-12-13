@@ -82,3 +82,31 @@ class AttitudeEstimator:
             self.covariance.copy(),
             self.acceleration_psd.copy(),
         )
+
+
+
+class AttitudeFilter(AttitudeEstimator):
+    """A recursive filter with a configurable prior for manual handoff."""
+
+    def export_estimate(self, sensors=None):
+        """Return the configured initial estimate as an ``AttitudeEstimate``.
+
+        ``sensors`` (a sensor list or an ``ADCSSubsystem``) names the
+        ``sensor_bias:<i>`` blocks; augmented filters that estimate sensor
+        biases need it.
+        """
+        from .handoff import export_estimate
+
+        return export_estimate(self, sensors)
+
+    def import_estimate(self, estimate, sensors=None):
+        """Return ``(estimator, report)``: a copy started from ``estimate``.
+
+        Blocks in both are copied with their cross-covariance; blocks only
+        this estimator has keep its own prior with zero cross-covariance;
+        blocks only the estimate has are dropped. Settings such as noise PSDs
+        and UKF parameters are kept.
+        """
+        from .handoff import import_estimate
+
+        return import_estimate(self, estimate, sensors)

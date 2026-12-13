@@ -16,22 +16,32 @@ from .estimator import (
     AttitudeEKF,
     AttitudeEstimator,
     AttitudeMEKF,
+    AttitudeQUEST,
+    AttitudeREQUEST,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
+    AttitudeTRIAD,
     AugmentedAttitudeMEKF,
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
+    AttitudeEstimate,
+    EstimateHandoffReport,
 )
 __all__ += [
     "AttitudeEstimator",
     "AttitudeMEKF",
+    "AttitudeQUEST",
+    "AttitudeREQUEST",
     "AttitudeEKF",
     "AttitudeSequentialUKF",
     "AttitudeBatchedUKF",
     "AttitudeSequentialSRUKF",
+    "AttitudeTRIAD",
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeUKF",
     "AugmentedAttitudeSRUKF",
+    "AttitudeEstimate",
+    "EstimateHandoffReport",
 ]
 
 from .controllers import (

@@ -9,7 +9,7 @@ def test_lunisolar_acceleration_matches_differential_gravity_formula(dynamics_ap
     sun = np.array([1.5e11, 0.0, 0.0])
     moon = np.array([0.0, 3.8e8, 0.0])
     sun_mu = 1.3271244e20
-    moon_mu = 4.9048695e12
+    moon_mu = 4.902800076e12
 
     def differential_acceleration(
         body: np.ndarray, gravitational_parameter: float
