@@ -10,9 +10,9 @@
 namespace orbit_test {
 using Vector6 = Eigen::Matrix<double, 6, 1>;
 using Matrix6 = Eigen::Matrix<double, 6, 6>;
-constexpr double kMu = 3.986004418e14;
+constexpr double kMu = 3.986004415e14;
 constexpr double kRe = 6378137.0;
-constexpr double kJ2 = 1.08262668e-3;
+constexpr double kJ2 = 1.082626173852222e-3;
 constexpr double kPi = 3.14159265358979323846;
 
 inline Eigen::Vector3d accel(const Eigen::Vector3d &r, bool j2) {
