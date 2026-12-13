@@ -1,3 +1,7 @@
+#[path = "../../helpers/math/time/time_grid.rs"]
+mod time_grid;
+use self::time_grid::{time_reached, GRID_RTOL};
+
 struct NativeProgress {
     label: &'static str,
     total: Option<usize>,
@@ -54,9 +58,9 @@ impl NativeProgress {
         bar.draw(false);
         bar
     }
-    fn advance(&mut self, simulated_seconds: f64) {
-        self.simulation_elapsed += simulated_seconds;
-        self.steps = ((self.simulation_elapsed / self.main_dt) + 1e-12).floor() as usize;
+    fn advance_to(&mut self, elapsed: f64) {
+        self.simulation_elapsed = elapsed;
+        self.steps = split_duration(elapsed, self.main_dt).0;
         self.pending += 1;
         if self.pending >= self.chunk {
             self.pending = 0;
@@ -68,6 +72,9 @@ impl NativeProgress {
     }
     fn finish(&mut self) {
         if !self.finished {
+            if let Some(total) = self.total {
+                self.steps = total;
+            }
             self.draw(true);
             self.finished = true;
         }
@@ -128,6 +135,17 @@ impl<'a> RuntimeRef<'a> {
             Self::Mut(r) => r,
         }
     }
+}
+
+// Keep the final tick when binary rounding puts tf / dt just below it.
+fn split_duration(tf: f64, dt: f64) -> (usize, f64) {
+    let steps = tf / dt;
+    let nearest = steps.round();
+    if (tf - nearest * dt).abs() <= GRID_RTOL * tf {
+        return (nearest as usize, 0.0);
+    }
+    let full = steps.floor() as usize;
+    (full, tf - full as f64 * dt)
 }
 
 /// Tick index of a schedule that ticks every `every` steps, when whole step
@@ -256,11 +274,7 @@ where
     observe(0.0, &y, true, Some(0), &mut runtime).map_err(IntegrationError::Native)?;
     let mut times = vec![0.];
     let mut states = vec![y.clone()];
-    let full = (tf / dt).floor() as usize;
-    let mut remainder = tf - full as f64 * dt;
-    if remainder <= 1e-12_f64 * tf.max(1.) {
-        remainder = 0.;
-    }
+    let (full, remainder) = split_duration(tf, dt);
     let total_steps = full + usize::from(remainder > 0.);
     let mut bar = if progress {
         Some(NativeProgress::new(
@@ -293,7 +307,7 @@ where
             states.push(y.clone());
         }
         if let Some(bar) = bar.as_mut() {
-            bar.advance(h);
+            bar.advance_to(t_now);
         }
     }
     *times.last_mut().unwrap() = tf;
@@ -465,13 +479,14 @@ where
     };
     let mut sample_idx: usize = 1;
     let mut next_sample = sample_interval;
+    let (full, remainder) = split_duration(tf, dt);
     let mut h = dt.min(max_step);
     let mut f = derivative_vec(&y, jd, runtime.as_ref())?;
     let mut trials = 0usize;
     let mut bar = if progress {
         Some(NativeProgress::new(
             "Running Rust (native)",
-            Some((tf / dt).ceil() as usize),
+            Some(full + usize::from(remainder > 0.0)),
             None,
             dt,
             progress_chunk_steps,
@@ -526,9 +541,13 @@ where
         }
         if error <= 1. {
             let hit_sample = sample_interval > 0.
-                && ((t + step) - next_sample).abs() <= 1e-10 * next_sample.max(1.);
+                && ((t + step) - next_sample).abs() <= GRID_RTOL * (t + step).abs();
             t = if hit_sample {
-                next_sample.min(tf)
+                if time_reached(next_sample, tf) {
+                    tf
+                } else {
+                    next_sample
+                }
             } else {
                 t + step
             };
@@ -551,7 +570,7 @@ where
                 }
             }
             if let Some(bar) = bar.as_mut() {
-                bar.advance(step);
+                bar.advance_to(t);
             }
             let factor = if error == 0. {
                 10.
@@ -574,7 +593,7 @@ where
     if let Some(bar) = bar.as_mut() {
         bar.finish();
     }
-    if sample_interval > 0. && (times.last().unwrap() - tf).abs() > 1e-10 * tf.max(1.) {
+    if sample_interval > 0. && (times.last().unwrap() - tf).abs() > GRID_RTOL * tf {
         observe(tf, &y, true, None, &mut runtime).map_err(IntegrationError::Native)?;
         times.push(tf);
         states.push(y);

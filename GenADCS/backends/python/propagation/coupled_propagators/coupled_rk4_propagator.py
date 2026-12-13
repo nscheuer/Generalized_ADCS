@@ -36,6 +36,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     expected_reading_width,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
@@ -454,10 +455,7 @@ class CoupledRK4Propagator:
         y = pack_state(state, runtime.wheel_commands.size)
         if runtime.wheel_commands.size:
             _project_wheel_momentum(y, runtime)
-        full_steps = int(np.floor(tf / self.dt))
-        remainder = tf - full_steps * self.dt
-        if remainder <= 1e-12 * max(1.0, tf):
-            remainder = 0.0
+        full_steps, remainder = split_duration(tf, self.dt)
         step_count = full_steps + int(remainder > 0.0)
         if (
             isinstance(record_every, bool)

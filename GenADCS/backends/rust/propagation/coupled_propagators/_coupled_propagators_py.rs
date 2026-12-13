@@ -384,11 +384,7 @@ pub(super) fn simulate_constellation_coupled(
         obc_everys.push(obc_every);
     }
 
-    let full = (tf / dt).floor() as usize;
-    let mut remainder = tf - full as f64 * dt;
-    if remainder <= 1e-12_f64 * tf.max(1.0) {
-        remainder = 0.0;
-    }
+    let (full, remainder) = super::split_duration(tf, dt);
     let total_steps = full + usize::from(remainder > 0.0);
 
     let result = py.allow_threads(move || -> Result<_, IntegrationError<PyErr>> {

@@ -7,6 +7,11 @@ from numpy.typing import ArrayLike
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.helpers.math.time._time_grid import (
+    GRID_RTOL,
+    split_duration,
+    time_reached,
+)
 from GenADCS.backends.python.propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
@@ -265,11 +270,10 @@ def _integrate_adaptive_chunk(
     states[0, :] = y
     count = 1
     accepted = 0
-    # A chunk that ends on stop k passes k + 1 on. Past 2^20 stops,
-    # t / sample_interval can round to the float below k, more than 1e-10 under
-    # it, and this floor would then repeat stop k with a zero step.
+    # A chunk that ends on stop k passes k + 1 on. When starting without a
+    # saved index, count whole intervals so rounding cannot repeat stop k.
     if sample_idx == 0 and sample_interval > 0.0:
-        sample_idx = int(np.floor(t / sample_interval + 1e-10)) + 1
+        sample_idx = split_duration(t, sample_interval)[0] + 1
     next_sample = sample_idx * sample_interval if sample_interval > 0.0 else 0.0
 
     while t < tf and accepted < max_accepted_steps:
@@ -310,9 +314,12 @@ def _integrate_adaptive_chunk(
         if error <= 1.0:
             hit_sample = (
                 sample_interval > 0.0
-                and abs((t + step) - next_sample) <= 1e-10 * max(1.0, next_sample)
+                and abs((t + step) - next_sample) <= GRID_RTOL * abs(t + step)
             )
-            t = min(next_sample, tf) if hit_sample else t + step
+            if hit_sample:
+                t = tf if time_reached(next_sample, tf) else next_sample
+            else:
+                t += step
             y = candidate
             f = next_f
             save = sample_interval == 0.0 or hit_sample
@@ -350,7 +357,7 @@ def _integrate_adaptive_chunk(
                     sensor_index = int(np.round(t / sensor_interval))
                     if sensor_index < clean.shape[0] and abs(
                         t - sensor_index * sensor_interval
-                    ) < 1e-9 * max(1.0, t):
+                    ) <= GRID_RTOL * abs(t):
                         on_ctrl = True
                         sample_sensors(
                             y,
@@ -464,12 +471,12 @@ def _integrate_adaptive_chunk(
                 on_obc = (
                     obc_interval > 0.0
                     and abs(t - np.round(t / obc_interval) * obc_interval)
-                    < 1e-9 * max(1.0, t)
+                    <= GRID_RTOL * abs(t)
                 )
                 on_adcs_sm = (
                     adcs_sm_interval > 0.0
                     and abs(t - np.round(t / adcs_sm_interval) * adcs_sm_interval)
-                    < 1e-9 * max(1.0, t)
+                    <= GRID_RTOL * abs(t)
                 )
                 if on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled):
                     reading_row = (
@@ -683,7 +690,7 @@ class CoupledDOP853Propagator:
         )
         width = max(1, int(np.sum(sensor_config[-2])))
         sensor_rows = (
-            int(np.floor(tf / (self.dt * sensor_every) + 1e-10)) + 1
+            split_duration(tf, self.dt * sensor_every)[0] + 1
             if sensor_every
             else 1
         )
@@ -1049,7 +1056,8 @@ class CoupledDOP853Propagator:
             ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & 31) else []
             wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & 32) else []
             dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & 64) else []
-            main_step_count = int(np.ceil(tf / self.dt))
+            full_steps, remainder = split_duration(tf, self.dt)
+            main_step_count = full_steps + int(remainder > 0.0)
             completed_main_steps = 0
             sample_idx = 0
             with tqdm(
@@ -1140,7 +1148,7 @@ class CoupledDOP853Propagator:
                         dipole_parts.append(dipole_chunk[1:, :])
                     t = new_t
                     current_main_steps = min(
-                        main_step_count, int(np.floor(t / self.dt + 1e-12))
+                        main_step_count, split_duration(t, self.dt)[0]
                     )
                     if t >= tf:
                         current_main_steps = main_step_count
@@ -1152,7 +1160,7 @@ class CoupledDOP853Propagator:
             ctrl_log = np.concatenate(ctrl_parts) if (ctrl_log_flags & 31) else init_ctrl_log
             cmd_wheel_log = np.concatenate(wheel_parts) if (ctrl_log_flags & 32) else init_cmd_wheel
             cmd_dipole_log = np.concatenate(dipole_parts) if (ctrl_log_flags & 64) else init_cmd_dipole
-            if sample_interval and abs(times[-1] - tf) > 1e-10 * max(1.0, tf):
+            if sample_interval and abs(times[-1] - tf) > GRID_RTOL * tf:
                 times = np.append(times, tf)
                 states = np.vstack((states, y))
                 if has_sm:
@@ -1249,7 +1257,7 @@ class CoupledDOP853Propagator:
             cmd_wheel_log[0] = init_cmd_wheel[0]
         if ctrl_log_flags & 64:
             cmd_dipole_log[0] = init_cmd_dipole[0]
-        if sample_interval and abs(times[-1] - tf) > 1e-10 * max(1.0, tf):
+        if sample_interval and abs(times[-1] - tf) > GRID_RTOL * tf:
             times = np.append(times, tf)
             states = np.vstack((states, y))
             if has_sm:

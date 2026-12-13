@@ -21,6 +21,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     sensor_ticks,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
+from .helpers.math.time._time_grid import GRID_RTOL
 from .helpers.random.philox import validate_seed
 from .propagation.attitude_propagators.rk4_attitude_propagator import (
     RK4AttitudePropagator,
@@ -46,14 +47,14 @@ def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
 
     ``k = round(t / dt)`` is an integer, so the selection keeps its resolution
     on long runs. A row ends step ``k`` when its time is ``k * dt`` within the
-    relative ``1e-12`` that decides a ``tf`` remainder step, so only a final
+    same rounding tolerance used to split ``tf`` into steps, so only a final
     row off the step grid is left out.
     """
     if not math.isfinite(dt) or dt <= 0.0 or isinstance(every, bool) or every < 1:
         raise ValueError("dt must be positive and every a positive integer")
     times_s = np.asarray(times_s, dtype=np.float64)
     steps = np.rint(times_s / dt).astype(np.int64)
-    whole = np.abs(times_s - steps * dt) <= 1e-12 * np.maximum(1.0, np.abs(times_s))
+    whole = np.abs(times_s - steps * dt) <= GRID_RTOL * np.abs(times_s)
     return np.flatnonzero(whole & (steps % every == 0))
 
 

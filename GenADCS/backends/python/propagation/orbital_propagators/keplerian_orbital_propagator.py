@@ -11,6 +11,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
     pack_state,
 )
 from GenADCS.backends.python.state import OrbitalState, State
+from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 
 
 @njit(cache=True)
@@ -126,10 +127,7 @@ class KeplerianOrbitalPropagator:
         if not math.isfinite(mu) or mu <= 0.0:
             raise ValueError("gravitational parameter must be finite and positive")
         y = pack_state(state, state.internal.wheel_momentum.size)
-        full_steps = math.floor(tf / self.dt)
-        remainder = tf - full_steps * self.dt
-        if remainder <= 1e-12 * max(1.0, tf):
-            remainder = 0.0
+        full_steps, remainder = split_duration(tf, self.dt)
         total_steps = full_steps + int(remainder > 0.0)
         sampled_steps = np.arange(0, total_steps + 1, record_every, dtype=np.int64)
         elapsed = np.minimum(sampled_steps.astype(np.float64) * self.dt, tf)

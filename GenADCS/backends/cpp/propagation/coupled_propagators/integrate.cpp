@@ -1,4 +1,5 @@
 #include "integrate.hpp"
+#include "../../helpers/math/time/time_grid.hpp"
 #include "coupled_dop853_propagator.hpp"
 #include "coupled_rk4_propagator.hpp"
 #include <chrono>
@@ -30,11 +31,7 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
   std::vector<double> times{0.};
   std::vector<Vector> states{y};
   if (observe) observe(0.0, y, true, 0);
-  const auto full = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - full * dt;
-  if (remainder <= 1e-12 * std::max(1., tf)) {
-    remainder = 0;
-  }
+  const auto [full, remainder] = split_duration(tf, dt);
   for (std::size_t i = 0; i < full + (remainder > 0); ++i) {
     double elapsed = i * dt, h = i == full ? remainder : dt;
     y = rk4_step(y, jd + elapsed / 86400., h, p);
@@ -67,7 +64,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     throw std::invalid_argument("tf must be finite and nonnegative seconds");
   }
   project(y, p);
-  const auto main_total = static_cast<std::size_t>(std::ceil(tf / dt));
+  const auto main_total = step_count(tf, dt);
   if (atol.size() == 1) {
     atol = Vector::Constant(y.size(), atol[0]);
   }
@@ -119,8 +116,11 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     if (error <= 1) {
       const bool hit_sample =
           interval > 0 &&
-          std::abs((t + step) - next_sample) <= 1e-10 * std::max(1., next_sample);
-      t = hit_sample ? std::min(next_sample, tf) : t + step;
+          std::abs((t + step) - next_sample) <= grid_rtol * std::abs(t + step);
+      if (hit_sample)
+        t = time_reached(next_sample, tf) ? tf : next_sample;
+      else
+        t += step;
       y = candidate;
       f = next_f;
       const bool recorded = interval == 0 || hit_sample;
@@ -141,7 +141,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       }
       if (progress) {
         const auto main_done = std::min(
-            main_total, static_cast<std::size_t>(std::floor(t / dt + 1e-12)));
+            main_total, split_duration(t, dt).first);
         if (main_done > completed_main) {
           progress(main_done - completed_main);
           completed_main = main_done;
@@ -168,7 +168,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
       progress(main_total - completed_main);
     }
   }
-  if (interval > 0 && std::abs(times.back() - tf) > 1e-10 * std::max(1., tf)) {
+  if (interval > 0 && std::abs(times.back() - tf) > grid_rtol * tf) {
     if (observe) observe(tf, y, true, -1);
     times.push_back(tf);
     states.push_back(y);

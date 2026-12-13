@@ -104,11 +104,7 @@ pub(super) fn integrate_uncoupled_observed(
             runtime,
         )?;
     }
-    let full = (tf / dt).floor() as usize;
-    let mut remainder = tf - full as f64 * dt;
-    if remainder <= 1e-12 * tf.max(1.0) {
-        remainder = 0.0;
-    }
+    let (full, remainder) = super::split_duration(tf, dt);
     let total = full + usize::from(remainder > 0.0);
     observe(0.0, &y, true, Some(0), runtime)?;
     let mut times = vec![0.0];
@@ -182,7 +178,7 @@ pub(super) fn integrate_uncoupled_observed(
             states.push(y.clone());
         }
         if let Some(bar) = bar.as_mut() {
-            bar.advance(step_dt);
+            bar.advance_to(t_now);
         }
     }
     if let Some(bar) = bar.as_mut() {

@@ -39,6 +39,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     sensor_ticks,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
+from .helpers.math.time._time_grid import split_duration
 from .helpers.random.philox import validate_seed
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
@@ -280,10 +281,7 @@ def simulate_constellation(
     if not np.isfinite(tf) or tf < 0.0:
         raise ValueError("tf must be finite and nonnegative seconds")
 
-    full_steps = int(np.floor(tf / dt))
-    remainder = tf - full_steps * dt
-    if remainder <= 1e-12 * max(1.0, tf):
-        remainder = 0.0
+    full_steps, remainder = split_duration(tf, dt)
     step_count = full_steps + int(remainder > 0.0)
 
     record_every = resultsformat.N
