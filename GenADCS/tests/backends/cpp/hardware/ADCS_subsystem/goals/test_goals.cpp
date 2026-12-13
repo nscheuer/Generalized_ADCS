@@ -600,7 +600,9 @@ void test_nadir_rate_and_target_geometry() {
   const auto [q, w] = goals::CoordinateFMCGoal(0, 90, 1.5, 10)
                           .reference(state, 2451545.0, runtime);
   CHECK(q && w && w->allFinite());
-  CHECK(std::abs(rot::quaternion_to_dcm(*q)(2, 0) + 0.1) < 2e-14);
+  // The target sits below the satellite's horizon at this epoch, so the goal
+  // falls back to nadir pointing: body +Z is the radial direction -X.
+  CHECK(std::abs(rot::quaternion_to_dcm(*q)(2, 0) + 1.0) < 2e-14);
 
   // A quarter turn about z maps two nonorthogonal, independently scaled
   // vectors.
