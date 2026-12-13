@@ -101,6 +101,10 @@ private:
   Eigen::MatrixXd g_, h_, g_dot_, h_dot_;
 };
 
+/// Nominal solar radius of IAU 2015 Resolution B3 (text:
+/// arXiv:1510.07674), in metres. Every eclipse and Sun-visibility test of this
+/// backend uses this one value.
+inline constexpr double kSunRadiusM = 695700000.0;
 std::tuple<double, bool, bool>
 eclipse_state(const Eigen::Vector3d &spacecraft_position_m,
               const Eigen::Vector3d &sun_position_m,

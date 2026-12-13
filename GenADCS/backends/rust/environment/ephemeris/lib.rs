@@ -17,6 +17,7 @@ fn _ephemeris(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add("BODY_SUN", 0)?;
     m.add("BODY_EARTH", 1)?;
     m.add("BODY_MOON", 2)?;
+    m.add("SUN_RADIUS_M", SUN_RADIUS_M)?;
     m.add_function(wrap_pyfunction!(eclipse_state_py, m)?)?;
     m.add_function(wrap_pyfunction!(ephemeris_position, m)?)?;
     m.add_function(wrap_pyfunction!(ephemeris_velocity, m)?)?;

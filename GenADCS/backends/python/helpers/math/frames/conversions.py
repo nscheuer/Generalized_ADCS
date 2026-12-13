@@ -31,25 +31,25 @@ class FrameContext(TypedDict, total=False):
     q_body_from_gcrf: np.ndarray | None
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _r1(angle: float) -> np.ndarray:
     c, s = np.cos(angle), np.sin(angle)
     return np.array(((1.0, 0.0, 0.0), (0.0, c, -s), (0.0, s, c)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _r2(angle: float) -> np.ndarray:
     c, s = np.cos(angle), np.sin(angle)
     return np.array(((c, 0.0, s), (0.0, 1.0, 0.0), (-s, 0.0, c)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _r3(angle: float) -> np.ndarray:
     c, s = np.cos(angle), np.sin(angle)
     return np.array(((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _precession_gcrf_to_mod(jd_tt: float) -> np.ndarray:
     t = (jd_tt - 2451545.0) / 36525.0
     arcsec = np.pi / (180.0 * 3600.0)
@@ -59,7 +59,7 @@ def _precession_gcrf_to_mod(jd_tt: float) -> np.ndarray:
     return _r3(z) @ _r2(-theta) @ _r3(zeta)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _nutation_4term(jd_tt: float) -> tuple[float, float, float]:
     t = (jd_tt - 2451545.0) / 36525.0
     deg = np.pi / 180.0
@@ -83,7 +83,7 @@ def _nutation_4term(jd_tt: float) -> tuple[float, float, float]:
     return dpsi, deps, eps
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gcrf_to_teme(jd_tt: float) -> np.ndarray:
     precession = _precession_gcrf_to_mod(jd_tt)
     dpsi, deps, eps = _nutation_4term(jd_tt)
@@ -94,7 +94,7 @@ def _gcrf_to_teme(jd_tt: float) -> np.ndarray:
     return _r3(-equation_equinoxes) @ nutation @ precession
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gmst82(jd_ut1: float) -> float:
     t = (jd_ut1 - 2451545.0) / 36525.0
     seconds = (
@@ -108,19 +108,19 @@ def _gmst82(jd_ut1: float) -> float:
     return turns * (2.0 * np.pi)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _teme_to_ecef(jd_ut1: float, xp: float, yp: float) -> np.ndarray:
     # GMST82 is the conventional TEME-to-PEF rotation; polar motion then maps
     # PEF to the terrestrial frame (passive ROT2(-xp) ROT1(-yp), active form).
     return _r2(xp) @ _r1(yp) @ _r3(-_gmst82(jd_ut1))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _gcrf_to_ecef(jd_ut1: float, jd_tt: float, xp: float, yp: float) -> np.ndarray:
     return _teme_to_ecef(jd_ut1, xp, yp) @ _gcrf_to_teme(jd_tt)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gcrf_to_lvlh_matrix(
     position_gcrf: np.ndarray, velocity_gcrf: np.ndarray
 ) -> np.ndarray:
@@ -249,14 +249,14 @@ def convert_vector(
     ) @ value
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gcrf_to_ecef_matrix(
     jd_ut1: float, jd_tt: float, xp: float = 0.0, yp: float = 0.0
 ) -> np.ndarray:
     return _gcrf_to_ecef(float(jd_ut1), float(jd_tt), float(xp), float(yp))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def ecef_to_gcrf_matrix(
     jd_ut1: float, jd_tt: float, xp: float = 0.0, yp: float = 0.0
 ) -> np.ndarray:
@@ -283,7 +283,7 @@ def ecef_to_teme_matrix(
     return teme_to_ecef_matrix(jd_ut1, xp, yp).T
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def ecef_to_geodetic(position_ecef_m: np.ndarray) -> tuple[float, float, float]:
     """Convert ECEF metres to WGS84 geodetic latitude/longitude [deg], altitude [km]."""
     x, y, z = position_ecef_m[0], position_ecef_m[1], position_ecef_m[2]
@@ -306,7 +306,7 @@ def ecef_to_geodetic(position_ecef_m: np.ndarray) -> tuple[float, float, float]:
     return np.rad2deg(lat), np.rad2deg(lon), altitude / 1000.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gcrf_position_to_geodetic(
     position_gcrf_m: np.ndarray,
     jd_ut1: float,

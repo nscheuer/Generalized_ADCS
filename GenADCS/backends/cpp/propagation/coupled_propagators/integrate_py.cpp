@@ -58,6 +58,15 @@ struct ProgressBar {
 };
 } // namespace
 void bind_integrate(py::module_ &m) {
+  auto check_interrupted = [] {
+    if (omni::propagation::interrupted()) {
+      py::gil_scoped_acquire acquire;
+      PyErr_SetString(PyExc_KeyboardInterrupt, "simulation interrupted");
+      throw py::error_already_set();
+    }
+  };
+  m.def("set_interrupted", &omni::propagation::set_interrupted,
+        py::arg("value"));
   m.def("sample_sensors",
         [](py::array_t<double, py::array::c_style | py::array::forcecast> times,
            const Eigen::MatrixXd &states, double jd, double interval,
@@ -108,26 +117,28 @@ void bind_integrate(py::module_ &m) {
         });
   m.def(
       "integrate_rk4",
-      [](Vector y, double jd, double dt, double tf, py::object p, bool progress,
+      [check_interrupted](Vector y, double jd, double dt, double tf, py::object p, bool progress,
          std::size_t every) {
         auto r = runtime_from_python(p);
         ProgressBar bar(progress, dt > 0 ? std::ceil(tf / dt) : 0,
                         "Running C++ (native)");
-        return output(integrate_rk4(y, jd, dt, tf, r, bar.callback(), every));
+        return output(integrate_rk4(y, jd, dt, tf, r, bar.callback(), every,
+                                    {}, check_interrupted));
       },
       py::arg("y"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
       py::arg("runtime"), py::arg("progress") = false,
       py::arg("record_every") = 1);
   m.def(
       "integrate_dop853",
-      [](Vector y, double jd, double dt, double tf, py::object p, double rtol,
+      [check_interrupted](Vector y, double jd, double dt, double tf, py::object p, double rtol,
          Vector atol, double max_step, double min_step, bool progress,
          std::size_t every) {
         auto r = runtime_from_python(p);
         ProgressBar bar(progress, dt > 0 ? std::ceil(tf / dt) : 0,
                         "Running C++ (native)");
         return output(integrate_dop853(y, jd, dt, tf, r, rtol, atol, max_step,
-                                       min_step, bar.callback(), every));
+                                       min_step, bar.callback(), every, {},
+                                       check_interrupted));
       },
       py::arg("y"), py::arg("jd"), py::arg("dt"), py::arg("tf"),
       py::arg("runtime"), py::arg("rtol"), py::arg("atol"), py::arg("max_step"),

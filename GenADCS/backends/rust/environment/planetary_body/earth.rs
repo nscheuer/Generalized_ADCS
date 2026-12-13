@@ -4,7 +4,11 @@ use super::planetary_body::PlanetaryBody;
 pub struct Earth;
 
 impl Earth {
-    pub const GRAVITATIONAL_PARAMETER: f64 = 3.986004418e14;
+    /// TT-compatible GM (IERS Conventions (2010), sec. 1.2 and 6.1), which is
+    /// also the GM of the EGM2008 zonal coefficients.
+    pub const GRAVITATIONAL_PARAMETER: f64 = 3.986004415e14;
+    /// WGS 84 semi-major axis, for altitude, eclipse and limb geometry. The
+    /// zonal coefficients carry their own reference radius.
     pub const REFERENCE_RADIUS: f64 = 6_378_137.0;
 
     pub fn planetary_body() -> PlanetaryBody {
