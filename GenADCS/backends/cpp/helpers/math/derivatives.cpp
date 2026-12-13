@@ -60,12 +60,13 @@ rotated_vector_quaternion_jacobian(const Eigen::Vector4d &q,
 
 Eigen::Vector3d quaternion_to_euler321(const Eigen::Vector4d &q) {
   const double w = q[0], x = q[1], y = q[2], z = q[3];
+  // q is body-from-inertial, so C_body<-inertial = R1(roll) R2(pitch) R3(yaw).
   const double roll =
-      std::atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
-  const double sine_pitch = 2.0 * (w * y - z * x);
+      std::atan2(2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y));
+  const double sine_pitch = -2.0 * (w * y + z * x);
   const double pitch = std::asin(std::clamp(sine_pitch, -1.0, 1.0));
   const double yaw =
-      std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+      std::atan2(2.0 * (x * y - w * z), 1.0 - 2.0 * (y * y + z * z));
   return Eigen::Vector3d(roll, pitch, yaw);
 }
 } // namespace omni::math

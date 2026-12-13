@@ -4,6 +4,13 @@
 
 $$\mathbf{h}_w = \begin{bmatrix} h_1 & h_2 & \dots & h_N \end{bmatrix}^T \in \mathbb{R}^N \quad [\mathrm{N\cdot m\cdot s}]$$
 
+When constructing `WheelMomentumState` from Python on any backend, the wheel
+order matches `subsystem.reaction_wheels`. Without speeds, each legacy wheel
+contributes its stored `h` and each 3.0 wheel starts at rest. Supplying
+`wheel_speed` in rad/s overrides stored momenta and requires
+`rotational_inertia` on every wheel. Use `wheel_momentum=` without a subsystem
+to supply momenta directly.
+
 ## API Reference
 
 ::::{tab-set}
