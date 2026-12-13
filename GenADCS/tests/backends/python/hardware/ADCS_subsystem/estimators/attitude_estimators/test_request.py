@@ -326,3 +326,141 @@ def test_memory_starts_empty_when_the_row_is_loaded() -> None:
     live.mem[:] = 1.0
     switch_estimator(i_request, 3, True, work, runtime, live)
     assert not np.any(live.mem)
+
+
+# ---------------------------------------------------------------------------
+# Reviewer regressions: observability from the inertial references, and the
+# process noise of the rate that was actually used. Stationary body, exact
+# magnetometer along an inertial axis, 1 nT noise on 30 uT, gyro noise 1e-3.
+# ---------------------------------------------------------------------------
+B_FIELD = 30e-6  # T
+B_STD = 1e-9  # T
+G_STD = 1e-3  # rad/s
+NAN3 = np.full(3, np.nan)
+X_AXIS = np.array([B_FIELD, 0.0, 0.0])
+Y_AXIS = np.array([0.0, B_FIELD, 0.0])
+SIGMA_DIRECTION = B_STD / B_FIELD  # rad, the angular sigma of one direction
+
+
+def _fixed_run(gyros: list, fields: list, rho: float = 1.0) -> list:
+    """REQUEST on a stationary body: per tick a gyro reading and a field (or None).
+
+    ``fields`` is the inertial field, equal to the body field because the body
+    does not turn. Returns the run after every tick as ``(resolved, q, P)``.
+    """
+    config = _config(G_STD, B_STD, css=False)
+    run = Run(rho)
+    out = []
+    for tick, (gyro, field) in enumerate(zip(gyros, fields)):
+        mag = NAN3 if field is None else field
+        readings = np.concatenate([gyro, mag])
+        run.step(0.0 if tick == 0 else 1.0, readings, config, X_AXIS if field is None else field)
+        out.append((run.resolved, run.q.copy(), run.p[:3, :3].copy()))
+    return out
+
+
+@pytest.mark.parametrize("first_z", [0.0, 1e-3])
+def test_a_fixed_reference_stays_unresolved_whatever_the_gyro_says(first_z: float) -> None:
+    # The same inertial and body field at 0 s and 1 s. The body vectors are
+    # turned apart by the gyro error (first_z over 1 s) and look independent;
+    # the inertial references span one direction, so the rotation about the
+    # field is unobservable and no solution may be reported. Before the fix
+    # first_z = 1e-3 gave the covariance diagonal [1.0022, 1.1e-9, 2.5e-7].
+    gyros = [np.array([0.0, 0.0, first_z]), np.zeros(3), np.zeros(3)]
+    ticks = _fixed_run(gyros, [X_AXIS, X_AXIS, X_AXIS])
+    for resolved, q, p in ticks:
+        assert not resolved
+        assert np.all(np.isnan(p))
+        np.testing.assert_array_equal(q, IDENTITY)
+
+
+def test_inertial_information_is_the_sum_over_the_references() -> None:
+    # G = sum (I - r r^T) / sigma^2 over the references, never turned: for two
+    # copies of one direction it has rank two however the gyro turned the bodies.
+    config = _config(G_STD, B_STD, css=False)
+    run = Run()
+    run.step(0.0, np.concatenate([[0.0, 0.0, 1e-3], X_AXIS]), config, X_AXIS)
+    run.step(1.0, np.concatenate([np.zeros(3), X_AXIS]), config, X_AXIS)
+    expected = 2.0 * np.diag([0.0, 1.0, 1.0]) / SIGMA_DIRECTION**2
+    np.testing.assert_allclose(run.memory[29:38].reshape(3, 3), expected, rtol=1e-12)
+    # The body information F did gain a rank from the gyro: that is the trap.
+    assert np.linalg.eigvalsh(run.memory[11:20].reshape(3, 3))[0] > 0.0
+
+
+def _perpendicular_references(gyro_on_arrival: np.ndarray, middle: np.ndarray) -> list:
+    """x then y references (body = inertial), then a tick without a direction."""
+    gyros = [np.zeros(3), middle, gyro_on_arrival]
+    return _fixed_run(gyros, [X_AXIS, Y_AXIS, None])
+
+
+def _expected_after_two_perpendicular_references() -> np.ndarray:
+    # F = U-without-gyro = (I - xx^T + I - yy^T) / sigma^2 = diag(1, 1, 2) / sigma^2; the
+    # rate noise of the first interval (gyro 1e-3, dt 1, no rotation) adds
+    # F N F, so P = F^-1 (F + F N F) F^-1 with F_0 = (I - xx^T) / sigma^2 in the
+    # noise term (the information of the first tick only).
+    f0 = np.diag([0.0, 1.0, 1.0]) / SIGMA_DIRECTION**2
+    f1 = np.diag([1.0, 1.0, 2.0]) / SIGMA_DIRECTION**2
+    noise = G_STD**2 * np.eye(3)
+    inverse = np.linalg.inv(f1)
+    return inverse @ (f1 + f0 @ noise @ f0) @ inverse
+
+
+@pytest.mark.parametrize("arrival", ["valid zero gyro", "missing gyro"])
+def test_propagation_noise_is_that_of_the_rate_used(arrival: str) -> None:
+    # Resolve from x and y references, then propagate one more second with no
+    # new direction. The interval used the previous tick's valid zero rate, so
+    # it adds that rate's noise, G_STD^2 dt^2 = 1e-6 rad^2 per axis, however
+    # the sample at its end looks: a missing gyro on arrival used to add zero.
+    arriving = np.zeros(3) if arrival == "valid zero gyro" else NAN3
+    ticks = _perpendicular_references(arriving, np.zeros(3))
+    assert not ticks[0][0]
+    assert ticks[1][0] and ticks[2][0]
+    np.testing.assert_allclose(ticks[1][2], _expected_after_two_perpendicular_references(), rtol=1e-9)
+    added = ticks[2][2] - ticks[1][2]
+    np.testing.assert_allclose(added, G_STD**2 * np.eye(3), rtol=1e-6)
+    # The attitude is unchanged by a tick without a direction (stationary).
+    assert np.linalg.norm(_log(_rotation(ticks[2][1]) @ _rotation(ticks[1][1]).T)) < 1e-12
+
+
+def test_a_missing_previous_gyro_holds_the_rate_and_its_noise() -> None:
+    # The gyro is valid at tick 0, missing at tick 1 (so the rate and its
+    # noise are held) and missing again at tick 2: both intervals used the
+    # held rate of tick 0, each adds its noise, 1e-6 rad^2 per axis.
+    ticks = _fixed_run([np.zeros(3), NAN3, NAN3], [X_AXIS, Y_AXIS, None])
+    added = ticks[2][2] - ticks[1][2]
+    np.testing.assert_allclose(added, G_STD**2 * np.eye(3), rtol=1e-6)
+    np.testing.assert_allclose(ticks[1][2], _expected_after_two_perpendicular_references(), rtol=1e-9)
+
+
+def test_without_any_gyro_the_propagation_adds_no_noise() -> None:
+    # No gyro reading has ever arrived: no rate, so no rate noise either.
+    ticks = _fixed_run([NAN3, NAN3, NAN3], [X_AXIS, Y_AXIS, None])
+    expected = np.linalg.inv(np.diag([1.0, 1.0, 2.0]) / SIGMA_DIRECTION**2)
+    np.testing.assert_allclose(ticks[1][2], expected, rtol=1e-9)
+    np.testing.assert_allclose(ticks[2][2], expected, rtol=1e-9)
+
+
+def test_a_turning_field_resolves_with_a_consistent_covariance_despite_gyro_noise() -> None:
+    # Positive control: a stationary body and a field turning 4e-3 rad per
+    # tick, magnetometer 1 nT on 30 uT and a noisy gyro (true rate zero). The
+    # inertial references span two directions, so the attitude resolves, and
+    # the mean normalized estimation error squared over many runs is about 3.
+    runs, ticks = 150, 41
+    config = _config(G_STD, B_STD, css=False)
+    axis = np.array([0.3, 0.9, -0.2]) / np.linalg.norm([0.3, 0.9, -0.2])
+    rng = np.random.default_rng(11)
+    nees = []
+    for _ in range(runs):
+        initial = _rodrigues(rng.standard_normal(3) * 1.5)
+        run = Run()
+        for tick in range(ticks):
+            field = _rodrigues(4e-3 * tick * axis) @ X_AXIS
+            readings = np.concatenate(
+                [G_STD * rng.standard_normal(3), initial @ field + B_STD * rng.standard_normal(3)]
+            )
+            run.step(0.0 if tick == 0 else 1.0, readings, config, field)
+        assert run.resolved
+        error = _error(run.q, initial)
+        nees.append(float(error @ np.linalg.solve(run.p[:3, :3], error)))
+    # A mean of 150 chi-square(3) values has a standard deviation of 0.2.
+    assert 2.4 < np.mean(nees) < 3.6, np.mean(nees)

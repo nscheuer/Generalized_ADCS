@@ -635,12 +635,17 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
 # REQUEST: recursive QUEST (Bar-Itzhack 1996)
 # ---------------------------------------------------------------------------
 
-# REQUEST memory: ``[m, n, B (9), F (9), U (9)]``, matrices row-major.
-REQUEST_MEMORY_SIZE = 29
-# A REQUEST attitude counts as resolved when ``tr(F^-1) n <= 1 /
-# REQUEST_MIN_INFORMATION``: noise alone scatters ``n`` measurements of one
-# direction enough to give ``tr(F^-1) n`` of about 1/2, so the information on
-# the weakest axis must be well above what noise produces.
+# REQUEST memory: ``[m, n, B (9), F (9), U (9), G (9), N (9)]``, matrices
+# row-major. ``F`` is the body-frame information, ``G`` the inertial-frame
+# information of the same references (never turned by the gyro), ``N`` the
+# body-frame noise of the rate that turns the memory over the next tick.
+REQUEST_MEMORY_SIZE = 47
+# A REQUEST attitude counts as resolved when ``tr(I^-1) n <= 1 /
+# REQUEST_MIN_INFORMATION`` for both the body information ``I = F`` and the
+# inertial information ``I = G`` (see :func:`_information_resolves`): noise
+# alone scatters ``n`` measurements of one direction enough to give
+# ``tr(I^-1) n`` of about 1/2, so the information on the weakest axis must be
+# well above what noise produces.
 REQUEST_MIN_INFORMATION = 25.0
 
 
@@ -686,12 +691,46 @@ def _gyro_noise(readings, config):
 
 
 @njit(cache=True)
+def _information_resolves(information, n):
+    """Whether an information matrix leaves every axis well determined.
+
+    The matrix must invert to positive variances (a singular one can still
+    invert to round-off, with either sign) and ``tr(I^-1) n`` must not exceed
+    ``1 / REQUEST_MIN_INFORMATION``.
+    """
+    inverse, ok = _inverse3(information)
+    if not ok:
+        return False
+    if not (inverse[0, 0] > 0.0 and inverse[1, 1] > 0.0 and inverse[2, 2] > 0.0):
+        return False
+    scatter = (inverse[0, 0] + inverse[1, 1] + inverse[2, 2]) * n
+    return scatter * REQUEST_MIN_INFORMATION <= 1.0
+
+
+@njit(cache=True)
 def step_request(q, w, covariance, memory, rho, dt, readings, config, references, weights):
     """One REQUEST tick: turn the memory, add this tick's directions, solve.
 
-    ``memory`` is ``[m, n, B, F, U]`` (see the module docstring) and is
-    updated in place; all zeros is an empty memory. ``w`` is the rate of the
-    previous tick, which turns the memory over ``dt``. Returns
+    ``memory`` is ``[m, n, B, F, U, G, N]`` (see ``REQUEST_MEMORY_SIZE``) and
+    is updated in place; all zeros is an empty memory. ``w`` is the rate of the
+    previous tick, which turns the memory over ``dt``, and ``N`` is the noise
+    of that same rate: the interval is propagated with the rate and the noise
+    of the tick that began it, never with the sample arriving at its end. A
+    tick without a gyro reading holds both ``w`` and ``N``, so a held rate
+    keeps the noise of the reading it came from (zero before any reading).
+
+    Observability. The body vectors are only as good as the gyro that turned
+    them, so they can look independent when the references are not: a gyro
+    error rotates one copy of a fixed direction away from the other, and
+    ``F = sum w (I - b b^T)`` gains a rank it does not have. The inertial
+    references are never turned. For the true attitude ``A`` and consistent
+    vectors ``b = A r``, ``F = A G A^T`` with ``G = sum w (I - r r^T)``, so
+    ``G`` has the spectrum of ``F`` but no gyro in it: it is rank 3 exactly
+    when the references span two independent directions. The attitude counts
+    as resolved only when ``G`` (faded like ``F``) and ``F`` both pass the
+    covariance test of :func:`_information_resolves`; in a consistent history
+    the two spectra agree, so the extra test removes false solutions only.
+    Returns
     ``(q, w, covariance)`` like :func:`step_determination`: the attitude
     block of ``covariance`` is ``F^-1 U F^-1`` or, without a solution, NaN
     with the attitude held; the other blocks are untouched.
@@ -702,30 +741,37 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     profile = np.ascontiguousarray(memory[2:11]).reshape(3, 3)
     information = np.ascontiguousarray(memory[11:20]).reshape(3, 3)
     spread = np.ascontiguousarray(memory[20:29]).reshape(3, 3)
+    inertial = np.ascontiguousarray(memory[29:38]).reshape(3, 3)
+    rate_noise = np.ascontiguousarray(memory[38:47]).reshape(3, 3)
     if memory[0] > 0.0 and dt > 0.0:
         turn = _body_turn(-w * dt)
         back = np.ascontiguousarray(turn.T)
         profile = turn @ profile
         information = turn @ information @ back
-        # The gyro error of the step: white rate noise held over dt.
-        noise = turn @ _gyro_noise(readings, config) @ back * (dt * dt)
+        # The gyro error of the step: the white noise of the rate that turned
+        # the memory (the previous tick's), held over dt.
+        noise = turn @ rate_noise @ back * (dt * dt)
         spread = turn @ spread @ back + information @ noise @ information
     if has_rate:
         w = rate
+        rate_noise = _gyro_noise(readings, config)
     if n > 0:
         added_weight = 0.0
         added_profile = np.zeros((3, 3))
         added_information = np.zeros((3, 3))
+        added_inertial = np.zeros((3, 3))
         for k in range(n):
             weight = 1.0 / (sigmas[k] * sigmas[k])
             added_weight += weight
             added_profile += weight * np.outer(bodies[k], refs[k])
             added_information += weight * (np.eye(3) - np.outer(bodies[k], bodies[k]))
+            added_inertial += weight * (np.eye(3) - np.outer(refs[k], refs[k]))
         faded = rho * memory[0]
         total = faded + added_weight
         profile = (faded * profile + added_profile) / total
         information = rho * information + added_information
         spread = rho * rho * spread + added_information
+        inertial = rho * inertial + added_inertial
         memory[0] = total
         memory[1] = rho * memory[1] + n
     information = 0.5 * (information + information.T)
@@ -733,6 +779,9 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
     memory[2:11] = profile.ravel()
     memory[11:20] = information.ravel()
     memory[20:29] = spread.ravel()
+    inertial = 0.5 * (inertial + inertial.T)
+    memory[29:38] = inertial.ravel()
+    memory[38:47] = rate_noise.ravel()
     covariance[0:3, 0:3] = np.nan
     if not memory[0] > 0.0:
         return q, w, covariance
@@ -745,6 +794,8 @@ def step_request(q, w, covariance, memory, rho, dt, readings, config, references
         return q, w, covariance
     scatter = (inverse[0, 0] + inverse[1, 1] + inverse[2, 2]) * memory[1]
     if not scatter * REQUEST_MIN_INFORMATION <= 1.0:
+        return q, w, covariance
+    if not _information_resolves(inertial, memory[1]):
         return q, w, covariance
     p_att = inverse @ spread @ inverse
     p_att = 0.5 * (p_att + p_att.T)

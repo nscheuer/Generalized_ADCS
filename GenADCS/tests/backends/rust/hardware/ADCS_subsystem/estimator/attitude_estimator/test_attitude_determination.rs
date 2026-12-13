@@ -286,3 +286,207 @@ fn request_resolves_from_a_magnetometer_once_the_field_has_turned() {
     }
     assert_eq!(memory[1], 20.0);
 }
+
+// Reviewer regressions: observability from the inertial references, and the
+// process noise of the rate that was actually used. Stationary body, exact
+// magnetometer along an inertial axis, 1 nT on 30 uT, gyro noise 1e-3 rad/s.
+const B_FIELD: f64 = 30e-6;
+const B_STD: f64 = 1e-9;
+const G_STD: f64 = 1e-3;
+
+fn noisy_gyro_magnetometer() -> SensorConfig {
+    let mut gyro = [[0.0; 6]; 6];
+    let mut mag = [[0.0; 6]; 6];
+    for i in 0..3 {
+        gyro[i][i] = G_STD;
+        mag[i][i] = B_STD;
+    }
+    SensorConfig {
+        code: vec![0, 1],
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]; 2],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; 2],
+        bias: vec![[0.0; 6]; 2],
+        noise_cholesky: vec![gyro, mag],
+        normal: vec![[0.0; 3]; 2],
+        fov: vec![[0.0; 2]; 2],
+        scalars: vec![[0.0; 3]; 2],
+        enabled: vec![true; 2],
+        offsets: vec![0, 3],
+        reference: vec![[0.0; 3]; 2],
+    }
+}
+
+/// REQUEST on a stationary body (body field = inertial field); per tick a gyro
+/// reading and an optional field. Returns the attitude block and the
+/// quaternion after every tick, NaN block while unresolved.
+fn fixed_run(gyros: &[[f64; 3]], fields: &[Option<[f64; 3]>]) -> Vec<([[f64; 3]; 3], [f64; 4])> {
+    let cfg = noisy_gyro_magnetometer();
+    let mut q = [1.0, 0.0, 0.0, 0.0];
+    let mut w = [0.0; 3];
+    let mut covariance = [[0.0; 6]; 6];
+    let mut memory = [0.0; REQUEST_MEMORY_SIZE];
+    let mut out = Vec::new();
+    for (tick, (gyro, field)) in gyros.iter().zip(fields).enumerate() {
+        let mag = field.unwrap_or([f64::NAN; 3]);
+        let readings = [gyro[0], gyro[1], gyro[2], mag[0], mag[1], mag[2]];
+        step_request(
+            &mut q,
+            &mut w,
+            &mut covariance,
+            &mut memory,
+            1.0,
+            if tick == 0 { 0.0 } else { 1.0 },
+            &readings,
+            &cfg,
+            field.unwrap_or([B_FIELD, 0.0, 0.0]),
+            [0.0; 3],
+            [0.0; 3],
+            &[],
+        );
+        out.push((std::array::from_fn(|i| std::array::from_fn(|j| covariance[i][j])), q));
+    }
+    out
+}
+
+const X_FIELD: [f64; 3] = [B_FIELD, 0.0, 0.0];
+const Y_FIELD: [f64; 3] = [0.0, B_FIELD, 0.0];
+const NAN3: [f64; 3] = [f64::NAN; 3];
+
+fn is_resolved(p: &[[f64; 3]; 3]) -> bool {
+    p.iter().flatten().all(|v| v.is_finite())
+}
+
+#[test]
+fn request_fixed_reference_stays_unresolved_whatever_the_gyro_says() {
+    // The same inertial and body field at 0 s and 1 s. A gyro error turns the
+    // body vectors apart, but the inertial references span one direction: the
+    // rotation about the field is unobservable, so no solution is reported.
+    for first_z in [0.0, 1e-3] {
+        let run = fixed_run(
+            &[[0.0, 0.0, first_z], [0.0; 3], [0.0; 3]],
+            &[Some(X_FIELD), Some(X_FIELD), Some(X_FIELD)],
+        );
+        for (p, q) in run {
+            assert!(!is_resolved(&p), "first_z = {first_z}");
+            assert_eq!(q, [1.0, 0.0, 0.0, 0.0]);
+        }
+    }
+}
+
+fn expected_after_perpendicular_references() -> [[f64; 3]; 3] {
+    // F_1 = diag(1, 1, 2) / s^2 and the information of the first tick alone
+    // F_0 = diag(0, 1, 1) / s^2, s the direction sigma. The first interval's
+    // rate noise (1e-6 rad^2 per axis) adds F_0 N F_0, so
+    // P = F_1^-1 (F_1 + F_0 N F_0) F_1^-1, diagonal.
+    let s2 = (B_STD / B_FIELD) * (B_STD / B_FIELD);
+    let n = G_STD * G_STD;
+    let f1 = [1.0 / s2, 1.0 / s2, 2.0 / s2];
+    let f0 = [0.0, 1.0 / s2, 1.0 / s2];
+    let mut p = [[0.0; 3]; 3];
+    for i in 0..3 {
+        p[i][i] = (f1[i] + f0[i] * n * f0[i]) / (f1[i] * f1[i]);
+    }
+    p
+}
+
+fn assert_diag_close(p: &[[f64; 3]; 3], expected: &[[f64; 3]; 3], rel: f64) {
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!(
+                (p[i][j] - expected[i][j]).abs() <= rel * expected[i][i].abs().max(expected[j][j].abs()),
+                "{i}{j}: {} vs {}",
+                p[i][j],
+                expected[i][j]
+            );
+        }
+    }
+}
+
+#[test]
+fn request_propagation_noise_is_that_of_the_rate_used() {
+    // x then y references, then a second without a direction. The interval
+    // used the previous tick's valid zero rate and adds its noise, 1e-6 rad^2
+    // per axis, whether the gyro on arrival is a valid zero or missing.
+    let expected = expected_after_perpendicular_references();
+    for arriving in [[0.0; 3], NAN3] {
+        let run = fixed_run(
+            &[[0.0; 3], [0.0; 3], arriving],
+            &[Some(X_FIELD), Some(Y_FIELD), None],
+        );
+        assert!(!is_resolved(&run[0].0));
+        assert!(is_resolved(&run[1].0) && is_resolved(&run[2].0));
+        assert_diag_close(&run[1].0, &expected, 1e-9);
+        let added: [[f64; 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| run[2].0[i][j] - run[1].0[i][j]));
+        let noise = std::array::from_fn(|i| {
+            std::array::from_fn(|j| if i == j { G_STD * G_STD } else { 0.0 })
+        });
+        assert_diag_close(&added, &noise, 1e-6);
+    }
+}
+
+#[test]
+fn request_missing_previous_gyro_holds_the_rate_and_its_noise() {
+    // Valid at tick 0, missing at ticks 1 and 2: the held rate keeps the noise
+    // of the reading it came from, so the last interval still adds 1e-6.
+    let run = fixed_run(
+        &[[0.0; 3], NAN3, NAN3],
+        &[Some(X_FIELD), Some(Y_FIELD), None],
+    );
+    assert_diag_close(&run[1].0, &expected_after_perpendicular_references(), 1e-9);
+    let added: [[f64; 3]; 3] =
+        std::array::from_fn(|i| std::array::from_fn(|j| run[2].0[i][j] - run[1].0[i][j]));
+    let noise =
+        std::array::from_fn(|i| std::array::from_fn(|j| if i == j { G_STD * G_STD } else { 0.0 }));
+    assert_diag_close(&added, &noise, 1e-6);
+    // No gyro reading ever: no rate noise, no added covariance.
+    let none = fixed_run(&[NAN3, NAN3, NAN3], &[Some(X_FIELD), Some(Y_FIELD), None]);
+    let s2 = (B_STD / B_FIELD) * (B_STD / B_FIELD);
+    let bare: [[f64; 3]; 3] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| if i == j { s2 / [1.0, 1.0, 2.0][i] } else { 0.0 })
+    });
+    assert_diag_close(&none[1].0, &bare, 1e-9);
+    assert_diag_close(&none[2].0, &bare, 1e-9);
+}
+
+#[test]
+fn request_turning_field_resolves_with_a_gyro_error() {
+    // Positive control: stationary body, field turning 4e-3 rad per tick, the
+    // first gyro sample reads 1e-3 rad/s about z (a 1 sigma error). The
+    // inertial references span two directions, so it resolves; the error
+    // against the truth is within a few sigma of the recorded covariance.
+    let cfg = noisy_gyro_magnetometer();
+    let axis_norm = (0.3f64 * 0.3 + 0.9 * 0.9 + 0.2 * 0.2).sqrt();
+    let axis = [0.3 / axis_norm, 0.9 / axis_norm, -0.2 / axis_norm];
+    let initial = quat_to_dcm(norm4([0.85, -0.25, 0.35, 0.3]));
+    let mut q = [1.0, 0.0, 0.0, 0.0];
+    let mut w = [0.0; 3];
+    let mut covariance = [[0.0; 6]; 6];
+    let mut memory = [0.0; REQUEST_MEMORY_SIZE];
+    for tick in 0..41 {
+        let t = tick as f64;
+        let field = mat_vec(rodrigues([4e-3 * t * axis[0], 4e-3 * t * axis[1], 4e-3 * t * axis[2]]), X_FIELD);
+        let body = mat_vec(initial, field);
+        let gyro = if tick == 0 { [0.0, 0.0, 1e-3] } else { [0.0; 3] };
+        let readings = [gyro[0], gyro[1], gyro[2], body[0], body[1], body[2]];
+        step_request(
+            &mut q, &mut w, &mut covariance, &mut memory, 1.0,
+            if tick == 0 { 0.0 } else { 1.0 }, &readings, &cfg, field, [0.0; 3], [0.0; 3], &[],
+        );
+    }
+    let p: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| covariance[i][j]));
+    assert!(is_resolved(&p));
+    // Body-frame rotation vector from the estimate to the truth, small: the
+    // error matrix truth * estimate^T = I + [e]x.
+    let t = mat_mul(initial, transpose_of(quat_to_dcm(q)));
+    let e = [0.5 * (t[2][1] - t[1][2]), 0.5 * (t[0][2] - t[2][0]), 0.5 * (t[1][0] - t[0][1])];
+    let pinv = inverse(p);
+    let pe = mat_vec(pinv, e);
+    let nees = e[0] * pe[0] + e[1] * pe[1] + e[2] * pe[2];
+    assert!(nees < 25.0, "nees {nees}");
+    assert!(e.iter().map(|x| x * x).sum::<f64>().sqrt() < 5e-3);
+}
+
+fn transpose_of(a: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|r| std::array::from_fn(|c| a[c][r]))
+}

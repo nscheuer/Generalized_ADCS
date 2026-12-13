@@ -327,6 +327,29 @@ def test_request_never_resolves_one_inertial_direction(backend: str) -> None:
         np.testing.assert_array_equal(q, IDENTITY)
 
 
+@pytest.mark.parametrize(("backend", "solver"), RUNS)
+@pytest.mark.parametrize("bias_z", (0.0, 1e-3))
+def test_request_gyro_error_cannot_fake_a_second_inertial_direction(
+    backend: str, solver: str, bias_z: float
+) -> None:
+    # A stationary satellite sees one inertially fixed direction (the Sun; in
+    # 2 s it moves about 4e-7 rad, far below the 1e-6 rad sigma floor of the
+    # noise-free cube) through a gyro with noise 1e-3 rad/s and, in the
+    # second case, a z bias of 1e-3 rad/s. The gyro turns the memory by up to
+    # 1e-3 rad per tick, which makes the body vectors look independent, but
+    # the inertial references span one direction: the rotation about the Sun
+    # line is unobservable, so no tick may report a solution. Before the fix
+    # the bias gave a covariance of a few 1e-9 rad^2 on two axes.
+    gyro = Gyroscope(
+        np.zeros(3), IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-6, np.array([0.0, 0.0, bias_z])
+    )
+    adcs = ADCSSubsystem(sensors=[*_cube(), gyro], estimator=AttitudeREQUEST())
+    fields = _run(adcs, _state(Q0, AT_REST), 2.0, backend, solver)
+    assert np.all(np.isnan(_covariances(fields)[:, :3, :3]))
+    for q in fields["estimated_attitude"]:
+        np.testing.assert_array_equal(q, IDENTITY)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("rho", (1.0, 0.9))
 def test_request_error_matches_its_covariance_and_beats_one_frame(backend: str, rho: float) -> None:

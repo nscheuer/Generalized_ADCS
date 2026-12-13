@@ -31,9 +31,10 @@ constexpr double CSS_RIDGE = 1e-8;
 // much of the unit Sun vector (beyond noise).
 constexpr double CSS_MIN_SEEN = 0.7071067811865476;
 constexpr double HALF_PI = 1.5707963267948966;
-// A REQUEST attitude counts as resolved when tr(F^-1) n <= 1 /
-// REQUEST_MIN_INFORMATION: noise alone scatters n measurements of one
-// direction enough to give tr(F^-1) n of about 1/2, so the information on the
+// A REQUEST attitude counts as resolved when tr(I^-1) n <= 1 /
+// REQUEST_MIN_INFORMATION for both the body information I = F and the
+// inertial information I = G: noise alone scatters n measurements of one
+// direction enough to give tr(I^-1) n of about 1/2, so the information on the
 // weakest axis must be well above what noise produces.
 constexpr double REQUEST_MIN_INFORMATION = 25.0;
 
@@ -772,7 +773,7 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
                   const Eigen::Vector3d &earth_ref,
                   const Eigen::VectorXd &weights) {
   if (memory.size() != REQUEST_MEMORY_SIZE) {
-    throw std::invalid_argument("REQUEST memory must hold 29 values");
+    throw std::invalid_argument("REQUEST memory must hold 47 values");
   }
   bool has_rate = false;
   Eigen::Vector3d rate = Eigen::Vector3d::Zero();
@@ -782,21 +783,25 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
   Eigen::Matrix3d profile = Eigen::Map<const RowMatrix3>(memory.data() + 2);
   Eigen::Matrix3d information = Eigen::Map<const RowMatrix3>(memory.data() + 11);
   Eigen::Matrix3d spread = Eigen::Map<const RowMatrix3>(memory.data() + 20);
+  Eigen::Matrix3d inertial = Eigen::Map<const RowMatrix3>(memory.data() + 29);
+  Eigen::Matrix3d rate_noise = Eigen::Map<const RowMatrix3>(memory.data() + 38);
   if (memory[0] > 0.0 && dt > 0.0) {
     const Eigen::Matrix3d turn = body_turn(-w * dt);
     const Eigen::Matrix3d back = turn.transpose();
     profile = turn * profile;
     information = turn * information * back;
-    // The gyro error of the step: white rate noise held over dt.
-    const Eigen::Matrix3d noise =
-        turn * gyro_noise(readings, sensors) * back * (dt * dt);
+    // The gyro error of the step: the white noise of the rate that turned the
+    // memory (the previous tick's), held over dt.
+    const Eigen::Matrix3d noise = turn * rate_noise * back * (dt * dt);
     spread = turn * spread * back + information * noise * information;
   }
   if (has_rate) {
     w = rate;
+    rate_noise = gyro_noise(readings, sensors);
   }
   if (!obs.empty()) {
     double added_weight = 0.0;
+    Eigen::Matrix3d added_inertial = Eigen::Matrix3d::Zero();
     Eigen::Matrix3d added_profile = Eigen::Matrix3d::Zero();
     Eigen::Matrix3d added_information = Eigen::Matrix3d::Zero();
     for (const auto &o : obs) {
@@ -805,17 +810,23 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
       added_profile += weight * (o.body * o.reference.transpose());
       added_information +=
           weight * (Eigen::Matrix3d::Identity() - o.body * o.body.transpose());
+      added_inertial += weight * (Eigen::Matrix3d::Identity() -
+                                  o.reference * o.reference.transpose());
     }
     const double faded = rho * memory[0];
     const double total = faded + added_weight;
     profile = (faded * profile + added_profile) / total;
     information = rho * information + added_information;
     spread = rho * rho * spread + added_information;
+    inertial = rho * inertial + added_inertial;
     memory[0] = total;
     memory[1] = rho * memory[1] + static_cast<double>(obs.size());
   }
   information = (0.5 * (information + information.transpose())).eval();
   spread = (0.5 * (spread + spread.transpose())).eval();
+  inertial = (0.5 * (inertial + inertial.transpose())).eval();
+  Eigen::Map<RowMatrix3>(memory.data() + 29) = inertial;
+  Eigen::Map<RowMatrix3>(memory.data() + 38) = rate_noise;
   Eigen::Map<RowMatrix3>(memory.data() + 2) = profile;
   Eigen::Map<RowMatrix3>(memory.data() + 11) = information;
   Eigen::Map<RowMatrix3>(memory.data() + 20) = spread;
@@ -835,6 +846,23 @@ void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
   }
   const double scatter = inverse.trace() * memory[1];
   if (!(scatter * REQUEST_MIN_INFORMATION <= 1.0)) {
+    return;
+  }
+  // The body vectors are only as good as the gyro that turned them, so they
+  // can look independent when the references are not. The inertial
+  // information G is never turned: F = A G A^T for consistent vectors, so G
+  // has the spectrum of F without any gyro in it, and must pass the same
+  // test.
+  Eigen::Matrix3d inertial_inverse;
+  if (!inverse3(inertial, inertial_inverse)) {
+    return;
+  }
+  if (!(inertial_inverse(0, 0) > 0.0 && inertial_inverse(1, 1) > 0.0 &&
+        inertial_inverse(2, 2) > 0.0)) {
+    return;
+  }
+  const double inertial_scatter = inertial_inverse.trace() * memory[1];
+  if (!(inertial_scatter * REQUEST_MIN_INFORMATION <= 1.0)) {
     return;
   }
   Eigen::Matrix3d p_att = inverse * spread * inverse;
