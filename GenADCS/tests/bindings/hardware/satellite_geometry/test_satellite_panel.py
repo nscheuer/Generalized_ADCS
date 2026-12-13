@@ -1,10 +1,14 @@
 """Python-facing lifetime and data-container tests for panel bindings."""
 
 import gc
+import math
 import weakref
 from typing import Any
 
 import pytest
+
+# Extrinsic XYZ Euler angles (roll, pitch, yaw) in radians, not a normal vector.
+EULER_ANGLES = [math.pi / 6, 0.0, math.pi / 2]
 
 
 def test_panel_constructor_defaults_and_explicit_fields(geometry_backend: Any) -> None:
@@ -17,10 +21,10 @@ def test_panel_constructor_defaults_and_explicit_fields(geometry_backend: Any) -
     assert (panel.eta_s, panel.eta_d, panel.eta_a, panel.cd) == (0.0, 0.0, 1.0, 2.2)
 
     explicit = geometry_backend.SatellitePanel(
-        [1, -2, 3], [0.0, 0.6, 0.8], [4, 5], eta_s=0.2, eta_d=0.3, eta_a=0.5, cd=2.1
+        [1, -2, 3], EULER_ANGLES, [4, 5], eta_s=0.2, eta_d=0.3, eta_a=0.5, cd=2.1
     )
     assert explicit.position == [1, -2, 3]
-    assert explicit.orientation == [0.0, 0.6, 0.8]
+    assert explicit.orientation == EULER_ANGLES
     assert explicit.dimensions == [4, 5]
     assert (explicit.eta_s, explicit.eta_d, explicit.eta_a, explicit.cd) == (
         0.2,

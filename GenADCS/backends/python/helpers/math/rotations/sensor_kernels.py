@@ -217,3 +217,22 @@ def fine_sun_fisher_information(angles: np.ndarray, covariance: np.ndarray, orie
     )
     mounting = mounting_dcm(orientation, misalignment)
     return mounting.T @ k.T @ np.linalg.solve(covariance, k) @ mounting
+
+
+@njit(cache=True)
+def mounted_vector_attitude_jacobian(
+    vector_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray, parameter: np.ndarray, kind: int
+) -> np.ndarray:
+    """Jacobian of a mounted three-axis vector measurement for a body-frame attitude error.
+
+    The measurement is ``M R(delta) R(q) v`` with mounting ``M`` and attitude
+    ``q``; the derivative is taken in the error ``delta`` (kind: 0 quaternion
+    vector part, 1 MRP, 2 angle vector), as for the Sun and Earth sensors.
+    """
+    vector_body = sun_in_body(vector_inertial, attitude)
+    mounting = mounting_dcm(orientation, misalignment)
+    if kind == 0:
+        return mounting @ attitude_vector_jacobian_quaternion(vector_body, parameter)
+    if kind == 1:
+        return mounting @ attitude_vector_jacobian_mrp(vector_body, parameter)
+    return mounting @ attitude_vector_jacobian_angle(vector_body, parameter)

@@ -50,21 +50,47 @@ pub struct WheelMomentumState;
 #[pymethods]
 impl WheelMomentumState {
     #[new]
-    #[pyo3(signature = (subsystem=None, *, wheel_momentum=None))]
+    #[pyo3(signature = (subsystem=None, *, wheel_momentum=None, wheel_speed=None))]
     fn new(
         py: Python<'_>,
         subsystem: Option<&PyAny>,
         wheel_momentum: Option<&PyAny>,
+        wheel_speed: Option<&PyAny>,
     ) -> PyResult<PyClassInitializer<Self>> {
         if subsystem.is_some() && wheel_momentum.is_some() {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "provide subsystem or wheel_momentum, not both",
             ));
         }
+        if wheel_speed.is_some() && subsystem.is_none() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "wheel_speed requires a subsystem",
+            ));
+        }
         let values = if let Some(source) = subsystem {
-            let mut result = Vec::new();
-            for wheel in source.getattr("reaction_wheels")?.iter()? {
-                result.push(wheel?.getattr("h")?.extract::<f64>()?);
+            let wheels = source
+                .getattr("reaction_wheels")?
+                .iter()?
+                .collect::<PyResult<Vec<_>>>()?;
+            let speed = wheel_speed
+                .map(|v| values(py, v, "wheel_speed", None))
+                .transpose()?;
+            if let Some(speeds) = &speed {
+                if speeds.len() != wheels.len() {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "wheel_speed must have one value per reaction wheel",
+                    ));
+                }
+            }
+            // Copy legacy momentum unless explicit speeds override it.
+            let mut result = Vec::with_capacity(wheels.len());
+            for (i, wheel) in wheels.into_iter().enumerate() {
+                if speed.is_none() && wheel.hasattr("h")? {
+                    result.push(wheel.getattr("h")?.extract::<f64>()?);
+                } else {
+                    let inertia = wheel.getattr("rotational_inertia")?.extract::<f64>()?;
+                    result.push(speed.as_ref().map_or(0.0, |speeds| inertia * speeds[i]));
+                }
             }
             result
         } else if let Some(momentum) = wheel_momentum {
