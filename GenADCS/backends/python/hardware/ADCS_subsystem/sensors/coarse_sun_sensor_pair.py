@@ -27,6 +27,15 @@ def pair_sensitivity(sensitivity: ArrayLike) -> np.ndarray:
     return values
 
 
+def _unit(vector: np.ndarray) -> np.ndarray:
+    """Normalize the mounting quaternions and sensor axis."""
+    vector = np.asarray(vector, dtype=float)
+    norm = np.sqrt(np.dot(vector, vector))
+    if not np.isfinite(norm) or norm == 0.0:
+        raise ValueError("orientation, misalignment and axis must have nonzero finite norms")
+    return vector / norm
+
+
 class CoarseSunSensorPair:
     """Two opposed photodiodes along one axis that give one signed reading.
 
@@ -53,16 +62,15 @@ class CoarseSunSensorPair:
             raise ValueError("position and axis must have 3 components")
         if orientation.shape != (4,) or misalignment.shape != (4,):
             raise ValueError("orientation and misalignment must be quaternions")
-        norm = np.sqrt(np.dot(axis, axis))
         gains = pair_sensitivity(sensitivity)
-        if norm == 0.0 or np.any(gains <= 0.0):
-            raise ValueError("axis must be nonzero and sensitivity positive")
-        if noise_variance <= 0.0:
-            raise ValueError("noise variance must be positive")
+        if not np.all(np.isfinite(gains)) or np.any(gains <= 0.0):
+            raise ValueError("sensitivity must be finite and positive")
+        if not np.isfinite(noise_variance) or noise_variance <= 0.0:
+            raise ValueError("noise variance must be finite and positive")
         self.position = position
-        self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))
-        self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))
-        self.axis = axis / norm
+        self.orientation = _unit(orientation)
+        self.misalignment = _unit(misalignment)
+        self.axis = _unit(axis)
         self.sensitivity = gains
         self.noise_variance = noise_variance
         self.noise_std = np.sqrt(noise_variance)

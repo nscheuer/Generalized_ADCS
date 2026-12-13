@@ -33,18 +33,17 @@ impl CoarseSunSensorPair {
         noise_variance: f64,
         bias: f64,
     ) -> Result<Self, &'static str> {
-        let norm = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if norm == 0. || !(sensitivity[0] > 0.) || !(sensitivity[1] > 0.) {
-            return Err("axis must be nonzero and sensitivity positive");
+        if sensitivity.iter().any(|&k| !k.is_finite() || k <= 0.) {
+            return Err("sensitivity must be finite and positive");
         }
-        if !(noise_variance > 0.) {
-            return Err("noise variance must be positive");
+        if !noise_variance.is_finite() || noise_variance <= 0. {
+            return Err("noise variance must be finite and positive");
         }
         Ok(Self {
             position,
-            orientation: normalize(orientation),
-            misalignment: normalize(misalignment),
-            axis: axis.map(|x| x / norm),
+            orientation: normalize(orientation)?,
+            misalignment: normalize(misalignment)?,
+            axis: normalize(axis)?,
             sensitivity,
             noise_variance,
             noise_std: noise_variance.sqrt(),
@@ -186,9 +185,12 @@ impl CoarseSunSensorPair {
     }
 }
 
-fn normalize(q: [f64; 4]) -> [f64; 4] {
-    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-    q.map(|x| x / n)
+fn normalize<const N: usize>(v: [f64; N]) -> Result<[f64; N], &'static str> {
+    let n = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if !n.is_finite() || n == 0. {
+        return Err("orientation, misalignment and axis must have nonzero finite norms");
+    }
+    Ok(v.map(|x| x / n))
 }
 fn next_noise() -> f64 {
     use std::sync::atomic::{AtomicU64, Ordering};

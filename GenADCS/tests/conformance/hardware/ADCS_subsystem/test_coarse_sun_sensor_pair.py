@@ -53,6 +53,38 @@ def _pair(adcs_api: Any, *, bias: Any = 0.0, variance: float = 1e-4, mis=IDENTIT
     )
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("orientation", np.zeros(4)),
+        ("misalignment", np.zeros(4)),
+        ("orientation", np.array([np.inf, 0.0, 0.0, 0.0])),
+        ("misalignment", np.array([np.nan, 0.0, 0.0, 0.0])),
+        ("axis", np.zeros(3)),
+        ("axis", np.array([np.nan, 0.0, 0.0])),
+        ("axis", np.array([np.inf, 0.0, 0.0])),
+        ("sensitivity", (np.inf, 0.2)),
+        ("sensitivity", (0.3, np.nan)),
+        ("noise_variance", np.nan),
+        ("noise_variance", np.inf),
+    ],
+)
+def test_pair_rejects_invalid_configuration(adcs_api: Any, field: str, value: Any) -> None:
+    sensors = import_module(f"{adcs_api.__name__}.sensors")
+    config = {
+        "position": np.zeros(3),
+        "orientation": IDENTITY,
+        "misalignment": IDENTITY,
+        "axis": np.array([1.0, 0.0, 0.0]),
+        "sensitivity": GAINS,
+        "noise_variance": 1e-4,
+        "bias": 0.0,
+    }
+    config[field] = value
+    with pytest.raises(ValueError):
+        sensors.CoarseSunSensorPair(**config)
+
+
 HAND_TABLE = [
     ((1.0, 0.0, 0.0), 0.3),
     ((-1.0, 0.0, 0.0), -0.2),

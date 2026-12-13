@@ -14,12 +14,16 @@ CoarseSunSensorPair::CoarseSunSensorPair(V p, Q q, Q m, V a, Gains sens,
       estimate_bias(est_bias) {
   const double norm =
       std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
-  if (norm == 0 || !(sensitivity[0] > 0) || !(sensitivity[1] > 0)) {
-    throw std::invalid_argument(
-        "axis must be nonzero and sensitivity positive");
+  if (!std::isfinite(norm) || norm == 0) {
+    throw std::invalid_argument("axis must have nonzero finite norm");
   }
-  if (!(noise_variance > 0)) {
-    throw std::invalid_argument("noise variance must be positive");
+  for (double gain : sensitivity) {
+    if (!std::isfinite(gain) || gain <= 0) {
+      throw std::invalid_argument("sensitivity must be finite and positive");
+    }
+  }
+  if (!std::isfinite(noise_variance) || noise_variance <= 0) {
+    throw std::invalid_argument("noise variance must be finite and positive");
   }
   for (double &x : axis) {
     x /= norm;
