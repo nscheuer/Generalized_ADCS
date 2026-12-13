@@ -87,10 +87,7 @@ class AttitudeBatchedUKF(AttitudeEstimator):
         beta: Prior-distribution parameter of the scaled unscented transform
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
-            Default -3.0, which is ``3 - n`` for the six error states: the
-            sigma points then sit at ``sqrt(3)`` standard deviations, the
-            spread that matches the fourth moment of a Gaussian (Julier and
-            Uhlmann, 2004). ``alpha**2 * (6 + kappa)`` must be positive.
+            Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -104,7 +101,7 @@ class AttitudeBatchedUKF(AttitudeEstimator):
         *,
         alpha: float = 1.0,
         beta: float = 2.0,
-        kappa: float = -3.0,
+        kappa: float = 0.0,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -178,7 +175,7 @@ def step(
     references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = -3.0,
+    kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings at one tick.
 

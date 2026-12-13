@@ -84,10 +84,7 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
         beta: Prior-distribution parameter of the scaled unscented transform
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
-            Default -3.0, which is ``3 - n`` for the six error states: the
-            sigma points then sit at ``sqrt(3)`` standard deviations, the
-            spread that matches the fourth moment of a Gaussian (Julier and
-            Uhlmann, 2004). ``alpha**2 * (6 + kappa)`` must be positive.
+            Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
         fine_sensor_underweighting: Add the computed second-order covariance
             to the noise of fine Sun/Earth updates (see above). Default False.
         fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
@@ -105,7 +102,7 @@ class AttitudeSequentialSRUKF(AttitudeEstimator):
         *,
         alpha: float = 1.0,
         beta: float = 2.0,
-        kappa: float = -3.0,
+        kappa: float = 0.0,
         fine_sensor_underweighting: bool = False,
         fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
@@ -169,7 +166,7 @@ def _sigma_points_from_sqrt(
     s_mat: np.ndarray,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = -3.0,
+    kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = 6
     gamma, w_m, w_c = _ukf_weights(
@@ -198,7 +195,7 @@ def _predict_sqrt(
     dt: float,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = -3.0,
+    kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
@@ -250,7 +247,7 @@ def predict(
     dt: float,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = -3.0,
+    kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate sigma points in square-root form and return covariance P = S @ S.T."""
     s_in = _cholesky_psd(p)
@@ -359,7 +356,7 @@ def step(
     references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = -3.0,
+    kappa: float = 0.0,
     fine_sensor_underweighting: bool = False,
     no_reading_update: bool = False,
     sun_lit: bool = False,

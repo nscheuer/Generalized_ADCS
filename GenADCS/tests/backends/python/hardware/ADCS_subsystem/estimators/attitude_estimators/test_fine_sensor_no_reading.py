@@ -230,9 +230,9 @@ def test_estimator_switch_is_off_by_default_and_reaches_the_compiled_update(cls)
     assert plain.fine_sensor_no_reading_update is False
     assert switched.fine_sensor_no_reading_update is True
     # Fourth element: fine_sensor_underweighting (#306); fifth: this switch.
-    np.testing.assert_array_equal(prepare_ukf_params(plain), [1.0, 2.0, -3.0, 0.0, 0.0])
-    np.testing.assert_array_equal(prepare_ukf_params(switched), [1.0, 2.0, -3.0, 0.0, 1.0])
-    np.testing.assert_array_equal(switched.ukf_params, [1.0, 2.0, -3.0])
+    np.testing.assert_array_equal(prepare_ukf_params(plain), [1.0, 2.0, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(prepare_ukf_params(switched), [1.0, 2.0, 0.0, 0.0, 1.0])
+    np.testing.assert_array_equal(switched.ukf_params, [1.0, 2.0, 0.0])
 
     kind = 3 if cls is AttitudeSequentialUKF else 4
     target = np.array([0.0, 0.0, 1.0])
@@ -255,9 +255,9 @@ def test_estimator_switch_is_off_by_default_and_reaches_the_compiled_update(cls)
     # The estimate has turned further about y, past the edge of the field of view.
     assert 2.0 * np.arctan2(on[0][2], on[0][0]) > HALF
     # No switch in the parameters (three or four elements, or none): off.
-    assert same(run(switched, 5, _references(target), ukf_params=np.array([1.0, 2.0, -3.0])), off)
+    assert same(run(switched, 5, _references(target), ukf_params=np.array([1.0, 2.0, 0.0])), off)
     assert same(
-        run(switched, 5, _references(target), ukf_params=np.array([1.0, 2.0, -3.0, 0.0])), off
+        run(switched, 5, _references(target), ukf_params=np.array([1.0, 2.0, 0.0, 0.0])), off
     )
     assert same(run(switched, 5, _references(target), ukf_params=None), off)
     # The Sun sensor also needs a lit Sun in row 3 of the references.
@@ -274,4 +274,4 @@ def test_batched_filter_has_no_switch() -> None:
     with pytest.raises(TypeError):
         AttitudeBatchedUKF(IDENTITY, np.zeros(3), covariance, 1e-10, fine_sensor_no_reading_update=True)
     estimator = AttitudeBatchedUKF(IDENTITY, np.zeros(3), covariance, 1e-10)
-    np.testing.assert_array_equal(prepare_ukf_params(estimator), [1.0, 2.0, -3.0])
+    np.testing.assert_array_equal(prepare_ukf_params(estimator), [1.0, 2.0, 0.0])

@@ -44,7 +44,7 @@ IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 FILTERS = ("batched_ukf", "augmented_ukf", "augmented_srukf")
 PSD = np.eye(3) * 1e-8
 # The numpy reference below uses alpha = 1, beta = 2, kappa = 0, so the filters are
-# run with that tuning (their default is kappa = 3 - n).
+# run with that tuning (the default of the six-state filters; the augmented ones use 3 - n).
 REFERENCE_TUNING = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
 
 # --------------------------------------------------------------------------

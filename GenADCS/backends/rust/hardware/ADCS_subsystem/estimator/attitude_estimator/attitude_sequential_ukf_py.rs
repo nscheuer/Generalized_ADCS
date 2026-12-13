@@ -77,7 +77,7 @@ impl PyAttitudeSequentialUKF {
     const COVARIANCE_SIZE: usize = AttitudeSequentialUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=-3.0, record=None, fine_sensor_underweighting=false, fine_sensor_no_reading_update=false))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=false, fine_sensor_no_reading_update=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -144,7 +144,7 @@ impl PyAttitudeSequentialUKF {
 }
 
 #[pyfunction]
-#[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=-3.0))]
+#[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=0.0))]
 #[allow(clippy::too_many_arguments)]
 fn ukf_predict(
     py: Python<'_>,
@@ -175,7 +175,7 @@ fn ukf_predict(
 /// sensor is used as "target outside the field of view"; `sun_lit` defaults
 /// to false, which turns off the update of the fine Sun sensor only.
 #[pyfunction]
-#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=-3.0, fine_sensor_underweighting=false, no_reading_update=false, sun_lit=false))]
+#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=false, no_reading_update=false, sun_lit=false))]
 #[allow(clippy::too_many_arguments)]
 fn ukf_step(
     py: Python<'_>,

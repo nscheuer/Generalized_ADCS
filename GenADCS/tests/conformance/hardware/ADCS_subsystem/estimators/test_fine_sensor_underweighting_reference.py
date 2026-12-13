@@ -325,7 +325,7 @@ def _package_step(backend: str, kind: str, with_gyro: bool, underweighting: bool
     ``underweighting`` is passed as ``fine_sensor_underweighting`` when it is on.
     """
     # The numpy reference uses alpha = 1, beta = 2, kappa = 0, so the filters are run
-    # with that tuning (their default is kappa = 3 - n).
+    # with that tuning (the default of the six-state filters; the augmented ones use 3 - n).
     extra: dict[str, Any] = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
     if underweighting:
         extra["fine_sensor_underweighting"] = True

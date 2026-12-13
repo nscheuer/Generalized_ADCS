@@ -1,10 +1,11 @@
-"""Default sigma-point tuning of the unscented filters: alpha = 1, beta = 2, kappa = 3 - n.
+"""Default sigma-point tuning of the unscented filters, alpha = 1, beta = 2.
 
-``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF``, ``AttitudeBatchedUKF``
-(n = 6, ``kappa=-3.0``) and ``AugmentedAttitudeUKF``, ``AugmentedAttitudeSRUKF``
-(``kappa=None``, which means 3 - n for their own n) on Python, C++ and Rust.
+``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF`` and ``AttitudeBatchedUKF``
+(n = 6) default to ``kappa=0.0``. ``AugmentedAttitudeUKF`` and
+``AugmentedAttitudeSRUKF`` default to ``kappa=None``, which means 3 - n for their
+own n. Python, C++ and Rust.
 
-With n + kappa = 3 the sigma points sit at sqrt(3) standard deviations for
+With the augmented default, n + kappa = 3: the sigma points sit at sqrt(3) standard deviations for
 every n, the mean weight of the centre point is 1 - n/3 and its covariance
 weight is 3 - n/3. For n > 9 that covariance weight is negative. The last
 tests pin what the filters do then, with 12 states (gyroscope bias and
@@ -298,7 +299,7 @@ def _rotation_angle(q_a: np.ndarray, q_b: np.ndarray) -> float:
 # --------------------------------------------------------------------------
 
 
-def test_default_weights_are_the_scaled_transform_with_kappa_3_minus_n() -> None:
+def test_augmented_default_weights_are_the_scaled_transform_with_kappa_3_minus_n() -> None:
     """Numpy only: lambda = alpha^2 (n + kappa) - n with alpha = 1, beta = 2, kappa = 3 - n."""
     for n in (6, 9, 12, 16):
         alpha, beta, kappa = 1.0, 2.0, 3.0 - n
@@ -317,17 +318,19 @@ def test_default_weights_are_the_scaled_transform_with_kappa_3_minus_n() -> None
 
 def test_constructor_defaults(adcs_api: Any) -> None:
     args = (IDENTITY, np.zeros(3), np.eye(6) * 0.1, 1e-5)
-    for cls in (
-        adcs_api.AttitudeSequentialUKF,
-        adcs_api.AttitudeSequentialSRUKF,
-        adcs_api.AttitudeBatchedUKF,
-        adcs_api.AugmentedAttitudeUKF,
-        adcs_api.AugmentedAttitudeSRUKF,
+    # Six-state filters: kappa = 0. Augmented filters with n = 6 (no blocks): 3 - n = -3.
+    for cls, expected in (
+        (adcs_api.AttitudeSequentialUKF, 0.0),
+        (adcs_api.AttitudeSequentialSRUKF, 0.0),
+        (adcs_api.AttitudeBatchedUKF, 0.0),
+        (adcs_api.AugmentedAttitudeUKF, -3.0),
+        (adcs_api.AugmentedAttitudeSRUKF, -3.0),
     ):
         estimator = cls(*args)
-        assert (estimator.alpha, estimator.beta, estimator.kappa) == (1.0, 2.0, -3.0)
-        np.testing.assert_array_equal(estimator.ukf_params[:3], [1.0, 2.0, -3.0])
+        assert (estimator.alpha, estimator.beta, estimator.kappa) == (1.0, 2.0, expected)
+        np.testing.assert_array_equal(estimator.ukf_params[:3], [1.0, 2.0, expected])
         # An explicit number is used as given.
+        assert cls(*args, kappa=-3.0).kappa == -3.0
         assert cls(*args, kappa=0.0).kappa == 0.0
         assert cls(*args, alpha=0.5, beta=1.5, kappa=1.0).ukf_params[2] == 1.0
 
@@ -340,21 +343,20 @@ def test_constructor_defaults(adcs_api: Any) -> None:
 
 
 @pytest.mark.parametrize("filter_name", ("ukf", "srukf", "batched_ukf"))
-def test_six_state_kernel_default_is_kappa_minus_three(adcs_api: Any, filter_name: str) -> None:
+def test_six_state_kernel_default_is_kappa_zero(adcs_api: Any, filter_name: str) -> None:
     step = _six_state_step(adcs_api, filter_name)
     p0 = np.diag(PRIOR_VARIANCES[:6])
     default = step(PRIOR_Q, PRIOR_RATE, p0, 0.0, MAG_READING)
-    explicit = step(PRIOR_Q, PRIOR_RATE, p0, 0.0, MAG_READING, alpha=1.0, beta=2.0, kappa=-3.0)
-    for a, b in zip(default, explicit):
+    zero = step(PRIOR_Q, PRIOR_RATE, p0, 0.0, MAG_READING, alpha=1.0, beta=2.0, kappa=0.0)
+    for a, b in zip(default, zero):
         np.testing.assert_array_equal(a, b)
-    # The previous default (kappa = 0) gives a different answer from this prior.
-    previous = step(PRIOR_Q, PRIOR_RATE, p0, 0.0, MAG_READING, alpha=1.0, beta=2.0, kappa=0.0)
-    assert _rotation_angle(default[0], previous[0]) > 1e-3
-
+    # kappa = 3 - n = -3 gives a different answer from this prior, and matches numpy.
+    three = step(PRIOR_Q, PRIOR_RATE, p0, 0.0, MAG_READING, alpha=1.0, beta=2.0, kappa=-3.0)
+    assert _rotation_angle(default[0], three[0]) > 1e-3
     q_ref, x_ref, p_ref = reference_update(PRIOR_Q, PRIOR_RATE, p0, None, MAG_READING)
-    assert _rotation_angle(default[0], q_ref) < 1e-9
-    np.testing.assert_allclose(default[1], x_ref, atol=1e-10)
-    np.testing.assert_allclose(default[2], p_ref, atol=1e-9)
+    assert _rotation_angle(three[0], q_ref) < 1e-9
+    np.testing.assert_allclose(three[1], x_ref, atol=1e-10)
+    np.testing.assert_allclose(three[2], p_ref, atol=1e-9)
 
 
 @pytest.mark.parametrize("filter_name", ("augmented_ukf", "augmented_srukf"))

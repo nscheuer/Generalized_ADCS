@@ -11,7 +11,7 @@ public:
   AttitudeBatchedUKF(Eigen::Vector4d quaternion, Eigen::Vector3d rate,
                      Eigen::MatrixXd covariance,
                      Eigen::Matrix3d acceleration_psd, double alpha = 1.0,
-                     double beta = 2.0, double kappa = -3.0,
+                     double beta = 2.0, double kappa = 0.0,
                      std::set<std::string> record = {});
 
   const double alpha;
@@ -29,17 +29,17 @@ public:
                             const std::vector<Sensor> &sensors,
                             std::map<std::string, Eigen::MatrixXd> &output,
                             Eigen::Index row, double alpha = 1.0,
-                            double beta = 2.0, double kappa = -3.0);
+                            double beta = 2.0, double kappa = 0.0);
 
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt,
                        double alpha = 1.0, double beta = 2.0,
-                       double kappa = -3.0);
+                       double kappa = 0.0);
 
   static State step(const State &state, const Eigen::Matrix3d &acceleration_psd,
                     double dt, const Eigen::VectorXd &readings,
                     const std::vector<Sensor> &sensors, double alpha = 1.0,
-                    double beta = 2.0, double kappa = -3.0);
+                    double beta = 2.0, double kappa = 0.0);
 
   static std::map<std::string, Eigen::MatrixXd>
   sample(const AttitudeBatchedUKF &estimator, const Eigen::VectorXd &times,
