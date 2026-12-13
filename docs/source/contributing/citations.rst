@@ -67,6 +67,10 @@ Environment models
      - ``DE421``
      - W\. M. Folkner, J. G. Williams, and D. H. Boggs, "The Planetary and Lunar Ephemeris DE 421," *IPN Progress Report* 42-178 (2009). GenADCS reads the JPL kernel with its own Numba code.
      - `IPN Progress Report 42-178 <https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf>`__
+   * - Gravitational parameters of the Sun and Moon
+     - ``LunisolarForceModel``
+     - Moon: :math:`4902.800076\ \mathrm{km^3/s^2}`, Table 1 of Folkner, Williams, and Boggs (2009), above. Sun: :math:`1.32712440018 \times 10^{20}\ \mathrm{m^3/s^2}`, from the constants ``GMS`` and ``AU`` in the header of JPL DE405 (E. M. Standish, "JPL Planetary and Lunar Ephemerides, DE405/LE405," JPL IOM 312.F-98-048, 1998); the DE421 value is :math:`1.7 \times 10^{-10}` larger.
+     - `IPN Progress Report 42-178 <https://ipnpr.jpl.nasa.gov/progress_report/42-178/178C.pdf>`__; `DE405 header <https://ssd.jpl.nasa.gov/ftp/eph/planets/ascii/de405/header.405>`__
    * - IGRF geomagnetic field
      - ``IGRF14``
      - International Association of Geomagnetism and Aeronomy, *IGRF-14* (2024), coefficient dataset. Also cite C. Beggan et al., "International geomagnetic reference field: the fourteenth generation," *Earth, Planets and Space*, 78, 127 (2026).

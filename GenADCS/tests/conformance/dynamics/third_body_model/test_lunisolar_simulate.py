@@ -49,8 +49,8 @@ MASS_KG = 12.0
 # Earth GM: WGS84 / IERS Conventions value.
 EARTH_GM = 3.986004418e14
 # GM of the Sun and Moon as the model's source states them: the DE405 solar
-# value and 4.9048695e12 m^3/s^2 for the Moon.
-MODEL_GM = (1.32712440018e20, 4.9048695e12)
+# value and the DE421 lunar value.
+MODEL_GM = (1.32712440018e20, 4.902800076e12)
 # GM of the Sun and Moon used in DE421 (Folkner, Williams and Boggs, "The
 # Planetary and Lunar Ephemeris DE 421," IPN Progress Report 42-178, 2009,
 # Table 1: Sun 132712440040.944 and Moon 4902.800076 km^3/s^2).
@@ -228,18 +228,16 @@ def test_recorded_lunisolar_force_matches_point_mass_formula(
     assert error.max() < 1e-8
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the model's lunar GM (4.9048695e12 m^3/s^2) is 0.042% above the DE421 "
-        "value (4.902800e12) of the ephemeris it is used with"
-    ),
-)
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("orbit", ORBITS)
 def test_lunisolar_displacement_matches_reference_with_de421_gm(
     orbit: str, backend: str
 ) -> None:
+    # Both GMs of the ephemeris the model is used with. The lunar value is the
+    # model's own; the solar one is 1.7e-10 larger (DE405 against DE421),
+    # far too little to see here. With the former lunar GM, 4.9048695e12
+    # m^3/s^2 (0.042% high), the two references differ by 2.4 mm (LEO) and
+    # 10 mm (GEO radius) and this test failed.
     assert _perturbation_error(orbit, "dop853", backend, DE421_GM) < TOLERANCE_M
 
 

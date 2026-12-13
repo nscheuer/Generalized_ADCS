@@ -271,7 +271,9 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 eph.position_km(2, tdb).map_err(|error| error.to_string())?,
                 1000.,
             );
-            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.9048695e12)] {
+            // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+            // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
+            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.902800076e12)] {
                 let rel = sub3(body, pos);
                 let d = norm3(body);
                 let r = norm3(rel);
