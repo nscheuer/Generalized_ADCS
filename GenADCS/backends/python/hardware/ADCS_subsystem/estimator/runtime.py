@@ -11,6 +11,7 @@ from .attitude_estimator import (
     AttitudeEstimator,
     AttitudeMEKF,
     AttitudeQUEST,
+    AttitudeREQUEST,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
     AttitudeTRIAD,
@@ -20,8 +21,10 @@ from .attitude_estimator import (
 )
 from .attitude_estimator.attitude_batched_ukf import step as batched_ukf_step
 from .attitude_estimator.attitude_determination import (
+    REQUEST_MEMORY_SIZE,
     determination_sensor_weights,
     step_determination,
+    step_request,
 )
 from .attitude_estimator.attitude_ekf import step as ekf_step
 from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
@@ -45,6 +48,7 @@ EST_AUGMENTED_UKF = 7
 EST_AUGMENTED_SRUKF = 8
 EST_QUEST = 9
 EST_TRIAD = 10
+EST_REQUEST = 11
 
 
 def prepare_estimator(
@@ -78,6 +82,8 @@ def prepare_estimator(
         return (EST_QUEST, *estimator.prepare())
     if isinstance(estimator, AttitudeTRIAD):
         return (EST_TRIAD, *estimator.prepare())
+    if isinstance(estimator, AttitudeREQUEST):
+        return (EST_REQUEST, *estimator.prepare())
     raise TypeError(f"unsupported estimator: {type(estimator).__name__}")
 
 
@@ -114,10 +120,16 @@ class EstimatorLive(NamedTuple):
     p: np.ndarray  # covariance, row-major in the first n**2 entries
     aug: np.ndarray  # augmented state, first aug_len entries
     psd: np.ndarray  # 3x3 angular acceleration PSD
+    mem: np.ndarray  # REQUEST memory [m, n, B, F, U, G, N, X]
 
 
 def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
-    """``[alpha, beta, kappa, underweighting, no_reading]`` for one entry."""
+    """``[alpha, beta, kappa, underweighting, no_reading]`` for one entry.
+
+    An ``AttitudeREQUEST`` entry holds ``[rho, 0, 0, 0, 0]``.
+    """
+    if isinstance(estimator, AttitudeREQUEST):
+        return np.array([estimator.rho, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
     if isinstance(estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF)):
         return np.append(
             estimator.ukf_params,
@@ -300,6 +312,7 @@ class EstimatorTable:
             p=np.zeros(p_max * p_max),
             aug=np.zeros(self.max_augmented_size),
             psd=np.zeros((3, 3)),
+            mem=np.zeros(REQUEST_MEMORY_SIZE),
         )
 
     def record_layout(self) -> tuple[int, int]:
@@ -391,7 +404,9 @@ def switch_estimator(
 
     A row without an estimator holds the live attitude and rate. The next
     estimator starts from them with its prior covariance, and so does a
-    QUEST or TRIAD row, which writes its own attitude covariance each tick.
+    QUEST, TRIAD or REQUEST row, which writes its own attitude covariance
+    each tick. REQUEST counts as QUEST on leaving it, and its memory starts
+    empty whenever its row is loaded.
     """
     previous = est_work[0]
     mode_changed = mode != est_work[1]
@@ -408,6 +423,7 @@ def switch_estimator(
         or est_rt.kinds[previous] == EST_NONE
         or kind == EST_QUEST
         or kind == EST_TRIAD
+        or kind == EST_REQUEST
     )
     carry = keep and not held
     # The new row's prior, then the carried estimate on top of it.
@@ -429,7 +445,11 @@ def switch_estimator(
         src_w = live.w.copy()
         src_p = live.p[: n_src * n_src].copy().reshape((n_src, n_src))
         src_aug = live.aug[:a_src].copy()
-        if est_rt.kinds[previous] == EST_QUEST or est_rt.kinds[previous] == EST_TRIAD:
+        if (
+            est_rt.kinds[previous] == EST_QUEST
+            or est_rt.kinds[previous] == EST_TRIAD
+            or est_rt.kinds[previous] == EST_REQUEST
+        ):
             src_p[3:6, :] = np.nan
             src_p[:, 3:6] = np.nan
         carry_estimate_arrays(
@@ -455,6 +475,8 @@ def switch_estimator(
     live.aug[:] = 0.0
     live.aug[:a_len] = aug
     live.psd[:, :] = est_rt.psds[est_idx]
+    # A REQUEST memory starts empty whenever a row is loaded.
+    live.mem[:] = 0.0
     est_work[0] = est_idx
     est_work[2] = 1
     return kind
@@ -485,7 +507,13 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     The sequential UKF and SRUKF append a fourth entry, 1.0 when
     ``fine_sensor_underweighting`` is on and 0.0 when it is off, and a fifth,
     1.0 when ``fine_sensor_no_reading_update`` is on and 0.0 when it is off.
+    An ``AttitudeREQUEST`` gets ``[rho, 0, 0, 0]`` followed by its empty memory,
+    which the loops without an estimator table update in place.
     """
+    if isinstance(estimator, AttitudeREQUEST):
+        params = np.zeros(4 + REQUEST_MEMORY_SIZE)
+        params[0] = estimator.rho
+        return params
     if isinstance(estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF)):
         return np.append(
             estimator.ukf_params,
@@ -535,6 +563,7 @@ def update_estimator(
     references=None,
     ukf_params: np.ndarray | None = None,
     weights: np.ndarray | None = None,
+    memory: np.ndarray | None = None,
 ) -> None:
     if kind == 1:
         if flags & 1020:
@@ -682,6 +711,40 @@ def update_estimator(
         w[:] = w_new
         if diagnostics is not None:
             # The attitude and rate blocks, as the filters record them.
+            if flags & 4:
+                diagnostics[35:44] = covariance[:3, :3].ravel()
+            if flags & 8:
+                diagnostics[44:53] = covariance[3:6, 3:6].ravel()
+    elif kind == EST_REQUEST:
+        # Recursive QUEST: ``ukf_params[0]`` is rho. The memory is ``memory``
+        # or, without it, the tail of ``ukf_params``; it is updated in place.
+        if references is None:
+            return
+        if ukf_params is None:
+            raise ValueError("REQUEST needs its parameters")
+        if weights is None:
+            weights = np.ones(0)
+        if memory is not None:
+            request_memory = memory
+        else:
+            if ukf_params.size < 4 + REQUEST_MEMORY_SIZE:
+                raise ValueError("REQUEST needs its memory")
+            request_memory = ukf_params[4 : 4 + REQUEST_MEMORY_SIZE]
+        q_new, w_new, _ = step_request(
+            q,
+            w,
+            covariance,
+            request_memory,
+            ukf_params[0],
+            dt,
+            readings,
+            sensor_config,
+            references,
+            weights,
+        )
+        q[:] = q_new
+        w[:] = w_new
+        if diagnostics is not None:
             if flags & 4:
                 diagnostics[35:44] = covariance[:3, :3].ravel()
             if flags & 8:

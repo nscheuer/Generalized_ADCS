@@ -169,6 +169,7 @@ def estimator_tick(
             references=attitude_references(y[7:10], jd, p, sensor_config),
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
+            memory=live.mem,
         )
     # The update worked on contiguous copies; store the covariance back.
     n = covariance.shape[0]

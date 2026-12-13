@@ -31,6 +31,12 @@ constexpr double CSS_RIDGE = 1e-8;
 // much of the unit Sun vector (beyond noise).
 constexpr double CSS_MIN_SEEN = 0.7071067811865476;
 constexpr double HALF_PI = 1.5707963267948966;
+// A REQUEST attitude counts as resolved when tr(I^-1) n <= 1 /
+// REQUEST_MIN_INFORMATION for both the body information I = F and the
+// inertial information I = G: noise alone scatters n measurements of one
+// direction enough to give tr(I^-1) n of about 1/2, so the information on the
+// weakest axis must be well above what noise produces.
+constexpr double REQUEST_MIN_INFORMATION = 25.0;
 
 Eigen::Vector4d dcm_to_quat(const Eigen::Matrix3d &matrix) {
   Eigen::Quaterniond q(matrix);
@@ -324,49 +330,13 @@ determination_observations(const Eigen::VectorXd &readings,
 
 } // namespace
 
-Eigen::Vector4d quest(const Eigen::MatrixXd &bodies,
-                      const Eigen::MatrixXd &references,
-                      const Eigen::VectorXd &weights) {
-  if (bodies.cols() != 3 || references.cols() != 3 ||
-      bodies.rows() != references.rows() || bodies.rows() < 2) {
-    throw std::invalid_argument(
-        "bodies and references must be matching (n, 3) arrays with n >= 2");
-  }
-  if (weights.size() != bodies.rows()) {
-    throw std::invalid_argument(
-        "weights must have one entry per direction pair");
-  }
-  const Eigen::Index n = bodies.rows();
-  Eigen::Matrix3d B = Eigen::Matrix3d::Zero();
-  Eigen::Vector3d z = Eigen::Vector3d::Zero();
-  double total = 0.0;
-  for (Eigen::Index i = 0; i < n; ++i) {
-    const Eigen::Vector3d bi = bodies.row(i).transpose().normalized();
-    const Eigen::Vector3d ri = references.row(i).transpose().normalized();
-    const double w = weights[i];
-    B += w * (bi * ri.transpose());
-    z += w * bi.cross(ri);
-    total += w;
-  }
-  if (total <= 0.0) {
-    throw std::invalid_argument("quest weights must sum to a positive value");
-  }
-  // Some pair must span a frame: not parallel in either frame (see
-  // PARALLEL_SINE); a common direction leaves the roll about it unobservable.
-  bool any_span = false;
-  for (Eigen::Index i = 0; i < n; ++i) {
-    for (Eigen::Index j = i + 1; j < n; ++j) {
-      if (spans(bodies.row(i).transpose(), bodies.row(j).transpose(),
-                references.row(i).transpose(),
-                references.row(j).transpose())) {
-        any_span = true;
-      }
-    }
-  }
-  if (!any_span) {
-    throw std::invalid_argument(
-        "quest found no attitude; observations are degenerate");
-  }
+namespace {
+
+// Attitude quaternion of the profile matrix B = sum w_i b_i r_i^T, with
+// z = sum w_i b_i x r_i its antisymmetric part: the unit eigenvector of the
+// largest eigenvalue of Davenport's 4x4 matrix; see quest().
+Eigen::Vector4d davenport_quaternion(const Eigen::Matrix3d &B,
+                                     const Eigen::Vector3d &z) {
   const Eigen::Matrix3d S = B + B.transpose();
   const double sigma = B.trace();
   // Davenport's 4x4 matrix. The attitude is the unit eigenvector of its
@@ -460,6 +430,54 @@ Eigen::Vector4d quest(const Eigen::MatrixXd &bodies,
                          -v[3] / norm);
 }
 
+} // namespace
+
+Eigen::Vector4d quest(const Eigen::MatrixXd &bodies,
+                      const Eigen::MatrixXd &references,
+                      const Eigen::VectorXd &weights) {
+  if (bodies.cols() != 3 || references.cols() != 3 ||
+      bodies.rows() != references.rows() || bodies.rows() < 2) {
+    throw std::invalid_argument(
+        "bodies and references must be matching (n, 3) arrays with n >= 2");
+  }
+  if (weights.size() != bodies.rows()) {
+    throw std::invalid_argument(
+        "weights must have one entry per direction pair");
+  }
+  const Eigen::Index n = bodies.rows();
+  Eigen::Matrix3d B = Eigen::Matrix3d::Zero();
+  Eigen::Vector3d z = Eigen::Vector3d::Zero();
+  double total = 0.0;
+  for (Eigen::Index i = 0; i < n; ++i) {
+    const Eigen::Vector3d bi = bodies.row(i).transpose().normalized();
+    const Eigen::Vector3d ri = references.row(i).transpose().normalized();
+    const double w = weights[i];
+    B += w * (bi * ri.transpose());
+    z += w * bi.cross(ri);
+    total += w;
+  }
+  if (total <= 0.0) {
+    throw std::invalid_argument("quest weights must sum to a positive value");
+  }
+  // Some pair must span a frame: not parallel in either frame (see
+  // PARALLEL_SINE); a common direction leaves the roll about it unobservable.
+  bool any_span = false;
+  for (Eigen::Index i = 0; i < n; ++i) {
+    for (Eigen::Index j = i + 1; j < n; ++j) {
+      if (spans(bodies.row(i).transpose(), bodies.row(j).transpose(),
+                references.row(i).transpose(),
+                references.row(j).transpose())) {
+        any_span = true;
+      }
+    }
+  }
+  if (!any_span) {
+    throw std::invalid_argument(
+        "quest found no attitude; observations are degenerate");
+  }
+  return davenport_quaternion(B, z);
+}
+
 Eigen::Matrix3d triad(const Eigen::Vector3d &b1, const Eigen::Vector3d &b2,
                       const Eigen::Vector3d &r1, const Eigen::Vector3d &r2) {
   const Eigen::Vector3d b1_u = b1.normalized();
@@ -545,6 +563,25 @@ Eigen::Vector4d AttitudeTRIAD::resolve(const Eigen::Vector3d &b1,
     }
   }
   return dcm_to_quat(triad(b1, b2, r1, r2));
+}
+
+AttitudeREQUEST::AttitudeREQUEST(double fading,
+                                 std::optional<Eigen::VectorXd> w,
+                                 std::set<std::string> rec)
+    : AttitudeEstimator(Eigen::Vector4d(1.0, 0.0, 0.0, 0.0),
+                        Eigen::Vector3d::Zero(), Eigen::MatrixXd::Zero(6, 6),
+                        Eigen::Matrix3d::Zero(), std::move(rec)),
+      rho(fading), weights(std::move(w)) {
+  if (!std::isfinite(rho) || rho <= 0.0 || rho > 1.0) {
+    throw std::invalid_argument("rho must be in (0, 1]");
+  }
+  if (weights.has_value()) {
+    if (weights->size() < 2 || !weights->allFinite() ||
+        (weights->array() <= 0.0).any()) {
+      throw std::invalid_argument(
+          "weights must be a finite 1-D array of at least 2 positive values");
+    }
+  }
 }
 
 namespace {
@@ -674,6 +711,169 @@ void step_determination(int kind, Eigen::Vector4d &q, Eigen::Vector3d &w,
     }
     p_att = triad_covariance(obs[first].body, obs[second].body,
                              obs[first].sigma, obs[second].sigma);
+  }
+  if (!q_new.allFinite() || !p_att.allFinite()) {
+    return;
+  }
+  q = q_new;
+  covariance.block<3, 3>(0, 0) = p_att;
+}
+
+namespace {
+
+// Rotation matrix exp([rotation]x) by Rodrigues' formula.
+Eigen::Matrix3d body_turn(const Eigen::Vector3d &rotation) {
+  const double angle2 = rotation.squaredNorm();
+  Eigen::Matrix3d k = Eigen::Matrix3d::Zero();
+  k(0, 1) = -rotation[2];
+  k(0, 2) = rotation[1];
+  k(1, 0) = rotation[2];
+  k(1, 2) = -rotation[0];
+  k(2, 0) = -rotation[1];
+  k(2, 1) = rotation[0];
+  if (angle2 < 1e-16) {
+    return Eigen::Matrix3d::Identity() + k + 0.5 * (k * k);
+  }
+  const double angle = std::sqrt(angle2);
+  return Eigen::Matrix3d::Identity() + (std::sin(angle) / angle) * k +
+         ((1.0 - std::cos(angle)) / angle2) * (k * k);
+}
+
+// Body-frame noise covariance of the gyroscope that sets the rate (the last
+// enabled one with a finite reading); zeros without one.
+Eigen::Matrix3d gyro_noise(const Eigen::VectorXd &readings,
+                           const std::vector<Sensor> &sensors) {
+  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+  for (const auto &s : sensors) {
+    if (!s.enabled || s.code != 0 || s.offset + 3 > readings.size()) {
+      continue;
+    }
+    const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
+    if (!value.allFinite()) {
+      continue;
+    }
+    Eigen::Matrix3d factor;
+    for (int k = 0; k < 3; ++k) {
+      const Eigen::Vector3d column = s.noise_cholesky.block<3, 1>(0, k);
+      factor.col(k) = rotate_back(s.orientation, s.misalignment, column);
+    }
+    covariance = factor * factor.transpose();
+  }
+  return covariance;
+}
+
+// Each direction's projector has trace two. Normalize by the total weight
+// so the numerical rank test is independent of the sensor weight scale.
+// The reciprocal inverse trace bounds the weakest eigenvalue from below.
+bool request_inverse(const Eigen::Matrix3d &info, double weight, double count,
+                     Eigen::Matrix3d &inverse) {
+  if (!inverse3(info / weight, inverse) || !(inverse.diagonal().minCoeff() > 0.0))
+    return false;
+  const double scatter = inverse.trace() * count;
+  inverse /= weight;
+  return scatter * (8.0 * std::numeric_limits<double>::epsilon()) < 1.0 &&
+         scatter * REQUEST_MIN_INFORMATION <= weight;
+}
+
+} // namespace
+
+void step_request(Eigen::Vector4d &q, Eigen::Vector3d &w,
+                  Eigen::MatrixXd &covariance, Eigen::VectorXd &memory,
+                  double rho, double dt, const Eigen::VectorXd &readings,
+                  const std::vector<Sensor> &sensors,
+                  const Eigen::Vector3d &mag_ref,
+                  const Eigen::Vector3d &sun_ref,
+                  const Eigen::Vector3d &earth_ref,
+                  const Eigen::VectorXd &weights) {
+  if (memory.size() != REQUEST_MEMORY_SIZE) {
+    throw std::invalid_argument("REQUEST memory must hold 56 values");
+  }
+  bool has_rate = false;
+  Eigen::Vector3d rate = Eigen::Vector3d::Zero();
+  const std::vector<Observation> obs = determination_observations(
+      readings, sensors, mag_ref, sun_ref, earth_ref, weights, has_rate, rate);
+  using RowMatrix3 = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>;
+  Eigen::Matrix3d profile = Eigen::Map<const RowMatrix3>(memory.data() + 2);
+  Eigen::Matrix3d information = Eigen::Map<const RowMatrix3>(memory.data() + 11);
+  Eigen::Matrix3d spread = Eigen::Map<const RowMatrix3>(memory.data() + 20);
+  Eigen::Matrix3d inertial = Eigen::Map<const RowMatrix3>(memory.data() + 29);
+  Eigen::Matrix3d rate_noise = Eigen::Map<const RowMatrix3>(memory.data() + 38);
+  Eigen::Matrix3d cross = Eigen::Map<const RowMatrix3>(memory.data() + 47);
+  if (memory[0] > 0.0 && dt > 0.0) {
+    const Eigen::Matrix3d turn = body_turn(-w * dt);
+    const Eigen::Matrix3d back = turn.transpose();
+    profile = turn * profile;
+    information = turn * information * back;
+    // The weighted error becomes turn * error + gain * gyro_error.
+    // The same held sample is correlated with every earlier use of it.
+    const Eigen::Matrix3d gain = (information * turn) * dt;
+    const Eigen::Matrix3d moved = turn * cross;
+    const Eigen::Matrix3d added = gain * rate_noise;
+    const Eigen::Matrix3d mixed = moved * gain.transpose();
+    spread = turn * spread * back + added * gain.transpose() + mixed +
+             mixed.transpose();
+    cross = moved + added;
+  }
+  if (has_rate) {
+    w = rate;
+    rate_noise = gyro_noise(readings, sensors);
+    cross.setZero();
+  }
+  if (!obs.empty()) {
+    double added_weight = 0.0;
+    Eigen::Matrix3d added_inertial = Eigen::Matrix3d::Zero();
+    Eigen::Matrix3d added_profile = Eigen::Matrix3d::Zero();
+    Eigen::Matrix3d added_information = Eigen::Matrix3d::Zero();
+    for (const auto &o : obs) {
+      const double weight = 1.0 / (o.sigma * o.sigma);
+      added_weight += weight;
+      added_profile += weight * (o.body * o.reference.transpose());
+      added_information +=
+          weight * (Eigen::Matrix3d::Identity() - o.body * o.body.transpose());
+      added_inertial += weight * (Eigen::Matrix3d::Identity() -
+                                  o.reference * o.reference.transpose());
+    }
+    const double faded = rho * memory[0];
+    const double total = faded + added_weight;
+    profile = (faded * profile + added_profile) / total;
+    information = rho * information + added_information;
+    spread = rho * rho * spread + added_information;
+    cross *= rho;
+    inertial = rho * inertial + added_inertial;
+    memory[0] = total;
+    memory[1] = rho * memory[1] + static_cast<double>(obs.size());
+  }
+  information = (0.5 * (information + information.transpose())).eval();
+  spread = (0.5 * (spread + spread.transpose())).eval();
+  inertial = (0.5 * (inertial + inertial.transpose())).eval();
+  Eigen::Map<RowMatrix3>(memory.data() + 29) = inertial;
+  Eigen::Map<RowMatrix3>(memory.data() + 38) = rate_noise;
+  Eigen::Map<RowMatrix3>(memory.data() + 47) = cross;
+  Eigen::Map<RowMatrix3>(memory.data() + 2) = profile;
+  Eigen::Map<RowMatrix3>(memory.data() + 11) = information;
+  Eigen::Map<RowMatrix3>(memory.data() + 20) = spread;
+  covariance.block<3, 3>(0, 0).setConstant(
+      std::numeric_limits<double>::quiet_NaN());
+  if (!(memory[0] > 0.0)) {
+    return;
+  }
+  // The gyro can turn copies of one direction apart. The inertial
+  // information is never turned and must independently pass both tests.
+  Eigen::Matrix3d inverse, inertial_inverse;
+  if (!request_inverse(information, memory[0], memory[1], inverse) ||
+      !request_inverse(inertial, memory[0], memory[1], inertial_inverse)) {
+    return;
+  }
+  Eigen::Matrix3d p_att = inverse * spread * inverse;
+  p_att = (0.5 * (p_att + p_att.transpose())).eval();
+  const Eigen::Vector3d z(profile(1, 2) - profile(2, 1),
+                          profile(2, 0) - profile(0, 2),
+                          profile(0, 1) - profile(1, 0));
+  Eigen::Vector4d q_new;
+  try {
+    q_new = davenport_quaternion(profile, z);
+  } catch (const std::exception &) {
+    return;
   }
   if (!q_new.allFinite() || !p_att.allFinite()) {
     return;

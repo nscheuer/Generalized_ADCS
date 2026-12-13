@@ -167,5 +167,249 @@ int main() {
     CHECK((q - q_prev).norm() < 1e-12);
   }
 
+  // 7. REQUEST: a magnetometer alone resolves the attitude once its inertial
+  // field has turned, and the covariance is the Shuster-Oh covariance of
+  // every direction so far, turned into the current body frame.
+  {
+    for (double bad : {0.0, -0.5, 1.5}) {
+      bool threw = false;
+      try {
+        const AttitudeREQUEST invalid(bad);
+      } catch (const std::invalid_argument &) {
+        threw = true;
+      }
+      CHECK(threw);
+    }
+    const AttitudeREQUEST request(0.9);
+    CHECK(request.rho == 0.9);
+    CHECK(!request.weights.has_value());
+
+    const Eigen::Vector3d rate(0.02, -0.01, 0.015);
+    const Eigen::Vector3d field_axis =
+        Eigen::Vector3d(0.3, 0.9, -0.2).normalized();
+    const Eigen::Vector3d field0(2.0e-5, -1.0e-5, 3.0e-5);
+    const Eigen::Matrix3d initial =
+        quat_to_dcm(Eigen::Vector4d(0.85, -0.25, 0.35, 0.3).normalized());
+    Sensor gyro;
+    gyro.code = 0;
+    gyro.offset = 0;
+    Sensor mag;
+    mag.code = 1;
+    mag.offset = 3;
+    const double sigma = 1e-6; // the floor: the sensors are noise-free
+    Eigen::Vector4d q(1, 0, 0, 0);
+    Eigen::Vector3d w = Eigen::Vector3d::Zero();
+    Eigen::MatrixXd covariance = Eigen::MatrixXd::Zero(6, 6);
+    Eigen::VectorXd memory = Eigen::VectorXd::Zero(REQUEST_MEMORY_SIZE);
+    std::vector<Eigen::Vector3d> fields;
+    for (int tick = 0; tick < 20; ++tick) {
+      // A(t + dt) = exp(-[w x] dt) A(t), and the field turns in inertial space.
+      const Eigen::Matrix3d attitude =
+          Eigen::AngleAxisd(-rate.norm() * tick, rate.normalized())
+              .toRotationMatrix() *
+          initial;
+      const Eigen::Vector3d field =
+          Eigen::AngleAxisd(4e-3 * tick, field_axis).toRotationMatrix() *
+          field0;
+      fields.push_back(field.normalized());
+      Eigen::VectorXd readings(6);
+      readings << rate, attitude * field;
+      step_request(q, w, covariance, memory, 1.0, tick == 0 ? 0.0 : 1.0,
+                   readings, {gyro, mag}, field, Eigen::Vector3d::Zero(),
+                   Eigen::Vector3d::Zero(), Eigen::VectorXd());
+      CHECK((w - rate).norm() < 1e-15);
+      const Eigen::Matrix3d p_att = covariance.topLeftCorner<3, 3>();
+      if (tick == 0) {
+        // One direction: no solution, the attitude is held.
+        CHECK(p_att.array().isNaN().all());
+        CHECK((q - Eigen::Vector4d(1, 0, 0, 0)).norm() == 0.0);
+        continue;
+      }
+      CHECK(p_att.allFinite());
+      CHECK((quat_to_dcm(q) * attitude.transpose() -
+             Eigen::Matrix3d::Identity())
+                .norm() < 1e-7);
+      Eigen::Matrix3d information = Eigen::Matrix3d::Zero();
+      for (const auto &r : fields) {
+        const Eigen::Vector3d b = attitude * r;
+        information +=
+            (Eigen::Matrix3d::Identity() - b * b.transpose()) / (sigma * sigma);
+      }
+      const Eigen::Matrix3d expected = information.inverse();
+      CHECK((p_att - expected).norm() < 1e-5 * expected.norm());
+      // The rate block and the cross terms are not touched.
+      CHECK(covariance.bottomRows(3).norm() == 0.0);
+      CHECK(covariance.rightCols(3).norm() == 0.0);
+    }
+    CHECK(memory[1] == 20.0);
+  }
+
+  // 8. REQUEST reviewer regressions: observability from the inertial
+  // references, and the process noise of the rate that was actually used.
+  // Stationary body, exact magnetometer along an inertial axis, 1 nT on
+  // 30 uT, gyro noise 1e-3 rad/s.
+  {
+    const double b_field = 30e-6, b_std = 1e-9, g_std = 1e-3;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    Sensor gyro;
+    gyro.code = 0;
+    gyro.offset = 0;
+    gyro.noise_cholesky = g_std * Eigen::Matrix3d::Identity();
+    Sensor mag;
+    mag.code = 1;
+    mag.offset = 3;
+    mag.noise_cholesky = b_std * Eigen::Matrix3d::Identity();
+    const Eigen::Vector3d x_field(b_field, 0, 0), y_field(0, b_field, 0);
+    const Eigen::Vector3d no_gyro = Eigen::Vector3d::Constant(nan);
+    const Eigen::Vector3d no_field = Eigen::Vector3d::Constant(nan);
+    const double s2 = (b_std / b_field) * (b_std / b_field);
+
+    struct Tick {
+      Eigen::Vector3d gyro, field;
+    };
+    // The attitude block and quaternion after every tick of a stationary run.
+    auto run = [&](const std::vector<Tick> &ticks,
+                   std::vector<Eigen::Matrix3d> &blocks,
+                   std::vector<Eigen::Vector4d> &quats) {
+      Eigen::Vector4d q(1, 0, 0, 0);
+      Eigen::Vector3d w = Eigen::Vector3d::Zero();
+      Eigen::MatrixXd covariance = Eigen::MatrixXd::Zero(6, 6);
+      Eigen::VectorXd memory = Eigen::VectorXd::Zero(REQUEST_MEMORY_SIZE);
+      blocks.clear();
+      quats.clear();
+      for (std::size_t i = 0; i < ticks.size(); ++i) {
+        Eigen::VectorXd readings(6);
+        readings << ticks[i].gyro, ticks[i].field;
+        const bool has_field = ticks[i].field.allFinite();
+        step_request(q, w, covariance, memory, 1.0, i == 0 ? 0.0 : 1.0,
+                     readings, {gyro, mag}, has_field ? ticks[i].field : x_field,
+                     Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(),
+                     Eigen::VectorXd());
+        blocks.push_back(covariance.topLeftCorner<3, 3>());
+        quats.push_back(q);
+      }
+    };
+    std::vector<Eigen::Matrix3d> blocks;
+    std::vector<Eigen::Vector4d> quats;
+
+    // Regression 1: a fixed reference stays unresolved whatever the gyro says.
+    for (double first_z : {0.0, 1e-3}) {
+      run({{Eigen::Vector3d(0, 0, first_z), x_field},
+           {Eigen::Vector3d::Zero(), x_field},
+           {Eigen::Vector3d::Zero(), x_field}},
+          blocks, quats);
+      for (std::size_t i = 0; i < blocks.size(); ++i) {
+        CHECK(blocks[i].array().isNaN().all());
+        CHECK((quats[i] - Eigen::Vector4d(1, 0, 0, 0)).norm() == 0.0);
+      }
+    }
+
+    // Regression 2: x then y references, then a tick without a direction. The
+    // interval used the previous tick's valid zero rate and adds its noise,
+    // 1e-6 rad^2 per axis, with a valid zero gyro or a missing one on arrival.
+    // F_1 = diag(1, 1, 2) / s2, F_0 = diag(0, 1, 1) / s2 (first tick alone);
+    // P_1 = F_1^-1 (F_1 + F_0 N F_0) F_1^-1.
+    const Eigen::Vector3d f1 = Eigen::Vector3d(1, 1, 2) / s2;
+    const Eigen::Vector3d f0 = Eigen::Vector3d(0, 1, 1) / s2;
+    Eigen::Matrix3d expected_p1 = Eigen::Matrix3d::Zero();
+    Eigen::Matrix3d bare_p1 = Eigen::Matrix3d::Zero();
+    for (int i = 0; i < 3; ++i) {
+      expected_p1(i, i) = (f1[i] + f0[i] * g_std * g_std * f0[i]) / (f1[i] * f1[i]);
+      bare_p1(i, i) = 1.0 / f1[i];
+    }
+    const Eigen::Matrix3d noise = g_std * g_std * Eigen::Matrix3d::Identity();
+    const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+    for (const Eigen::Vector3d &arriving : {zero, no_gyro}) {
+      run({{zero, x_field}, {zero, y_field}, {arriving, no_field}}, blocks,
+          quats);
+      CHECK(blocks[0].array().isNaN().all());
+      CHECK(blocks[1].allFinite() && blocks[2].allFinite());
+      CHECK((blocks[1] - expected_p1).norm() < 1e-9 * expected_p1.norm());
+      CHECK(((blocks[2] - blocks[1]) - noise).norm() < 1e-6 * noise.norm());
+    }
+    // The same sample turns the first field for two ticks and the second
+    // for one. The old error's share is diag(0, 1, 1/2) after the y field.
+    run({{zero, x_field}, {no_gyro, y_field}, {no_gyro, no_field}}, blocks,
+        quats);
+    CHECK((blocks[1] - expected_p1).norm() < 1e-9 * expected_p1.norm());
+    const Eigen::Matrix3d correlated =
+        Eigen::Vector3d(1, 3, 2).asDiagonal() * (g_std * g_std);
+    CHECK((blocks[2] - blocks[1] - correlated).norm() < 1e-9 * noise.norm());
+
+    // Ten independent errors add ten variances, one held for 10 s adds 100.
+    for (bool fresh : {false, true}) {
+      std::vector<Tick> coast{{zero, x_field}, {zero, y_field}};
+      coast.insert(coast.end(), 10, Tick{fresh ? zero : no_gyro, no_field});
+      run(coast, blocks, quats);
+      const double factor = fresh ? 10.0 : 100.0;
+      CHECK((blocks.back() - blocks[1] - factor * noise).norm() <
+            1e-9 * noise.norm());
+    }
+
+    // No gyro reading ever: no rate noise.
+    run({{no_gyro, x_field}, {no_gyro, y_field}, {no_gyro, no_field}}, blocks,
+        quats);
+    CHECK((blocks[1] - bare_p1).norm() < 1e-9 * bare_p1.norm());
+    CHECK((blocks[2] - bare_p1).norm() < 1e-9 * bare_p1.norm());
+
+    // Even a large weight cannot turn one non-aligned field into two.
+    {
+      Sensor precise = mag;
+      precise.sensor_index = 1;
+      precise.noise_cholesky = 1e-12 * Eigen::Matrix3d::Identity();
+      const Eigen::Vector3d field(2e-5, 1e-5, 2e-5);
+      Eigen::Vector4d q(1, 0, 0, 0);
+      Eigen::Vector3d w = zero;
+      Eigen::MatrixXd p = Eigen::MatrixXd::Zero(6, 6);
+      Eigen::VectorXd memory = Eigen::VectorXd::Zero(REQUEST_MEMORY_SIZE);
+      for (const auto &ref : {field, field, y_field}) {
+        Eigen::VectorXd readings(6);
+        readings << zero, ref;
+        step_request(q, w, p, memory, 1.0, 1.0, readings, {gyro, precise},
+                     ref, zero, zero, Eigen::Vector2d(1.0, 1e6));
+        const Eigen::Matrix3d block = p.topLeftCorner<3, 3>();
+        CHECK(ref == y_field ? block.allFinite() : block.array().isNaN().all());
+      }
+    }
+
+    // Positive control: a field turning 4e-3 rad per tick resolves, with the
+    // first gyro sample 1 sigma off; the error is within a few sigma of the
+    // recorded covariance.
+    {
+      const Eigen::Vector3d axis = Eigen::Vector3d(0.3, 0.9, -0.2).normalized();
+      const Eigen::Matrix3d initial =
+          quat_to_dcm(Eigen::Vector4d(0.85, -0.25, 0.35, 0.3).normalized());
+      std::vector<Tick> ticks;
+      for (int tick = 0; tick < 41; ++tick) {
+        const Eigen::Vector3d field =
+            Eigen::AngleAxisd(4e-3 * tick, axis).toRotationMatrix() * x_field;
+        ticks.push_back({tick == 0 ? Eigen::Vector3d(0, 0, 1e-3) : zero,
+                         initial * field});
+      }
+      // The reference differs from the body field here, so drive it directly.
+      Eigen::Vector4d q(1, 0, 0, 0);
+      Eigen::Vector3d w = Eigen::Vector3d::Zero();
+      Eigen::MatrixXd covariance = Eigen::MatrixXd::Zero(6, 6);
+      Eigen::VectorXd memory = Eigen::VectorXd::Zero(REQUEST_MEMORY_SIZE);
+      for (int tick = 0; tick < 41; ++tick) {
+        const Eigen::Vector3d field =
+            Eigen::AngleAxisd(4e-3 * tick, axis).toRotationMatrix() * x_field;
+        Eigen::VectorXd readings(6);
+        readings << ticks[tick].gyro, ticks[tick].field;
+        step_request(q, w, covariance, memory, 1.0, tick == 0 ? 0.0 : 1.0,
+                     readings, {gyro, mag}, field, Eigen::Vector3d::Zero(),
+                     Eigen::Vector3d::Zero(), Eigen::VectorXd());
+      }
+      const Eigen::Matrix3d p = covariance.topLeftCorner<3, 3>();
+      CHECK(p.allFinite());
+      const Eigen::Matrix3d t = initial * quat_to_dcm(q).transpose();
+      const Eigen::Vector3d e(0.5 * (t(2, 1) - t(1, 2)),
+                              0.5 * (t(0, 2) - t(2, 0)),
+                              0.5 * (t(1, 0) - t(0, 1)));
+      CHECK(e.dot(p.inverse() * e) < 25.0);
+      CHECK(e.norm() < 5e-3);
+    }
+  }
+
   return 0;
 }

@@ -415,15 +415,23 @@ void SimulationSampler::sample(const Vector &state, double time,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
           srukf_->kappa, srukf_->fine_sensor_underweighting, no_reading_update,
           sun_lit);
-    else if (quest_ || triad_) {
+    else if (quest_ || triad_ || request_) {
       // One weight per ADCS sensor (validated in switch_estimator); empty
       // weights count as 1.0 for every sensor.
       const Eigen::VectorXd det_weights =
-          (quest_ && quest_->weights.has_value()) ? *quest_->weights
-                                                  : Eigen::VectorXd();
-      est::step_determination(quest_ ? 9 : 10, estimate_.quaternion,
-                              estimate_.rate, estimate_.covariance, readings_,
-                              devices_, field, sun, -pos, det_weights);
+          (quest_ && quest_->weights.has_value())       ? *quest_->weights
+          : (request_ && request_->weights.has_value()) ? *request_->weights
+                                                        : Eigen::VectorXd();
+      if (request_)
+        est::step_request(estimate_.quaternion, estimate_.rate,
+                          estimate_.covariance, request_memory_, request_->rho,
+                          time - previous_time_, readings_, devices_, field,
+                          sun, -pos, det_weights);
+      else
+        est::step_determination(quest_ ? 9 : 10, estimate_.quaternion,
+                                estimate_.rate, estimate_.covariance,
+                                readings_, devices_, field, sun, -pos,
+                                det_weights);
       if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
         it->second.row(0) = estimate_.quaternion.transpose();
       if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
@@ -467,13 +475,16 @@ void SimulationSampler::record(Eigen::Index row) {
 void SimulationSampler::validate_estimator(
     const est::AttitudeEstimator *candidate) const {
   const auto *quest = dynamic_cast<const est::AttitudeQUEST *>(candidate);
-  if (quest && quest->weights.has_value() &&
-      static_cast<std::size_t>(quest->weights->size()) != sensor_count_) {
+  const auto *request = dynamic_cast<const est::AttitudeREQUEST *>(candidate);
+  const std::optional<Eigen::VectorXd> *held =
+      quest ? &quest->weights : request ? &request->weights : nullptr;
+  if (held && held->has_value() &&
+      static_cast<std::size_t>((*held)->size()) != sensor_count_) {
     throw std::invalid_argument(
-        "AttitudeQUEST weights in a simulation need one weight per ADCS "
-        "sensor (" +
+        std::string(quest ? "AttitudeQUEST" : "AttitudeREQUEST") +
+        " weights in a simulation need one weight per ADCS sensor (" +
         std::to_string(sensor_count_) + "), got " +
-        std::to_string(quest->weights->size()));
+        std::to_string((*held)->size()));
   }
 }
 
@@ -484,7 +495,8 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
   // an estimator.
   const bool first_load = !loaded_;
   const bool source_none = (estimator_ == nullptr);
-  const bool source_determination = quest_ != nullptr || triad_ != nullptr;
+  const bool source_determination =
+      quest_ != nullptr || triad_ != nullptr || request_ != nullptr;
   // The live estimate of the previous estimator, in the carrier format.
   const bool source_augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const bool source_full = ekf_;
@@ -504,6 +516,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
     aug_srukf_ = nullptr;
     quest_ = nullptr;
     triad_ = nullptr;
+    request_ = nullptr;
     return;
   }
   validate_estimator(estimator_);
@@ -516,8 +529,11 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
   aug_srukf_ = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(estimator_);
   quest_ = dynamic_cast<const est::AttitudeQUEST *>(estimator_);
   triad_ = dynamic_cast<const est::AttitudeTRIAD *>(estimator_);
+  request_ = dynamic_cast<const est::AttitudeREQUEST *>(estimator_);
+  // A REQUEST memory starts empty whenever an estimator is loaded.
+  request_memory_.setZero();
   if (!ekf_ && !ukf_ && !batched_ukf_ && !srukf_ && !aug_mekf_ && !aug_ukf_ &&
-      !aug_srukf_ && !quest_ && !triad_ &&
+      !aug_srukf_ && !quest_ && !triad_ && !request_ &&
       !dynamic_cast<const est::AttitudeMEKF *>(estimator_)) {
     throw std::invalid_argument("unsupported native attitude estimator");
   }
@@ -535,10 +551,11 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       ensure_magnetic_model();
   }
   if (!first_load && !reset) {
-    if (source_none || quest_ || triad_) {
+    if (source_none || quest_ || triad_ || request_) {
       // After a mode without an estimator the held attitude and rate carry
-      // and the covariance is the prior. A determination takes the attitude
-      // and rate only: it writes its own attitude covariance every tick.
+      // and the covariance is the prior. A determination (QUEST, TRIAD or
+      // REQUEST) takes the attitude and rate only: it writes its own
+      // attitude covariance every tick.
       est::set_held_mean(target, ekf_, source.quaternion, source.rate);
     } else {
       // A determination knows no rate covariance (its rate block is a

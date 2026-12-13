@@ -1,9 +1,11 @@
-"""Non-recursive attitude determination: QUEST and TRIAD.
+"""Attitude determination from vector observations: QUEST, TRIAD and REQUEST.
 
-Both estimators resolve attitude from a single frame of vector observations.
+QUEST and TRIAD resolve attitude from a single frame of vector observations.
 They keep no state to propagate between measurements, so they are cheap
-enough for compute-constrained operation such as safe mode. They serve two
-roles:
+enough for compute-constrained operation such as safe mode. REQUEST
+(:class:`AttitudeREQUEST`, estimator kind 11) is QUEST with a memory: it
+accumulates the directions of successive ticks, turned with the gyroscope
+rate. QUEST and TRIAD serve two roles:
 
 * attached to an :class:`~GenADCS.backends.python.hardware.ADCS_subsystem.ADCSSubsystem`
   (or selected per ADCS state machine mode) they run inside the simulation
@@ -36,6 +38,10 @@ AIAA Journal 2(7), 1964, doi:10.2514/3.2555 (the TRIAD algorithm).
 M. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector
 Observations," Journal of Guidance and Control 4(1), 1981, pp. 70-77,
 doi:10.2514/3.19717 (QUEST, and the QUEST and TRIAD covariances).
+
+I. Y. Bar-Itzhack, "REQUEST: A Recursive QUEST Algorithm for Sequential
+Attitude Determination," Journal of Guidance, Control, and Dynamics 19(5),
+1996, pp. 1034-1038, doi:10.2514/3.21742.
 """
 
 import numpy as np
@@ -111,53 +117,14 @@ def _spans(b1, b2, r1, r2):
     return _sine(b1, b2) >= PARALLEL_SINE and _sine(r1, r2) >= PARALLEL_SINE
 
 @njit(cache=True)
-def quest(bodies, references, weights):
-    """QUEST (Shuster-Oh 1981): the maximum-likelihood attitude from vector pairs.
+def _davenport_quaternion(B, z):
+    """Attitude quaternion of the profile matrix ``B = sum w_i b_i r_i^T``.
 
-    ``bodies`` and ``references`` hold (n, 3) direction measurements in the
-    body frame and the reference frame, ``weights`` holds (n,) positive
-    weights that enter the weighted Wahba loss
-    ``sum w_i |b_i - A(q) r_i|^2`` directly (the loss, and thus the attitude,
-    is invariant to a common scale). Returns the scalar-first Hamilton
-    quaternion ``q`` with ``body = quaternion_to_dcm(q) @ reference``.
-
-    The attitude is the unit eigenvector of the largest eigenvalue of the
-    4x4 Davenport matrix ``K = [[sigma, z^T], [z, S - sigma I]]`` with
-    ``B = sum w_i b_i r_i^T``, ``S = B + B^T``, ``z = sum w_i b_i x r_i``
-    and ``sigma = tr B``. The eigenvector is computed with the Jacobi
-    eigenvalue algorithm, which stays accurate at 180 degrees from the
-    reference and for extreme weight ratios, where the classical
-    quartic-Newton root with closed-form eigenvector loses precision.
-    Directions are normalized per pair, so the input need not be unit
-    length. Raises ``ValueError`` when no two pairs are non-parallel in both
-    frames (sine of their angle at least ``PARALLEL_SINE``), where the
-    rotation about their common direction is unobservable.
+    ``z = sum w_i b_i x r_i`` is the antisymmetric part of ``B``. Returns the
+    unit eigenvector of the largest eigenvalue of Davenport's 4x4 matrix
+    (Jacobi eigenvalue algorithm), as the scalar-first quaternion ``q`` with
+    ``body = quaternion_to_dcm(q) @ reference``; see :func:`quest`.
     """
-    n = bodies.shape[0]
-    B = np.zeros((3, 3))
-    z = np.zeros(3)
-    total = 0.0
-    for i in range(n):
-        b = bodies[i]
-        r = references[i]
-        b = b / np.sqrt(np.dot(b, b))
-        r = r / np.sqrt(np.dot(r, r))
-        w = weights[i]
-        B += w * np.outer(b, r)
-        z += w * np.cross(b, r)
-        total += w
-    if total <= 0.0:
-        raise ValueError("quest weights must sum to a positive value")
-    # Some pair must span a frame: not parallel in either frame (see
-    # ``PARALLEL_SINE``); a common direction leaves the roll about it
-    # unobservable.
-    spans = False
-    for i in range(n):
-        for j in range(i + 1, n):
-            if _spans(bodies[i], bodies[j], references[i], references[j]):
-                spans = True
-    if not spans:
-        raise ValueError("quest found no attitude; observations are degenerate")
     S = B + B.T
     sigma = np.trace(B)
     A = np.empty((4, 4))
@@ -221,6 +188,57 @@ def quest(bodies, references, weights):
     return np.array(
         [v[0] / norm, -v[1] / norm, -v[2] / norm, -v[3] / norm]
     )
+
+
+@njit(cache=True)
+def quest(bodies, references, weights):
+    """QUEST (Shuster-Oh 1981): the maximum-likelihood attitude from vector pairs.
+
+    ``bodies`` and ``references`` hold (n, 3) direction measurements in the
+    body frame and the reference frame, ``weights`` holds (n,) positive
+    weights that enter the weighted Wahba loss
+    ``sum w_i |b_i - A(q) r_i|^2`` directly (the loss, and thus the attitude,
+    is invariant to a common scale). Returns the scalar-first Hamilton
+    quaternion ``q`` with ``body = quaternion_to_dcm(q) @ reference``.
+
+    The attitude is the unit eigenvector of the largest eigenvalue of the
+    4x4 Davenport matrix ``K = [[sigma, z^T], [z, S - sigma I]]`` with
+    ``B = sum w_i b_i r_i^T``, ``S = B + B^T``, ``z = sum w_i b_i x r_i``
+    and ``sigma = tr B``. The eigenvector is computed with the Jacobi
+    eigenvalue algorithm, which stays accurate at 180 degrees from the
+    reference and for extreme weight ratios, where the classical
+    quartic-Newton root with closed-form eigenvector loses precision.
+    Directions are normalized per pair, so the input need not be unit
+    length. Raises ``ValueError`` when no two pairs are non-parallel in both
+    frames (sine of their angle at least ``PARALLEL_SINE``), where the
+    rotation about their common direction is unobservable.
+    """
+    n = bodies.shape[0]
+    B = np.zeros((3, 3))
+    z = np.zeros(3)
+    total = 0.0
+    for i in range(n):
+        b = bodies[i]
+        r = references[i]
+        b = b / np.sqrt(np.dot(b, b))
+        r = r / np.sqrt(np.dot(r, r))
+        w = weights[i]
+        B += w * np.outer(b, r)
+        z += w * np.cross(b, r)
+        total += w
+    if total <= 0.0:
+        raise ValueError("quest weights must sum to a positive value")
+    # Some pair must span a frame: not parallel in either frame (see
+    # ``PARALLEL_SINE``); a common direction leaves the roll about it
+    # unobservable.
+    spans = False
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _spans(bodies[i], bodies[j], references[i], references[j]):
+                spans = True
+    if not spans:
+        raise ValueError("quest found no attitude; observations are degenerate")
+    return _davenport_quaternion(B, z)
 
 
 @njit(cache=True)
@@ -613,6 +631,195 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
     return q_new, w, covariance
 
 
+# ---------------------------------------------------------------------------
+# REQUEST: recursive QUEST (Bar-Itzhack 1996)
+# ---------------------------------------------------------------------------
+
+# REQUEST memory: ``[m, n, B (9), F (9), U (9), G (9), N (9), X (9)]``, matrices
+# row-major. ``F`` is the body-frame information, ``G`` the inertial-frame
+# information of the same references (never turned by the gyro), ``N`` the
+# noise covariance of the held rate, and ``X`` the cross covariance of
+# the weighted attitude error with that rate error.
+REQUEST_MEMORY_SIZE = 56
+# A REQUEST attitude counts as resolved when ``tr(I^-1) n <= 1 /
+# REQUEST_MIN_INFORMATION`` for both the body information ``I = F`` and the
+# inertial information ``I = G`` (see :func:`_request_inverse`): noise
+# alone scatters ``n`` measurements of one direction enough to give
+# ``tr(I^-1) n`` of about 1/2, so the information on the weakest axis must be
+# well above what noise produces.
+REQUEST_MIN_INFORMATION = 25.0
+
+
+@njit(cache=True)
+def _body_turn(rotation):
+    """Rotation matrix ``exp([rotation]x)`` by Rodrigues' formula."""
+    angle2 = np.dot(rotation, rotation)
+    k = np.zeros((3, 3))
+    k[0, 1] = -rotation[2]
+    k[0, 2] = rotation[1]
+    k[1, 0] = rotation[2]
+    k[1, 2] = -rotation[0]
+    k[2, 0] = -rotation[1]
+    k[2, 1] = rotation[0]
+    if angle2 < 1e-16:
+        return np.eye(3) + k + 0.5 * (k @ k)
+    angle = np.sqrt(angle2)
+    return np.eye(3) + (np.sin(angle) / angle) * k + ((1.0 - np.cos(angle)) / angle2) * (k @ k)
+
+
+@njit(cache=True)
+def _gyro_noise(readings, config):
+    """Body-frame noise covariance of the gyroscope that sets the rate.
+
+    The last enabled gyroscope with a finite reading, as in
+    :func:`determination_observations`; zeros without one.
+    """
+    code, ori, mis, bias, chol = config[0], config[1], config[2], config[3], config[4]
+    enabled, offsets = config[8], config[9]
+    covariance = np.zeros((3, 3))
+    for i in range(code.size):
+        if not enabled[i] or code[i] != 0:
+            continue
+        value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
+        if not np.all(np.isfinite(value)):
+            continue
+        back = conjugate(normalize_quaternion(multiply(mis[i], ori[i])))
+        factor = np.zeros((3, 3))
+        for k in range(3):
+            factor[:, k] = rotate_vector(back, np.ascontiguousarray(chol[i, :3, k]))
+        covariance = factor @ factor.T
+    return covariance
+
+
+@njit(cache=True)
+def _request_inverse(information, weight, count):
+    """Return the inverse and whether the geometry and precision suffice.
+
+    Each unit-vector projector has trace two. Normalize by the total weight
+    so a large weight cannot turn roundoff into a measured direction.
+    The reciprocal inverse trace bounds the weakest eigenvalue from below.
+    Allow eight machine epsilons per faded observation for roundoff.
+    """
+    inverse, ok = _inverse3(information / weight)
+    if not ok or not (inverse[0, 0] > 0.0 and inverse[1, 1] > 0.0 and inverse[2, 2] > 0.0):
+        return inverse, False
+    scatter = (inverse[0, 0] + inverse[1, 1] + inverse[2, 2]) * count
+    full_rank = scatter * (8.0 * np.finfo(np.float64).eps) < 1.0
+    return inverse / weight, full_rank and scatter * REQUEST_MIN_INFORMATION <= weight
+
+
+@njit(cache=True)
+def step_request(q, w, covariance, memory, rho, dt, readings, config, references, weights):
+    """One REQUEST tick: turn the memory, add this tick's directions, solve.
+
+    ``memory`` is ``[m, n, B, F, U, G, N, X]`` (see ``REQUEST_MEMORY_SIZE``) and
+    is updated in place; all zeros is an empty memory. ``w`` is the rate of the
+    previous tick, which turns the memory over ``dt``, and ``N`` is the noise
+    of that same rate: the interval is propagated with the rate and the noise
+    of the tick that began it, never with the sample arriving at its end. A
+    missing gyro reading keeps the previous rate and noise (zero before
+    the first reading). ``X`` tracks the correlation with that same sample
+    until a fresh reading replaces it, even across direction updates.
+
+    Observability. The body vectors are only as good as the gyro that turned
+    them, so they can look independent when the references are not: a gyro
+    error rotates one copy of a fixed direction away from the other, and
+    ``F = sum w (I - b b^T)`` gains a rank it does not have. The inertial
+    references are never turned. For the true attitude ``A`` and consistent
+    vectors ``b = A r``, ``F = A G A^T`` with ``G = sum w (I - r r^T)``, so
+    ``G`` has the spectrum of ``F`` but no gyro in it: it is rank 3 exactly
+    when the references span two independent directions. The attitude counts
+    as resolved only when ``G`` (faded like ``F``) and ``F`` both pass the
+    covariance test of :func:`_request_inverse`; in a consistent history
+    the two spectra agree, so the extra test removes false solutions only.
+    Returns
+    ``(q, w, covariance)`` like :func:`step_determination`: the attitude
+    block of ``covariance`` is ``F^-1 U F^-1`` or, without a solution, NaN
+    with the attitude held; the other blocks are untouched.
+    """
+    bodies, refs, sigmas, n, has_rate, rate = determination_observations(
+        readings, config, references, weights
+    )
+    profile = np.ascontiguousarray(memory[2:11]).reshape(3, 3)
+    information = np.ascontiguousarray(memory[11:20]).reshape(3, 3)
+    spread = np.ascontiguousarray(memory[20:29]).reshape(3, 3)
+    inertial = np.ascontiguousarray(memory[29:38]).reshape(3, 3)
+    rate_noise = np.ascontiguousarray(memory[38:47]).reshape(3, 3)
+    cross = np.ascontiguousarray(memory[47:56]).reshape(3, 3)
+    if memory[0] > 0.0 and dt > 0.0:
+        turn = _body_turn(-w * dt)
+        back = np.ascontiguousarray(turn.T)
+        profile = turn @ profile
+        information = turn @ information @ back
+        # Weighted error propagates as turn @ error + gain @ gyro_error.
+        # A held gyro sample is correlated with every earlier use of it.
+        gain = (information @ turn) * dt
+        moved = turn @ cross
+        added = gain @ rate_noise
+        mixed = moved @ gain.T
+        spread = turn @ spread @ back + added @ gain.T + mixed + mixed.T
+        cross = moved + added
+    if has_rate:
+        w = rate
+        rate_noise = _gyro_noise(readings, config)
+        cross = np.zeros((3, 3))
+    if n > 0:
+        added_weight = 0.0
+        added_profile = np.zeros((3, 3))
+        added_information = np.zeros((3, 3))
+        added_inertial = np.zeros((3, 3))
+        for k in range(n):
+            weight = 1.0 / (sigmas[k] * sigmas[k])
+            added_weight += weight
+            added_profile += weight * np.outer(bodies[k], refs[k])
+            added_information += weight * (np.eye(3) - np.outer(bodies[k], bodies[k]))
+            added_inertial += weight * (np.eye(3) - np.outer(refs[k], refs[k]))
+        faded = rho * memory[0]
+        total = faded + added_weight
+        profile = (faded * profile + added_profile) / total
+        information = rho * information + added_information
+        spread = rho * rho * spread + added_information
+        cross = rho * cross
+        inertial = rho * inertial + added_inertial
+        memory[0] = total
+        memory[1] = rho * memory[1] + n
+    information = 0.5 * (information + information.T)
+    spread = 0.5 * (spread + spread.T)
+    memory[2:11] = profile.ravel()
+    memory[11:20] = information.ravel()
+    memory[20:29] = spread.ravel()
+    inertial = 0.5 * (inertial + inertial.T)
+    memory[29:38] = inertial.ravel()
+    memory[38:47] = rate_noise.ravel()
+    memory[47:56] = cross.ravel()
+    covariance[0:3, 0:3] = np.nan
+    if not memory[0] > 0.0:
+        return q, w, covariance
+    inverse, ok = _request_inverse(information, memory[0], memory[1])
+    if not ok:
+        return q, w, covariance
+    _, ok = _request_inverse(inertial, memory[0], memory[1])
+    if not ok:
+        return q, w, covariance
+    p_att = inverse @ spread @ inverse
+    p_att = 0.5 * (p_att + p_att.T)
+    z = np.array(
+        [
+            profile[1, 2] - profile[2, 1],
+            profile[2, 0] - profile[0, 2],
+            profile[0, 1] - profile[1, 0],
+        ]
+    )
+    try:
+        q_new = _davenport_quaternion(profile, z)
+    except Exception:
+        return q, w, covariance
+    if not np.all(np.isfinite(q_new)) or not np.all(np.isfinite(p_att)):
+        return q, w, covariance
+    covariance[0:3, 0:3] = p_att
+    return q_new, w, covariance
+
+
 class AttitudeQUEST(AttitudeEstimator):
     """Non-recursive QUEST attitude determination (Shuster-Oh 1981).
 
@@ -732,20 +939,130 @@ class AttitudeTRIAD(AttitudeEstimator):
 
 
 
+class AttitudeREQUEST(AttitudeEstimator):
+    """Recursive QUEST (REQUEST, Bar-Itzhack 1996): QUEST with a memory.
+
+    QUEST solves Wahba's problem for the directions of one tick. REQUEST
+    keeps the attitude profile matrix ``B = sum a_i b_i r_i^T`` (Davenport's
+    ``K`` matrix in another form) from tick to tick: it turns ``B`` with the
+    body rotation the gyroscope measured, fades it by ``rho`` and adds the
+    new directions, each with ``a_i = 1 / sigma_i^2`` as in
+    :class:`AttitudeQUEST`. The attitude is the QUEST solution of the
+    accumulated ``B``, so directions measured at different ticks add up: a
+    magnetometer whose field direction turns along the orbit gives the full
+    attitude, and the error falls as more ticks come in. A direction fixed
+    in inertial space never fixes the rotation about itself.
+
+    Memory starts empty on first use, on reset and on a switch to a
+    different estimator instance. It holds the faded weight sum ``m``,
+    faded direction count ``n``, normalized profile ``B``, body and inertial
+    information matrices ``F`` and ``G``, and the covariance ``U`` of the
+    weighted attitude error. It also holds the rate noise covariance ``N``
+    and cross covariance ``X`` between that weighted error and the rate error.
+
+    1. Use the previous rate ``w`` to turn the profile and body information
+       with ``Phi = exp(-[w x] dt)``. Set ``B <- Phi B`` and ``F <- Phi F Phi^T``.
+       With ``L = dt F Phi`` and ``Y = Phi X``, propagate
+       ``U <- Phi U Phi^T + L N L^T + Y L^T + L Y^T`` and ``X <- Y + L N``.
+    2. A fresh gyroscope reading sets ``w`` and ``N`` and clears ``X``.
+       If no reading arrives, reuse the same sample and its error. At rest,
+       holding a sample for ``T`` seconds without a new direction adds
+       ``T^2 N`` to the attitude covariance when the sample starts independent.
+    3. With new directions, fade the existing weights by ``rho`` and add
+       the new terms to ``m``, ``n``, ``m B``, ``F`` and ``G``. Each pair adds
+       ``a_i (I - b_i b_i^T)`` to ``F`` and ``a_i (I - r_i r_i^T)`` to ``G``.
+       For the sum ``H`` of the new body terms, set ``U <- rho^2 U + H``
+       and ``X <- rho X``. Ticks without new directions skip this step.
+    4. For each of ``M = F`` and ``M = G``, require positive variances,
+       ``n tr(M^-1) <= 1/25`` and numerical full rank. The rank test uses
+       ``8 eps n tr((M/m)^-1) < 1`` with double-precision machine epsilon,
+       independent of the overall weight scale. The QUEST solution of ``B``
+       then has body-frame attitude covariance ``F^-1 U F^-1``. Otherwise
+       the attitude is held and its covariance block is NaN. The rate block
+       stays zero.
+
+    With ``rho = 1`` and a noise-free gyroscope, ``U = F`` and the covariance
+    is Shuster and Oh's ``[sum_i sigma_i^-2 (I - b_i b_i^T)]^-1`` over every
+    direction received so far, turned into today's body frame. The test in
+    step 4 guards against false confidence: noise alone scatters ``n``
+    measurements of one direction enough to make ``F`` invertible, with
+    ``tr(F^-1) n`` about 1/2, so the weakest axis must hold much more
+    information than that. An unestimated gyroscope bias is not modeled;
+    choose ``rho < 1`` then (``rho = exp(-T / tau)`` keeps about ``tau``
+    seconds of memory for ticks ``T`` apart). Optimal-REQUEST (Choukroun et
+    al. 2004), which chooses the fading optimally, is not implemented.
+
+    Differs from the paper: the weight sum is faded too,
+    ``m <- rho m + dm``. The paper's update divides by ``rho m + dm`` but its
+    summary stores ``m <- m + dm``, so the fading weakens as ``m`` grows.
+    Here a direction received ``j`` updates ago weighs exactly
+    ``a_i rho^j`` in ``B``, as in ``F``. The two agree for ``rho = 1``.
+
+    ``weights`` holds one weight per sensor of the ADCS subsystem, as for
+    :class:`AttitudeQUEST` in a simulation.
+
+    References
+    ----------
+    I. Y. Bar-Itzhack, "REQUEST: A Recursive QUEST Algorithm for Sequential
+    Attitude Determination," Journal of Guidance, Control, and Dynamics
+    19(5), 1996, pp. 1034-1038, doi:10.2514/3.21742.
+
+    D. Choukroun, I. Y. Bar-Itzhack and Y. Oshman, "Optimal-REQUEST
+    Algorithm for Attitude Determination," Journal of Guidance, Control, and
+    Dynamics 27(3), 2004, pp. 418-425, doi:10.2514/1.10337.
+    """
+
+    COVARIANCE_SIZE = 6
+
+    def __init__(
+        self,
+        rho: float = 1.0,
+        weights: np.ndarray | None = None,
+        *,
+        record: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(
+            np.array([1.0, 0.0, 0.0, 0.0]),
+            np.zeros(3),
+            np.zeros((6, 6)),
+            0.0,
+            record=record,
+        )
+        fading = float(rho)
+        if not np.isfinite(fading) or fading <= 0.0 or fading > 1.0:
+            raise ValueError("rho must be in (0, 1]")
+        self.rho = fading
+        if weights is None:
+            self.weights: np.ndarray | None = None
+        else:
+            w = np.asarray(weights, dtype=np.float64)
+            if (
+                w.ndim != 1
+                or w.size < 2
+                or not np.all(np.isfinite(w))
+                or np.any(w <= 0.0)
+            ):
+                raise ValueError(
+                    "weights must be a finite 1-D array of at least 2 positive values"
+                )
+            self.weights = np.ascontiguousarray(w)
+
+
 def determination_sensor_weights(
     estimator: AttitudeEstimator | None, sensor_count: int
 ) -> np.ndarray:
     """Per-sensor weights the simulation loop hands to ``step_determination``.
 
-    All ones, except for an :class:`AttitudeQUEST` built with ``weights``,
-    which must then hold one weight per ADCS sensor.
+    All ones, except for an :class:`AttitudeQUEST` or
+    :class:`AttitudeREQUEST` built with ``weights``, which must then hold one
+    weight per ADCS sensor.
     """
     weights = getattr(estimator, "weights", None)
-    if not isinstance(estimator, AttitudeQUEST) or weights is None:
+    if not isinstance(estimator, (AttitudeQUEST, AttitudeREQUEST)) or weights is None:
         return np.ones(sensor_count)
     if weights.shape[0] != sensor_count:
         raise ValueError(
-            "AttitudeQUEST weights in a simulation need one weight per ADCS "
-            f"sensor ({sensor_count}), got {weights.shape[0]}"
+            f"{type(estimator).__name__} weights in a simulation need one weight "
+            f"per ADCS sensor ({sensor_count}), got {weights.shape[0]}"
         )
     return np.ascontiguousarray(weights, dtype=np.float64)

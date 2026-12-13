@@ -26,7 +26,8 @@ mod handoff_py;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
 pub use attitude_determination::{
-    AttitudeQUEST as NativeAttitudeQUEST, AttitudeTRIAD as NativeAttitudeTRIAD,
+    AttitudeQUEST as NativeAttitudeQUEST, AttitudeREQUEST as NativeAttitudeREQUEST,
+    AttitudeTRIAD as NativeAttitudeTRIAD,
 };
 pub use attitude_ekf::AttitudeEKF as NativeAttitudeEKF;
 pub use attitude_mekf::AttitudeMEKF as NativeAttitudeMEKF;

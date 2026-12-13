@@ -76,6 +76,15 @@ leaving a determination (it has no rate covariance). Plain, EKF and augmented es
 can share one state machine. Offline, `AttitudeQUEST.resolve` and `AttitudeTRIAD.resolve` return a
 quaternion that warm-starts a recursive filter.
 
+`AttitudeREQUEST(rho=1.0)` is recursive QUEST (REQUEST, Bar-Itzhack 1996):
+QUEST with a memory. It keeps the attitude profile matrix of QUEST from tick to
+tick, turns it with the gyroscope rate, fades it by `rho` and adds the new
+directions, so directions measured at different ticks add up (a magnetometer
+alone resolves the attitude once its field has turned along the orbit). It
+records `F^-1 U F^-1` in the attitude block, NaN while the attitude is not
+resolved, and its memory starts empty whenever a mode switches to it; see
+`attitude_determination.py` and `docs/source/backends/hardware/estimator.md`.
+
 `handoff.py` defines `AttitudeEstimate`, the exchange format between
 estimators: a quaternion plus named blocks (`attitude`, `rate`,
 `sensor_bias:<i>`, `inertia`, `residual_dipole`, `external_torque`) with one

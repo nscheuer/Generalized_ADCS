@@ -200,6 +200,23 @@ pub(super) fn estimate_state_from_py(
                     ))
                 }
             }
+            "AttitudeREQUEST" => {
+                let weights = optional_f64_vec(py, e, "weights")?;
+                if let Some(ref w) = weights {
+                    if w.len() != sensor_count {
+                        return Err(PyValueError::new_err(format!(
+                            "AttitudeREQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                            sensor_count,
+                            w.len()
+                        )));
+                    }
+                }
+                let rho: f64 = e.getattr("rho")?.extract()?;
+                Some(EstimateState::Request(
+                    super::attitude_determination::AttitudeREQUEST::new(rho, weights, Vec::new())
+                        .map_err(PyValueError::new_err)?,
+                ))
+            }
             "AttitudeMEKF" => {
                 let p = array::<36>(py, e, "covariance")?;
                 let a = array::<9>(py, e, "acceleration_psd")?;

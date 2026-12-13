@@ -1,7 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::attitude_determination::{self, AttitudeQUEST, AttitudeTRIAD};
+use super::attitude_determination::{self, AttitudeQUEST, AttitudeREQUEST, AttitudeTRIAD};
 use super::base_py::PyAttitudeEstimator;
 
 fn vec_n3(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<[f64; 3]>> {
@@ -97,6 +97,60 @@ impl PyAttitudeQUEST {
     }
 }
 
+#[pyclass(name = "AttitudeREQUEST", extends = PyAttitudeEstimator, subclass)]
+#[derive(Clone, Debug)]
+pub struct PyAttitudeREQUEST {
+    pub(crate) inner: AttitudeREQUEST,
+}
+
+#[pymethods]
+impl PyAttitudeREQUEST {
+    #[new]
+    #[pyo3(signature = (rho=1.0, weights=None, *, record=None))]
+    fn new(
+        py: Python<'_>,
+        rho: f64,
+        weights: Option<&PyAny>,
+        record: Option<Vec<String>>,
+    ) -> PyResult<PyClassInitializer<Self>> {
+        let w = match weights {
+            None => None,
+            Some(val) if val.is_none() => None,
+            Some(val) => {
+                let arr = py
+                    .import("numpy")?
+                    .call_method1("asarray", (val, "float64"))?;
+                let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+                if shape.len() != 1 {
+                    return Err(PyValueError::new_err(
+                        "weights must be a finite 1-D array of at least 2 positive values",
+                    ));
+                }
+                Some(arr.call_method0("tolist")?.extract::<Vec<f64>>()?)
+            }
+        };
+        let inner = AttitudeREQUEST::new(rho, w, record.unwrap_or_default())
+            .map_err(PyValueError::new_err)?;
+        let base = PyAttitudeEstimator {
+            inner: inner.base.clone(),
+        };
+        Ok(PyClassInitializer::from(base).add_subclass(Self { inner }))
+    }
+
+    #[getter]
+    fn rho(&self) -> f64 {
+        self.inner.rho
+    }
+
+    #[getter]
+    fn weights(&self, py: Python<'_>) -> PyResult<PyObject> {
+        match self.inner.weights {
+            None => Ok(py.None()),
+            Some(ref w) => out(py, w.clone()),
+        }
+    }
+}
+
 #[pyclass(name = "AttitudeTRIAD", extends = PyAttitudeEstimator, subclass)]
 #[derive(Clone, Debug)]
 pub struct PyAttitudeTRIAD {
@@ -171,6 +225,7 @@ fn triad(
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeQUEST>()?;
     module.add_class::<PyAttitudeTRIAD>()?;
+    module.add_class::<PyAttitudeREQUEST>()?;
     module.add_function(wrap_pyfunction!(quest, module)?)?;
     module.add_function(wrap_pyfunction!(triad, module)?)?;
     Ok(())
