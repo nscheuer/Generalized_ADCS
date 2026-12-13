@@ -121,7 +121,7 @@ def record_samples(
                 if "gravity_force" in needed_forces:
                     values["gravity_force"] = central
                 zonal = model_by_name.get("ZonalForceModel") if needed_forces.intersection(zonal_fields) else None
-                coefficients = np.asarray(zonal.zonal_coefficients) if zonal is not None else np.zeros(5)
+                coefficients = np.asarray(zonal.coefficients_for_radius(radius)) if zonal is not None else np.zeros(5)
                 for index, name in enumerate(zonal_fields):
                     if name not in needed_forces:
                         continue

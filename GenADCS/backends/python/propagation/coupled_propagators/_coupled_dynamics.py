@@ -643,7 +643,8 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             )
     zonals = np.zeros(5)
     if zonal_model is not None:
-        zonals[:] = zonal_model.zonal_coefficients
+        # Written for the runtime's one radius (the body's); see the model.
+        zonals[:] = zonal_model.coefficients_for_radius(radius)
     magnetic = environment.magnetic_field
     magnetic_kind = (
         1

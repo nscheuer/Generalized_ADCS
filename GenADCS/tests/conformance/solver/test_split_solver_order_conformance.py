@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
 
-MU = 3.986004418e14
+MU = 3.986004415e14  # Earth(): TT-compatible GM, IERS Conventions (2010)
 INERTIA = np.diag([12.0, 15.0, 20.0])
 POSITION = np.array([6.9e6, 0.0, 0.0])
 VELOCITY = np.array([0.0, 5.9e3, 5.2e3])

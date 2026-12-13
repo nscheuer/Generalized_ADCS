@@ -1,7 +1,10 @@
 """Selectable central plus J2–J6 gravity force model."""
 import numpy as np
 from .._dynamics import zonal_gravity_force
-from GenADCS.backends.rust.environment.gravity import EARTH_ZONAL_COEFFICIENTS
+from GenADCS.backends.rust.environment.gravity import (
+    EARTH_REFERENCE_RADIUS_M,
+    EARTH_ZONAL_COEFFICIENTS,
+)
 
 
 class ZonalForceModel:
@@ -18,6 +21,10 @@ class ZonalForceModel:
         if self.gravitational_parameter <= 0.0 or self.reference_radius <= 0.0:
             raise ValueError("environment body mu and reference radius must be positive")
         configured = environment.j_gravity
+        # Degree selection can make a custom field look identical to EGM2008.
+        # Only a bundled model carries its own normalization radius.
+        if configured is None or getattr(configured, "uses_default_coefficients", False):
+            self.reference_radius = float(EARTH_REFERENCE_RADIUS_M)
         source = configured.zonal_coefficients if configured is not None else EARTH_ZONAL_COEFFICIENTS
         if len(source) < 5:
             raise ValueError("gravity coefficients must provide J2 through J6")
@@ -26,6 +33,19 @@ class ZonalForceModel:
             coefficients[degree - 2] = source[degree - 2]
         self.degrees = degrees
         self.zonal_coefficients = np.ascontiguousarray(coefficients)
+
+    def coefficients_for_radius(self, radius):
+        """Return the same field written with another reference radius.
+
+        Only ``J_n R^n`` enters the potential, so ``J_n (R / radius)^n`` with
+        ``radius`` gives the same acceleration. The simulation runtime carries
+        one radius, the body's, which it also uses for eclipse and limb
+        geometry.
+        """
+        orders = np.arange(2.0, 7.0)
+        return np.ascontiguousarray(
+            self.zonal_coefficients * (self.reference_radius / float(radius)) ** orders
+        )
 
     def evaluate(self, position_i, epoch_jd=0.0):
         position_i = np.ascontiguousarray(position_i, dtype=np.float64)

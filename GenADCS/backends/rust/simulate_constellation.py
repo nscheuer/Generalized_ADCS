@@ -105,7 +105,7 @@ def simulate_constellation(
             if getattr(resultsformat, attr, False):
                 ctrl_log_flags |= bit
 
-        mu = float(getattr(getattr(environment, "gravity", None), "mu", 3.986004418e14))
+        mu = float(environment.planetary_body.gravitational_parameter)
         nees = bool(getattr(resultsformat, "normalized_estimation_error_squared", False))
 
         ys, sensor_everys, runtimes, sensorss, seeds, estimators, adcss, obcs = (

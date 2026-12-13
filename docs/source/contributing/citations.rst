@@ -71,6 +71,10 @@ Environment models
      - ``IGRF14``
      - International Association of Geomagnetism and Aeronomy, *IGRF-14* (2024), coefficient dataset. Also cite C. Beggan et al., "International geomagnetic reference field: the fourteenth generation," *Earth, Planets and Space*, 78, 127 (2026).
      - `IGRF-14 coefficient dataset, doi:10.5281/zenodo.14012302 <https://doi.org/10.5281/zenodo.14012302>`__; `IGRF-14 paper, doi:10.1186/s40623-025-02360-0 <https://doi.org/10.1186/s40623-025-02360-0>`__
+   * - Earth gravity field: GM, reference radius and zonal harmonics J2 to J6
+     - ``Earth``, ``JGravityModel``, ``ZonalForceModel``
+     - N\. K. Pavlis, S. A. Holmes, S. C. Kenyon and J. K. Factor, "The Development and Evaluation of the Earth Gravitational Model 2008 (EGM2008)," *Journal of Geophysical Research: Solid Earth*, 117, B04406 (2012). Tide-free coefficient file as distributed by ICGEM, with the model's own :math:`GM = 3.986004415 \times 10^{14}\ \mathrm{m^3/s^2}` and :math:`R = 6378136.3` m; :math:`J_n = -\sqrt{2n+1}\,\bar{C}_{n0}`. The same GM is the TT-compatible value of G. Petit and B. Luzum (eds.), *IERS Conventions (2010)*, IERS Technical Note 36, sections 1.2 and 6.1. Altitude and geometry use the WGS 84 semi-major axis, 6378137 m.
+     - `doi:10.1029/2011JB008916 <https://doi.org/10.1029/2011JB008916>`__; `ICGEM <https://icgem.gfz-potsdam.de/tom_longtime>`__; `IERS Conventions (2010), Chapter 6 <https://iers-conventions.obspm.fr/content/chapter6/icc6.pdf>`__
    * - World Magnetic Model
      - ``WMM``
      - U.S. National Oceanic and Atmospheric Administration (NOAA), National Centers for Environmental Information (NCEI), *World Magnetic Model 2025*; developed with the British Geological Survey (BGS).
