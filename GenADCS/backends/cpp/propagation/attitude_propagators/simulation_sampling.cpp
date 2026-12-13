@@ -134,12 +134,12 @@ SimulationSampler::SimulationSampler(
   for (const auto *e : all) {
     p_max = std::max(p_max, e->covariance.rows());
     std::optional<est::AugmentedConfig> config;
-    if (const auto *a = dynamic_cast<const est::AugmentedAttitudeMEKF *>(e))
-      config = a->build_augmented_config(devices_, runtime_.inertia);
-    else if (const auto *a = dynamic_cast<const est::AugmentedAttitudeUKF *>(e))
-      config = a->build_augmented_config(devices_, runtime_.inertia);
-    else if (const auto *a = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(e))
-      config = a->build_augmented_config(devices_, runtime_.inertia);
+    if (const auto *mekf = dynamic_cast<const est::AugmentedAttitudeMEKF *>(e))
+      config = mekf->build_augmented_config(devices_, runtime_.inertia);
+    else if (const auto *ukf = dynamic_cast<const est::AugmentedAttitudeUKF *>(e))
+      config = ukf->build_augmented_config(devices_, runtime_.inertia);
+    else if (const auto *srukf = dynamic_cast<const est::AugmentedAttitudeSRUKF *>(e))
+      config = srukf->build_augmented_config(devices_, runtime_.inertia);
     if (!config)
       continue;
     if (shared && (shared->aug_meta != config->aug_meta ||
