@@ -27,7 +27,7 @@ void bind_estimator_batched_ukf(py::module_ &m) {
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(), py::arg("alpha") = 1.0,
-           py::arg("beta") = 2.0, py::arg("kappa") = 0.0,
+           py::arg("beta") = 2.0, py::arg("kappa") = -3.0,
            py::arg("record") = std::set<std::string>{})
       .def_property_readonly_static(
           "COVARIANCE_SIZE",
@@ -47,7 +47,7 @@ void bind_estimator_batched_ukf(py::module_ &m) {
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"),
       py::arg("dt"), py::arg("alpha") = 1.0, py::arg("beta") = 2.0,
-      py::arg("kappa") = 0.0);
+      py::arg("kappa") = -3.0);
   m.def(
       "batched_ukf_step",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
@@ -61,5 +61,5 @@ void bind_estimator_batched_ukf(py::module_ &m) {
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"),
       py::arg("dt"), py::arg("readings"), py::arg("sensors"),
-      py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = 0.0);
+      py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = -3.0);
 }

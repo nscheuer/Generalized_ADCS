@@ -11,7 +11,7 @@ public:
   AttitudeSequentialSRUKF(Eigen::Vector4d quaternion, Eigen::Vector3d rate,
                           Eigen::MatrixXd covariance,
                           Eigen::Matrix3d acceleration_psd, double alpha = 1.0,
-                          double beta = 2.0, double kappa = 0.0,
+                          double beta = 2.0, double kappa = -3.0,
                           std::set<std::string> record = {},
                           bool fine_sensor_underweighting = false,
                           bool fine_sensor_no_reading_update = false);
@@ -39,7 +39,7 @@ public:
                             const std::vector<Sensor> &sensors,
                             std::map<std::string, Eigen::MatrixXd> &output,
                             Eigen::Index row, double alpha = 1.0,
-                            double beta = 2.0, double kappa = 0.0,
+                            double beta = 2.0, double kappa = -3.0,
                             bool fine_sensor_underweighting = false,
                             bool no_reading_update = false,
                             bool sun_lit = false);
@@ -47,7 +47,7 @@ public:
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt,
                        double alpha = 1.0, double beta = 2.0,
-                       double kappa = 0.0);
+                       double kappa = -3.0);
 
   // With no_reading_update, a fine Sun or fine Earth sensor whose reading is
   // NaN is used as "target outside the field of view" (see
@@ -58,7 +58,7 @@ public:
   static State step(const State &state, const Eigen::Matrix3d &acceleration_psd,
                     double dt, const Eigen::VectorXd &readings,
                     const std::vector<Sensor> &sensors, double alpha = 1.0,
-                    double beta = 2.0, double kappa = 0.0,
+                    double beta = 2.0, double kappa = -3.0,
                     bool fine_sensor_underweighting = false,
                     bool no_reading_update = false, bool sun_lit = false);
 

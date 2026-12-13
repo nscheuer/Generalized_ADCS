@@ -71,6 +71,13 @@ inline Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
   return q / n;
 }
 
+/// kappa of an augmented filter: the given value, or 3 - n (sigma points at
+/// sqrt(3) standard deviations for every state dimension n) when none is given.
+inline double resolve_kappa(const std::optional<double> &kappa,
+                            Eigen::Index dim) {
+  return kappa.has_value() ? *kappa : 3.0 - static_cast<double>(dim);
+}
+
 inline void validate_aug_ukf_params(double alpha, double beta, double kappa,
                                     Eigen::Index dim) {
   if (!std::isfinite(alpha) || alpha <= 0.0) {

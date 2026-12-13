@@ -100,8 +100,8 @@ pub(crate) fn validate_ukf_params(alpha: f64, beta: f64, kappa: f64) -> Result<f
 /// `t_a = tr(M_a)`: the `i = j` terms and a trace term, and none of the
 /// `i != j` terms. Only those are added: `sum_{i<j} M_a,ij M_b,ij`.
 ///
-/// With the defaults (`gamma^2 = 6`, `beta - alpha^2 = 1`) the sigma points
-/// hold `1.5 sum_i M_ii^2 + 0.25 t^2` where a Gaussian prior gives
+/// With the defaults (`gamma^2 = 3`, `beta - alpha^2 = 1`) the sigma points
+/// hold `0.75 sum_i M_ii^2 + 0.25 t^2` where a Gaussian prior gives
 /// `0.5 sum_i M_ii^2`, so the total is conservative (above the Gaussian
 /// value). For a small `alpha`, which includes a wide prior whose spread the
 /// chart limit shrinks, the `i = j` weight goes to zero and only the trace

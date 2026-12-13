@@ -160,7 +160,7 @@ def update_estimator(
     elif kind == 3:
         alpha = ukf_params[0] if ukf_params is not None else 1.0
         beta = ukf_params[1] if ukf_params is not None else 2.0
-        kappa = ukf_params[2] if ukf_params is not None else 0.0
+        kappa = ukf_params[2] if ukf_params is not None else -3.0
         underweighting = False
         if ukf_params is not None:
             if ukf_params.size > 3:
@@ -196,7 +196,7 @@ def update_estimator(
     elif kind == 4:
         alpha = ukf_params[0] if ukf_params is not None else 1.0
         beta = ukf_params[1] if ukf_params is not None else 2.0
-        kappa = ukf_params[2] if ukf_params is not None else 0.0
+        kappa = ukf_params[2] if ukf_params is not None else -3.0
         underweighting = False
         if ukf_params is not None:
             if ukf_params.size > 3:
@@ -232,7 +232,7 @@ def update_estimator(
     elif kind == 5:
         alpha = ukf_params[0] if ukf_params is not None else 1.0
         beta = ukf_params[1] if ukf_params is not None else 2.0
-        kappa = ukf_params[2] if ukf_params is not None else 0.0
+        kappa = ukf_params[2] if ukf_params is not None else -3.0
         if flags & 1020:
             if truth_q is None or truth_w is None or diagnostics is None:
                 raise ValueError("diagnostic updates require truth state and storage")
@@ -275,7 +275,7 @@ def update_augmented_estimator(
     if estimator_kind == 7:
         alpha = ukf_params[0] if ukf_params is not None else 1.0
         beta = ukf_params[1] if ukf_params is not None else 2.0
-        kappa = ukf_params[2] if ukf_params is not None else 0.0
+        kappa = ukf_params[2] if ukf_params is not None else 3.0 - covariance.shape[0]
         q_new, w_new, aug_new, p_new = step_augmented_ukf(
             q,
             w,
@@ -299,7 +299,7 @@ def update_augmented_estimator(
     elif estimator_kind == 8:
         alpha = ukf_params[0] if ukf_params is not None else 1.0
         beta = ukf_params[1] if ukf_params is not None else 2.0
-        kappa = ukf_params[2] if ukf_params is not None else 0.0
+        kappa = ukf_params[2] if ukf_params is not None else 3.0 - covariance.shape[0]
         q_new, w_new, aug_new, p_new = step_augmented_srukf(
             q,
             w,

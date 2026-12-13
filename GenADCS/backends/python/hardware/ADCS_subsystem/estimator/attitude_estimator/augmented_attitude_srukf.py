@@ -54,8 +54,14 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
         beta: Prior-distribution parameter of the scaled unscented transform
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
-            Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
-            ``n`` is the size of the error state.
+            Default ``None``, which means ``3 - n`` with ``n`` the size of
+            the error state (6 plus the augmented blocks): the sigma points
+            then sit at ``sqrt(3)`` standard deviations for every ``n``, the
+            spread that matches the fourth moment of a Gaussian (Julier and
+            Uhlmann, 2004). ``alpha**2 * (n + kappa)`` must be positive. For
+            ``n > 9`` the default makes the centre covariance weight
+            negative; the square-root filter then applies the centre point
+            as a Cholesky downdate.
     """
 
 
@@ -73,9 +79,9 @@ def _predict_sqrt_augmented(
     wheel_momentum: np.ndarray,
     mag_field_i: np.ndarray,
     dt: float,
-    alpha: float = 1.0,
-    beta: float = 2.0,
-    kappa: float = 0.0,
+    alpha: float,
+    beta: float,
+    kappa: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
@@ -135,9 +141,13 @@ def predict_augmented_srukf(
     dt: float,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points in square-root form and return covariance P = S @ S.T."""
+    if kappa is None:
+        kappa_n = 3.0 - p.shape[0]
+    else:
+        kappa_n = kappa
     s_in = _cholesky_psd(p)
     q_mean, w_mean, aug_mean, s_pred = _predict_sqrt_augmented(
         q,
@@ -154,7 +164,7 @@ def predict_augmented_srukf(
         dt,
         alpha,
         beta,
-        kappa,
+        kappa_n,
     )
     p_pred = s_pred @ s_pred.T
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
@@ -239,9 +249,13 @@ def step_augmented_srukf(
     references=None,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF."""
+    if kappa is None:
+        kappa_n = 3.0 - p.shape[0]
+    else:
+        kappa_n = kappa
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
     s_mat = _cholesky_psd(p)
     q, w, aug_state, s_mat = _predict_sqrt_augmented(
@@ -259,7 +273,7 @@ def step_augmented_srukf(
         dt,
         alpha,
         beta,
-        kappa,
+        kappa_n,
     )
 
     (
@@ -289,7 +303,7 @@ def step_augmented_srukf(
             continue
 
         q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
-            q, w, aug_state, s_mat, alpha, beta, kappa
+            q, w, aug_state, s_mat, alpha, beta, kappa_n
         )
         count = q_pts.shape[0]
         dx_pts = _state_deviations_augmented(

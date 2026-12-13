@@ -77,7 +77,7 @@ impl PyAttitudeBatchedUKF {
     const COVARIANCE_SIZE: usize = AttitudeBatchedUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=-3.0, record=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -126,7 +126,7 @@ impl PyAttitudeBatchedUKF {
 }
 
 #[pyfunction]
-#[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=0.0))]
+#[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=-3.0))]
 #[allow(clippy::too_many_arguments)]
 fn batched_ukf_predict(
     py: Python<'_>,
@@ -154,7 +154,7 @@ fn batched_ukf_predict(
 }
 
 #[pyfunction]
-#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0))]
+#[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=-3.0))]
 #[allow(clippy::too_many_arguments)]
 fn batched_ukf_step(
     py: Python<'_>,

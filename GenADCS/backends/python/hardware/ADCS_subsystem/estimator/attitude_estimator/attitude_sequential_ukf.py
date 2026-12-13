@@ -81,7 +81,10 @@ class AttitudeSequentialUKF(AttitudeEstimator):
         beta: Prior-distribution parameter of the scaled unscented transform
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
-            Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
+            Default -3.0, which is ``3 - n`` for the six error states: the
+            sigma points then sit at ``sqrt(3)`` standard deviations, the
+            spread that matches the fourth moment of a Gaussian (Julier and
+            Uhlmann, 2004). ``alpha**2 * (6 + kappa)`` must be positive.
         fine_sensor_underweighting: Add the computed second-order covariance
             to the noise of fine Sun/Earth updates (see above). Default False.
         fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
@@ -99,7 +102,7 @@ class AttitudeSequentialUKF(AttitudeEstimator):
         *,
         alpha: float = 1.0,
         beta: float = 2.0,
-        kappa: float = 0.0,
+        kappa: float = -3.0,
         fine_sensor_underweighting: bool = False,
         fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
@@ -221,7 +224,7 @@ def _sigma_points(
     p: np.ndarray,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float = -3.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n = 6
     chol = _cholesky_psd(p)
@@ -266,7 +269,7 @@ def predict(
     dt: float,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float = -3.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate sigma points and add continuous white angular-acceleration noise."""
     if dt < 0.0:
@@ -371,8 +374,8 @@ def _second_order_noise(
     the ``i != j`` terms. Only those are added here:
     ``sum_{i<j} M_a,ij M_b,ij``, positive semidefinite by construction.
 
-    With the defaults (``gamma^2 = 6``, ``beta - alpha^2 = 1``) the sigma
-    points hold ``1.5 sum_i M_ii^2 + 0.25 t^2`` where a Gaussian prior gives
+    With the defaults (``gamma^2 = 3``, ``beta - alpha^2 = 1``) the sigma
+    points hold ``0.75 sum_i M_ii^2 + 0.25 t^2`` where a Gaussian prior gives
     ``0.5 sum_i M_ii^2``, so the total is conservative (above the Gaussian
     value). For a small ``alpha``, which includes a wide prior whose spread
     the chart limit shrinks, the ``i = j`` weight goes to zero and only the
@@ -457,7 +460,7 @@ def step(
     references: np.ndarray | None = None,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float = -3.0,
     fine_sensor_underweighting: bool = False,
     no_reading_update: bool = False,
     sun_lit: bool = False,
