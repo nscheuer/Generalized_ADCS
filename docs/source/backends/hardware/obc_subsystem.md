@@ -55,6 +55,18 @@ $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \m
 .. cpp:class:: AngularRateMonitor
 
    Trigger an FDIR fault when body angular rate magnitude exceeds max_rate (rad/s).
+
+.. cpp:class:: WheelSaturationMonitor
+
+   Trigger an FDIR fault when the most saturated reaction wheel exceeds max_fraction of its momentum capacity.
+
+.. cpp:class:: ACEMonitor
+
+   Trigger an FDIR fault when attitude control error exceeds max_ace (rad). ``duration`` debounces the fault (the error must stay above ``max_ace`` for at least ``duration`` seconds), and ``modes`` restricts the monitor to the listed OBC modes.
+
+.. cpp:class:: CovarianceMonitor
+
+   Trigger an FDIR fault when the estimator covariance trace(P) exceeds max_trace.
 ```
 
 :::
@@ -81,6 +93,32 @@ $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \m
    Trigger an FDIR fault when body angular rate magnitude exceeds ``max_rate`` (rad/s).
 
    :field max_rate: Maximum allowed angular rate magnitude (rad/s).
+   :field name: Monitor name.
+   :field target_mode: Optional target mode on fault.
+
+.. describe:: struct WheelSaturationMonitor
+
+   Trigger an FDIR fault when the most saturated reaction wheel exceeds ``max_fraction`` of its momentum capacity.
+
+   :field max_fraction: Maximum allowed wheel saturation fraction.
+   :field name: Monitor name.
+   :field target_mode: Optional target mode on fault.
+
+.. describe:: struct ACEMonitor
+
+   Trigger an FDIR fault when attitude control error exceeds ``max_ace`` (rad).
+
+   :field max_ace: Maximum allowed attitude control error (rad).
+   :field name: Monitor name.
+   :field target_mode: Optional target mode on fault.
+   :field duration: Debounce window in seconds; ``0.0`` trips on the first exceedance.
+   :field modes: Optional OBC modes the monitor is evaluated in; ``None`` evaluates it in every mode.
+
+.. describe:: struct CovarianceMonitor
+
+   Trigger an FDIR fault when the estimator covariance trace(P) exceeds ``max_trace``.
+
+   :field max_trace: Maximum allowed covariance trace.
    :field name: Monitor name.
    :field target_mode: Optional target mode on fault.
 ```

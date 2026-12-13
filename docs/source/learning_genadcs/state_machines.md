@@ -74,11 +74,46 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `Telecommand("NAME")` | the command arrives from the timeline. It can also switch sensors or actuators, or set a goal. |
 | `After(seconds)` | the source mode has been active this long. |
 | `Completion()` | the source mode's own `duration` has run out. |
+| `MissionTimeAfter(time_s)` | mission elapsed time reaches `time_s` seconds. |
+| `HoldFor(trigger, duration)` | a condition trigger stays continuously true for `duration` seconds. |
 | `InFOV(lat, lon, max_off_nadir_deg)` | a ground point comes into view. `~InFOV(...)` fires when it leaves. |
+| `GroundStationElevationAbove(lat, lon, min_el_deg)` | a ground station climbs to at least `min_el_deg` elevation. `~(...)` fires when it sinks back below. |
+| `InEclipse()` | the spacecraft enters Earth's shadow (umbra or penumbra). `~InEclipse()` fires in full sunlight. |
+| `SunAngleBelow(boresight, max_deg)` | the angle between the body `boresight` and the Sun drops below `max_deg`. |
+| `SunAngleAbove(boresight, min_deg)` | the angle between the body `boresight` and the Sun climbs above `min_deg`. |
+| `AltitudeBelow(alt_m)` | spherical orbital altitude (‖r‖ − R⊕) drops below `alt_m` metres. |
+| `AltitudeAbove(alt_m)` | spherical orbital altitude (‖r‖ − R⊕) climbs above `alt_m` metres. |
+| `RateBelow(threshold)` / `RateAbove(threshold)` | the body angular-rate magnitude drops below / climbs above the threshold (rad/s). |
+| `ACEBelow(threshold)` / `ACEAbove(threshold)` | the attitude control error drops below / climbs above the threshold (rad). |
+| `WheelBelow(threshold)` / `WheelAbove(threshold)` | the reaction-wheel momentum magnitude drops below / climbs above the threshold (N m s). |
+| `WheelSaturationBelow(fraction)` / `WheelSaturationAbove(fraction)` | the most saturated wheel's momentum fraction drops below / climbs above the fraction. |
+| `CovarianceBelow(threshold)` / `CovarianceAbove(threshold)` | the estimator covariance trace(P) drops below / climbs above the threshold. |
+| `RateErrorBelow(threshold)` / `RateErrorAbove(threshold)` | the rate tracking error drops below / climbs above the threshold (rad/s). |
+| `EstimatorValid()` | the active attitude estimator produces a valid quaternion. `~(...)` fires when it goes invalid. |
 | `FDIRTriggered(monitor)` | never on its own. It chooses where FDIR sends the satellite when a monitor trips in the source mode. |
+| `And(...)` / `Or(...)` / `Not(...)` | combine condition triggers with a logical AND, OR, or NOT. |
+
+A few geometry notes:
+
+- Altitude is **spherical** (‖r‖ − R⊕), not geodetic: a 500 km spherical
+  altitude reads about 521 km geodetic at the pole.
+- Ground-station elevation is measured from the **geocentric zenith**: a
+  geodetic 10.00° elevation reads about 9.81° at 45°N.
+- The Sun angle uses the true Sun vector and the **true attitude**, and is
+  evaluated even inside the umbra.
 
 `source` can be a mode name, `"parent.child"`, `"parent.*"` for every submode,
 or `"*"` for any mode.
+
+`HoldFor` timing:
+
+- A mode's conditions are checked on the tick the mode is entered, whatever
+  transition entered it, so a `HoldFor` whose condition already holds counts
+  from the entry, as `After` does. No transition fires on its mode's entry tick.
+- Entering a mode restarts the `HoldFor` timers of its transitions. A timer on a
+  transition that is active in both the old and the new mode keeps running, so
+  a `HoldFor` from `"parent.*"` survives switches between the submodes, while a
+  `HoldFor` from `"parent.child"` restarts each time that child is entered.
 
 ## What happens on each step
 
