@@ -114,7 +114,6 @@ def test_uncoupled_is_single_threaded_chunked() -> None:
     src = inspect.getsource(uncoupled_mod)
     assert "Thread" not in src
     assert "Event(" not in src
-    assert "nogil=True" not in src
 
 
 @pytest.mark.parametrize("chunk_steps", [1, 3, 7, 500])

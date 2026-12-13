@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_derivative(
     q_b_from_i: np.ndarray, angular_velocity_b: np.ndarray
 ) -> np.ndarray:
@@ -28,7 +28,7 @@ def quaternion_derivative(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_rate_matrix(q_b_from_i: np.ndarray) -> np.ndarray:
     r"""Compute the 4x3 kinematic matrix ``G(q)`` such that ``dq/dt = G(q) * omega``.
 
@@ -42,7 +42,7 @@ def quaternion_rate_matrix(q_b_from_i: np.ndarray) -> np.ndarray:
     return 0.5 * np.array(((x, y, z), (-w, -z, y), (z, -w, -x), (-y, x, -w)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def angular_velocity_from_quaternion_derivative(
     q_b_from_i: np.ndarray, qdot_b_from_i: np.ndarray
 ) -> np.ndarray:
@@ -67,7 +67,7 @@ def angular_velocity_from_quaternion_derivative(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_normalization_jacobian(quaternion: np.ndarray) -> np.ndarray:
     r"""Compute the 4x4 Jacobian of ``q / ||q||`` with respect to ``q``.
 
@@ -83,7 +83,7 @@ def quaternion_normalization_jacobian(quaternion: np.ndarray) -> np.ndarray:
     return np.eye(4) / magnitude - np.outer(quaternion, quaternion) / magnitude**3
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rotated_vector_quaternion_jacobian(
     q_b_from_i: np.ndarray, vector_i: np.ndarray
 ) -> np.ndarray:
@@ -116,7 +116,7 @@ def rotated_vector_quaternion_jacobian(
     return jacobian
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_to_euler321(q_b_from_i: np.ndarray) -> np.ndarray:
     r"""Convert an attitude quaternion to ZYX (3-2-1) Euler angles.
 

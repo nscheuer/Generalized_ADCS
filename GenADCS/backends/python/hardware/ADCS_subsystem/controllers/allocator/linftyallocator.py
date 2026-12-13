@@ -17,7 +17,7 @@ from .allocator import (
 )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def allocate_linfinity(
     tau_c: np.ndarray,
     a_pinv: np.ndarray,

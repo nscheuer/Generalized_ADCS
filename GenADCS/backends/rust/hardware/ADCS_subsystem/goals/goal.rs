@@ -6,7 +6,7 @@ use nalgebra::{Matrix3, RowVector3};
 use super::bfield_goal_base::GoalFieldModel;
 
 /// Default Earth gravitational parameter (m^3 / s^2).
-pub const DEFAULT_MU: f64 = 3.986004418e14;
+pub const DEFAULT_MU: f64 = 3.986004415e14;
 
 /// Result of evaluating an attitude-reference goal: `(quaternion, body_rate)`.
 pub type GoalReference = (Option<[f64; 4]>, Option<[f64; 3]>);

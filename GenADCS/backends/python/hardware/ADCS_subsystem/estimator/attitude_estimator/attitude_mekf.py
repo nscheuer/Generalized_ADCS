@@ -20,11 +20,11 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 
 
-class AttitudeMEKF(AttitudeEstimator):
+class AttitudeMEKF(AttitudeFilter):
     """Constant-rate MEKF with gyro, magnetic, Sun, Earth and tracker corrections.
 
     ``acceleration_psd`` is continuous white angular-acceleration spectral
@@ -33,7 +33,7 @@ class AttitudeMEKF(AttitudeEstimator):
     """
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict(
     q: np.ndarray, w: np.ndarray, p: np.ndarray, acceleration_psd: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -55,7 +55,7 @@ def predict(
     return q_next, w.copy(), 0.5 * (result + result.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct(
     q: np.ndarray,
     w: np.ndarray,
@@ -81,7 +81,7 @@ def correct(
     return q_next, w_next, 0.5 * (updated + updated.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct_gyro(
     q: np.ndarray,
     w: np.ndarray,
@@ -96,7 +96,7 @@ def correct_gyro(
     return correct(q, w, p, measured_rate - mounting @ w, h, covariance)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct_star_tracker(
     q: np.ndarray,
     w: np.ndarray,
@@ -114,7 +114,7 @@ def correct_star_tracker(
     return correct(q, w, p, residual, h, covariance)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     w: np.ndarray,
@@ -129,7 +129,8 @@ def step(
 
     Readings are applied one sensor at a time in sensor-list order.
     References contain inertial magnetic, Sun and Earth vectors (three rows).
-    Accelerometer and GNSS readings are excluded.
+    Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
+    estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped.
     """
     q, w, p = predict(q, w, p, acceleration_psd, dt)
@@ -185,7 +186,7 @@ def step(
     return q, w, p
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_with_diagnostics(
     q: np.ndarray,
     w: np.ndarray,

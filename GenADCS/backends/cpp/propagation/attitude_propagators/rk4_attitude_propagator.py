@@ -24,13 +24,14 @@ class RK4AttitudePropagator:
             raise ValueError("dt must be finite and positive seconds")
 
     def integrate(self, state, satellite, environment, dynamics, tf,
-                  record_every=1):
+                  record_every=1, seed=0):
         tf = float(tf)
         if not math.isfinite(tf) or tf < 0:
             raise ValueError("tf must be finite and nonnegative seconds")
         if isinstance(record_every, bool) or not isinstance(record_every, int) or record_every < 1:
             raise ValueError("record_every must be a positive integer")
         runtime = _prepare(satellite, environment, dynamics)
+        runtime.disturbance_seed = int(seed)
         y = pack_state(state, runtime.wheel_commands.size)
         times, values = integrate_attitude_rk4(
             y, state.orbit.julian_date, self.dt, tf, runtime, record_every

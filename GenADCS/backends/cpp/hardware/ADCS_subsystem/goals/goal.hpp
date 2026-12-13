@@ -19,7 +19,7 @@ using Vector3 = Eigen::Vector3d;
 using GoalReference = std::pair<std::optional<Quaternion>, std::optional<Vector3>>;
 
 struct GoalRuntime {
-  double mu = 3.986004418e14;
+  double mu = 3.986004415e14; // TT-compatible GM, as Earth()
   const omni::environment::DE421 *ephemeris = nullptr;
   /// Field model for BFieldGoal, AntiBFieldGoal and PerpBFieldGoal.
   std::shared_ptr<const omni::environment::MagneticFieldModel> magnetic;

@@ -21,3 +21,7 @@ magnetic_native = { package = "adcs-omni-rust-magnetic-field", path = "../../env
 
 [features]
 python-extension = ["pyo3/extension-module"]
+
+[dev-dependencies]
+# Independent acceleration reference for the orbit-estimator tests.
+gravity_native = { package = "adcs-omni-rust-gravity", path = "../../environment/gravity", default-features = false }
