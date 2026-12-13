@@ -159,6 +159,7 @@ def _compute_sensor_active(
     satellite: Any,
     r_sc_km: np.ndarray,
     r_sun_km: np.ndarray,
+    r_moon_km: np.ndarray,
     q_gcrs_body: np.ndarray,
     shadow: np.ndarray,
     sat_res: Optional[SatelliteResult] = None,
@@ -178,7 +179,6 @@ def _compute_sensor_active(
         r_sat = r_sc_km[k]
         r_sat_norm = float(np.linalg.norm(r_sat))
         earth_dir_gcrs = -r_sat / r_sat_norm if r_sat_norm > 0.0 else np.array([0.0, 0.0, 1.0])
-        earth_ang_rad = float(np.arcsin(min(1.0, _EARTH_RADIUS_KM / max(r_sat_norm, _EARTH_RADIUS_KM))))
         sun_vec = r_sun_km[k] - r_sat
         sun_norm = float(np.linalg.norm(sun_vec))
         sun_dir_gcrs = sun_vec / sun_norm if sun_norm > 0.0 else np.array([1.0, 0.0, 0.0])
@@ -204,16 +204,22 @@ def _compute_sensor_active(
             if mode_sensors is not None and not _sensor_enabled_in_mode(name, mode_sensors):
                 active[k, s_idx] = -1.0
                 continue
+            if name == "AutonomousStarTracker":
+                # The tracker applies its own limb margin, Sun, Moon and star gates.
+                # Its attitude maps GCRS to body and its vectors are in metres.
+                active[k, s_idx] = s.availability(
+                    attitude=_quat_conjugate(q_gcrs_body[k]),
+                    earth_inertial=-1000.0 * r_sat,
+                    sun_inertial=1000.0 * sun_vec,
+                    moon_inertial=1000.0 * (r_moon_km[k] - r_sat),
+                    position=1000.0 * r_sat,
+                )
+                continue
             fov = sensor_fov(s)
             if fov is None:
                 continue
-            b = fov.boresight_body / max(float(np.linalg.norm(fov.boresight_body)), 1e-12)
-            if name == "AutonomousStarTracker":
-                ang_earth = float(np.arccos(np.clip(np.dot(b, earth_dir_body), -1.0, 1.0)))
-                ang_sun = float(np.arccos(np.clip(np.dot(b, sun_dir_body), -1.0, 1.0)))
-                if ang_earth < (fov.fov_half_rad + earth_ang_rad) or ang_sun < fov.fov_half_rad:
-                    active[k, s_idx] = 0.0
-            elif name == "CoarseSunSensor":
+            if name == "CoarseSunSensor":
+                b = fov.boresight_body / max(float(np.linalg.norm(fov.boresight_body)), 1e-12)
                 ang_sun = float(np.arccos(np.clip(np.dot(b, sun_dir_body), -1.0, 1.0)))
                 if shadow[k] <= 0.0 or ang_sun > fov.fov_half_rad:
                     active[k, s_idx] = 0.0
@@ -341,7 +347,7 @@ def _sat_columns(
             cols[viz_name] = arr
             specs[viz_name] = channel_spec(viz_name, width=1, unit="-", frame="-")
 
-    sensor_active = _compute_sensor_active(satellite, r_sc, r_sun, q_gcrs_body, shadow[:, 0], sat_res)
+    sensor_active = _compute_sensor_active(satellite, r_sc, r_sun, r_moon, q_gcrs_body, shadow[:, 0], sat_res)
     if sensor_active is not None:
         cols["user_sensor_active"] = sensor_active
         specs["user_sensor_active"] = channel_spec(

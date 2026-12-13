@@ -23,6 +23,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
 )
 from GenADCS.backends.shared.backend_names import BACKENDS
+from GenADCS.backends.shared.viewer import VizLog, results_to_vizlog
 
 JD = 2460335.25  # 2024-01-25 18:00 UTC, full Moon at 17:54 UTC
 TT_MINUS_UTC = 69.184  # 37 leap seconds + 32.184 s (TDB - TT < 2 ms)
@@ -201,7 +202,7 @@ def test_backends_agree_on_readings(runs: dict[str, dict]) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_limb_and_wide_moon_exclusions(backend: str) -> None:
+def test_limb_and_wide_moon_exclusions(backend: str, tmp_path: Path) -> None:
     """A smaller eclipse sphere must not expose a star behind the tracker limb."""
     def direction(degrees):
         angle = np.deg2rad(degrees)
@@ -241,12 +242,16 @@ def test_limb_and_wide_moon_exclusions(backend: str) -> None:
     result = GenADCS.simulate(
         satellite, env, GenADCS.DynamicsConfig(), state,
         GenADCS.CoupledSolver(GenADCS.CoupledRK4Propagator(0.1), tf=0.1, progress=False),
-        backend=backend, resultsformat=GenADCS.ResultsFormat(autonomous_star_tracker_clean=True),
+        backend=backend, resultsformat=GenADCS.ResultsFormat(
+            satellite_position=True, satellite_attitude=True, autonomous_star_tracker_clean=True,
+        ),
     )
     clean = result.satellites["sat_000"].fields["autonomous_star_tracker_clean"]
     first = clean[0].reshape(-1, 4)
     assert np.isnan(first[[0, 2]]).all()
     assert np.isfinite(first[[1, 3]]).all()
+    log = VizLog.open(results_to_vizlog(result, tmp_path / "log"), mmap=False)
+    np.testing.assert_array_equal(log.read("sat_000", "user_sensor_active")[0], [0, 1, 0, 1])
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
