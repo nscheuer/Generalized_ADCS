@@ -3,7 +3,7 @@ from numba import njit
 from numpy.typing import NDArray
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def atmospheric_density(
     position_inertial_m: NDArray[np.float64], epoch_jd: float
 ) -> float:
@@ -21,7 +21,7 @@ def atmospheric_density(
     raise NotImplementedError
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def co_rotating_atmosphere_velocity(
     position_inertial_m: NDArray[np.float64],
     epoch_jd: float,

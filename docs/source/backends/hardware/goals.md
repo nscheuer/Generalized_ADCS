@@ -1,8 +1,12 @@
 # Pointing Goals
 
-ADCS pointing goals compute the target body-to-inertial attitude quaternion $\mathbf{q}_{\text{ref}}$ and reference angular velocity $\boldsymbol{\omega}_{\text{ref}}$ at each simulation step:
+ADCS pointing goals compute the reference attitude quaternion $\mathbf{q}_{\text{ref}}$ and the reference angular velocity $\boldsymbol{\omega}_{\text{ref}}$ at each control step. The quaternion is scalar-first and takes inertial coordinates to body coordinates, the same convention as the attitude state $\mathbf{q}$. The angular velocity is in the body frame. A goal returns NaN for a part it does not set.
 
-$$\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}}^{-1} \otimes \mathbf{q}, \qquad \boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \mathbf{C}(\mathbf{q}_{\text{err}}) \, \boldsymbol{\omega}_{\text{ref}}.$$
+Each controller forms its own error from the reference, and none of them rotates $\boldsymbol{\omega}_{\text{ref}}$:
+
+- `Lovera` and `Wisniewski` use $\mathbf{q}_{\text{err}} = \mathbf{q} \otimes \mathbf{q}_{\text{ref}}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
+- `QuaternionPD` uses $\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}} \otimes \mathbf{q}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
+- `MRPFeedbackLinearized` uses the difference of modified Rodrigues parameters, $\boldsymbol{\sigma} - \boldsymbol{\sigma}_{\text{ref}}$.
 
 ## Forward-motion compensation
 
@@ -170,7 +174,8 @@ state_machine = ADCSStateMachine(
 
 .. cpp:class:: CoordinateGoal
 
-   Point a body axis toward a WGS84 geodetic target.
+   Point a body axis toward a WGS84 geodetic target. The optional
+   ``boresight`` constructor argument picks the body axis (default +Z).
 
 .. cpp:class:: CoordinateFMCGoal
 
@@ -236,7 +241,8 @@ state_machine = ADCSStateMachine(
 
 .. describe:: struct CoordinateGoal
 
-   Point a body axis toward a WGS84 geodetic target.
+   Point a body axis toward a WGS84 geodetic target. ``with_boresight(Some(b))``
+   picks the body axis (default +Z).
 
 .. describe:: struct CoordinateFMCGoal
 

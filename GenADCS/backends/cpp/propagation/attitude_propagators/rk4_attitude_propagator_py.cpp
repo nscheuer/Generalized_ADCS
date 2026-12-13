@@ -10,7 +10,11 @@ using namespace omni::propagation;
 void bind_rk4_attitude_propagator(py::module_ &m) {
   m.def("rk4_attitude_step",
         [](Vector state, double jd, double dt, py::object runtime) {
-          return rk4_attitude_step(state, jd, dt, runtime_from_python(runtime));
+          // A single step holds the constant-torque and leak-force draw of
+          // step 0, like integrate over one step.
+          const Runtime native = runtime_from_python(runtime);
+          refresh_body_disturbances(native, 0);
+          return rk4_attitude_step(state, jd, dt, native);
         });
   m.def("integrate_attitude_rk4",
         [](Vector state, double jd, double dt, double tf, py::object runtime,

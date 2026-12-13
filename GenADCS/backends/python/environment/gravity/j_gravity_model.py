@@ -8,16 +8,29 @@ accepted for API compatibility and is not needed by this time-independent model.
 import numpy as np
 from numba import njit
 
-# Earth zonal harmonics, dimensionless, with the conventional positive J2 sign.
+# Earth gravity field constants, all from one model: EGM2008 (Pavlis, Holmes,
+# Kenyon and Factor, J. Geophys. Res. 117, B04406, 2012), tide-free
+# coefficient file as distributed by ICGEM. The zonals are
+# J_n = -sqrt(2n + 1) * C_n0 for n = 2..6. GM and the reference radius are
+# the model's own scaling values (TT-compatible, IERS Conventions (2010),
+# sec. 6.1). The reference radius belongs to the coefficients; it is not the
+# WGS 84 ellipsoid radius (6378137.0 m) used for altitude and geometry.
+# Zonal harmonics are dimensionless, with the conventional positive J2 sign.
 EARTH_ZONAL_COEFFICIENTS = np.array(
-    (1.08262668e-3, -2.5324105e-6, -1.6198976e-6, -2.2729608e-7, 5.406812e-7),
+    (
+        1.082626173852222e-3,
+        -2.532410518567722e-6,
+        -1.619897599916973e-6,
+        -2.277535907308362e-7,
+        5.406665762838132e-7,
+    ),
     dtype=np.float64,
 )
-EARTH_MU_M3_S2 = 3.986004418e14
-EARTH_REFERENCE_RADIUS_M = 6378137.0
+EARTH_MU_M3_S2 = 3.986004415e14
+EARTH_REFERENCE_RADIUS_M = 6378136.3
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gravity_acceleration_inertial_m_s2(
     position_inertial_m: np.ndarray,
     epoch_jd: float,
@@ -93,6 +106,7 @@ class JGravityModel:
         self.degrees = tuple(sorted(set(degrees)))
         if any(degree not in (2, 3, 4, 5, 6) for degree in self.degrees):
             raise ValueError("J-gravity degrees must be selected from 2 through 6")
+        self._uses_default_coefficients = coefficients is None
         source = EARTH_ZONAL_COEFFICIENTS if coefficients is None else coefficients
         if len(source) < 5:
             raise ValueError("Provide five coefficients ordered as J2, J3, J4, J5, J6")
@@ -101,6 +115,11 @@ class JGravityModel:
             self.zonal_coefficients[degree - 2] = source[degree - 2]
         self.gravitational_parameter_m3_s2 = EARTH_MU_M3_S2
         self.reference_radius_m = EARTH_REFERENCE_RADIUS_M
+
+    @property
+    def uses_default_coefficients(self) -> bool:
+        """Whether the constructor selected the bundled EGM2008 coefficients."""
+        return self._uses_default_coefficients
 
     def evaluate(
         self, position_inertial_m: np.ndarray, epoch_jd: float = 0.0

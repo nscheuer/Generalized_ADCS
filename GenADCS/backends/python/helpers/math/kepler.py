@@ -10,7 +10,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _stumpff(z: float) -> tuple[float, float]:
     if z > 1e-8:
         root = math.sqrt(z)
@@ -21,7 +21,7 @@ def _stumpff(z: float) -> tuple[float, float]:
     return 0.5 - z / 24.0 + z * z / 720.0, 1.0 / 6.0 - z / 120.0 + z * z / 5040.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def keplerian_step(
     position: np.ndarray, velocity: np.ndarray, mu: float, dt: float
 ) -> tuple[np.ndarray, np.ndarray]:

@@ -14,7 +14,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.state import OrbitalState, State
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_keplerian(
     y: np.ndarray,
     mu: float,

@@ -11,6 +11,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -311,6 +312,51 @@ void test_coordinate_goals() {
         (target_gcrf - state.segment<3>(7)).normalized();
     const Eigen::Matrix3d dcm = rot::quaternion_to_dcm(*q);
     CHECK((dcm.row(2).transpose() - expected_z).norm() < 1e-12);
+  }
+
+  // Boresight option: the chosen body axis points at the coordinate, and the
+  // frame and rate are the +Z frame rotated by the hand-written minimal
+  // rotation (+X: e_z -> e_x about +Y; -Z: 180 degrees about +X).
+  {
+    goals::CoordinateGoal plain(10.0, 20.0, 0.5);
+    const auto [q0, w0] = plain.reference(state, epoch_jd, runtime);
+    const Eigen::Matrix3d dcm0 = rot::quaternion_to_dcm(*q0);
+    const Eigen::Vector3d los = dcm0.row(2).transpose();
+    Eigen::Matrix3d r_plus_x;
+    r_plus_x << 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0;
+    const Eigen::Matrix3d r_minus_z =
+        Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal();
+    const std::pair<Eigen::Vector3d, Eigen::Matrix3d> cases[] = {
+        {Eigen::Vector3d(2.0, 0.0, 0.0), r_plus_x},
+        {Eigen::Vector3d(0.0, 0.0, -1.0), r_minus_z}};
+    for (const auto &[b, r] : cases) {
+      goals::CoordinateGoal coord(10.0, 20.0, 0.5, b);
+      CHECK((coord.boresight() - b.normalized()).norm() < 1e-15);
+      const auto [q, w] = coord.reference(state, epoch_jd, runtime);
+      const Eigen::Matrix3d dcm = rot::quaternion_to_dcm(*q);
+      CHECK((dcm - r * dcm0).norm() < 1e-12);
+      CHECK((*w - r * *w0).norm() < 1e-15);
+      CHECK((dcm.transpose() * b.normalized() - los).norm() < 1e-12);
+    }
+    const Eigen::Vector3d diagonal = Eigen::Vector3d(1.0, 1.0, 1.0).normalized();
+    goals::CoordinateGoal oblique(10.0, 20.0, 0.5, diagonal);
+    const auto [q3, w3] = oblique.reference(state, epoch_jd, runtime);
+    CHECK((rot::quaternion_to_dcm(*q3).transpose() * diagonal - los).norm() <
+          1e-12);
+    CHECK(w3.has_value());
+    // Default boresight is +Z and leaves the reference bit-identical.
+    goals::CoordinateGoal explicit_z(10.0, 20.0, 0.5, Eigen::Vector3d::UnitZ());
+    const auto [qz, wz] = explicit_z.reference(state, epoch_jd, runtime);
+    CHECK(*qz == *q0 && *wz == *w0);
+    CHECK(plain.boresight() == Eigen::Vector3d::UnitZ());
+    expect_invalid_argument([]() {
+      goals::CoordinateGoal(0.0, 0.0, 0.0, Eigen::Vector3d::Zero());
+    });
+    expect_invalid_argument([]() {
+      goals::CoordinateGoal(
+          0.0, 0.0, 0.0,
+          Eigen::Vector3d(std::numeric_limits<double>::quiet_NaN(), 0.0, 1.0));
+    });
   }
 }
 

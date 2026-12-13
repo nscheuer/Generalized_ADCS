@@ -104,9 +104,9 @@ python debug/debug_OMNI/debug_environment_c_translation.py
 ```
 
 The C++ `OrbitalState.from_keplerian()` stores the elements, matching the
-current Python class. Cartesian conversion of those elements is still
-unimplemented, so accessing `position` or `velocity` for such a state raises
-an error.
+Python class. `position` and `velocity` convert them with the perifocal map
+(Vallado's COE2RV) and Earth's `kEarthMu`, and `to_keplerian(mu=...)` returns
+the elements of any bound state (Vallado's RV2COE), as in Python and Rust.
 
 ## Keplerian + RK4 simulation loop
 

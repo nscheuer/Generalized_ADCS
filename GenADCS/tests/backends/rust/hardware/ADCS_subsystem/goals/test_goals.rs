@@ -352,6 +352,61 @@ fn fmc_nadir_dcm(t: f64) -> nalgebra::Matrix3<f64> {
 }
 
 #[test]
+fn test_coordinate_goal_boresight() {
+    // The chosen body axis points at the coordinate, and the frame and rate
+    // are the +Z frame rotated by the hand-written minimal rotation
+    // (+X: e_z -> e_x about +Y; -Z: 180 degrees about +X).
+    let state = circular_equatorial_state();
+    let jd = 2451545.0;
+    let plain = CoordinateGoal::new(10.0, 20.0, Some(0.5)).unwrap();
+    assert_eq!(plain.boresight(), [0.0, 0.0, 1.0]);
+    let (q0, w0) = plain.reference(&state, jd, DEFAULT_MU).unwrap();
+    let (q0, w0) = (q0.unwrap(), w0.unwrap());
+    let dcm0 = inertial_to_body_matrix_native(q0);
+    let los = [dcm0[(2, 0)], dcm0[(2, 1)], dcm0[(2, 2)]];
+
+    let r_plus_x = [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]];
+    let r_minus_z = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+    for (b, r) in [([2.0, 0.0, 0.0], r_plus_x), ([0.0, 0.0, -1.0], r_minus_z)] {
+        let goal = plain.with_boresight(Some(b)).unwrap();
+        let b_hat = [b[0] / norm3(b), b[1] / norm3(b), b[2] / norm3(b)];
+        assert_eq!(goal.boresight(), b_hat);
+        let (q, w) = goal.reference(&state, jd, DEFAULT_MU).unwrap();
+        let (q, w) = (q.unwrap(), w.unwrap());
+        let dcm = inertial_to_body_matrix_native(q);
+        for i in 0..3 {
+            for j in 0..3 {
+                let expected: f64 = (0..3).map(|k| r[i][k] * dcm0[(k, j)]).sum();
+                assert!((dcm[(i, j)] - expected).abs() < 1e-12);
+            }
+            let expected_w: f64 = (0..3).map(|k| r[i][k] * w0[k]).sum();
+            assert!((w[i] - expected_w).abs() < 1e-15);
+            // Column i of dcm^T b equals the line of sight.
+            let pointed: f64 = (0..3).map(|k| dcm[(k, i)] * b_hat[k]).sum();
+            assert!((pointed - los[i]).abs() < 1e-12);
+        }
+    }
+
+    let s = 1.0 / 3.0_f64.sqrt();
+    let oblique = plain.with_boresight(Some([1.0, 1.0, 1.0])).unwrap();
+    let (q3, _) = oblique.reference(&state, jd, DEFAULT_MU).unwrap();
+    let dcm3 = inertial_to_body_matrix_native(q3.unwrap());
+    for i in 0..3 {
+        let pointed = s * (dcm3[(0, i)] + dcm3[(1, i)] + dcm3[(2, i)]);
+        assert!((pointed - los[i]).abs() < 1e-12);
+    }
+
+    // An explicit +Z leaves the reference bit-identical.
+    let explicit_z = plain.with_boresight(Some([0.0, 0.0, 1.0])).unwrap();
+    let (qz, wz) = explicit_z.reference(&state, jd, DEFAULT_MU).unwrap();
+    assert_eq!(qz.unwrap(), q0);
+    assert_eq!(wz.unwrap(), w0);
+
+    assert!(plain.with_boresight(Some([0.0, 0.0, 0.0])).is_err());
+    assert!(plain.with_boresight(Some([f64::NAN, 0.0, 1.0])).is_err());
+}
+
+#[test]
 fn test_coordinate_fmc_goal() {
     assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(0.0), None).is_err());
     assert!(CoordinateFMCGoal::new(0.0, 0.0, None, Some(0.99), None).is_err());

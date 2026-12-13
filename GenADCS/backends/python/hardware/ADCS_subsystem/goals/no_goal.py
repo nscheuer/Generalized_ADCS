@@ -5,7 +5,7 @@ from numba import njit
 from .goal import Goal, validate_reference_state
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _no_goal_reference(state, epoch_jd, runtime):
     return None, None
 

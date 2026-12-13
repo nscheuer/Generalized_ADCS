@@ -50,6 +50,10 @@ from .environment import (
     NRMLSISE as NRMLSISE,
 )
 from .environment import (
+    SMADAtmosphere as SMADAtmosphere,
+    SpaceWeather as SpaceWeather,
+)
+from .environment import (
     WMM as WMM,
 )
 from .environment import (
@@ -94,6 +98,72 @@ from .hardware import (
 )
 from .hardware import (
     StateMachine as StateMachine,
+)
+# Controllers, estimators, sensors and goals at the package top level, as
+# 0.2.2 offered; their subpackage import paths keep working.
+from .hardware.ADCS_subsystem.controllers import (
+    Controller as Controller,
+    NoController as NoController,
+    BDot as BDot,
+    BCross as BCross,
+    Lovera as Lovera,
+    MagSpin as MagSpin,
+    Wisniewski as Wisniewski,
+    AttitudeController as AttitudeController,
+    Feedforward as Feedforward,
+    Passthrough as Passthrough,
+    Feedback as Feedback,
+    MRPFeedbackLinearized as MRPFeedbackLinearized,
+    QuaternionPD as QuaternionPD,
+    Allocator as Allocator,
+    L2Allocator as L2Allocator,
+    LInfinityAllocator as LInfinityAllocator,
+    LPAllocator as LPAllocator,
+    QPAllocator as QPAllocator,
+    Desaturation as Desaturation,
+    NoDesaturation as NoDesaturation,
+    HoganSchaubManagement as HoganSchaubManagement,
+)
+from .hardware.ADCS_subsystem.estimator import (
+    AttitudeBatchedUKF as AttitudeBatchedUKF,
+    AttitudeEKF as AttitudeEKF,
+    AttitudeEstimator as AttitudeEstimator,
+    AttitudeMEKF as AttitudeMEKF,
+    AttitudeSequentialSRUKF as AttitudeSequentialSRUKF,
+    AttitudeSequentialUKF as AttitudeSequentialUKF,
+    AugmentedAttitudeMEKF as AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF as AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF as AugmentedAttitudeUKF,
+)
+from .hardware.ADCS_subsystem.sensors import (
+    GNSS as GNSS,
+    Accelerometer as Accelerometer,
+    AutonomousStarTracker as AutonomousStarTracker,
+    CoarseSunSensor as CoarseSunSensor,
+    FineEarthSensor as FineEarthSensor,
+    FineSunSensor as FineSunSensor,
+    Gyroscope as Gyroscope,
+    Magnetometer as Magnetometer,
+    Sensor as Sensor,
+)
+from .hardware.ADCS_subsystem.goals import (
+    Goal as Goal,
+    NoGoal as NoGoal,
+    QuaternionGoal as QuaternionGoal,
+    VectorGoal as VectorGoal,
+    TwoVectorGoal as TwoVectorGoal,
+    AngularRateGoal as AngularRateGoal,
+    NadirGoal as NadirGoal,
+    ZenithGoal as ZenithGoal,
+    AlongTrackGoal as AlongTrackGoal,
+    CrossTrackGoal as CrossTrackGoal,
+    VelocityGoal as VelocityGoal,
+    CoordinateGoal as CoordinateGoal,
+    SunGoal as SunGoal,
+    CoordinateFMCGoal as CoordinateFMCGoal,
+)
+from GenADCS.backends.shared.orbit_factory import (
+    random_circular_orbital_state as random_circular_orbital_state,
 )
 from .helpers.input_output import ResultsFormat as ResultsFormat
 from .helpers.math import (
@@ -153,6 +223,12 @@ from .propagation import (
 from .propagation import (
     SGP4OrbitalPropagator as SGP4OrbitalPropagator,
 )
+from GenADCS.backends.shared.montecarlo import (
+    MCConfig as MCConfig,
+    MonteCarloConfig as MonteCarloConfig,
+    simulate_mc as simulate_mc,
+)
+from .simulate import MonteCarloResult as MonteCarloResult
 from .simulate import SimulationResult as SimulationResult
 from .simulate import simulate as simulate
 from .simulate_constellation import simulate_constellation as simulate_constellation
@@ -196,6 +272,8 @@ __all__ = [
     "J6",
     "NRLMSISE00",
     "NRMLSISE",
+    "SMADAtmosphere",
+    "SpaceWeather",
     "WMM",
     "ADCSSubsystem",
     "AdaptiveRK45AttitudePropagator",
@@ -210,6 +288,61 @@ __all__ = [
     "Earth",
     "Environment",
     "EphemerisModel",
+    # ADCS controllers, estimators, sensors and goals (top-level re-exports).
+    "Controller",
+    "NoController",
+    "BDot",
+    "BCross",
+    "Lovera",
+    "MagSpin",
+    "Wisniewski",
+    "AttitudeController",
+    "Feedforward",
+    "Passthrough",
+    "Feedback",
+    "MRPFeedbackLinearized",
+    "QuaternionPD",
+    "Allocator",
+    "L2Allocator",
+    "LInfinityAllocator",
+    "LPAllocator",
+    "QPAllocator",
+    "Desaturation",
+    "NoDesaturation",
+    "HoganSchaubManagement",
+    "AttitudeBatchedUKF",
+    "AttitudeEKF",
+    "AttitudeEstimator",
+    "AttitudeMEKF",
+    "AttitudeSequentialSRUKF",
+    "AttitudeSequentialUKF",
+    "AugmentedAttitudeMEKF",
+    "AugmentedAttitudeSRUKF",
+    "AugmentedAttitudeUKF",
+    "GNSS",
+    "Accelerometer",
+    "AutonomousStarTracker",
+    "CoarseSunSensor",
+    "FineEarthSensor",
+    "FineSunSensor",
+    "Gyroscope",
+    "Magnetometer",
+    "Sensor",
+    "Goal",
+    "NoGoal",
+    "QuaternionGoal",
+    "VectorGoal",
+    "TwoVectorGoal",
+    "AngularRateGoal",
+    "NadirGoal",
+    "ZenithGoal",
+    "AlongTrackGoal",
+    "CrossTrackGoal",
+    "VelocityGoal",
+    "CoordinateGoal",
+    "SunGoal",
+    "CoordinateFMCGoal",
+    "random_circular_orbital_state",
     "FixedBias",
     "FlickerNoise",
     "GaussMarkovNoise",
@@ -218,8 +351,11 @@ __all__ = [
     "JGravityModel",
     "KeplerianOrbitalPropagator",
     "LinearDrift",
+    "MCConfig",
     "MagneticFieldModel",
     "Magnetorquer",
+    "MonteCarloConfig",
+    "MonteCarloResult",
     "Modified_Rodrigues_Parameters",
     "Modified_Rodriguez_Parameters",
     "Noise",
@@ -250,4 +386,5 @@ __all__ = [
     "WheelMomentumState",
     "simulate",
     "simulate_constellation",
+    "simulate_mc",
 ]

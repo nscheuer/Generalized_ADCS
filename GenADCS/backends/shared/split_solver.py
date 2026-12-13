@@ -1,6 +1,6 @@
-"""Thruster opt-in of the split (Keplerian) solver, shared by every backend.
+"""Thruster opt-in of the split solver, shared by every backend.
 
-The split solver flies a two-body orbit. ``Solver(ignore_thruster_force=True)``
+The split solver flies a two-body or SGP4 orbit. ``Solver(ignore_thruster_force=True)``
 lets it run thrusters anyway: their torque acts on the attitude, their net
 force is not applied to the orbit. Each backend's ``simulate()`` reads the flag
 with :func:`ignore_thruster_force` and warns once with
@@ -43,8 +43,8 @@ def warn_thruster_force_ignored(satellite: Any, stacklevel: int = 3) -> None:
     thrusters = getattr(satellite.adcs, "thrusters", None) or ()
     if any(max(0.0, float(t.thrust) + float(t.bias)) > 0.0 for t in thrusters):
         warnings.warn(
-            "Solver(ignore_thruster_force=True): the split (Keplerian) solver "
-            "applies thruster torque to the attitude, but the two-body orbit "
+            "Solver(ignore_thruster_force=True): the split solver applies "
+            "thruster torque to the attitude, but its orbit (two-body or SGP4) "
             "ignores the thrusters' net force; use a CoupledSolver to apply it",
             ThrusterForceIgnoredWarning,
             stacklevel=stacklevel,

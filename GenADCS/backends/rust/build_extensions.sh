@@ -18,6 +18,7 @@ packages=(
     "state:_state"
     "helpers/math:_helpers"
     "helpers/random:_random"
+    "noise:_noise"
     "helpers/math/frames:_frames"
     "hardware/satellite_geometry:_geometry"
     "hardware/ADCS_subsystem:_subsystem"
@@ -46,6 +47,9 @@ for entry in "${packages[@]}"; do
     fi
     case "$directory" in
         bias|state|helpers/math|helpers/math/frames|helpers/random|hardware/satellite_geometry|hardware/ADCS_subsystem|hardware/OBC_subsystem|hardware/satellite|environment/atmosphere|environment/ephemeris|environment/gravity|environment/magnetic_field_model|environment/planetary_body|dynamics|config|solver|propagation/coupled_propagators|.)
+            options+=(--features python-extension)
+            ;;
+        noise)
             options+=(--features python-extension)
             ;;
     esac

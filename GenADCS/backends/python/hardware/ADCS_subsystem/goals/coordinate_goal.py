@@ -16,7 +16,8 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
     dcm_to_quaternion,
 )
 
-from .goal import Goal, validate_reference_state
+from ._orbital_kernels import _boresight_rotation
+from .goal import Goal, validate_reference_state, validate_vector
 
 # Forward-motion compensation (CoordinateFMCGoal).
 # Earth rotation rate relative to inertial space [rad/s], as in the atmosphere model.
@@ -29,7 +30,7 @@ _FMC_NEWTON_TOLERANCE_S = 1e-9
 _FMC_RATE_STEP_S = 0.25
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _coordinate_dcm(position, velocity, epoch_jd, target_ecef):
     target = ecef_to_gcrf_matrix(epoch_jd, epoch_jd) @ target_ecef
     relative = target - position
@@ -61,7 +62,7 @@ def _coordinate_dcm(position, velocity, epoch_jd, target_ecef):
     return inertial_to_body
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rotate_about_z(vector, angle):
     """Rotate ``vector`` by ``angle`` radians about +Z."""
     cos_angle = math.cos(angle)
@@ -73,6 +74,54 @@ def _rotate_about_z(vector, angle):
             vector[2],
         ]
     )
+
+
+@njit(cache=True, nogil=True)
+def _coordinate_fmc_dcm(position, velocity, epoch_jd, target_ecef, fmc_level):
+    """Point at the FMC tilt angle, using the coordinate for tilt azimuth."""
+    target = ecef_to_gcrf_matrix(epoch_jd, epoch_jd) @ target_ecef
+    radius = np.linalg.norm(position)
+    if radius == 0.0:
+        raise ValueError("coordinate FMC goal is undefined at zero position")
+    radial = position / radius
+    nadir = -radial
+
+    # The target fixes the horizontal tilt azimuth at the spacecraft. If it
+    # lies directly below, use projected ground velocity to resolve azimuth.
+    target_direction = target - position
+    azimuth = target_direction - np.dot(target_direction, radial) * radial
+    azimuth_norm = np.linalg.norm(azimuth)
+    earth_rate = np.array([0.0, 0.0, 7.2921159e-5])
+    ground_velocity = velocity - np.cross(earth_rate, position)
+    if azimuth_norm < 1e-12:
+        azimuth = ground_velocity - np.dot(ground_velocity, radial) * radial
+        azimuth_norm = np.linalg.norm(azimuth)
+    if azimuth_norm < 1e-12:
+        raise ValueError("coordinate FMC tilt azimuth is degenerate")
+    azimuth /= azimuth_norm
+
+    # FMC n sets the nadir tilt to acos(1/n), giving v*cos(theta)=v/n
+    # when the tilt azimuth follows the ground-track direction.
+    tilt = np.arccos(1.0 / fmc_level)
+    z_axis = np.cos(tilt) * nadir + np.sin(tilt) * azimuth
+
+    x_raw = ground_velocity - np.dot(ground_velocity, z_axis) * z_axis
+    x_norm = np.linalg.norm(x_raw)
+    if x_norm < 1e-12:
+        x_raw = radial - np.dot(radial, z_axis) * z_axis
+        x_norm = np.linalg.norm(x_raw)
+    if x_norm < 1e-12:
+        raise ValueError("coordinate FMC roll reference is degenerate")
+    x_axis = x_raw / x_norm
+    y_axis = np.cross(z_axis, x_axis)
+    y_axis /= np.linalg.norm(y_axis)
+    x_axis = np.cross(y_axis, z_axis)
+
+    inertial_to_body = np.empty((3, 3))
+    inertial_to_body[0, :] = x_axis
+    inertial_to_body[1, :] = y_axis
+    inertial_to_body[2, :] = z_axis
+    return inertial_to_body
 
 
 @njit(cache=True)
@@ -216,13 +265,15 @@ def _fmc_line_of_sight(
     return True, line_of_sight, cos_off_nadir, sin_elevation, offset
 
 
-@njit(cache=True)
-def _coordinate_reference(state, epoch_jd, target_ecef, mu):
+@njit(cache=True, nogil=True)
+def _coordinate_reference(state, epoch_jd, target_ecef, mu, boresight):
     """Return full frame attitude and feed-forward body rate.
 
     The body +Z axis points from the spacecraft to the target. Body +X follows
     projected velocity to resolve roll. A central difference of the complete
-    frame includes both line-of-sight motion and roll-frame motion.
+    frame includes both line-of-sight motion and roll-frame motion. A
+    boresight other than +Z rotates that frame by the minimal rotation taking
+    +Z to the boresight, as the orbit-relative goals do.
     """
     position = state[7:10]
     velocity = state[10:13]
@@ -257,10 +308,14 @@ def _coordinate_reference(state, epoch_jd, target_ecef, mu):
             0.5 * (omega_skew_body[1, 0] - omega_skew_body[0, 1]),
         ]
     )
+    if boresight[2] < 1.0 - 1e-12:
+        rot = _boresight_rotation(boresight)
+        quaternion = dcm_to_quaternion(rot @ dcm)
+        body_rate = rot @ body_rate
     return quaternion, body_rate
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _coordinate_fmc_rate(
     state, epoch_jd, target_ground, mu, fmc_level, max_off_nadir_rad, height_m
 ):
@@ -356,11 +411,17 @@ class CoordinateGoal(Goal):
     alt : float
         Altitude above the WGS84 ellipsoid in kilometers, matching the
         upstream ``Coordinate_Goal`` constructor.
+    boresight : array_like, optional
+        Body-frame axis to point at the coordinate (normalized; default
+        ``[0, 0, 1]``). The pointing frame is rotated by the minimal rotation
+        taking +Z to this axis, as in the orbit-relative goals.
     """
 
     kernel = staticmethod(_coordinate_reference)
 
-    def __init__(self, lat: float, lon: float, alt: float = 0.0) -> None:
+    def __init__(
+        self, lat: float, lon: float, alt: float = 0.0, boresight=None
+    ) -> None:
         lat, lon, alt = float(lat), float(lon), float(alt)
         if not all(map(math.isfinite, (lat, lon, alt))):
             raise ValueError("latitude, longitude, and altitude must be finite")
@@ -374,6 +435,10 @@ class CoordinateGoal(Goal):
         self.lon_deg = lon
         self.alt_km = alt
         self.target_ecef_m = self._geodetic_to_ecef(lat, lon, alt)
+        if boresight is None:
+            self._boresight = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        else:
+            self._boresight = validate_vector(boresight, "boresight")
 
     @staticmethod
     def _geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
@@ -402,7 +467,9 @@ class CoordinateGoal(Goal):
         state = validate_reference_state(state)
         if not math.isfinite(float(epoch_jd)):
             raise ValueError("epoch_jd must be finite")
-        return self.kernel(state, float(epoch_jd), self.target_ecef_m, runtime.mu)
+        return self.kernel(
+            state, float(epoch_jd), self.target_ecef_m, runtime.mu, self._boresight
+        )
 
 
 coordinategoal = CoordinateGoal

@@ -9,7 +9,7 @@ from GenADCS.backends.python.helpers.random.philox import next_draw, standard_no
 DEFAULT_SEED = np.uint64(0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gaussian_sample(
     cholesky_factor: np.ndarray, seed: int | np.integer = DEFAULT_SEED, tick: int = 0
 ) -> np.ndarray:
@@ -28,7 +28,7 @@ def gaussian_sample(
     return cholesky_factor @ standard_normals(seed, tick, 0, cholesky_factor.shape[0])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def add_gaussian_noise(
     value: np.ndarray,
     cholesky_factor: np.ndarray,
@@ -52,18 +52,46 @@ def add_gaussian_noise(
     return value + gaussian_sample(cholesky_factor, seed, tick)
 
 
-class Noise:
-    r"""Gaussian covariance noise; ``cholesky_factor`` enters compiled kernels."""
+def _broadcast_vector(value: ArrayLike, size: int, name: str) -> np.ndarray:
+    vector = np.asarray(value, dtype=np.float64).reshape(-1)
+    if vector.size == 1:
+        vector = np.full(size, vector[0])
+    if vector.shape != (size,):
+        raise ValueError(f"{name} must be a scalar or match the covariance dimension")
+    return np.ascontiguousarray(vector)
 
-    def __init__(self, covariance: ArrayLike | None = None) -> None:
+
+class Noise:
+    r"""Gaussian covariance noise; ``cholesky_factor`` enters compiled kernels.
+
+    The applied perturbation is :math:`n = \mathrm{clip}(\mu + L z,\ n_{\min},
+    n_{\max})` with :math:`z \sim \mathcal{N}(0, I)`, so ``apply`` returns
+    ``value + n``. ``mean`` (:math:`\mu`) and ``bounds`` default to a zero
+    mean and no clipping. The bounds clip the noise sample, not the output.
+    """
+
+    def __init__(
+        self,
+        covariance: ArrayLike | None = None,
+        mean: ArrayLike | None = None,
+        bounds: tuple[ArrayLike, ArrayLike] | None = None,
+    ) -> None:
         r"""Initialize covariance noise model.
 
         :param covariance: Square positive-definite covariance matrix, or ``None`` for an unconfigured base model.
         :type covariance: ArrayLike | None
-        :raises ValueError: If ``covariance`` is not a square 2D matrix.
+        :param mean: Constant noise offset, a scalar or one value per axis; ``None`` for zero mean.
+        :type mean: ArrayLike | None
+        :param bounds: ``(lower, upper)`` limits on the noise sample, each a scalar or one value per axis (``±inf`` allowed); ``None`` for no clipping.
+        :type bounds: tuple[ArrayLike, ArrayLike] | None
+        :raises ValueError: If ``covariance`` is not a square 2D matrix, or ``mean``/``bounds`` are invalid.
 
         """
+        self.mean = None
+        self.bounds = None
         if covariance is None:
+            if mean is not None or bounds is not None:
+                raise ValueError("mean and bounds require a covariance")
             self.covariance = None
             self.cholesky_factor = None
             return
@@ -72,6 +100,31 @@ class Noise:
             raise ValueError("covariance must be a square matrix")
         self.cholesky_factor = np.linalg.cholesky(covariance)
         self.covariance = covariance
+        size = covariance.shape[0]
+        if mean is not None:
+            mean = _broadcast_vector(mean, size, "mean")
+            if not np.all(np.isfinite(mean)):
+                raise ValueError("mean must be finite")
+            self.mean = mean
+        if bounds is not None:
+            if len(bounds) != 2:
+                raise ValueError("bounds must be a (lower, upper) pair")
+            lower = _broadcast_vector(bounds[0], size, "lower bound")
+            upper = _broadcast_vector(bounds[1], size, "upper bound")
+            if np.any(np.isnan(lower)) or np.any(np.isnan(upper)):
+                raise ValueError("bounds must not be NaN")
+            if np.any(lower > upper):
+                raise ValueError("each lower bound must be <= the upper bound")
+            self.bounds = (lower, upper)
+
+    def _shape(self, sample: np.ndarray) -> np.ndarray:
+        mean = getattr(self, "mean", None)
+        if mean is not None:
+            sample = mean + sample
+        bounds = getattr(self, "bounds", None)
+        if bounds is not None:
+            sample = np.clip(sample, bounds[0], bounds[1])
+        return sample
 
     def apply(
         self,
@@ -87,7 +140,7 @@ class Noise:
         :type dt: float
         :param rng: Optional NumPy random generator; if ``None``, uses internal Philox draw.
         :type rng: numpy.random.Generator | None
-        :return: Noisy vector.
+        :return: Noisy vector ``value + clip(mean + L z, lower, upper)``.
         :rtype: numpy.ndarray
         :raises NotImplementedError: If no covariance is configured.
         :raises ValueError: If ``value`` length does not match covariance dimension.
@@ -102,5 +155,5 @@ class Noise:
         if value.shape != (factor.shape[0],):
             raise ValueError("value length must match noise covariance")
         if rng is not None:
-            return value + factor @ rng.standard_normal(value.size)
-        return value + factor @ next_draw(self, value.size)
+            return value + self._shape(factor @ rng.standard_normal(value.size))
+        return value + self._shape(factor @ next_draw(self, value.size))

@@ -10,8 +10,11 @@ from typing import NamedTuple, cast
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
+
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
+from .estimator.attitude_estimator.base import AttitudeEstimator
 from .goals._orbital_kernels import _reference as _orbital_goal_ref
 from .goals.coordinate_goal import _coordinate_fmc_rate, _coordinate_reference
 from .goals.vector_goal import _vector_boresight_reference
@@ -106,10 +109,12 @@ class GoalTable:
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
             p[0:3] = goal.target_ecef_m
+            p[3:6] = goal._boresight
             label = f"CoordinateGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f})"
         elif isinstance(goal, QuaternionGoal):
             kind = GOAL_QUATERNION
             p[0:4] = goal.quaternion
+            p[4:7] = goal.rate
             label = "QuaternionGoal"
         elif isinstance(goal, AngularRateGoal):
             kind = GOAL_ANGULAR_RATE
@@ -252,7 +257,7 @@ def compile_thruster_mask(
     return mask
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def apply_hw_mask(mask: np.ndarray, enabled: np.ndarray) -> None:
     """Apply an ``int8`` tri-state mask (``-1`` unchanged, ``0`` off, ``1`` on) in-place."""
     for i in range(enabled.size):
@@ -270,6 +275,8 @@ class ADCSMode:
     name: str
     goal: Goal = field(default_factory=NoGoal)
     controller: Controller | str = field(default_factory=NoController)
+    estimator: object = field(default=None)
+    reset_estimator: bool = False
     sensors: dict[object, bool] = field(default_factory=dict)
     actuators: dict[object, bool] = field(default_factory=dict)
 
@@ -317,6 +324,8 @@ class ADCSSMRuntime(NamedTuple):
     initial_mode: int
     mode_default_goal: np.ndarray
     mode_default_controller: np.ndarray
+    mode_default_estimator: np.ndarray
+    mode_reset_estimator: np.ndarray
     mode_sensor_mask: np.ndarray
     mode_rw_mask: np.ndarray
     mode_mtq_mask: np.ndarray
@@ -341,6 +350,8 @@ def prepare_adcs_sm(
     reaction_wheels: Sequence[object] = (),
     magnetorquers: Sequence[object] = (),
     thrusters: Sequence[object] = (),
+    estimator_table: object | None = None,
+    estimator_inherit: int = 0,
 ) -> ADCSSMRuntime:
     """Flatten ``ADCSStateMachine`` into Numba arrays."""
     if goal_table is None:
@@ -358,6 +369,8 @@ def prepare_adcs_sm(
             initial_mode=0,
             mode_default_goal=np.zeros(1, dtype=np.int64),
             mode_default_controller=np.zeros(1, dtype=np.int64),
+            mode_default_estimator=np.zeros(1, dtype=np.int64),
+            mode_reset_estimator=np.zeros(1, dtype=np.bool_),
             mode_sensor_mask=np.full((1, n_sensors), -1, dtype=np.int8),
             mode_rw_mask=np.full((1, n_rw), -1, dtype=np.int8),
             mode_mtq_mask=np.full((1, n_mtq), -1, dtype=np.int8),
@@ -376,6 +389,8 @@ def prepare_adcs_sm(
     n_modes = len(adcs_sm.modes)
     mode_default_goal = np.empty(n_modes, dtype=np.int64)
     mode_default_controller = np.zeros(n_modes, dtype=np.int64)
+    mode_default_estimator = np.full(n_modes, estimator_inherit, dtype=np.int64)
+    mode_reset_estimator = np.zeros(n_modes, dtype=np.bool_)
     mode_sensor_mask = np.full((n_modes, n_sensors), -1, dtype=np.int8)
     mode_rw_mask = np.full((n_modes, n_rw), -1, dtype=np.int8)
     mode_mtq_mask = np.full((n_modes, n_mtq), -1, dtype=np.int8)
@@ -389,6 +404,19 @@ def prepare_adcs_sm(
                 f"ADCSMode {m.name!r} controller must be a Controller instance, "
                 f"got {type(m.controller).__name__}"
             )
+        if m.estimator is not None:
+            if estimator_table is None:
+                raise ValueError(
+                    f"ADCSMode {m.name!r} selects an estimator but no estimator "
+                    "table was provided"
+                )
+            if not isinstance(m.estimator, AttitudeEstimator):
+                raise TypeError(
+                    f"ADCSMode {m.name!r} estimator must be an AttitudeEstimator "
+                    f"instance, got {type(m.estimator).__name__}"
+                )
+            mode_default_estimator[idx] = estimator_table.register(m.estimator)
+        mode_reset_estimator[idx] = bool(m.reset_estimator)
         if m.sensors:
             mode_sensor_mask[idx] = compile_sensor_mask(m.sensors, sensors)
         if m.actuators:
@@ -421,6 +449,8 @@ def prepare_adcs_sm(
         initial_mode=mode_to_id[adcs_sm.initial],
         mode_default_goal=mode_default_goal,
         mode_default_controller=mode_default_controller,
+        mode_default_estimator=mode_default_estimator,
+        mode_reset_estimator=mode_reset_estimator,
         mode_sensor_mask=mode_sensor_mask,
         mode_rw_mask=mode_rw_mask,
         mode_mtq_mask=mode_mtq_mask,
@@ -444,7 +474,7 @@ def init_adcs_work(runtime: ADCSSMRuntime) -> np.ndarray:
     return work
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_adcs_sm(
     elapsed_s: float,
     adcs_sm: ADCSSMRuntime,
@@ -465,7 +495,7 @@ def step_adcs_sm(
 
     # 2. Apply standalone ADCS timeline events if due.
     tl_idx = work[2]
-    while elapsed_s >= adcs_sm.tl_times[tl_idx]:
+    while time_reached(elapsed_s, adcs_sm.tl_times[tl_idx]):
         next_m = adcs_sm.tl_modes[tl_idx]
         next_g = adcs_sm.tl_goals[tl_idx]
         if next_m >= 0:
@@ -479,7 +509,7 @@ def step_adcs_sm(
     return mode, goal
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def evaluate_goal(
     goal_idx: int,
     goal_kinds: np.ndarray,
@@ -507,7 +537,11 @@ def evaluate_goal(
         )
     if kind == GOAL_COORDINATE:
         return _coordinate_reference(
-            state, epoch_jd, goal_params[goal_idx, :3], runtime.mu
+            state,
+            epoch_jd,
+            goal_params[goal_idx, :3],
+            runtime.mu,
+            goal_params[goal_idx, 3:6],
         )
     if kind == GOAL_COORDINATE_FMC:
         return _coordinate_fmc_rate(
@@ -520,7 +554,7 @@ def evaluate_goal(
             goal_params[goal_idx, 5],
         )
     if kind == GOAL_QUATERNION:
-        return goal_params[goal_idx, :4].copy(), nan_w
+        return goal_params[goal_idx, :4].copy(), goal_params[goal_idx, 4:7].copy()
     if kind == GOAL_ANGULAR_RATE:
         return nan_q, goal_params[goal_idx, :3].copy()
     if kind == GOAL_VECTOR:
