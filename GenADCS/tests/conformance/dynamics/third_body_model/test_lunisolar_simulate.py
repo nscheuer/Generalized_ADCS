@@ -15,19 +15,18 @@ native dynamics; the trajectory does.
 """
 
 import math
-from functools import lru_cache
-from pathlib import Path
+from functools import cache
 
 import numpy as np
 import pytest
 from scipy.integrate import solve_ivp
 
 from GenADCS import (
+    DE421,
     AttitudeState,
     CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Environment,
     OrbitalState,
@@ -122,7 +121,7 @@ def _initial(orbit: str) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
-@lru_cache(maxsize=None)
+@cache
 def _reference(orbit: str, gm: tuple[float, float] | None) -> np.ndarray:
     """Positions at the table times from scipy; ``gm=None`` is two-body only."""
 
@@ -146,7 +145,7 @@ def _reference(orbit: str, gm: tuple[float, float] | None) -> np.ndarray:
     return solution.y[:3].T
 
 
-@lru_cache(maxsize=None)
+@cache
 def _simulated(orbit: str, solver: str, backend: str, lunisolar: bool) -> dict[str, np.ndarray]:
     environment = Environment(ephemeris=DE421())
     geometry = SatelliteGeometry(mass=MASS_KG, inertia=np.diag((0.13, 0.10, 0.05)))
