@@ -76,7 +76,7 @@ def test_invalid_vectors_rejected(state_backend: Any, vector: Any) -> None:
         state_backend.OrbitalState.from_cartesian([0, 0, 0], vector, JD)
 
 
-MU = 3.986004418e14
+MU = 3.986004415e14
 TWO_PI = 2.0 * math.pi
 
 

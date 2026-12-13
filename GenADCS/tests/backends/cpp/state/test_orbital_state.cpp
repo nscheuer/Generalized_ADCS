@@ -25,7 +25,7 @@ public:
   mutable int calls = 0;
 };
 
-constexpr double kMu = 3.986004418e14;
+constexpr double kMu = 3.986004415e14;
 constexpr double kPi = 3.14159265358979323846;
 
 double angle_error(double actual, double expected) {

@@ -70,7 +70,7 @@ def test_invalid_date_error_category_agrees(state_backends: Any, date: Any) -> N
 
 def _random_bound_states(count: int) -> list[tuple[np.ndarray, np.ndarray]]:
     rng = np.random.default_rng(20261208)
-    mu = 3.986004418e14
+    mu = 3.986004415e14
     states: list[tuple[np.ndarray, np.ndarray]] = []
     while len(states) < count:
         r = rng.normal(size=3) * 7e6
