@@ -22,6 +22,12 @@ The Python backend runs in a process pool (the GIL otherwise caps Numba
 scaling); the C++ and Rust backends release the GIL, so they use worker threads
 to avoid per-task pickling.
 
+Each call keeps its own backend, environment, solver and output settings, even
+when calls overlap in different threads. Keep the supplied objects unchanged
+until the call returns. Native cancellation still uses a process-wide flag.
+If you need to interrupt one native ensemble independently, run it in a
+separate process.
+
 Fields accept either a sampler callable ``fn(rng) -> value`` (drawn once per
 run) or a fixed value reused for every run. Short aliases ``q`` (``attitude``),
 ``w`` (``rate``), and ``h`` (``wheel_momentum``) are supported.
