@@ -15,6 +15,51 @@ from GenADCS.backends.python.propagation.coupled_propagators.coupled_dop853_prop
 from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
 
 
+def test_dop853_embedded_error_and_endpoint_derivative() -> None:
+    """Reproduce the native tests' reference value with SciPy's own tableau."""
+    from scipy.integrate import DOP853
+
+    from GenADCS.backends.python.propagation.coupled_propagators.coupled_dop853_propagator import (
+        _dop853_attempt,
+        _prepare,
+    )
+
+    mu = 3.986004418e14
+    h, rtol = 12.0, 1e-9
+    atol = np.full(13, 1e-12)
+    y = np.array([1.0, 0, 0, 0, 0, 0, 0.1, 7e6, 0, 0, 0, 7500, 0])
+
+    def rhs(_time, state):
+        # Constant spin about z and two-body translation. The quaternion
+        # representing the rotation at each stage must have unit norm.
+        q = state[:4] / np.linalg.norm(state[:4])
+        pos = state[7:10]
+        return np.r_[
+            0.05 * q[3], 0.0, 0.0, -0.05 * q[0], np.zeros(3),
+            state[10:13], -mu * pos / np.linalg.norm(pos) ** 3,
+        ]
+
+    reference = DOP853(rhs, 0.0, y, h, first_step=h, rtol=rtol, atol=atol)
+    reference.step()
+    assert reference.t == h
+    projected = reference.y.copy()
+    projected[:4] /= np.linalg.norm(projected[:4])
+    scale = atol + rtol * np.maximum(abs(y), abs(projected))
+    # SciPy retains the stage derivatives of the accepted trial in K.
+    expected = reference._estimate_error_norm(reference.K, h, scale)
+    assert expected == pytest.approx(0.0641769507, abs=1e-8)
+
+    runtime = _prepare(
+        Satellite(SatelliteGeometry(10.0, np.eye(3))), Environment(), DynamicsConfig()
+    )._replace(mu=mu)
+    candidate, next_f, error = _dop853_attempt(
+        y, rhs(0.0, y), 2451545.0, h, runtime, rtol, atol
+    )
+    np.testing.assert_allclose(candidate, projected, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(next_f, rhs(h, projected), rtol=1e-12, atol=1e-12)
+    assert error == pytest.approx(expected, abs=1e-8)
+
+
 def test_coupled_dop853_step_and_integrate_short_horizon() -> None:
     environment = Environment()
     mu = environment.planetary_body.gravitational_parameter

@@ -74,6 +74,15 @@ int main() {
     throw std::runtime_error("coupled DOP853 attempt mismatch");
   }
 
+  // The SciPy reference in test_dop853_embedded_error_and_endpoint_derivative
+  // gives 0.0641769507 for 12 s. A fifth-order RMS alone would give 32.18.
+  const auto [trial, slope, error] =
+      dop853_attempt(state, deriv, 2451545.0, 12.0, runtime, 1e-9, atol);
+  if (!std::isfinite(error) || std::abs(error - 0.0641769507) > 1e-8 ||
+      !slope.allFinite() || std::abs(slope[3] + 0.05 * trial[0]) > 1e-12 ||
+      std::abs(slope[7] - trial[10]) > 1e-12)
+    throw std::runtime_error("DOP853 error norm or endpoint derivative mismatch");
+
   const auto trajectory = integrate_dop853(
       state, 2451545.0, 0.5, 1.0, runtime, 1e-9, atol, 10.0, 1e-6, {}, 500);
   check_finite_trajectory(trajectory, state.size());
