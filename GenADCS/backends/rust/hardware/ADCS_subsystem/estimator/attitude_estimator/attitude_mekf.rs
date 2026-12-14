@@ -362,7 +362,9 @@ fn inverse3(a: Mat3) -> Option<Mat3> {
     let d = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
         - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
         + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if d.abs() < 1e-30 {
+    // A NaN or infinite determinant must not pass for invertible: the caller
+    // then skips the measurement, as the Python and C++ backends do.
+    if !d.is_finite() || d.abs() < 1e-30 {
         return None;
     }
     Some(
