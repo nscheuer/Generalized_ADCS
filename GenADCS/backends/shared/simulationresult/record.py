@@ -230,6 +230,8 @@ def record_samples(
         radius = float(body.reference_radius)
         output = {name: [] for name in diagnostics}
         sun_fields = _SUN_FIELDS
+        record_density = "atmospheric_density" in diagnostics
+        record_velocity = "relative_atmospheric_velocity" in diagnostics
         zonal_fields = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force")
         force_fields = {"gravity_force", *zonal_fields, "lunisolar_force", "aerodynamic_force", "solar_radiation_force", "body_fixed_force", "total_force"}
         torque_fields = {"gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
@@ -287,11 +289,13 @@ def record_samples(
                 values["relative_sun_vector"] = sun - pos
                 if "eclipse_state" in diagnostics:
                     values["eclipse_state"] = [eclipse_state(pos, sun, radius, SUN_RADIUS_M)[0]]
-            if diagnostics & _ATMOSPHERE_FIELDS:
+            if record_density or record_velocity:
                 if environment.atmosphere is None:
                     raise ValueError("atmospheric diagnostics require an atmosphere")
-                values["atmospheric_density"] = [environment.atmosphere.density(pos, jd)]
-                values["relative_atmospheric_velocity"] = vel - co_rotating_atmosphere_velocity(pos, jd)
+                if record_density:
+                    values["atmospheric_density"] = [environment.atmosphere.density(pos, jd)]
+                if record_velocity:
+                    values["relative_atmospheric_velocity"] = vel - co_rotating_atmosphere_velocity(pos, jd)
             if "magnetic_field" in diagnostics:
                 if environment.magnetic_field is None:
                     raise ValueError("magnetic_field requires an environment magnetic model")
