@@ -19,6 +19,7 @@ from GenADCS.backends.shared.validation import validate_simulation_config
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
+from .propagation._sensor_history import history_rows, history_stride
 from .propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
@@ -81,6 +82,7 @@ def _integrate_constellation_chunk(
     count: int,
     record_every: int,
     sensor_everys: np.ndarray,
+    history_everys: np.ndarray,
     sensor_configs,
     cleans,
     readings,
@@ -170,6 +172,7 @@ def _integrate_constellation_chunk(
                 cmd_dipole_logs[i],
                 sensor_errorss[i],
                 orbit_rts[i],
+                int(history_everys[i]),
             )
             ys[i][:] = y_next
 
@@ -307,6 +310,7 @@ def simulate_constellation(
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []
     sensor_everys = np.zeros(n_sats, dtype=np.int64)
+    history_everys = np.ones(n_sats, dtype=np.int64)
     sensor_configs, cleans, readings = [], [], []
     seeds = np.zeros(n_sats, dtype=np.uint64)
     est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
@@ -346,7 +350,8 @@ def simulate_constellation(
             sat.adcs.sensors if s_every else [], dt * s_every, environment
         )
         width = max(1, int(np.sum(s_cfg[-2])))
-        s_rows = full_steps // s_every + 1 if s_every else 1
+        history_everys[i] = history_stride(s_every, record_every)
+        s_rows = history_rows(full_steps, s_every, history_everys[i])
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
         sat_seed = validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
@@ -542,7 +547,7 @@ def simulate_constellation(
         tuple(ys), epoch_jd, dt, full_steps, remainder, tuple(runtimes), tuple(outputs),
     )
     tail_args = (
-        record_every, sensor_everys, tuple(sensor_configs), tuple(cleans), tuple(readings),
+        record_every, sensor_everys, history_everys, tuple(sensor_configs), tuple(cleans), tuple(readings),
         seeds, tuple(est_rts), est_inherits, tuple(est_works),
         tuple(lives), cov_starts, tuple(estimates_all), estimator_flags,
         tuple(ctrl_rts), tuple(adcs_sm_runtimes), tuple(obc_runtimes),
@@ -578,6 +583,7 @@ def simulate_constellation(
     for i, (sat, dyn) in enumerate(zip(sat_list, dyn_list)):
         s_every = int(sensor_everys[i])
         ticks = sensor_ticks(times_out, dt, s_every)
+        ticks //= history_everys[i]
         sensor_rows = _record_sensors(
             resultsformat,
             sensor_configs[i],

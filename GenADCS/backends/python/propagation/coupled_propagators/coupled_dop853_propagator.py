@@ -45,6 +45,11 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     orbit_tick,
     prepare_orbit_runtime,
 )
+from GenADCS.backends.python.propagation._sensor_history import (
+    history_rows,
+    history_stride,
+    prepare_history_row,
+)
 from GenADCS.backends.python.state import State
 
 from ._coupled_dynamics import (
@@ -225,6 +230,8 @@ def _integrate_adaptive_chunk(
     sensor_errors: SensorErrors | None = None,
     sample_idx: int = 0,
     orbit_rt: OrbitRuntime | None = None,
+    history_every: int = 1,
+    output_every: int = 1,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -354,7 +361,8 @@ def _integrate_adaptive_chunk(
                 t = t + step
             y = candidate
             f = next_f
-            save = sample_interval == 0.0 or hit_sample
+            at_stop = sample_interval == 0.0 or hit_sample
+            save = at_stop and (sample_idx * sample_every) % output_every == 0
             if save and count == capacity:
                 new_capacity = capacity * 2
                 new_times = np.empty(new_capacity, dtype=np.float64)
@@ -380,7 +388,7 @@ def _integrate_adaptive_chunk(
                     new_cd[:count, :] = cmd_dipole_log[:count, :]
                     cmd_dipole_log = new_cd
                 capacity = new_capacity
-            if save:
+            if at_stop:
                 sensor_index = 0
                 on_ctrl = False
                 goal_y = y
@@ -401,7 +409,8 @@ def _integrate_adaptive_chunk(
                     else:
                         sensor_index = int(np.round(t / sensor_interval))
                         on_ctrl = abs(t - sensor_index * sensor_interval) <= GRID_RTOL * abs(t)
-                    on_ctrl = on_ctrl and sensor_index < clean.shape[0]
+                    if history_every == 1:
+                        on_ctrl = on_ctrl and sensor_index < clean.shape[0]
                 obc_interval = dt_base * obc_every
                 on_obc = completed >= 0 and obc_every > 0 and completed % obc_every == 0
                 on_adcs_sm = (
@@ -452,13 +461,16 @@ def _integrate_adaptive_chunk(
                     )
                 if on_ctrl:
                     assert sensor_config is not None and estimates is not None
+                    row = prepare_history_row(
+                        sensor_index, history_every, clean, reading, estimates
+                    )
                     sample_sensors(
                         y,
                         jd_now,
                         p,
                         sensor_config,
-                        clean[sensor_index],
-                        reading[sensor_index],
+                        clean[row],
+                        reading[row],
                         seed,
                         sensor_index,
                         sensor_errors,
@@ -468,9 +480,9 @@ def _integrate_adaptive_chunk(
                         y,
                         jd_now,
                         sensor_interval,
-                        reading[sensor_index],
+                        reading[row],
                         sensor_config,
-                        estimates[sensor_index],
+                        estimates[row],
                     )
                     goal_y = goal_state(y, orbit)
                     has_mode = (
@@ -501,13 +513,14 @@ def _integrate_adaptive_chunk(
                         sensor_interval,
                         p,
                         sensor_config,
-                        reading[sensor_index],
+                        reading[row],
                         estimator_flags,
                         estimates,
                         sensor_index,
                         cov_start,
                         orbit[0:3],
                         orbit_record_width(orbit_rt),
+                        history_every,
                     )
                     if ctrl_rt.enabled:
                         (
@@ -524,7 +537,7 @@ def _integrate_adaptive_chunk(
                             True,
                             p,
                             sensor_config,
-                            reading[sensor_index],
+                            reading[row],
                             kind,
                             live.q,
                             live.w,
@@ -547,30 +560,31 @@ def _integrate_adaptive_chunk(
                         last_ref_torque[:] = ref_t
                 if (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled)) and t < tf:
                     f = _derivative(y, jd_now, p)
-                record_control_row(
-                    count,
-                    y,
-                    initial_jd + t / SECONDS_PER_DAY,
-                    p,
-                    adcs_sm_runtime,
-                    obc_every,
-                    adcs_sm_every,
-                    int(sm_scalars[1]),
-                    int(sm_scalars[2]),
-                    int(sm_scalars[3]),
-                    ctrl_log_flags,
-                    sm_trace,
-                    ctrl_log,
-                    cmd_wheel_log,
-                    cmd_dipole_log,
-                    last_ff_torque,
-                    last_ff_q,
-                    last_ff_w,
-                    last_ref_torque,
-                )
-                times[count] = t
-                states[count, :] = y
-                count += 1
+                if save:
+                    record_control_row(
+                        count,
+                        y,
+                        initial_jd + t / SECONDS_PER_DAY,
+                        p,
+                        adcs_sm_runtime,
+                        obc_every,
+                        adcs_sm_every,
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        ctrl_log_flags,
+                        sm_trace,
+                        ctrl_log,
+                        cmd_wheel_log,
+                        cmd_dipole_log,
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                    )
+                    times[count] = t
+                    states[count, :] = y
+                    count += 1
                 if sample_interval > 0.0:
                     sample_idx += 1
                     next_sample = (
@@ -681,6 +695,7 @@ class CoupledDOP853Propagator:
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
+        output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
@@ -704,11 +719,8 @@ class CoupledDOP853Propagator:
             satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every, environment
         )
         width = max(1, int(np.sum(sensor_config[-2])))
-        sensor_rows = (
-            split_duration(tf, self.dt)[0] // sensor_every + 1
-            if sensor_every
-            else 1
-        )
+        history_every = history_stride(sensor_every, output_every)
+        sensor_rows = history_rows(split_duration(tf, self.dt)[0], sensor_every, history_every)
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
         wheel_torque_limits = np.asarray(
@@ -1012,6 +1024,8 @@ class CoupledDOP853Propagator:
                     sensor_errors,
                     0,
                     orbit_rt,
+                    history_every,
+                    output_every,
                 )
                 bar.update(1)
             time_parts = [np.array([0.0])]
@@ -1094,17 +1108,21 @@ class CoupledDOP853Propagator:
                         sensor_errors,
                         sample_idx,
                         orbit_rt,
+                        history_every,
+                        output_every,
                     )
-                    time_parts.append(times[1:])
-                    state_parts.append(states[1:, :])
-                    if has_sm:
-                        sm_parts.append(sm_chunk[1:, :])
-                    if ctrl_log_flags & 31:
-                        ctrl_parts.append(ctrl_chunk[1:, :])
-                    if ctrl_log_flags & 32:
-                        wheel_parts.append(wheel_chunk[1:, :])
-                    if ctrl_log_flags & 64:
-                        dipole_parts.append(dipole_chunk[1:, :])
+                    # Do not retain the backing capacity of sparse progress chunks.
+                    if times.size > 1:
+                        time_parts.append(times[1:].copy())
+                        state_parts.append(states[1:, :].copy())
+                        if has_sm:
+                            sm_parts.append(sm_chunk[1:, :].copy())
+                        if ctrl_log_flags & 31:
+                            ctrl_parts.append(ctrl_chunk[1:, :].copy())
+                        if ctrl_log_flags & 32:
+                            wheel_parts.append(wheel_chunk[1:, :].copy())
+                        if ctrl_log_flags & 64:
+                            dipole_parts.append(dipole_chunk[1:, :].copy())
                     t = new_t
                     current_main_steps = min(
                         main_step_count, split_duration(t, self.dt)[0]
@@ -1202,6 +1220,8 @@ class CoupledDOP853Propagator:
             sensor_errors,
             0,
             orbit_rt,
+            history_every,
+            output_every,
         )
         if has_sm:
             sm_trace[0] = init_sm_trace[0]
