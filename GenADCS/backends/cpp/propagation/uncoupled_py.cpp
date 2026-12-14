@@ -950,13 +950,7 @@ orbit_option(const py::object &adcs) {
 } // namespace
 
 void bind_uncoupled(py::module_ &module) {
-  auto check_interrupted = [] {
-    if (omni::propagation::interrupted()) {
-      py::gil_scoped_acquire acquire;
-      PyErr_SetString(PyExc_KeyboardInterrupt, "simulation interrupted");
-      throw py::error_already_set();
-    }
-  };
+  const auto check_interrupted = omni::propagation::python_signal_check();
   module.def("set_interrupted", &omni::propagation::set_interrupted,
              py::arg("value"));
   module.def("simulate_uncoupled",

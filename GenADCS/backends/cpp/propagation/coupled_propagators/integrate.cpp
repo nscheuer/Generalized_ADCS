@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace omni::propagation {
@@ -16,6 +17,23 @@ std::atomic<bool> g_interrupted{false};
 } // namespace
 void set_interrupted(bool value) { g_interrupted.store(value); }
 bool interrupted() { return g_interrupted.load(); }
+void check_integration_state(const Vector &y, double radius,
+                             double elapsed_s) {
+  for (Eigen::Index k = 0; k < y.size(); ++k) {
+    if (!std::isfinite(y[k])) {
+      throw std::invalid_argument(
+          "non-finite state: the integration diverged (state component " +
+          std::to_string(k) + " is NaN or infinite at t = " +
+          std::to_string(elapsed_s) + " s)");
+    }
+  }
+  if (y.size() >= 10 &&
+      y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius) {
+    throw std::invalid_argument(
+        "orbit is inside the central body: the position magnitude is below "
+        "the body radius (t = " + std::to_string(elapsed_s) + " s)");
+  }
+}
 static Trajectory output(const std::vector<double> &times,
                          const std::vector<Vector> &states) {
   return {times, states};
@@ -34,6 +52,7 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
     throw std::invalid_argument("tf must be finite and nonnegative seconds");
   }
   project(y, p);
+  check_integration_state(y, p.radius, 0.0);
   std::vector<double> times{0.};
   std::vector<Vector> states{y};
   if (observe) observe(0.0, y, true, 0);
@@ -42,6 +61,7 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
     double elapsed = i * dt, h = i == full ? remainder : dt;
     refresh_body_disturbances(p, i);
     y = rk4_step(y, jd + elapsed / 86400., h, p);
+    check_integration_state(y, p.radius, std::min((i + 1) * dt, tf));
     const bool recorded = (i + 1) % record_every == 0 || i + 1 == full + (remainder > 0);
     if (observe)
       observe(std::min((i + 1) * dt, tf), y, recorded,
@@ -71,6 +91,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
     throw std::invalid_argument("tf must be finite and nonnegative seconds");
   }
   project(y, p);
+  check_integration_state(y, p.radius, 0.0);
   const auto main_total = step_count(tf, dt);
   if (atol.size() == 1) {
     atol = Vector::Constant(y.size(), atol[0]);
@@ -98,7 +119,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   Vector f = derivative(y, jd, p);
   std::size_t trials = 0;
   while (t < tf) {
-    if (++trials > 10000000) {
+    if (++trials > kMaxDop853Trials) {
       throw std::invalid_argument("DOP853 exceeded maximum trials");
     }
     double remaining = tf - t, step = std::min({h, max_step, remaining});
@@ -145,6 +166,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
         t += step;
       y = candidate;
       f = next_f;
+      check_integration_state(y, p.radius, t);
       const bool recorded = interval == 0 || hit_sample;
       // Stop sample_idx ends whole step sample_idx * record_every; t / dt is
       // that count only to within an ulp, which exceeds 1e-9 past 2^23 steps.

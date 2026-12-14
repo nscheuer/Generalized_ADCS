@@ -83,7 +83,9 @@ from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propa
 )
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
+    SIGNAL_CHUNK_STEPS,
     RuntimeParameters,
+    check_integration_state,
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
@@ -530,6 +532,7 @@ def _simulate_uncoupled_loop(
             )
         y[7:10] = position
         y[10:13] = velocity
+        check_integration_state(y, runtime.radius)
         if reference_mode >= 0:
             set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
         completed = row + 1
@@ -983,6 +986,7 @@ def simulate_uncoupled(
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
     y = pack_state(state, runtime.wheel_commands.size)
+    check_integration_state(y, runtime.radius)
     sgp4_residual_s = 0.0
     if sgp4_record is None:
         require_two_body_orbit(runtime, ignore_thruster_force)
@@ -1283,8 +1287,9 @@ def simulate_uncoupled(
                 bar.update(count)
     else:
         _init_step0()
-        if total_steps:
-            _run_chunk(0, total_steps)
+        # Short chunks let Ctrl-C raise KeyboardInterrupt between them.
+        for start in range(0, total_steps, SIGNAL_CHUNK_STEPS):
+            y = _run_chunk(start, min(SIGNAL_CHUNK_STEPS, total_steps - start))
     if ctrl_log_flags > 0:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
