@@ -293,7 +293,8 @@ def test_sampler_packs_star_gates_per_tracker() -> None:
         _gated(min_stars=1, moon_exclusion_half_angle=0.3),
     ]
     errors = prepare_sensor_errors(trackers, 1.0)
-    gate, rows, directions = errors[8], errors[9], errors[10]
+    # Index 8 is the coarse Sun sensor earthshine pair; the star gates follow.
+    gate, rows, directions = errors[9], errors[10], errors[11]
     np.testing.assert_array_equal(
         gate, [[2, 0.1, 0.0], [0, np.deg2rad(10.0), 0.0], [1, np.deg2rad(10.0), 0.3]]
     )
