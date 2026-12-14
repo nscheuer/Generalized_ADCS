@@ -22,7 +22,6 @@ def _to_py_goal(goal):
         "AlongTrackGoal",
         "CrossTrackGoal",
         "VelocityGoal",
-        "SunGoal",
         "BFieldGoal",
         "AntiBFieldGoal",
         "PerpBFieldGoal",
@@ -30,6 +29,12 @@ def _to_py_goal(goal):
         return getattr(py_goals, name)(
             boresight=getattr(goal, "_boresight", None),
             constrain_roll=getattr(goal, "constrain_roll", False),
+        )
+    if name == "SunGoal":
+        return py_goals.SunGoal(
+            boresight=getattr(goal, "_boresight", None),
+            constrain_roll=getattr(goal, "constrain_roll", False),
+            roll_reference=getattr(goal, "roll_reference", "along_track"),
         )
     if name == "NoGoal":
         return py_goals.NoGoal()

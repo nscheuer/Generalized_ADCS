@@ -26,7 +26,7 @@ Roll follows the `constrain_roll` flag of the orbit goals. With
 from the current attitude that puts the boresight on the pointing direction
 $\hat{\mathbf{z}}$, and the reference rate is
 $\hat{\mathbf{z}}\times\dot{\hat{\mathbf{z}}}$ in body axes. With
-`constrain_roll=True` the `SunGoal` rule fixes roll: body +X lies along the
+`constrain_roll=True` the default constrained `SunGoal` rule fixes roll: body +X lies along the
 along-track direction projected normal to the pointing axis, or along the
 radial direction when the two are parallel, and the reference rate is the
 exact body rate of this frame. In both cases
@@ -43,6 +43,29 @@ here the rate is the turn rate of the pointing direction, because a zero rate
 makes the controller lag a target that turns at about twice the orbital rate.
 `constrain_roll=True` is new. The boresight is a body vector rather than a
 named boresight.
+
+## Choosing a Sun roll reference
+
+`SunGoal()` points the boresight toward the Sun by the shortest rotation
+and leaves roll free. To fix roll, choose a secondary direction that stays
+well separated from the Sun line over the planned orbit.
+
+- `SunGoal(constrain_roll=True)` projects the along-track direction
+  (`roll_reference="along_track"`). At low solar beta angles the Sun lies
+  near the orbital plane and can pass close to this direction or its opposite.
+- `SunGoal(constrain_roll=True, roll_reference="orbit_normal")` projects
+  the unit vector along $\mathbf r\times\mathbf v$. It stays well defined
+  at low beta, including when the Sun crosses the along-track direction.
+  It can become singular near $|\beta| = 90^\circ$ when the Sun lies along
+  the orbit normal or its opposite. This option requires constrained roll.
+
+For the default boresight, body +Z points toward the Sun and +X follows
+the projected unit direction. The reference rate includes the derivative
+of that projection under two-body motion. Either choice can demand rapid
+roll near alignment. Below a projected length of $10^{-10}$ the goal falls
+back to the radial direction. This keeps the frame defined at alignment
+but does not guarantee a continuous roll. Check `goal_rate` through the
+crossings before selecting a reference.
 
 ## Forward-motion compensation
 

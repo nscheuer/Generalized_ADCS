@@ -185,11 +185,13 @@ fn extract_goal(
             ))
         }
         "SunGoal" => {
+            let roll_reference = obj.getattr("roll_reference")?.extract()?;
             let g = SunGoal::from_ephemeris_with_options(
                 Arc::new(eph.load()?),
                 extract_boresight(obj)?,
                 extract_constrain_roll(obj)?,
             )
+            .and_then(|goal| goal.with_roll_reference(roll_reference))
             .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
         }
