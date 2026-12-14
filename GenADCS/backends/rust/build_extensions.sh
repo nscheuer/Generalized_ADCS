@@ -95,6 +95,9 @@ for entry in "${packages[@]}"; do
         noise)
             options+=(--features python-extension)
             ;;
+        noise)
+            options+=(--features python-extension)
+            ;;
     esac
     if [[ "$profile" == release ]]; then
         options+=(--release)
