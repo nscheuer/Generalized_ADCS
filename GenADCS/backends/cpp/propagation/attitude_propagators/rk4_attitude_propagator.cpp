@@ -1,4 +1,5 @@
 #include "rk4_attitude_propagator.hpp"
+#include "../../helpers/math/time/time_grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -86,17 +87,14 @@ Trajectory integrate_attitude_rk4(Vector state, double jd, double dt,
     throw std::invalid_argument("record_every must be a positive integer");
   }
   state = normalized(std::move(state), runtime);
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - static_cast<double>(full_steps) * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) {
-    remainder = 0.0;
-  }
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   Trajectory output;
   output.times.push_back(0.0);
   output.states.push_back(state);
   for (std::size_t row = 0; row < total_steps; ++row) {
     const double step_dt = row == full_steps ? remainder : dt;
+    refresh_body_disturbances(runtime, row);
     state = rk4_attitude_step(state, jd + static_cast<double>(row) * dt /
                                           seconds_per_day,
                               step_dt, runtime);
@@ -106,10 +104,7 @@ Trajectory integrate_attitude_rk4(Vector state, double jd, double dt,
       output.states.push_back(state);
     }
   }
-  if (output.times.back() != tf) {
-    output.times.push_back(tf);
-    output.states.push_back(state);
-  }
+  output.times.back() = tf;
   return output;
 }
 } // namespace omni::propagation

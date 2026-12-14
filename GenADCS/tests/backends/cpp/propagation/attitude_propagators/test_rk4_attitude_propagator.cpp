@@ -1,3 +1,4 @@
+#include "../check_trajectory.hpp"
 #include "propagation/attitude_propagators/rk4_attitude_propagator.hpp"
 
 #include <cmath>
@@ -19,7 +20,8 @@ int main() {
 
   const Vector result = rk4_attitude_step(state, 2451545.0, 1.0, runtime);
   const double angle = 0.05;
-  if (std::abs(result[0] - std::cos(angle)) > 1e-8 ||
+  if (result.size() != state.size() || !result.allFinite() ||
+      std::abs(result[0] - std::cos(angle)) > 1e-8 ||
       std::abs(result[3] + std::sin(angle)) > 1e-8 ||
       std::abs(result[6] - 0.1) > 1e-12 ||
       (result.segment<6>(7) - state.segment<6>(7)).norm() != 0.0) {
@@ -29,6 +31,7 @@ int main() {
 
   const auto trajectory =
       integrate_attitude_rk4(state, 2451545.0, 0.25, 1.1, runtime, 3);
+  check_finite_trajectory(trajectory, state.size());
   if (trajectory.times.size() != 3 || trajectory.times[0] != 0.0 ||
       std::abs(trajectory.times[1] - 0.75) > 1e-12 ||
       std::abs(trajectory.times[2] - 1.1) > 1e-12 ||

@@ -1,11 +1,14 @@
 #include "goals.hpp"
 
+#include "environment/native_models.hpp"
+
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -70,10 +73,56 @@ goals::GoalRuntime to_runtime(const py::handle &runtime) {
   return rt;
 }
 
+// Shared field models for standalone magnetic-field goal references, built
+// once per process from the runtime's magnetic_kind (1 IGRF14, 2 CHAOS8,
+// 3 WMM).
+std::shared_ptr<const omni::environment::MagneticFieldModel>
+shared_field_model(int kind, bool include_static) {
+  static std::mutex lock;
+  static std::shared_ptr<const omni::environment::MagneticFieldModel> igrf;
+  static std::shared_ptr<const omni::environment::MagneticFieldModel> chaos[2];
+  static std::shared_ptr<const omni::environment::MagneticFieldModel> wmm;
+  const std::lock_guard<std::mutex> guard(lock);
+  if (kind == 1) {
+    if (!igrf) {
+      igrf = std::make_shared<omni::environment::IGRF14>();
+    }
+    return igrf;
+  }
+  if (kind == 2) {
+    auto &model = chaos[include_static ? 1 : 0];
+    if (!model) {
+      model = std::make_shared<omni::environment::CHAOS8>(include_static);
+    }
+    return model;
+  }
+  if (kind == 3) {
+    if (!wmm) {
+      wmm = std::make_shared<omni::environment::WMM>();
+    }
+    return wmm;
+  }
+  return nullptr;
+}
+
+void attach_field_model(const goals::Goal &goal, const py::handle &runtime,
+                        goals::GoalRuntime &rt) {
+  if (dynamic_cast<const goals::MagneticFieldGoal *>(&goal) == nullptr ||
+      runtime.is_none() || !py::hasattr(runtime, "magnetic_kind")) {
+    return;
+  }
+  const int kind = runtime.attr("magnetic_kind").cast<int>();
+  const bool include_static =
+      py::hasattr(runtime, "magnetic_include_static") &&
+      runtime.attr("magnetic_include_static").cast<bool>();
+  rt.magnetic = shared_field_model(kind, include_static);
+}
+
 py::tuple call_reference(const goals::Goal &goal, const py::handle &state,
                          double epoch_jd, const py::handle &runtime) {
   const Eigen::VectorXd state_vec = to_state_vector(state);
-  const goals::GoalRuntime rt = to_runtime(runtime);
+  goals::GoalRuntime rt = to_runtime(runtime);
+  attach_field_model(goal, runtime, rt);
   const goals::GoalReference ref = goal.reference(state_vec, epoch_jd, rt);
 
   py::object q_obj = py::none();
@@ -272,10 +321,43 @@ void bind_goals(py::module_ &module) {
            py::arg("boresight") = std::nullopt,
            py::arg("constrain_roll") = false);
 
+  py::class_<goals::MagneticFieldGoal, goals::Goal,
+             std::shared_ptr<goals::MagneticFieldGoal>>(module,
+                                                        "MagneticFieldGoal")
+      .def_property_readonly("_boresight",
+                             [](const goals::MagneticFieldGoal &self) {
+                               return to_numpy(self.boresight());
+                             })
+      .def_property_readonly("constrain_roll",
+                             &goals::MagneticFieldGoal::constrain_roll);
+
+  py::class_<goals::BFieldGoal, goals::MagneticFieldGoal,
+             std::shared_ptr<goals::BFieldGoal>>(module, "BFieldGoal")
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
+
+  py::class_<goals::AntiBFieldGoal, goals::MagneticFieldGoal,
+             std::shared_ptr<goals::AntiBFieldGoal>>(module, "AntiBFieldGoal")
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
+
+  py::class_<goals::PerpBFieldGoal, goals::MagneticFieldGoal,
+             std::shared_ptr<goals::PerpBFieldGoal>>(module, "PerpBFieldGoal")
+      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+           py::arg("boresight") = std::nullopt,
+           py::arg("constrain_roll") = false);
+
   py::class_<goals::CoordinateGoal, goals::Goal,
              std::shared_ptr<goals::CoordinateGoal>>(module, "CoordinateGoal")
-      .def(py::init<double, double, double>(), py::arg("lat"), py::arg("lon"),
-           py::arg("alt") = 0.0)
+      .def(py::init<double, double, double, std::optional<Eigen::Vector3d>>(),
+           py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
+           py::arg("boresight") = std::nullopt)
+      .def_property_readonly("_boresight",
+                             [](const goals::CoordinateGoal &self) {
+                               return to_numpy(self.boresight());
+                             })
       .def_property_readonly("lat_deg", &goals::CoordinateGoal::lat_deg)
       .def_property_readonly("lon_deg", &goals::CoordinateGoal::lon_deg)
       .def_property_readonly("alt_km", &goals::CoordinateGoal::alt_km)
@@ -288,17 +370,25 @@ void bind_goals(py::module_ &module) {
              std::shared_ptr<goals::CoordinateFMCGoal>>(module,
                                                         "CoordinateFMCGoal")
       .def(py::init([](double lat, double lon, double alt,
-                       py::object fmc_level) {
-             if (PyBool_Check(fmc_level.ptr()) != 0 ||
-                 PyIndex_Check(fmc_level.ptr()) == 0) {
-               throw std::invalid_argument(
-                   "fmc_level must be an integer from 1 through 10");
-             }
-             const int level = fmc_level.cast<int>();
-             return goals::CoordinateFMCGoal(lat, lon, alt, level);
+                       py::object fmc_level, py::object max_off_nadir_deg) {
+             const auto number = [](const py::handle &value) {
+               if (PyBool_Check(value.ptr()) ||
+                   py::isinstance(value, py::module_::import("numpy").attr("bool_"))) {
+                 throw std::invalid_argument("FMC parameters cannot be booleans");
+               }
+               const double result = PyFloat_AsDouble(value.ptr());
+               if (PyErr_Occurred()) {
+                 throw py::error_already_set();
+               }
+               return result;
+             };
+             return goals::CoordinateFMCGoal(
+                 lat, lon, alt, number(fmc_level), number(max_off_nadir_deg));
            }),
            py::arg("lat"), py::arg("lon"), py::arg("alt") = 0.0,
-           py::arg("fmc_level") = 1)
+           py::arg("fmc_level") = 1.0, py::arg("max_off_nadir_deg") = 45.0)
       .def_property_readonly("fmc_level",
-                             &goals::CoordinateFMCGoal::fmc_level);
+                             &goals::CoordinateFMCGoal::fmc_level)
+      .def_property_readonly("max_off_nadir_deg",
+                             &goals::CoordinateFMCGoal::max_off_nadir_deg);
 }

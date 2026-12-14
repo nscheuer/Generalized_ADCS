@@ -20,6 +20,7 @@ struct BoundADCSSubsystem {
   py::object estimator = py::none();
   py::object state_machine = py::none();
   py::object controller = py::none();
+  py::object orbit_estimator = py::none();
 
   BoundADCSSubsystem(py::list wheels, py::list torquers, py::list thr)
       : native(), reaction_wheels(std::move(wheels)),
@@ -96,6 +97,22 @@ BoundADCSSubsystem make_subsystem(py::object wheels, py::object torquers,
   return result;
 }
 
+void validate_orbit_estimator(const py::object &orbit_estimator,
+                              const py::list &sensors) {
+  if (orbit_estimator.is_none())
+    return;
+  auto type = py::module_::import("GenADCS.backends.cpp.hardware.ADCS_"
+                                  "subsystem.estimator.orbit_estimator")
+                  .attr("OrbitEstimator");
+  if (!py::isinstance(orbit_estimator, type))
+    throw py::type_error("orbit_estimator must be an OrbitEstimator");
+  for (py::handle sensor : sensors) {
+    if (py::isinstance<hardware::sensors::GNSS>(sensor))
+      return;
+  }
+  throw py::value_error("an orbit estimator requires at least one GNSS sensor");
+}
+
 bool same(const py::object &left, const py::object &right) {
   return py::module_::import("numpy")
       .attr("array_equal")(left, right)
@@ -108,7 +125,8 @@ void bind_adcs_subsystem(py::module_ &module) {
       .def(py::init([](py::object wheels, py::object torquers,
                        py::object thrusters, py::object sensors, py::object N,
                        py::object estimator, py::object state_machine,
-                       py::object controller) {
+                       py::object controller, py::object orbit_estimator,
+                       bool use_estimated_orbit) {
              if (py::isinstance<py::bool_>(N) || !py::isinstance<py::int_>(N) ||
                  N.cast<int>() < 1) {
                throw py::value_error("N must be a positive integer");
@@ -130,6 +148,9 @@ void bind_adcs_subsystem(py::module_ &module) {
              result.estimator = estimator;
              result.state_machine = state_machine;
              result.controller = controller;
+             validate_orbit_estimator(orbit_estimator, result.sensors);
+             result.orbit_estimator = orbit_estimator;
+             result.native.use_estimated_orbit = use_estimated_orbit;
              return result;
            }),
            py::arg("reaction_wheels") = py::none(),
@@ -137,7 +158,9 @@ void bind_adcs_subsystem(py::module_ &module) {
            py::arg("thrusters") = py::none(), py::arg("sensors") = py::none(),
            py::arg("N") = 1, py::arg("estimator") = py::none(),
            py::arg("state_machine") = py::none(),
-           py::arg("controller") = py::none())
+           py::arg("controller") = py::none(),
+           py::arg("orbit_estimator") = py::none(),
+           py::arg("use_estimated_orbit") = true)
       .def_property(
           "sensors", [](BoundADCSSubsystem &self) { return self.sensors; },
           [](BoundADCSSubsystem &self, py::object value) {
@@ -149,6 +172,21 @@ void bind_adcs_subsystem(py::module_ &module) {
       .def_readwrite("estimator", &BoundADCSSubsystem::estimator)
       .def_readwrite("state_machine", &BoundADCSSubsystem::state_machine)
       .def_readwrite("controller", &BoundADCSSubsystem::controller)
+      .def_property(
+          "orbit_estimator",
+          [](BoundADCSSubsystem &self) { return self.orbit_estimator; },
+          [](BoundADCSSubsystem &self, py::object value) {
+            validate_orbit_estimator(value, self.sensors);
+            self.orbit_estimator = std::move(value);
+          })
+      .def_property(
+          "use_estimated_orbit",
+          [](const BoundADCSSubsystem &self) {
+            return self.native.use_estimated_orbit;
+          },
+          [](BoundADCSSubsystem &self, bool value) {
+            self.native.use_estimated_orbit = value;
+          })
       .def_property(
           "N", [](const BoundADCSSubsystem &self) { return self.native.N; },
           [](BoundADCSSubsystem &self, py::object n) {

@@ -23,6 +23,7 @@ private:
   std::array<int, 8> counts{};
   std::vector<int> offsets;
   bool need_sun;
+  bool need_moon = false;
   bool sampled = false;
   double previous_time = 0.0;
 };

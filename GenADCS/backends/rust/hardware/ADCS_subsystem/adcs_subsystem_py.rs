@@ -5,6 +5,7 @@ use pyo3::PyTypeInfo;
 
 use super::adcs_subsystem::ADCSSubsystem as NativeADCSSubsystem;
 use super::estimator::attitude_estimator::PyAttitudeEstimator;
+use super::estimator::orbit_estimator::PyOrbitEstimator;
 
 fn positive_integer(value: &PyAny) -> PyResult<usize> {
     if value.is_instance_of::<PyBool>() {
@@ -35,7 +36,7 @@ fn items(py: Python<'_>, value: &PyObject) -> PyResult<Vec<PyObject>> {
 
 #[pyclass(name = "ADCSSubsystem")]
 pub struct ADCSSubsystem {
-    inner: NativeADCSSubsystem<PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject>,
+    inner: NativeADCSSubsystem<PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject>,
     reaction_wheels: PyObject,
     magnetorquers: PyObject,
     thrusters: PyObject,
@@ -45,10 +46,25 @@ pub struct ADCSSubsystem {
     controller_object: Option<PyObject>,
 }
 
+fn check_orbit_estimator(py: Python<'_>, value: Option<&PyObject>, sensors: &[PyObject]) -> PyResult<()> {
+    let Some(object) = value else {
+        return Ok(());
+    };
+    if !object.as_ref(py).is_instance(PyOrbitEstimator::type_object(py))? {
+        return Err(PyTypeError::new_err("orbit_estimator must be an OrbitEstimator"));
+    }
+    for sensor in sensors {
+        if sensor.as_ref(py).get_type().name()? == "GNSS" {
+            return Ok(());
+        }
+    }
+    Err(PyValueError::new_err("an orbit estimator requires at least one GNSS sensor"))
+}
+
 #[pymethods]
 impl ADCSSubsystem {
     #[new]
-    #[pyo3(signature = (reaction_wheels=None, magnetorquers=None, thrusters=None, sensors=None, N=1, estimator=None, state_machine=None, controller=None))]
+    #[pyo3(signature = (reaction_wheels=None, magnetorquers=None, thrusters=None, sensors=None, N=1, estimator=None, state_machine=None, controller=None, orbit_estimator=None, use_estimated_orbit=true))]
     #[allow(non_snake_case)]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -61,6 +77,8 @@ impl ADCSSubsystem {
         estimator: Option<PyObject>,
         state_machine: Option<PyObject>,
         controller: Option<PyObject>,
+        orbit_estimator: Option<PyObject>,
+        use_estimated_orbit: bool,
     ) -> PyResult<Self> {
         let n = N;
         if let Some(ref object) = estimator {
@@ -81,6 +99,8 @@ impl ADCSSubsystem {
         let torquer_items = items(py, &magnetorquers)?;
         let thruster_items = items(py, &thrusters)?;
         let sensor_items = items(py, &sensors)?;
+        let orbit_estimator = orbit_estimator.filter(|value| !value.is_none(py));
+        check_orbit_estimator(py, orbit_estimator.as_ref(), &sensor_items)?;
         let inner = NativeADCSSubsystem::with_full_components(
             wheel_items,
             torquer_items,
@@ -91,7 +111,8 @@ impl ADCSSubsystem {
             state_machine.as_ref().map(|value| value.clone_ref(py)),
             controller.as_ref().map(|value| value.clone_ref(py)),
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        .with_orbit_estimator(orbit_estimator, use_estimated_orbit);
         Ok(Self {
             inner,
             reaction_wheels,
@@ -178,6 +199,31 @@ impl ADCSSubsystem {
             .estimator_object
             .as_ref()
             .map(|object| object.clone_ref(py));
+    }
+
+    #[getter]
+    fn orbit_estimator(&self, py: Python<'_>) -> PyObject {
+        self.inner
+            .orbit_estimator
+            .as_ref()
+            .map(|value| value.clone_ref(py))
+            .unwrap_or_else(|| py.None())
+    }
+    #[setter]
+    fn set_orbit_estimator(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+        let object = if value.is_none() { None } else { Some(value.into_py(py)) };
+        check_orbit_estimator(py, object.as_ref(), &self.inner.sensors)?;
+        self.inner.orbit_estimator = object;
+        Ok(())
+    }
+
+    #[getter]
+    fn use_estimated_orbit(&self) -> bool {
+        self.inner.use_estimated_orbit
+    }
+    #[setter]
+    fn set_use_estimated_orbit(&mut self, value: bool) {
+        self.inner.use_estimated_orbit = value;
     }
 
     #[getter]

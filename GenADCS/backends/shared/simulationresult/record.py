@@ -17,7 +17,16 @@ def record_samples(
     epoch_jd: float,
     backend: str,
     sensor_samples: dict[str, Any] | None = None,
+    *,
+    seed: int = 0,
+    dt: float | None = None,
 ) -> SimulationResult:
+    """Build a result from recorded samples, evaluating diagnostics post hoc.
+
+    ``seed`` and the plant step ``dt`` key the constant-torque and body-fixed
+    force noise. The sample at elapsed time ``t`` reports the draw of plant
+    step ``round(t / dt)``, the value held over the step that starts there.
+    """
     times = np.asarray(times, dtype=np.float64)
     vectors = np.asarray(vectors, dtype=np.float64)
     requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
@@ -34,6 +43,7 @@ def record_samples(
                        "estimated_sensor_biases", "estimated_inertia",
                        "estimated_residual_dipole", "estimated_external_torque",
                        "expected_reading_missing",
+                       "estimated_position", "estimated_velocity", "estimated_orbit_covariance",
                        "measurement_innovation", "measurement_innovation_covariance",
                        "normalized_innovation_squared", "normalized_estimation_error_squared",
                        "measurement_residual", "kalman_gain"}
@@ -70,11 +80,15 @@ def record_samples(
     diagnostics = requested - slices.keys()
     if diagnostics:
         from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
-        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, eclipse_state
+        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
         from GenADCS.backends.python.environment.atmosphere.atmospheric_model import co_rotating_atmosphere_velocity
-        from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
         from GenADCS.backends.python.environment.gravity.j_gravity_model import gravity_acceleration_inertial_m_s2
         model_by_name = {type(model).__name__: model for model in dynamics.forces + dynamics.torques}
+        # Sentman drag fills the same aerodynamic fields as projected-area drag.
+        for kind in ("Force", "Torque"):
+            sentman = model_by_name.get(f"SentmanDrag{kind}Model")
+            if sentman is not None:
+                model_by_name.setdefault(f"ProjectedAreaDrag{kind}Model", sentman)
         body = environment.planetary_body
         mass = float(satellite.geometry.mass)
         mu = float(body.gravitational_parameter)
@@ -83,8 +97,9 @@ def record_samples(
         sun_fields = {"relative_sun_vector", "eclipse_state"}
         atmosphere_fields = {"atmospheric_density", "relative_atmospheric_velocity"}
         zonal_fields = ("J2_force", "J3_force", "J4_force", "J5_force", "J6_force")
-        force_fields = {"gravity_force", *zonal_fields, "lunisolar_force", "aerodynamic_force", "solar_radiation_force", "total_force"}
-        torque_fields = {"gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque", "total_torque"}
+        force_fields = {"gravity_force", *zonal_fields, "lunisolar_force", "aerodynamic_force", "solar_radiation_force", "body_fixed_force", "total_force"}
+        torque_fields = {"gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
+                         "disturbance_torque", "body_fixed_torque", "total_torque"}
         needed_forces = force_fields if "total_force" in diagnostics else diagnostics & force_fields
         needed_torques = torque_fields if "total_torque" in diagnostics else diagnostics & torque_fields
         force_models = {"aerodynamic_force": "ProjectedAreaDragForceModel",
@@ -94,10 +109,41 @@ def record_samples(
                          "aerodynamic_torque": "ProjectedAreaDragTorqueModel",
                          "solar_radiation_torque": "ProjectedAreaSRPTorqueModel",
                          "magnetic_torque": "StaticResidualDipoleModel"}
+        body_models = [m for m in dynamics.forces if type(m).__name__ == "BodyFixedForceModel"]
+        body_models += [m for m in dynamics.torques if type(m).__name__ == "ConstantTorqueModel"]
+        if body_models and dt is None and any(np.any(np.asarray(m.noise_factor) != 0.0) for m in body_models):
+            raise ValueError("record_samples needs dt to evaluate noisy body disturbances")
+        center_of_mass = np.asarray(getattr(satellite.geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
         for time, vector in zip(times, vectors):
             q, rate, pos, vel = vector[:4], vector[4:7], vector[7:10], vector[10:13]
             jd = epoch_jd + time / 86400.0
             values = {}
+            if body_models and (needed_forces | needed_torques) & {"disturbance_torque", "body_fixed_force", "body_fixed_torque"}:
+                from GenADCS.backends.python.dynamics._body_disturbances import DISTURBANCE_STREAM
+                from GenADCS.backends.python.dynamics.body_fixed_force_model import body_fixed_force
+                from GenADCS.backends.python.dynamics.constant_torque_model import constant_torque
+                tick = int(round(time / dt)) if dt else 0
+                disturbance = np.zeros(3)
+                leak_force = np.zeros(3)
+                leak_torque = np.zeros(3)
+                for k, model in enumerate(body_models):
+                    factor = np.ascontiguousarray(model.noise_factor, dtype=np.float64)
+                    if type(model).__name__ == "ConstantTorqueModel":
+                        disturbance += constant_torque(np.asarray(model.torque_b, dtype=np.float64), factor,
+                                                       np.uint64(seed), tick, DISTURBANCE_STREAM + k)
+                    else:
+                        arm = np.zeros(3) if model.point_b is None else np.asarray(model.point_b, dtype=np.float64) - center_of_mass
+                        force_i, torque_b = body_fixed_force(np.ascontiguousarray(q), np.asarray(model.force_b, dtype=np.float64),
+                                                             arm, factor, np.uint64(seed), tick, DISTURBANCE_STREAM + k)
+                        leak_force += force_i
+                        leak_torque += torque_b
+                values["disturbance_torque"] = disturbance
+                values["body_fixed_force"] = leak_force
+                values["body_fixed_torque"] = leak_torque
+            else:
+                values["disturbance_torque"] = np.zeros(3)
+                values["body_fixed_force"] = np.zeros(3)
+                values["body_fixed_torque"] = np.zeros(3)
             if "relative_earth_vector" in diagnostics:
                 values["relative_earth_vector"] = -pos
             if diagnostics & sun_fields:
@@ -122,7 +168,7 @@ def record_samples(
                 if "gravity_force" in needed_forces:
                     values["gravity_force"] = central
                 zonal = model_by_name.get("ZonalForceModel") if needed_forces.intersection(zonal_fields) else None
-                coefficients = np.asarray(zonal.zonal_coefficients) if zonal is not None else np.zeros(5)
+                coefficients = np.asarray(zonal.coefficients_for_radius(radius)) if zonal is not None else np.zeros(5)
                 for index, name in enumerate(zonal_fields):
                     if name not in needed_forces:
                         continue
@@ -164,7 +210,7 @@ def record_samples(
             for name in diagnostics:
                 output[name].append(values[name])
         fields.update({name: np.asarray(values, dtype=np.float64) for name, values in output.items()})
-    sat_config = from_satellite(satellite, backend)
+    sat_config = from_satellite(satellite, backend, environment)
     dipole_model = next(
         (m for m in getattr(dynamics, "torques", ()) if type(m).__name__ == "StaticResidualDipoleModel"),
         None,

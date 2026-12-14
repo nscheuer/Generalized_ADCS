@@ -1,4 +1,4 @@
-use super::coarse_sun_sensor::CoarseSunSensor as Native;
+use super::coarse_sun_sensor::{CoarseSunSensor as Native, EARTH_RADIUS_M};
 use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
@@ -16,6 +16,14 @@ fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64;
     v.try_into()
         .map_err(|_| PyValueError::new_err(format!("{label} must have {N} values")))
 }
+fn position(py: Python<'_>, x: Option<&PyAny>) -> PyResult<Option<[f64; 3]>> {
+    x.filter(|p| !p.is_none())
+        .map(|p| arr(py, p, "position"))
+        .transpose()
+}
+fn checked<T>(x: Result<T, &'static str>) -> PyResult<T> {
+    x.map_err(PyValueError::new_err)
+}
 fn out(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
 }
@@ -27,7 +35,7 @@ pub struct PyCoarseSunSensor {
 #[pymethods]
 impl PyCoarseSunSensor {
     #[new]
-    #[pyo3(signature=(position, orientation, misalignment, normal, sensitivity, saturation_value, noise_variance, bias, fov_half_angle, estimate_bias=false))]
+    #[pyo3(signature=(position, orientation, misalignment, normal, sensitivity, saturation_value, noise_variance, bias, fov_half_angle, estimate_bias=false, *, albedo=0.0, earth_radius=EARTH_RADIUS_M))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -40,6 +48,8 @@ impl PyCoarseSunSensor {
         bias: &PyAny,
         fov_half_angle: f64,
         estimate_bias: bool,
+        albedo: f64,
+        earth_radius: f64,
     ) -> PyResult<Self> {
         let model = bias_model(py, bias)?;
         let bias: f64 = match model {
@@ -57,6 +67,7 @@ impl PyCoarseSunSensor {
             bias,
             fov_half_angle,
         )
+        .and_then(|s| s.with_earthshine(albedo, earth_radius))
         .map_err(PyValueError::new_err)?;
         if let Some(model) = model {
             inner
@@ -123,6 +134,36 @@ impl PyCoarseSunSensor {
         self.inner.fov_half_angle
     }
     #[getter]
+    fn albedo(&self) -> f64 {
+        self.inner.albedo
+    }
+    #[setter]
+    fn set_albedo(&mut self, x: f64) -> PyResult<()> {
+        checked(self.inner.set_earthshine(x, self.inner.earth_radius))
+    }
+    #[getter]
+    fn earth_radius(&self) -> f64 {
+        self.inner.earth_radius
+    }
+    #[setter]
+    fn set_earth_radius(&mut self, x: f64) -> PyResult<()> {
+        checked(self.inner.set_earthshine(self.inner.albedo, x))
+    }
+    #[pyo3(signature=(sun_inertial, attitude, position))]
+    fn earthshine_measurement(
+        &self,
+        py: Python<'_>,
+        sun_inertial: &PyAny,
+        attitude: &PyAny,
+        position: &PyAny,
+    ) -> PyResult<f64> {
+        checked(self.inner.earthshine_measurement(
+            arr(py, sun_inertial, "sun_inertial")?,
+            arr(py, attitude, "attitude")?,
+            arr(py, position, "position")?,
+        ))
+    }
+    #[getter]
     fn enabled(&self) -> bool {
         self.inner.enabled
     }
@@ -138,100 +179,135 @@ impl PyCoarseSunSensor {
     fn set_estimate_bias(&mut self, x: bool) {
         self.inner.estimate_bias = x
     }
+    #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        sun: &PyAny,
+        sun_inertial: &PyAny,
         attitude: &PyAny,
+        position: Option<&PyAny>,
     ) -> PyResult<f64> {
-        Ok(self.inner.noiseless_biasfree_measurement(
-            arr(py, sun, "sun_inertial")?,
-            arr(py, attitude, "attitude")?,
-        ))
+        let sun = arr(py, sun_inertial, "sun_inertial")?;
+        let attitude = arr(py, attitude, "attitude")?;
+        match self::position(py, position)? {
+            Some(p) => checked(
+                self.inner
+                    .noiseless_biasfree_measurement_at(sun, attitude, p),
+            ),
+            None => Ok(self.inner.noiseless_biasfree_measurement(sun, attitude)),
+        }
     }
+    #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
-        sun: &PyAny,
+        sun_inertial: &PyAny,
         attitude: &PyAny,
+        position: Option<&PyAny>,
     ) -> PyResult<f64> {
-        Ok(self.inner.noiseless_biased_measurement(
-            arr(py, sun, "sun_inertial")?,
-            arr(py, attitude, "attitude")?,
-        ))
+        let sun = arr(py, sun_inertial, "sun_inertial")?;
+        let attitude = arr(py, attitude, "attitude")?;
+        match self::position(py, position)? {
+            Some(p) => checked(self.inner.noiseless_biased_measurement_at(sun, attitude, p)),
+            None => Ok(self.inner.noiseless_biased_measurement(sun, attitude)),
+        }
     }
+    #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
-        sun: &PyAny,
+        sun_inertial: &PyAny,
         attitude: &PyAny,
+        position: Option<&PyAny>,
     ) -> PyResult<f64> {
-        Ok(self.inner.noisy_biasfree_measurement(
-            arr(py, sun, "sun_inertial")?,
-            arr(py, attitude, "attitude")?,
-        ))
+        let sun = arr(py, sun_inertial, "sun_inertial")?;
+        let attitude = arr(py, attitude, "attitude")?;
+        match self::position(py, position)? {
+            Some(p) => checked(self.inner.noisy_biasfree_measurement_at(sun, attitude, p)),
+            None => Ok(self.inner.noisy_biasfree_measurement(sun, attitude)),
+        }
     }
+    #[pyo3(signature=(sun_inertial, attitude, position=None))]
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
-        sun: &PyAny,
+        sun_inertial: &PyAny,
         attitude: &PyAny,
+        position: Option<&PyAny>,
     ) -> PyResult<f64> {
-        Ok(self.inner.noisy_biased_measurement(
-            arr(py, sun, "sun_inertial")?,
-            arr(py, attitude, "attitude")?,
-        ))
+        let sun = arr(py, sun_inertial, "sun_inertial")?;
+        let attitude = arr(py, attitude, "attitude")?;
+        match self::position(py, position)? {
+            Some(p) => checked(self.inner.noisy_biased_measurement_at(sun, attitude, p)),
+            None => Ok(self.inner.noisy_biased_measurement(sun, attitude)),
+        }
     }
     fn jacobian_bias(&self) -> f64 {
         self.inner.jacobian_bias()
     }
+    #[pyo3(signature=(sun_inertial, attitude, delta_quaternion, position=None))]
     fn jacobian_relative_quaternion(
         &self,
         py: Python<'_>,
-        sun: &PyAny,
+        sun_inertial: &PyAny,
         attitude: &PyAny,
-        delta: &PyAny,
+        delta_quaternion: &PyAny,
+        position: Option<&PyAny>,
     ) -> PyResult<PyObject> {
-        out(
-            py,
-            self.inner.jacobian_relative_quaternion(
-                arr(py, sun, "sun_inertial")?,
-                arr(py, attitude, "attitude")?,
-                arr(py, delta, "delta_quaternion")?,
-            ),
-        )
+        let sun = arr(py, sun_inertial, "sun_inertial")?;
+        let attitude = arr(py, attitude, "attitude")?;
+        let delta = arr(py, delta_quaternion, "delta_quaternion")?;
+        let row = match self::position(py, position)? {
+            Some(p) => checked(
+                self.inner
+                    .jacobian_relative_quaternion_at(sun, attitude, delta, p),
+            )?,
+            None => self
+                .inner
+                .jacobian_relative_quaternion(sun, attitude, delta),
+        };
+        out(py, row)
     }
+    #[pyo3(signature=(sun_inertial, attitude, delta_mrp, position=None))]
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
-        sun: &PyAny,
+        sun_inertial: &PyAny,
         attitude: &PyAny,
-        delta: &PyAny,
+        delta_mrp: &PyAny,
+        position: Option<&PyAny>,
     ) -> PyResult<PyObject> {
-        out(
-            py,
-            self.inner.jacobian_relative_mrp(
-                arr(py, sun, "sun_inertial")?,
-                arr(py, attitude, "attitude")?,
-                arr(py, delta, "delta_mrp")?,
-            ),
-        )
+        let sun = arr(py, sun_inertial, "sun_inertial")?;
+        let attitude = arr(py, attitude, "attitude")?;
+        let delta = arr(py, delta_mrp, "delta_mrp")?;
+        let row = match self::position(py, position)? {
+            Some(p) => checked(self.inner.jacobian_relative_mrp_at(sun, attitude, delta, p))?,
+            None => self.inner.jacobian_relative_mrp(sun, attitude, delta),
+        };
+        out(py, row)
     }
+    #[pyo3(signature=(sun_inertial, attitude, delta_angle, position=None))]
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
-        sun: &PyAny,
+        sun_inertial: &PyAny,
         attitude: &PyAny,
-        delta: &PyAny,
+        delta_angle: &PyAny,
+        position: Option<&PyAny>,
     ) -> PyResult<PyObject> {
-        out(
-            py,
-            self.inner.jacobian_relative_angle_vector(
-                arr(py, sun, "sun_inertial")?,
-                arr(py, attitude, "attitude")?,
-                arr(py, delta, "delta_angle")?,
-            ),
-        )
+        let sun = arr(py, sun_inertial, "sun_inertial")?;
+        let attitude = arr(py, attitude, "attitude")?;
+        let delta = arr(py, delta_angle, "delta_angle")?;
+        let row = match self::position(py, position)? {
+            Some(p) => checked(
+                self.inner
+                    .jacobian_relative_angle_vector_at(sun, attitude, delta, p),
+            )?,
+            None => self
+                .inner
+                .jacobian_relative_angle_vector(sun, attitude, delta),
+        };
+        out(py, row)
     }
     #[pyo3(signature=(sun_inertial,attitude,sun_visible=true))]
     fn availability(

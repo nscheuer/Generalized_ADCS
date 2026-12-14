@@ -18,3 +18,5 @@ from .orbital_propagators import (
 )
 from .propagator import Propagator as Propagator
 from .attitude_propagators import ReferenceAttitudePropagator as ReferenceAttitudePropagator
+from .orbital_propagators import average_bstar as average_bstar
+from .orbital_propagators import fit_tle as fit_tle

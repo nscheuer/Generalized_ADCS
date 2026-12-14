@@ -1,5 +1,6 @@
 #include "attitude_sequential_srukf.hpp"
 #include "innovation.hpp"
+#include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
 
 #include <Eigen/Cholesky>
@@ -961,7 +962,7 @@ std::map<std::string, Eigen::MatrixXd> AttitudeSequentialSRUKF::sample(
       throw std::invalid_argument(
           "estimator times must be finite, nonnegative and ordered");
     }
-    if (std::abs(time / interval - std::round(time / interval)) > 1e-9) {
+    if (!omni::propagation::on_grid(time, interval)) {
       continue;
     }
     update_sample(current, estimator.acceleration_psd, time - previous,

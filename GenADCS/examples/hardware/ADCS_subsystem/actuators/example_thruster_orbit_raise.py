@@ -59,9 +59,11 @@ def main(backend: str = BACKEND, show: bool = True):
     r0 = 6_878_137.0  # 500 km circular LEO
     v0 = math.sqrt(mu / r0)
 
-    # Body +X aligned with initial velocity (+Y GCRS) so thrust is prograde.
+    # The orientation quaternion maps GCRF vectors into body axes (body <- GCRF).
+    # A -90 deg turn about Z puts the initial velocity (+Y GCRF) on body +X, the
+    # thrust axis, so the burn is prograde.
     q_prograde = np.array(
-        [math.cos(math.pi / 4.0), 0.0, 0.0, math.sin(math.pi / 4.0)], dtype=float
+        [math.cos(math.pi / 4.0), 0.0, 0.0, -math.sin(math.pi / 4.0)], dtype=float
     )
 
     thruster = Thruster(

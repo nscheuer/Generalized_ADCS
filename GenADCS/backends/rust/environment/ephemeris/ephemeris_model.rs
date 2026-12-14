@@ -189,6 +189,9 @@ fn read_f64(bytes: &[u8], offset: usize, little: bool) -> Result<f64, String> {
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[0]-b[0], a[1]-b[1], a[2]-b[2]] }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
 fn scale(a: [f64; 3], s: f64) -> [f64; 3] { [a[0]*s,a[1]*s,a[2]*s] }
+// Conical umbra/penumbra model with the Sun and the occulting body as spheres:
+// Montenbruck and Gill, "Satellite Orbits", Springer, 2000, ch. 3,
+// doi:10.1007/978-3-642-58351-3. See docs/source/contributing/citations.rst.
 pub(crate) fn eclipse_calc(r: [f64; 3], sun: [f64; 3], body_radius: f64, sun_radius: f64) -> (f64, bool, bool) {
     let s = sub(sun, r); let b = scale(r, -1.0);
     let ds = dot(s, s).sqrt(); let db = dot(b, b).sqrt();

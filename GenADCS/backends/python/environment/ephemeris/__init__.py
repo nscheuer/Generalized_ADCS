@@ -9,6 +9,9 @@ from .ephemeris_model import (
     BODY_SUN as BODY_SUN,
 )
 from .ephemeris_model import (
+    SUN_RADIUS_M as SUN_RADIUS_M,
+)
+from .ephemeris_model import (
     EphemerisModel as EphemerisModel,
 )
 from .ephemeris_model import (

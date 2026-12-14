@@ -1,4 +1,4 @@
-"""Coordinate-targeted ground-speed reduction (FMC) goal."""
+"""Forward-motion compensation (FMC) over a geodetic coordinate."""
 
 import math
 from typing import Any
@@ -8,17 +8,39 @@ import numpy as np
 from .coordinate_goal import CoordinateGoal, _coordinate_fmc_rate
 from .goal import validate_reference_state
 
+__all__ = ["CoordinateFMCGoal", "coordinatefmcgoal"]
+
 
 class CoordinateFMCGoal(CoordinateGoal):
-    """Tilt toward a geodetic coordinate with a selected FMC reduction level.
+    r"""Slow an imaging footprint along the ground track.
 
-    ``fmc_level=n`` sets the camera tilt from nadir to ``acos(1 / n)``. This
-    gives a transverse ground speed of ``v / n`` when the coordinate-defined
-    tilt azimuth follows the ground track. The coordinate sets tilt azimuth;
-    FMC level sets tilt magnitude.
+    Let :math:`t_c` minimize the chord between the spacecraft's radial
+    WGS84 sub-point and the target's surface coordinates during this pass.
+    At :math:`t`, the rotation carrying the sub-point from :math:`t_c` to
+    :math:`t_c+(t-t_c)/n` also carries the target to the aim point. The
+    target altitude is applied along the local ellipsoid normal. A two-body
+    Kepler step supplies the orbit at both times.
 
-    Parameters are latitude and longitude in degrees, altitude in kilometers,
-    and an integer FMC level from 1 through 10.
+    Level 1 tracks nadir for an on-track surface target. Large levels
+    approach a fixed coordinate stare. Body +Z points at the aim point
+    and +X follows velocity projected normal to the line of sight.
+
+    The spacecraft must be above the target's local horizon and at least
+    one degree above the aim point's horizon. Outside this window or beyond
+    the off-nadir limit, the reference steps back to nadir with its
+    corresponding rate.
+
+    :param lat: WGS84 geodetic latitude in degrees.
+    :type lat: float
+    :param lon: Longitude in degrees.
+    :type lon: float
+    :param alt: Geodetic altitude in kilometres.
+    :type alt: float
+    :param fmc_level: Ground-track time reduction factor :math:`n`, at least 1.
+    :type fmc_level: float
+    :param max_off_nadir_deg: Angle limit in degrees, strictly between 0 and 90.
+    :type max_off_nadir_deg: float
+
     """
 
     kernel = staticmethod(_coordinate_fmc_rate)
@@ -28,17 +50,30 @@ class CoordinateFMCGoal(CoordinateGoal):
         lat: float,
         lon: float,
         alt: float = 0.0,
-        fmc_level: int = 1,
+        fmc_level: float = 1.0,
+        max_off_nadir_deg: float = 45.0,
     ) -> None:
         super().__init__(lat, lon, alt)
         if isinstance(fmc_level, bool) or not isinstance(
-            fmc_level, (int, np.integer)
+            fmc_level, (int, float, np.integer, np.floating)
         ):
-            raise ValueError("fmc_level must be an integer from 1 through 10")
-        level = int(fmc_level)
-        if not 1 <= level <= 10:
-            raise ValueError("fmc_level must be an integer from 1 through 10")
+            raise ValueError("fmc_level must be a finite number of at least 1")
+        level = float(fmc_level)
+        if not math.isfinite(level) or level < 1.0:
+            raise ValueError("fmc_level must be a finite number of at least 1")
+        if isinstance(max_off_nadir_deg, bool) or not isinstance(
+            max_off_nadir_deg, (int, float, np.integer, np.floating)
+        ):
+            raise ValueError(
+                "max_off_nadir_deg must be greater than 0 and less than 90"
+            )
+        max_off_nadir = float(max_off_nadir_deg)
+        if not 0.0 < max_off_nadir < 90.0:
+            raise ValueError(
+                "max_off_nadir_deg must be greater than 0 and less than 90"
+            )
         self.fmc_level = level
+        self.max_off_nadir_deg = max_off_nadir
 
     def reference(
         self, state: np.ndarray, epoch_jd: float, runtime: Any
@@ -48,7 +83,13 @@ class CoordinateFMCGoal(CoordinateGoal):
         if not math.isfinite(epoch):
             raise ValueError("epoch_jd must be finite")
         return self.kernel(
-            state, epoch, self.target_ecef_m, runtime.mu, self.fmc_level
+            state,
+            epoch,
+            self._geodetic_to_ecef(self.lat_deg, self.lon_deg, 0.0),
+            runtime.mu,
+            self.fmc_level,
+            math.radians(self.max_off_nadir_deg),
+            self.alt_km * 1000.0,
         )
 
 

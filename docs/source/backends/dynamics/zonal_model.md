@@ -2,6 +2,31 @@
 
 The zonal gravity model computes the central gravitational force plus selectable axisymmetric zonal harmonic perturbations $J_2$ through $J_6$.
 
+## Which radius sets the gravity field?
+
+The default EGM2008 zonal coefficients use a reference radius of 6,378,136.3 m.
+The default `Earth().reference_radius` is 6,378,137 m, the WGS84 equatorial radius
+used for the spherical eclipse model. The 0.7 m difference is intentional.
+
+The runtime stores the body's radius. For the default field,
+`ZonalForceModel.coefficients_for_radius` multiplies each coefficient by
+$(R_\mathrm{EGM}/R_\mathrm{body})^n$ so that $J_n R^n$ stays constant.
+Changing the body radius can therefore change eclipse timing while leaving
+the default zonal acceleration unchanged.
+
+`ZonalForceModel` uses the EGM2008 radius when `environment.j_gravity` is
+`None` or the gravity model was constructed without coefficients, including
+`J2()` through `J6()`. Passing an explicit coefficient array to
+`JGravityModel` means the coefficients are defined at the body's
+`reference_radius`, even if the numbers match the bundled values.
+The read-only `uses_default_coefficients` property records that choice
+before either model selects degrees. For example, selecting only J2 from a
+custom J2/J3 field keeps the same radius as selecting both degrees.
+
+Standalone `JGravityModel.evaluate` has no environment and always uses the
+Earth gravity constants. Use `ZonalForceModel` to evaluate a field for a
+specific body.
+
 ## Mathematical Model
 
 For a spacecraft at inertial position $\mathbf{r}_i = [x, y, z]^T$ with radius $r = \|\mathbf{r}_i\|_2 > 0$, central body gravitational parameter $\mu$, equatorial reference radius $R$, and sine of latitude $s = z / r$, the gravitational potential with zonal harmonics $J_n$ ($n = 2, \dots, 6$) is:

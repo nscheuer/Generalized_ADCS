@@ -46,13 +46,16 @@ impl Accelerometer {
         self.sensor
             .advance_bias(elapsed_seconds, standard_normal_draw)
     }
+    /// Specific force in body axes.
     fn force(&self, a: [f64; 3], g: [f64; 3], attitude: [f64; 4]) -> [f64; 3] {
-        let specific = std::array::from_fn(|i| a[i] - g[i]);
-        k::rotate_inertial_to_sensor(
-            specific,
-            attitude,
+        k::rotate(attitude, std::array::from_fn(|i| a[i] - g[i]))
+    }
+    /// Body-frame attitude-error Jacobian with the mounting applied.
+    fn mounted(&self, body_jacobian: k::Mat3) -> k::Mat3 {
+        k::mounted_jacobian(
             self.sensor.orientation,
             self.sensor.misalignment,
+            body_jacobian,
         )
     }
     pub fn noiseless_biasfree_measurement(
@@ -135,7 +138,10 @@ impl Accelerometer {
         attitude: [f64; 4],
         delta: [f64; 4],
     ) -> k::Mat3 {
-        k::attitude_vector_jacobian_quaternion(self.force(a, g, attitude), delta)
+        self.mounted(k::attitude_vector_jacobian_quaternion(
+            self.force(a, g, attitude),
+            delta,
+        ))
     }
     pub fn jacobian_relative_mrp(
         &self,
@@ -144,7 +150,10 @@ impl Accelerometer {
         attitude: [f64; 4],
         delta: [f64; 3],
     ) -> k::Mat3 {
-        k::attitude_vector_jacobian_mrp(self.force(a, g, attitude), delta)
+        self.mounted(k::attitude_vector_jacobian_mrp(
+            self.force(a, g, attitude),
+            delta,
+        ))
     }
     pub fn jacobian_relative_angle_vector(
         &self,
@@ -153,7 +162,10 @@ impl Accelerometer {
         attitude: [f64; 4],
         delta: [f64; 3],
     ) -> k::Mat3 {
-        k::attitude_vector_jacobian_angle(self.force(a, g, attitude), delta)
+        self.mounted(k::attitude_vector_jacobian_angle(
+            self.force(a, g, attitude),
+            delta,
+        ))
     }
     pub fn jacobian_bias(&self) -> k::Mat3 {
         identity3()

@@ -101,9 +101,10 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Simulate the space environment
 
-      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421
-      ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity
-      gradient, residual dipole and lunisolar perturbations.
+      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere
+      (fixed or recorded space-weather indices) and tabulated SMAD atmosphere,
+      DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure,
+      gravity gradient, residual dipole and lunisolar perturbations.
 
       :doc:`Dynamics API <backends/dynamics/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/ephemeris/srp_torque.py>`__ ·

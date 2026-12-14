@@ -7,6 +7,13 @@
 #include <string>
 
 namespace omni::frames {
+/// Nominal mean angular velocity of the Earth, rad/s: the WGS 84 and GRS80
+/// defining value (NIMA TR8350.2, eq. 3-6 and Table 3.1; IERS Conventions
+/// (2010), Table 1.2). It gives the velocity of an Earth-fixed point in an
+/// inertial frame (omega x r). The other WGS 84 rate, 7.2921158553e-5 rad/s
+/// (TR8350.2 eq. 3-10), is measured in a frame that precesses with the
+/// equinox and is not used for that.
+inline constexpr double kEarthRotationRateRadPerS = 7.292115e-5;
 /// @brief Supported reference frames for coordinate transformations.
 enum class Frame { Gcrf, Ecef, Body, Lvlh, Teme };
 

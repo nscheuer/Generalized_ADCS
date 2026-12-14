@@ -4,9 +4,9 @@ use std::sync::Arc;
 use nalgebra::{Matrix3, Vector3};
 
 use crate::controllers::{
-    init_controller_work, prepare_controllers, step_controller, AttitudeController,
-    ControllerTable, HoganSchaubManagement, L2Allocator, LInfinityAllocator, MRPFeedbackLinearized,
-    NoDesaturation, Passthrough, SensorConfig,
+    init_controller_work, prepare_controllers, step_controller, validate_desaturation_targets,
+    AttitudeController, ControllerTable, HoganSchaubManagement, L2Allocator, LInfinityAllocator,
+    MRPFeedbackLinearized, NoDesaturation, Passthrough, SensorConfig,
 };
 
 fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
@@ -388,4 +388,216 @@ fn test_mtq_pinv_and_rw_null_basis_generalizability() {
     }
     let norm: f64 = (0..5).map(|w| rt.null_basis[(w, 0)].powi(2)).sum::<f64>().sqrt();
     assert!((norm - 1.0).abs() < 1e-12);
+}
+
+fn pyramid_axes() -> Vec<[f64; 3]> {
+    let s3 = 1.0 / 3.0_f64.sqrt();
+    vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [s3, s3, s3]]
+}
+
+fn hs_controller(desat: HoganSchaubManagement) -> AttitudeController {
+    AttitudeController::new(
+        Arc::new(MRPFeedbackLinearized::new(0.5, 1.4).unwrap()),
+        Some(Arc::new(Passthrough)),
+        Some(Arc::new(L2Allocator)),
+        Some(Arc::new(desat)),
+    )
+}
+
+const INERTIA_ARR: [[f64; 3]; 3] = [[0.15, 0.0, 0.0], [0.0, 0.12, 0.0], [0.0, 0.0, 0.08]];
+
+#[test]
+fn test_desat_target_table_and_validation() {
+    let t = vec![0.1, -0.1, 0.05, 0.0];
+    let mut table = ControllerTable::new();
+    let i_scalar = table.register_attitude(hs_controller(
+        HoganSchaubManagement::new(0.5, 0.02, 0.0).unwrap(),
+    ));
+    // Registered through the plain trait-object path, not register_attitude.
+    let i_vec = table.register(Some(Arc::new(hs_controller(
+        HoganSchaubManagement::new_per_wheel(0.5, t.clone(), 0.0).unwrap(),
+    ))));
+    let rt = prepare_controllers(
+        &[],
+        &[],
+        vec![],
+        vec![],
+        Some(&mut table),
+        Some(pyramid_axes()),
+        Some(vec![0.2; 4]),
+        Some(INERTIA_ARR),
+        Some(INERTIA_ARR),
+    )
+    .unwrap();
+    assert_eq!(rt.desat_targets.len(), 3);
+    assert_eq!(rt.desat_targets[0], vec![0.0; 4]);
+    assert_eq!(rt.desat_targets[i_scalar], vec![0.02; 4]);
+    assert_eq!(rt.desat_targets[i_vec], t);
+
+    // |h*_i| == h_max,i passes (equality allowed, as in 0.2.2).
+    assert!(validate_desaturation_targets(&rt, &[0.1; 4]).is_ok());
+    // A negative target beyond -h_max fails (two-sided check).
+    assert!(validate_desaturation_targets(&rt, &[0.1, 0.09, 0.1, 0.1]).is_err());
+    // The scalar target is checked as well.
+    assert!(validate_desaturation_targets(&rt, &[0.015; 4]).is_err());
+
+    // Wrong length fails when the runtime is built.
+    let mut bad_table = ControllerTable::new();
+    bad_table.register_attitude(hs_controller(
+        HoganSchaubManagement::new_per_wheel(0.5, vec![0.0; 3], 0.0).unwrap(),
+    ));
+    assert!(prepare_controllers(
+        &[],
+        &[],
+        vec![],
+        vec![],
+        Some(&mut bad_table),
+        Some(pyramid_axes()),
+        Some(vec![0.2; 4]),
+        Some(INERTIA_ARR),
+        Some(INERTIA_ARR),
+    )
+    .is_err());
+}
+
+#[test]
+fn test_4_wheels_converge_to_per_wheel_targets() {
+    // Pyramid null vector n = (1, 1, 1, -sqrt(3)) / sqrt(6): A n = 0.
+    // Start at h0 = t + c n with the attitude at the goal and omega = 0, so the
+    // body torque is zero and u = P_null k (h - t) = k c n. With h_dot = -u and a
+    // zero-order hold of dt, c_{j+1} = (1 - k dt) c_j, so
+    // h_N = t + c (1 - k dt)^N n (continuous limit: c e^{-k t}).
+    let axes = pyramid_axes();
+    let t = [0.02, -0.01, 0.03, 0.015];
+    let s6 = 6.0_f64.sqrt();
+    let n = [1.0 / s6, 1.0 / s6, 1.0 / s6, -3.0_f64.sqrt() / s6];
+    let (k, c, dt, steps) = (0.5, 0.04, 0.05, 400);
+
+    let mut table = ControllerTable::new();
+    let idx = table.register_attitude(hs_controller(
+        HoganSchaubManagement::new_per_wheel(k, t.to_vec(), 0.0).unwrap(),
+    ));
+    let rt = prepare_controllers(
+        &[],
+        &[],
+        vec![],
+        vec![],
+        Some(&mut table),
+        Some(axes.clone()),
+        Some(vec![0.2; 4]),
+        Some(INERTIA_ARR),
+        Some(INERTIA_ARR),
+    )
+    .unwrap();
+    validate_desaturation_targets(&rt, &[1.0; 4]).unwrap();
+
+    let mut wheel_h: Vec<f64> = (0..4).map(|i| t[i] + c * n[i]).collect();
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let sc = SensorConfig::default();
+    let mut ctrl_work = init_controller_work();
+    let mut wheel_cmd = vec![0.0; 4];
+    let mut dipole_cmd = vec![];
+    let expected_at = |j: i32| -> Vec<f64> {
+        let cj = c * (1.0 - k * dt).powi(j);
+        (0..4).map(|i| t[i] + cj * n[i]).collect()
+    };
+    for step in 0..steps {
+        step_controller(
+            idx, dt, q, [0.0; 3], q, [0.0; 3], &wheel_h, &[], &sc, &rt, &mut ctrl_work,
+            &mut wheel_cmd, &mut dipole_cmd,
+        );
+        for j in 0..3 {
+            let body: f64 = (0..4).map(|i| axes[i][j] * wheel_cmd[i]).sum();
+            assert!(body.abs() < 1e-15);
+        }
+        for i in 0..4 {
+            wheel_h[i] -= dt * wheel_cmd[i];
+        }
+        if step == 99 {
+            for (h, e) in wheel_h.iter().zip(expected_at(100)) {
+                assert!((h - e).abs() < 1e-14);
+            }
+        }
+    }
+    for (h, e) in wheel_h.iter().zip(expected_at(steps)) {
+        assert!((h - e).abs() < 1e-14);
+    }
+    // Every wheel sits at its own target: residual c (1 - k dt)^N |n_i| < 2e-6.
+    for i in 0..4 {
+        assert!((wheel_h[i] - t[i]).abs() < 2e-6);
+    }
+}
+
+#[test]
+fn test_3_wheels_mtq_dump_converges_to_per_wheel_targets() {
+    // Orthogonal wheels, attitude held at the goal, B_body rotating in the xy
+    // plane. The dipole m = k_m (e x B)/|B|^2, e = h - t, gives a magnetic torque
+    // m x B = -k_m (I - b b^T) e that the wheels cancel, so h_dot = -u =
+    // -k_m (I - b b^T) e. With b_z = 0 the z error obeys exactly
+    // e_z,N = (1 - k_m dt)^N e_z,0; the xy error decays at k_m/2 on average.
+    let axes = vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let t = [0.03, -0.02, 0.01];
+    let (k_m, dt, big_omega, steps) = (0.05, 0.05, 1.0, 8000);
+
+    let mut table = ControllerTable::new();
+    let idx = table.register_attitude(hs_controller(
+        HoganSchaubManagement::new_per_wheel(0.5, t.to_vec(), k_m).unwrap(),
+    ));
+    let rt = prepare_controllers(
+        &[],
+        &["Magnetometer"],
+        axes.clone(),
+        vec![1e4; 3],
+        Some(&mut table),
+        Some(axes.clone()),
+        Some(vec![0.2; 3]),
+        Some(INERTIA_ARR),
+        Some(INERTIA_ARR),
+    )
+    .unwrap();
+
+    let mut sc = SensorConfig::default();
+    sc.code.push(1);
+    sc.orientation.push([1.0, 0.0, 0.0, 0.0]);
+    sc.enabled.push(true);
+    sc.offsets.push(0);
+
+    let mut wheel_h = vec![0.06, 0.01, -0.02];
+    let e0: Vec<f64> = (0..3).map(|i| wheel_h[i] - t[i]).collect();
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let mut ctrl_work = init_controller_work();
+    let mut wheel_cmd = vec![0.0; 3];
+    let mut dipole_cmd = vec![0.0; 3];
+    let mut prev_err = norm(&e0);
+    for step in 0..steps {
+        let ang = big_omega * dt * f64::from(step);
+        let b = [3e-5 * ang.cos(), 3e-5 * ang.sin(), 0.0];
+        step_controller(
+            idx, dt, q, [0.0; 3], q, [0.0; 3], &wheel_h, &b, &sc, &rt, &mut ctrl_work,
+            &mut wheel_cmd, &mut dipole_cmd,
+        );
+        // Net body torque is zero: wheels cancel the magnetic torque m x B.
+        let m = &dipole_cmd;
+        let mxb = [
+            m[1] * b[2] - m[2] * b[1],
+            m[2] * b[0] - m[0] * b[2],
+            m[0] * b[1] - m[1] * b[0],
+        ];
+        let net: Vec<f64> = (0..3).map(|i| wheel_cmd[i] + mxb[i]).collect();
+        assert!(norm(&net) < 1e-15);
+        for i in 0..3 {
+            wheel_h[i] -= dt * wheel_cmd[i];
+        }
+        let err: Vec<f64> = (0..3).map(|i| wheel_h[i] - t[i]).collect();
+        assert!(norm(&err) <= prev_err * (1.0 + 1e-12));
+        prev_err = norm(&err);
+    }
+    let ez = e0[2] * (1.0 - k_m * dt).powi(steps);
+    assert!(((wheel_h[2] - t[2]) - ez).abs() < 1e-14);
+    let exy = norm(&[wheel_h[0] - t[0], wheel_h[1] - t[1]]);
+    assert!(exy < 1e-4 * norm(&e0[..2]));
+    for i in 0..3 {
+        assert!((wheel_h[i] - t[i]).abs() < 1e-5);
+    }
 }
