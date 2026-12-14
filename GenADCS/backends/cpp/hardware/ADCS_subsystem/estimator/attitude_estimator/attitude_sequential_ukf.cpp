@@ -119,7 +119,7 @@ inline double chart_limited_alpha(double alpha, double kappa,
 inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    return 1.0e-7 * Matrix6::Identity();
+    throw std::invalid_argument("UKF covariance must be finite");
   }
   Vector6 d = Vector6::Zero();
   bool has_positive = false;

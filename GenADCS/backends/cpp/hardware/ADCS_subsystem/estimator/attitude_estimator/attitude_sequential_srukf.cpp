@@ -129,7 +129,7 @@ cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
   } else {
     const MatN p_sym = 0.5 * (p + p.transpose());
     if (!p_sym.allFinite()) {
-      return 1.0e-7 * MatN::Identity();
+      throw std::invalid_argument("UKF covariance must be finite");
     }
     VecN d = VecN::Zero();
     bool has_positive = false;

@@ -176,8 +176,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
     p_sym = 0.5 * (p + p.T)
     n = p_sym.shape[0]
     if not np.all(np.isfinite(p_sym)):
-        print("WARNING: non-finite covariance in Cholesky; using diagonal fallback")
-        return 1.0e-7 * np.eye(n)
+        raise ValueError("UKF covariance must be finite")
     d = np.zeros(n)
     has_positive = False
     for i in range(n):

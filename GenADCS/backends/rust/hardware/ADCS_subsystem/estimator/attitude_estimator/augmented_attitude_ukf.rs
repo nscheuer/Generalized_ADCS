@@ -236,6 +236,9 @@ pub(crate) fn cholesky_dyn(a: &[f64], n: usize) -> Result<Vec<f64>, &'static str
 }
 
 pub(crate) fn cholesky_psd_dyn(p: &[f64], n: usize) -> Result<Vec<f64>, &'static str> {
+    if p.iter().any(|x| !x.is_finite()) {
+        return Err("UKF covariance must be finite");
+    }
     if n == 1 {
         let val = if p[0] > 0.0 { p[0].sqrt() } else { 0.0 };
         return Ok(vec![val]);
@@ -570,6 +573,9 @@ pub fn predict_augmented_ukf(
         return Err("dt must be nonnegative");
     }
     if dt == 0.0 {
+        if p.iter().any(|x| !x.is_finite()) {
+            return Err("UKF covariance must be finite");
+        }
         return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
     }
     let s_mat = cholesky_psd_dyn(p, n_total)?;

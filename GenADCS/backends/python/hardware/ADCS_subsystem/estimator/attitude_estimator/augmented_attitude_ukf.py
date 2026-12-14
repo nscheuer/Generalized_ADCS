@@ -508,6 +508,8 @@ def predict_augmented_ukf(
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
     if dt == 0.0:
+        if not np.all(np.isfinite(p)):
+            raise ValueError("UKF covariance must be finite")
         return q.copy(), w.copy(), aug_state.copy(), 0.5 * (p + p.T)
     s_mat = _cholesky_psd(p)
     q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(

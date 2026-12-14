@@ -121,7 +121,7 @@ inline double chart_limited_alpha(double alpha, double kappa,
 inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    return 1.0e-7 * Matrix6::Identity();
+    throw std::invalid_argument("UKF covariance must be finite");
   }
   Vector6 d = Vector6::Zero();
   bool has_positive = false;
@@ -674,6 +674,9 @@ State AttitudeBatchedUKF::predict(const State &state,
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
+  }
+  if (!state.covariance.allFinite()) {
+    throw std::invalid_argument("UKF covariance must be finite");
   }
   Q q = quat(state.quaternion);
   Eigen::Vector3d w = state.rate;
