@@ -203,3 +203,57 @@ def test_rk4_step_refreshes_stage_parameters_on_reset() -> None:
     solver.reset_runtime()
     updated = solver.step(state, satellite, environment, dynamics)
     np.testing.assert_allclose(updated.attitude.rates, [0.0, 0.0, 1e-5], rtol=1e-14)
+
+
+def test_rk4_stage_tables_follow_dynamics_even_with_sensor_models() -> None:
+    from GenADCS.backends.python.environment import DE421, IGRF14, SMADAtmosphere
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk,
+    )
+
+    runtime = rk._prepare(
+        Satellite(SatelliteGeometry(10.0, np.eye(3))),
+        Environment(
+            atmosphere=SMADAtmosphere(), ephemeris=DE421(), magnetic_field=IGRF14()
+        ),
+        DynamicsConfig(),
+    )
+    tables = ("atmosphere_log_density", "sw_ap", "ephemeris_data", "magnetic_g")
+    stage = rk._stage_runtime(runtime)
+    assert runtime.magnetic_g.size and runtime.ephemeris_data.size
+    assert all(not hasattr(stage, name) for name in tables)
+
+    # Every consumer on its own must keep the full stage, including torque alone.
+    for flag in (
+        "drag_force", "drag_torque", "srp_force", "srp_torque", "third_body",
+        "residual_dipole",
+    ):
+        stage = rk._stage_runtime(runtime._replace(**{flag: True}))
+        for name in tables:
+            assert getattr(stage, name) is getattr(runtime, name), flag
+
+
+def test_rk4_stage_sees_later_magnetorquer_commands() -> None:
+    from GenADCS.backends.python.environment import IGRF14
+    from GenADCS.backends.python.hardware import Magnetorquer
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk,
+    )
+
+    field = IGRF14()
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    satellite.adcs.magnetorquers = [
+        Magnetorquer((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1.0)
+    ]
+    runtime = rk._prepare(satellite, Environment(magnetic_field=field), DynamicsConfig())
+    stage = rk._stage_runtime(runtime)
+    jd = 2461000.5
+    y = np.zeros(13)
+    y[0], y[7], y[11] = 1.0, 6_878_137.0, 7600.0
+    np.testing.assert_array_equal(rk._derivative(y, jd, stage)[4:7], np.zeros(3))
+
+    # Identity attitude, unit inertia and zero rate give d(omega)/dt = m x B.
+    runtime.dipole_commands[0] = 0.3
+    expected = np.cross([0.3, 0.0, 0.0], field.field_inertial_tesla(y[7:10], jd))
+    assert np.linalg.norm(expected) > 0.0
+    np.testing.assert_allclose(rk._derivative(y, jd, stage)[4:7], expected, rtol=1e-12)
