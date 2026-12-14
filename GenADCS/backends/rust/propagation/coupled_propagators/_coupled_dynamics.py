@@ -1,9 +1,9 @@
 """Prepare the fixed model data used by native coupled integration."""
 from types import SimpleNamespace
-from pathlib import Path
 import numpy as np
 from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
+from GenADCS.backends.shared.ephemeris import ephemeris_path
 from GenADCS.backends.shared.space_weather import space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
@@ -112,6 +112,7 @@ def _prepare(satellite, environment, dynamics):
     if any(type(m).__name__=="StaticGravityGradientModel" and not np.array_equal(m.inertia_b,inertia) for m in torques):
         raise ValueError("gravity gradient inertia differs from satellite.geometry")
     pick=lambda models,name:next((m for m in models if type(m).__name__==name),None)
+    tb=pick(forces,"LunisolarForceModel")
     zm=pick(forces,"ZonalForceModel")
     rd=pick(torques,"StaticResidualDipoleModel")
     normals,arms,areas,coefficients=prepare_panels(geometry)
@@ -160,10 +161,10 @@ def _prepare(satellite, environment, dynamics):
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
-        residual_dipole=bool(rd),third_body=bool(pick(forces,"LunisolarForceModel")),
+        residual_dipole=bool(rd),third_body=bool(tb),
         magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 3 if type(magnetic).__name__=="WMM" else 0,
         magnetic_include_static=bool(getattr(magnetic,"include_static",True)),
-        ephemeris_path=str(Path(__file__).resolve().parents[4] / "kernels/environment/ephemeris/de421/de421.bsp"),
+        ephemeris_path=ephemeris_path(environment.ephemeris, tb, mass),
         wheel_axes=wheel_axes,wheel_inertias=wheel_inertias,inverse_bus_inertia=inverse_bus_inertia,
         wheel_commands=commands,wheel_max_momentum=np.ascontiguousarray(wheel_max_momentum),
         mtq_axes=mtq_axes,mtq_max_dipole=mtq_max_dipole,dipole_commands=dipole_commands,
