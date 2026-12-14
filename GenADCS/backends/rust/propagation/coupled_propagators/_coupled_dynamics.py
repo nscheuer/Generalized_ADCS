@@ -51,30 +51,10 @@ def _thruster_direction_with_misalignment(orientation, misalignment):
     return np.ascontiguousarray(direction / np.linalg.norm(direction))
 
 
-
-_MAGNETIC_MODEL_NAMES = ("IGRF14", "CHAOS8", "WMM")
-
-
-def _check_magnetic_model(magnetic, needed):
-    """Raise unless the magnetic field is a supported model, present when needed.
-
-    Magnetorquers, magnetometers and a residual dipole need ``IGRF14``,
-    ``CHAOS8`` or ``WMM``; any other object is rejected even when nothing
-    uses it. Every backend raises these two errors.
-    """
-    name = type(magnetic).__name__
-    if magnetic is not None and name not in _MAGNETIC_MODEL_NAMES:
-        raise ValueError(
-            f"unsupported magnetic field model {name}: use IGRF14, CHAOS8 or WMM"
-        )
-    if needed and magnetic is None:
-        raise ValueError(
-            "magnetorquers, magnetometers and the residual dipole require "
-            "environment.magnetic_field (IGRF14, CHAOS8 or WMM)"
-        )
-
-
 def _prepare(satellite, environment, dynamics):
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     geometry=satellite.geometry
     mass=float(geometry.mass)
     inertia=np.ascontiguousarray(geometry.inertia,dtype=np.float64)
@@ -126,14 +106,8 @@ def _prepare(satellite, environment, dynamics):
     atmosphere_fields = _atmosphere_fields(environment.atmosphere, has_drag)
     if any(type(m).__name__ in ("ProjectedAreaSRPForceModel","ProjectedAreaSRPTorqueModel","LunisolarForceModel") for m in forces+torques) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
-    _check_magnetic_model(
-        environment.magnetic_field,
-        bool(
-            any(type(m).__name__=="StaticResidualDipoleModel" for m in torques)
-            or satellite.adcs.magnetorquers
-            or any(type(x).__name__=="Magnetometer" for x in satellite.adcs.sensors)
-        ),
-    )
+    if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
+        raise ValueError("residual dipole requires environment.magnetic_field")
     if any(type(m).__name__=="StaticGravityGradientModel" and not np.array_equal(m.inertia_b,inertia) for m in torques):
         raise ValueError("gravity gradient inertia differs from satellite.geometry")
     pick=lambda models,name:next((m for m in models if type(m).__name__==name),None)

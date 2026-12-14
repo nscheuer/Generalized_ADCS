@@ -254,7 +254,7 @@ def _environment_conditions(
             field = wmm_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        else:
+        elif p.magnetic_kind == 2:
             field = chaos8_field_inertial_tesla(
                 position,
                 epoch_jd,
@@ -265,6 +265,8 @@ def _environment_conditions(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
+        else:
+            raise ValueError("magnetic torque requires environment.magnetic_field")
     return density, relative_velocity, sun, moon, illumination, field
 
 
@@ -549,25 +551,6 @@ def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
     return dy
 
 
-def _check_magnetic_model(magnetic, needed):
-    """Raise unless the magnetic field is a supported model, present when needed.
-
-    Magnetorquers, magnetometers and a residual dipole need ``IGRF14``,
-    ``CHAOS8`` or ``WMM``; any other object is rejected even when nothing
-    uses it. Every backend raises these two errors.
-    """
-    name = type(magnetic).__name__
-    if magnetic is not None and not isinstance(magnetic, (IGRF14, CHAOS8, WMM)):
-        raise ValueError(
-            f"unsupported magnetic field model {name}: use IGRF14, CHAOS8 or WMM"
-        )
-    if needed and magnetic is None:
-        raise ValueError(
-            "magnetorquers, magnetometers and the residual dipole require "
-            "environment.magnetic_field (IGRF14, CHAOS8 or WMM)"
-        )
-
-
 def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
     satellite: Satellite, environment: Environment, dynamics: DynamicsConfig
 ) -> _Runtime:
@@ -590,6 +573,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
     force_models = dynamics.forces
     torque_models = dynamics.torques
     all_models = force_models + torque_models
@@ -776,12 +762,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
-    _check_magnetic_model(
-        environment.magnetic_field,
-        residual_dipole
-        or bool(satellite.adcs.magnetorquers)
-        or any(type(x).__name__ == "Magnetometer" for x in satellite.adcs.sensors),
-    )
+    if residual_dipole and not isinstance(
+        environment.magnetic_field, (IGRF14, CHAOS8, WMM)
+    ):
+        raise ValueError("compiled residual dipole requires IGRF14, CHAOS8 or WMM")
 
     normals, arms, areas, coefficients = prepare_panels(geometry)
     for flag, model in (

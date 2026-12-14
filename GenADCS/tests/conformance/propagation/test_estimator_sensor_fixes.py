@@ -11,8 +11,9 @@ Every expected value comes from a closed form, not from a backend:
 * the NEES of an augmented filter is ``e' P6^-1 e`` with ``e`` the rotation
   vector of ``q_true q_est^-1`` followed by ``w_true - w_est``, evaluated here
   from the recorded truth, estimate and covariance;
-* a magnetic field model that is not IGRF14, CHAOS8 or WMM, or no model with a
-  device that needs one, is an error that names it, on every backend.
+* a magnetic field model that is not IGRF14, CHAOS8 or WMM, or no model with
+  magnetorquers, is an error from ``simulate()`` on every backend (the check
+  itself is tested in ``test_magnetic_setup.py``).
 """
 
 from typing import Any
@@ -28,7 +29,6 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
-    IGRF14,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -308,18 +308,14 @@ def _mtq_adcs() -> ADCSSubsystem:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_unrecognised_field_model_is_an_error(backend: str) -> None:
+def test_simulate_rejects_an_unknown_field_model(backend: str) -> None:
+    """Through ``simulate()``: the check of ``_prepare`` runs before any step."""
     environment = Environment(magnetic_field=_CustomField())  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="unsupported magnetic field model _CustomField"):
+    with pytest.raises(ValueError, match="environment.magnetic_field must be IGRF14"):
         _field_run(backend, environment, _mtq_adcs())
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_magnetorquers_without_a_field_model_are_an_error(backend: str) -> None:
+def test_simulate_rejects_magnetorquers_without_a_field_model(backend: str) -> None:
     with pytest.raises(ValueError, match="require environment.magnetic_field"):
         _field_run(backend, Environment(), _mtq_adcs())
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_igrf14_with_magnetorquers_still_runs(backend: str) -> None:
-    _field_run(backend, Environment(magnetic_field=IGRF14()), _mtq_adcs())
