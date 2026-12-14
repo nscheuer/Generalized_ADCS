@@ -1,9 +1,8 @@
 """What the OBC commands reaches the ADCS and the thrusters on every backend and solver.
 
-The OBC steps first on each tick, then the ADCS takes the OBC's command, so a
-state entered on a tick drives the goal, the masks and the controller from that
-tick's row. The expected values are written out from that rule and from closed
-forms, not taken from another backend:
+The OBC steps first. The ADCS consumes pending mode and goal commands on its
+next tick, including the current tick when both clocks coincide. The expected
+values follow from that order and from closed forms.
 
 - An OBC that binds goals to an ADCS without a state machine of its own still
   commands the ADCS: the recorded goal is the bound goal from row 0, and a
@@ -35,8 +34,8 @@ from GenADCS import (
     KeplerianOrbitalPropagator,
     OrbitalSolver,
     OrbitalState,
-    RK4AttitudePropagator,
     ResultsFormat,
+    RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
     Solver,
@@ -66,7 +65,7 @@ PATHS = ("coupled_rk4", "coupled_dop853", "split")
 DT = 0.25
 TF = 4.0
 SWITCH_S = 2.0
-SWITCH_ROW = int(round(SWITCH_S / DT))
+SWITCH_ROW = round(SWITCH_S / DT)
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 GOAL_A = np.array([np.cos(0.1), 0.0, np.sin(0.1), 0.0])
 GOAL_B = np.array([np.cos(0.2), np.sin(0.2), 0.0, 0.0])
@@ -152,8 +151,8 @@ def _goal_rows(sat) -> np.ndarray:
     return goal
 
 
-def _switch_telecommand(first, second, **mode_bindings):
-    """OBC with modes x and y and a telecommand x -> y at SWITCH_S."""
+def _switch_telecommand(first, second, *, switch_s: float = SWITCH_S):
+    """OBC with modes x and y and a telecommand x -> y at switch_s."""
     return OBCSubsystem(
         N=1,
         state_machine=OBCStateMachine(
@@ -161,7 +160,7 @@ def _switch_telecommand(first, second, **mode_bindings):
             modes=[Mode("x", bindings=first), Mode("y", bindings=second)],
             transitions=[Transition("x", "y", Telecommand("GO"))],
         ),
-        timeline=[(SWITCH_S, "GO")],
+        timeline=[(switch_s, "GO")],
     )
 
 
@@ -187,14 +186,17 @@ def test_obc_goal_binding_reaches_an_adcs_without_a_state_machine(
     )
 
 
+@pytest.mark.parametrize(
+    ("adcs_every", "switch_s"), [(1, SWITCH_S), (1, 0.0), (4, 0.0)]
+)
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_entering_an_obc_mode_bound_to_the_same_adcs_mode_drops_the_override_goal(
-    backend: str, path: str
+    backend: str, path: str, adcs_every: int, switch_s: float
 ) -> None:
     adcs = ADCSSubsystem(
         reaction_wheels=_wheels(),
-        N=1,
+        N=adcs_every,
         state_machine=ADCSStateMachine(
             initial="track",
             modes=[
@@ -207,19 +209,67 @@ def test_entering_an_obc_mode_bound_to_the_same_adcs_mode_drops_the_override_goa
         ),
     )
     obc = _switch_telecommand(
-        {"adcs": ("track", QuaternionGoal(tuple(GOAL_A)))}, {"adcs": "track"}
+        {"adcs": ("track", QuaternionGoal(tuple(GOAL_A)))},
+        {"adcs": "track"},
+        switch_s=switch_s,
     )
     goal = _goal_rows(_run(backend, path, adcs, obc))
+    expected = np.tile(GOAL_DEFAULT, (len(goal), 1))
+    expected[: round(switch_s / DT)] = GOAL_A
+    np.testing.assert_allclose(goal, expected, rtol=0, atol=1e-12)
 
-    np.testing.assert_allclose(
-        goal[:SWITCH_ROW], np.tile(GOAL_A, (SWITCH_ROW, 1)), rtol=0, atol=1e-12
+
+@pytest.mark.parametrize("goal_only", [False, True], ids=["mode-only", "goal-only"])
+@pytest.mark.parametrize("second_s", [DT, 2 * DT], ids=["same-tick", "separate-ticks"])
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_obc_commands_before_the_next_adcs_tick(
+    backend: str, path: str, second_s: float, goal_only: bool
+) -> None:
+    # The first command sets both the mode and its goal. A later mode command
+    # resets the goal, while a later goal alone keeps the pending mode.
+    adcs = ADCSSubsystem(
+        reaction_wheels=_wheels(),
+        N=4,
+        state_machine=ADCSStateMachine(
+            initial="idle",
+            modes=[
+                ADCSMode(
+                    "idle",
+                    goal=QuaternionGoal(tuple(IDENTITY)),
+                    controller=_controller(),
+                ),
+                ADCSMode(
+                    "track",
+                    goal=QuaternionGoal(tuple(GOAL_DEFAULT)),
+                    controller=_controller(),
+                ),
+            ],
+        ),
     )
-    np.testing.assert_allclose(
-        goal[SWITCH_ROW:],
-        np.tile(GOAL_DEFAULT, (len(goal) - SWITCH_ROW, 1)),
-        rtol=0,
-        atol=1e-12,
+    second = QuaternionGoal(tuple(GOAL_B)) if goal_only else "track"
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="start",
+            modes=[
+                Mode("start"),
+                Mode("x", bindings={"adcs": ("track", QuaternionGoal(tuple(GOAL_A)))}),
+                Mode("y", bindings={"adcs": second}),
+            ],
+            transitions=[
+                Transition("start", "x", Telecommand("A")),
+                Transition("x", "y", Telecommand("B")),
+            ],
+        ),
+        timeline=[(DT, "A"), (second_s, "B")],
     )
+    sat = _run(backend, path, adcs, obc)
+    goal = _goal_rows(sat)
+    expected = np.tile(IDENTITY, (len(goal), 1))
+    expected[4:] = GOAL_B if goal_only else GOAL_DEFAULT
+    np.testing.assert_array_equal(sat.adcs_mode[:, 0], np.arange(len(goal)) >= 4)
+    np.testing.assert_allclose(goal, expected, rtol=0, atol=1e-12)
 
 
 def _thruster(enabled: bool = True) -> Thruster:
@@ -261,6 +311,23 @@ def test_obc_mode_thruster_switch_at_t0_keeps_the_thruster_off(
         ),
     )
     np.testing.assert_allclose(_rate_z(_run(backend, path, adcs, obc)), 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("enable", [False, True], ids=["inherit-off", "explicit-on"])
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_t0_transition_preserves_or_overrides_initial_thruster_mask(
+    backend: str, path: str, enable: bool
+) -> None:
+    adcs = ADCSSubsystem(thrusters=[_thruster(enabled=not enable)], N=1)
+    obc = _switch_telecommand(
+        {"actuators": {"main": False}},
+        {"actuators": {"main": True}} if enable else {},
+        switch_s=0.0,
+    )
+    rate = _rate_z(_run(backend, path, adcs, obc))
+    expected = TORQUE_Z / INERTIA * np.arange(len(rate)) * DT if enable else 0.0
+    np.testing.assert_allclose(rate, expected, rtol=0, atol=1e-9)
 
 
 @pytest.mark.parametrize("path", PATHS)

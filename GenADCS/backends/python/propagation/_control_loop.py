@@ -49,6 +49,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
+    _merge_adcs_command,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
@@ -310,10 +311,9 @@ def init_control_loop_state(
             apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
             apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
             apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
-        if cmd_m_0 >= 0:
-            pending_cmd_mode = cmd_m_0
-        if cmd_g_0 >= 0:
-            pending_cmd_goal = cmd_g_0
+        pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+            pending_cmd_mode, pending_cmd_goal, cmd_m_0, cmd_g_0
+        )
     if adcs_sm_every > 0:
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
             0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
@@ -411,10 +411,9 @@ def step_obc_and_sm(
             apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
             apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc], runtime.thruster_enabled)
             hw_dirty = True
-        if cmd_m >= 0:
-            pending_cmd_mode = cmd_m
-        if cmd_g >= 0:
-            pending_cmd_goal = cmd_g
+        pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+            pending_cmd_mode, pending_cmd_goal, cmd_m, cmd_g
+        )
 
     if on_adcs_sm:
         prev_am = active_adcs_mode

@@ -7,7 +7,7 @@ use adcs_subsystem::state_machine::{
     apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
     GOAL_QUATERNION,
 };
-use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
+use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_core, OBCRuntime};
 
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
@@ -465,12 +465,8 @@ impl ControlLoopContext {
                         &mut self.thruster_enabled,
                     );
                 }
-                if cm >= 0 {
-                    self.pending_cmd_mode = cm;
-                }
-                if cg >= 0 {
-                    self.pending_cmd_goal = cg;
-                }
+                (self.pending_cmd_mode, self.pending_cmd_goal) =
+                    merge_adcs_command(self.pending_cmd_mode, self.pending_cmd_goal, cm, cg);
                 hw_dirty = true;
             }
             if self.has_adcs_sm {
@@ -552,12 +548,8 @@ impl ControlLoopContext {
                     );
                     hw_dirty = true;
                 }
-                if cm >= 0 {
-                    self.pending_cmd_mode = cm;
-                }
-                if cg >= 0 {
-                    self.pending_cmd_goal = cg;
-                }
+                (self.pending_cmd_mode, self.pending_cmd_goal) =
+                    merge_adcs_command(self.pending_cmd_mode, self.pending_cmd_goal, cm, cg);
             }
             if self.has_adcs_sm && on_adcs {
                 let prev_mode = self.active_adcs_mode;
