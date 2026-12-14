@@ -173,7 +173,8 @@ def _prepare(satellite, environment, dynamics):
     rd = pick(torques, "StaticResidualDipoleModel")
     tb = pick(forces, "LunisolarForceModel")
     zm = pick(forces, "ZonalForceModel")
-    atmosphere_fields = _atmosphere_fields(environment.atmosphere, bool(df or dt))
+    has_drag = bool(df or dt)
+    atmosphere_fields = _atmosphere_fields(environment.atmosphere, has_drag)
     if (sf or st or tb) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
     _check_magnetic_model(
@@ -199,7 +200,7 @@ def _prepare(satellite, environment, dynamics):
         optical_coefficients=np.ascontiguousarray(coefficients[:, 1:4]),
         **_sentman_fields(df, dt),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
-        **space_weather_runtime(environment.atmosphere),
+        **space_weather_runtime(environment.atmosphere, include_record=has_drag),
         magnetic_kind={"IGRF14": 1, "CHAOS8": 2, "WMM": 3}.get(type(environment.magnetic_field).__name__, 0),
         magnetic_include_static=bool(getattr(environment.magnetic_field, "include_static", True)),
         wheel_axes=wheel_axes, wheel_inertias=wheel_inertias,

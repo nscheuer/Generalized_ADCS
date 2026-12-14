@@ -475,7 +475,9 @@ pub fn step_adcs_sm(
     let mut mode = work[0];
     let mut goal = work[1];
 
-    if cmd_mode >= 0 && (cmd_mode as usize) != mode {
+    // An OBC command names the mode on entry, so it drops an override goal
+    // also when the ADCS is already in that mode; the OBC's goal comes next.
+    if cmd_mode >= 0 {
         mode = cmd_mode as usize;
         goal = adcs_sm.mode_default_goal[mode];
     }
@@ -507,16 +509,17 @@ pub fn evaluate_goal(
     state: &[f64],
     epoch_jd: f64,
     mu: f64,
-) -> ([f64; 4], [f64; 3]) {
+) -> Result<([f64; 4], [f64; 3]), String> {
     let nan_q = [f64::NAN; 4];
     let nan_w = [f64::NAN; 3];
     if goal_idx == 0 || goal_idx >= adcs_sm.goal_objects.len() {
-        return (nan_q, nan_w);
+        return Ok((nan_q, nan_w));
     }
-    match adcs_sm.goal_objects[goal_idx].reference(state, epoch_jd, mu) {
-        Ok((q_opt, w_opt)) => (q_opt.unwrap_or(nan_q), w_opt.unwrap_or(nan_w)),
-        Err(_) => (nan_q, nan_w),
-    }
+    // A goal that cannot be evaluated here (a degenerate geometry, a
+    // non-finite state) is an error, as in the Python and C++ backends, not a
+    // NaN goal that the controller would turn into a zero command.
+    let (q_opt, w_opt) = adcs_sm.goal_objects[goal_idx].reference(state, epoch_jd, mu)?;
+    Ok((q_opt.unwrap_or(nan_q), w_opt.unwrap_or(nan_w)))
 }
 
 pub fn evaluate_goal_default_mu(
@@ -524,6 +527,6 @@ pub fn evaluate_goal_default_mu(
     adcs_sm: &ADCSSMRuntime,
     state: &[f64],
     epoch_jd: f64,
-) -> ([f64; 4], [f64; 3]) {
+) -> Result<([f64; 4], [f64; 3]), String> {
     evaluate_goal(goal_idx, adcs_sm, state, epoch_jd, DEFAULT_MU)
 }

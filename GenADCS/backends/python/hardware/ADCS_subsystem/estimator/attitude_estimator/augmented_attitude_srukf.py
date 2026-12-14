@@ -21,6 +21,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
 from .attitude_sequential_ukf import _cholesky_psd, _wrap_angles
 from .augmented_attitude_mekf import _direction_measurement
+from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _build_process_noise_augmented,
@@ -183,8 +184,8 @@ def _correct_srukf_augmented(
     s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
 
     p_xz = (dx_pts.T * w_c) @ dz_pts
-    if not np.all(np.isfinite(s_z)):
-        raise ValueError("non-finite innovation square-root matrix")
+    if sqrt_factor_singular(s_z):
+        raise ValueError("innovation covariance is singular")
     y_solve = np.linalg.solve(s_z, p_xz.T)
     gain = np.linalg.solve(s_z.T, y_solve).T
     delta = gain @ residual
@@ -349,7 +350,7 @@ def step_augmented_srukf(
                 q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
             )
         except Exception:
-            pass
+            print("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)")
 
     p_out = s_mat @ s_mat.T
     return q, w, aug_state, 0.5 * (p_out + p_out.T)

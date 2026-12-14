@@ -1357,12 +1357,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           state = st;
           entered_state = state;
           fired_tc_idx = k;
-          if (cm >= 0) {
-            cmd_mode = cm;
-          }
-          if (cg >= 0) {
-            cmd_goal = cg;
-          }
+          merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
           break;
         }
       }
@@ -1421,12 +1416,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
           refresh_next_timed(state, obc, work);
         }
         entered_state = state;
-        if (cm >= 0) {
-          cmd_mode = cm;
-        }
-        if (cg >= 0) {
-          cmd_goal = cg;
-        }
+        merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
       }
     }
   }
@@ -1476,12 +1466,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
                                               obc.fov_goal[ku]);
         state = st;
         entered_state = state;
-        if (cm >= 0) {
-          cmd_mode = cm;
-        }
-        if (cg >= 0) {
-          cmd_goal = cg;
-        }
+        merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
         eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
                               ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
                               sun_y, sun_z, est_valid);
@@ -1521,12 +1506,7 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
                                obc.cond_trans_op_end[ku], state, elapsed_s, obc,
                                work);
           entered_state = state;
-          if (cm >= 0) {
-            cmd_mode = cm;
-          }
-          if (cg >= 0) {
-            cmd_goal = cg;
-          }
+          merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
           eval_entry_conditions(state, y, elapsed_s, epoch_jd, obc, work,
                                 ace_rad, cov_trace, in_eclipse, rate_err, sun_x,
                                 sun_y, sun_z, est_valid);

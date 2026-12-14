@@ -43,7 +43,7 @@ SensorSampler::SensorSampler(Runtime &runtime,
     }
   }
   if (need_sun && !r.ephemeris) {
-    r.ephemeris = std::make_unique<omni::environment::DE421>();
+    r.ephemeris = r.load_ephemeris();
   }
   if (counts[1] && !r.igrf && !r.chaos && !r.wmm) {
     if (r.magnetic_kind == 1) {
