@@ -198,21 +198,29 @@ The C++ and Rust backends print the same mode changes.
 
 - **ADCS only.** A satellite without an OBC can still switch ADCS modes:
   give `ADCSStateMachine` a `timeline=[(t, "mode_name"), ...]`.
-- **Hardware switches stack, and the last one wins.** On the coupled path, the
-  OBC mode's switches apply first, then the telecommand's. When the ADCS mode
-  changes, its switches apply last. The C++ and Rust split paths use the same
-  order. Only the Python split path differs: it applies the ADCS mode's
-  switches first, then the OBC mode's, then the telecommand's.
+- **Hardware switches persist until changed.** Both coupled and split solvers
+  apply the OBC mode's settings first, then the telecommand's. On entry to an
+  ADCS mode, its settings apply last. A device omitted from a mask keeps its
+  current setting. At startup the initial OBC settings apply even if a
+  transition fires immediately.
 - **Priorities** order transitions within one trigger type only. `After`,
   `Completion` and `auto_target` count as one type.
-- **Device keys** in `sensors={...}` and `actuators={...}` should be strings on
-  every backend: a class name (`"Magnetometer"`), a group (`"sensors"`,
-  `"reaction_wheels"`, `"thrusters"`, `"*"`) or a device's `name`. The Python
-  backend also accepts a device class, an integer index for sensors, a
-  `("reaction_wheel", i)`, `("magnetorquer", i)` or `("thruster", i)` tuple for
-  actuators, and a sensor object. An actuator object cannot be a key, because
-  reaction wheels, magnetorquers and thrusters are not hashable. The C++ and
-  Rust backends take string keys only.
+- **Device keys.** For portable masks, use group strings such as
+  `sensors={"sensors": False}` or `actuators={"reaction_wheels": True}`.
+  The groups `"magnetorquers"` and `"thrusters"` also work. Use `"*"` for all
+  devices in the corresponding mask. Class names work for unnamed sensors.
+  With two gyroscopes, the first named `"A"` and the second unnamed, the
+  following settings give different results.
+
+  | Sensor mask | Python | C++ | Rust |
+  | --- | --- | --- | --- |
+  | `{"sensors": False}` | Both off | Both off | Both off |
+  | `{"Gyroscope": False}` | Both off | Both off | Only the second off |
+  | `{"A": False}` | Only the first off | `ValueError` | Only the first off |
+
+  Python also accepts a device class, a sensor object, a zero-based sensor
+  index or an actuator key such as `("reaction_wheel", i)`,
+  `("magnetorquer", i)` or `("thruster", i)`. Use strings for C++ and Rust.
 
 The full example with imaging, star-tracker switching and FDIR is
 `GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py`.
