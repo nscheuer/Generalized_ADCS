@@ -377,6 +377,33 @@ The cap is inactive for a prior below 0.57 rad.
 
 The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` and `censored_measurement_update` take their limits as arguments, so other saturating channels can use them; only the coarse Sun sensor does.
 
+## What a reported fine-sensor angle means
+
+A fine Sun or Earth sensor checks the **noiseless** pair of angles $h(x)$
+against its rectangular field of view $F$ before adding bias and noise.
+For an enabled sample with illumination and other availability conditions
+satisfied, write $D$ for detection. Under additive Gaussian noise,
+
+$$p(D=1,z\mid x)=\mathbf{1}_{h(x)\in F}\,
+\mathcal{N}(z;h(x)+b,R),\qquad
+P(D=0\mid x)=1-\mathbf{1}_{h(x)\in F}.$$
+
+A 60° half-angle sensor can therefore return 60.05° from a direction
+just inside the field. Keep the reported value. In contrast, a channel
+that clips a noisy scalar $y$ at $U$ reports exactly $U$ with probability
+$P(y\ge U\mid x)$. The latter is a censored observation.
+See [Kalman filtering with censored measurements](https://arxiv.org/abs/2002.08597)
+and the discussion of bounded fields and negative information in
+[LeGrand and Ferrari](https://arxiv.org/abs/2207.11356).
+
+The UKF update uses finite angles and extends their prediction outside the
+field for the sigma points. It approximates the posterior and does not
+integrate the visibility indicator above. For a broad attitude prior, samples
+behind the sensor can cross an angle discontinuity and produce a spurious
+correction even for a centered target. A missing sample can also have causes
+such as eclipse or unscheduled sampling. Only use a non-detection as evidence
+about pointing when the sensor could otherwise have seen the target.
+
 ## Fine sensor that returns no reading
 
 A fine Sun or fine Earth sensor returns a reading only while its target is inside the field of view: both angles $\operatorname{atan2}(x, z)$ and $\operatorname{atan2}(y, z)$ of the target in the sensor frame must be within the two half-angles. By default the filters skip a sensor that returns nothing.

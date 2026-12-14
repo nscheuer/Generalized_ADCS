@@ -253,6 +253,14 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
+  // A zero-time propagation is the identity. Reconstructing a perfectly
+  // known attitude through the quaternion mean can turn roundoff into
+  // apparent variance and make a singular noiseless update look usable.
+  if (dt == 0.0) {
+    validate_ukf_params(alpha, beta, kappa);
+    q.normalize();
+    return;
+  }
   SigmaQuats q_pts;
   SigmaRates w_pts;
   SigmaWeights w_m, w_c;
@@ -444,6 +452,10 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       }
     }
 
+    // A known attitude gives a constant bearing even when the rate varies.
+    if (p.topLeftCorner<3, 3>().isZero(0.0)) {
+      dz_pts.setZero();
+    }
     Eigen::Matrix2d p_zz = dz_pts.transpose() * w_c.asDiagonal() * dz_pts +
                            sensor_noise_matrix<2>(sensor);
     p_zz = (0.5 * (p_zz + p_zz.transpose())).eval();
@@ -525,6 +537,11 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   sigma_points(q, w, p, alpha, beta, kappa, q_pts, w_pts, w_m, w_c);
   SigmaDeviations dx_pts;
   state_deviations(q_pts, w_pts, q, w, dx_pts);
+  // Multiplying q by its conjugate can leave a few ulps in the vector
+  // part. For a deterministic attitude the cross-covariance is exactly zero.
+  if (p.topLeftCorner<3, 3>().isZero(0.0)) {
+    dx_pts.leftCols<3>().setZero();
+  }
 
   using DzBuf = Eigen::Matrix<double, Eigen::Dynamic, kSigmaCount,
                               Eigen::ColMajor, MaxMeas, kSigmaCount>;
