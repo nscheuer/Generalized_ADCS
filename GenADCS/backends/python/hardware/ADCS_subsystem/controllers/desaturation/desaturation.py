@@ -19,7 +19,11 @@ class Desaturation(ABC):
 
     @abstractmethod
     def to_params(self) -> np.ndarray:
-        """Return ``[gain, target_momentum]`` parameters."""
+        """Return ``[gain, target_momentum, mtq_gain]`` parameters."""
+
+    def target_vector(self, n_wheels: int) -> np.ndarray:
+        """Return the per-wheel momentum target for ``n_wheels`` wheels."""
+        return np.zeros(int(n_wheels), dtype=np.float64)
 
 
 @dataclass(slots=True)

@@ -31,6 +31,41 @@ Rust backends.
 - `AutonomousStarTracker` applies no bias: it stores and ignores a constant
   vector and raises `ValueError` for a bias model.
 
+## Earthshine on coarse Sun sensors
+
+A photodiode cannot tell direct sunlight from sunlight reflected off the
+Earth. `CoarseSunSensor(..., albedo=0.3)` adds this earthshine to the
+reading, in all three backends:
+
+$$y_\oplus = k\, a \left(\frac{R_\oplus}{|\mathbf{r}|}\right)^2
+\max(\hat{\mathbf{r}}\cdot\hat{\mathbf{s}}_\oplus, 0)\,
+\max(\mathbf{n}\cdot\hat{\mathbf{n}}_{\text{nadir}}, 0).$$
+
+Here $k$ is the sensitivity, $a$ the albedo, $\mathbf{r}$ the satellite
+position, $\hat{\mathbf{s}}_\oplus$ the Sun direction from the Earth's centre
+and $\mathbf{n}$ the sensor normal. The third factor is the solar elevation
+at the sub-satellite point, so the term is zero over the night side.
+
+- `albedo` is keyword-only and defaults to 0 (off). 0.3 is the usual global
+  mean. `earth_radius` defaults to 6378137 m (WGS84).
+- The term is added before bias, noise and saturation. The scale-factor error
+  scales it too. In eclipse the reading stays `NaN`. It draws no random
+  numbers, so seeded runs keep their noise.
+- `simulate()` adds it to the truth readings only. The filters predict the
+  plain cosine law, so earthshine is an unmodelled error for them.
+- The measurement and Jacobian methods take an optional `position`
+  (satellite, inertial, m). Then `sun_inertial` must be the satellite-to-Sun
+  vector in metres. `earthshine_measurement(sun, attitude, position)` gives
+  the term alone. In Rust these are the `*_at` methods.
+- With an albedo, the C++ sampler gates the sensor on illumination only, as
+  Python and Rust do. Without one it keeps its field-of-view gate.
+
+The model is GenADCS 0.2.2's `SunSensorWithEarthshine`: the Earth is one
+Lambertian point at the sub-satellite point. It leaves out the integration
+over the visible disc (Bhanderi and Bak 2005), the latitude and cloud
+dependence of the albedo, and the lit crescent seen from inside the umbra.
+See {doc}`../../contributing/citations`.
+
 ## Star tracker exclusion angles
 
 `AutonomousStarTracker` has no solution while either exclusion holds:
@@ -138,7 +173,7 @@ the Moon disc (`moon` is the Moon relative to the spacecraft, in metres).
 
 .. cpp:class:: CoarseSunSensor
 
-   Coarse Sun sensor cosine/vector measurement model.
+   Coarse Sun sensor cosine measurement model, with optional earthshine.
 
 .. cpp:class:: FineEarthSensor
 
@@ -187,7 +222,7 @@ the Moon disc (`moon` is the Moon relative to the spacecraft, in metres).
 
 .. describe:: struct CoarseSunSensor
 
-   Coarse Sun sensor cosine/vector measurement model.
+   Coarse Sun sensor cosine measurement model, with optional earthshine.
 
 .. describe:: struct FineEarthSensor
 

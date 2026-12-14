@@ -302,6 +302,10 @@ def _cpp_sensor_config(sensor):
               "enabled": bool(sensor.enabled),
               "estimate_bias": bool(getattr(sensor, "estimate_bias", False)),
               "seed": int(getattr(sensor, "seed", 0))}
+    # Coarse Sun sensor earthshine, saved only when on so plain configs are unchanged.
+    if kind == "CoarseSunSensor" and float(getattr(sensor, "albedo", 0.0)) > 0.0:
+        config["albedo"] = float(sensor.albedo)
+        config["earth_radius"] = float(sensor.earth_radius)
     if kind == "AutonomousStarTracker" and (gates := _star_gate_kwargs(sensor)):
         config["kwargs"] = gates
     return config
@@ -414,6 +418,9 @@ def to_satellite(config, backend):
             sensor.enabled = entry["enabled"]
             if "estimate_bias" in entry:
                 sensor.estimate_bias = entry["estimate_bias"]
+            if "albedo" in entry:
+                sensor.earth_radius = entry["earth_radius"]
+                sensor.albedo = entry["albedo"]
             if backend == "C":
                 sensor.seed = entry["seed"]
             sensors.append(sensor)

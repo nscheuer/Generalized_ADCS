@@ -48,6 +48,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
 )
 
 from .kernels import (
+    earthshine_measurement,
     fine_direction_available,
     fine_direction_expected,
     fine_direction_measurement,
@@ -190,8 +191,9 @@ def prepare_sensors(
 # Truth-side sensor error models and their state for one run: drift rate,
 # random-walk rate, lower and upper bounds, scale-factor error and current
 # bias (all ``(n, 6)``), then the last sampled tick and the tick interval in
-# seconds (one element each). The last three entries are the star-tracker
-# gates: per sensor ``[min_stars, star_fov_half_angle,
+# seconds (one element each), then each coarse Sun sensor's earthshine
+# parameters ``[albedo, earth_radius]`` (``(n, 2)``, zero albedo for others),
+# then the star-tracker gates: per sensor ``[min_stars, star_fov_half_angle,
 # moon_exclusion_half_angle]`` ``(n, 3)``, the ``[start, count]`` rows of its
 # catalogue ``(n, 2)``, and all catalogues stacked ``(N, 3)``.
 SensorErrors = tuple[
@@ -216,7 +218,9 @@ def prepare_sensor_errors(
 
     The arrays are the truth side only: estimators keep reading the configured
     initial bias from :func:`prepare_sensors`. ``sample_sensors`` advances the
-    current bias in place, so prepare a fresh tuple for every run.
+    current bias in place, so prepare a fresh tuple for every run. Earthshine
+    (a coarse Sun sensor's ``albedo``) is truth-side too, so it is only
+    sampled when these arrays are passed.
     """
     n = len(sensors)
     drift = np.zeros((n, 6))
@@ -229,9 +233,15 @@ def prepare_sensor_errors(
     star_rows = np.zeros((n, 2), np.int64)
     star_blocks = []
     star_total = 0
+    earthshine = np.zeros((n, 2))
     for i, sensor in enumerate(sensors):
         sensor = cast(Any, sensor)
         kind = SENSOR_CLASSES.index(type(sensor).__name__)
+        if kind == 3:
+            earthshine[i] = (
+                getattr(sensor, "albedo", 0.0),
+                getattr(sensor, "earth_radius", 6378137.0),
+            )
         if kind == 2:
             min_stars = int(getattr(sensor, "min_stars", 0))
             star_gate[i] = (
@@ -268,6 +278,7 @@ def prepare_sensor_errors(
         current,
         np.full(1, -1, np.int64),
         np.full(1, float(interval_seconds)),
+        earthshine,
         star_gate,
         star_rows,
         np.ascontiguousarray(np.vstack(star_blocks)) if star_blocks else np.zeros((0, 3)),
@@ -325,9 +336,10 @@ def sample_sensors(
     """Write every sensor's clean and noisy values into preallocated rows.
 
     With ``sensor_errors`` the truth bias follows each sensor's bias model
-    (drift, random walk, scale factor) and star trackers apply their Moon and
-    ``min_stars`` gates; without it the configured bias is constant and only
-    the Earth and Sun exclusion cones apply.
+    (drift, random walk, scale factor), coarse Sun sensors with an albedo
+    see earthshine and star trackers apply their Moon and ``min_stars`` gates;
+    without it the configured bias is constant and only the Earth and Sun
+    exclusion cones apply.
     """
     (
         code,
@@ -347,13 +359,15 @@ def sample_sensors(
     star_gate = np.zeros((0, 3))
     star_rows = np.zeros((0, 2), np.int64)
     star_directions = np.zeros((0, 3))
+    albedo = np.zeros((0, 2))
     if sensor_errors is not None:
         advance_sensor_errors(sensor_errors, seed, tick)
         scale = sensor_errors[4]
         bias = sensor_errors[5]
-        star_gate = sensor_errors[8]
-        star_rows = sensor_errors[9]
-        star_directions = sensor_errors[10]
+        albedo = sensor_errors[8]
+        star_gate = sensor_errors[9]
+        star_rows = sensor_errors[10]
+        star_directions = sensor_errors[11]
     q, w, pos, vel = y[:4], y[4:7], y[7:10], y[10:13]
     sun = np.zeros(3)
     sun_dir = np.zeros(3)
@@ -486,6 +500,19 @@ def sample_sensors(
                 clean[offset] = np.nan
                 reading[offset] = np.nan
                 continue
+            earthshine = 0.0
+            if albedo.shape[0] > 0 and albedo[i, 0] > 0.0:
+                earthshine = earthshine_measurement(
+                    sun + pos,
+                    pos,
+                    q,
+                    ori,
+                    mis,
+                    normal[i],
+                    s[1],
+                    albedo[i, 0],
+                    albedo[i, 1],
+                )
             a = np.array(
                 [
                     scalar_sun_measurement(
@@ -500,6 +527,8 @@ def sample_sensors(
                         s[0],
                         False,
                         False,
+                        None,
+                        earthshine,
                     )
                 ]
             )
@@ -521,6 +550,8 @@ def sample_sensors(
                                 np.inf,
                                 False,
                                 False,
+                                None,
+                                earthshine,
                             )
                         ]
                     ),
@@ -540,6 +571,7 @@ def sample_sensors(
                         True,
                         True,
                         draw,
+                        earthshine,
                     )
                 ]
             )

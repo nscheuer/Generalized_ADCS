@@ -171,7 +171,16 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                     s.noisy_biased_measurement(q));
             }
           } else if constexpr (std::is_same_v<T, CoarseSunSensor>) {
-            if (s.availability(sun_dir, q, visible)) {
+            if (s.albedo > 0.0) {
+              // Earthshine reaches a sensor whatever the Sun's angle, so
+              // gate on illumination only, as Python and Rust do.
+              if (visible) {
+                store(std::array<double, 1>{
+                          s.noiseless_biasfree_measurement(sun, q, pos)},
+                      std::array<double, 1>{
+                          s.noisy_biased_measurement(sun, q, pos)});
+              }
+            } else if (s.availability(sun_dir, q, visible)) {
               store(
                   std::array<double, 1>{
                       s.noiseless_biasfree_measurement(sun_dir, q)},

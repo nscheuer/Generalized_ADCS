@@ -122,6 +122,30 @@ pub struct SensorSpec {
     pub saturation: f64,
     pub sensitivity: f64,
     pub std: f64,
+    /// Coarse Sun sensor earthshine: Bond albedo (0 turns it off) and Earth
+    /// radius in metres.
+    pub albedo: f64,
+    pub earth_radius: f64,
+}
+
+/// Earthshine seen by a coarse Sun sensor (zero without an albedo). `sun`
+/// is the satellite-to-Sun vector, so the Sun from the Earth's centre is
+/// `sun + pos`.
+pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 3]) -> f64 {
+    if s.kind != 3 || s.albedo <= 0.0 {
+        return 0.0;
+    }
+    k::earthshine_measurement(
+        [sun[0] + pos[0], sun[1] + pos[1], sun[2] + pos[2]],
+        pos,
+        q,
+        s.ori,
+        s.mis,
+        s.normal,
+        s.sensitivity,
+        s.albedo,
+        s.earth_radius,
+    )
 }
 
 impl SensorSpec {
@@ -219,7 +243,7 @@ pub(super) fn scaled_bias(
             None,
         )),
         3 => {
-            ideal[0] = k::scalar_sun_measurement(
+            ideal[0] = k::scalar_sun_measurement_with_earthshine(
                 sun_dir,
                 q,
                 ori,
@@ -232,6 +256,7 @@ pub(super) fn scaled_bias(
                 false,
                 false,
                 None,
+                earthshine(s, q, sun, pos),
             )
         }
         4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
@@ -989,7 +1014,7 @@ impl SimulationSampler {
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
                     3 => {
-                        let v = k::scalar_sun_measurement(
+                        let v = k::scalar_sun_measurement_with_earthshine(
                             sun_dir,
                             q,
                             ori,
@@ -1002,6 +1027,7 @@ impl SimulationSampler {
                             noisy,
                             noisy,
                             Some(draw[0]),
+                            earthshine(s, q, sun, pos),
                         );
                         dest[s.offset] = v;
                     }

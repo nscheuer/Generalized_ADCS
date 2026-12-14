@@ -217,6 +217,9 @@ def eclipse_state(
     occulting_body_radius_m: float,
     sun_radius_m: float,
 ) -> tuple[float, bool, bool]:
+    # Conical umbra/penumbra model with the Sun and the occulting body as spheres:
+    # Montenbruck and Gill, "Satellite Orbits", Springer, 2000, ch. 3,
+    # doi:10.1007/978-3-642-58351-3. See docs/source/contributing/citations.rst.
     spacecraft_to_sun = sun_position_m - spacecraft_position_m
     spacecraft_to_body = -spacecraft_position_m
     sun_distance = np.sqrt(np.dot(spacecraft_to_sun, spacecraft_to_sun))

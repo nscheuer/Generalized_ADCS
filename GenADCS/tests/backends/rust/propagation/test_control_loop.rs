@@ -102,6 +102,8 @@ fn magnetometer_sampler() -> SimulationSampler {
         saturation: f64::INFINITY,
         sensitivity: 0.0,
         std: 0.0,
+        albedo: 0.0,
+        earth_radius: 6_378_137.0,
     };
     let mut counts = [0; 8];
     counts[1] = 3;

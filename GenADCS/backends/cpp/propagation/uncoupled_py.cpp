@@ -283,10 +283,24 @@ extract_controller(const py::handle &obj) {
     std::shared_ptr<c::Desaturation> desat;
     if (py::str(py::type::handle_of(desat_obj).attr("__name__"))
             .cast<std::string>() == "HoganSchaubManagement") {
-      desat = std::make_shared<c::HoganSchaubManagement>(
-          desat_obj.attr("gain").cast<double>(),
-          desat_obj.attr("target_momentum").cast<double>(),
-          desat_obj.attr("mtq_gain").cast<double>());
+      const double gain = desat_obj.attr("gain").cast<double>();
+      const double mtq_gain = desat_obj.attr("mtq_gain").cast<double>();
+      auto target = py::array_t<double, py::array::c_style |
+                                            py::array::forcecast>::ensure(
+          desat_obj.attr("target_momentum"));
+      if (!target || target.ndim() > 1) {
+        throw py::value_error(
+            "target_momentum must be a scalar or a 1-D per-wheel sequence");
+      }
+      if (target.ndim() == 0) {
+        desat = std::make_shared<c::HoganSchaubManagement>(
+            gain, *target.data(), mtq_gain);
+      } else {
+        desat = std::make_shared<c::HoganSchaubManagement>(
+            gain,
+            Eigen::Map<const Eigen::VectorXd>(target.data(), target.size()),
+            mtq_gain);
+      }
     } else {
       desat = std::make_shared<c::NoDesaturation>();
     }
@@ -836,6 +850,8 @@ omni::propagation::ControlLoopContext build_control_context(
       {}, sensor_names, runtime.mtq_axes, runtime.mtq_max_dipole, &ctrl_table,
       &runtime.wheel_axes, &ctx.base_wheel_max, &runtime.inertia,
       &runtime.inertia);
+  hardware::controllers::validate_desaturation_targets(
+      ctx.ctrl_rt, runtime.wheel_max_momentum);
   // Compute bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController:
   Eigen::Matrix3d bus_inertia = runtime.inertia;
   for (Eigen::Index i = 0; i < runtime.wheel_inertias.size(); ++i) {

@@ -26,6 +26,12 @@ py::array_t<double> vector_array(const Values &values) {
   return result;
 }
 
+using CSS = native_sensors::CoarseSunSensor;
+
+CSS::V read_position(py::handle position) {
+  return native_sensors::kernels::read_vector3(position, "position");
+}
+
 template <typename Matrix>
 py::array_t<double> matrix_array(const Matrix &values) {
   py::array_t<double> result({3, 3});
@@ -44,7 +50,8 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
   py::class_<native_sensors::CoarseSunSensor>(module, "CoarseSunSensor")
       .def(py::init([](py::object p, py::object q, py::object m, py::object n,
                        double sensitivity, double saturation, double variance,
-                       py::object bias, double fov, bool estimate_bias) {
+                       py::object bias, double fov, bool estimate_bias,
+                       double albedo, double earth_radius) {
              namespace sensor_bias = native_sensors::sensor_bias;
              return sensor_bias::with_model(
                  native_sensors::CoarseSunSensor(
@@ -55,14 +62,16 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
                      native_sensors::kernels::read_vector3(n, "normal"),
                      sensitivity, saturation, variance,
                      sensor_bias::is_model(bias) ? 0.0 : py::cast<double>(bias),
-                     fov, estimate_bias),
+                     fov, estimate_bias, albedo, earth_radius),
                  bias);
            }),
            py::arg("position"), py::arg("orientation"), py::arg("misalignment"),
            py::arg("normal"), py::arg("sensitivity"),
            py::arg("saturation_value"), py::arg("noise_variance"),
            py::arg("bias"), py::arg("fov_half_angle"),
-           py::arg("estimate_bias") = false)
+           py::arg("estimate_bias") = false, py::kw_only(),
+           py::arg("albedo") = 0.0,
+           py::arg("earth_radius") = native_sensors::EARTH_RADIUS_M)
       .def_property_readonly("position",
                              [](const native_sensors::CoarseSunSensor &s) {
                                return vector_array(s.position);
@@ -89,63 +98,125 @@ void bind_sensors_coarse_sun_sensor(py::module_ &module) {
       .def_readonly("bias", &native_sensors::CoarseSunSensor::bias)
       .def_readonly("fov_half_angle",
                     &native_sensors::CoarseSunSensor::fov_half_angle)
+      .def_property(
+          "albedo", [](const CSS &s) { return s.albedo; },
+          [](CSS &s, double value) { s.set_earthshine(value, s.earth_radius); })
+      .def_property(
+          "earth_radius", [](const CSS &s) { return s.earth_radius; },
+          [](CSS &s, double value) { s.set_earthshine(s.albedo, value); })
+      .def(
+          "earthshine_measurement",
+          [](const CSS &s, py::handle sun, py::handle q, py::handle position) {
+            return s.earthshine_measurement(
+                native_sensors::kernels::read_vector3(sun, "sun_inertial"),
+                native_sensors::kernels::read_quaternion(q, "attitude"),
+                read_position(position));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"), py::arg("position"))
       .def_readwrite("enabled", &native_sensors::CoarseSunSensor::enabled)
       .def_readwrite("estimate_bias", &native_sensors::CoarseSunSensor::estimate_bias)
       .def_readwrite("seed", &native_sensors::CoarseSunSensor::seed)
-      .def("noiseless_biasfree_measurement",
-           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
-              py::handle q) {
-             return s.noiseless_biasfree_measurement(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"));
-           })
-      .def("noiseless_biased_measurement",
-           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
-              py::handle q) {
-             return s.noiseless_biased_measurement(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"));
-           })
+      .def(
+          "noiseless_biasfree_measurement",
+          [](const CSS &s, py::handle sun, py::handle q, py::object position) {
+            const auto sv =
+                native_sensors::kernels::read_vector3(sun, "sun_inertial");
+            const auto qv =
+                native_sensors::kernels::read_quaternion(q, "attitude");
+            return position.is_none()
+                       ? s.noiseless_biasfree_measurement(sv, qv)
+                       : s.noiseless_biasfree_measurement(sv, qv, read_position(position));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"),
+          py::arg("position") = py::none())
+      .def(
+          "noiseless_biased_measurement",
+          [](const CSS &s, py::handle sun, py::handle q, py::object position) {
+            const auto sv =
+                native_sensors::kernels::read_vector3(sun, "sun_inertial");
+            const auto qv =
+                native_sensors::kernels::read_quaternion(q, "attitude");
+            return position.is_none()
+                       ? s.noiseless_biased_measurement(sv, qv)
+                       : s.noiseless_biased_measurement(sv, qv, read_position(position));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"),
+          py::arg("position") = py::none())
       .def(
           "noisy_biasfree_measurement",
-          [](native_sensors::CoarseSunSensor &s, py::handle sun, py::handle q) {
-            return s.noisy_biasfree_measurement(
-                native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                native_sensors::kernels::read_quaternion(q, "attitude"));
-          })
+          [](CSS &s, py::handle sun, py::handle q, py::object position) {
+            const auto sv =
+                native_sensors::kernels::read_vector3(sun, "sun_inertial");
+            const auto qv =
+                native_sensors::kernels::read_quaternion(q, "attitude");
+            return position.is_none()
+                       ? s.noisy_biasfree_measurement(sv, qv)
+                       : s.noisy_biasfree_measurement(sv, qv, read_position(position));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"),
+          py::arg("position") = py::none())
       .def(
           "noisy_biased_measurement",
-          [](native_sensors::CoarseSunSensor &s, py::handle sun, py::handle q) {
-            return s.noisy_biased_measurement(
-                native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                native_sensors::kernels::read_quaternion(q, "attitude"));
-          })
+          [](CSS &s, py::handle sun, py::handle q, py::object position) {
+            const auto sv =
+                native_sensors::kernels::read_vector3(sun, "sun_inertial");
+            const auto qv =
+                native_sensors::kernels::read_quaternion(q, "attitude");
+            return position.is_none()
+                       ? s.noisy_biased_measurement(sv, qv)
+                       : s.noisy_biased_measurement(sv, qv, read_position(position));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"),
+          py::arg("position") = py::none())
       .def("jacobian_bias", &native_sensors::CoarseSunSensor::jacobian_bias)
-      .def("jacobian_relative_quaternion",
-           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
-              py::handle q, py::handle d) {
-             return vector_array(s.jacobian_relative_quaternion(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"),
-                 native_sensors::kernels::read_quaternion(d,
-                                                          "delta_quaternion")));
-           })
-      .def("jacobian_relative_mrp",
-           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
-              py::handle q, py::handle d) {
-             return vector_array(s.jacobian_relative_mrp(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"),
-                 native_sensors::kernels::read_vector3(d, "delta_mrp")));
-           })
-      .def("jacobian_relative_angle_vector",
-           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
-              py::handle q, py::handle d) {
-             return vector_array(s.jacobian_relative_angle_vector(
-                 native_sensors::kernels::read_vector3(sun, "sun_inertial"),
-                 native_sensors::kernels::read_quaternion(q, "attitude"),
-                 native_sensors::kernels::read_vector3(d, "delta_angle")));
-           })
+      .def(
+          "jacobian_relative_quaternion",
+          [](const CSS &s, py::handle sun, py::handle q, py::handle d,
+             py::object position) {
+            const auto sv =
+                native_sensors::kernels::read_vector3(sun, "sun_inertial");
+            const auto qv =
+                native_sensors::kernels::read_quaternion(q, "attitude");
+            const auto dv = native_sensors::kernels::read_quaternion(d, "delta_quaternion");
+            return vector_array(
+                position.is_none()
+                    ? s.jacobian_relative_quaternion(sv, qv, dv)
+                    : s.jacobian_relative_quaternion(sv, qv, dv, read_position(position)));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"), py::arg("delta_quaternion"),
+          py::arg("position") = py::none())
+      .def(
+          "jacobian_relative_mrp",
+          [](const CSS &s, py::handle sun, py::handle q, py::handle d,
+             py::object position) {
+            const auto sv =
+                native_sensors::kernels::read_vector3(sun, "sun_inertial");
+            const auto qv =
+                native_sensors::kernels::read_quaternion(q, "attitude");
+            const auto dv = native_sensors::kernels::read_vector3(d, "delta_mrp");
+            return vector_array(
+                position.is_none()
+                    ? s.jacobian_relative_mrp(sv, qv, dv)
+                    : s.jacobian_relative_mrp(sv, qv, dv, read_position(position)));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"), py::arg("delta_mrp"),
+          py::arg("position") = py::none())
+      .def(
+          "jacobian_relative_angle_vector",
+          [](const CSS &s, py::handle sun, py::handle q, py::handle d,
+             py::object position) {
+            const auto sv =
+                native_sensors::kernels::read_vector3(sun, "sun_inertial");
+            const auto qv =
+                native_sensors::kernels::read_quaternion(q, "attitude");
+            const auto dv = native_sensors::kernels::read_vector3(d, "delta_angle");
+            return vector_array(
+                position.is_none()
+                    ? s.jacobian_relative_angle_vector(sv, qv, dv)
+                    : s.jacobian_relative_angle_vector(sv, qv, dv, read_position(position)));
+          },
+          py::arg("sun_inertial"), py::arg("attitude"), py::arg("delta_angle"),
+          py::arg("position") = py::none())
       .def(
           "availability",
           [](const native_sensors::CoarseSunSensor &s, py::handle sun,
