@@ -13,8 +13,8 @@ has no prediction (dt=0), so the prior there is exactly the input.
 * A genuinely singular innovation covariance (zero gyro noise and zero rate
   covariance) is skipped on every backend with the same warning text.
 * A magnetometer with negligible noise cannot see a rotation about the
-  field, so S is singular along the field. The MEKF/EKF family adds the
-  null-direction term; the gain then equals the reduced two-axis gain.
+  field. With fixed bias the EKF family conditions transverse errors on
+  measured radial noise. With an estimated bias all three axes matter.
 * The batched UKF drops only the sensor block that makes S singular.
 """
 
@@ -76,7 +76,7 @@ ALL_FILTERS = (
     AugmentedAttitudeUKF,
     AugmentedAttitudeSRUKF,
 )
-NULL_DIRECTION_FILTERS = (AttitudeMEKF, AttitudeEKF, AugmentedAttitudeMEKF)
+MAGNETIC_FILTERS = (AttitudeMEKF, AttitudeEKF, AugmentedAttitudeMEKF)
 SINGULAR_WARNING = "update skipped (innovation covariance is singular)"
 
 
@@ -91,10 +91,16 @@ def _estimator(cls: Any, p_att: float, p_rate: float) -> Any:
 
 
 def _run(cls: Any, backend: str, sensors: list[Any], truth_q: np.ndarray,
-         truth_w: np.ndarray, p_att: float, p_rate: float, tf: float = 1.0) -> dict[str, Any]:
+         truth_w: np.ndarray, p_att: float, p_rate: float, tf: float = 1.0,
+         *, estimate_bias: bool = False, diagnostics: bool = False) -> dict[str, Any]:
+    if estimate_bias:
+        covariance = np.diag([p_att] * 3 + [p_rate] * 3 + [4e-14] * 3)
+        estimator = cls(IDENTITY, np.zeros(3), covariance, 0.0, initial_sensor_bias=np.zeros(3))
+    else:
+        estimator = _estimator(cls, p_att, p_rate)
     satellite = Satellite(
         SatelliteGeometry(10.0, np.diag([0.1, 0.1, 0.1]), []),
-        ADCSSubsystem(sensors=sensors, estimator=_estimator(cls, p_att, p_rate), N=1),
+        ADCSSubsystem(sensors=sensors, estimator=estimator, N=1),
     )
     state = State(
         AttitudeState(truth_q, truth_w),
@@ -113,6 +119,8 @@ def _run(cls: Any, backend: str, sensors: list[Any], truth_q: np.ndarray,
             estimated_rate=True,
             gyroscope_reading=True,
             magnetometer_reading=True,
+            estimated_sensor_biases=estimate_bias,
+            normalized_innovation_squared=diagnostics,
         ),
         seed=7,
     )
@@ -173,6 +181,58 @@ def _skew(v: np.ndarray) -> np.ndarray:
     return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
 
 
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+@pytest.mark.parametrize("cls", MAGNETIC_FILTERS, ids=[c.__name__ for c in MAGNETIC_FILTERS])
+@pytest.mark.parametrize("correlated", (False, True), ids=("unequal", "correlated"))
+def test_fixed_bias_magnetometer_matches_full_gain(
+    backend: str, cls: Any, correlated: bool
+) -> None:
+    # A known additive offset is not part of the axis left invariant by rotation.
+    bias = np.array([2e-6, -4e-6, 1e-6])
+    noise = 4e-14 * np.diag([0.1, 1.0, 1.9])
+    if correlated:
+        noise[0, 2] = noise[2, 0] = 1.2e-14
+    sensor = Magnetometer(np.zeros(3), IDENTITY, IDENTITY, 1.0, noise, bias)
+    diagnostics = cls is not AugmentedAttitudeMEKF
+    truth = rotation_vector_to_quaternion(np.array([0.03, 0.01, -0.02]))
+    fields = _run(cls, backend, [sensor], truth, np.zeros(3), 1e-4, 1e-6, diagnostics=diagnostics)
+    field = IGRF14().field(np.array([6_878_137.0, 0.0, 0.0]), 2_461_000.5)
+    residual = fields["magnetometer_reading"][0] - field - bias
+    h = -_skew(field)
+    s = 1e-4 * h @ h.T + noise
+    weighted = np.linalg.solve(s, residual)
+    expected = 1e-4 * h.T @ weighted
+    if cls is AttitudeEKF:
+        # Normalizing q + dq maps the tangent vector through 2 atan(|dtheta|/2).
+        angle = np.linalg.norm(expected)
+        expected *= 2.0 * np.arctan(angle / 2.0) / angle
+    actual = _left_error(fields["estimated_attitude"][0], IDENTITY)
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-10)
+    if diagnostics:
+        np.testing.assert_allclose(
+            fields["normalized_innovation_squared"][0], residual @ weighted, rtol=1e-8
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+def test_fitted_magnetometer_bias_keeps_radial_information(backend: str) -> None:
+    field = IGRF14().field(np.array([6_878_137.0, 0.0, 0.0]), 2_461_000.5)
+    u = field / np.linalg.norm(field)
+    sensor = Magnetometer(
+        np.zeros(3), IDENTITY, IDENTITY, 1.0, 4e-14 * np.eye(3), 2e-6 * u, estimate_bias=True
+    )
+    fields = _run(
+        AugmentedAttitudeMEKF, backend, [sensor], IDENTITY, np.zeros(3), 1e-4, 1e-6,
+        estimate_bias=True,
+    )
+    # Radial attitude sensitivity vanishes. The bias prior and sensor have
+    # identical isotropic variance, so the radial scalar gain must be 1/2.
+    residual = fields["magnetometer_reading"][0] - field
+    estimate = fields["estimated_sensor_biases"][0]
+    assert abs(u @ residual) > 1e-7
+    np.testing.assert_allclose(u @ estimate, 0.5 * (u @ residual), rtol=1e-8)
+
+
 @pytest.mark.parametrize(
     "cls", (AttitudeMEKF, AugmentedAttitudeMEKF), ids=("AttitudeMEKF", "AugmentedAttitudeMEKF")
 )
@@ -209,7 +269,7 @@ def test_precise_magnetometer_gain_equals_reduced_two_axis_gain(backend: str, cl
     np.testing.assert_allclose(delta, expected, rtol=0, atol=1e-9)
 
 
-@pytest.mark.parametrize("cls", NULL_DIRECTION_FILTERS, ids=[c.__name__ for c in NULL_DIRECTION_FILTERS])
+@pytest.mark.parametrize("cls", MAGNETIC_FILTERS, ids=[c.__name__ for c in MAGNETIC_FILTERS])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
 def test_precise_magnetometer_keeps_field_error_and_removes_the_rest(
     backend: str, cls: Any

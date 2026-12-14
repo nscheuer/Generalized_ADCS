@@ -1,7 +1,7 @@
 """Innovation-covariance solve and singularity test shared by every attitude filter.
 
 The C++ (``innovation.hpp``) and Rust (``innovation.rs``) backends implement the
-same three functions with the same loops, so all backends accept and reject
+same singularity tests with the same loops, so all backends accept and reject
 the same innovation covariances.
 
 Singularity test. ``S`` is first equilibrated, ``S_hat = D S D`` with
@@ -14,23 +14,12 @@ or has a pivot at or below ``INNOVATION_PIVOT_TOLERANCE`` (1e-12, about
 4500 machine epsilons): that direction is then known to fewer than about four
 significant digits, and solving with it amplifies rounding error by more than
 1e12.
-
-Null-direction term. A magnetometer (any width-3 direction reading) cannot
-see a rotation about the measured vector itself, so its Jacobian has a left
-null vector ``u`` (along the predicted field) with ``H^T u = 0``. Then
-``S = H P H^T + R`` is only as large as ``R`` along ``u``, and a precise
-sensor makes ``S`` numerically singular. In exact arithmetic the gain on the
-two observable axes does not depend on the variance along ``u`` when ``R`` is
-isotropic (the QUEST measurement model of Shuster and Oh 1981; Shuster 1990;
-Markley and Crassidis 2014), so the filters add ``0.5 * tr(H P H^T) u u^T`` to the ``S``
-used for the gain. The covariance update keeps the true ``R``.
 """
 
 import numpy as np
 from numba import njit
 
 INNOVATION_PIVOT_TOLERANCE = 1e-12
-NULL_DIRECTION_TOLERANCE = 1e-6
 
 
 @njit(cache=True, nogil=True)
@@ -116,46 +105,38 @@ def sqrt_factor_singular(s_z: np.ndarray) -> bool:
 
 
 @njit(cache=True, nogil=True)
-def _null_direction(h: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Unit left null vector ``u`` of the 3 x n matrix ``h``, if it has one.
+def magnetic_projection(
+    expected: np.ndarray,
+    observed: np.ndarray,
+    bias: np.ndarray,
+    saturation: float,
+    chol: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float] | None:
+    """Condition an unsaturated, fixed-bias magnetometer on its radial noise.
 
-    ``u`` is the normalised largest cross product of two columns of ``h``;
-    it counts only when ``|h^T u| <= NULL_DIRECTION_TOLERANCE * |h|_F``.
+    For the field direction u, u.T H = 0. Project H onto a transverse basis B.
+    Before projecting the residual subtract its noise regression on u.T e:
+    T = B - (B R u / (u.T R u)) u.T. Use R = L L.T in factored form to keep
+    the conditional covariance positive semidefinite. No inverse of L is needed.
     """
-    n = h.shape[1]
-    best = 0.0
-    u = np.zeros(3)
-    for j in range(n):
-        for k in range(j + 1, n):
-            c0 = h[1, j] * h[2, k] - h[2, j] * h[1, k]
-            c1 = h[2, j] * h[0, k] - h[0, j] * h[2, k]
-            c2 = h[0, j] * h[1, k] - h[1, j] * h[0, k]
-            norm = np.sqrt(c0 * c0 + c1 * c1 + c2 * c2)
-            if norm > best:
-                best = norm
-                u[0], u[1], u[2] = c0, c1, c2
-    if not best > 0.0 or not np.isfinite(best):
-        return u, False
-    u /= best
-    h_norm = 0.0
-    projection = 0.0
-    for j in range(n):
-        column = u[0] * h[0, j] + u[1] * h[1, j] + u[2] * h[2, j]
-        projection += column * column
-        h_norm += h[0, j] * h[0, j] + h[1, j] * h[1, j] + h[2, j] * h[2, j]
-    return u, bool(np.sqrt(projection) <= NULL_DIRECTION_TOLERANCE * np.sqrt(h_norm))
-
-
-@njit(cache=True, nogil=True)
-def null_direction_covariance(s: np.ndarray, h: np.ndarray, p: np.ndarray) -> np.ndarray:
-    """Return ``s`` plus ``0.5 * tr(h p h^T) u u^T`` when the width-3 Jacobian
-    ``h`` has a left null vector ``u`` (see ``_null_direction``); otherwise
-    (or for any other width) return ``s`` unchanged."""
-    if h.shape[0] != 3:
-        return s
-    u, found = _null_direction(h)
-    if not found:
-        return s
-    hph = h @ p @ h.T
-    alpha = 0.5 * (hph[0, 0] + hph[1, 1] + hph[2, 2])
-    return s + alpha * np.outer(u, u)
+    if np.any(np.abs(expected) >= saturation) or np.any(np.abs(observed) >= saturation):
+        return None
+    field = expected - bias
+    norm = np.linalg.norm(field)
+    if not norm > 0.0:
+        return None
+    u = field / norm
+    axis = np.zeros(3)
+    axis[np.argmin(np.abs(u))] = 1.0
+    basis = np.empty((2, 3))
+    tangent = np.cross(u, axis)
+    basis[0] = tangent / np.linalg.norm(tangent)
+    basis[1] = np.cross(u, basis[0])
+    factor = np.ascontiguousarray(chol)
+    radial = factor.T @ u
+    variance = np.dot(radial, radial)
+    transform = basis.copy()
+    if variance > 0.0:
+        transform -= np.outer((basis @ factor @ radial) / variance, u)
+    noise = transform @ factor
+    return basis, transform, noise @ noise.T, u, variance

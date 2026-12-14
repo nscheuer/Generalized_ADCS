@@ -274,7 +274,8 @@ void AttitudeMEKF::update_sample(State &current,
         if (!direction_prediction(sensor, current.quaternion).allFinite())
           continue;
         const DirectionCorrection correction =
-            correct_direction(current, sensor, value);
+            correct_direction(current, sensor, value,
+                              output.count("normalized_innovation_squared") != 0);
         const auto nan = std::numeric_limits<double>::quiet_NaN();
         Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
         Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
@@ -293,9 +294,7 @@ void AttitudeMEKF::update_sample(State &current,
         store("measurement_residual", residual);
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
-          scalar("normalized_innovation_squared",
-                 innovation_nis(correction.innovation_covariance,
-                                correction.innovation));
+          scalar("normalized_innovation_squared", correction.nis);
         current = correction.state;
         continue;
       }

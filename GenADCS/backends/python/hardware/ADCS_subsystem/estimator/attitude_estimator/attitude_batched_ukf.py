@@ -182,7 +182,11 @@ def step(
     Fine Sun and fine Earth sensors (codes 4 and 5) are applied one at a time
     after the stacked update of the other sensors; see ``AttitudeBatchedUKF``.
     """
-    q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
+    # Avoid creating spurious attitude variance from roundoff at zero dt.
+    if dt == 0.0:
+        q, w, p = normalize_quaternion(q), w.copy(), p.copy()
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     (
         code,
         orientation,
@@ -201,6 +205,10 @@ def step(
     q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
     count = q_pts.shape[0]
     dx_pts = _state_deviations(q_pts, w_pts, q, w)
+
+    # Exactly known attitudes have no cross-covariance even if q*q* rounds.
+    if np.all(p[:3, :3] == 0.0):
+        dx_pts[:, :3] = 0.0
 
     max_meas = 3 * code.size
     dz_buf = np.empty((max_meas, count))
@@ -384,6 +392,9 @@ def step(
             z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
             dz_pts = _wrap_angles(z_pts - z_mean)
             residual = _wrap_angles(observed - z_mean)
+            # A known attitude gives a constant bearing even when the rate varies.
+            if np.all(p[:3, :3] == 0.0):
+                dz_pts[:] = 0.0
             r_i = _sensor_noise_matrix(code[i], 2, chol[i], scalars[i])
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(

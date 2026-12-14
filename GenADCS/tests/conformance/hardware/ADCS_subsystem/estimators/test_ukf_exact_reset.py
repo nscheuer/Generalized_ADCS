@@ -259,3 +259,34 @@ def test_sampled_covariance_tells_the_resets_apart() -> None:
     assert _relative_difference(right @ raw @ right.T, sampled) > 0.2
     # The first-order form can only add variance: its trace is 6% high.
     assert np.trace(first_order @ raw @ first_order.T) > 1.05 * np.trace(sampled)
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
+def test_large_reset_transports_attitude_rate_correlations(
+    adcs_api: Any, filter_name: str
+) -> None:
+    """Differentiate the rotation composition directly, without a Jacobian formula.
+
+    At zero elapsed time the tracker measures the prior error coordinates.
+    No separate attitude initialization or direction sensor is involved.
+    """
+    step = _make_step(adcs_api, filter_name)
+    observed = np.array([1.4, -1.0, 0.8])
+    reading = _mul(_exp(observed), PRIOR_Q)
+    _, _, result = step(PRIOR_Q, PRIOR_RATE, PRIOR_P, 0.0, reading)
+
+    s = PRIOR_P[:3, :3] + TRACKER_NOISE
+    gain = np.linalg.solve(s, PRIOR_P[:3, :]).T
+    raw = PRIOR_P - gain @ s @ gain.T
+    correction = (gain @ observed)[:3]
+    assert np.linalg.norm(correction) > 1.5
+    eps = 1e-6
+    offsets = eps * np.eye(3)
+    inverse = _exp(-correction)
+    plus = _log(_mul(_exp(correction + offsets), inverse))
+    minus = _log(_mul(_exp(correction - offsets), inverse))
+    transport = np.eye(6)
+    transport[:3, :3] = (plus - minus).T / (2.0 * eps)
+    expected = transport @ raw @ transport.T
+    assert np.linalg.norm(expected[:3, 3:] - raw[:3, 3:]) > 1e-6
+    np.testing.assert_allclose(np.asarray(result), expected, rtol=1e-6, atol=1e-10)

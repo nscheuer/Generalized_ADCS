@@ -192,10 +192,7 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
                                        const Eigen::MatrixXd &r_cov) {
   const Eigen::Index n_total = p.rows();
   const Eigen::MatrixXd innovation = h * p * h.transpose() + r_cov;
-  // Width-3 readings that cannot see one rotation (a magnetometer without an
-  // estimated bias) get the null-direction term; see innovation.hpp.
-  const auto solved = innovation_solve(
-      null_direction_covariance(innovation, h, p), (h * p).eval());
+  const auto solved = innovation_solve(innovation, (h * p).eval());
   if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
@@ -662,6 +659,14 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     if (kind == 4 || kind == 5) {
       for (int k = 0; k < width; ++k) {
         residual[k] = std::remainder(residual[k], 2.0 * 3.14159265358979323846);
+      }
+    }
+    // A fitted bias makes the radial observation informative about the state.
+    if (!use_override) {
+      if (const auto projection = magnetic_projection(sensor, expected, observed)) {
+        h = (projection->basis * h).eval();
+        r_cov = projection->noise;
+        residual = (projection->transform * residual).eval();
       }
     }
     try {

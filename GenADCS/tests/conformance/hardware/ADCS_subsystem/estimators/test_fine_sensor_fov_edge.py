@@ -527,6 +527,19 @@ def test_acquisition_with_the_sun_near_the_fov_edge(adcs_api: Any, filter_name: 
     assert min(gyro_errors) > 0.3
 
 
+def test_zero_time_batched_prediction_preserves_a_known_attitude(adcs_api: Any) -> None:
+    """With no elapsed time or observations, there is no process or measurement noise."""
+    step = _make_step(adcs_api, "batched_ukf")
+    missing = np.full_like(READINGS, np.nan)
+    p0 = np.diag([0.0, 0.0, 0.0, 1e-4, 2e-4, 3e-4])
+    for delta in ([0.0, 0.0, 0.0], [0.7, 0.5, -0.2], [1.0, -2.0, 2.0]):
+        q0 = _mul(_exp(np.array(delta)), PRIOR_Q)
+        q1, w1, p1 = step(q0, PRIOR_RATE, p0, 0.0, missing)
+        _same_rotation(np.asarray(q1), q0, 1e-14)
+        np.testing.assert_array_equal(w1, PRIOR_RATE)
+        np.testing.assert_array_equal(p1, p0)
+
+
 @pytest.mark.parametrize("filter_name", FILTERS)
 def test_skipped_fine_sensor_is_reported(adcs_api: Any, filter_name: str, capfd: Any) -> None:
     """A fine sensor with a valid reading that cannot be used is skipped with a warning.
@@ -549,3 +562,27 @@ def test_skipped_fine_sensor_is_reported(adcs_api: Any, filter_name: str, capfd:
     gain = 1e-4 / (1e-4 + 1e-8)
     np.testing.assert_allclose(w1, PRIOR_RATE + gain * (READINGS[:3] - PRIOR_RATE), atol=1e-12)
 
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
+def test_reported_angle_can_exceed_nominal_fov(adcs_api: Any, filter_name: str) -> None:
+    """Visibility is decided before adding the fixed bias and noise."""
+    readings = READINGS.copy()
+    readings[3] = np.deg2rad(60.05)
+    readings[5:] = np.nan
+    assert readings[3] - FSS_BIAS[0] < FOV[0] < readings[3]
+    # At the other channel's nominal reading this direction is visible.
+    step = _make_step(adcs_api, filter_name)
+    q, w, p = step(PRIOR_Q, PRIOR_RATE, PRIOR_P, 0.0, readings)
+    expected, rate, cov = reference_update(
+        PRIOR_Q, PRIOR_RATE, PRIOR_P, _reference_sensors(readings)
+    )
+    _same_rotation(np.asarray(q), expected, 1e-9)
+    np.testing.assert_allclose(w, rate, atol=1e-9)
+    np.testing.assert_allclose(p, cov, atol=1e-9)
+    # Clipping would change the correction by a detectable amount.
+    readings[3] = FOV[0]
+    clipped, _, _ = reference_update(
+        PRIOR_Q, PRIOR_RATE, PRIOR_P, _reference_sensors(readings)
+    )
+    assert _attitude_error(expected, _dcm(clipped)) > 1e-5

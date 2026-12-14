@@ -14,11 +14,30 @@ The position and velocity used by the reference models (magnetic field, Sun and 
 
 ## Unscented filters
 
-`AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and the augmented UKFs use the same left-multiplicative rotation-vector error as the MEKF. Their covariance reset is exact for an update of any size: the attitude block is transported with the left Jacobian of SO(3),
+`AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and the augmented UKFs use the same left-multiplicative rotation-vector error as the MEKF. They use the exact derivative of the reset map for corrections of any size. The attitude block is transported with the left Jacobian of SO(3),
 
 $$\boldsymbol{\Gamma} = \mathbf{J}_l(\delta\boldsymbol{\theta}) = \mathbf{I} + \frac{1 - \cos\theta}{\theta^2}[\delta\boldsymbol{\theta}\times] + \frac{\theta - \sin\theta}{\theta^3}[\delta\boldsymbol{\theta}\times]^2, \quad \theta = \lVert\delta\boldsymbol{\theta}\rVert,$$
 
 because with $\mathbf{q} = \operatorname{Exp}(\mathbf{e}) \otimes \hat{\mathbf{q}}$ and the estimate moved by $\operatorname{Exp}(\delta\boldsymbol{\theta})$, the error about the new estimate is $\mathbf{J}_l(\delta\boldsymbol{\theta})(\mathbf{e} - \delta\boldsymbol{\theta})$ to first order in $\mathbf{e} - \delta\boldsymbol{\theta}$. The MEKF's $\mathbf{I} + \frac{1}{2}[\delta\boldsymbol{\theta}\times]$ is the first-order form of this; on an isotropic covariance it scales the variance across the update by $1 + \theta^2/4$, where the exact factor is $\sin^2(\theta/2) / (\theta/2)^2$ (1.06 against 0.98 at 0.5 rad, 1.36 against 0.89 at 1.2 rad).
+
+The Jacobian is exact as a derivative at the applied correction. Transporting
+a covariance with it is still a local approximation for a distribution of
+finite width. For a joint state use $G=\operatorname{diag}(J_l,I)$ and
+$P^+=G P_{\rm raw} G^T$ so that correlations with rate and biases move too.
+The reset leaves the current estimate unchanged. Later measurements, including
+a second fine sensor at the same tick, use the transported covariance and
+can produce different estimates.
+
+A large initial error can put most predicted directions behind a sensor
+despite a valid reading. Fine-sensor underweighting modifies the measurement
+uncertainty before computing the correction. It cannot repair an inconsistent
+direction prediction. The reset then changes coordinates after the correction.
+Treat acquisition and tracking separately when tuning either stage. If two
+well-separated, reliable directions are available, QUEST or TRIAD can supply
+an initial attitude. Direct initialization from a quaternion and covariance
+remains supported. Test recovery from the actual initial errors, including
+cases with only one direction, and check both attitude errors and reported
+uncertainty.
 
 For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf{x}} \pm \gamma\,\mathbf{S}_i$ from the Cholesky factor $\mathbf{S}$ of $\mathbf{P}$, with
 
@@ -87,7 +106,70 @@ A fine Sun or fine Earth sensor reading that is finite is always used by the UKF
 
 Every filter and backend uses one test before it solves with an innovation covariance $\mathbf{S}$. $\mathbf{S}$ is first scaled to a unit diagonal, $\hat{\mathbf{S}} = \mathbf{D}\mathbf{S}\mathbf{D}$ with $\mathbf{D} = \operatorname{diag}(\mathbf{S})^{-1/2}$, so the test does not depend on the units of the readings. $\mathbf{S}$ counts as singular when it is not finite, has a non-positive diagonal entry, or has a Cholesky pivot of $\hat{\mathbf{S}}$ at or below $10^{-12}$ (about 4500 machine epsilons). A sequential filter then skips that reading, and every backend prints a warning that ends in `update skipped (innovation covariance is singular)`. The batched UKF keeps the sensor blocks in sensor order while the kept rows pass the test, and drops only the blocks that fail, with the warning `batched UKF sensor <index> update skipped (innovation covariance is singular)`. The square-root filters apply the same test to their factor: $S_{z,ii}^2 / \sum_j S_{z,ij}^2$ is the same scaled pivot.
 
-A magnetometer cannot see a rotation about the field it measures. Its Jacobian therefore has a left null vector $\mathbf{u}$ along the predicted field, $\mathbf{H}^T\mathbf{u} = 0$, and $\mathbf{u}^T\mathbf{S}\mathbf{u} = \mathbf{u}^T\mathbf{R}\mathbf{u}$. With a very precise magnetometer $\mathbf{S}$ is numerically singular along $\mathbf{u}$, even though the reading fully determines the two other axes. When $\mathbf{R}$ is isotropic, the gain does not depend on the variance along $\mathbf{u}$ (this is the QUEST measurement model of Shuster and Oh, whose covariance is singular along the measured direction). For every three-component reading, `AttitudeEKF`, `AttitudeMEKF` and `AugmentedAttitudeMEKF` therefore take $\mathbf{u}$ as the normalized largest cross product of two columns of $\mathbf{H}$. When $\lVert\mathbf{H}^T\mathbf{u}\rVert \le 10^{-6}\lVert\mathbf{H}\rVert_F$, they add $\tfrac{1}{2}\operatorname{tr}(\mathbf{H}\mathbf{P}\mathbf{H}^T)\,\mathbf{u}\mathbf{u}^T$ to the $\mathbf{S}$ used for the gain. The covariance update keeps the true $\mathbf{R}$, and the recorded innovation covariance and NIS use the true $\mathbf{S}$ (NIS is NaN when that $\mathbf{S}$ fails the test). A magnetometer whose bias is estimated has no null direction, because the bias columns make $\mathbf{H}$ full rank, so nothing is added. The unscented filters do not need the term: their $\mathbf{P}_{zz}$ along the field holds the second-order spread of the sigma points, and with a magnetometer variance of $10^{-30}$ T² none of them met the singular test in a 90° cold start.
+### Raw three-axis magnetometer readings
+
+The EKF, MEKF and augmented MEKF use the magnetic field in sensor coordinates.
+Let $f=A C(\hat q) B$ be the predicted field before the known additive
+bias $b$, with $A$ the sensor mounting rotation. For an unsaturated reading
+$z$, linearize the innovation in the original field units:
+
+$$e=z-(f+b)=H\,\delta x+v,\qquad E[vv^T]=R=LL^T,\qquad u=f/\|f\|.$$
+
+A rotation preserves $\|f\|^2$, so differentiating gives $u^T H=0$.
+This holds for the normalized quaternion Jacobian too. A fixed bias shifts
+the predicted reading but does not rotate with the field. With an estimated
+three-axis bias, $H$ has an identity block and $u^T H$ is no longer zero.
+Keep all three channels in that case, for a zero field, or when a predicted
+or observed component reaches saturation. The UKFs use their nonlinear
+sigma-point observations.
+
+Choose two orthonormal rows of $B_\perp$ perpendicular to $u$.
+The radial residual $d=u^T e$ measures noise to first order.
+Even when the sensor axes have independent noise, unequal variances can
+correlate $d$ with $B_\perp v$. Define
+
+$$a=u^TRu,\quad c=B_\perp Ru,\quad T=B_\perp-(c/a)u^T.$$
+
+For $a>0$, subtracting $(c/a)d$ removes the predictable part of the
+transverse noise. The two transformed residuals satisfy
+
+$$e_2=Te,\quad H_2=TH=B_\perp H,\quad
+R_2=(TL)(TL)^T=B_\perp R B_\perp^T-cc^T/a.$$
+
+The last expression is the Schur complement. Computing the factor product
+avoids subtracting nearly equal covariances. For $a=0$, positive semidefinite
+$R$ implies $Ru=0$, so use $T=B_\perp$ without dividing. Isotropic noise also
+gives $c=0$. The implementation never normalizes the measured vector.
+
+For prior covariance $P$, form $S_2=H_2 P H_2^T+R_2$. The usual relative
+singularity check applies to this two-dimensional solve. With
+$K_2=P H_2^T S_2^{-1}$, the correction is $K_2 e_2=K e$ where $K=K_2 T$.
+The transformation with rows $T$ and $u^T$ makes the full innovation
+covariance block diagonal with blocks $S_2$ and $a$, because $TRu=0$.
+The radial row has zero state cross-covariance. This proves equivalence
+to the full linearized Kalman update whenever the latter is nonsingular.
+The Joseph covariance can use either $(K,H,R)$ or $(K_2,H_2,R_2)$.
+
+Recorded three-channel gains and innovation covariances use sensor coordinates.
+Where available, the normalized innovation squared is
+$e_2^T S_2^{-1}e_2+d^2/a$. A noise-free radial component leaves the
+three-channel statistic undefined (NaN) even when the two-coordinate
+correction succeeds.
+
+For comparison, if $R$ is invertible, whitening by $L^{-1}$ makes the
+insensitive direction proportional to $L^T u$. Adding variance along this
+whitened direction corresponds to a direction proportional to $Ru$ in sensor
+coordinates. Adding variance along $u$ in sensor coordinates can change the
+gain unless $Ru$ is parallel to $u$.
+
+This is Gaussian conditioning applied to the raw field model. For the
+unit-vector formulation see M. D. Shuster,
+[Kalman Filtering of Spacecraft Attitude and the QUEST Model](https://malcolmdshuster.com/comm_1990d_J_kfq.pdf)
+and Y. Cheng, J. L. Crassidis and F. L. Markley,
+[Attitude Estimation for Large Field-of-View Sensors](https://ntrs.nasa.gov/citations/20050243607).
+For orthogonal measurement compression see A. I. Mourikis and S. I. Roumeliotis,
+[A Multi-State Constraint Kalman Filter](https://intra.ece.ucr.edu/~mourikis/tech_reports/TR_MSCKF.pdf#page=9).
+The equations above give the specialization used here.
 
 References: S. J. Julier and J. K. Uhlmann, "Unscented Filtering and Nonlinear Estimation," *Proc. IEEE* 92(3):401–422, 2004, doi:10.1109/JPROC.2003.823141; E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
 
@@ -368,6 +450,33 @@ These terms give the best *linear* update over all readings, under a Gaussian $u
 The cap is inactive for a prior below 0.57 rad.
 
 The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` and `censored_measurement_update` take their limits as arguments, so other saturating channels can use them; only the coarse Sun sensor does.
+
+## What a reported fine-sensor angle means
+
+A fine Sun or Earth sensor checks the **noiseless** pair of angles $h(x)$
+against its rectangular field of view $F$ before adding bias and noise.
+For an enabled sample with illumination and other availability conditions
+satisfied, write $D$ for detection. Under additive Gaussian noise,
+
+$$p(D=1,z\mid x)=\mathbf{1}_{h(x)\in F}\,
+\mathcal{N}(z;h(x)+b,R),\qquad
+P(D=0\mid x)=1-\mathbf{1}_{h(x)\in F}.$$
+
+A 60° half-angle sensor can therefore return 60.05° from a direction
+just inside the field. Keep the reported value. In contrast, a channel
+that clips a noisy scalar $y$ at $U$ reports exactly $U$ with probability
+$P(y\ge U\mid x)$. The latter is a censored observation.
+See [Kalman filtering with censored measurements](https://arxiv.org/abs/2002.08597)
+and the discussion of bounded fields and negative information in
+[LeGrand and Ferrari](https://arxiv.org/abs/2207.11356).
+
+The UKF update uses finite angles and extends their prediction outside the
+field for the sigma points. It approximates the posterior and does not
+integrate the visibility indicator above. For a broad attitude prior, samples
+behind the sensor can cross an angle discontinuity and produce a spurious
+correction even for a centered target. A missing sample can also have causes
+such as eclipse or unscheduled sampling. Only use a non-detection as evidence
+about pointing when the sensor could otherwise have seen the target.
 
 ## Fine sensor that returns no reading
 

@@ -28,7 +28,7 @@ from ...sensors.kernels import (
     vector_measurement,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_solve, null_direction_covariance
+from .innovation import innovation_solve, magnetic_projection
 
 
 def _to_inertia_vec6(value: np.ndarray) -> np.ndarray:
@@ -501,9 +501,7 @@ def correct_augmented(
     """Joseph-form Kalman correction and multiplicative attitude covariance reset."""
     n_total = p.shape[0]
     innovation = h @ p @ h.T + r_cov
-    # Width-3 readings that cannot see one rotation (a magnetometer without an
-    # estimated bias) get the null-direction term; see innovation.py.
-    solved, ok = innovation_solve(null_direction_covariance(innovation, h, p), h @ p)
+    solved, ok = innovation_solve(innovation, h @ p)
     if not ok:
         raise ValueError("innovation covariance is singular")
     gain = solved.T
@@ -674,6 +672,15 @@ def step_augmented(
         residual = observed - expected
         if kind == 4 or kind == 5:
             residual = (residual + np.pi) % (2.0 * np.pi) - np.pi
+        # A fitted bias makes the radial observation informative about the state.
+        if kind == 1 and not use_override:
+            projection = magnetic_projection(
+                expected, observed, bias[i, :3], scalars[i, 0], chol[i, :3, :3]
+            )
+            if projection is not None:
+                basis, transform, r_cov, _, _ = projection
+                residual = transform @ residual
+                h = basis @ h
         try:
             q, w, aug_state, p = correct_augmented(q, w, aug_state, p, residual, h, r_cov)
         except Exception:
