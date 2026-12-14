@@ -77,7 +77,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     </td>
     <td width="50%" valign="top">
       <b>Model sensors and actuators</b><br>
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; noise for each sensor and bias models for every sensor but the star tracker.<br>
+      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; zero-mean Gaussian noise set by a covariance matrix on each sensor, and bias models on every sensor but the star tracker.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/index.html">Hardware API</a> · <a href="GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py">Example</a>
     </td>
   </tr>
@@ -116,7 +116,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
       Use <code>CustomController.from_python(fn)</code> to call regular Python on active ADCS ticks while the simulator and built-in controllers stay compiled. Use <code>CustomController(fn)</code> to compile the law too.<br>
       <a href="docs/source/backends/hardware/controllers/custom.md">Quick start and timings</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a><br>
       <b>Add your own models</b><br>
-      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
+      Contribute a model by adding it to the Python backend and, to run it on C++ and Rust, to each native backend. <code>simulate()</code> runs only the built-in classes: the Python backend rejects a goal, sensor or estimator of your own with a <code>TypeError</code>, and a controller of your own goes through <code>CustomController</code>. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
     </td>
   </tr>

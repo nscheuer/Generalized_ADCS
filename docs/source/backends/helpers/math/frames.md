@@ -2,6 +2,10 @@
 
 Direction cosine matrices, vector/covariance transformations, and celestial/terrestrial/orbital frame conversions (`GCRF`, `ECEF`, `TEME`, `LVLH`, `Body`, and WGS-84 geodetic).
 
+## LVLH axes
+
+`gcrf_to_lvlh_matrix(position, velocity)` returns the rotation from GCRF to the local-vertical local-horizontal frame whose axes are $\hat{\mathbf{x}} = \mathbf{r}/\|\mathbf{r}\|$ (radial, outward), $\hat{\mathbf{z}} = (\mathbf{r}\times\mathbf{v})/\|\mathbf{r}\times\mathbf{v}\|$ (orbit normal) and $\hat{\mathbf{y}} = \hat{\mathbf{z}}\times\hat{\mathbf{x}}$ (along-track, in the orbital plane). This is the radial, along-track, cross-track triad. Other sources use the name LVLH for a frame with $z$ toward the Earth; check which one an external tool means before you compare angles.
+
 ## Mathematical Model
 
 Given a direction cosine matrix $R_{B\leftarrow A} \in SO(3)$ mapping vectors from frame $A$ to frame $B$, vectors and $3\times 3$ covariance matrices transform as:

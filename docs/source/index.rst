@@ -92,8 +92,8 @@ What you can do with Generalized ADCS
 
       Gyroscopes, magnetometers, accelerometers, star trackers, coarse and
       fine Sun sensors, Earth sensors and GNSS; reaction wheels and
-      magnetorquers; noise for each sensor and bias models for every sensor
-      but the star tracker.
+      magnetorquers; zero-mean Gaussian noise set by a covariance matrix on
+      each sensor, and bias models on every sensor but the star tracker.
 
       :doc:`Hardware API <backends/hardware/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>`__ ·
@@ -153,8 +153,11 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Add your own models
 
-      Subclass the controller, goal, sensor or estimator base classes to try
-      your own methods. Conformance and differential tests check that the
+      Contribute a model by adding it to the Python backend and, to run it on
+      C++ and Rust, to each native backend. ``simulate()`` runs only the
+      built-in classes: the Python backend rejects a goal, sensor or estimator
+      of your own with a ``TypeError``, and a controller of your own goes
+      through ``CustomController``. Conformance and differential tests check that the
       C++ and Rust backends match Python.
 
       :doc:`Contributing <contributing/index>` ·
