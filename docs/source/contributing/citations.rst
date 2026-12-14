@@ -185,6 +185,26 @@ Orbit propagation
      - D\. A. Vallado, P. Crawford, R. Hujsak and T. S. Kelso, "Revisiting Spacetrack Report #3," AIAA/AAS Astrodynamics Specialist Conference and Exhibit, Keystone, Colorado, 2006, AIAA 2006-6753. The three backends port the paper's reference code; the port's structure also follows its MIT-licensed Python translation, python-sgp4 (B. Rhodes), whose licence notice is kept in the kernel sources. The verification cases (SGP4-VER.TLE, tcppver.out) are read from the sgp4 test package and not bundled.
      - `doi:10.2514/6.2006-6753 <https://doi.org/10.2514/6.2006-6753>`__
 
+Sensor models
+-------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 45 15
+
+   * - Model
+     - Class
+     - Original citation
+     - Paper
+   * - Earth albedo (earthshine) on a coarse Sun sensor
+     - ``CoarseSunSensor`` (``albedo``)
+     - D\. D. V. Bhanderi and T. Bak, "Modeling Earth Albedo for Satellites in Earth Orbit," *AIAA Guidance, Navigation, and Control Conference and Exhibit*, 2005, AIAA 2005-6465. GenADCS uses the point-Earth approximation of GenADCS 0.2.2 (the Earth seen as one Lambertian point at the sub-satellite point), not this paper's integration over the visible disc.
+     - `doi:10.2514/6.2005-6465 <https://doi.org/10.2514/6.2005-6465>`__
+   * - Global mean Bond albedo of about 0.3
+     - ``CoarseSunSensor`` (``albedo``)
+     - G\. L. Stephens, D. O'Brien, P. J. Webster, P. Pilewski, S. Kato and J. Li, "The albedo of Earth," *Reviews of Geophysics*, Vol. 53, No. 1, 2015, pp. 141-163.
+     - `doi:10.1002/2014RG000449 <https://doi.org/10.1002/2014RG000449>`__
+
 Single-frame attitude determination
 -----------------------------------
 

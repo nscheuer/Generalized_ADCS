@@ -68,3 +68,35 @@ def test_coarse_sun_sensor_jacobians_cross_backend() -> None:
         rust_j = np.asarray(getattr(rust_s, method)(sun, attitude, arg))
         np.testing.assert_allclose(cpp_j, py_j, rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(rust_j, py_j, rtol=1e-12, atol=1e-12)
+
+
+def test_coarse_sun_sensor_earthshine_matches_the_hand_value() -> None:
+    """Each backend's earthshine (object and kernel) equals the hand formula.
+
+    Point-Earth model of GenADCS 0.2.2: k a (R/|r|)^2 max(r_hat . s_hat_earth, 0)
+    max(n . nadir, 0). Every backend is compared with the hand value, not with
+    another backend.
+    """
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.kernels import (
+        earthshine_measurement as py_kernel,
+    )
+    from GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem import (
+        earthshine_measurement as rust_kernel,
+    )
+
+    au, radius, r_sat = 1.495978707e11, 6378137.0, 6878137.0
+    identity = np.array([1.0, 0.0, 0.0, 0.0])
+    # Sun 60 deg from the sub-satellite point; normal 45 deg from nadir.
+    position = np.array([r_sat, 0.0, 0.0])
+    sun_from_earth = au * np.array([0.5, np.sqrt(0.75), 0.0])
+    normal = np.array([-1.0, 0.0, 1.0]) / np.sqrt(2.0)
+    expected = 0.8 * 0.3 * (radius / r_sat) ** 2 * 0.5 * np.sqrt(0.5)
+    for cls in (PyCoarseSunSensor, CppCoarseSunSensor, RustCoarseSunSensor):
+        sensor = cls(np.zeros(3), identity, identity, normal, 0.8, 10.0, 1e-4, 0.0,
+                     np.pi / 2.0, albedo=0.3)
+        value = sensor.earthshine_measurement(sun_from_earth - position, identity, position)
+        assert value == pytest.approx(expected, rel=1e-12, abs=0.0), cls.__module__
+    for kernel in (py_kernel, rust_kernel):
+        value = kernel(sun_from_earth, position, identity, identity, identity, normal,
+                       0.8, 0.3, radius)
+        assert value == pytest.approx(expected, rel=1e-12, abs=0.0)
