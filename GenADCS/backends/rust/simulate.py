@@ -13,7 +13,7 @@ __all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationRe
 def simulate(satellite, environment, dynamics, state, solver, backend="Rust", resultsformat=None, seed=0):
     """Validate configuration and run the Rust simulation entrypoint."""
     backend = normalize_backend(backend)
-    validate_simulation_config(satellite, backend)
+    validate_simulation_config(satellite, backend, solver, dynamics)
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)

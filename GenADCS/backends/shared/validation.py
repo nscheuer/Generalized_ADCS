@@ -200,9 +200,38 @@ def _validate_native_goal(goal: Any, backend: str) -> None:
         )
 
 
+def _validate_solver_dynamics(solver: Any, dynamics: Any) -> None:
+    """Reject a ``Solver.dynamics`` model that differs from ``simulate()``'s dynamics.
+
+    ``simulate()`` takes its force and torque models from its ``dynamics``
+    argument only. ``Solver.dynamics`` that is empty, ``None`` or the same
+    configuration is harmless; any other model would never act.
+    """
+    solver_dyn = getattr(solver, "dynamics", None)
+    if solver_dyn is None or solver_dyn is dynamics:
+        return
+    forces = list(getattr(solver_dyn, "forces", ()) or ())
+    torques = list(getattr(solver_dyn, "torques", ()) or ())
+    if not forces and not torques:
+        return
+    if (
+        forces == list(getattr(dynamics, "forces", ()) or ())
+        and torques == list(getattr(dynamics, "torques", ()) or ())
+    ):
+        return
+    raise ValueError(
+        "Solver.dynamics holds force or torque models that differ from the "
+        "dynamics passed to simulate(), which would ignore them; pass the "
+        "models to simulate() (the same configuration may also be given to "
+        "the Solver)"
+    )
+
+
 def validate_simulation_config(
     satellite: Any,
     backend: str,
+    solver: Any = None,
+    dynamics: Any = None,
 ) -> None:
     """Validate simulation configuration against ``backend`` capabilities.
 
@@ -213,6 +242,8 @@ def validate_simulation_config(
     backend:
         Normalized backend name (``"Python"``, ``"C"``, or ``"Rust"``).
     """
+    _validate_solver_dynamics(solver, dynamics)
+
     adcs = getattr(satellite, "adcs", None)
     if adcs is None:
         return

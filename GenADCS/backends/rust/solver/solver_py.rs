@@ -1,41 +1,11 @@
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::solver::SolverConfig;
 
-const DYNAMICS_NOT_USED: &str = "Solver.dynamics is not used by simulate(): pass the \
-    DynamicsConfig with the force and torque models as the dynamics argument of simulate()";
-
-/// Solver.dynamics is kept for compatibility. It must hold no model; None
-/// becomes an empty DynamicsConfig.
-fn checked_dynamics(py: Python<'_>, value: Option<PyObject>) -> PyResult<PyObject> {
-    match value {
-        Some(value) if !value.is_none(py) => {
-            let object = value.as_ref(py);
-            let (forces, torques) = match (object.getattr("forces"), object.getattr("torques")) {
-                (Ok(forces), Ok(torques)) => (forces, torques),
-                _ => {
-                    return Err(PyTypeError::new_err(
-                        "dynamics must be a DynamicsConfig or None",
-                    ))
-                }
-            };
-            if forces.len()? != 0 || torques.len()? != 0 {
-                return Err(PyValueError::new_err(DYNAMICS_NOT_USED));
-            }
-            Ok(value)
-        }
-        _ => Ok(py
-            .import("GenADCS.backends.rust.config")?
-            .getattr("DynamicsConfig")?
-            .call0()?
-            .into_py(py)),
-    }
-}
-
 #[pyclass(name = "Solver")]
 pub struct PySolver {
-    #[pyo3(get)]
+    #[pyo3(get, set)]
     dynamics: PyObject,
     #[pyo3(get, set)]
     orbital: PyObject,
@@ -106,7 +76,14 @@ impl PySolver {
                 ));
             }
         }
-        let dynamics = checked_dynamics(py, dynamics)?;
+        let dynamics = match dynamics {
+            Some(value) => value,
+            None => py
+                .import("GenADCS.backends.rust.config")?
+                .getattr("DynamicsConfig")?
+                .call0()?
+                .into_py(py),
+        };
         Ok(Self {
             dynamics,
             orbital,
@@ -118,12 +95,6 @@ impl PySolver {
             ignore_thruster_force,
             config,
         })
-    }
-
-    #[setter]
-    fn set_dynamics(&mut self, py: Python<'_>, value: Option<PyObject>) -> PyResult<()> {
-        self.dynamics = checked_dynamics(py, value)?;
-        Ok(())
     }
 
     #[getter]

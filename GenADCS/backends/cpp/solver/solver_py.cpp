@@ -17,26 +17,6 @@ std::optional<py::object> optional_object(const py::object &value) {
   return value;
 }
 
-constexpr const char *kDynamicsNotUsed =
-    "Solver.dynamics is not used by simulate(): pass the DynamicsConfig with "
-    "the force and torque models as the dynamics argument of simulate()";
-
-// Solver.dynamics is kept for compatibility. It must hold no model; None
-// becomes an empty DynamicsConfig.
-py::object checked_dynamics(const py::object &value) {
-  if (value.is_none()) {
-    return py::module_::import("GenADCS.backends.cpp.config")
-        .attr("DynamicsConfig")();
-  }
-  if (!py::hasattr(value, "forces") || !py::hasattr(value, "torques")) {
-    throw py::type_error("dynamics must be a DynamicsConfig or None");
-  }
-  if (py::len(value.attr("forces")) != 0 || py::len(value.attr("torques")) != 0) {
-    throw py::value_error(kDynamicsNotUsed);
-  }
-  return value;
-}
-
 py::object object_or_none(const std::optional<py::object> &value) {
   return value.has_value() ? *value : py::none();
 }
@@ -60,7 +40,10 @@ void bind_solver(py::module_ &m) {
                throw py::value_error(
                    "progress_chunk_steps must be a positive integer");
              }
-             dynamics = checked_dynamics(dynamics);
+             if (dynamics.is_none()) {
+               dynamics = py::module_::import("GenADCS.backends.cpp.config")
+                              .attr("DynamicsConfig")();
+             }
              return PythonSolver(std::move(dynamics), optional_object(orbital),
                                  optional_object(attitude), optional_object(coupled),
                                  optional_time(tf), progress,
@@ -72,12 +55,7 @@ void bind_solver(py::module_ &m) {
            py::arg("tf") = py::none(), py::arg("progress") = true,
            py::arg("progress_chunk_steps") = 500,
            py::arg("ignore_thruster_force") = false)
-      .def_property(
-          "dynamics",
-          [](const PythonSolver &self) { return self.dynamics; },
-          [](PythonSolver &self, const py::object &value) {
-            self.dynamics = checked_dynamics(value);
-          })
+      .def_readwrite("dynamics", &PythonSolver::dynamics)
       .def_readwrite("progress", &PythonSolver::progress)
       .def_readwrite("progress_chunk_steps", &PythonSolver::progress_chunk_steps)
       .def_readwrite("ignore_thruster_force", &PythonSolver::ignore_thruster_force)

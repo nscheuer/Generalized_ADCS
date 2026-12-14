@@ -1,73 +1,65 @@
-"""``Solver.dynamics`` holds no force or torque model on every backend.
+"""``Solver.dynamics`` that differs from the dynamics given to ``simulate()`` is rejected.
 
 ``simulate()`` takes its force and torque models from its own ``dynamics``
 argument. A model given only to the ``Solver`` used to be dropped without a
-message, and the run came out as if no disturbance had been configured. The
-field stays for compatibility, so an empty ``DynamicsConfig`` or ``None`` is
-accepted and a configuration with a model raises ``ValueError``, when the
-solver is built and when the field is assigned. Expected values: a model in
-either list is rejected, an empty configuration never is.
+message. Passing the same configuration to both, as the repository's own tests
+do, stays valid, and so do ``None`` and an empty configuration. A different
+configuration raises ``ValueError`` before any integration, on every backend.
+The check is the shared validation that every ``simulate()`` runs first, so
+``simulate()`` is called here with stand-ins that could not run.
 """
 
-from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
 
+from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.python import simulate
 
-@pytest.fixture(params=("python", "cpp", "rust"))
-def backend(request: pytest.FixtureRequest) -> SimpleNamespace:
-    name = request.param
-    return SimpleNamespace(
-        name=name,
-        config=import_module(f"GenADCS.backends.{name}.config"),
-        dynamics=import_module(f"GenADCS.backends.{name}.dynamics"),
-        propagation=import_module(f"GenADCS.backends.{name}.propagation"),
-        solver=import_module(f"GenADCS.backends.{name}.solver"),
-    )
+BACKENDS = ("Python", "C", "Rust")
+MODEL_A = object()
+MODEL_B = object()
 
 
-def _coupled(backend: SimpleNamespace):
-    return backend.solver.CoupledSolver(
-        backend.propagation.CoupledRK4Propagator(0.25), tf=1.0, progress=False
-    )
+def _config(forces=(), torques=()):
+    return SimpleNamespace(forces=list(forces), torques=list(torques))
 
 
-def _torque_model(backend: SimpleNamespace):
-    return backend.dynamics.ConstantTorqueModel((1e-6, 0.0, 0.0))
+def _satellite():
+    return SimpleNamespace(adcs=None, obc=None)
 
 
-def test_empty_or_missing_dynamics_is_accepted(backend: SimpleNamespace) -> None:
-    for dynamics in (None, backend.config.DynamicsConfig()):
-        solver = backend.solver.Solver(dynamics=dynamics, coupled=_coupled(backend))
-        assert len(solver.dynamics.forces) == 0
-        assert len(solver.dynamics.torques) == 0
-    assert len(backend.solver.Solver(coupled=_coupled(backend)).dynamics.torques) == 0
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "solver_dynamics",
+    [None, _config(), "same", "equal"],
+)
+def test_none_empty_same_or_equal_dynamics_is_accepted(backend, solver_dynamics):
+    dynamics = _config(torques=[MODEL_A])
+    if solver_dynamics == "same":
+        solver_dynamics = dynamics
+    elif solver_dynamics == "equal":
+        solver_dynamics = _config(torques=[MODEL_A])
+    solver = SimpleNamespace(dynamics=solver_dynamics)
+    validate_simulation_config(_satellite(), backend, solver, dynamics)
 
 
-def test_dynamics_with_a_model_is_rejected_on_construction(
-    backend: SimpleNamespace,
-) -> None:
-    configured = backend.config.DynamicsConfig(torques=[_torque_model(backend)])
-    with pytest.raises(ValueError, match="not used by simulate"):
-        backend.solver.Solver(dynamics=configured, coupled=_coupled(backend))
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("solver_dynamics", "dynamics"),
+    [
+        (_config(torques=[MODEL_A]), _config()),
+        (_config(torques=[MODEL_A]), _config(torques=[MODEL_B])),
+        (_config(forces=[MODEL_A]), _config(torques=[MODEL_A])),
+    ],
+)
+def test_different_dynamics_is_rejected(backend, solver_dynamics, dynamics):
+    solver = SimpleNamespace(dynamics=solver_dynamics)
+    with pytest.raises(ValueError, match="differ from the dynamics passed to simulate"):
+        validate_simulation_config(_satellite(), backend, solver, dynamics)
 
 
-def test_dynamics_with_a_model_is_rejected_on_assignment(
-    backend: SimpleNamespace,
-) -> None:
-    solver = backend.solver.Solver(coupled=_coupled(backend))
-    configured = backend.config.DynamicsConfig(torques=[_torque_model(backend)])
-    with pytest.raises(ValueError, match="not used by simulate"):
-        solver.dynamics = configured
-    assert len(solver.dynamics.torques) == 0
-    solver.dynamics = backend.config.DynamicsConfig()
-    solver.dynamics = None
-    assert len(solver.dynamics.torques) == 0
-
-
-def test_dynamics_that_is_not_a_configuration_is_rejected(
-    backend: SimpleNamespace,
-) -> None:
-    with pytest.raises(TypeError, match="DynamicsConfig"):
-        backend.solver.Solver(dynamics=object(), coupled=_coupled(backend))
+def test_python_simulate_raises_before_integrating():
+    solver = SimpleNamespace(dynamics=_config(torques=[MODEL_A]))
+    with pytest.raises(ValueError, match="Solver.dynamics"):
+        simulate(_satellite(), None, _config(), None, solver, backend="Python")
