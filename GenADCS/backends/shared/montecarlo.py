@@ -506,19 +506,32 @@ def _apply_timing(
     return new_solver
 
 
-# Per-worker simulation inputs for :func:`_exec_mc_case`. The process pool
-# initializes one entry per worker; worker threads share the parent's dict.
-_MC_WORKER: dict[str, Any] = {}
+@dataclass(frozen=True, slots=True)
+class _MCContext:
+    simulate: Callable[..., SimulationResult]
+    environment: Any
+    solver: Any
+    resultsformat: ResultsFormat | None
+    backend: str
 
 
-def _init_mc_worker(
+# Process workers receive this once on startup. Concurrent callers and thread
+# workers each pass their ensemble's context explicitly.
+_PROCESS_CONTEXT: _MCContext | None = None
+
+
+def _init_mc_worker(context: _MCContext) -> None:
+    global _PROCESS_CONTEXT
+    _PROCESS_CONTEXT = context
+
+
+def _mc_context(
     environment: Any,
     solver: Any,
     resultsformat: ResultsFormat | None,
     backend: str,
     is_constellation: bool,
-) -> None:
-    """Store the simulation inputs every MC worker needs."""
+) -> _MCContext:
     if backend == "Python":
         from GenADCS.backends.python.simulate import simulate as single_sim
         from GenADCS.backends.python.simulate_constellation import simulate_constellation as const_sim
@@ -530,34 +543,22 @@ def _init_mc_worker(
         from GenADCS.backends.rust.simulate_constellation import simulate_constellation as const_sim
     else:
         raise ValueError(f"unsupported backend: {backend!r}")
-    _MC_WORKER["single_sim"] = single_sim
-    _MC_WORKER["const_sim"] = const_sim
-    _MC_WORKER["environment"] = environment
-    _MC_WORKER["solver"] = solver
-    _MC_WORKER["resultsformat"] = resultsformat
-    _MC_WORKER["backend"] = backend
-    _MC_WORKER["is_constellation"] = is_constellation
+    return _MCContext(
+        const_sim if is_constellation else single_sim, environment, solver, resultsformat, backend
+    )
 
 
-def _exec_mc_case(case: tuple[Any, ...]) -> SimulationResult:
-    """Run one materialized Monte Carlo case (module-level for process pickling).
-
-    ``case`` is ``(satellite, dynamics, state, seed, parameters, solver)``; the
-    per-run ``solver`` carries any MCConfig ``dt``/``tf`` redraw and falls back
-    to the shared worker solver when ``None``.
-    """
+def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> SimulationResult:
+    """Run one case using its per-run timing override when present."""
+    if context is None:
+        context = _PROCESS_CONTEXT
+        if context is None:
+            raise RuntimeError("Monte Carlo process worker was not initialized")
     c_sat, c_dyn, c_state, c_seed, _, c_solver = case
-    solver = c_solver if c_solver is not None else _MC_WORKER["solver"]
-    if _MC_WORKER["is_constellation"]:
-        return _MC_WORKER["const_sim"](
-            c_sat, _MC_WORKER["environment"], c_dyn, c_state, solver,
-            backend=_MC_WORKER["backend"], resultsformat=_MC_WORKER["resultsformat"],
-            seed=c_seed,
-        )
-    return _MC_WORKER["single_sim"](
-        c_sat, _MC_WORKER["environment"], c_dyn, c_state, solver,
-        backend=_MC_WORKER["backend"], resultsformat=_MC_WORKER["resultsformat"],
-        seed=c_seed,
+    return context.simulate(
+        c_sat, context.environment, c_dyn, c_state,
+        c_solver if c_solver is not None else context.solver,
+        backend=context.backend, resultsformat=context.resultsformat, seed=c_seed,
     )
 
 
@@ -716,7 +717,7 @@ def simulate_mc(
                 continue
             cases.append((ns, nd, nst, r_seed, rec, run_solver))
 
-    _init_mc_worker(
+    context = _mc_context(
         environment, base_solver, resultsformat, backend, is_constellation
     )
 
@@ -758,7 +759,7 @@ def simulate_mc(
         for r, case in enumerate(cases):
             if case[0] is not None:
                 try:
-                    runs[r] = _exec_mc_case(case)
+                    runs[r] = _exec_mc_case(case, context)
                 except Exception as exc:
                     _record_failure(r, exc)
             if progress:
@@ -772,7 +773,7 @@ def simulate_mc(
         if backend == "Python":
             if cases[0][0] is not None:
                 try:
-                    runs[0] = _exec_mc_case(cases[0])
+                    runs[0] = _exec_mc_case(cases[0], context)
                 except Exception as exc:
                     _record_failure(0, exc)
             start_idx = 1
@@ -788,15 +789,16 @@ def simulate_mc(
                 ProcessPoolExecutor(
                     max_workers=max_workers,
                     initializer=_init_mc_worker,
-                    initargs=(environment, base_solver, resultsformat, backend, is_constellation),
+                    initargs=(context,),
                 )
                 if backend == "Python"
                 else ThreadPoolExecutor(max_workers=max_workers)
             )
+            task_context = None if backend == "Python" else context
             shutdown_done = False
             try:
                 futures = {
-                    executor.submit(_exec_mc_case, cases[r]): r
+                    executor.submit(_exec_mc_case, cases[r], task_context): r
                     for r in range(start_idx, n_runs)
                     if cases[r][0] is not None
                 }
