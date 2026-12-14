@@ -7,6 +7,23 @@ from .attitude_solver import AttitudeSolver
 from .coupled_solver import CoupledSolver
 from .orbital_solver import OrbitalSolver
 
+DYNAMICS_NOT_USED = (
+    "Solver.dynamics is not used by simulate(): pass the DynamicsConfig with the "
+    "force and torque models as the dynamics argument of simulate()"
+)
+
+
+def require_unused_dynamics(value: object) -> None:
+    """Raise unless ``value`` is ``None`` or holds no force or torque model."""
+    if value is None:
+        return
+    forces = getattr(value, "forces", None)
+    torques = getattr(value, "torques", None)
+    if forces is None or torques is None:
+        raise TypeError("dynamics must be a DynamicsConfig or None")
+    if len(forces) != 0 or len(torques) != 0:
+        raise ValueError(DYNAMICS_NOT_USED)
+
 
 @dataclass(slots=True)
 class Solver:
@@ -15,19 +32,26 @@ class Solver:
     Supports either a coupled propagator or a split orbital + attitude
     propagator pair with matching time steps.
 
-    :param dynamics: Dynamics configuration for the simulation.
-    :type dynamics: DynamicsConfig
+    :param dynamics: Kept for compatibility and not used: ``simulate()`` takes
+        its force and torque models from its own ``dynamics`` argument. It must
+        hold no model (an empty ``DynamicsConfig``, the default, or ``None``);
+        a configuration with a force or torque model raises ``ValueError``,
+        on construction and on assignment.
+    :type dynamics: DynamicsConfig | None
     :param orbital: Optional orbital solver for split propagation.
     :type orbital: OrbitalSolver | None
     :param attitude: Optional attitude solver for split propagation.
     :type attitude: AttitudeSolver | None
     :param coupled: Optional coupled solver for joint orbit-attitude propagation.
     :type coupled: CoupledSolver | None
-    :param tf: Final simulation time in seconds (required for split mode).
+    :param tf: Final simulation time in seconds (required for split mode). With
+        ``coupled`` the ``CoupledSolver``'s own ``tf`` is used.
     :type tf: float | None
-    :param progress: Whether to display progress updates.
+    :param progress: Whether to display progress updates. With ``coupled`` the
+        ``CoupledSolver``'s own ``progress`` is used.
     :type progress: bool
-    :param progress_chunk_steps: Number of steps between progress updates.
+    :param progress_chunk_steps: Number of steps between progress updates. With
+        ``coupled`` the ``CoupledSolver``'s own value is used.
     :type progress_chunk_steps: int
     :param ignore_thruster_force: Split mode only. Run thrusters of non-zero
         thrust on the split solver: their torque acts on the attitude, their
@@ -45,6 +69,13 @@ class Solver:
     progress: bool = True
     progress_chunk_steps: int = 500
     ignore_thruster_force: bool = False
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "dynamics":
+            require_unused_dynamics(value)
+            if value is None:
+                value = DynamicsConfig()
+        object.__setattr__(self, name, value)
 
     def __post_init__(self) -> None:
         if not isinstance(self.ignore_thruster_force, bool):

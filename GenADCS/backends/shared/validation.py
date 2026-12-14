@@ -146,7 +146,19 @@ def _validate_native_controller(ctrl: Any, backend: str) -> None:
             f"Controller {cname!r} is not supported on the {backend} backend "
             f"(supported: {sorted(_NATIVE_CONTROLLERS)})."
         )
-    if cname != "AttitudeController":
+    _validate_attitude_controller_stages(ctrl, backend)
+
+
+def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
+    """Reject a feedback, feedforward, allocator or desaturation stage the kernel lacks.
+
+    All three backends run the same four stages of an ``AttitudeController``.
+    The compiled kernel selects a stage by its ``kind`` and falls back to
+    L-infinity allocation, a zero feedback torque, no feedforward or no
+    desaturation for a ``kind`` it does not know, so a user-defined stage would
+    be run as something else without a message.
+    """
+    if _type_name(ctrl) != "AttitudeController":
         return
 
     fb = getattr(ctrl, "feedback", None)
@@ -206,6 +218,10 @@ def validate_simulation_config(
         return
 
     _validate_magnetorquers(adcs, backend)
+
+    if backend == "Python":
+        for ctrl in _iter_controllers_from_adcs(adcs):
+            _validate_attitude_controller_stages(ctrl, backend)
 
     if backend in ("C", "Rust"):
         for ctrl in _iter_controllers_from_adcs(adcs):
