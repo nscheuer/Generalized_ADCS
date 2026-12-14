@@ -1,6 +1,7 @@
 """End-to-end tests for AttitudeController, ResultsFormat, and plotting."""
 
 import numpy as np
+import pytest
 
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Earth, Environment, IGRF14
@@ -21,10 +22,20 @@ from GenADCS.backends.python.hardware import (
     Satellite,
     SatelliteGeometry,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import (
+    ControllerTable,
+    init_controller_work,
+    prepare_controllers,
+    step_controller,
+    validate_desaturation_targets,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal, QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     Gyroscope,
     Magnetometer,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+    prepare_sensors,
 )
 from GenADCS.backends.python.propagation import (
     KeplerianOrbitalPropagator,
@@ -400,3 +411,136 @@ def test_rw_null_basis_generalizability_and_disable_enable() -> None:
     nb1 = rt.null_basis[:, :1]
     np.testing.assert_allclose(wheel_axes.T @ nb1, 0.0, atol=1e-12)
     np.testing.assert_allclose(nb1.T @ nb1, np.eye(1), atol=1e-12)
+
+
+def _hs_controller(desat: HoganSchaubManagement) -> AttitudeController:
+    return AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=0.5, kd=1.4),
+        allocator=L2Allocator(),
+        desaturation=desat,
+    )
+
+
+def _pyramid_axes() -> np.ndarray:
+    s3 = 1.0 / np.sqrt(3.0)
+    return np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [s3, s3, s3]])
+
+
+_INERTIA = np.diag((0.15, 0.12, 0.08))
+
+
+def _prepare(table, wheel_axes, sensors=(), mtq_axes=None, mtq_max=None):
+    return prepare_controllers(
+        (),
+        list(sensors),
+        np.zeros((0, 3)) if mtq_axes is None else mtq_axes,
+        np.zeros(0) if mtq_max is None else mtq_max,
+        table,
+        wheel_axes=wheel_axes,
+        wheel_max_torque=np.full(wheel_axes.shape[0], 0.2),
+        total_inertia=_INERTIA,
+        bus_inertia=_INERTIA,
+    )
+
+
+def test_desat_target_table_and_validation() -> None:
+    t = np.array([0.1, -0.1, 0.05, 0.0])
+    table = ControllerTable()
+    i_scalar = table.register(_hs_controller(HoganSchaubManagement(gain=0.5, target_momentum=0.02)))
+    i_vec = table.register(_hs_controller(HoganSchaubManagement(gain=0.5, target_momentum=t)))
+    rt = _prepare(table, _pyramid_axes())
+    assert rt.desat_targets.shape == (3, 4)
+    np.testing.assert_array_equal(rt.desat_targets[0], np.zeros(4))
+    np.testing.assert_array_equal(rt.desat_targets[i_scalar], [0.02] * 4)
+    np.testing.assert_array_equal(rt.desat_targets[i_vec], t)
+
+    # |h*_i| == h_max,i passes (equality allowed, as in 0.2.2).
+    validate_desaturation_targets(rt, np.full(4, 0.1))
+    # A negative target beyond -h_max fails (two-sided check).
+    with pytest.raises(ValueError, match="wheel 1"):
+        validate_desaturation_targets(rt, np.array([0.1, 0.09, 0.1, 0.1]))
+    # The scalar target is checked as well.
+    with pytest.raises(ValueError):
+        validate_desaturation_targets(rt, np.full(4, 0.015))
+
+    # Wrong length fails when the runtime is built.
+    bad = ControllerTable()
+    bad.register(_hs_controller(HoganSchaubManagement(gain=0.5, target_momentum=[0.0] * 3)))
+    with pytest.raises(ValueError, match="3 entries"):
+        _prepare(bad, _pyramid_axes())
+
+
+def test_4_wheels_converge_to_per_wheel_targets() -> None:
+    """Pyramid null vector n = (1, 1, 1, -sqrt(3)) / sqrt(6), A n = 0.
+
+    Start at h0 = t + c n with the attitude at the goal and omega = 0: the body
+    torque is zero and u = P_null k (h - t) = k c n. With h_dot = -u held over dt,
+    c_{j+1} = (1 - k dt) c_j, so h_N = t + c (1 - k dt)^N n (continuous: c e^{-kt}).
+    """
+    axes = _pyramid_axes()
+    t = np.array([0.02, -0.01, 0.03, 0.015])
+    n = np.array([1.0, 1.0, 1.0, -np.sqrt(3.0)]) / np.sqrt(6.0)
+    k, c, dt, steps = 0.5, 0.04, 0.05, 400
+
+    table = ControllerTable()
+    idx = table.register(_hs_controller(HoganSchaubManagement(gain=k, target_momentum=t)))
+    rt = _prepare(table, axes)
+    validate_desaturation_targets(rt, np.ones(4))
+    sc = prepare_sensors([], Environment(planetary_body=Earth()))
+
+    h = t + c * n
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    w = np.zeros(3)
+    work = init_controller_work()
+    u = np.zeros(4)
+    dip = np.zeros(0)
+    for step in range(steps):
+        step_controller(idx, dt, q, w, q, w, h, np.zeros(3), sc, rt, work, u, dip)
+        assert np.max(np.abs(axes.T @ u)) < 1e-15
+        h = h - dt * u
+        if step == 99:
+            np.testing.assert_allclose(h, t + c * (1.0 - k * dt) ** 100 * n, rtol=0.0, atol=1e-14)
+    np.testing.assert_allclose(h, t + c * (1.0 - k * dt) ** steps * n, rtol=0.0, atol=1e-14)
+    # Every wheel sits at its own target: residual c (1 - k dt)^N |n_i| < 2e-6.
+    assert np.max(np.abs(h - t)) < 2e-6
+
+
+def test_3_wheels_mtq_dump_converges_to_per_wheel_targets() -> None:
+    """Orthogonal wheels, attitude held, B_body rotating in the xy plane.
+
+    m = k_m (e x B)/|B|^2 with e = h - t gives m x B = -k_m (I - b b^T) e, which
+    the wheels cancel, so h_dot = -k_m (I - b b^T) e. With b_z = 0 the z error is
+    exactly e_z,N = (1 - k_m dt)^N e_z,0; the xy error decays at k_m/2 on average.
+    """
+    ident = np.array([1.0, 0.0, 0.0, 0.0])
+    mag = Magnetometer(np.zeros(3), ident, ident, 1.0, np.eye(3) * 1e-12, np.zeros(3))
+    t = np.array([0.03, -0.02, 0.01])
+    k_m, dt, big_omega, steps = 0.05, 0.05, 1.0, 8000
+
+    table = ControllerTable()
+    idx = table.register(
+        _hs_controller(HoganSchaubManagement(gain=0.5, target_momentum=t, mtq_gain=k_m))
+    )
+    rt = _prepare(table, np.eye(3), [mag], np.eye(3), np.full(3, 1e4))
+    sc = prepare_sensors([mag], Environment(planetary_body=Earth(), magnetic_field=IGRF14()))
+
+    h = np.array([0.06, 0.01, -0.02])
+    e0 = h - t
+    w = np.zeros(3)
+    work = init_controller_work()
+    u = np.zeros(3)
+    dip = np.zeros(3)
+    prev = np.linalg.norm(e0)
+    for step in range(steps):
+        ang = big_omega * dt * step
+        b = np.array([3e-5 * np.cos(ang), 3e-5 * np.sin(ang), 0.0])
+        step_controller(idx, dt, ident, w, ident, w, h, b, sc, rt, work, u, dip)
+        # Net body torque is zero: wheels cancel the magnetic torque m x B.
+        assert np.linalg.norm(u + np.cross(dip, b)) < 1e-15
+        h = h - dt * u
+        err = np.linalg.norm(h - t)
+        assert err <= prev * (1.0 + 1e-12)
+        prev = err
+    assert abs((h[2] - t[2]) - e0[2] * (1.0 - k_m * dt) ** steps) < 1e-14
+    assert np.linalg.norm((h - t)[:2]) < 1e-4 * np.linalg.norm(e0[:2])
+    assert np.max(np.abs(h - t)) < 1e-5

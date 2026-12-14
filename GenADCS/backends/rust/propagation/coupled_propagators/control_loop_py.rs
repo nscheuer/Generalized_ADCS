@@ -378,13 +378,29 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
                     "NoDesaturation" => Some(Arc::new(NoDesaturation)),
                     "HoganSchaubManagement" => {
                         let gain: f64 = desat_obj.getattr("gain")?.extract()?;
-                        let target_momentum: f64 =
-                            desat_obj.getattr("target_momentum")?.extract()?;
                         let mtq_gain: f64 = desat_obj.getattr("mtq_gain")?.extract()?;
-                        Some(Arc::new(
-                            HoganSchaubManagement::new(gain, target_momentum, mtq_gain)
-                                .map_err(PyValueError::new_err)?,
-                        ))
+                        let target = desat_obj
+                            .py()
+                            .import("numpy")?
+                            .call_method1("asarray", (desat_obj.getattr("target_momentum")?, "float64"))?;
+                        let hs = match target.getattr("ndim")?.extract::<usize>()? {
+                            0 => HoganSchaubManagement::new(
+                                gain,
+                                target.call_method0("item")?.extract()?,
+                                mtq_gain,
+                            ),
+                            1 => HoganSchaubManagement::new_per_wheel(
+                                gain,
+                                target.call_method0("tolist")?.extract()?,
+                                mtq_gain,
+                            ),
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    "target_momentum must be a scalar or a 1-D per-wheel sequence",
+                                ))
+                            }
+                        };
+                        Some(Arc::new(hs.map_err(PyValueError::new_err)?))
                     }
                     other => {
                         return Err(PyValueError::new_err(format!(
@@ -1156,6 +1172,11 @@ pub(super) fn build_control_loop_context(
         if rw_max_torque.is_empty() { None } else { Some(rw_max_torque) },
         Some(total_inertia),
         Some(bus_inertia),
+    )
+    .map_err(PyValueError::new_err)?;
+    adcs_subsystem::controllers::runtime::validate_desaturation_targets(
+        &ctrl_rt,
+        &runtime.wheel_max_momentum,
     )
     .map_err(PyValueError::new_err)?;
 

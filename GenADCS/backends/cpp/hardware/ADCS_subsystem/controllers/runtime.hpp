@@ -43,6 +43,9 @@ struct ControllerRuntime {
   Eigen::MatrixXd null_proj;
   Eigen::Matrix3d total_inertia = Eigen::Matrix3d::Identity();
   Eigen::Matrix3d bus_inertia = Eigen::Matrix3d::Identity();
+  // Per-wheel desaturation targets, one row per registered controller.
+  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
+      desat_targets;
 };
 
 ControllerRuntime prepare_controllers(
@@ -55,6 +58,11 @@ ControllerRuntime prepare_controllers(
     const Eigen::VectorXd *wheel_max_torque = nullptr,
     const Eigen::Matrix3d *total_inertia = nullptr,
     const Eigen::Matrix3d *bus_inertia = nullptr);
+
+// Throws std::invalid_argument if |desat_targets(i, w)| > wheel_max_momentum[w].
+void validate_desaturation_targets(
+    const ControllerRuntime &ctrl_rt,
+    const Eigen::Ref<const Eigen::VectorXd> &wheel_max_momentum);
 
 Eigen::VectorXd init_controller_work();
 
