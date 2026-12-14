@@ -81,7 +81,7 @@ def space_weather_file(
     )
 
 
-def space_weather_runtime(atmosphere: Any) -> dict[str, Any]:
+def space_weather_runtime(atmosphere: Any, *, include_record: bool = True) -> dict[str, Any]:
     r"""Arrays that carry an atmosphere's index settings into compiled loops.
 
     Works for the ``NRLMSISE00`` of any backend. A model without index
@@ -89,12 +89,15 @@ def space_weather_runtime(atmosphere: Any) -> dict[str, Any]:
 
     :param atmosphere: Atmosphere model.
     :type atmosphere: Any
+    :param include_record: Pass False for dynamics without drag to leave the
+        daily columns empty. Density diagnostics use the original atmosphere.
+    :type include_record: bool
     :return: ``sw_start_jd`` (float) and the float64 arrays ``sw_f107``,
         ``sw_f107a``, ``sw_ap`` (per record day), ``sw_pinned`` (three
         values, NaN when unpinned) and ``sw_fallback`` (three values).
     :rtype: dict[str, Any]
     """
-    record = getattr(atmosphere, "space_weather", None)
+    record = getattr(atmosphere, "space_weather", None) if include_record else None
     pinned = [getattr(atmosphere, name, None) for name in ("f107", "f107a", "ap")]
     fallback = [
         float(getattr(atmosphere, name, default))
