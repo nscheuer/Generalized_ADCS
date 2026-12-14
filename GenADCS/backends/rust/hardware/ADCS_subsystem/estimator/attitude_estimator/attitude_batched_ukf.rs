@@ -77,11 +77,21 @@ fn predict_and_stack(
     kappa: f64,
     mut diagnostics: Option<&mut [f64; 96]>,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let (mut q, mut w, mut p) =
-        predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?;
+    // Avoid creating spurious attitude variance from roundoff at zero dt.
+    let (mut q, mut w, mut p) = if dt == 0.0 {
+        (normalize(q_init), w_init, p_init)
+    } else {
+        predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?
+    };
 
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
-    let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
+    let mut dx_pts = state_deviations(&q_pts, &w_pts, q, w);
+    // A deterministic attitude has zero cross-covariance even if q*q* rounds.
+    if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {
+        for point in &mut dx_pts {
+            point[..3].fill(0.0);
+        }
+    }
 
     let mut dz_t = [[0.0; SIGMA_COUNT]; MAX_BATCH_MEAS];
     let mut res_all = [0.0; MAX_BATCH_MEAS];
@@ -469,6 +479,10 @@ fn fine_sensor_updates(
             residual[a] = wrap_angle(observed[a] - z_mean_a);
         }
 
+        // A known attitude gives a constant bearing even when the rate varies.
+        if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {
+            dz_pts.fill([0.0; 3]);
+        }
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
         let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 2) {
