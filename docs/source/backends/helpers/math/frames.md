@@ -16,6 +16,14 @@ $$
 R_{\text{ECEF}\leftarrow\text{GCRF}} = W(x_p, y_p)\,R_z(\text{GAST})\,N(\text{JD}_{\text{TT}})\,P(\text{JD}_{\text{TT}}).
 $$
 
+## Comparing LVLH vectors with the viewer
+
+For a vector transformed by `gcrf_to_lvlh_matrix`, label the components
+radial outward (R), transverse along track (S) and orbit normal (W).
+The [viewer](../../../learning_genadcs/viewer.md) uses a nadir-pointing LVLH
+frame, so those same components appear as `(S, -W, -R)`. On an eccentric
+orbit the along-track axis follows the transverse part of velocity alone.
+
 ## API Reference
 
 ::::{tab-set}
