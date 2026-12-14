@@ -408,6 +408,7 @@ pub(super) fn build_sampler_and_runtime(
     estimator: Option<&PyAny>,
     nees: bool,
     force_ephemeris: bool,
+    ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<(SimulationSampler, Runtime)> {
     let mut counts = [0; 8];
     let mut specs = Vec::new();
@@ -433,7 +434,7 @@ pub(super) fn build_sampler_and_runtime(
             runtime_py.getattr("inertia")?,
         )?,
     };
-    let mut r = Runtime::from_py(py, runtime_py)?;
+    let mut r = Runtime::from_py_with_ephemerides(py, runtime_py, ephemerides)?;
     r.body_disturbances.seed = seed;
     let sun_needed = counts[2] + counts[3] + counts[4] > 0;
     if sun_needed && environment.getattr("ephemeris")?.is_none() {
@@ -444,7 +445,8 @@ pub(super) fn build_sampler_and_runtime(
     if (sun_needed || force_ephemeris) && r.ephemeris.is_none() {
         let path: String = runtime_py.getattr("ephemeris_path")?.extract()?;
         r.ephemeris = Some(
-            ephemeris_native::NativeEphemeris::from_path(std::path::Path::new(&path))
+            ephemerides
+                .load(std::path::Path::new(&path))
                 .map_err(PyValueError::new_err)?,
         );
     }

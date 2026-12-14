@@ -201,6 +201,7 @@ pub(super) fn simulate_coupled(
         None => vec![1e-12],
     };
     let max_step = if max_step <= 0.0 { dt } else { max_step };
+    let mut ephemerides = ephemeris_native::EphemerisCache::default();
     let goal_magnetic = goal_magnetic_source(runtime)?;
     let (mut sampler, mut runtime) = build_sampler_and_runtime(
         py,
@@ -212,6 +213,7 @@ pub(super) fn simulate_coupled(
         estimator,
         nees,
         false,
+        &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
     let sensor_interval = dt * sensor_every as f64;
@@ -232,6 +234,7 @@ pub(super) fn simulate_coupled(
         ctrl_log_flags,
         mu,
         goal_magnetic,
+        &mut ephemerides,
     )?;
     let result = py.allow_threads(move || {
         let mut poll = || -> PyResult<()> {
@@ -370,6 +373,7 @@ pub(super) fn simulate_constellation_coupled(
     let mut rt_vec = Vec::with_capacity(n_sats);
     let mut ctrl_ctxs = Vec::with_capacity(n_sats);
     let mut obc_everys = Vec::with_capacity(n_sats);
+    let mut ephemerides = ephemeris_native::EphemerisCache::default();
 
     for i in 0..n_sats {
         let y = numbers(py, ys[i])?;
@@ -383,6 +387,7 @@ pub(super) fn simulate_constellation_coupled(
             estimators[i],
             nees,
             false,
+            &mut ephemerides,
         )?;
         attach_orbit_estimator(py, &mut sampler, adcs_list[i])?;
         runtime.validate().map_err(PyValueError::new_err)?;
@@ -410,6 +415,7 @@ pub(super) fn simulate_constellation_coupled(
             ctrl_log_flags,
             mu,
             goal_magnetic_source(runtimes[i])?,
+            &mut ephemerides,
         )?;
         state_vecs.push(y);
         samplers.push(sampler);
