@@ -444,7 +444,7 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
 
     def draw(self, ax, runs, mode):
         if self.labels is None:
-            sat = runs[0].satellites[self.satellite].to_satellite()
+            sat = runs[0].satellites[self.satellite].to_satellite(partial=True)
             auto_labels = []
             for sensor in sat.adcs.sensors:
                 if not getattr(sensor, "estimate_bias", False):
@@ -461,7 +461,7 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
         super().draw(ax, runs, mode)
 
     def _truth_series(self, run, times, width):
-        sat = run.satellites[self.satellite].to_satellite()
+        sat = run.satellites[self.satellite].to_satellite(partial=True)
         bias_vals = []
         for sensor in sat.adcs.sensors:
             if not getattr(sensor, "estimate_bias", False):
@@ -488,7 +488,9 @@ class EstimatedInertiaPlot(_EstimatedWithTruthPlot):
         super().__init__("estimated_inertia", **kwargs)
 
     def _truth_series(self, run, times, width):
-        j = np.asarray(run.satellites[self.satellite].satellite_config["geometry"]["inertia"], dtype=float)
+        from GenADCS.backends.shared.simulationresult.configuration.satellite_codec import plain
+
+        j = np.asarray(plain(run.satellites[self.satellite].satellite_config["geometry"]["inertia"]), dtype=float)
         j6 = np.array([j[0, 0], j[1, 1], j[2, 2], j[0, 1], j[0, 2], j[1, 2]], dtype=float)
         return np.tile(j6, (len(times), 1))
 
@@ -1372,7 +1374,7 @@ class WheelSpeedPlot(WheelMomentumPlot):
 
     def _series(self, run):
         times, momentum = super()._series(run)
-        satellite = run.satellites[self.satellite].to_satellite()
+        satellite = run.satellites[self.satellite].to_satellite(partial=True)
         inertia = [getattr(wheel, "rotational_inertia", getattr(wheel, "J", None))
                    for wheel in satellite.adcs.reaction_wheels]
         if len(inertia) != momentum.shape[1] or any(value is None or value <= 0 for value in inertia):
@@ -1461,11 +1463,11 @@ def _extract_sm_metadata(sat_res):
     obc = None
     adcs_sm = None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import _unpacked
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
         if cfg.get("adcs_state_machine") is not None:
-            adcs_sm = _unpacked(cfg["adcs_state_machine"])
+            adcs_sm = saved_part(cfg, "adcs_state_machine")
         if cfg.get("obc") is not None:
-            obc = _unpacked(cfg["obc"])
+            obc = saved_part(cfg, "obc")
     except Exception:
         pass
 

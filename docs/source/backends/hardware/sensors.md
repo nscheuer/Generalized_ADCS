@@ -121,8 +121,10 @@ tracker = AutonomousStarTracker(position, orientation, misalignment, 1.0, noise,
 Pass `env` to `simulate()` or `simulate_constellation()`. The simulation resolves
 the catalogue at setup and leaves the original tracker unchanged. A standalone
 `tracker.availability(...)` has no environment, so it uses the tracker's own
-catalogue or the 30-star fallback. The saved result retains the catalogue used
-by the run for `to_satellite()` and the viewer.
+catalogue or the 30-star fallback. A saved result keeps the environment's
+catalogue with the environment (`result.to_inputs()["environment"]`), and
+`to_satellite()` returns the tracker as it was given, without a catalogue of
+its own.
 
 `simulate()` looks the Moon up in DE421 only when a tracker uses a gate. The
 same keywords work on the C++ and Rust trackers, and each backend accepts a

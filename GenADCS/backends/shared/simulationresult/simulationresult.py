@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 
+from .configuration.tree import read_tree, write_tree
 from .satellite_configuration import to_satellite as rebuild_satellite
 
 RESULT_FIELDS = (
@@ -56,9 +57,22 @@ class SatelliteResult:
     satellite_config: dict
     _backend: str = field(default="", init=False, repr=False)
 
-    def to_satellite(self):
-        """Reconstruct the satellite hardware from its saved configuration."""
-        return rebuild_satellite(self.satellite_config, self._backend)
+    def to_satellite(self, partial: bool = False):
+        """Rebuild the satellite that produced these samples.
+
+        The rebuilt satellite has the same geometry, actuators (names and
+        ``enabled`` flags included), sensors, estimators, controller, ADCS state
+        machine, OBC and satellite state machine, built with the same
+        backend's classes, as they were when ``simulate()`` was entered.
+        Nothing is unpickled and no class named in a file is imported. A
+        custom controller or estimator comes back without its law, which is
+        Python code; attach the original before simulating.
+
+        A satellite with a part that cannot be stored exactly raises
+        ``NotStoredError`` naming the part. ``partial=True`` rebuilds what was
+        stored instead (``satellite_config["unsaved"]`` says what is missing).
+        """
+        return rebuild_satellite(self.satellite_config, self._backend, partial=partial)
 
     def __getattr__(self, name):
         if name in RESULT_FIELDS:
@@ -92,11 +106,17 @@ class SatelliteResult:
             self.fields[name] = array
 
 
+#: Name of the HDF5 groups that hold configuration instead of samples: one in
+#: each satellite group (the satellite) and one beside the satellite groups
+#: (the run). Neither a satellite key nor a result field can have this name.
+CONFIGURATION_GROUP = "configuration"
+
+
 def _write_satellites(group: Any, satellites: dict[str, SatelliteResult]) -> None:
     """Write one HDF5 subgroup per satellite."""
     for key, satellite in satellites.items():
         sat_group = group.create_group(key)
-        sat_group.attrs["satellite_config"] = json.dumps(satellite.satellite_config)
+        write_tree(sat_group.create_group(CONFIGURATION_GROUP), satellite.satellite_config)
         sat_group.create_dataset("times_s", data=satellite.times_s)
         for name, value in satellite.fields.items():
             sat_group.create_dataset(name, data=value)
@@ -106,12 +126,16 @@ def _read_satellites(group: Any) -> dict[str, SatelliteResult]:
     """Read all satellite subgroups from an HDF5 file or run group."""
     satellites: dict[str, SatelliteResult] = {}
     for key, sat_group in group.items():
-        fields = {name: sat_group[name][...] for name in sat_group if name != "times_s"}
-        satellites[key] = SatelliteResult(
-            sat_group["times_s"][...],
-            fields,
-            json.loads(sat_group.attrs["satellite_config"]),
-        )
+        if key == CONFIGURATION_GROUP:
+            continue
+        fields = {name: sat_group[name][...] for name in sat_group
+                  if name not in ("times_s", CONFIGURATION_GROUP)}
+        if CONFIGURATION_GROUP in sat_group:
+            satellite_config = read_tree(sat_group[CONFIGURATION_GROUP])
+        else:
+            # A file written before the configuration became HDF5 groups.
+            satellite_config = json.loads(sat_group.attrs["satellite_config"])
+        satellites[key] = SatelliteResult(sat_group["times_s"][...], fields, satellite_config)
     return satellites
 
 
@@ -122,12 +146,20 @@ class SimulationResult:
     The epoch is a Julian date stored once for the run. Each satellite's
     sample times are elapsed seconds from that epoch. Samples are taken at
     step zero and every ``N`` full ``dt`` intervals.
+
+    ``configuration`` is the run part of the configuration that ``simulate()``
+    recorded on entry (environment, dynamics, initial states, solver, results
+    format, backend and seed), or ``None`` for a result that ``simulate()`` did
+    not make. Each satellite keeps its own hardware in ``satellite_config``.
+    :meth:`save` writes both as HDF5 groups, :meth:`to_inputs` rebuilds the
+    arguments of the call and :meth:`rerun` makes the call again.
     """
 
     epoch_jd: float
     N: int
     backend: str
     satellites: dict[str, SatelliteResult]
+    configuration: dict | None = None
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)
@@ -144,8 +176,41 @@ class SimulationResult:
                 raise TypeError("satellite values must be SatelliteResult instances")
             value._backend = self.backend
 
+    @property
+    def rerunnable(self) -> bool:
+        """Whether :meth:`rerun` can make the call again from what this result holds."""
+        return isinstance(self.configuration, dict) and bool(self.configuration.get("rerunnable", False))
+
+    def to_inputs(self, backend: str | None = None) -> dict:
+        """Rebuild the keyword arguments of the call that made this result.
+
+        The dictionary holds ``satellite``, ``environment``, ``dynamics``,
+        ``state``, ``solver``, ``backend``, ``resultsformat`` and ``seed``
+        (``satellites`` and ``states`` for a constellation), as they were when
+        ``simulate()`` was entered, built with the classes of the backend that
+        built the originals. ``backend`` asks for another backend's classes
+        and solver instead; the numbers of such a run can differ.
+
+        Raises ``NotStoredError`` when the result does not hold the whole
+        configuration, with the reason, and ``ValueError`` when it holds none.
+        """
+        from .configuration import run
+
+        return run.inputs(self, backend)
+
+    def rerun(self, backend: str | None = None) -> SimulationResult:
+        """Make the call that made this result again and return the new result.
+
+        On the same backend, GenADCS version and machine, the new samples
+        equal the saved ones bit for bit. Raises ``NotStoredError`` with the
+        reason when :attr:`rerunnable` is false.
+        """
+        from .configuration import run
+
+        return run.rerun(self, backend)
+
     def save(self, path: str | Path) -> Path:
-        """Write one HDF5 group per satellite."""
+        """Write one HDF5 group per satellite and the ``configuration`` group."""
         import h5py
 
         path = Path(path)
@@ -155,6 +220,8 @@ class SimulationResult:
             file.attrs["N"] = self.N
             file.attrs["epoch_jd"] = self.epoch_jd
             file.attrs["sampling"] = "initial and every Nth full dt interval"
+            if self.configuration is not None:
+                write_tree(file.create_group(CONFIGURATION_GROUP), self.configuration)
             _write_satellites(file, self.satellites)
         return path
 
@@ -171,6 +238,8 @@ class SimulationResult:
                 N=int(file.attrs["N"]),
                 backend=str(file.attrs["backend"]),
                 satellites=_read_satellites(file),
+                configuration=(read_tree(file[CONFIGURATION_GROUP])
+                               if CONFIGURATION_GROUP in file else None),
             )
 
 
