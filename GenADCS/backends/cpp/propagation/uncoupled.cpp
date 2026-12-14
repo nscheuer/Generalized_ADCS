@@ -91,6 +91,11 @@ SeparateTrajectory integrate_uncoupled(
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   const bool rk4 = mode == "rk4";
+  // Prescribed attitude still runs and records the ADCS loop. Only RK4
+  // integrates the actuator commands into the spacecraft state.
+  const bool run_control = ctrl_ctx && ctrl_ctx->active;
+  if (run_control && (!runtime || !sampler))
+    throw std::invalid_argument("control requires a prepared runtime and sampler");
   if (rk4 && !runtime)
     throw std::invalid_argument("RK4 requires a prepared runtime");
   if (runtime) {
@@ -180,7 +185,7 @@ SeparateTrajectory integrate_uncoupled(
   trajectory.second.row(0) = state.transpose();
   if (sampler) {
     sampler->allocate(static_cast<Eigen::Index>(sample_count));
-    if (ctrl_ctx && ctrl_ctx->active && rk4) {
+    if (run_control) {
       ctrl_ctx->on_init(state, initial_julian_date, dt, sensor_every, *runtime,
                         *sampler);
       ctrl_ctx->record_row(0, state, initial_julian_date, *runtime);
@@ -215,7 +220,7 @@ SeparateTrajectory integrate_uncoupled(
     const std::size_t completed = step + 1;
     const bool sensor_tick = sampler && completed <= full_steps &&
         completed % static_cast<std::size_t>(sensor_every) == 0;
-    if (ctrl_ctx && ctrl_ctx->active && rk4 && sampler) {
+    if (run_control) {
       ctrl_ctx->on_step_pre_record(state, completed, full_steps, dt,
                                    initial_julian_date, sensor_every,
                                    sensor_tick, *runtime, *sampler);
@@ -226,7 +231,7 @@ SeparateTrajectory integrate_uncoupled(
       const auto row = static_cast<Eigen::Index>(trajectory.first.size());
       trajectory.second.row(row) = state.transpose();
       if (sensor_tick) sampler->record(row);
-      if (ctrl_ctx && ctrl_ctx->active && rk4) {
+      if (run_control) {
         const double t_now = completed == total_steps
             ? tf : std::min(static_cast<double>(completed) * dt, tf);
         ctrl_ctx->record_row(row, state, initial_julian_date + t_now / 86400.0,
