@@ -3,17 +3,21 @@ from typing import Any
 """Common constructor, defaults, and mutation contract for geometry panels."""
 
 import gc
+import math
 import weakref
 
 import pytest
 
+# Extrinsic XYZ Euler angles (roll, pitch, yaw) in radians, not a normal vector.
+EULER_ANGLES = (math.pi / 6, 0.0, math.pi / 2)
+
 
 def test_required_fields_defaults_and_keyword_construction(geometry_api: Any) -> None:
     panel = geometry_api.SatellitePanel(
-        position=(1.0, -2.0, 3.5), orientation=(0.0, 0.6, 0.8), dimensions=(2.5, 1.25)
+        position=(1.0, -2.0, 3.5), orientation=EULER_ANGLES, dimensions=(2.5, 1.25)
     )
     assert panel.position == (1.0, -2.0, 3.5)
-    assert panel.orientation == (0.0, 0.6, 0.8)
+    assert panel.orientation == EULER_ANGLES
     assert panel.dimensions == (2.5, 1.25)
     assert (panel.eta_s, panel.eta_d, panel.eta_a, panel.cd) == (0.0, 0.0, 1.0, 2.2)
 

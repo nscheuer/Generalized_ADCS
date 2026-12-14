@@ -58,14 +58,69 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
         return Err("state must contain a quaternion".to_owned());
     }
     let n = y[..4].iter().map(|x| x * x).sum::<f64>().sqrt();
-    if n == 0. || !n.is_finite() {
-        return Err("quaternion must be finite and nonzero".to_owned());
+    if n == 0. {
+        return Err("quaternion must have nonzero norm".to_owned());
     }
     for v in &mut y[..4] {
         *v /= n;
     }
     Ok(())
 }
+/// Constant torques and body-fixed forces: noise-free sums, one noise row per
+/// noisy model, and the body torque and body force held over the current
+/// plant step. The held values are cells so a shared runtime can be refreshed.
+#[derive(Default)]
+pub struct BodyDisturbances {
+    pub torque_nominal: [f64; 3],
+    pub force_nominal: [f64; 3],
+    pub factors: Vec<[[f64; 3]; 3]>,
+    pub arms: Vec<[f64; 3]>,
+    pub is_force: Vec<bool>,
+    pub streams: Vec<u32>,
+    pub seed: u64,
+    pub body_fixed_force: bool,
+    pub torque_b: std::cell::Cell<[f64; 3]>,
+    pub force_b: std::cell::Cell<[f64; 3]>,
+}
+
+impl BodyDisturbances {
+    /// Draw the noise for plant step `tick` and hold it until the next call,
+    /// so every stage of the step sees the same draw. Without noisy models
+    /// nothing changes.
+    pub fn refresh(&self, tick: u64) {
+        if self.factors.is_empty() {
+            return;
+        }
+        let mut torque = self.torque_nominal;
+        let mut force = self.force_nominal;
+        for k in 0..self.factors.len() {
+            // The model kernels with a zero nominal value return the noise alone.
+            if self.is_force[k] {
+                let draw = body_fixed_force_kernel::body_fixed_force_body(
+                    [0.; 3],
+                    self.factors[k],
+                    self.seed,
+                    tick,
+                    self.streams[k],
+                );
+                force = add3(force, draw);
+                torque = add3(torque, cross3(self.arms[k], draw));
+            } else {
+                let draw = constant_torque_kernel::constant_torque(
+                    [0.; 3],
+                    self.factors[k],
+                    self.seed,
+                    tick,
+                    self.streams[k],
+                );
+                torque = add3(torque, draw);
+            }
+        }
+        self.torque_b.set(torque);
+        self.force_b.set(force);
+    }
+}
+
 pub struct Runtime {
     pub mu: f64,
     pub radius: f64,
@@ -81,10 +136,15 @@ pub struct Runtime {
     pub dipole: [f64; 3],
     pub drag_force: bool,
     pub drag_torque: bool,
+    pub sentman: Option<SentmanDrag>,
     pub srp_force: bool,
     pub srp_torque: bool,
     pub gravity_gradient: bool,
     pub third_body: bool,
+    /// NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
+    pub space_weather: atmosphere_native::SpaceWeatherIndices,
+    /// Drag atmosphere (NRLMSISE-00 by default).
+    pub atmosphere: atmosphere_native::NativeAtmosphere,
     pub ephemeris: Option<ephemeris_native::NativeEphemeris>,
     pub magnetic: Option<magnetic_native::NativeMagneticField>,
     pub wheel_axes: Vec<[f64; 3]>,
@@ -99,6 +159,7 @@ pub struct Runtime {
     pub thruster_arms: Vec<[f64; 3]>,
     pub thruster_thrust: Vec<f64>,
     pub thruster_enabled: Vec<bool>,
+    pub body_disturbances: BodyDisturbances,
 }
 
 impl Runtime {
@@ -142,6 +203,9 @@ impl Runtime {
             return Err(
                 "runtime arrays must contain finite values and nonnegative areas".to_owned(),
             );
+        }
+        if let Some(sentman) = &self.sentman {
+            sentman.parameters.validate()?;
         }
         if (self.srp_force || self.srp_torque || self.third_body) && self.ephemeris.is_none() {
             return Err("ephemeris is required for SRP and third-body models".to_owned());
@@ -187,8 +251,30 @@ impl Runtime {
         {
             return Err("thruster parameters must be finite and thrust nonnegative".to_owned());
         }
+        let d = &self.body_disturbances;
+        if d.arms.len() != d.factors.len()
+            || d.is_force.len() != d.factors.len()
+            || d.streams.len() != d.factors.len()
+        {
+            return Err("body disturbance arrays must have matching lengths".to_owned());
+        }
+        if d.torque_nominal.iter().chain(&d.force_nominal).any(|v| !v.is_finite())
+            || d.factors.iter().flatten().flatten().any(|v| !v.is_finite())
+            || d.arms.iter().flatten().any(|v| !v.is_finite())
+        {
+            return Err("body disturbance values must be finite".to_owned());
+        }
         Ok(())
     }
+}
+
+/// Sentman drag in place of projected-area drag for the force, the torque
+/// or both, with the shared gas-surface parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct SentmanDrag {
+    pub force: bool,
+    pub torque: bool,
+    pub parameters: sentman_kernel::SentmanParameters,
 }
 
 /// Keep wheel momentum states within their ADCS-defined limits.
@@ -221,7 +307,7 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
 
 pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, String> {
     let expected = p.state_len();
-    if y.len() != expected || y.iter().any(|value| !value.is_finite()) {
+    if y.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
     }
     let mut q = [y[0], y[1], y[2], y[3]];
@@ -236,9 +322,34 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
     let mut accel = gravity_native::native_acceleration(pos, p.mu, p.radius, &p.zonals)
         .map_err(|error| error.to_string())?;
     if p.drag_force || p.drag_torque {
-        let density =
-            atmosphere_native::native_density(pos, jd).map_err(|error| error.to_string())?;
+        let density = match p.atmosphere {
+            atmosphere_native::NativeAtmosphere::Nrlmsise => {
+                atmosphere_native::native_density_indexed(pos, jd, &p.space_weather)
+                    .map_err(|error| error.to_string())?
+            }
+            _ => p.atmosphere.density(pos, jd).map_err(|error| error.to_string())?,
+        };
         let relative = sub3(vel, atmosphere_native::native_corotation(pos));
+        let sentman_force = p.drag_force && p.sentman.is_some_and(|s| s.force);
+        let sentman_torque = p.drag_torque && p.sentman.is_some_and(|s| s.torque);
+        if let (true, Some(sentman)) = (sentman_force || sentman_torque, &p.sentman) {
+            let (force_i, torque_b) = sentman_kernel::sentman_drag(
+                relative,
+                q,
+                density,
+                &p.normals,
+                sentman_torque.then_some(p.arms.as_slice()),
+                &p.areas,
+                &sentman.parameters,
+            )
+            .map_err(|error| error.to_string())?;
+            if sentman_force {
+                force = add3(force, force_i);
+            }
+            if sentman_torque {
+                torque = add3(torque, torque_b);
+            }
+        }
         let v = mv3(rot, relative);
         let speed = norm3(v);
         if speed > 0. && density > 0. {
@@ -249,10 +360,10 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                         v,
                         -0.5 * density * speed * p.areas[i] * p.drag_coefficients[i] * incidence,
                     );
-                    if p.drag_force {
+                    if p.drag_force && !sentman_force {
                         force = add3(force, mv3(rot_t, panel));
                     }
-                    if p.drag_torque {
+                    if p.drag_torque && !sentman_torque {
                         torque = add3(torque, cross3(p.arms[i], panel));
                     }
                 }
@@ -271,7 +382,9 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 eph.position_km(2, tdb).map_err(|error| error.to_string())?,
                 1000.,
             );
-            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.9048695e12)] {
+            // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+            // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
+            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.902800076e12)] {
                 let rel = sub3(body, pos);
                 let d = norm3(body);
                 let r = norm3(rel);
@@ -291,7 +404,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 return Err("spacecraft and Sun positions coincide".to_owned());
             }
             let direction = mv3(rot, scale3(delta, 1. / distance));
-            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, 696340000.).0;
+            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, ephemeris_native::SUN_RADIUS_M).0;
             let pressure = (1361. / 299792458.) * (149597870700. / distance).powi(2) * illumination;
             for i in 0..p.areas.len() {
                 let normal = p.normals[i];
@@ -342,6 +455,10 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
     }
     for (axis, &command) in p.wheel_axes.iter().zip(&p.wheel_commands) {
         torque = add3(torque, scale3(*axis, command));
+    }
+    torque = add3(torque, p.body_disturbances.torque_b.get());
+    if p.body_disturbances.body_fixed_force {
+        force = add3(force, mv3(rot_t, p.body_disturbances.force_b.get()));
     }
     if !p.thruster_axes.is_empty() {
         let mut thruster_force_body = [0.0; 3];
@@ -464,7 +581,7 @@ mod rw_tests {
 
     fn test_runtime_with_wheel() -> Runtime {
         Runtime {
-            mu: 3.986004418e14,
+            mu: 3.986004415e14,
             radius: 6_378_137.0,
             mass: 10.0,
             inertia: [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],
@@ -478,10 +595,13 @@ mod rw_tests {
             dipole: [0.0; 3],
             drag_force: false,
             drag_torque: false,
+            sentman: None,
             srp_force: false,
             srp_torque: false,
             gravity_gradient: false,
             third_body: false,
+            space_weather: Default::default(),
+            atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
             ephemeris: None,
             magnetic: None,
             wheel_axes: vec![[0.0, 0.0, 1.0]],
@@ -496,6 +616,7 @@ mod rw_tests {
             thruster_arms: Vec::new(),
             thruster_thrust: Vec::new(),
             thruster_enabled: Vec::new(),
+            body_disturbances: BodyDisturbances::default(),
         }
     }
 

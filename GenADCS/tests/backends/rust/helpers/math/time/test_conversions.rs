@@ -149,4 +149,16 @@ fn tdb_periodic_correction_is_small_and_smooth() {
     assert!(max_abs < 0.002);
     assert!(max - min > 0.002);
     assert!(max_step < 0.001);
+    // USNO Circular 179 eq. 2.6, terms 1 and 3: 0.001657 sin g + 0.000014 sin 2g.
+    // Julian dates of a few days resolve 1e-11 s, so the expression is read
+    // without the 40 microsecond rounding of a present-day Julian date.
+    for i in 0..=300 {
+        let jd = 0.5 + 0.01 * i as f64;
+        let g = (357.53 + 0.9856003 * (jd - 2451545.0)).to_radians();
+        near(
+            (tt_jd_to_tdb_jd(jd) - jd) * SECONDS_PER_DAY,
+            0.001657 * g.sin() + 0.000014 * (2.0 * g).sin(),
+            1e-10,
+        );
+    }
 }

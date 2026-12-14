@@ -84,7 +84,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
   <tr>
     <td valign="top">
       <b>Simulate the space environment</b><br>
-      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity gradient, residual dipole and lunisolar perturbations.<br>
+      IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2–J6 gravity, and drag, solar radiation pressure, gravity gradient, residual dipole and lunisolar perturbations.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/dynamics/index.html">Dynamics API</a> · <a href="GenADCS/examples/plotting/ephemeris/srp_torque.py">Example</a>
     </td>
     <td valign="top">
@@ -112,8 +112,11 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/helpers/index.html">Helpers API</a> · <a href="GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py">Example</a>
     </td>
     <td valign="top">
+      <b>Try your own controller</b><br>
+      Use <code>CustomController.from_python(fn)</code> to call regular Python on active ADCS ticks while the simulator and built-in controllers stay compiled. Use <code>CustomController(fn)</code> to compile the law too.<br>
+      <a href="docs/source/backends/hardware/controllers/custom.md">Quick start and timings</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a><br>
       <b>Add your own models</b><br>
-      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests check that the C++ and Rust backends match Python.<br>
+      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
     </td>
   </tr>
@@ -127,12 +130,13 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 | **Sensors** | gyroscope, magnetometer, accelerometer, star tracker, coarse and fine sun sensors, fine Earth sensor, GNSS | ✅ |
 | **Actuators** | reaction wheels, magnetorquers | ✅ |
 | **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF | ✅ |
-| **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
+| **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |
 | **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
-| **Noise** | white, Gauss-Markov, flicker, quantization and uniform noise | Rust; Gaussian only in C++ |
+| **Noise** | zero-mean Gaussian white noise on every sensor, set by a covariance matrix (Gauss-Markov, flicker, quantization and uniform noise are not simulated in any backend) | ✅ |
 | **Control** | B-dot, B-cross, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
+| **Custom control** | User-defined Numba laws and ordinary Python callbacks | Python backend only |
 | **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, quaternion, vector, two-vector, angular rate | ✅ |
 | **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |
 
@@ -140,7 +144,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 
 ## Research
 
-Generalized ADCS is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)) and is described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite Conference. See the [papers page](https://nscheuer.github.io/Generalized_ADCS/papers/index.html) for the papers and posters, and the [citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html) for the sources behind the package's algorithms and models.
+Generalized ADCS is based on the PhD research of **Patrick McKeen** ([dissertation](https://dspace.mit.edu/handle/1721.1/158874), [code](https://github.com/patrickmckeen/PhD_Dissertation_Code)) and is described in papers at SmallSat Europe 2026 and the 40th Annual Small Satellite Conference. The papers describe the 0.2.x `ADCS` package ([v0.2.2 tag](https://github.com/nscheuer/Generalized_ADCS/tree/v0.2.2), [0.2.2 documentation](https://nscheuer.github.io/Generalized_ADCS/v0.2.2/index.html)); its planner, hardware-in-the-loop support and `PipelineController` are not part of 3.0. See the [papers page](https://nscheuer.github.io/Generalized_ADCS/papers/index.html) for the papers and posters, and the [citations page](https://nscheuer.github.io/Generalized_ADCS/contributing/citations.html) for the sources behind the package's algorithms and models.
 
 <details>
 <summary>BibTeX</summary>
@@ -189,6 +193,6 @@ See the [contributing guide](https://nscheuer.github.io/Generalized_ADCS/contrib
 
 ## License
 
-Generalized ADCS was created by **Niclas Scheuer**, **Patrick McKeen** and **William Goldman**, and is released under the [MIT License](LICENSE).
+Generalized ADCS was created by **Niclas Scheuer**, **Patrick McKeen** and **William Goldman**, and is released under the [MIT License](LICENSE). The bundled CHAOS-8.7, IGRF-14 and DE421 data files keep their own terms and credits, listed in [NOTICE](NOTICE).
 
 <sub>Generalized ADCS and its results are provided for research and development only. They do not guarantee mission success, flight readiness or performance in any application. Validate all software, models and results independently before use.</sub>

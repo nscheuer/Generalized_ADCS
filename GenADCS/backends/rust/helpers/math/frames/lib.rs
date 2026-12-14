@@ -6,6 +6,13 @@ use pyo3::prelude::*;
 use std::f64::consts::PI;
 pub type V = [f64; 3];
 pub type M = Matrix3<f64>;
+/// Nominal mean angular velocity of the Earth, rad/s: the WGS 84 and GRS80
+/// defining value (NIMA TR8350.2, eq. 3-6 and Table 3.1; IERS Conventions
+/// (2010), Table 1.2). It gives the velocity of an Earth-fixed point in an
+/// inertial frame (omega x r). The other WGS 84 rate, 7.2921158553e-5 rad/s
+/// (TR8350.2 eq. 3-10), is measured in a frame that precesses with the
+/// equinox and is not used for that.
+pub const EARTH_ROTATION_RATE_RAD_S: f64 = 7.292115e-5;
 
 include!("common.rs");
 include!("common_py.rs");
@@ -45,5 +52,6 @@ fn _frames(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
         ecef_to_geodetic,
         gcrf_position_to_geodetic
     );
+    m.add("EARTH_ROTATION_RATE_RAD_S", EARTH_ROTATION_RATE_RAD_S)?;
     Ok(())
 }

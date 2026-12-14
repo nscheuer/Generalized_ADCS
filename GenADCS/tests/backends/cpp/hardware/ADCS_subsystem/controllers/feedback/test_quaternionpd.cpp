@@ -72,5 +72,15 @@ int main() {
   CHECK(tau_pos.tail<2>().isApprox(Eigen::Vector2d::Zero(), 1e-12));
   CHECK(tau_pos.isApprox(tau_neg, 1e-12));
 
+  // Quarter turns about x and y do not commute. The relative vector part is
+  // (-1, 1, 1)/2 for either representation of the target.
+  const double c = std::sqrt(0.5);
+  for (const double sign : {-1.0, 1.0}) {
+    const auto command = quaternion_pd_step(
+        Eigen::Vector4d(c, c, 0, 0), zero3, sign * Eigen::Vector4d(c, 0, c, 0),
+        zero3, zero3, zero3, inertia, wheel_axes,
+        Eigen::Vector3d(0.8, 0.4, 0.6).asDiagonal(), kd_iso);
+    CHECK((command - Eigen::Vector3d(0.4, -0.2, -0.3)).norm() < 2e-14);
+  }
   return 0;
 }

@@ -25,6 +25,39 @@ double scalar_sun_measurement(const V &sun, const Q &attitude,
                               double noise_std, double saturation,
                               bool with_bias, bool with_noise,
                               double noise_draw);
+/// Coarse Sun reading with an additive earthshine term, added before bias,
+/// noise and clamping (skipped when zero, so the plain overload is unchanged).
+double scalar_sun_measurement(const V &sun, const Q &attitude,
+                              const Q &orientation, const Q &misalignment,
+                              const V &normal, double sensitivity, double bias,
+                              double noise_std, double saturation,
+                              bool with_bias, bool with_noise,
+                              double noise_draw, double earthshine);
+/// Attitude-free earthshine factor a (R/|r|)^2 max(r_hat . s_hat_earth, 0):
+/// Lambertian Earth seen as a point at the sub-satellite point (GenADCS
+/// 0.2.2; full model in Bhanderi and Bak 2005, doi:10.2514/6.2005-6465).
+/// `sun_from_earth` is the Sun from the Earth's centre, `position` the
+/// satellite, both inertial.
+double earthshine_scale(const V &sun_from_earth, const V &position,
+                        double albedo, double earth_radius);
+/// Earthshine reading of one photodiode: the factor times its cosine to nadir.
+double earthshine_measurement(const V &sun_from_earth, const V &position,
+                              const Q &attitude, const Q &orientation,
+                              const Q &misalignment, const V &normal,
+                              double sensitivity, double albedo,
+                              double earth_radius);
+/// Attitude Jacobian of earthshine_measurement (zero unless facing the
+/// Earth); kind as for coarse_sun_attitude_jacobian.
+V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
+                               const Q &attitude, const Q &orientation,
+                               const Q &misalignment, const V &normal,
+                               double sensitivity, double albedo,
+                               double earth_radius, const Q &delta, int kind);
+V earthshine_attitude_jacobian(const V &sun_from_earth, const V &position,
+                               const Q &attitude, const Q &orientation,
+                               const Q &misalignment, const V &normal,
+                               double sensitivity, double albedo,
+                               double earth_radius, const V &delta, int kind);
 bool coarse_sun_available(const V &sun, const Q &attitude, const Q &orientation,
                           const Q &misalignment, const V &normal, double fov,
                           bool enabled, bool visible);

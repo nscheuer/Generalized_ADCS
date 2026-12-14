@@ -1,7 +1,7 @@
 //! Seven-state quaternion EKF prediction and measurement corrections.
 
 use super::attitude_mekf::SensorConfig;
-use super::base::{close, min_eigenvalue, min_eigenvalue3, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
+use super::base::{is_psd, Mat3, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{correct_direction, inverse_submatrix};
 
 pub type Mat7 = [[f64; 7]; 7];
@@ -33,19 +33,11 @@ impl AttitudeEKF {
         if !rate.iter().all(|x| x.is_finite()) {
             return Err("rate must be a finite 3-vector");
         }
-        if !covariance.iter().flatten().all(|x| x.is_finite()) || !symmetric7(covariance) {
-            return Err("covariance must be a finite symmetric 7x7 matrix");
+        if !is_psd(&covariance) {
+            return Err("covariance must be finite, symmetric and positive semidefinite");
         }
-        if min_eigenvalue7(covariance) < -1e-12 {
-            return Err("covariance must be positive semidefinite");
-        }
-        if !acceleration_psd.iter().flatten().all(|x| x.is_finite())
-            || !symmetric3(acceleration_psd)
-        {
-            return Err("acceleration_psd must be a finite symmetric 3x3 matrix");
-        }
-        if min_eigenvalue3(acceleration_psd) < -1e-12 {
-            return Err("acceleration_psd must be positive semidefinite");
+        if !is_psd(&acceleration_psd) {
+            return Err("acceleration_psd must be finite, symmetric and positive semidefinite");
         }
         if record
             .iter()
@@ -676,14 +668,6 @@ fn tangent_covariance(q: [f64; 4], p: Mat7) -> Mat7 {
         }
     }
     sym7(matmul7(matmul7(proj, p), transpose7(proj)))
-}
-
-fn symmetric7(a: Mat7) -> bool {
-    (0..7).all(|i| (0..7).all(|j| close(a[i][j], a[j][i])))
-}
-
-fn min_eigenvalue7(a: Mat7) -> f64 {
-    min_eigenvalue(a.iter().map(|r| r.to_vec()).collect())
 }
 
 fn dot4(a: [f64; 4], b: [f64; 4]) -> f64 {

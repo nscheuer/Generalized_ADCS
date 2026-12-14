@@ -1,4 +1,8 @@
-// Dormand-Prince 8(5,3) coefficients, ported from the C backend.
+// Dormand-Prince 8(5,3) coefficients, ported from the C backend (there as in
+// SciPy's scipy.integrate._ivp.dop853_coefficients). Method: E. Hairer,
+// S. P. Norsett and G. Wanner, "Solving Ordinary Differential Equations I:
+// Nonstiff Problems", 2nd rev. ed., Springer, 1993,
+// doi:10.1007/978-3-540-78862-1.
 const A: [[f64; 12]; 12] = [
     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     [

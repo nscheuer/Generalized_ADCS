@@ -1,5 +1,5 @@
 {
-  "_comment": "Raw inputs of the visualization asset pipeline. sha256 pins the exact bytes; `python -m ADCS.viz.assets fetch` refuses anything else. URLs and sizes verified 2026-10-22.",
+  "_comment": "Raw inputs of the visualization asset pipeline. sha256 pins the exact bytes; `python -m GenADCS.backends.shared.viewer.assets fetch` refuses anything else. URLs and sizes verified 2026-10-22.",
   "sources": {
     "bmng_topo_bathy_200407": {
       "url": "https://eoimages.gsfc.nasa.gov/images/imagerecords/73000/73751/world.topo.bathy.200407.3x21600x10800.jpg",

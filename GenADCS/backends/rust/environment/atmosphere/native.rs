@@ -1,3 +1,23 @@
+/// Drag atmosphere selected for the native coupled propagators.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum NativeAtmosphere {
+    /// NRLMSISE-00 with F10.7 = F10.7A = 150 sfu and Ap = 4.
+    #[default]
+    Nrlmsise,
+    /// Tabulated SMAD density (spherical altitude, epoch unused).
+    Smad(SmadTable),
+}
+
+impl NativeAtmosphere {
+    /// Density [kg/m^3] at an ECI position [m] and UTC Julian date.
+    pub fn density(&self, position: [f64; 3], jd: f64) -> Result<f64, String> {
+        match self {
+            Self::Nrlmsise => native_density(position, jd),
+            Self::Smad(table) => Ok(table.density_inertial(position)),
+        }
+    }
+}
+
 pub fn native_density(position: [f64; 3], jd: f64) -> Result<f64, String> {
     native_density_with(position, jd, 150., 150., 4., [-1.; 7], true)
 }
@@ -23,8 +43,17 @@ pub fn native_density_with(
         doy, seconds, geo[2], geo[0], geo[1], f107, f107a, ap, history, effective,
     ))
 }
+/// Nominal mean angular velocity of the Earth, rad/s (WGS 84 and GRS80
+/// defining value). This crate does not depend on the frames crate, so it
+/// keeps its own copy of `frames_native::EARTH_ROTATION_RATE_RAD_S`; a
+/// conformance test holds the two equal.
+pub const EARTH_ROTATION_RATE_RAD_S: f64 = 7.292115e-5;
 pub fn native_corotation(position: [f64; 3]) -> [f64; 3] {
-    [-7.2921150e-5 * position[1], 7.2921150e-5 * position[0], 0.]
+    [
+        -EARTH_ROTATION_RATE_RAD_S * position[1],
+        EARTH_ROTATION_RATE_RAD_S * position[0],
+        0.,
+    ]
 }
 fn native_calendar(jd: f64) -> (i32, i32, i32, f64) {
     let zf = (jd + 0.5).floor();

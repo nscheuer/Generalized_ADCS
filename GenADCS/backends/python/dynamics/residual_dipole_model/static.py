@@ -7,7 +7,7 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def static_residual_dipole_torque(
     dipole_b: np.ndarray, magnetic_field_i: np.ndarray, q_b_from_i: np.ndarray
 ) -> np.ndarray:

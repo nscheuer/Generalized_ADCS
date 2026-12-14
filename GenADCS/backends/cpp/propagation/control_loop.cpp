@@ -2,6 +2,7 @@
 
 #include "../environment/native_models.hpp"
 #include "../helpers/math/time/conversions.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -111,7 +112,8 @@ void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
 void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
                                  int sensor_every, Runtime &runtime,
                                  SimulationSampler &sampler) {
-  active_obc_mode = static_cast<int>(obc_work[0]);
+  active_obc_mode =
+      (obc_every > 0 && !obc_work.empty()) ? static_cast<int>(obc_work[0]) : 0;
   active_adcs_mode = adcs_work[0];
   active_adcs_goal = adcs_work[1];
   prev_ctrl_idx = -1;
@@ -120,42 +122,82 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
 
   bool hw_dirty = true;
   if (obc_every > 0) {
-    const int init_state = static_cast<int>(obc_work[0]);
+    const std::size_t n_ace = static_cast<std::size_t>(std::count_if(
+        obc_rt.fdir_monitor_ace_slot.begin(), obc_rt.fdir_monitor_ace_slot.end(),
+        [](int slot) { return slot >= 0; }));
+    if (obc_work.size() < omni::hardware::obc::OBC_WORK_BASE +
+                              static_cast<std::size_t>(obc_rt.n_hold_timers) +
+                              static_cast<std::size_t>(obc_rt.n_after_timers) +
+                              n_ace) {
+      obc_work = omni::hardware::obc::init_obc_work(obc_rt);
+    }
+    active_obc_mode = static_cast<int>(obc_work[0]);
+    const int init_state = active_obc_mode;
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
     apply_obc_state_masks(init_state, obc_rt, sensor_enabled, rw_enabled,
                           mtq_enabled, thruster_enabled);
+    // t=0 runs the same order as every later tick: the OBC (and its masks),
+    // then the ADCS state machine (and its masks), then the sensors and the
+    // controller. The t=0 conditions see the goal the ADCS tracks once it
+    // takes the OBC's initial command: a dry run of the ADCS state machine on
+    // a copy of its work.
+    int init_goal = active_adcs_goal;
+    if (adcs_sm_every > 0) {
+      auto probe = adcs_work;
+      init_goal = omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, probe,
+                                               pending_cmd_mode,
+                                               pending_cmd_goal)
+                      .second;
+    }
     double init_ace = std::numeric_limits<double>::quiet_NaN();
-    if (obc_rt.has_ace_cond && pending_cmd_goal > 0) {
+    double init_rate_err = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && init_goal > 0) {
       const auto [gq, gw] = omni::hardware::evaluate_goal(
-          pending_cmd_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
-      (void)gw;
-      if (std::isfinite(gq[0])) {
+          init_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
+      if (obc_rt.has_ace_cond && std::isfinite(gq[0])) {
         const Eigen::Vector4d cq =
             sampler.has_estimator() ? sampler.estimate().quaternion
                                     : Eigen::Vector4d(y.head<4>());
         const double dq = std::min(1.0, std::abs(cq.dot(gq)));
         init_ace = 2.0 * std::acos(dq);
       }
+      if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
+        init_rate_err = (y.segment<3>(4) - gw).norm();
+      }
     }
     const double init_cov =
         sampler.has_estimator() ? sampler.estimate().covariance.trace()
                                 : std::numeric_limits<double>::quiet_NaN();
     bool init_ecl = false;
-    if (obc_rt.has_eclipse_cond && goal_runtime.ephemeris != nullptr) {
+    double init_sx = std::numeric_limits<double>::quiet_NaN();
+    double init_sy = std::numeric_limits<double>::quiet_NaN();
+    double init_sz = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
+        goal_runtime.ephemeris != nullptr) {
       const Eigen::Vector3d sun_pos =
           1000.0 * goal_runtime.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(initial_jd));
-      const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
-          Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-          696340000.0);
-      (void)sf;
-      init_ecl = in_u || in_p;
+      init_sx = sun_pos[0];
+      init_sy = sun_pos[1];
+      init_sz = sun_pos[2];
+      if (obc_rt.has_eclipse_cond) {
+        const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
+            Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
+            omni::environment::kSunRadiusM);
+        (void)sf;
+        init_ecl = in_u || in_p;
+      }
     }
+    const bool init_ev =
+        sampler.has_estimator()
+            ? std::isfinite(sampler.estimate().quaternion[0])
+            : true;
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(y, 0.0, initial_jd, dt * obc_every,
                                            obc_rt, obc_work, init_ace, init_cov,
-                                           init_ecl);
+                                           init_ecl, init_rate_err, init_sx,
+                                           init_sy, init_sz, init_ev);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
@@ -196,6 +238,20 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
   }
 
   if (sensor_every > 0) {
+    if (adcs_sm_rt.enabled && !adcs_sm_rt.mode_default_estimator.empty()) {
+      for (const auto &mode_est : adcs_sm_rt.mode_default_estimator) {
+        sampler.validate_estimator(mode_est.get());
+      }
+      const auto &est_ptr =
+          adcs_sm_rt.mode_default_estimator[static_cast<std::size_t>(
+              active_adcs_mode)];
+      // The initial mode's estimator starts from its own initial state.
+      if (est_ptr.get() != prev_est_ptr) {
+        sampler.switch_estimator(est_ptr.get(), true);
+        prev_est_ptr = est_ptr.get();
+      }
+      prev_est_mode = active_adcs_mode;
+    }
     sampler.sample(y, 0.0, 0);
     if (ctrl_rt.enabled) {
       const std::size_t ctrl_idx =
@@ -215,7 +271,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
             "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
       }
       const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, initial_jd, goal_runtime);
+          active_adcs_goal, adcs_sm_rt, sampler.goal_state(y), initial_jd,
+          goal_runtime);
       if (static_cast<int>(ctrl_idx) != prev_ctrl_idx) {
         ctrl_work.setZero();
         prev_ctrl_idx = static_cast<int>(ctrl_idx);
@@ -238,6 +295,15 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
   }
 }
 
+std::vector<const omni::hardware::estimator::AttitudeEstimator *>
+ControlLoopContext::mode_estimators() const {
+  std::vector<const omni::hardware::estimator::AttitudeEstimator *> out;
+  if (active && adcs_sm_rt.enabled)
+    for (const auto &e : adcs_sm_rt.mode_default_estimator)
+      out.push_back(e.get());
+  return out;
+}
+
 bool ControlLoopContext::on_step_pre_record(
     const Vector &y, std::size_t completed, std::size_t full_steps, double dt,
     double initial_jd, int sensor_every, bool sensor_tick, Runtime &runtime,
@@ -249,36 +315,54 @@ bool ControlLoopContext::on_step_pre_record(
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
     double ace_rad = std::numeric_limits<double>::quiet_NaN();
-    if (obc_rt.has_ace_cond && active_adcs_goal > 0) {
+    double rate_err = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) &&
+        active_adcs_goal > 0) {
       const auto [gq, gw] = omni::hardware::evaluate_goal(
           active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
-      (void)gw;
-      if (std::isfinite(gq[0])) {
+      if (obc_rt.has_ace_cond && std::isfinite(gq[0])) {
         const Eigen::Vector4d cq =
             sampler.has_estimator() ? sampler.estimate().quaternion
                                     : Eigen::Vector4d(y.head<4>());
         const double dq = std::min(1.0, std::abs(cq.dot(gq)));
         ace_rad = 2.0 * std::acos(dq);
       }
+      if (obc_rt.has_rate_err_cond && std::isfinite(gw[0])) {
+        rate_err = (y.segment<3>(4) - gw).norm();
+      }
     }
     const double cov_trace =
         sampler.has_estimator() ? sampler.estimate().covariance.trace()
                                 : std::numeric_limits<double>::quiet_NaN();
     bool in_eclipse = false;
-    if (obc_rt.has_eclipse_cond && goal_runtime.ephemeris != nullptr) {
+    double sun_x = std::numeric_limits<double>::quiet_NaN();
+    double sun_y = std::numeric_limits<double>::quiet_NaN();
+    double sun_z = std::numeric_limits<double>::quiet_NaN();
+    if ((obc_rt.has_eclipse_cond || obc_rt.has_sun_cond) &&
+        goal_runtime.ephemeris != nullptr) {
       const Eigen::Vector3d sun_pos =
           1000.0 * goal_runtime.ephemeris->position(
                        0, omni::time::utc_jd_to_tdb_jd(epoch_now));
-      const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
-          Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
-          696340000.0);
-      (void)sf;
-      in_eclipse = in_u || in_p;
+      sun_x = sun_pos[0];
+      sun_y = sun_pos[1];
+      sun_z = sun_pos[2];
+      if (obc_rt.has_eclipse_cond) {
+        const auto [sf, in_u, in_p] = omni::environment::eclipse_state(
+            Eigen::Vector3d(y.segment<3>(7)), sun_pos, runtime.radius,
+            omni::environment::kSunRadiusM);
+        (void)sf;
+        in_eclipse = in_u || in_p;
+      }
     }
+    const bool est_valid =
+        sampler.has_estimator()
+            ? std::isfinite(sampler.estimate().quaternion[0])
+            : true;
     const auto [st, cm, cg, entered_state, fired_tc_idx] =
         omni::hardware::obc::step_obc_core(
             y, elapsed_now, epoch_now, dt * obc_every, obc_rt, obc_work,
-            ace_rad, cov_trace, in_eclipse);
+            ace_rad, cov_trace, in_eclipse, rate_err, sun_x, sun_y, sun_z,
+            est_valid);
     active_obc_mode = st;
     if (entered_state >= 0) {
       apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
@@ -324,6 +408,20 @@ bool ControlLoopContext::on_step_pre_record(
   }
 
   if (sensor_tick) {
+    if (adcs_sm_rt.enabled && !adcs_sm_rt.mode_default_estimator.empty() &&
+        active_adcs_mode != prev_est_mode) {
+      const auto &est_ptr =
+          adcs_sm_rt.mode_default_estimator[static_cast<std::size_t>(
+              active_adcs_mode)];
+      const bool reset_est =
+          adcs_sm_rt.mode_reset_estimator[static_cast<std::size_t>(
+              active_adcs_mode)];
+      if (est_ptr.get() != prev_est_ptr || reset_est) {
+        sampler.switch_estimator(est_ptr.get(), reset_est);
+        prev_est_ptr = est_ptr.get();
+      }
+      prev_est_mode = active_adcs_mode;
+    }
     sampler.sample(y, elapsed_now,
                    completed / static_cast<std::size_t>(sensor_every));
     if (ctrl_rt.enabled) {
@@ -344,7 +442,8 @@ bool ControlLoopContext::on_step_pre_record(
             "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal");
       }
       const auto [gq, gw] = omni::hardware::evaluate_goal(
-          active_adcs_goal, adcs_sm_rt, y, epoch_now, goal_runtime);
+          active_adcs_goal, adcs_sm_rt, sampler.goal_state(y), epoch_now,
+          goal_runtime);
       if (static_cast<int>(ctrl_idx) != prev_ctrl_idx) {
         ctrl_work.setZero();
         prev_ctrl_idx = static_cast<int>(ctrl_idx);

@@ -28,6 +28,16 @@ fn j2_acceleration_is_realistic_central_and_symmetric() {
 }
 
 #[test]
+fn selecting_a_degree_retains_the_coefficient_source() {
+    let default = JGravityModel::configured(vec![2], None).unwrap();
+    let values = default.zonal_coefficients().to_vec();
+    let supplied = JGravityModel::configured(vec![2], Some(values)).unwrap();
+    assert!(default.uses_default_coefficients());
+    assert!(!supplied.uses_default_coefficients());
+    assert_eq!(default.zonal_coefficients(), supplied.zonal_coefficients());
+}
+
+#[test]
 fn each_zonal_degree_is_finite_and_perturbative() {
     let p = [7_000_000.0, 0.0, 1_000_000.0];
     for degree in 2..=6 {

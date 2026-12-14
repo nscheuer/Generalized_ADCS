@@ -37,7 +37,7 @@ package "Coupled path: 6-DOF orbit + attitude + wheels + thrusters" {
   }
 }
 
-package "Split path: two-body orbit + attitude stepped side by side" {
+package "Split path: two-body or SGP4 orbit + attitude stepped side by side" {
   class OrbitalSolver {
     propagator
   }
@@ -47,7 +47,7 @@ package "Split path: two-body orbit + attitude stepped side by side" {
   class KeplerianOrbitalPropagator {
     dt
   }
-  class SGP4OrbitalPropagator <<not implemented>> {
+  class SGP4OrbitalPropagator {
     dt, tle
   }
   class RK4AttitudePropagator {
@@ -68,7 +68,7 @@ Solver o-- AttitudeSolver
 CoupledSolver --> "1" CoupledRK4Propagator : fixed step
 CoupledSolver --> "1" CoupledDOP853Propagator : adaptive
 OrbitalSolver --> KeplerianOrbitalPropagator
-OrbitalSolver ..> SGP4OrbitalPropagator
+OrbitalSolver --> SGP4OrbitalPropagator
 AttitudeSolver --> RK4AttitudePropagator
 AttitudeSolver --> ReferenceAttitudePropagator : prescribed\nattitude
 AttitudeSolver ..> AdaptiveRK45AttitudePropagator

@@ -93,13 +93,40 @@ def git_commit():
         return None
 
 
-def errors(final, ref):
+def final_times(run):
+    """Epochs [s] of a run's final orbital state and of its final attitude.
+
+    A runner reports ``t`` (and ``t_attitude``) when its final state is not at
+    exactly steps * dt; 2.x is a few nanoseconds off the grid in the orbit.
+    """
+    final = run["final"]
+    t = float(final.get("t", run["steps"] * S.DT))
+    return t, float(final.get("t_attitude", t))
+
+
+def errors(final, ref, ref_attitude=None):
+    """Errors of a final state; ``ref_attitude`` if attitude has its own epoch."""
+    ref_attitude = ref_attitude or ref
     out = {"position_m": math.dist(final["r"], ref["r"]),
            "velocity_m_s": math.dist(final["v"], ref["v"])}
     if final.get("dcm_bi") is not None:
-        out["attitude_deg"] = S.dcm_angle_deg(final["dcm_bi"], ref["dcm_bi"])
-        out["rate_rad_s"] = math.dist(final["w"], ref["w"])
+        out["attitude_deg"] = S.dcm_angle_deg(final["dcm_bi"], ref_attitude["dcm_bi"])
+        out["rate_rad_s"] = math.dist(final["w"], ref_attitude["w"])
     return out
+
+
+def _compare_final_state(run, refs):
+    """Use the epoch of each state for its errors and integration estimate."""
+    t, t_attitude = final_times(run)
+    orbit, attitude = refs[repr(t)], refs[repr(t_attitude)]
+    run["errors"] = errors(run["final"], orbit, attitude)
+    run["reference_time_s"] = t
+    estimate = dict(orbit["estimated_error"])
+    if run["final"].get("dcm_bi") is not None:
+        run["attitude_reference_time_s"] = t_attitude
+        for key in ("attitude_deg", "rate_rad_s"):
+            estimate[key] = attitude["estimated_error"][key]
+    run["reference_estimated_error"] = estimate
 
 
 def main():
@@ -141,14 +168,23 @@ def main():
                 res.update(key=key, fraction=fraction, median_s=med, steps_per_s=steps / med)
                 runs.append(res)
 
-    times = sorted({(r["final"] or {}).get("t", r["steps"] * S.DT)
-                    for r in runs if r.get("final")})
-    print("Computing high-precision reference solutions ...", flush=True)
-    refs = run_json([str(py("genadcs3")), "reference_runner.py", *map(repr, times)], timeout=3600)
-    for r in runs:
-        if r.get("final"):
-            t = r["final"].get("t", r["steps"] * S.DT)
-            r["errors"] = errors(r["final"], refs[repr(float(t))])
+    # Each tool is compared at the epoch its final state really has, not at
+    # the nominal steps * dt. repr() keeps every bit of the float on the way.
+    finished = [r for r in runs if r.get("final")]
+    if not finished:
+        for run in runs:
+            if "error" in run:
+                print(f"{run['key']} ({run['scenario']}): {run['error']}", file=sys.stderr)
+        raise SystemExit("No benchmark produced a final state. No results were written.")
+    times = sorted({t for r in finished for t in final_times(r)})
+    print("Computing extended-precision reference solutions ...", flush=True)
+    refs = run_json([sys.executable, "reference_runner.py", *map(repr, times)], timeout=3600)
+    for r in finished:
+        _compare_final_state(r, refs)
+    worst = {name: max(ref["estimated_error"][name] for ref in refs.values())
+             for name in ("position_m", "velocity_m_s", "attitude_deg", "rate_rad_s")}
+    print("Reference integration estimate (largest correction over all times): "
+          f"position {worst['position_m']:.1e} m, attitude {worst['attitude_deg']:.1e} deg")
 
     meta = {
         "date_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -166,6 +202,15 @@ def main():
             "inclination_deg": S.INCLINATION_DEG, "mass_kg": S.MASS, "inertia_kg_m2": S.INERTIA_DIAG,
             "mu": S.MU, "r_earth": S.R_EARTH, "j2": S.J2, "fractions": list(fractions),
             "descriptions": S.SCENARIOS,
+        },
+        "reference": {
+            "method": (f"classic RK4 in {S.REFERENCE_DIGITS}-digit decimal arithmetic with steps "
+                       "dt, dt/2 and dt/4 and two Richardson extrapolations; each tool compared "
+                       "at the epoch of its own final state"),
+            "estimate_basis": "Final Richardson correction before conversion to float64",
+            "estimated_error": worst,
+            "rk4_truncation": {name: max(ref["rk4_truncation"][name] for ref in refs.values())
+                               for name in ("position_m", "attitude_deg")},
         },
     }
     out = Path(args.out)

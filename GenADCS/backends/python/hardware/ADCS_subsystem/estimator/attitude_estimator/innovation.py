@@ -33,7 +33,7 @@ INNOVATION_PIVOT_TOLERANCE = 1e-12
 NULL_DIRECTION_TOLERANCE = 1e-6
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def innovation_solve(s: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, bool]:
     """Solve ``s x = b`` (``b`` is ``n x k``); return ``(x, ok)``.
 
@@ -82,7 +82,7 @@ def innovation_solve(s: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, bool]:
     return x, True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def innovation_nis(s: np.ndarray, residual: np.ndarray) -> float:
     """``residual^T s^-1 residual``, or NaN when ``s`` fails the shared test."""
     n = residual.shape[0]
@@ -94,7 +94,7 @@ def innovation_nis(s: np.ndarray, residual: np.ndarray) -> float:
     return float(np.dot(residual, x[:, 0]))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sqrt_factor_singular(s_z: np.ndarray) -> bool:
     """Shared test for ``S = s_z s_z^T`` given a lower-triangular factor ``s_z``.
 
@@ -115,7 +115,7 @@ def sqrt_factor_singular(s_z: np.ndarray) -> bool:
     return False
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _null_direction(h: np.ndarray) -> tuple[np.ndarray, bool]:
     """Unit left null vector ``u`` of the 3 x n matrix ``h``, if it has one.
 
@@ -146,7 +146,7 @@ def _null_direction(h: np.ndarray) -> tuple[np.ndarray, bool]:
     return u, bool(np.sqrt(projection) <= NULL_DIRECTION_TOLERANCE * np.sqrt(h_norm))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def null_direction_covariance(s: np.ndarray, h: np.ndarray, p: np.ndarray) -> np.ndarray:
     """Return ``s`` plus ``0.5 * tr(h p h^T) u u^T`` when the width-3 Jacobian
     ``h`` has a left null vector ``u`` (see ``_null_direction``); otherwise

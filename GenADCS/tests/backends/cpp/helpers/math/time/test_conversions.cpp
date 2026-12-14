@@ -152,6 +152,16 @@ void ut1_tdb_and_scale_paths() {
   CHECK(max_abs < .002);
   CHECK(max - min > .002);
   CHECK(max_step < .001);
+  // USNO Circular 179 eq. 2.6, terms 1 and 3: 0.001657 sin g + 0.000014 sin 2g.
+  // Julian dates of a few days resolve 1e-11 s, so the expression is read
+  // without the 40 microsecond rounding of a present-day Julian date.
+  for (int i = 0; i <= 300; ++i) {
+    const double jd = .5 + .01 * i;
+    const double g =
+        (357.53 + .9856003 * (jd - 2451545.)) * (3.14159265358979323846 / 180.);
+    NEAR((tc::tt_jd_to_tdb_jd(jd) - jd) * secday,
+         .001657 * std::sin(g) + .000014 * std::sin(2. * g), 1e-10);
+  }
 }
 int main() {
   calendar_known_dates();

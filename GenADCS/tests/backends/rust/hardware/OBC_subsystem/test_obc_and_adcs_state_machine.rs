@@ -321,3 +321,115 @@ fn test_obc_fdir_triggered_unknown_monitor_raises() {
     let obc = OBCSubsystem::new(Some(sm), Some(fdir), 1, vec![]).unwrap();
     assert!(prepare_obc(Some(&obc), &BTreeMap::new(), None, &[], &[], &[], &[]).is_err());
 }
+
+#[test]
+fn earth_rotation_rate_is_the_nominal_value() {
+    // WGS 84 / GRS80 defining value (NIMA TR8350.2 Table 3.1), one constant
+    // for the OBC conditions and the FMC goal.
+    assert_eq!(frames_native::EARTH_ROTATION_RATE_RAD_S, 7.292115e-5);
+    assert_eq!(crate::runtime::OMEGA_EARTH, 7.292115e-5);
+}
+fn empty_mode(name: &str) -> Mode {
+    Mode::new(
+        name.to_string(),
+        vec![],
+        None,
+        None,
+        None,
+        ModeBindings::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn test_angular_rate_threshold() {
+    let sm = StateMachine::new(
+        "nominal".into(),
+        vec![empty_mode("nominal"), empty_mode("safe_mode")],
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let monitor = AngularRateMonitor::new(0.125, Some("rate_mon".into()), None).unwrap();
+    let fdir = FDIR::new(vec![monitor], None).unwrap();
+    let obc = OBCSubsystem::new(Some(sm), Some(fdir), 1, vec![]).unwrap();
+    let rt = prepare_obc(Some(&obc), &BTreeMap::new(), None, &[], &[], &[], &[]).unwrap();
+    let above = f64::from_bits(0.125_f64.to_bits() + 1);
+    for (rates, expected) in [
+        ([0.0, 0.0, 0.125], "nominal"),
+        ([0.0, 0.0, -above], "safe_mode"),
+        ([0.08, -0.08, 0.08], "safe_mode"),
+        ([-0.08, 0.08, 0.0], "nominal"),
+    ] {
+        let y = make_state_vec(rates, [7e6, 0.0, 0.0], [0.0, 7500.0, 0.0]);
+        let (mode, _, _) = step_obc(&y, 0.0, 2451545.0, 0.5, &rt, &mut init_obc_work(&rt));
+        assert_eq!(rt.mode_names[mode], expected);
+    }
+}
+
+#[test]
+fn test_combined_dispatch_guard() {
+    use crate::runtime::step_obc_core;
+    use crate::state_machine::{And, InEclipse, Not, Or, ThresholdTrigger};
+    let quality = Trigger::Or(
+        Or::new(vec![
+            Trigger::ACEBelow(ThresholdTrigger::new(0.02, "ACEBelow").unwrap()),
+            Trigger::CovarianceBelow(ThresholdTrigger::new(0.2, "CovarianceBelow").unwrap()),
+        ])
+        .unwrap(),
+    );
+    let ready = Trigger::And(
+        And::new(vec![
+            Trigger::After(After::new(2.0).unwrap()),
+            Trigger::RateBelow(ThresholdTrigger::new(0.1, "RateBelow").unwrap()),
+            Trigger::WheelBelow(ThresholdTrigger::new(0.05, "WheelBelow").unwrap()),
+            quality,
+            Trigger::Not(Not::new(Trigger::InEclipse(InEclipse::new(false))).unwrap()),
+        ])
+        .unwrap(),
+    );
+    let transition = Transition::new("wait".into(), "observe".into(), ready, 0).unwrap();
+    let sm = StateMachine::new(
+        "wait".into(),
+        vec![empty_mode("wait"), empty_mode("observe")],
+        vec![transition],
+        vec![],
+    )
+    .unwrap();
+    let obc = OBCSubsystem::new(Some(sm), None, 1, vec![]).unwrap();
+    let rt = prepare_obc(Some(&obc), &BTreeMap::new(), None, &[], &[], &[], &[]).unwrap();
+    let missing = f64::NAN;
+    let allow = |time, spin, momentum: Option<f64>, ace, trace, eclipse| {
+        let mut y = make_state_vec([0.0, 0.0, spin], [7e6, 0.0, 0.0], [0.0, 7500.0, 0.0]).to_vec();
+        if let Some(h) = momentum {
+            y.push(-h);
+        }
+        let (mode, ..) = step_obc_core(
+            &y,
+            time,
+            2451545.0,
+            0.1,
+            &rt,
+            &mut init_obc_work(&rt),
+            ace,
+            trace,
+            eclipse,
+            f64::NAN,
+            [0.0, 0.0, 1.5e11],
+            true,
+        );
+        rt.mode_names[mode] == "observe"
+    };
+    let nominal = Some(0.04);
+    assert!(allow(2.0, 0.05, nominal, 0.01, 0.1, false));
+    assert!(!allow(1.9, 0.05, nominal, 0.01, 0.1, false));
+    assert!(!allow(2.0, 0.10, nominal, 0.01, 0.1, false));
+    assert!(!allow(2.0, 0.05, Some(0.05), 0.01, 0.1, false));
+    assert!(allow(2.0, 0.05, Some(0.0), 0.01, 0.1, false));
+    assert!(!allow(2.0, 0.05, None, 0.01, 0.1, false));
+    assert!(!allow(2.0, 0.05, nominal, 0.01, 0.1, true));
+    assert!(!allow(2.0, 0.05, nominal, 0.02, 0.2, false));
+    assert!(!allow(2.0, 0.05, nominal, missing, missing, false));
+    assert!(allow(2.0, 0.05, nominal, missing, 0.1, false));
+    assert!(allow(2.0, 0.05, nominal, 0.01, missing, false));
+}

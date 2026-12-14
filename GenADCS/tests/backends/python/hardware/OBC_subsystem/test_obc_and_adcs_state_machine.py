@@ -42,6 +42,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     GoalTable,
+    evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
     step_adcs_sm,
@@ -195,6 +196,46 @@ def test_obc_infov_entry_and_exit() -> None:
     y_far = _make_state_vec(pos=(-6_878_137.0, 0.0, 0.0))
     s_out, _, _ = step_obc(y_far, 1.0, jd, 0.5, obc_rt, work)
     assert obc_rt.mode_names[s_out] == "idle"
+
+
+def test_goal_table_carries_coordinate_goal_boresight() -> None:
+    from typing import NamedTuple
+
+    from GenADCS.backends.python.environment.ephemeris.de421 import DE421
+
+    class _Runtime(NamedTuple):
+        mu: float
+        ephemeris_segments: np.ndarray
+        ephemeris_times: np.ndarray
+        ephemeris_data: np.ndarray
+
+    ephemeris = DE421()
+    ephemeris.position(0, 2451545.0)
+    runtime = _Runtime(
+        3.986004418e14,
+        np.ascontiguousarray(ephemeris._segments),
+        np.ascontiguousarray(ephemeris._times),
+        np.ascontiguousarray(ephemeris._data),
+    )
+    jd = 2_461_000.5
+    y = _make_state_vec(pos=(6_878_137.0, 120_000.0, -45_000.0))
+    table = GoalTable()
+    goals = [
+        CoordinateGoal(10.0, 20.0, 0.5),
+        CoordinateGoal(10.0, 20.0, 0.5, boresight=(1.0, -1.0, 0.5)),
+    ]
+    indices = [table.register(goal) for goal in goals]
+    kinds, params, _ = table.to_arrays()
+    for goal, idx in zip(goals, indices):
+        np.testing.assert_array_equal(params[idx, 3:6], goal._boresight)
+        q_loop, w_loop = evaluate_goal(idx, kinds, params, y, jd, runtime)
+        q_obj, w_obj = goal.reference(y, jd, runtime)
+        np.testing.assert_array_equal(q_loop, q_obj)
+        np.testing.assert_array_equal(w_loop, w_obj)
+    assert not np.allclose(
+        evaluate_goal(indices[0], kinds, params, y, jd, runtime)[0],
+        evaluate_goal(indices[1], kinds, params, y, jd, runtime)[0],
+    )
 
 
 def test_obc_fdir_triggered_custom_target_and_unlatch() -> None:

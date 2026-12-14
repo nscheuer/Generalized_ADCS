@@ -31,8 +31,10 @@ pub(super) fn magnetic_field_inertial_tesla(
     epoch_jd: f64,
     g: &PyAny,
     h: &PyAny,
-    nmax: usize,
+    nmax: i64,
 ) -> PyResult<PyObject> {
+    let nmax = usize::try_from(nmax)
+        .map_err(|_| PyValueError::new_err("nmax must be nonnegative"))?;
     let position = vec3_from_py(py, position_inertial_m)?;
     let g = coefficients_from_py(py, g)?;
     let h = coefficients_from_py(py, h)?;
@@ -48,17 +50,16 @@ fn coefficients_from_py(py: Python<'_>, value: &PyAny) -> PyResult<Vec<Vec<f64>>
         .import("numpy")?
         .call_method1("asarray", (value,))?
         .call_method1("astype", ("float64",))?;
-    if let Ok(epochs) = numpy_array
-        .call_method0("tolist")?
-        .extract::<Vec<Vec<Vec<f64>>>>()
-    {
-        return epochs
-            .into_iter()
-            .next()
-            .ok_or_else(|| PyValueError::new_err("coefficient arrays are empty"));
+    let nested = numpy_array.call_method0("tolist")?;
+    // A 2-D array is one epoch. An empty one is passed on, so the kernel
+    // reports it as too small, as it does for any other undersized array.
+    if let Ok(rows) = nested.extract::<Vec<Vec<f64>>>() {
+        return Ok(rows);
     }
-    numpy_array
-        .call_method0("tolist")?
-        .extract::<Vec<Vec<f64>>>()
-        .map_err(Into::into)
+    // A 3-D array is a stack of epochs; the first one is used.
+    nested
+        .extract::<Vec<Vec<Vec<f64>>>>()?
+        .into_iter()
+        .next()
+        .ok_or_else(|| PyValueError::new_err("coefficient arrays are empty"))
 }

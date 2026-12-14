@@ -4,6 +4,7 @@ from typing import cast
 from .actuators import Magnetorquer, ReactionWheel, Thruster
 from .controllers import Controller
 from .estimator.attitude_estimator.base import AttitudeEstimator
+from .estimator.orbit_estimator.base import OrbitEstimator
 from .sensors.sensor import Sensor
 from .state_machine import ADCSStateMachine
 
@@ -24,7 +25,17 @@ class ADCSSubsystem:
     estimator: AttitudeEstimator | None = None
     state_machine: ADCSStateMachine | None = None
     controller: Controller | None = None
+    # Optional orbit estimator on the GNSS readings. With use_estimated_orbit
+    # the attitude-estimator references and the goal use its estimate.
+    orbit_estimator: OrbitEstimator | None = None
+    use_estimated_orbit: bool = True
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or self.N < 1:
             raise ValueError("N must be a positive integer")
+        if self.orbit_estimator is not None and not any(
+            type(sensor).__name__ == "GNSS" for sensor in self.sensors
+        ):
+            raise ValueError("an orbit estimator requires at least one GNSS sensor")
+        if not isinstance(self.use_estimated_orbit, bool):
+            raise TypeError("use_estimated_orbit must be a bool")

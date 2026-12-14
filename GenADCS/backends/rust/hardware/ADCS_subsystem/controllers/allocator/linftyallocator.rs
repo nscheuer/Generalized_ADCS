@@ -1,9 +1,53 @@
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, DVector};
 
 use super::allocator::{
     apply_nullspace_desaturation, check_nullspace_sizes, saturate_wheels, Allocator,
     ALLOC_LINFINITY,
 };
+
+use super::lpallocator::allocate_lp;
+
+// (A+)^T and A have the same null space. For a scaled command v,
+// u_base.dot(v) = gain * ||u_base||^2, so the box bounds the gain.
+fn recover_bounded(
+    u: &mut [f64],
+    u_base: &[f64],
+    a_pinv: &DMatrix<f64>,
+    null_proj: &DMatrix<f64>,
+    max_torque: &[f64],
+) {
+    let base = DVector::from_column_slice(u_base);
+    let norm_sq = base.norm_squared();
+    let support: f64 = u_base
+        .iter()
+        .zip(max_torque)
+        .map(|(v, limit)| v.abs() * limit)
+        .sum();
+    if norm_sq == 0.0 || support < norm_sq || !support.is_finite() {
+        return;
+    }
+    let axes = a_pinv.transpose();
+    let target = (&axes * &base) * (support / norm_sq);
+    let (peak, _) = allocate_lp(
+        [target[0], target[1], target[2]],
+        &axes,
+        &DMatrix::zeros(3, 0),
+        [0.0; 3],
+        max_torque,
+        &[],
+    );
+    // Scaling the boundary point back minimizes peak fractional utilization.
+    // Preserve the old saturation policy if the full request is infeasible.
+    let peak = DVector::from_vec(peak);
+    let gain = peak.dot(&base) / norm_sq;
+    if gain >= 1.0 - 1e-12 {
+        let trial = peak / gain.max(1.0);
+        let delta = &trial - base;
+        if (&delta - null_proj * &delta).norm() <= 1e-10 * norm_sq.sqrt() {
+            u.copy_from_slice(trial.as_slice());
+        }
+    }
+}
 
 /// Check the `allocate_linfinity` input sizes; the kernel itself indexes unchecked.
 pub fn check_linfinity_sizes(
@@ -42,7 +86,7 @@ pub fn allocate_linfinity(
         return saturate_wheels(u_base, max_torque);
     }
 
-    let u = if r == 1 {
+    let mut u = if r == 1 {
         let mut best_u = u_base.clone();
         let mut best_max = best_u.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
         for i in 0..n_w {
@@ -114,6 +158,9 @@ pub fn allocate_linfinity(
         best_u
     };
 
+    if u.iter().zip(max_torque).any(|(v, limit)| v.abs() > *limit) {
+        recover_bounded(&mut u, &u_base, a_pinv, null_proj, max_torque);
+    }
     let mut u_null = vec![0.0; n_w];
     for i in 0..n_w {
         let mut val = 0.0;

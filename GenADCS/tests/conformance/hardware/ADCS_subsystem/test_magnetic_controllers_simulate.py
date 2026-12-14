@@ -1,0 +1,82 @@
+"""``BCross``, ``Lovera`` and ``Wisniewski`` through ``simulate()`` on every backend.
+
+Each law is written here in NumPy from its documented formula and applied to
+that run's own recorded readings and state, so no backend is the reference
+for another:
+
+* ``BCross``: ``m = k (w x B) / |B|^2`` from the gyroscope and magnetometer
+  readings;
+* ``Lovera``: ``m = B x tau / |B|^2`` with ``tau = -eps^2 Kp e - eps Kd w``;
+* ``Wisniewski``: ``m = (B / |B|) x tau`` with ``tau = -Kp e - Kd w``;
+
+where ``e`` is minus the vector part of ``q (x) q_goal^-1`` taken on the short
+way round, ``w`` is the body rate (the goal is at rest) and ``B`` is the
+magnetometer reading. There is no estimator, so the attitude laws use the true
+state. The three magnetorquers lie along the body axes and never saturate, so
+the commands equal the dipole.
+"""
+
+import numpy as np
+import pytest
+
+from GenADCS.tests.conformance.hardware.ADCS_subsystem.magnetic_controller_scenarios import (
+    BACKENDS,
+    BCROSS_GAIN,
+    DT,
+    EPSILON,
+    EVERY,
+    GOAL,
+    LAWS,
+    LOVERA_KD,
+    LOVERA_KP,
+    MAX_DIPOLE,
+    SOLVERS,
+    TF,
+    WISNIEWSKI_KD,
+    WISNIEWSKI_KP,
+    run_magnetic_controller,
+)
+
+
+def _attitude_error(attitude: np.ndarray) -> np.ndarray:
+    """Minus the vector part of ``q (x) q_goal^-1`` (Hamilton, scalar first)."""
+    w, v = attitude[:, 0], attitude[:, 1:]
+    gw, gv = GOAL[0], -GOAL[1:]
+    scalar = w * gw - v @ gv
+    vector = w[:, None] * gv + gw * v + np.cross(v, gv)
+    return -np.sign(scalar)[:, None] * vector
+
+
+def _expected_dipole(law: str, fields: dict[str, np.ndarray]) -> np.ndarray:
+    field = fields["magnetometer_reading"]
+    field_squared = np.sum(field * field, axis=1, keepdims=True)
+    if law == "bcross":
+        return (
+            BCROSS_GAIN * np.cross(fields["gyroscope_reading"], field) / field_squared
+        )
+    error = _attitude_error(fields["satellite_attitude"])
+    rate = fields["satellite_rate"]
+    if law == "lovera":
+        torque = -(EPSILON**2) * error @ LOVERA_KP.T - EPSILON * rate @ LOVERA_KD.T
+        return np.cross(field, torque) / field_squared
+    torque = -error @ WISNIEWSKI_KP.T - rate @ WISNIEWSKI_KD.T
+    return np.cross(field / np.sqrt(field_squared), torque)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("solver_name", SOLVERS)
+@pytest.mark.parametrize("law", LAWS)
+def test_commanded_dipole_follows_the_documented_law(
+    law: str, solver_name: str, backend: str
+) -> None:
+    fields = run_magnetic_controller(law, solver_name, backend)
+    rows = round(TF / (DT * EVERY)) + 1
+    command = fields["commanded_magnetic_dipole"]
+    assert command.shape == (rows, 3)
+    expected = _expected_dipole(law, fields)
+    # The commands are well above rounding and below the actuator limit, so
+    # neither a zero command nor a clipped one can pass.
+    assert np.abs(expected).max(axis=0).min() > 1e-2
+    assert np.abs(expected).max() < 0.9 * MAX_DIPOLE
+    # Same arithmetic on the same recorded numbers: worst seen 2e-16 A m^2.
+    np.testing.assert_allclose(command, expected, rtol=0.0, atol=1e-12)

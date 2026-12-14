@@ -57,7 +57,7 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
     """
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _predict_sqrt_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -117,7 +117,7 @@ def _predict_sqrt_augmented(
     return q_mean, w_mean, aug_mean, s_pred
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict_augmented_srukf(
     q: np.ndarray,
     w: np.ndarray,
@@ -158,7 +158,7 @@ def predict_augmented_srukf(
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _correct_srukf_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -215,7 +215,7 @@ def _correct_srukf_augmented(
     return q_next, w_next, aug_next, s_next
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_augmented_srukf(
     q: np.ndarray,
     w: np.ndarray,
