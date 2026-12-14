@@ -32,6 +32,39 @@ AutonomousStarTracker::AutonomousStarTracker(
     throw std::invalid_argument("earth_limb_margin must be in [0, pi]");
   }
 }
+void AutonomousStarTracker::set_star_gates(
+    std::size_t stars, double star_fov,
+    std::shared_ptr<const omni::environment::StarCatalogue> catalogue,
+    double moon_angle) {
+  const double pi = std::acos(-1.0);
+  if (!std::isfinite(star_fov) || star_fov <= 0.0 || star_fov > pi) {
+    throw std::invalid_argument("star_fov_half_angle must be in (0, pi]");
+  }
+  if (!std::isfinite(moon_angle) || moon_angle < 0.0 || moon_angle > pi) {
+    throw std::invalid_argument("moon_exclusion_half_angle must be in [0, pi]");
+  }
+  use_environment_catalogue = !catalogue && stars > 0;
+  if (use_environment_catalogue) {
+    catalogue = std::make_shared<const omni::environment::StarCatalogue>(
+        omni::environment::StarCatalogue::default_catalogue());
+  }
+  min_stars = stars;
+  star_fov_half_angle = star_fov;
+  star_catalogue = std::move(catalogue);
+  moon_exclusion_half_angle = moon_angle;
+}
+AutonomousStarTracker::V
+AutonomousStarTracker::boresight_inertial(const Q &attitude) const {
+  V boresight{};
+  for (std::size_t j = 0; j < 3; ++j) {
+    V unit{};
+    unit[j] = 1.0;
+    boresight[j] = kernels::rotate_inertial_to_sensor(unit, attitude,
+                                                      orientation,
+                                                      misalignment)[2];
+  }
+  return boresight;
+}
 AutonomousStarTracker::Q
 AutonomousStarTracker::noiseless_biasfree_measurement(const Q &attitude) const {
   return kernels::normalize(kernels::multiply(
@@ -116,7 +149,10 @@ AutonomousStarTracker::jacobian_relative_angle_vector(const V &d) const {
 }
 bool AutonomousStarTracker::availability(std::optional<Q> attitude,
                                          std::optional<V> earth,
-                                         std::optional<V> sun) const {
+                                         std::optional<V> sun,
+                                         std::optional<V> moon,
+                                         std::optional<V> spacecraft_position,
+                                         double earth_radius) const {
   if (!enabled) {
     return false;
   }
@@ -143,6 +179,24 @@ bool AutonomousStarTracker::availability(std::optional<Q> attitude,
     const V v = kernels::rotate_inertial_to_sensor(*sun, *attitude, orientation,
                                                    misalignment);
     if (v[2] > 0 && std::atan2(std::hypot(v[0], v[1]), v[2]) < fov_half_angle) {
+      return false;
+    }
+  }
+  if (moon && moon_exclusion_half_angle > 0.0) {
+    const V v = kernels::rotate_inertial_to_sensor(*moon, *attitude,
+                                                   orientation, misalignment);
+    if ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 0.0 &&
+        std::atan2(std::sqrt(v[0] * v[0] + v[1] * v[1]), v[2]) <
+            moon_exclusion_half_angle) {
+      return false;
+    }
+  }
+  if (min_stars > 0 && star_catalogue) {
+    const std::size_t count = star_catalogue->count_visible_stars(
+        boresight_inertial(*attitude), star_fov_half_angle,
+        spacecraft_position ? *spacecraft_position : V{}, earth_radius,
+        moon ? *moon : V{}, min_stars);
+    if (count < min_stars) {
       return false;
     }
   }

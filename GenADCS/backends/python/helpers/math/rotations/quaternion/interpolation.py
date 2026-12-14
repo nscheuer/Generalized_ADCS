@@ -4,7 +4,7 @@ from numba import njit
 from .algebra import conjugate, multiply, normalize_quaternion
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def slerp(q0: np.ndarray, q1: np.ndarray, fraction: float) -> np.ndarray:
     a = normalize_quaternion(q0)
     b = normalize_quaternion(q1)
@@ -23,7 +23,7 @@ def slerp(q0: np.ndarray, q1: np.ndarray, fraction: float) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rotation_vector_to_quaternion(rotation_vector: np.ndarray) -> np.ndarray:
     angle = np.sqrt(np.dot(rotation_vector, rotation_vector))
     if angle == 0.0:
@@ -34,7 +34,7 @@ def rotation_vector_to_quaternion(rotation_vector: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_to_rotation_vector(q: np.ndarray) -> np.ndarray:
     unit_q = normalize_quaternion(q)
     if unit_q[0] < 0.0:
@@ -46,7 +46,7 @@ def quaternion_to_rotation_vector(q: np.ndarray) -> np.ndarray:
     return unit_q[1:4] * (angle / vector_norm)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_mean(quaternions: np.ndarray, weights: np.ndarray) -> np.ndarray:
     """Weighted manifold mean solving sum(w_i * log(q_i * mean^-1)) = 0."""
     count = quaternions.shape[0]

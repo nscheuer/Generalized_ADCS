@@ -48,6 +48,12 @@ Matrix3 r3(double angle) {
   return result;
 }
 
+// References for the Earth-orientation model below (full entries in
+// docs/source/contributing/citations.rst):
+// Precession: Lieske, Lederle, Fricke and Morando, Astron. Astrophys. 58, 1-16,
+// 1977 (IAU 1976). Nutation: leading terms of the 1980 IAU theory, Seidelmann,
+// Celest. Mech. 27, 79-106, 1982, doi:10.1007/BF01228952. GMST82: Aoki et al.,
+// Astron. Astrophys. 105, 359-361, 1982. WGS 84 ellipsoid: NIMA TR8350.2, 3rd ed.
 Matrix3 precession_gcrf_to_mod(double jd_tt) {
   const double t = (jd_tt - kJ2000) / kDaysPerCentury;
   const double t_squared = t * t;

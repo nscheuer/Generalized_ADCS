@@ -35,6 +35,26 @@ _SUN_FIELDS = frozenset({"relative_sun_vector", "eclipse_state"})
 _ATMOSPHERE_FIELDS = frozenset({"atmospheric_density", "relative_atmospheric_velocity"})
 
 
+_AUGMENTED_FLAGS = {"estimated_inertia": "estimate_inertia",
+                    "estimated_residual_dipole": "estimate_residual_dipole",
+                    "estimated_external_torque": "estimate_external_torque"}
+
+
+def _records_augmented_block(estimator: Any, name: str) -> bool:
+    """Whether ``estimator`` can record the augmented state block ``name``.
+
+    A filter without an augmented state (a plain MEKF or UKF) never can. An
+    augmented filter records the inertia, dipole and external-torque blocks
+    only when its ``estimate_*`` flag is set; the sensor-bias block depends on
+    the sensors, which the filter does not list.
+    """
+    augmented = hasattr(estimator, "estimate_inertia") or "Augmented" in type(estimator).__name__
+    if not augmented:
+        return False
+    flag = _AUGMENTED_FLAGS.get(name)
+    return flag is None or bool(getattr(estimator, flag, True))
+
+
 def _estimator_error(name: str) -> ValueError:
     if name in _AUGMENTED_BLOCKS:
         return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
@@ -68,6 +88,8 @@ def check_requested_fields(
                 continue
             needed = orbit_estimator if name in _ORBIT_ESTIMATE_FIELDS else estimator
             if needed is None:
+                raise _estimator_error(name)
+            if name in _AUGMENTED_BLOCKS and not _records_augmented_block(needed, name):
                 raise _estimator_error(name)
         obc = getattr(satellite, "obc", None)
         obc_machine = getattr(obc, "state_machine", None)
@@ -161,9 +183,8 @@ def record_samples(
     diagnostics = requested - slices.keys()
     if diagnostics:
         from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
-        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, eclipse_state
+        from GenADCS.backends.python.environment.ephemeris import BODY_SUN, SUN_RADIUS_M, eclipse_state
         from GenADCS.backends.python.environment.atmosphere.atmospheric_model import co_rotating_atmosphere_velocity
-        from GenADCS.backends.python.dynamics.srp_model.projected_area import SUN_RADIUS_M
         from GenADCS.backends.python.environment.gravity.j_gravity_model import gravity_acceleration_inertial_m_s2
         check_single_models(dynamics)
         model_by_name = {type(model).__name__: model for model in dynamics.forces + dynamics.torques}
@@ -213,11 +234,11 @@ def record_samples(
                     factor = np.ascontiguousarray(model.noise_factor, dtype=np.float64)
                     if type(model).__name__ == "ConstantTorqueModel":
                         disturbance += constant_torque(np.asarray(model.torque_b, dtype=np.float64), factor,
-                                                       int(seed), tick, DISTURBANCE_STREAM + k)
+                                                       np.uint64(seed), tick, DISTURBANCE_STREAM + k)
                     else:
                         arm = np.zeros(3) if model.point_b is None else np.asarray(model.point_b, dtype=np.float64) - center_of_mass
                         force_i, torque_b = body_fixed_force(np.ascontiguousarray(q), np.asarray(model.force_b, dtype=np.float64),
-                                                             arm, factor, int(seed), tick, DISTURBANCE_STREAM + k)
+                                                             arm, factor, np.uint64(seed), tick, DISTURBANCE_STREAM + k)
                         leak_force += force_i
                         leak_torque += torque_b
                 values["disturbance_torque"] = disturbance
@@ -251,7 +272,7 @@ def record_samples(
                 if "gravity_force" in needed_forces:
                     values["gravity_force"] = central
                 zonal = model_by_name.get("ZonalForceModel") if needed_forces.intersection(zonal_fields) else None
-                coefficients = np.asarray(zonal.zonal_coefficients) if zonal is not None else np.zeros(5)
+                coefficients = np.asarray(zonal.coefficients_for_radius(radius)) if zonal is not None else np.zeros(5)
                 for index, name in enumerate(zonal_fields):
                     if name not in needed_forces:
                         continue
@@ -293,7 +314,7 @@ def record_samples(
             for name in diagnostics:
                 output[name].append(values[name])
         fields.update({name: np.asarray(values, dtype=np.float64) for name, values in output.items()})
-    sat_config = from_satellite(satellite, backend)
+    sat_config = from_satellite(satellite, backend, environment)
     dipole_model = next(
         (m for m in getattr(dynamics, "torques", ()) if type(m).__name__ == "StaticResidualDipoleModel"),
         None,

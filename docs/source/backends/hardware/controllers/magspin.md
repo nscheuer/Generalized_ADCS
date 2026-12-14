@@ -1,6 +1,6 @@
 # MagSpin Controller
 
-`MagSpin` is a Lyapunov-based magnetorquer-only spin-stabilized vector-pointing controller (implementing Algorithm 1 from Fisch et al., IEEE Aerospace Conference, 2026).
+`MagSpin` is a Lyapunov-based magnetorquer-only spin-stabilized vector-pointing controller (implementing Algorithm 1 from Fisch et al., IEEE Aerospace Conference, 2026, [doi:10.1109/AERO66936.2026.11519962](https://doi.org/10.1109/AERO66936.2026.11519962)).
 
 ## Mathematical Model
 

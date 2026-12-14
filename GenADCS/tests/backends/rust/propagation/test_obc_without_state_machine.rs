@@ -54,8 +54,8 @@ fn two_thruster_runtime() -> Runtime {
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
-        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         space_weather: Default::default(),
+        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),
@@ -107,6 +107,8 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
         Vec::new(),
         Vec::new(),
         vec![true, false],
+        Vec::new(),
+        Vec::new(),
     );
 
     let r = 6_900_000.0;
@@ -116,7 +118,7 @@ fn assert_obc_is_left_alone(obc: &OBCSubsystem) {
         1.0, 0.0, 0.0, 0.0, RATE[0], RATE[1], RATE[2], r, 0.0, 0.0, 0.0, v, 0.0,
     ];
     for t in [0.0, dt_obc] {
-        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true);
+        ctx.step_state_machines(t, &y, &mut sampler, &mut runtime, true, true).unwrap();
         ctx.step_control(t, &y, &sampler, &mut runtime).unwrap();
         ctx.record(t, &y);
     }

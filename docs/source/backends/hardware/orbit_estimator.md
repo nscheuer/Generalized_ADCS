@@ -81,10 +81,20 @@ results are then identical to a run without an orbit estimator. Sensor
 readings, OBC conditions (eclipse, ground station) and the recorded
 `goal_attitude`/`goal_rate` always use the true orbit.
 
+The `expected_reading_missing` counter uses the orbit selected for the attitude
+estimator. For example, a biased GNSS reading can put the estimated spacecraft
+in sunlight while the simulated spacecraft is in eclipse. The fine Sun sensor
+then returns no reading. If the filter expects the Sun in its field of view,
+the counter increases. With `use_estimated_orbit=False` the filter sees the
+eclipse too, so the counter stays at zero.
+
 `estimated_position` (3), `estimated_velocity` (3) and
 `estimated_orbit_covariance` (36, row-major) are recorded at sensor ticks and
 NaN before the first estimate. The `record` argument of an estimator turns
-them on, like the attitude estimators. Each estimator also has
+them on, like the attitude estimators. In a constellation the orbit estimator's
+`record` applies only to its own satellite. A field selected on `ResultsFormat`
+applies to every member and requires an orbit estimator on each one. Samples
+between a member's sensor ticks contain NaN. Each estimator also has
 `prepare()` and `update(estimate, measurements, measurement_noises, dt,
 julian_date)` for use outside `simulate()`, and an `OrbitEstimate` has
 `to_dict()` with `position`, `velocity`, `covariance` and `julian_date`.

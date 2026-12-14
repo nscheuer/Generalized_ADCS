@@ -11,6 +11,7 @@ import io
 import sys
 import urllib.request
 import warnings
+from copy import copy
 from pathlib import Path
 
 import numpy as np
@@ -179,14 +180,12 @@ def test_pinned_then_recorded_then_fallback() -> None:
 
 def test_density_with_recorded_indices_matches_pymsis() -> None:
     record = SpaceWeather.from_csv(CELESTRAK)
-    worst = 0.0
+    # The C-derived port differs from pymsis's Fortran by about 2e-6.
     for jd, doy, seconds, lat, lon, _, _, _, expected in PYMSIS:
         f107, f107a, ap = record.indices(jd)
         for altitude, reference in zip((300.0, 400.0, 550.0), expected):
             value = nrlmsise00_density_geodetic(doy, seconds, altitude, lat, lon, f107, f107a, ap, True)
-            worst = max(worst, abs(value / reference - 1.0))
-    # The C-derived port differs from pymsis's Fortran by about 2e-6.
-    assert worst < 1e-5
+            assert abs(value / reference - 1.0) < 1e-5, (jd, altitude, value, reference)
 
 
 def test_model_density_uses_its_indices_and_default_is_unchanged() -> None:
@@ -201,24 +200,24 @@ def test_model_density_uses_its_indices_and_default_is_unchanged() -> None:
     assert model.density(position, jd, f107=150.0, f107a=150.0, ap=4.0) == fixed
 
 
-def test_live_pymsis_agrees_when_installed() -> None:
-    pymsis = pytest.importorskip("pymsis")
+def test_live_pymsis_agrees_when_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    pymsis = pytest.importorskip("pymsis", minversion="0.13")
     from pymsis import utils
 
     record = SpaceWeather.from_csv(CELESTRAK)
+    # pymsis 0.13 resets to a local SW-All.csv that a fresh install lacks.
+    # Isolate its selection and cache so pytest restores both after this test.
+    monkeypatch.setattr(utils, "_SPACE_WEATHER", copy(utils._SPACE_WEATHER))
     utils.use_space_weather_file(CELESTRAK)
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            for jd, doy, seconds, lat, lon, *_ in PYMSIS:
-                date = np.datetime64(UTC[jd])
-                f107, f107a, ap = utils.get_f107_ap(date)
-                assert record.indices(jd) == (float(f107[0]), float(f107a[0]), float(ap[0, 0]))
-                expected = float(np.asarray(pymsis.calculate(date, lon, lat, 400.0, version=0)).reshape(-1)[0])
-                value = nrlmsise00_density_geodetic(doy, seconds, 400.0, lat, lon, *record.indices(jd), True)
-                assert value == pytest.approx(expected, rel=1e-5)
-    finally:
-        utils.use_space_weather_file(None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for jd, doy, seconds, lat, lon, *_ in PYMSIS:
+            date = np.datetime64(UTC[jd])
+            f107, f107a, ap = utils.get_f107_ap(date)
+            assert record.indices(jd) == (float(f107[0]), float(f107a[0]), float(ap[0, 0]))
+            expected = float(np.asarray(pymsis.calculate(date, lon, lat, 400.0, version=0)).reshape(-1)[0])
+            value = nrlmsise00_density_geodetic(doy, seconds, 400.0, lat, lon, *record.indices(jd), True)
+            assert value == pytest.approx(expected, rel=1e-5, abs=0.0)
 
 
 class _Response(io.BytesIO):

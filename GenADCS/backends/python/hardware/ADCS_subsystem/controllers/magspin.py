@@ -1,7 +1,8 @@
 """Lyapunov-based magnetorquer-only spin-stabilized vector-pointing controller.
 
 Implements Algorithm 1 from Fisch, Cachim, Holliday, Ventura, Lourenco, and
-Manchester (IEEE Aerospace Conference, 2026).
+Manchester (IEEE Aerospace Conference, 2026,
+doi:10.1109/AERO66936.2026.11519962).
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     omega: np.ndarray,

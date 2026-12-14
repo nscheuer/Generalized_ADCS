@@ -63,6 +63,12 @@ if(NOT Eigen3_FOUND)
         INTERFACE_INCLUDE_DIRECTORIES "${eigen_SOURCE_DIR}")
 endif()
 
+# Eigen 3.4 is MPL-2.0 except for a few LGPL files (some sparse and
+# unsupported modules). With this definition Eigen refuses to compile if one
+# of them is ever included, so every target stays MPL-2.0 only. It applies to
+# all targets of this directory.
+add_compile_definitions(EIGEN_MPL2_ONLY)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(cpp_test_solver
@@ -163,6 +169,7 @@ if(BUILD_TESTING)
         environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
         environment/atmosphere/NRMLSISE00/nrlmsise00_core.c
         environment/ephemeris/de421/de421.cpp
+        environment/star_catalogue/star_catalogue.cpp
         environment/ephemeris/ephemeris_model.cpp
         environment/magnetic_field_model/magnetic_field_model.cpp
         environment/magnetic_field_model/_spherical_harmonics.cpp
@@ -198,14 +205,17 @@ if(BUILD_TESTING)
         smad
         space_weather
         de421
+        star_catalogue
         j2 j3 j4 j5 j6 gravity_invalid_inputs
         igrf14 chaos8 wmm shc
     )
     foreach(component IN LISTS environment_test_cases)
-        if(component STREQUAL "atmosphere" OR component STREQUAL "smad" OR component STREQUAL "space_weather")
+        if(component STREQUAL "atmosphere" OR component STREQUAL "space_weather" OR component STREQUAL "smad")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/atmosphere/test_${component}.cpp")
         elseif(component STREQUAL "de421")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/ephemeris/test_de421.cpp")
+        elseif(component STREQUAL "star_catalogue")
+            set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/star_catalogue/test_star_catalogue.cpp")
         elseif(component MATCHES "^j[2-6]$")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/gravity/test_${component}.cpp")
         elseif(component STREQUAL "gravity_invalid_inputs")
@@ -298,6 +308,7 @@ if(BUILD_TESTING)
             if(component STREQUAL "autonomous_star_tracker")
                 target_sources(cpp_test_${component} PRIVATE
                     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+                    environment/star_catalogue/star_catalogue.cpp
                     helpers/random/philox.cpp
                 )
                 target_include_directories(cpp_test_${component} PRIVATE helpers/random)
@@ -374,6 +385,10 @@ if(BUILD_TESTING)
         state/internal_state.cpp
         state/orbital_state.cpp
         state/state.cpp
+        propagation/orbital_propagators/sgp4_orbit_propagator.cpp
+        propagation/orbital_propagators/tle.cpp
+        helpers/math/frames/frames.cpp
+        helpers/math/frames/conversions.cpp
         helpers/math/time/conversions.cpp
     )
     target_compile_features(state_native_core PUBLIC cxx_std_17)
@@ -469,6 +484,10 @@ pybind11_add_module(_state ${GENADCS_PYBIND_OPTIONS}
     state/attitude_state.cpp
     state/internal_state.cpp
     state/orbital_state.cpp
+    propagation/orbital_propagators/sgp4_orbit_propagator.cpp
+    propagation/orbital_propagators/tle.cpp
+    helpers/math/frames/frames.cpp
+    helpers/math/frames/conversions.cpp
     helpers/math/time/conversions.cpp
 )
 target_compile_features(_state PRIVATE cxx_std_17)
@@ -524,6 +543,7 @@ set_target_properties(_helpers PROPERTIES
 add_library(goals_native_core STATIC
     hardware/ADCS_subsystem/goals/goal.cpp
     hardware/ADCS_subsystem/goals/_orbit_goal.cpp
+    hardware/ADCS_subsystem/goals/_bfield_goal.cpp
     hardware/ADCS_subsystem/goals/no_goal.cpp
     hardware/ADCS_subsystem/goals/quaternion_goal.cpp
     hardware/ADCS_subsystem/goals/angular_rate_goal.cpp
@@ -531,6 +551,7 @@ add_library(goals_native_core STATIC
     hardware/ADCS_subsystem/goals/two_vector_goal.cpp
     hardware/ADCS_subsystem/goals/coordinate_goal.cpp
     hardware/ADCS_subsystem/goals/coordinate_fmc_goal.cpp
+    propagation/orbital_propagators/keplerian_orbit_propagator.cpp
     helpers/math/rotations/quaternion/conversions.cpp
     helpers/math/rotations/quaternion/algebra.cpp
     helpers/math/vector.cpp
@@ -560,6 +581,16 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cpp_test_goals PRIVATE goals_native_core)
     add_test(NAME cpp_goals COMMAND cpp_test_goals)
+
+    add_executable(cpp_test_bfield_goals
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/goals/test_bfield_goals.cpp"
+        hardware/ADCS_subsystem/state_machine.cpp
+    )
+    target_include_directories(cpp_test_bfield_goals PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_bfield_goals PRIVATE goals_native_core controllers_native_core)
+    add_test(NAME cpp_bfield_goals COMMAND cpp_test_bfield_goals)
 endif()
 
 add_library(controllers_native_core STATIC
@@ -651,9 +682,13 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/accelerometer.cpp
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+    environment/star_catalogue/star_catalogue.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     bias/bias.cpp
+    environment/magnetic_field_model/igrf14/igrf14.cpp
+    environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/math/rotations/sensor_kernels_py.cpp
     helpers/random/philox.cpp
@@ -698,6 +733,22 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cpp_test_obc_and_adcs_state_machine PRIVATE obc_subsystem_native_core)
     add_test(NAME cpp_obc_and_adcs_state_machine COMMAND cpp_test_obc_and_adcs_state_machine)
+    add_executable(cpp_test_obc_conditions
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/OBC_subsystem/test_obc_conditions.cpp"
+    )
+    target_include_directories(cpp_test_obc_conditions PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_obc_conditions PRIVATE obc_subsystem_native_core)
+    add_test(NAME cpp_obc_conditions COMMAND cpp_test_obc_conditions)
+    add_executable(cpp_test_obc_timed_transitions
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/OBC_subsystem/test_obc_timed_transitions.cpp"
+    )
+    target_include_directories(cpp_test_obc_timed_transitions PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_obc_timed_transitions PRIVATE obc_subsystem_native_core)
+    add_test(NAME cpp_obc_timed_transitions COMMAND cpp_test_obc_timed_transitions)
     add_executable(cpp_test_adcs_state_machine
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/test_adcs_state_machine.cpp"
         hardware/ADCS_subsystem/state_machine.cpp
@@ -751,6 +802,7 @@ pybind11_add_module(_environment ${GENADCS_PYBIND_OPTIONS}
     environment/atmosphere/NRMLSISE00/_nrlmsise00_core.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
     environment/ephemeris/de421/de421.cpp
+    environment/star_catalogue/star_catalogue.cpp
     environment/ephemeris/ephemeris_model.cpp
     environment/magnetic_field_model/magnetic_field_model.cpp
     environment/magnetic_field_model/_spherical_harmonics.cpp
@@ -836,6 +888,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+    environment/star_catalogue/star_catalogue.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
     bias/bias.cpp
@@ -896,12 +949,15 @@ add_library(separate_propagation_native STATIC
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+    environment/star_catalogue/star_catalogue.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
     bias/bias.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/random/philox.cpp
     propagation/orbital_propagators/keplerian_orbit_propagator.cpp
+    propagation/orbital_propagators/sgp4_orbit_propagator.cpp
+    propagation/orbital_propagators/tle.cpp
     propagation/attitude_propagators/rk4_attitude_propagator.cpp
     propagation/attitude_propagators/reference_attitude_propagator.cpp
     propagation/uncoupled.cpp
@@ -958,6 +1014,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_uncoupled.cpp")
     target_link_libraries(cpp_test_uncoupled PRIVATE separate_propagation_native)
     add_test(NAME cpp_uncoupled COMMAND cpp_test_uncoupled)
+    add_executable(cpp_test_sgp4_orbit_propagator
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/test_sgp4_orbit_propagator.cpp")
+    target_link_libraries(cpp_test_sgp4_orbit_propagator PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sgp4_orbit_propagator COMMAND cpp_test_sgp4_orbit_propagator)
     add_executable(cpp_test_sensor_bias_models
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/sensors/test_sensor_bias_models.cpp")
     target_link_libraries(cpp_test_sensor_bias_models PRIVATE separate_propagation_native)
@@ -966,6 +1026,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_bias.cpp")
     target_link_libraries(cpp_test_sensor_sampling_bias PRIVATE separate_propagation_native)
     add_test(NAME cpp_sensor_sampling_bias COMMAND cpp_test_sensor_sampling_bias)
+    add_executable(cpp_test_sensor_sampling_earthshine
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_earthshine.cpp")
+    target_link_libraries(cpp_test_sensor_sampling_earthshine PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_sampling_earthshine COMMAND cpp_test_sensor_sampling_earthshine)
     add_executable(cpp_test_expected_reading_missing
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_expected_reading_missing.cpp")
     target_link_libraries(cpp_test_expected_reading_missing PRIVATE separate_propagation_native)
@@ -1011,6 +1075,7 @@ endif()
 pybind11_add_module(_separate ${GENADCS_PYBIND_OPTIONS}
     propagation/module_py.cpp
     propagation/orbital_propagators/keplerian_orbit_propagator_py.cpp
+    propagation/orbital_propagators/sgp4_orbit_propagator_py.cpp
     propagation/attitude_propagators/rk4_attitude_propagator_py.cpp
     propagation/attitude_propagators/reference_attitude_propagator_py.cpp
     propagation/uncoupled_py.cpp)
@@ -1047,9 +1112,11 @@ add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf.cpp
-    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf.cpp)
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/handoff.cpp)
 target_link_libraries(attitude_estimator_native PUBLIC Eigen3::Eigen)
 target_include_directories(attitude_estimator_native PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(attitude_estimator_native PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -1062,13 +1129,15 @@ pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_batched_ukf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_srukf_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/attitude_determination_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_mekf_py.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_ukf_py.cpp
-    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf_py.cpp)
+    ${ATTITUDE_ESTIMATOR_DIR}/augmented_attitude_srukf_py.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/handoff_py.cpp)
 target_link_libraries(_attitude_estimator PRIVATE attitude_estimator_native)
 set_target_properties(_attitude_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ATTITUDE_ESTIMATOR_DIR}")
 if(BUILD_TESTING)
-    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf augmented_validation)
+    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation handoff)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)

@@ -10,9 +10,9 @@
 namespace orbit_test {
 using Vector6 = Eigen::Matrix<double, 6, 1>;
 using Matrix6 = Eigen::Matrix<double, 6, 6>;
-constexpr double kMu = 3.986004418e14;
+constexpr double kMu = 3.986004415e14;
 constexpr double kRe = 6378137.0;
-constexpr double kJ2 = 1.08262668e-3;
+constexpr double kJ2 = 1.082626173852222e-3;
 constexpr double kPi = 3.14159265358979323846;
 
 inline Eigen::Vector3d accel(const Eigen::Vector3d &r, bool j2) {
@@ -26,7 +26,8 @@ inline Eigen::Vector3d accel(const Eigen::Vector3d &r, bool j2) {
 inline Vector6 rk4_reference(const Vector6 &x, double h, bool j2) {
   auto f = [&](const Vector6 &s) {
     Vector6 d;
-    d << s.tail<3>(), accel(s.head<3>(), j2);
+    d.head<3>() = s.tail<3>();
+    d.tail<3>() = accel(s.head<3>(), j2);
     return d;
   };
   const Vector6 k1 = f(x);
@@ -67,7 +68,8 @@ inline Vector6 kepler_state(double t) {
   const Eigen::Vector3d v_pf(-scale * std::sin(ecc), scale * root * std::cos(ecc), 0);
   const Eigen::Matrix3d rot = rz(raan) * rx(inc) * rz(argp);
   Vector6 x;
-  x << rot * r_pf, rot * v_pf;
+  x.head<3>() = rot * r_pf;
+  x.tail<3>() = rot * v_pf;
   return x;
 }
 

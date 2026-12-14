@@ -28,6 +28,9 @@ _NATIVE_GOALS = frozenset({
     "TwoVectorGoal",
     "CoordinateGoal",
     "CoordinateFMCGoal",
+    "BFieldGoal",
+    "AntiBFieldGoal",
+    "PerpBFieldGoal",
 })
 
 _NATIVE_CONTROLLERS = frozenset({

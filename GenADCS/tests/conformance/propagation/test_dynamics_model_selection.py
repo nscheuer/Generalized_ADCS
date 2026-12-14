@@ -37,6 +37,7 @@ from GenADCS import (
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
+    ADCSSubsystem,
     Satellite,
     SatelliteGeometry,
     Solver,
@@ -56,6 +57,7 @@ from GenADCS.backends.python.dynamics import (
     StaticResidualDipoleModel,
     ZonalForceModel,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
 from GenADCS.backends.python.hardware.satellite_geometry import SatellitePanel
 from GenADCS.backends.shared.simulationresult.record import record_samples
 
@@ -287,6 +289,19 @@ def test_unavailable_field_raises_before_integrating(backend: str, kind: str, fi
     with pytest.raises(ValueError, match=MISSING[field]):
         _run(backend, DynamicsConfig(), kind, environment=Environment(), tf=LONG_TF_S,
              resultsformat=resultsformat)
+    assert time.perf_counter() - start < FAIL_FAST_S
+
+
+@pytest.mark.parametrize("field", ("estimated_inertia", "estimated_residual_dipole", "estimated_external_torque",
+                                   "estimated_sensor_biases"))
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_plain_estimator_cannot_record_an_augmented_block(backend: str, field: str) -> None:
+    estimator = AttitudeMEKF(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6) * 1e-4, 1e-8)
+    satellite = Satellite(GEOMETRY, adcs=ADCSSubsystem(N=1, estimator=estimator))
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match=f"{field} requires an augmented estimator"):
+        simulate(satellite, ENVIRONMENT, DynamicsConfig(), _state(), _solver("rk4", LONG_TF_S),
+                 backend=backend, resultsformat=ResultsFormat(N=1_000_000, **{field: True}))
     assert time.perf_counter() - start < FAIL_FAST_S
 
 

@@ -99,7 +99,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
     if (r.srp_force || r.srp_torque) {
       illumination = std::get<0>(
-          omni::environment::eclipse_state(pos, sun, r.radius, 696340000.));
+          omni::environment::eclipse_state(pos, sun, r.radius, omni::environment::kSunRadiusM));
     }
   }
   if (r.residual_dipole || r.dipole_commands.size() > 0) {
@@ -135,8 +135,10 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
                             r.optical_coefficients, r.arms, illumination, true);
   }
   if (r.third_body) {
+    // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+    // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
     accel += omni::dynamics::lunisolar(pos, sun, moon, 1.32712440018e20,
-                                       4.9048695e12);
+                                       4.902800076e12);
   }
   if (r.gravity_gradient) {
     torque += omni::dynamics::gravity_gradient(pos, q, r.inertia, r.mu);

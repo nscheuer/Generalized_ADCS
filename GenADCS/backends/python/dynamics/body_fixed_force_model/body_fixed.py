@@ -15,7 +15,7 @@ from GenADCS.backends.python.helpers.random.philox import standard_normals
 from .._body_disturbances import DISTURBANCE_STREAM, finite_vector, noise_factor
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def body_fixed_force(
     q_b_from_i: np.ndarray,
     force_b: np.ndarray,

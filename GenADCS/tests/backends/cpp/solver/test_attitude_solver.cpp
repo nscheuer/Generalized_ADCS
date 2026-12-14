@@ -3,11 +3,12 @@
 #include <cmath>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 int main() {
   const omni::solver::AttitudeSolver solver(0.25);
-  if (std::abs(solver.dt() - 0.25) > 1e-15) {
+  if (!std::isfinite(solver.dt()) || std::abs(solver.dt() - 0.25) > 1e-15) {
     std::cerr << "attitude solver dt mismatch\n";
     return 1;
   }

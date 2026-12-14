@@ -46,7 +46,7 @@ from GenADCS.backends.python.noise import GaussianWhiteNoise
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("coupled_rk4", "coupled_dop853", "split")
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
-MU = 3.986004418e14
+MU = 3.986004415e14
 R0 = 6_878_137.0
 STREAM = 0x60000000
 FIELDS = dict(

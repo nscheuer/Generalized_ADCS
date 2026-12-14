@@ -73,7 +73,7 @@ _GAUSS_WEIGHTS = np.array(
 )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def censored_gaussian_moments(
     mean: float, variance: float, lower: float, upper: float
 ) -> tuple[float, float, float, float, float]:
@@ -124,7 +124,7 @@ def censored_gaussian_moments(
     return expected, max(spread, 0.0), p_un, p_low, p_high
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _shortfall_moments(
     mean: float, sigma: float, noise_std: float, lower: float, floor: float
 ) -> tuple[float, float, float]:
@@ -160,7 +160,7 @@ def _shortfall_moments(
     return p0, m1, m2
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def censored_measurement_terms(
     mean: float,
     variance: float,
@@ -257,7 +257,7 @@ def censored_measurement_terms(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def censored_measurement_update(
     reading: float,
     mean: float,
@@ -325,7 +325,7 @@ def censored_measurement_update(
     return expected, slope, gained * (reading - expected) / kalman - slope * gained
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _hazard_excess(a: float) -> tuple[float, float]:
     """``(h - a, 1 - h * (h - a))`` for the standard normal hazard ``h = pdf(a) / P(u > a)``.
 
@@ -345,7 +345,7 @@ def _hazard_excess(a: float) -> tuple[float, float]:
     return excess, 1.0 - hazard * excess
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def truncated_gaussian_moments(
     mean: float, variance: float, lower: float
 ) -> tuple[float, float]:
@@ -363,7 +363,7 @@ def truncated_gaussian_moments(
     return lower + s * excess, variance * max(spread, 0.0)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def non_detection_moments(mean: float, variance: float, lower: float) -> tuple[float, float]:
     """Mean and variance of ``u`` after a reading that did not arrive.
 

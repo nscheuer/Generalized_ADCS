@@ -150,11 +150,6 @@ pub fn simulate(
     let nees = format
         .as_ref(py)
         .getattr("normalized_estimation_error_squared")?;
-    let sensor_every = if has_sensor || !estimator.is_none(py) {
-        sensor_n
-    } else {
-        0
-    };
     let coupled_mod = py.import("GenADCS.backends.rust.propagation.coupled_propagators._coupled")?;
     let prepared = py
         .import("GenADCS.backends.rust.propagation.coupled_propagators._coupled_dynamics")?
@@ -187,16 +182,7 @@ pub fn simulate(
             ctrl_log_flags |= bit;
         }
     }
-    let mu: f64 = if environment_for_record.as_ref(py).hasattr("gravity")? {
-        let grav = environment_for_record.as_ref(py).getattr("gravity")?;
-        if !grav.is_none() && grav.hasattr("mu")? {
-            grav.getattr("mu")?.extract::<f64>().unwrap_or(3.986004418e14)
-        } else {
-            3.986004418e14
-        }
-    } else {
-        3.986004418e14
-    };
+    let mu: f64 = prepared.getattr("mu")?.extract()?;
     let eff_sensor_every = if has_sensor || !estimator.is_none(py) || has_control_or_sm {
         sensor_n
     } else {
@@ -275,11 +261,42 @@ pub fn simulate(
         let orbital = solver_ref.getattr("orbital")?;
         let attitude = solver_ref.getattr("attitude")?;
         let orbital_propagator = orbital.getattr("propagator")?;
-        if orbital_propagator.get_type().name()? != "KeplerianOrbitalPropagator" {
+        let orbital_type = orbital_propagator.get_type().name()?;
+        if orbital_type != "KeplerianOrbitalPropagator" && orbital_type != "SGP4OrbitalPropagator" {
             return Err(PyTypeError::new_err(
-                "Rust split simulation requires KeplerianOrbitalPropagator",
+                "Rust split simulation requires KeplerianOrbitalPropagator or SGP4OrbitalPropagator",
             ));
         }
+        // SGP4: fit or reuse the propagator's TLE (B* from a drag force or
+        // torque if any) before the native loop. Keep the signed seconds lost
+        // to Julian date rounding separate from the simulation clock.
+        let mut sgp4_residual_s = 0.0_f64;
+        let sgp4_tle: PyObject = if orbital_type == "SGP4OrbitalPropagator" {
+            let has_drag = prepared.getattr("drag_force")?.is_true()?
+                || prepared.getattr("drag_torque")?.is_true()?;
+            let bstar: PyObject = if has_drag {
+                coupled_mod
+                    .getattr("average_bstar")?
+                    .call1((
+                        prepared.getattr("areas")?,
+                        prepared.getattr("drag_coefficients")?,
+                        prepared.getattr("mass")?,
+                    ))?
+                    .into_py(py)
+            } else {
+                py.None()
+            };
+            let (_, residual_s): (f64, f64) = py
+                .import("GenADCS.backends.shared._sgp4_time")?
+                .call_method1("start_epoch", (initial_orbit,))?
+                .extract()?;
+            sgp4_residual_s = residual_s;
+            orbital_propagator.call_method1("bind", (initial_orbit, bstar))?;
+            let lines: (String, String) = orbital_propagator.getattr("tle")?.extract()?;
+            lines.into_py(py)
+        } else {
+            py.None()
+        };
         let dt: f64 = orbital.getattr("dt")?.extract()?;
         let attitude_propagator = attitude.getattr("propagator")?;
         let attitude_type = attitude_propagator.get_type().name()?;
@@ -334,6 +351,8 @@ pub fn simulate(
                 ctrl_log_flags.into_py(py),
                 mu.into_py(py),
                 ignore_thruster_force.into_py(py),
+                sgp4_tle,
+                sgp4_residual_s.into_py(py),
             ],
         );
         let res = coupled_mod.getattr("simulate_uncoupled")?.call1(args)?;
@@ -406,6 +425,61 @@ pub fn simulate(
             }
         }
     }
+    // No estimator anywhere (neither a subsystem estimator nor a mode-selected
+    // one) but a core estimate field requested: record NaN rows at the
+    // standard MEKF widths, matching the C++ backend (whose sampler allocates
+    // the estimate columns whenever one of the five core fields is present).
+    // The samples dict already carries the estimate keys whenever the sampler
+    // holds an estimate, so its absence is the exact signal. Without a core
+    // field the keys stay absent and record() raises "requires an estimator".
+    if !selected.contains("estimated_attitude")? {
+        let wants = |name: &str| -> bool {
+            fmt_ref
+                .getattr(name)
+                .ok()
+                .and_then(|v| v.extract::<bool>().ok())
+                .unwrap_or(false)
+        };
+        let core = [
+            "estimated_attitude",
+            "estimated_rate",
+            "estimated_covariance",
+            "estimated_attitude_covariance",
+            "estimated_rate_covariance",
+        ];
+        if core.iter().any(|name| wants(name)) {
+            let n_rows = if all_rows { time_values.len() } else { rows.len() };
+            let mut n_fine = 0usize;
+            let sensors = adcs.getattr("sensors")?;
+            for sensor in sensors.iter()? {
+                let name = sensor?.get_type().name()?;
+                if name == "FineSunSensor" || name == "FineEarthSensor" {
+                    n_fine += 1;
+                }
+            }
+            let widths: [(&str, usize); 12] = [
+                ("estimated_attitude", 4),
+                ("estimated_rate", 3),
+                ("estimated_covariance", 36),
+                ("estimated_attitude_covariance", 9),
+                ("estimated_rate_covariance", 9),
+                ("measurement_innovation", 3),
+                ("measurement_innovation_covariance", 9),
+                ("normalized_innovation_squared", 1),
+                ("normalized_estimation_error_squared", 1),
+                ("measurement_residual", 3),
+                ("kalman_gain", 18),
+                ("expected_reading_missing", n_fine),
+            ];
+            for (name, width) in widths {
+                if wants(name) {
+                    let arr =
+                        numpy::ndarray::Array2::<f64>::from_elem((n_rows, width), f64::NAN);
+                    selected.set_item(name, arr.into_pyarray(py))?;
+                }
+            }
+        }
+    }
     let record_kwargs = PyDict::new(py);
     record_kwargs.set_item("seed", seed)?;
     record_kwargs.set_item("dt", dt)?;
@@ -424,7 +498,7 @@ pub fn simulate(
                 backend,
                 selected,
             ),
-            Some(record_kwargs),
+            Some(&record_kwargs),
         )?;
     Ok(result.into_py(py))
 }

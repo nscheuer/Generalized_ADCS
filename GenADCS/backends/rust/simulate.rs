@@ -1,12 +1,15 @@
 use std::ops::Range;
 
+#[allow(dead_code)] // Only the tolerance is needed when selecting output rows.
+#[path = "helpers/math/time/time_grid.rs"]
+mod time_grid;
+
 /// Whole step count `k` of a time that ends step `k` of size `dt`.
 ///
-/// The time must be `k * dt` within the relative `1e-12` that decides a `tf`
-/// remainder step, so only a final row off the step grid has no step.
+/// Use the same tolerance as the solver to exclude a partial final step.
 fn whole_step(time: f64, dt: f64) -> Option<i64> {
     let step = (time / dt).round();
-    ((time - step * dt).abs() <= 1e-12 * time.abs().max(1.0)).then_some(step as i64)
+    ((time - step * dt).abs() <= time_grid::GRID_RTOL * time.abs()).then_some(step as i64)
 }
 
 /// Indices of the rows that end a whole step `k` with `k % every == 0`.
@@ -119,7 +122,7 @@ mod tests {
 
     #[test]
     fn keeps_adaptive_stops_that_are_an_ulp_off_the_step_time() {
-        // DOP853 stops every 3 steps at stop * (3 * dt), not (3 * stop) * dt.
+        // A supplied trajectory can use stop * (3 * dt) instead of (3 * stop) * dt.
         let (dt, stops) = (0.1, 3_540_000_usize);
         let interval = 3.0 * dt;
         let times: Vec<f64> = (0..=stops).map(|stop| stop as f64 * interval).collect();

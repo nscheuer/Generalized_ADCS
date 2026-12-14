@@ -180,6 +180,8 @@ def _run(
     tf: float = 2.0,
     via_record: bool = False,
     orbit: bool = False,
+    use_estimated_orbit: bool = False,
+    gnss_bias: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     sensor_type = FineSunSensor if sun else FineEarthSensor
     name = "fine_sun_sensor" if sun else "fine_earth_sensor"
@@ -197,9 +199,8 @@ def _run(
         f"{name}_reading",
     ]
     if orbit:
-        # A GNSS pass-through orbit estimate also takes estimate columns; it
-        # does not feed the attitude references here.
-        sensors.append(GNSS(np.diag([100.0**2] * 3 + [0.1**2] * 3), np.zeros(6)))
+        bias = np.zeros(6) if gnss_bias is None else gnss_bias
+        sensors.append(GNSS(np.diag([100.0**2] * 3 + [0.1**2] * 3), bias))
         fields += ["estimated_position", "gnss_reading"]
     requested = fields[1:] if via_record else fields
     filter_ = ESTIMATORS[estimator](
@@ -215,7 +216,8 @@ def _run(
             sensors=sensors,
             estimator=filter_,
             N=1,
-            **({"orbit_estimator": OrbitGNSS(), "use_estimated_orbit": False} if orbit else {}),
+            orbit_estimator=OrbitGNSS() if orbit else None,
+            use_estimated_orbit=use_estimated_orbit,
         ),
     )
     speed = 7_612.6 * np.sign(position[0])
@@ -345,6 +347,25 @@ def test_count_stays_zero_when_the_estimate_also_has_the_target_out_of_view(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("use_estimated", [True, False])
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_sun_counter_uses_selected_orbit_while_sensor_stays_eclipsed(
+    backend: str, use_estimated: bool, solver: str
+) -> None:
+    # True position is in eclipse. The biased GNSS solution puts the Sun
+    # on boresight and the spacecraft on the day side.
+    q = _pointing(_sun_direction(SUNLIT))
+    out = _run(
+        backend, q, q, solver=solver, sun=True, position=ECLIPSED, tf=0.2, orbit=True,
+        use_estimated_orbit=use_estimated,
+        gnss_bias=np.concatenate((SUNLIT - ECLIPSED, np.zeros(3))),
+    )
+    assert np.isnan(out["reading"]).all()
+    counts = [1, 2, 3] if use_estimated else [0, 0, 0]
+    np.testing.assert_array_equal(out["expected_reading_missing"][:, 0], counts)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_sun_sensor_counts_in_sunlight_but_not_in_eclipse(backend: str) -> None:
     # Same wrong estimate on both sides of the orbit: Sun on boresight in the
     # estimate, 50 deg off in truth. In eclipse the filter knows that no
@@ -424,3 +445,52 @@ def test_field_needs_an_estimator(backend: str) -> None:
             backend=backend,
             resultsformat=ResultsFormat(expected_reading_missing=True),
         )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_core_estimate_fields_record_nan_without_an_estimator(
+    backend: str,
+) -> None:
+    # Requesting a core estimate field with no estimator records NaN rows at
+    # the standard widths instead of raising, on every backend.
+    satellite = Satellite(
+        geometry=SatelliteGeometry(mass=4.0, inertia=np.eye(3) * 0.03, panels=[]),
+        adcs=ADCSSubsystem(
+            sensors=[
+                FineEarthSensor(
+                    np.zeros(3), MOUNT, IDENTITY, np.eye(2) * 1e-8, np.zeros(2), np.array([FOV, FOV])
+                )
+            ],
+            N=1,
+        ),
+    )
+    state = State(
+        attitude=AttitudeState(orientation=tuple(IDENTITY), rates=(0.0, 0.0, 0.0)),
+        orbit=OrbitalState.from_cartesian(
+            position=tuple(SUNLIT), velocity=(0.0, -7_612.6, 0.0), julian_date=JD
+        ),
+    )
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        _solver("rk4", 0.5),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            estimated_attitude=True,
+            estimated_covariance=True,
+            expected_reading_missing=True,
+        ),
+    )
+    run = result.satellites["sat_000"]
+    attitude = np.asarray(run.fields["estimated_attitude"], dtype=float)
+    covariance = np.asarray(run.fields["estimated_covariance"], dtype=float)
+    missing = np.asarray(run.fields["expected_reading_missing"], dtype=float)
+    rows = round(0.5 / DT) + 1
+    assert attitude.shape == (rows, 4)
+    assert covariance.shape == (rows, 36)
+    assert missing.shape == (rows, 1)
+    assert np.isnan(attitude).all()
+    assert np.isnan(covariance).all()
+    assert np.isnan(missing).all()

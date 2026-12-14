@@ -11,7 +11,7 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
-from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
@@ -76,11 +76,12 @@ def simulate_constellation(
     if resultsformat is None:
         resultsformat = ResultsFormat()
     for sat in sat_list:
-        for attr in ("estimator", "orbit_estimator"):
-            est = getattr(getattr(sat, "adcs", None), attr, None)
-            if est is not None and est.record:
-                resultsformat = replace(resultsformat, **{name: True for name in est.record})
+        est = getattr(getattr(sat, "adcs", None), "estimator", None)
+        if est is not None and est.record:
+            resultsformat = replace(resultsformat, **{name: True for name in est.record})
 
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
+        raise ValueError("seed must be an unsigned 64-bit integer")
     # Before integrating: a field that cannot be recorded must not cost a run.
     # The format is shared, so only the environment and model checks apply.
     for sat, dyn in zip(sat_list, dyn_list):
@@ -113,7 +114,7 @@ def simulate_constellation(
             if getattr(resultsformat, attr, False):
                 ctrl_log_flags |= bit
 
-        mu = float(getattr(getattr(environment, "gravity", None), "mu", 3.986004418e14))
+        mu = float(environment.planetary_body.gravitational_parameter)
         nees = bool(getattr(resultsformat, "normalized_estimation_error_squared", False))
 
         ys, sensor_everys, runtimes, sensorss, seeds, estimators, adcss, obcs = (
@@ -141,7 +142,7 @@ def simulate_constellation(
             sensor_everys.append(eff_sensor_every)
             runtimes.append(rt)
             sensorss.append(adcs.sensors)
-            seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF)
+            seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
             estimators.append(est)
             adcss.append(adcs)
             obcs.append(obc)
@@ -170,15 +171,16 @@ def simulate_constellation(
         from ._simulate import recorded_rows
         sat_results: dict[str, SatelliteResult] = {}
         for i, ((sat, dyn), (times, vectors, sensor_rows)) in enumerate(zip(zip(sat_list, dyn_list), raw_results)):
+            member_format = with_orbit_record(resultsformat, sat)
             times_arr = np.asarray(times, dtype=float)
             vectors_arr = np.asarray(vectors, dtype=float)
             on_grid = recorded_rows(times_arr, dt, resultsformat.N)
             s_rows = {name: np.asarray(values)[on_grid] for name, values in sensor_rows.items()} if sensor_rows else None
             single = (
-                record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "Rust",
+                record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "Rust",
                                seed=seeds[i], dt=dt)
                 if s_rows is None
-                else record_samples(times_arr[on_grid], vectors_arr[on_grid], resultsformat, sat, environment, dyn, epoch_jd, "Rust", s_rows,
+                else record_samples(times_arr[on_grid], vectors_arr[on_grid], member_format, sat, environment, dyn, epoch_jd, "Rust", s_rows,
                                     seed=seeds[i], dt=dt)
             )
             sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
@@ -193,9 +195,10 @@ def simulate_constellation(
     # Fallback for adaptive DOP853 or split Solver
     sat_results = {}
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
-        sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0x7FFF_FFFF_FFFF_FFFF
+        sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
         single = _rust_simulate(
-            sat, environment, dyn, st, solver, backend="Rust", resultsformat=resultsformat, seed=sat_seed,
+            sat, environment, dyn, st, solver, backend="Rust",
+            resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 

@@ -9,6 +9,7 @@ from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
 from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
+from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
     RuntimeParameters,
@@ -25,7 +26,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.state import AttitudeState, State, WheelMomentumState
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _attitude_derivative(
     y: np.ndarray, epoch_jd: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -64,7 +65,7 @@ def _attitude_derivative(
     return dy
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_attitude_step_on_orbit(
     y: np.ndarray,
     epoch_jd: float,
@@ -100,7 +101,7 @@ def _rk4_attitude_step_on_orbit(
     return result
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_attitude_step(
     y: np.ndarray, epoch_jd: float, dt: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -110,7 +111,7 @@ def _rk4_attitude_step(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _integrate_attitude(
     y: np.ndarray,
     initial_jd: float,
@@ -176,10 +177,7 @@ class RK4AttitudePropagator:
         y = pack_state(state, runtime.wheel_commands.size)
         if runtime.wheel_commands.size:
             project_wheel_momentum(y, runtime)
-        full_steps = math.floor(tf / self.dt)
-        remainder = tf - full_steps * self.dt
-        if remainder <= 1e-12 * max(1.0, tf):
-            remainder = 0.0
+        full_steps, remainder = split_duration(tf, self.dt)
         total_steps = full_steps + int(remainder > 0.0)
         sampled_steps = np.arange(0, total_steps + 1, record_every, dtype=np.int64)
         elapsed = np.minimum(sampled_steps.astype(np.float64) * self.dt, tf)

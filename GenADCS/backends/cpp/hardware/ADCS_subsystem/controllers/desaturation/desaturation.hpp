@@ -13,6 +13,10 @@ public:
   virtual ~Desaturation() = default;
   virtual int kind() const = 0;
   virtual Eigen::VectorXd to_params() const = 0;
+  // Per-wheel momentum target for ``n_wheels`` wheels (zeros by default).
+  virtual Eigen::VectorXd target_vector(Eigen::Index n_wheels) const {
+    return Eigen::VectorXd::Zero(n_wheels);
+  }
 };
 
 class NoDesaturation final : public Desaturation {

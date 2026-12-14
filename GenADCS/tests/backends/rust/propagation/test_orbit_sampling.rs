@@ -1,7 +1,7 @@
 //! The simulation sampler runs the orbit estimator on the GNSS readings and,
 //! when selected, hands its estimate to the attitude references and the goal.
 use crate::simulation_sampling::{SensorSpec, SimulationSampler};
-use crate::Runtime;
+use crate::{BodyDisturbances, Runtime};
 use adcs_subsystem::estimator::orbit_estimator::orbit_ekf::orbit_ekf;
 use adcs_subsystem::estimator::orbit_estimator::orbit_gnss::orbit_gnss;
 
@@ -20,16 +20,15 @@ fn runtime() -> Runtime {
         drag_coefficients: Vec::new(),
         optical_coefficients: Vec::new(),
         dipole: [0.0; 3],
+        sentman: None,
         drag_force: false,
         drag_torque: false,
+        atmosphere: atmosphere_native::NativeAtmosphere::default(),
+        space_weather: Default::default(),
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
-        atmosphere: Default::default(),
-        space_weather: Default::default(),
-        sentman: Default::default(),
-        body_disturbances: Default::default(),
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),
@@ -44,6 +43,7 @@ fn runtime() -> Runtime {
         thruster_arms: Vec::new(),
         thruster_thrust: Vec::new(),
         thruster_enabled: Vec::new(),
+        body_disturbances: BodyDisturbances::default(),
     }
 }
 
@@ -70,6 +70,8 @@ fn spec(kind: usize, sigma: f64) -> SensorSpec {
         saturation: f64::INFINITY,
         sensitivity: 0.,
         std: 0.,
+        albedo: 0.,
+        earth_radius: 6378137.0,
     }
 }
 

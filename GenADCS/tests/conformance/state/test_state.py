@@ -44,7 +44,7 @@ def test_record_roundtrip_and_wheel_count(state_backend: Any) -> None:
         state.to_record(wheel_count=-1)
 
 
-def test_default_internal_and_keplerian_record_failure(state_backend: Any) -> None:
+def test_default_internal_and_keplerian_record(state_backend: Any) -> None:
     attitude = state_backend.AttitudeState([1, 0, 0, 0], [0, 0, 0])
     cartesian = state_backend.OrbitalState.from_cartesian([0, 0, 0], [0, 0, 0], 1.0)
     assert (
@@ -53,13 +53,10 @@ def test_default_internal_and_keplerian_record_failure(state_backend: Any) -> No
         ).size
         == 0
     )
-    keplerian = state_backend.OrbitalState.from_keplerian(7000, 0, 0, 0, 0, 0, 1.0)
-    if state_backend.__name__.endswith(".rust.state"):
-        record = state_backend.State(attitude, keplerian).to_record()
-        assert np.all(np.isfinite(record["position"]))
-        assert np.all(np.isfinite(record["velocity"]))
-    else:
-        with pytest.raises(
-            Exception, match="Keplerian to Cartesian conversion is not implemented"
-        ):
-            state_backend.State(attitude, keplerian).to_record()
+    keplerian = state_backend.OrbitalState.from_keplerian(7e6, 0, 0, 0, 0, 0, 1.0)
+    record = state_backend.State(attitude, keplerian).to_record()
+    # Circular equatorial orbit at nu = 0: r = a x, v = sqrt(mu / a) y.
+    np.testing.assert_allclose(np.ravel(record["position"]), [7e6, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(
+        np.ravel(record["velocity"]), [0, (3.986004415e14 / 7e6) ** 0.5, 0], rtol=0.0, atol=1e-9
+    )

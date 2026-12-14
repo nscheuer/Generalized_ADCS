@@ -15,7 +15,7 @@ import pytest
 from GenADCS.backends.python.hardware.ADCS_subsystem import OrbitEKF as PyOrbitEKF
 from GenADCS.backends.python.hardware.ADCS_subsystem import OrbitGNSS as PyOrbitGNSS
 
-MU = 3.986004418e14
+MU = 3.986004415e14
 R0 = np.array([6.878e6, 1.0e5, -2.0e5])
 V0 = np.array([10.0, 7.5e3, 100.0])
 P0 = np.diag([1e6] * 3 + [1.0] * 3)

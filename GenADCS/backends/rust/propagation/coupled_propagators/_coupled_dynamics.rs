@@ -58,8 +58,8 @@ pub fn normalize_q(y: &mut [f64]) -> Result<(), String> {
         return Err("state must contain a quaternion".to_owned());
     }
     let n = y[..4].iter().map(|x| x * x).sum::<f64>().sqrt();
-    if n == 0. || !n.is_finite() {
-        return Err("quaternion must be finite and nonzero".to_owned());
+    if n == 0. {
+        return Err("quaternion must have nonzero norm".to_owned());
     }
     for v in &mut y[..4] {
         *v /= n;
@@ -141,10 +141,10 @@ pub struct Runtime {
     pub srp_torque: bool,
     pub gravity_gradient: bool,
     pub third_body: bool,
-    /// Drag atmosphere (NRLMSISE-00 by default).
-    pub atmosphere: atmosphere_native::NativeAtmosphere,
     /// NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
     pub space_weather: atmosphere_native::SpaceWeatherIndices,
+    /// Drag atmosphere (NRLMSISE-00 by default).
+    pub atmosphere: atmosphere_native::NativeAtmosphere,
     pub ephemeris: Option<ephemeris_native::NativeEphemeris>,
     pub magnetic: Option<magnetic_native::NativeMagneticField>,
     pub wheel_axes: Vec<[f64; 3]>,
@@ -307,7 +307,7 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
 
 pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, String> {
     let expected = p.state_len();
-    if y.len() != expected || y.iter().any(|value| !value.is_finite()) {
+    if y.len() != expected {
         return Err(format!("coupled state must contain {expected} values"));
     }
     let mut q = [y[0], y[1], y[2], y[3]];
@@ -322,13 +322,13 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
     let mut accel = gravity_native::native_acceleration(pos, p.mu, p.radius, &p.zonals)
         .map_err(|error| error.to_string())?;
     if p.drag_force || p.drag_torque {
-        let density = match &p.atmosphere {
+        let density = match p.atmosphere {
             atmosphere_native::NativeAtmosphere::Nrlmsise => {
                 atmosphere_native::native_density_indexed(pos, jd, &p.space_weather)
+                    .map_err(|error| error.to_string())?
             }
-            tabulated => tabulated.density(pos, jd),
-        }
-        .map_err(|error| error.to_string())?;
+            _ => p.atmosphere.density(pos, jd).map_err(|error| error.to_string())?,
+        };
         let relative = sub3(vel, atmosphere_native::native_corotation(pos));
         let sentman_force = p.drag_force && p.sentman.is_some_and(|s| s.force);
         let sentman_torque = p.drag_torque && p.sentman.is_some_and(|s| s.torque);
@@ -382,7 +382,9 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 eph.position_km(2, tdb).map_err(|error| error.to_string())?,
                 1000.,
             );
-            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.9048695e12)] {
+            // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+            // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
+            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.902800076e12)] {
                 let rel = sub3(body, pos);
                 let d = norm3(body);
                 let r = norm3(rel);
@@ -402,7 +404,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 return Err("spacecraft and Sun positions coincide".to_owned());
             }
             let direction = mv3(rot, scale3(delta, 1. / distance));
-            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, 696340000.).0;
+            let illumination = ephemeris_native::native_eclipse(pos, sun, p.radius, ephemeris_native::SUN_RADIUS_M).0;
             let pressure = (1361. / 299792458.) * (149597870700. / distance).powi(2) * illumination;
             for i in 0..p.areas.len() {
                 let normal = p.normals[i];
@@ -579,7 +581,7 @@ mod rw_tests {
 
     fn test_runtime_with_wheel() -> Runtime {
         Runtime {
-            mu: 3.986004418e14,
+            mu: 3.986004415e14,
             radius: 6_378_137.0,
             mass: 10.0,
             inertia: [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 4.0]],
@@ -598,8 +600,8 @@ mod rw_tests {
             srp_torque: false,
             gravity_gradient: false,
             third_body: false,
-            atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
             space_weather: Default::default(),
+            atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
             ephemeris: None,
             magnetic: None,
             wheel_axes: vec![[0.0, 0.0, 1.0]],

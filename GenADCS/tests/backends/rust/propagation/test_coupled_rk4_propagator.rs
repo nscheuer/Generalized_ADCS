@@ -22,8 +22,8 @@ fn torque_free_runtime() -> Runtime {
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
-        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         space_weather: Default::default(),
+        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),
@@ -133,4 +133,60 @@ fn coupled_rk4_observer_gets_the_whole_step_count() {
     .unwrap();
     // Four whole 0.25 s steps, then a 0.1 s remainder step to tf off the grid.
     assert_eq!(seen, [Some(0), Some(1), Some(2), Some(3), Some(4), None]);
+}
+
+#[test]
+fn circular_orbit_and_spin_match_at_every_saved_sample() {
+    let runtime = torque_free_runtime();
+    let radius = 7e6_f64;
+    let n = (runtime.mu / radius.powi(3)).sqrt();
+    let v = n * radius;
+    let initial = vec![
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.01,
+        radius,
+        0.0,
+        0.0,
+        0.0,
+        0.8 * v,
+        0.6 * v,
+    ];
+    let (times, states) = integrate_rk4_native(
+        initial,
+        2_451_545.0,
+        2.0,
+        600.0,
+        &runtime,
+        false,
+        500,
+        5,
+        || Ok::<(), ()>(()),
+    )
+    .unwrap();
+    assert_eq!(times.len(), 61);
+    assert_eq!(states.len(), times.len());
+    for (i, y) in states.iter().enumerate() {
+        let t = 10.0 * i as f64;
+        assert_eq!(times[i], t);
+        assert_eq!(y.len(), 13);
+        let (s, c) = (n * t).sin_cos();
+        let (half_s, half_c) = (0.005 * t).sin_cos();
+        let sign = (y[0] * half_c - y[3] * half_s).signum();
+        let q = [sign * half_c, 0.0, 0.0, -sign * half_s];
+        let pos = [radius * c, 0.8 * radius * s, 0.6 * radius * s];
+        let vel = [-v * s, 0.8 * v * c, 0.6 * v * c];
+        for j in 0..4 {
+            assert!((y[j] - q[j]).abs() < 1e-9);
+        }
+        for j in 0..3 {
+            assert!((y[j + 4] - [0.0, 0.0, 0.01][j]).abs() < 1e-14);
+            assert!((y[j + 7] - pos[j]).abs() < 1e-3);
+            assert!((y[j + 10] - vel[j]).abs() < 1e-6);
+        }
+    }
 }

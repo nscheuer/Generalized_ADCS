@@ -80,7 +80,9 @@ int main() {
   CHECK(record.estimated().size() == 157U);
   CHECK(std::count(record.estimated().begin(), record.estimated().end(),
                    true) == 1);
-  CHECK(record.estimated()[2460522.5 - 2460371.5]);
+  // Both Julian dates end in .5 at midnight, so the day offset is integral.
+  constexpr std::size_t july31 = 2460522U - 2460371U;
+  CHECK(record.estimated()[july31]);
   CHECK(throws([&] { (void)record.indices(2460371.4); }));
   CHECK(throws([&] { (void)record.indices(2460528.5); }));
   for (const auto &row : pymsis) {
@@ -90,7 +92,6 @@ int main() {
   // Density with the looked-up indices against pymsis (C port vs Fortran
   // differ by about 2e-6 at fixed inputs).
   const std::array<double, 7> no_history{-1, -1, -1, -1, -1, -1, -1};
-  double worst = 0.0;
   for (const auto &row : pymsis) {
     const auto v = record.indices(row.jd);
     const std::array<double, 3> altitudes{300.0, 400.0, 550.0};
@@ -98,10 +99,9 @@ int main() {
       const double density = nrlmsise_density_geodetic(
           row.doy, row.seconds, altitudes[k], row.lat, row.lon, v.f107,
           v.f107a, v.ap, true, no_history);
-      worst = std::max(worst, std::abs(density / row.density[k] - 1.0));
+      CHECK(std::abs(density / row.density[k] - 1.0) < 1e-5);
     }
   }
-  CHECK(worst < 1e-5);
 
   // Synthetic file: PRM rows skipped, record ends at the first row without
   // Ap, and the 450 and 0 sfu observations take their own day's CENTER81.

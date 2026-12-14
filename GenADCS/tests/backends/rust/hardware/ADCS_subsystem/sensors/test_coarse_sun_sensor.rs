@@ -184,3 +184,119 @@ fn metre_scale_information_and_jacobians_match_hand_values() {
         close(jm[i], 4. * expected[i]);
     }
 }
+
+// Earthshine: k a (R/|r|)^2 max(r_hat . s_hat_earth, 0) max(n . nadir, 0),
+// worked by hand (GenADCS 0.2.2's point-Earth model).
+const AU: f64 = 1.495978707e11;
+const R_EARTH: f64 = 6378137.0;
+const R_SAT: f64 = 6878137.0;
+const POSITION: [f64; 3] = [R_SAT, 0., 0.];
+const NOON_SUN: [f64; 3] = [AU - R_SAT, 0., 0.];
+
+fn shine(normal: [f64; 3], sensitivity: f64, limit: f64) -> CoarseSunSensor {
+    sensor(normal, sensitivity, limit, 1e-4, 0., PI / 2., id(), id())
+        .with_earthshine(0.3, R_EARTH)
+        .unwrap()
+}
+fn noon() -> f64 {
+    0.5 * 0.3 * (R_EARTH / R_SAT).powi(2)
+}
+fn exact(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-14, "{a} != {b}")
+}
+
+#[test]
+fn earthshine_closed_form_cases() {
+    assert!((noon() - 0.128984).abs() < 1e-6);
+    let nadir = shine([-1., 0., 0.], 0.5, 10.);
+    assert_eq!((nadir.albedo, nadir.earth_radius), (0.3, R_EARTH));
+    // Sun behind a nadir sensor: earthshine only.
+    assert_eq!(nadir.noiseless_biasfree_measurement(NOON_SUN, id()), 0.);
+    exact(
+        nadir
+            .noiseless_biasfree_measurement_at(NOON_SUN, id(), POSITION)
+            .unwrap(),
+        noon(),
+    );
+    exact(
+        nadir
+            .earthshine_measurement(NOON_SUN, id(), POSITION)
+            .unwrap(),
+        noon(),
+    );
+    // Zenith sensor: the direct term only.
+    exact(
+        shine([1., 0., 0.], 0.5, 10.)
+            .noiseless_biasfree_measurement_at(NOON_SUN, id(), POSITION)
+            .unwrap(),
+        0.5,
+    );
+    // Night side (r_hat . s_hat_earth = -0.1): no earthshine.
+    let y = 0.99_f64.sqrt();
+    let night = [-0.1 * R_SAT, y * R_SAT, 0.];
+    let night_sun = [AU + 0.1 * R_SAT, -y * R_SAT, 0.];
+    assert_eq!(
+        shine([0.1, -y, 0.], 0.5, 10.)
+            .earthshine_measurement(night_sun, id(), night)
+            .unwrap(),
+        0.
+    );
+    // 0.2.2's 45 deg case: both cosines 1/sqrt(2).
+    let h = 0.5_f64.sqrt();
+    exact(
+        shine([-1., 1., 0.], 1., 10.)
+            .earthshine_measurement([AU * h - R_SAT, AU * h, 0.], id(), POSITION)
+            .unwrap(),
+        0.3 * (R_EARTH / R_SAT).powi(2) * 0.5,
+    );
+    // Twice the radius: a quarter of the earthshine.
+    let far = nadir
+        .earthshine_measurement([AU - 2. * R_SAT, 0., 0.], id(), [2. * R_SAT, 0., 0.])
+        .unwrap();
+    assert!((noon() / far - 4.).abs() < 1e-12);
+    // Saturation clamps the sum.
+    assert_eq!(
+        shine([-1., 0., 0.], 0.5, 0.1).noiseless_biasfree_measurement_at(NOON_SUN, id(), POSITION),
+        Ok(0.1)
+    );
+}
+
+#[test]
+fn earthshine_jacobian_and_validation() {
+    // A small rotation about +z tilts nadir (-x) towards -/+y: the extra angle
+    // Jacobian is (0, 0, +/- noon / sqrt(2)) for a normal half-way to +y.
+    let h = 0.5_f64.sqrt();
+    let plain = sensor([-h, h, 0.], 0.5, 10., 1e-4, 0., PI / 2., id(), id());
+    let with = shine([-h, h, 0.], 0.5, 10.)
+        .jacobian_relative_angle_vector_at(NOON_SUN, id(), [0.; 3], POSITION)
+        .unwrap();
+    let base = plain.jacobian_relative_angle_vector(NOON_SUN, id(), [0.; 3]);
+    assert!((with[0] - base[0]).abs() < 1e-15 && (with[1] - base[1]).abs() < 1e-15);
+    exact((with[2] - base[2]).abs(), noon() * h);
+    // Facing away from the Earth: unchanged.
+    let away = shine([h, -h, 0.], 0.5, 10.);
+    let away_plain = sensor([h, -h, 0.], 0.5, 10., 1e-4, 0., PI / 2., id(), id());
+    assert_eq!(
+        away.jacobian_relative_quaternion_at(NOON_SUN, id(), id(), POSITION)
+            .unwrap(),
+        away_plain.jacobian_relative_quaternion(NOON_SUN, id(), id())
+    );
+    // Validation.
+    let base = sensor([1., 0., 0.], 1., 1., 0.1, 0., 1., id(), id());
+    assert!(base.clone().with_earthshine(-0.1, R_EARTH).is_err());
+    assert!(base.clone().with_earthshine(f64::NAN, R_EARTH).is_err());
+    assert!(base.clone().with_earthshine(0.3, 0.).is_err());
+    let mut s = base.with_earthshine(0.3, R_EARTH).unwrap();
+    assert!(s.set_earthshine(0.3, f64::INFINITY).is_err());
+    assert_eq!((s.albedo, s.earth_radius), (0.3, R_EARTH));
+    assert!(s
+        .earthshine_measurement([1., 0., 0.], id(), POSITION)
+        .is_err());
+    // Default: no earthshine, identical to the plain cosine law.
+    let d = sensor([-1., 0.2, 0.], 0.5, 10., 1e-4, 0., PI / 2., id(), id());
+    assert_eq!(d.albedo, 0.);
+    assert_eq!(
+        d.noiseless_biasfree_measurement_at(NOON_SUN, id(), POSITION),
+        Ok(d.noiseless_biasfree_measurement(NOON_SUN, id()))
+    );
+}

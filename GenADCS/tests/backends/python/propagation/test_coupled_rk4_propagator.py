@@ -102,3 +102,45 @@ def test_saturated_wheel_conserves_angular_momentum_and_allows_desaturation() ->
     assert dy_desat[13] < 0.0
     h_dot_desat = inertia @ dy_desat[4:7] + wheel_axis * dy_desat[13] + np.cross(omega, h_tot)
     np.testing.assert_allclose(h_dot_desat, np.zeros(3), atol=1e-14)
+
+
+def test_circular_orbit_and_spin_at_every_saved_sample() -> None:
+    environment = Environment()
+    radius = 7_000_000.0
+    n = np.sqrt(environment.planetary_body.gravitational_parameter / radius**3)
+    radial = np.array([1.0, 0.0, 0.0])
+    tangent = np.array([0.0, 0.8, 0.6])
+    spin = np.array([0.0, 0.0, 0.01])
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), spin),
+        OrbitalState.from_cartesian(radius * radial, n * radius * tangent, 2451545.0),
+    )
+    times, rows = CoupledRK4Propagator(2.0).integrate(
+        state,
+        Satellite(SatelliteGeometry(10.0, np.eye(3))),
+        environment,
+        DynamicsConfig(),
+        tf=600.0,
+        record_every=5,
+    )
+    t = np.arange(0.0, 601.0, 10.0)
+    np.testing.assert_array_equal(times, t)
+    assert rows.shape == (t.size, 13)
+    assert np.isfinite(rows).all()
+    c, s = np.cos(n * t)[:, None], np.sin(n * t)[:, None]
+    np.testing.assert_allclose(
+        rows[:, 7:10], radius * (c * radial + s * tangent), atol=1e-3, rtol=0
+    )
+    np.testing.assert_allclose(
+        rows[:, 10:13], n * radius * (-s * radial + c * tangent), atol=1e-6, rtol=0
+    )
+    np.testing.assert_allclose(
+        rows[:, 4:7], np.tile(spin, (t.size, 1)), atol=1e-14, rtol=0
+    )
+    expected = np.zeros((t.size, 4))
+    expected[:, 0] = np.cos(0.005 * t)
+    expected[:, 3] = -np.sin(0.005 * t)
+    signs = np.where((rows[:, :4] * expected).sum(axis=1) < 0, -1, 1)
+    np.testing.assert_allclose(
+        rows[:, :4] * signs[:, None], expected, atol=1e-9, rtol=0
+    )

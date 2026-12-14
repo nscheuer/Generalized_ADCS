@@ -3,7 +3,15 @@
 /* -------------------------------------------------------------------- */
 
 /* This file is part of the NRLMSISE-00  C source code package - release
- * 20041227
+ * 20190709
+ *
+ * GenADCS lineage: the code is Dominik Brodowski's C release, upstream
+ * https://git.linta.de/~brodo/nrlmsise-00.git. The copy was taken at the
+ * content of release 20170830 (its header still said 20041227) and now also
+ * carries the one later fix, 20190709 "fix output at 32.5 km". Local changes:
+ * the header is included as nrlmsise00_core.h, the file-scope variable `dd`
+ * is named `lower_atmosphere_density`, `tz` in gtd7 is initialised, and the
+ * sources are clang-formatted. Nothing else differs from upstream.
  *
  * The NRLMSISE-00 model was developed by Mike Picone, Alan Hedin, and
  * Doug Drob. They also wrote a NRLMSISE-00 distribution package in

@@ -9,7 +9,7 @@ from numba import njit
 
 from ....helpers.math.time.conversions import calendar_to_jd
 from .._spherical_harmonics import schmidt_table
-from ..magnetic_field_model import MagneticFieldModel, magnetic_field_inertial_tesla
+from ..magnetic_field_model import MagneticFieldModel, _field_kernel
 
 _KERNEL_DIR = (
     Path(__file__).resolve().parents[5]
@@ -78,7 +78,7 @@ def wmm_field_inertial_tesla(
     dt = decimal_year(epoch_jd) - epoch
     if dt < 0.0 or dt >= 5.0:
         raise ValueError("WMM2025 is valid from 2025-01-01 through 2029-12-31")
-    return magnetic_field_inertial_tesla(
+    return _field_kernel(
         position_inertial_m, epoch_jd, g[0] + dt * g[1], h[0] + dt * h[1], 12
     )
 

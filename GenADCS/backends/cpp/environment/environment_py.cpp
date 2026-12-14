@@ -1,4 +1,5 @@
 #include "environment.hpp"
+#include "star_catalogue/star_catalogue_py.hpp"
 
 #include <memory>
 #include <pybind11/pybind11.h>
@@ -6,19 +7,36 @@
 namespace py = pybind11;
 namespace env = omni::environment;
 
+namespace {
+std::shared_ptr<const env::StarCatalogue> catalogue(const py::object &value) {
+  return value.is_none() ? nullptr : env::python::star_catalogue_from_python(value);
+}
+} // namespace
+
 void bind_environment(py::module_ &module) {
   py::class_<env::Environment>(module, "Environment")
-      .def(py::init<std::shared_ptr<env::PlanetaryBody>,
-                    std::shared_ptr<env::AtmosphericModel>,
-                    std::shared_ptr<env::MagneticFieldModel>,
-                    std::shared_ptr<env::JGravityModel>,
-                    std::shared_ptr<env::DE421>>(),
+      .def(py::init([](std::shared_ptr<env::PlanetaryBody> body,
+                       std::shared_ptr<env::AtmosphericModel> atmosphere,
+                       std::shared_ptr<env::MagneticFieldModel> magnetic,
+                       std::shared_ptr<env::JGravityModel> gravity,
+                       std::shared_ptr<env::DE421> ephemeris,
+                       const py::object &stars) {
+             return env::Environment(body, atmosphere, magnetic, gravity,
+                                     ephemeris, catalogue(stars));
+           }),
            py::arg("planetary_body") = nullptr, py::arg("atmosphere") = nullptr,
            py::arg("magnetic_field") = nullptr, py::arg("j_gravity") = nullptr,
-           py::arg("ephemeris") = nullptr)
+           py::arg("ephemeris") = nullptr, py::arg("star_catalogue") = py::none())
       .def_readwrite("planetary_body", &env::Environment::planetary_body)
       .def_readwrite("atmosphere", &env::Environment::atmosphere)
       .def_readwrite("magnetic_field", &env::Environment::magnetic_field)
+      .def_property("star_catalogue",
+                    [](const env::Environment &e) {
+                      return env::python::star_catalogue_to_python(e.star_catalogue);
+                    },
+                    [](env::Environment &e, const py::object &value) {
+                      e.star_catalogue = catalogue(value);
+                    })
       .def_readwrite(
           "j_gravity", &env::Environment::j_gravity,
           "Zonal coefficients (J2 to J6) for a ZonalForceModel. Setting it has "

@@ -5,6 +5,7 @@
 #include "gravity/j_gravity_model.hpp"
 #include "native_models.hpp"
 #include "planetary_body/planetary_body.hpp"
+#include "star_catalogue/star_catalogue.hpp"
 
 #include <memory>
 
@@ -19,13 +20,15 @@ struct Environment {
               std::shared_ptr<AtmosphericModel> atmosphere,
               std::shared_ptr<MagneticFieldModel> magnetic_field,
               std::shared_ptr<JGravityModel> j_gravity,
-              std::shared_ptr<DE421> ephemeris);
+              std::shared_ptr<DE421> ephemeris,
+              std::shared_ptr<const StarCatalogue> star_catalogue = nullptr);
 
   std::shared_ptr<PlanetaryBody> planetary_body;
   std::shared_ptr<AtmosphericModel> atmosphere;
   std::shared_ptr<MagneticFieldModel> magnetic_field;
   std::shared_ptr<JGravityModel> j_gravity;
   std::shared_ptr<DE421> ephemeris;
+  std::shared_ptr<const StarCatalogue> star_catalogue;
 };
 
 } // namespace omni::environment

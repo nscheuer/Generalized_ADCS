@@ -10,8 +10,10 @@ dependencies = [
  "adcs-omni-rust-ephemeris",
  "adcs-omni-rust-frames",
  "adcs-omni-rust-gravity",
+ "adcs-omni-rust-magnetic-field",
  "adcs-omni-rust-math",
  "adcs-omni-rust-random",
+ "adcs-omni-rust-star-catalogue",
  "nalgebra",
  "numpy",
  "pyo3",
@@ -49,10 +51,13 @@ dependencies = [
  "adcs-omni-rust-atmosphere",
  "adcs-omni-rust-bias",
  "adcs-omni-rust-ephemeris",
+ "adcs-omni-rust-frames",
  "adcs-omni-rust-gravity",
  "adcs-omni-rust-magnetic-field",
+ "adcs-omni-rust-math",
  "adcs-omni-rust-obc-subsystem",
  "adcs-omni-rust-random",
+ "adcs-omni-rust-star-catalogue",
  "numpy",
  "pyo3",
 ]
@@ -171,10 +176,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "adcs-omni-rust-star-catalogue"
+version = "0.1.0"
+dependencies = [
+ "numpy",
+ "pyo3",
+]
+
+[[package]]
 name = "adcs-omni-rust-state"
 version = "0.1.0"
 dependencies = [
  "adcs-omni-rust-ephemeris",
+ "adcs-omni-rust-frames",
  "adcs-omni-rust-math",
  "pyo3",
 ]

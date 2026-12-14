@@ -21,7 +21,7 @@ $$
 
 The density $\rho$ comes from `environment.atmosphere`. The compiled propagators in all three backends accept two models:
 
-- `NRLMSISE00()`: the NRLMSISE-00 empirical model at the geodetic altitude, with F10.7 = F10.7A = 150 sfu and Ap = 4 unless it is given indices or a `SpaceWeather` record (next section).
+- `NRLMSISE00()`: the NRLMSISE-00 empirical model at the geodetic altitude, with F10.7 = F10.7A = 150 sfu and Ap = 4.
 - `SMADAtmosphere()`: the tabulated profile from *Space Mission Analysis and Design* (Wertz and Larson, 3rd ed.), restored from GenADCS 0.2.2. It ignores the epoch.
 
 For `SMADAtmosphere` the altitude is spherical, $h = \|\mathbf{r}_i\| - 6378.1363\ \text{km}$. With table nodes $(h_j, \rho_j)$, $j = 0 \dots n-1$:
@@ -44,9 +44,11 @@ env = Environment(atmosphere=SMADAtmosphere())
 rho = env.atmosphere.interpolate(400.0)  # 3.29e-12 kg/m^3
 ```
 
-## NRLMSISE-00 space weather
 
-`NRLMSISE00` (Picone et al., 2002) needs three indices: the previous
+## Atmospheric density and space weather
+
+The density $\rho$ comes from `environment.atmosphere`, an `NRLMSISE00`
+model (Picone et al., 2002). NRLMSISE-00 needs three indices: the previous
 day's 10.7 cm solar flux F10.7, its centred 81-day mean F10.7A, and the daily
 geomagnetic Ap. With no arguments the model uses F10.7 = F10.7A = 150 sfu and
 Ap = 4, the NRLMSISE-00 reference case. To use the recorded indices for the

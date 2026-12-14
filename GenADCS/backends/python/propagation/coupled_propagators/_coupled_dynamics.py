@@ -21,7 +21,6 @@ from GenADCS.backends.python.dynamics.residual_dipole_model.static import (
     static_residual_dipole_torque,
 )
 from GenADCS.backends.python.dynamics.srp_model.projected_area import (
-    SUN_RADIUS_M,
     projected_area_srp_force,
     projected_area_srp_torque,
 )
@@ -48,6 +47,7 @@ from GenADCS.backends.python.environment.atmosphere.space_weather import (
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_MOON,
     BODY_SUN,
+    SUN_RADIUS_M,
     eclipse_state,
     ephemeris_position,
 )
@@ -122,15 +122,15 @@ class _Runtime(NamedTuple):
     drag_coefficients: np.ndarray
     optical_coefficients: np.ndarray
     dipole: np.ndarray
-    atmosphere_kind: int
-    atmosphere_altitude_km: np.ndarray
-    atmosphere_log_density: np.ndarray
     sw_start_jd: float
     sw_f107: np.ndarray
     sw_f107a: np.ndarray
     sw_ap: np.ndarray
     sw_pinned: np.ndarray
     sw_fallback: np.ndarray
+    atmosphere_kind: int
+    atmosphere_altitude_km: np.ndarray
+    atmosphere_log_density: np.ndarray
     ephemeris_segments: np.ndarray
     ephemeris_times: np.ndarray
     ephemeris_data: np.ndarray
@@ -166,7 +166,7 @@ class _Runtime(NamedTuple):
     body_fixed_force: bool
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def refresh_body_disturbances(p: _Runtime, seed: int, tick: int) -> None:
     """Draw the constant-torque and body-fixed force noise for plant step ``tick``.
 
@@ -191,7 +191,7 @@ def refresh_body_disturbances(p: _Runtime, seed: int, tick: int) -> None:
     p.disturbance_force_b[:] = force
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _environment_conditions(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, p: _Runtime
 ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
@@ -268,7 +268,7 @@ def _environment_conditions(
     return density, relative_velocity, sun, moon, illumination, field
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _force_acceleration(
     position: np.ndarray,
     q: np.ndarray,
@@ -315,7 +315,7 @@ def _force_acceleration(
     return acceleration + force / p.mass
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _body_torque(
     position: np.ndarray,
     q: np.ndarray,
@@ -379,7 +379,7 @@ def _body_torque(
     return torque
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _internal_derivative(
     dy: np.ndarray,
     y: np.ndarray,
@@ -403,7 +403,7 @@ def _internal_derivative(
         )
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     """Keep wheel momentum states within their ADCS-defined limits.
 
@@ -422,7 +422,7 @@ def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     y[4:7] += p.inverse_inertia @ clipped
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _wheel_derivative(
     dy: np.ndarray,
     y: np.ndarray,
@@ -502,7 +502,7 @@ def _wheel_derivative(
         )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))
@@ -854,7 +854,8 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         )
     zonals = np.zeros(5)
     if zonal_model is not None:
-        zonals[:] = zonal_model.zonal_coefficients
+        # Written for the runtime's one radius (the body's); see the model.
+        zonals[:] = zonal_model.coefficients_for_radius(radius)
     magnetic = environment.magnetic_field
     magnetic_kind = (
         1
@@ -967,15 +968,15 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         np.ascontiguousarray(coefficients[:, 0]),
         np.ascontiguousarray(coefficients[:, 1:4]),
         np.ascontiguousarray(dipole),
-        atmosphere_kind,
-        atmosphere_altitude_km,
-        atmosphere_log_density,
         space_weather["sw_start_jd"],
         space_weather["sw_f107"],
         space_weather["sw_f107a"],
         space_weather["sw_ap"],
         space_weather["sw_pinned"],
         space_weather["sw_fallback"],
+        atmosphere_kind,
+        atmosphere_altitude_km,
+        atmosphere_log_density,
         ephemeris_segments,
         ephemeris_times,
         ephemeris_data,

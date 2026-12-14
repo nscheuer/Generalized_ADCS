@@ -18,15 +18,15 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -34,6 +34,7 @@ from GenADCS import (
     SatelliteGeometry,
     State,
     simulate,
+    simulate_constellation,
 )
 from GenADCS.backends.python.hardware import (
     ADCSMode,
@@ -51,6 +52,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     GNSS,
+    FineEarthSensor,
     Gyroscope,
     Magnetometer,
 )
@@ -232,3 +234,99 @@ def test_controller_goal_uses_the_estimated_orbit(backend: str) -> None:
         np.arccos(np.clip(np.dot(reading, true_position) / np.linalg.norm(reading) / np.linalg.norm(true_position), -1, 1))
     )
     assert angle > 0.1
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
+@pytest.mark.parametrize("mixed", [False, True], ids=["both", "one"])
+def test_constellation_orbit_fields_follow_each_receiver(backend: str, mixed: bool) -> None:
+    """Per-estimator requests stay local. Explicit fields apply to every member."""
+    members = []
+    for i, every in enumerate((2, 3)):
+        estimator = None if mixed and i else OrbitGNSS(record=("estimated_position",))
+        adcs = ADCSSubsystem(
+            N=every,
+            sensors=[GNSS(GNSS_NOISE, np.zeros(6))],
+            orbit_estimator=estimator,
+        )
+        members.append(Satellite(SatelliteGeometry(10.0, np.eye(3), []), adcs))
+    result = simulate_constellation(
+        members,
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        [_state(), _state()],
+        CoupledSolver(CoupledRK4Propagator(dt=0.25), tf=1.625, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1,
+            gnss_reading=True,
+            estimated_velocity=not mixed,
+            estimated_orbit_covariance=not mixed,
+        ),
+        seed=7,
+    )
+    for i, every in enumerate((2, 3)):
+        member = result.satellites[f"sat_{i:03d}"]
+        np.testing.assert_array_equal(member.times_s, np.arange(7) * 0.25)
+        fields = member.fields
+        if mixed and i:
+            assert not set(ALL_FIELDS).intersection(fields)
+            continue
+        reading = fields["gnss_reading"]
+        ticks = np.arange(7) % every == 0
+        assert np.isfinite(reading[ticks]).all()
+        assert np.isnan(reading[~ticks]).all()
+        np.testing.assert_array_equal(fields["estimated_position"], reading[:, :3])
+        if not mixed:
+            np.testing.assert_array_equal(fields["estimated_velocity"], reading[:, 3:])
+            covariance = fields["estimated_orbit_covariance"]
+            assert np.isnan(covariance[~ticks]).all()
+            np.testing.assert_allclose(
+                covariance[ticks], np.tile(GNSS_NOISE.ravel(), (ticks.sum(), 1))
+            )
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=IDS)
+@pytest.mark.parametrize("use_estimated", [True, False])
+@pytest.mark.parametrize("constellation", [False, True], ids=["single", "constellation"])
+def test_expected_earth_reading_uses_the_selected_orbit(
+    backend: str, use_estimated: bool, constellation: bool
+) -> None:
+    # Earth is 0.020 rad off boresight, outside the 0.010 rad field of view.
+    # A GNSS bias puts the estimated Earth direction on boresight instead.
+    adcs = ADCSSubsystem(
+        N=2,
+        sensors=[
+            GNSS(GNSS_NOISE, np.array([-140_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])),
+            FineEarthSensor(
+                np.zeros(3), IDENTITY, IDENTITY, 1e-6 * np.eye(2), np.zeros(2), np.full(2, 0.01)
+            ),
+        ],
+        estimator=AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-8, 0.0),
+        orbit_estimator=OrbitGNSS(record=("estimated_orbit_covariance",)),
+        use_estimated_orbit=use_estimated,
+    )
+    state = State(
+        AttitudeState(IDENTITY, np.zeros(3)),
+        OrbitalState.from_cartesian((140_000.0, 0.0, -7e6), (0.0, 7_500.0, 0.0), JD0),
+    )
+    run = simulate_constellation if constellation else simulate
+    result = run(
+        Satellite(SatelliteGeometry(10.0, np.eye(3), []), adcs),
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        [state, state] if constellation else state,
+        CoupledSolver(CoupledRK4Propagator(0.25), tf=1.125, progress=False),
+        backend=backend,
+        seed=7,
+        resultsformat=ResultsFormat(expected_reading_missing=True),
+    )
+    assert len(result.satellites) == (2 if constellation else 1)
+    for satellite in result.satellites.values():
+        fields = satellite.fields
+        missing = fields["expected_reading_missing"]
+        covariance = fields["estimated_orbit_covariance"]
+        expected = [1, 2, 3] if use_estimated else [0, 0, 0]
+        np.testing.assert_allclose(covariance[::2], np.tile(GNSS_NOISE.ravel(), (3, 1)))
+        assert np.isnan(covariance[1::2]).all()
+        np.testing.assert_array_equal(missing[::2, 0], expected)
+        assert np.isnan(missing[1::2]).all()

@@ -150,7 +150,10 @@ def _prepare(satellite, environment, dynamics):
     dt=next((m for m in torques if type(m).__name__ in _DRAG_TORQUE_NAMES),None)
     if (df is not None or dt is not None) and environment.atmosphere is None:
         raise ValueError("drag requires environment.atmosphere")
-    atmosphere_fields=_atmosphere_fields(environment.atmosphere,df is not None or dt is not None)
+    atmosphere_fields=_atmosphere_fields(
+        environment.atmosphere,
+        any(type(m).__name__ in _DRAG_FORCE_NAMES + _DRAG_TORQUE_NAMES for m in forces+torques),
+    )
     if any(type(m).__name__ in ("ProjectedAreaSRPForceModel","ProjectedAreaSRPTorqueModel","LunisolarForceModel") for m in forces+torques) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
     if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
@@ -196,16 +199,16 @@ def _prepare(satellite, environment, dynamics):
         **disturbances,
         disturbance_seed=0,
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
-        zonals=np.ascontiguousarray(zm.zonal_coefficients if zm else np.zeros(5)),
+        zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
         normals=normals,arms=arms,areas=areas,
         drag_coefficients=np.ascontiguousarray(coefficients[:,0]),
         optical_coefficients=np.ascontiguousarray(coefficients[:,1:4]),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
-        **atmosphere_fields,
-        **space_weather_runtime(environment.atmosphere),
         drag_force=df is not None,
         drag_torque=dt is not None,
         **_sentman_fields(df,dt),
+        **atmosphere_fields,
+        **space_weather_runtime(environment.atmosphere),
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),

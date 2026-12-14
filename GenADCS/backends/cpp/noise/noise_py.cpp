@@ -5,11 +5,39 @@
 namespace py = pybind11;
 PYBIND11_MODULE(_noise, m) {
   using omni::noise::Noise;
+  // Scalars and sequences become 1-D vectors; Noise broadcasts size 1.
+  const auto vector = [](const py::object &value) {
+    return py::module_::import("numpy")
+        .attr("atleast_1d")(
+            py::module_::import("numpy").attr("asarray")(value, "float64"))
+        .attr("ravel")()
+        .cast<Eigen::VectorXd>();
+  };
   py::class_<Noise>(m, "Noise")
-      .def(py::init<std::optional<Eigen::MatrixXd>>(),
-           py::arg("covariance") = py::none())
+      .def(py::init([vector](std::optional<Eigen::MatrixXd> covariance,
+                             py::object mean, py::object bounds) {
+             std::optional<Eigen::VectorXd> mean_value;
+             if (!mean.is_none()) {
+               mean_value = vector(mean);
+             }
+             std::optional<Noise::Bounds> bounds_value;
+             if (!bounds.is_none()) {
+               const py::sequence pair = bounds.cast<py::sequence>();
+               if (pair.size() != 2) {
+                 throw std::invalid_argument(
+                     "bounds must be a (lower, upper) pair");
+               }
+               bounds_value = Noise::Bounds(vector(pair[0]), vector(pair[1]));
+             }
+             return Noise(std::move(covariance), std::move(mean_value),
+                          std::move(bounds_value));
+           }),
+           py::arg("covariance") = py::none(), py::arg("mean") = py::none(),
+           py::arg("bounds") = py::none())
       .def_readonly("covariance", &Noise::covariance)
       .def_readonly("cholesky_factor", &Noise::cholesky_factor)
+      .def_readonly("mean", &Noise::mean)
+      .def_readonly("bounds", &Noise::bounds)
       .def_readwrite("seed", &Noise::seed)
       .def(
           "apply",
@@ -27,7 +55,8 @@ PYBIND11_MODULE(_noise, m) {
             }
             Eigen::VectorXd z = rng.attr("standard_normal")(value.size())
                                     .cast<Eigen::VectorXd>();
-            return Eigen::VectorXd(value + *self.cholesky_factor * z);
+            return Eigen::VectorXd(value +
+                                   self.shape(*self.cholesky_factor * z));
           },
           py::arg("value"), py::arg("dt"), py::arg("rng") = py::none());
 }
