@@ -12,7 +12,8 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 // Earth rotation rate relative to inertial space, as in the atmosphere model.
-constexpr double kEarthRotationRateRadPerS = 7.2921150e-5;
+constexpr double kEarthRotationRateRadPerS =
+    omni::frames::kEarthRotationRateRadPerS;
 constexpr double kWgs84SemiMajorM = 6378137.0;
 constexpr double kWgs84SemiMinorM =
     kWgs84SemiMajorM * (1.0 - 1.0 / 298.257223563);

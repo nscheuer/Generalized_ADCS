@@ -2,6 +2,10 @@ import numpy as np
 from numba import njit
 from numpy.typing import NDArray
 
+from GenADCS.backends.python.helpers.math.frames.conversions import (
+    EARTH_ROTATION_RATE_RAD_S,
+)
+
 
 @njit(cache=True, nogil=True)
 def atmospheric_density(
@@ -44,7 +48,7 @@ def co_rotating_atmosphere_velocity(
 
     """
     if angular_velocity_inertial_rad_s is None:
-        omega = np.array((0.0, 0.0, 7.2921150e-5))
+        omega = np.array((0.0, 0.0, EARTH_ROTATION_RATE_RAD_S))
     else:
         omega = angular_velocity_inertial_rad_s
     return np.cross(omega, position_inertial_m)

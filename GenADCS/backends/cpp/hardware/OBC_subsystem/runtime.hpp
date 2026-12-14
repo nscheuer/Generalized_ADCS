@@ -1,6 +1,7 @@
 #ifndef ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 #define ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 
+#include "helpers/math/frames/conversions.hpp"
 #include "obc_subsystem.hpp"
 
 #include <Eigen/Core>
@@ -19,7 +20,7 @@ inline constexpr int FDIR_ANGULAR_RATE = 1;
 inline constexpr int FDIR_WHEEL_SAT = 2;
 inline constexpr int FDIR_ACE = 3;
 inline constexpr int FDIR_COV = 4;
-inline constexpr double OMEGA_EARTH = 7.2921159e-5;
+inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
 inline constexpr double R_EARTH_M = 6378137.0;
 inline constexpr std::size_t OBC_WORK_BASE = 6;
 

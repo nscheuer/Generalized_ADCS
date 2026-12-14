@@ -322,6 +322,13 @@ fn test_obc_fdir_triggered_unknown_monitor_raises() {
     assert!(prepare_obc(Some(&obc), &BTreeMap::new(), None, &[], &[], &[], &[]).is_err());
 }
 
+#[test]
+fn earth_rotation_rate_is_the_nominal_value() {
+    // WGS 84 / GRS80 defining value (NIMA TR8350.2 Table 3.1), one constant
+    // for the OBC conditions and the FMC goal.
+    assert_eq!(frames_native::EARTH_ROTATION_RATE_RAD_S, 7.292115e-5);
+    assert_eq!(crate::runtime::OMEGA_EARTH, 7.292115e-5);
+}
 fn empty_mode(name: &str) -> Mode {
     Mode::new(
         name.to_string(),

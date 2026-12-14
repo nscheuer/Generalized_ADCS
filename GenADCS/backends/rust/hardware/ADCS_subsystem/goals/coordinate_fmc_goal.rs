@@ -10,7 +10,7 @@ use super::goal::{
 use super::kepler::keplerian_step_native;
 
 /// Earth rotation rate relative to inertial space, as in the atmosphere model.
-const EARTH_RATE: f64 = 7.2921150e-5;
+const EARTH_RATE: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
 const WGS84_SEMI_MAJOR_M: f64 = 6378137.0;
 const WGS84_SEMI_MINOR_M: f64 = WGS84_SEMI_MAJOR_M * (1.0 - 1.0 / 298.257223563);
 /// Limb margin: the spacecraft is at least 1 degree above the horizon as seen

@@ -132,6 +132,10 @@ Environment models
      - ``CHAOS8``
      - C\. Kloss, C. C. Finlay, N. Olsen, L. Tøffner-Clausen, N. Gillet and A. Grayver, "The CHAOS-8 geomagnetic field model," *Earth, Planets and Space*, 78, 21 (2026). Coefficient data: CHAOS-8.7 (CC BY 4.0).
      - `CHAOS-8 paper, doi:10.1186/s40623-025-02352-0 <https://doi.org/10.1186/s40623-025-02352-0>`__; `CHAOS-8.7 data, doi:10.5281/zenodo.22959079 <https://doi.org/10.5281/zenodo.22959079>`__
+   * - Earth rotation rate
+     - ``EARTH_ROTATION_RATE_RAD_S``
+     - National Imagery and Mapping Agency, *Department of Defense World Geodetic System 1984: Its Definition and Relationships with Local Geodetic Systems*, NIMA TR8350.2, 3rd ed., Amendment 1 (2000), eq. 3-6 and Table 3.1: :math:`\omega = 7.292115 \times 10^{-5}` rad/s. The same value is in G. Petit and B. Luzum (eds.), *IERS Conventions (2010)*, IERS Technical Note 36, Table 1.2 (GRS80).
+     - `IERS Conventions (2010), Chapter 1 <https://iers-conventions.obspm.fr/content/chapter1/icc1.pdf>`__
    * - NRLMSISE-00 neutral atmosphere
      - ``NRLMSISE00``
      - J\. M. Picone, A. E. Hedin, D. P. Drob, and A. C. Aikin, "NRLMSISE-00 empirical model of the atmosphere: Statistical comparisons and scientific issues," *J. Geophys. Res.*, 107(A12), 1468 (2002). Developed at the U.S. Naval Research Laboratory (NRL). Implementations: the C++ backend compiles D. Brodowski's C translation of the NRL Fortran code (NRLMSISE-00 C source code package, release 20041227); the Python backend is adapted from the Python transcription of that C code in N. Donatelli's port of the NRL Tracker Component Library; the Rust backend uses the ``nrlmsise00`` crate.

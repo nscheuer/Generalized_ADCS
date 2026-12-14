@@ -17,7 +17,7 @@ pub const FDIR_ANGULAR_RATE: i64 = 1;
 pub const FDIR_WHEEL_SAT: i64 = 2;
 pub const FDIR_ACE: i64 = 3;
 pub const FDIR_COV: i64 = 4;
-pub const OMEGA_EARTH: f64 = 7.2921159e-5;
+pub const OMEGA_EARTH: f64 = frames_native::EARTH_ROTATION_RATE_RAD_S;
 pub const R_EARTH_M: f64 = 6378137.0;
 pub const OBC_WORK_BASE: usize = 6;
 
