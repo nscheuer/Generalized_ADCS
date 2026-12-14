@@ -22,17 +22,18 @@ from typing import Any
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -50,7 +51,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Gyroscope,
+    Magnetometer,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
     multiply,
@@ -92,12 +96,15 @@ def _estimator(cls: Any, p_att: float, p_rate: float) -> Any:
 
 def _run(cls: Any, backend: str, sensors: list[Any], truth_q: np.ndarray,
          truth_w: np.ndarray, p_att: float, p_rate: float, tf: float = 1.0,
-         *, estimate_bias: bool = False, diagnostics: bool = False) -> dict[str, Any]:
-    if estimate_bias:
-        covariance = np.diag([p_att] * 3 + [p_rate] * 3 + [4e-14] * 3)
-        estimator = cls(IDENTITY, np.zeros(3), covariance, 0.0, initial_sensor_bias=np.zeros(3))
-    else:
-        estimator = _estimator(cls, p_att, p_rate)
+         *, diagnostics: bool = False) -> dict[str, Any]:
+    estimator = _estimator(cls, p_att, p_rate)
+    return _simulate(estimator, backend, sensors, truth_q, truth_w, tf, diagnostics=diagnostics)
+
+
+def _simulate(
+    estimator: Any, backend: str, sensors: list[Any], truth_q: np.ndarray, truth_w: np.ndarray,
+    tf: float = 1.0, *, estimate_bias: bool = False, diagnostics: bool = False,
+) -> dict[str, Any]:
     satellite = Satellite(
         SatelliteGeometry(10.0, np.diag([0.1, 0.1, 0.1]), []),
         ADCSSubsystem(sensors=sensors, estimator=estimator, N=1),
@@ -120,6 +127,7 @@ def _run(cls: Any, backend: str, sensors: list[Any], truth_q: np.ndarray,
             gyroscope_reading=True,
             magnetometer_reading=True,
             estimated_sensor_biases=estimate_bias,
+            estimated_covariance=estimate_bias,
             normalized_innovation_squared=diagnostics,
         ),
         seed=7,
@@ -221,16 +229,75 @@ def test_fitted_magnetometer_bias_keeps_radial_information(backend: str) -> None
     sensor = Magnetometer(
         np.zeros(3), IDENTITY, IDENTITY, 1.0, 4e-14 * np.eye(3), 2e-6 * u, estimate_bias=True
     )
-    fields = _run(
-        AugmentedAttitudeMEKF, backend, [sensor], IDENTITY, np.zeros(3), 1e-4, 1e-6,
-        estimate_bias=True,
-    )
+    prior = np.diag([1e-4] * 3 + [1e-6] * 3 + [4e-14] * 3)
+    estimator = AugmentedAttitudeMEKF(IDENTITY, np.zeros(3), prior, 0.0, initial_sensor_bias=np.zeros(3))
+    fields = _simulate(estimator, backend, [sensor], IDENTITY, np.zeros(3), estimate_bias=True)
     # Radial attitude sensitivity vanishes. The bias prior and sensor have
     # identical isotropic variance, so the radial scalar gain must be 1/2.
     residual = fields["magnetometer_reading"][0] - field
     estimate = fields["estimated_sensor_biases"][0]
     assert abs(u @ residual) > 1e-7
     np.testing.assert_allclose(u @ estimate, 0.5 * (u @ residual), rtol=1e-8)
+
+
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+@pytest.mark.parametrize(
+    "cls", (AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
+    ids=("mekf", "ukf", "srukf"),
+)
+def test_magnetic_bias_uncertainty_enters_the_joint_update(backend: str, cls: Any) -> None:
+    """Condition all nine states once, including the prior attitude and rate correlations with bias."""
+    std = np.array([0.018, 0.013, 0.012, 0.002, 0.001, 0.001, 7e-7, 9e-7, 1e-6])
+    corr = np.eye(9)
+    corr[0, 7] = corr[7, 0] = 0.35
+    corr[4, 7] = corr[7, 4] = -0.24
+    corr[1, 6] = corr[6, 1] = -0.4
+    corr[2, 8] = corr[8, 2] = 0.3
+    prior = corr * np.outer(std, std)
+    noise = 4e-14 * np.array([[0.7, 0.2, 0.0], [0.2, 1.0, -0.4], [0.0, -0.4, 1.9]])
+    bias = 1e-6 * np.array([0.25, -0.75, 0.5])
+    sensor = Magnetometer(
+        np.zeros(3), IDENTITY, IDENTITY, 1.0, noise,
+        1e-6 * np.array([1.0, -2.0, 1.0]), estimate_bias=True,
+    )
+    linear = cls is AugmentedAttitudeMEKF
+    tuning = {} if linear else {"kappa": 0.0}
+    estimator = cls(IDENTITY, np.zeros(3), prior.copy(), 0.0, initial_sensor_bias=bias, **tuning)
+    fields = _simulate(estimator, backend, [sensor], IDENTITY, np.zeros(3), estimate_bias=True)
+    field = IGRF14().field(np.array([6_878_137.0, 0.0, 0.0]), 2_461_000.5)
+    if linear:
+        h = np.hstack((-_skew(field), np.zeros((3, 3)), np.eye(3)))
+        mean = field + bias
+        cross = prior @ h.T
+        innovation = h @ cross + noise
+    else:
+        # n=9, alpha=1, beta=2, kappa=0. The centre has mean weight 0 and covariance weight 2.
+        offsets = 3.0 * np.linalg.cholesky(prior).T
+        dx = np.vstack((offsets, -offsets))
+        predicted = Rotation.from_rotvec(dx[:, :3]).apply(field) + bias + dx[:, 6:]
+        mean = predicted.mean(axis=0)
+        dz = predicted - mean
+        centre = field + bias - mean
+        cross = dx.T @ dz / 18.0
+        innovation = dz.T @ dz / 18.0 + 2.0 * np.outer(centre, centre) + noise
+
+    gain = np.linalg.solve(innovation, cross.T).T
+    expected = gain @ (fields["magnetometer_reading"][0] - mean)
+    actual = np.concatenate((
+        Rotation.from_quat(np.roll(fields["estimated_attitude"][0], -1)).as_rotvec(),
+        fields["estimated_rate"][0], fields["estimated_sensor_biases"][0] - bias,
+    ))
+    np.testing.assert_allclose(actual / std, expected / std, rtol=0.0, atol=1e-8)
+    # The attitude reset preserves the rotation component along the
+    # correction and its correlations with rate and bias.
+    posterior = prior - gain @ cross.T
+    recorded = fields["estimated_covariance"][0].reshape(9, 9)
+    keep = np.zeros((7, 9))
+    keep[0, :3] = expected[:3] / np.linalg.norm(expected[:3])
+    keep[1:, 3:] = np.eye(6)
+    scale = np.sqrt(np.diag(keep @ prior @ keep.T))
+    error = keep @ (recorded - posterior) @ keep.T
+    np.testing.assert_allclose(error / np.outer(scale, scale), 0.0, rtol=0.0, atol=1e-8)
 
 
 @pytest.mark.parametrize(
