@@ -33,8 +33,8 @@ fn runtime() -> Runtime {
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
-        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         space_weather: Default::default(),
+        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),
@@ -78,6 +78,8 @@ fn spec(kind: usize, offset: usize) -> SensorSpec {
         saturation: 100.0,
         sensitivity: 0.,
         std: 0.,
+        albedo: 0.,
+        earth_radius: 6_378_137.0,
     }
 }
 

@@ -43,8 +43,17 @@ pub fn native_density_with(
         doy, seconds, geo[2], geo[0], geo[1], f107, f107a, ap, history, effective,
     ))
 }
+/// Nominal mean angular velocity of the Earth, rad/s (WGS 84 and GRS80
+/// defining value). This crate does not depend on the frames crate, so it
+/// keeps its own copy of `frames_native::EARTH_ROTATION_RATE_RAD_S`; a
+/// conformance test holds the two equal.
+pub const EARTH_ROTATION_RATE_RAD_S: f64 = 7.292115e-5;
 pub fn native_corotation(position: [f64; 3]) -> [f64; 3] {
-    [-7.2921150e-5 * position[1], 7.2921150e-5 * position[0], 0.]
+    [
+        -EARTH_ROTATION_RATE_RAD_S * position[1],
+        EARTH_ROTATION_RATE_RAD_S * position[0],
+        0.,
+    ]
 }
 fn native_calendar(jd: f64) -> (i32, i32, i32, f64) {
     let zf = (jd + 0.5).floor();

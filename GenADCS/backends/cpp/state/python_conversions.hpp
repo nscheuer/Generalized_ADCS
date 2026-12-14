@@ -128,9 +128,12 @@ orbital(py::object position, py::object velocity, double jd,
 inline OrbitalState orbital_from_python(py::object state) {
   py::object elements = state.attr("_keplerian_elements");
   if (elements.is_none()) {
-    return orbital(state.attr("_position"), state.attr("_velocity"),
-                   state.attr("julian_date").cast<double>(),
-                   state.attr("ephemeris"));
+    auto orbit = orbital(state.attr("_position"), state.attr("_velocity"),
+                         state.attr("julian_date").cast<double>(),
+                         state.attr("ephemeris"));
+    orbit.sgp4_epoch = py::getattr(state, "_sgp4_epoch", py::none())
+                           .cast<std::optional<std::pair<double, double>>>();
+    return orbit;
   }
   return orbital(py::none(), py::none(),
                  state.attr("julian_date").cast<double>(),
@@ -178,10 +181,13 @@ inline py::object to_python(const OrbitalState &state) {
     args[7] = ephemeris_object(state.ephemeris);
     return python_states().attr("OrbitalState").attr("from_keplerian")(*args);
   }
-  return python_states().attr("OrbitalState")(
+  py::object orbit = python_states().attr("OrbitalState")(
       state.position ? py::object(to_array(*state.position)) : py::none(),
       state.velocity ? py::object(to_array(*state.velocity)) : py::none(),
       state.julian_date, ephemeris_object(state.ephemeris));
+  if (state.sgp4_epoch)
+    orbit.attr("_sgp4_epoch") = *state.sgp4_epoch;
+  return orbit;
 }
 
 inline py::object state_record(const State &state, py::object wheel_count) {

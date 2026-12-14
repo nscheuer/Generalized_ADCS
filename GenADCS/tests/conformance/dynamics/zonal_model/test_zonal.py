@@ -1,3 +1,5 @@
+from importlib import import_module
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -44,3 +46,40 @@ def test_zonal_force_rejects_body_centre_singularity(dynamics_api: Any) -> None:
             6_378_137.0,
             np.zeros(5),
         )
+
+
+@pytest.mark.parametrize("gravity_backend", ("python", "cpp", "rust"))
+def test_reference_radius_follows_coefficient_source_before_degree_selection(
+    dynamics_api: Any, gravity_backend: str
+) -> None:
+    gravity = import_module(f"GenADCS.backends.{gravity_backend}.environment.gravity")
+    geometry = SimpleNamespace(mass=1.0)
+    mu, body_radius, egm_radius = 3.986004415e14, 6_379_137.0, 6_378_136.3
+    body = SimpleNamespace(gravitational_parameter=mu, reference_radius=body_radius)
+    r, j2 = 7.0e6, 1.082626173852222e-3
+    position = np.array([r, 0.0, 0.0])
+    mixed = np.array([j2, -2.7e-6, 0.0, 0.0, 0.0])
+    defaults = gravity.JGravityModel().zonal_coefficients
+
+    for field, radius in (
+        (None, egm_radius),
+        (gravity.J2(), egm_radius),
+        (gravity.JGravityModel((2, 3)), egm_radius),
+        (gravity.JGravityModel((2, 3), defaults), body_radius),
+        (gravity.JGravityModel((2, 3), mixed), body_radius),
+        (gravity.JGravityModel((2,), mixed), body_radius),
+    ):
+        environment = SimpleNamespace(planetary_body=body, j_gravity=field)
+        # On the equator J3 has no x component. Selecting it must leave J2
+        # unchanged even if J2 is the only value matching the bundled field.
+        expected = -mu / r**2 * (1.0 + 1.5 * j2 * (radius / r) ** 2)
+        for degrees in ((2,), (2, 3)):
+            model = dynamics_api.ZonalForceModel(geometry, environment, degrees)
+            assert model.reference_radius == radius
+            force = model.evaluate(position)
+            assert force[0] == pytest.approx(expected, rel=0.0, abs=1e-13)
+            runtime_force = dynamics_api.zonal_gravity_force(
+                position, 1.0, 0.0, mu, body_radius,
+                model.coefficients_for_radius(body_radius),
+            )
+            np.testing.assert_allclose(runtime_force, force, rtol=1e-13, atol=1e-14)

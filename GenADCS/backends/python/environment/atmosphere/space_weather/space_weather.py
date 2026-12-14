@@ -45,7 +45,7 @@ SOLAR_RADIO_BURST_SFU = 400.0
 _COLUMNS = ("DATE", "AP_AVG", "F10.7_OBS", "F10.7_DATA_TYPE", "F10.7_OBS_CENTER81")
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def space_weather_indices(
     epoch_jd: float,
     start_jd: float,

@@ -6,9 +6,10 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config
-from GenADCS.backends.shared.simulationresult import SimulationResult
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
+from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
+    check_requested_fields,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
@@ -19,6 +20,7 @@ from GenADCS.backends.shared.validation import validate_simulation_config
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
+from .hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_RECORD_WIDTH
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
     expected_reading_width,
@@ -26,6 +28,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     sensor_ticks,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
+from .helpers.math.time._time_grid import GRID_RTOL
 from .helpers.random.philox import validate_seed
 from .propagation.attitude_propagators.rk4_attitude_propagator import (
     RK4AttitudePropagator,
@@ -33,6 +36,10 @@ from .propagation.attitude_propagators.rk4_attitude_propagator import (
 from .propagation.coupled_propagators.coupled_rk4_propagator import CoupledRK4Propagator
 from .propagation.orbital_propagators.keplerian_orbital_propagator import (
     KeplerianOrbitalPropagator,
+)
+from .propagation.orbital_propagators.sgp4_orbital_propagator import (
+    SGP4OrbitalPropagator,
+    bstar_from_dynamics,
 )
 from .propagation.uncoupled import simulate_uncoupled
 from GenADCS.backends.shared.split_solver import (
@@ -43,7 +50,27 @@ from .propagation.attitude_propagators.reference_attitude_propagator import Refe
 from .solver import CoupledSolver, Solver
 from .state import State
 
-__all__ = ["SimulationResult", "simulate"]
+__all__ = ["MonteCarloResult", "SimulationResult", "simulate"]
+
+
+def _record_orbit_estimates(
+    sensor_rows: dict[str, np.ndarray],
+    resultsformat: ResultsFormat,
+    estimates: np.ndarray,
+    ticks: np.ndarray,
+) -> None:
+    """Sample the trailing orbit-estimate columns on this member's sensor ticks."""
+    start = estimates.shape[1] - ORBIT_RECORD_WIDTH
+    valid = (ticks >= 0) & (ticks < estimates.shape[0])
+    for name, first, last in (
+        ("estimated_position", 0, 3),
+        ("estimated_velocity", 3, 6),
+        ("estimated_orbit_covariance", 6, ORBIT_RECORD_WIDTH),
+    ):
+        if getattr(resultsformat, name):
+            values = np.full((len(ticks), last - first), np.nan)
+            values[valid] = estimates[ticks[valid], start + first : start + last]
+            sensor_rows[name] = values
 
 
 def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
@@ -51,14 +78,14 @@ def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
 
     ``k = round(t / dt)`` is an integer, so the selection keeps its resolution
     on long runs. A row ends step ``k`` when its time is ``k * dt`` within the
-    relative ``1e-12`` that decides a ``tf`` remainder step, so only a final
+    same rounding tolerance used to split ``tf`` into steps, so only a final
     row off the step grid is left out.
     """
     if not math.isfinite(dt) or dt <= 0.0 or isinstance(every, bool) or every < 1:
         raise ValueError("dt must be positive and every a positive integer")
     times_s = np.asarray(times_s, dtype=np.float64)
     steps = np.rint(times_s / dt).astype(np.int64)
-    whole = np.abs(times_s - steps * dt) <= 1e-12 * np.maximum(1.0, np.abs(times_s))
+    whole = np.abs(times_s - steps * dt) <= GRID_RTOL * np.abs(times_s)
     return np.flatnonzero(whole & (steps % every == 0))
 
 
@@ -109,12 +136,16 @@ def simulate(
         assert isinstance(solver, Solver)
         if not (
             solver.orbital is not None
-            and isinstance(solver.orbital.propagator, KeplerianOrbitalPropagator)
+            and isinstance(
+                solver.orbital.propagator,
+                (KeplerianOrbitalPropagator, SGP4OrbitalPropagator),
+            )
             and solver.attitude is not None
             and isinstance(solver.attitude.propagator, (RK4AttitudePropagator, ReferenceAttitudePropagator))
         ):
             raise TypeError(
-                "separate simulation requires Keplerian and RK4 attitude propagators"
+                "separate simulation requires a Keplerian or SGP4 orbit propagator "
+                "and an RK4 or reference attitude propagator"
             )
         dt = solver.orbital.dt
         tf = solver.tf
@@ -128,6 +159,7 @@ def simulate(
         dt = solver.propagator.dt
         tf = solver.tf
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
     if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
@@ -141,7 +173,11 @@ def simulate(
         )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
-    seed = int(validate_seed(seed))
+    # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
+    # int64 specialization, while np.uint64 compiles a uint64 kernel.
+    seed = validate_seed(seed)
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, backend)
@@ -172,36 +208,14 @@ def simulate(
         and satellite.obc.state_machine is not None
     ):
         record_every = math.gcd(record_every, satellite.obc.N)
-    diagnostic_names = (
-        "estimated_attitude",
-        "estimated_rate",
-        "estimated_attitude_covariance",
-        "estimated_rate_covariance",
-        "measurement_innovation",
-        "measurement_innovation_covariance",
-        "normalized_innovation_squared",
-        "normalized_estimation_error_squared",
-        "measurement_residual",
-        "kalman_gain",
-        "estimated_covariance",
-        "expected_reading_missing",
-    )
-    estimator_flags = sum(
-        1 << i
-        for i, name in enumerate(diagnostic_names)
-        if getattr(resultsformat, name)
-    )
-    ctrl_log_flags = (
-        (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
-        | (2 if resultsformat.feedforward_torque else 0)
-        | (4 if resultsformat.feedforward_attitude else 0)
-        | (8 if resultsformat.feedforward_rate else 0)
-        | (16 if resultsformat.reference_torque else 0)
-        | (32 if resultsformat.commanded_wheel_torque else 0)
-        | (64 if resultsformat.commanded_magnetic_dipole else 0)
-    )
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
     if separate:
         assert tf is not None
+        sgp4_record = None
+        if isinstance(solver.orbital.propagator, SGP4OrbitalPropagator):
+            sgp4_record = solver.orbital.propagator.bind(
+                state.orbit, bstar_from_dynamics(satellite, dynamics)
+            )
         integration = simulate_uncoupled(
             state,
             satellite,
@@ -211,13 +225,14 @@ def simulate(
             tf,
             record_every,
             sensor_every,
-            int(seed),
+            seed,
             estimator_flags,
             progress=solver.progress,
             progress_chunk_steps=solver.progress_chunk_steps,
             reference_mode=solver.attitude.propagator.mode if isinstance(solver.attitude.propagator, ReferenceAttitudePropagator) else -1,
             ctrl_log_flags=ctrl_log_flags,
             ignore_thruster_force=ignore_force,
+            sgp4_record=sgp4_record,
         )
     else:
         integration = solver.propagator.integrate(
@@ -230,7 +245,7 @@ def simulate(
             progress_chunk_steps=solver.progress_chunk_steps,
             record_every=record_every,
             sensor_every=sensor_every,
-            seed=int(seed),
+            seed=seed,
             estimator_flags=estimator_flags,
             ctrl_log_flags=ctrl_log_flags,
         )
@@ -255,33 +270,27 @@ def simulate(
                     if 0 <= tick < source.shape[0]:
                         values[row] = source[tick, starts[kind] : starts[kind] + width]
             sensor_rows[name + suffix] = values
-    if satellite.adcs.estimator is not None:
-        from .hardware.ADCS_subsystem.estimator.attitude_estimator import (
-            AugmentedAttitudeMEKF,
-            AugmentedAttitudeSRUKF,
-            AugmentedAttitudeUKF,
-        )
+    _adcs_sm = satellite.adcs.state_machine
+    _mode_estimators = (
+        [m.estimator for m in _adcs_sm.modes if m.estimator is not None]
+        if _adcs_sm is not None
+        else []
+    )
+    if satellite.adcs.estimator is not None or _mode_estimators:
+        from .hardware.ADCS_subsystem.estimator.runtime import build_estimator_table
 
-        augmented_types = (
-            AugmentedAttitudeMEKF,
-            AugmentedAttitudeUKF,
-            AugmentedAttitudeSRUKF,
-        )
         estimates = integration[4]
-        is_augmented = isinstance(satellite.adcs.estimator, augmented_types)
-        if is_augmented:
-            _aug_s, _aug_p, aug_meta, _sbm, _ni = satellite.adcs.estimator.build_augmented_config(
-                satellite.adcs.sensors, satellite.geometry.inertia
-            )
-            n_aug = int(aug_meta[7])
-            cov_start = 96 + n_aug
-            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
-        else:
-            # The 7x7 EKF covariance does not fit before the diagnostics at
-            # column 43, so the propagators store it after them.
-            cov_start = 96 if satellite.adcs.estimator.covariance.size > 36 else 7
-            cov_stop = cov_start + satellite.adcs.estimator.covariance.size
-        expected_stop = estimates.shape[1] - (42 if orbit_estimator is not None else 0)
+        # One layout for every estimator of the run (subsystem and modes):
+        # the covariance columns fit the largest one, the augmented columns
+        # the shared augmented layout.
+        est_table, _ = build_estimator_table(satellite.adcs, satellite.geometry.inertia)
+        cov_start, cov_width = est_table.record_layout()
+        cov_stop = cov_start + cov_width
+        aug_meta = est_table.augmented_meta()
+        is_augmented = aug_meta is not None
+        expected_stop = estimates.shape[1] - (
+            ORBIT_RECORD_WIDTH if orbit_estimator is not None else 0
+        )
         slices_est = [
             ("estimated_attitude", 0, 4),
             ("estimated_rate", 4, 7),
@@ -323,24 +332,41 @@ def simulate(
                     values[row] = estimates[tick, start:stop]
             sensor_rows[name] = values
     if orbit_estimator is not None:
-        estimates = integration[4]
-        orbit_start = estimates.shape[1] - 42
-        for name, start, stop in (
-            ("estimated_position", orbit_start, orbit_start + 3),
-            ("estimated_velocity", orbit_start + 3, orbit_start + 6),
-            ("estimated_orbit_covariance", orbit_start + 6, orbit_start + 42),
-        ):
-            if not getattr(resultsformat, name, False):
-                continue
-            values = np.full((len(times_s), stop - start), np.nan)
-            for row, time in enumerate(times_s):
-                tick = round(time / (dt * sensor_every))
-                if (
-                    tick < estimates.shape[0]
-                    and abs(time - tick * dt * sensor_every) < 1e-9
-                ):
-                    values[row] = estimates[tick, start:stop]
-            sensor_rows[name] = values
+        _record_orbit_estimates(sensor_rows, resultsformat, integration[4], ticks)
+    elif satellite.adcs.estimator is None and not _mode_estimators:
+        # No estimator at all: record the requested estimate diagnostics as
+        # NaN at the standard (MEKF) widths, but only when a core estimate
+        # field is requested. This mirrors the C++ backend, whose sampler
+        # allocates the estimate columns only when one of the five core
+        # fields is present (otherwise the keys stay out of sensor_samples
+        # and record() raises "requires an estimator").
+        core_estimate_fields = (
+            "estimated_attitude",
+            "estimated_rate",
+            "estimated_covariance",
+            "estimated_attitude_covariance",
+            "estimated_rate_covariance",
+        )
+        if any(getattr(resultsformat, name, False) for name in core_estimate_fields):
+            for name, width in (
+                ("estimated_attitude", 4),
+                ("estimated_rate", 3),
+                ("estimated_covariance", 36),
+                ("estimated_attitude_covariance", 9),
+                ("estimated_rate_covariance", 9),
+                ("measurement_innovation", 3),
+                ("measurement_innovation_covariance", 9),
+                ("normalized_innovation_squared", 1),
+                ("normalized_estimation_error_squared", 1),
+                ("measurement_residual", 3),
+                ("kalman_gain", 18),
+            ):
+                if getattr(resultsformat, name, False):
+                    sensor_rows[name] = np.full((len(times_s), width), np.nan)
+            if getattr(resultsformat, "expected_reading_missing", False):
+                sensor_rows["expected_reading_missing"] = np.full(
+                    (len(times_s), expected_reading_width(config)), np.nan
+                )
     sm_idx = -4 if ctrl_log_flags else -1
     if getattr(resultsformat, "obc_mode", False):
         if satellite.obc is None or satellite.obc.state_machine is None:
@@ -355,21 +381,7 @@ def simulate(
             raise ValueError("adcs_goal requires an ADCS or OBC state_machine")
         sensor_rows["adcs_goal"] = integration[sm_idx][on_grid, 2:3].astype(np.float64)
     if ctrl_log_flags:
-        ctrl_log, cmd_wheel_log, cmd_dipole_log = integration[-3:]
-        for name, start, stop in (
-            ("goal_attitude", 0, 4),
-            ("goal_rate", 4, 7),
-            ("feedforward_torque", 7, 10),
-            ("feedforward_attitude", 10, 14),
-            ("feedforward_rate", 14, 17),
-            ("reference_torque", 17, 20),
-        ):
-            if getattr(resultsformat, name):
-                sensor_rows[name] = ctrl_log[on_grid, start:stop]
-        if resultsformat.commanded_wheel_torque:
-            sensor_rows["commanded_wheel_torque"] = cmd_wheel_log[on_grid]
-        if resultsformat.commanded_magnetic_dipole:
-            sensor_rows["commanded_magnetic_dipole"] = cmd_dipole_log[on_grid]
+        _record_controls(sensor_rows, resultsformat, on_grid, *integration[-3:])
     if resultsformat.thruster_enabled and (
         satellite.adcs.state_machine is not None
         or (satellite.obc is not None and satellite.obc.state_machine is not None)
@@ -392,3 +404,54 @@ def simulate(
         thruster_force_applied=not (separate and ignore_force),
     )
     return drop_unrequested_fields(result, requested_format, resultsformat)
+
+
+def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
+    """Select the same estimator diagnostics and control logs for both entry points."""
+    diagnostic_names = (
+        "estimated_attitude",
+        "estimated_rate",
+        "estimated_attitude_covariance",
+        "estimated_rate_covariance",
+        "measurement_innovation",
+        "measurement_innovation_covariance",
+        "normalized_innovation_squared",
+        "normalized_estimation_error_squared",
+        "measurement_residual",
+        "kalman_gain",
+        "estimated_covariance",
+        "expected_reading_missing",
+    )
+    estimator_flags = sum(
+        1 << i
+        for i, name in enumerate(diagnostic_names)
+        if getattr(resultsformat, name)
+    )
+    ctrl_log_flags = (
+        (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
+        | (2 if resultsformat.feedforward_torque else 0)
+        | (4 if resultsformat.feedforward_attitude else 0)
+        | (8 if resultsformat.feedforward_rate else 0)
+        | (16 if resultsformat.reference_torque else 0)
+        | (32 if resultsformat.commanded_wheel_torque else 0)
+        | (64 if resultsformat.commanded_magnetic_dipole else 0)
+    )
+    return estimator_flags, ctrl_log_flags
+
+
+def _record_controls(sensor_rows, resultsformat, on_grid, ctrl_log, cmd_wheel_log, cmd_dipole_log):
+    """Read held control outputs on the requested output grid."""
+    for name, start, stop in (
+        ("goal_attitude", 0, 4),
+        ("goal_rate", 4, 7),
+        ("feedforward_torque", 7, 10),
+        ("feedforward_attitude", 10, 14),
+        ("feedforward_rate", 14, 17),
+        ("reference_torque", 17, 20),
+    ):
+        if getattr(resultsformat, name):
+            sensor_rows[name] = ctrl_log[on_grid, start:stop]
+    if resultsformat.commanded_wheel_torque:
+        sensor_rows["commanded_wheel_torque"] = cmd_wheel_log[on_grid]
+    if resultsformat.commanded_magnetic_dipole:
+        sensor_rows["commanded_magnetic_dipole"] = cmd_dipole_log[on_grid]

@@ -14,11 +14,13 @@
 using namespace omni::dynamics;
 
 namespace {
+constexpr double kPi = 3.14159265358979323846;
+
 bool close(const V &a, const V &b, double rtol) {
   return (a - b).norm() <= rtol * b.norm();
 }
 V incidence(double degrees) {
-  const double a = degrees * M_PI / 180.0;
+  const double a = degrees * kPi / 180.0;
   return 7600.0 * V(std::sin(a), 0.0, std::cos(a));
 }
 bool throws(void (*call)()) {
@@ -65,7 +67,7 @@ int main() {
   const double s = sentman_speed_ratio(7600.0, 900.0, 16.0);
   const double vre = sentman_reemission_ratio(7600.0, 300.0, 0.93, 16.0);
   const auto [cd, cl] = sentman_coefficients(incidence(0.0), n, p);
-  CHECK(std::abs(cd[0] - (2.0 + 1.0 / (s * s) + std::sqrt(M_PI) * vre)) <
+  CHECK(std::abs(cd[0] - (2.0 + 1.0 / (s * s) + std::sqrt(kPi) * vre)) <
         1e-14);
   CHECK(cl[0] == 0.0);
   // Speed ratio and v_re/V by hand: k = 1.380649e-23, amu = 1.66053906660e-27.
@@ -73,7 +75,7 @@ int main() {
                                         (16.0 * 1.66053906660e-27))) < 1e-12);
   // Edge-on panel: C_D = 1/(S sqrt(pi)), C_L = 1/(2 S^2) + v_re/(2 V S).
   const auto [cd90, cl90] = sentman_coefficients(V(7600, 0, 0), n, p);
-  CHECK(std::abs(cd90[0] - 1.0 / (s * std::sqrt(M_PI))) < 1e-15);
+  CHECK(std::abs(cd90[0] - 1.0 / (s * std::sqrt(kPi))) < 1e-15);
   CHECK(std::abs(cl90[0] - (0.5 / (s * s) + 0.5 * vre / s)) < 1e-15);
 
   // Back face shadowed, zero density and zero speed give zero.

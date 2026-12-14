@@ -43,6 +43,9 @@ mod direction_correction;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.rs"]
 mod attitude_mekf;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination.rs"]
+mod attitude_determination;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_ekf.rs"]
 mod attitude_ekf;
 #[allow(dead_code)]
@@ -64,6 +67,9 @@ mod augmented_attitude_ukf;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_srukf.rs"]
 mod augmented_attitude_srukf;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.rs"]
+mod handoff;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
 mod sensor_sampling;
@@ -77,6 +83,7 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dynamics_py::project, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::rk4_step, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::dop853_attempt, m)?)?;
+    m.add_function(wrap_pyfunction!(propagators_py::set_interrupted, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::integrate_rk4, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::integrate_dop853, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::simulate_coupled, m)?)?;
@@ -94,6 +101,7 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(separate_solver_py::simulate_uncoupled, m)?)?;
     m.add_function(wrap_pyfunction!(sensor_sampling::sample_sensors, m)?)?;
     orbital_propagators::keplerian_orbital_propagator_py::register_keplerian(m)?;
+    orbital_propagators::sgp4_orbital_propagator_py::register_sgp4(m)?;
     Ok(())
 }
 
@@ -104,6 +112,8 @@ mod test_obc_without_state_machine;
 #[path = "../../../../tests/backends/rust/propagation/test_keplerian_orbital_propagator.rs"]
 mod test_keplerian_orbital_propagator;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_sgp4_orbital_propagator.rs"]
+mod test_sgp4_orbital_propagator;
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_hold.rs"]
 mod test_control_loop_hold;
 #[cfg(test)]
@@ -137,6 +147,9 @@ mod test_uncoupled;
 #[path = "../../../../tests/backends/rust/propagation/test_sensor_sampling_bias.rs"]
 mod test_sensor_sampling_bias;
 #[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_sensor_sampling_earthshine.rs"]
+mod test_sensor_sampling_earthshine;
+#[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_expected_reading_missing.rs"]
 mod test_expected_reading_missing;
 #[cfg(test)]
@@ -145,7 +158,7 @@ mod test_control_loop;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop_estimate.rs"]
 mod test_control_loop_estimate;
-#[path = "../../../../tests/backends/rust/propagation/test_body_disturbances.rs"]
-mod test_body_disturbances;
 #[path = "../../../../tests/backends/rust/propagation/test_orbit_sampling.rs"]
 mod test_orbit_sampling;
+#[path = "../../../../tests/backends/rust/propagation/test_body_disturbances.rs"]
+mod test_body_disturbances;

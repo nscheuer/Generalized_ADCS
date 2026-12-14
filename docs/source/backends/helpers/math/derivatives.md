@@ -23,6 +23,17 @@ $$
 \frac{\partial \hat{\mathbf{q}}}{\partial \mathbf{q}} = \frac{1}{\|\mathbf{q}\|} I_4 - \frac{\mathbf{q}\mathbf{q}^T}{\|\mathbf{q}\|^3}.
 $$
 
+`quaternion_to_euler321` returns the 3-2-1 (yaw, pitch, roll) Euler angles of the body frame relative to the inertial frame, in the order $[\text{roll}, \text{pitch}, \text{yaw}] = [\phi, \theta, \psi]$. With $C$ the inertial-to-body direction cosine matrix of the unit quaternion and $R_i$ the elementary frame rotations,
+
+$$
+C = R_1(\phi)\,R_2(\theta)\,R_3(\psi), \qquad
+\phi = \operatorname{atan2}\big(2(yz - wx),\, 1 - 2(x^2 + y^2)\big), \quad
+\theta = \arcsin\big(-2(wy + xz)\big), \quad
+\psi = \operatorname{atan2}\big(2(xy - wz),\, 1 - 2(y^2 + z^2)\big).
+$$
+
+A body yawed by $+90^\circ$ about $+z$ therefore has $\mathbf{q} = [\cos 45^\circ, 0, 0, -\sin 45^\circ]$ and returns $\psi = +\pi/2$. Pitch lies in $[-\pi/2, \pi/2]$ and its sine is clamped to $[-1, 1]$ against round-off. At $\theta = \pm\pi/2$ (gimbal lock) roll and yaw are not separately defined: the output is finite, but only the pitch is meaningful. These are the angles drawn by `EulerAnglePlot`.
+
 ## API Reference
 
 ::::{tab-set}
@@ -67,7 +78,7 @@ $$
 
 .. cpp:function:: Eigen::Vector3d quaternion_to_euler321(const Eigen::Vector4d &q)
 
-   Convert an attitude quaternion to ZYX (3-2-1) Euler angles.
+   Convert a body-from-inertial attitude quaternion to the ZYX (3-2-1) Euler angles ``[roll, pitch, yaw]`` of the body relative to the inertial frame.
 ```
 
 :::
@@ -98,7 +109,7 @@ $$
 
 .. describe:: quaternion_to_euler321_native(q: [f64; 4]) -> [f64; 3]
 
-   Convert an attitude quaternion to ZYX (3-2-1) Euler angles.
+   Convert a body-from-inertial attitude quaternion to the ZYX (3-2-1) Euler angles ``[roll, pitch, yaw]`` of the body relative to the inertial frame.
 ```
 
 :::

@@ -30,6 +30,10 @@ double nrlmsise_density_geodetic(int doy, double sec, double alt, double lat,
   for (int i = 1; i < 24; ++i) {
     flags.switches[i] = 1;
   }
+  if (ap_hist[0] >= 0.0) {
+    // Storm-time mode: read the seven-value Ap history instead of daily Ap.
+    flags.switches[9] = -1;
+  }
   nrlmsise_output output{};
   run_nrlmsise00(input, flags, output, effective);
   return output.d[5] * 1000.0; // g/cm^3 to kg/m^3

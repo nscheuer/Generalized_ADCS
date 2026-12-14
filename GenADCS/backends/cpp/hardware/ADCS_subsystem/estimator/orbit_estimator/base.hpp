@@ -16,9 +16,9 @@ using Vector6 = Eigen::Matrix<double, 6, 1>;
 using Matrix6 = Eigen::Matrix<double, 6, 6>;
 
 // Earth constants of the GenADCS J-gravity model (environment/gravity).
-inline constexpr double kEarthMu = 3.986004418e14;
+inline constexpr double kEarthMu = 3.986004415e14;
 inline constexpr double kEarthRadius = 6378137.0;
-inline constexpr double kEarthJ2 = 1.08262668e-3;
+inline constexpr double kEarthJ2 = 1.082626173852222e-3;
 
 inline constexpr int kOrbitNone = 0;
 inline constexpr int kOrbitGNSS = 1;

@@ -6,6 +6,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include <cmath>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
 #define CHECK(condition)                                                       \
@@ -80,12 +81,57 @@ void test_derivatives() {
                                  Eigen::Vector3d>(rotate, q);
   CHECK(rotation_jacobian.isApprox(rotation_fd, 2e-8));
 
+  // quaternion_to_euler321: angles of the body relative to the inertial frame.
+  // [BN] = R1(roll) R2(pitch) R3(yaw) is built from elementary rotations and
+  // converted to the body-from-inertial quaternion with the trace formula.
+  const auto body_from_inertial = [](double roll, double pitch, double yaw) {
+    Eigen::Matrix3d r1, r2, r3;
+    r1 << 1, 0, 0, 0, std::cos(roll), std::sin(roll), 0, -std::sin(roll),
+        std::cos(roll);
+    r2 << std::cos(pitch), 0, -std::sin(pitch), 0, 1, 0, std::sin(pitch), 0,
+        std::cos(pitch);
+    r3 << std::cos(yaw), std::sin(yaw), 0, -std::sin(yaw), std::cos(yaw), 0, 0,
+        0, 1;
+    const Eigen::Matrix3d bn = r1 * r2 * r3;
+    const double w = 0.5 * std::sqrt(1.0 + bn.trace());
+    CHECK(w > 0.3);
+    return Eigen::Vector4d(w, (bn(2, 1) - bn(1, 2)) / (4.0 * w),
+                           (bn(0, 2) - bn(2, 0)) / (4.0 * w),
+                           (bn(1, 0) - bn(0, 1)) / (4.0 * w));
+  };
+  const auto check_euler = [&](double roll, double pitch, double yaw,
+                               double tolerance) {
+    const Eigen::Vector3d angles =
+        math::quaternion_to_euler321(body_from_inertial(roll, pitch, yaw));
+    CHECK((angles - Eigen::Vector3d(roll, pitch, yaw)).cwiseAbs().maxCoeff() <=
+          tolerance);
+  };
+  check_euler(0.0, 0.0, 0.0, 1e-14);
+  check_euler(0.0, 0.0, pi / 2, 1e-14); // body yawed +90 deg about +z
+  check_euler(pi / 2, 0.0, 0.0, 1e-14);
+  check_euler(0.0, 0.7, 0.0, 1e-14);
+  check_euler(0.4, -0.3, 1.1, 1e-14); // general case
+  check_euler(-2.5, 1.2, -2.9, 1e-13);
+  check_euler(0.4, pi / 2 - 1e-3, 1.1, 1e-9); // near gimbal lock
+  check_euler(0.4, -pi / 2 + 1e-3, 1.1, 1e-9);
+
+  // A body yawed +90 deg about +z has q_body_from_inertial = [c, 0, 0, -s].
   const double half = std::sqrt(0.5);
-  CHECK(math::quaternion_to_euler321(Eigen::Vector4d(1, 0, 0, 0)).norm() <
-        1e-14);
-  CHECK(math::quaternion_to_euler321(Eigen::Vector4d(half, half, 0, 0))
-            .isApprox(Eigen::Vector3d(pi / 2, 0, 0), 1e-14));
-  CHECK(math::quaternion_to_euler321(Eigen::Vector4d(half, 0, 0, half))
-            .isApprox(Eigen::Vector3d(0, 0, pi / 2), 1e-14));
+  CHECK((body_from_inertial(0.0, 0.0, pi / 2) -
+         Eigen::Vector4d(half, 0, 0, -half))
+            .cwiseAbs()
+            .maxCoeff() <= 1e-15);
+  CHECK((math::quaternion_to_euler321(Eigen::Vector4d(half, 0, 0, -half)) -
+         Eigen::Vector3d(0, 0, pi / 2))
+            .cwiseAbs()
+            .maxCoeff() <= 1e-14);
+
+  // At the pitch singularity the sine is clamped and the output stays finite.
+  for (const double sign : {1.0, -1.0}) {
+    const Eigen::Vector3d singular = math::quaternion_to_euler321(
+        Eigen::Vector4d(half, 0, -sign * (half + 1e-15), 0));
+    CHECK(singular.allFinite());
+    CHECK_NEAR(singular[1], sign * pi / 2, 1e-12);
+  }
 }
 int main() { test_derivatives(); }

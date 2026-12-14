@@ -138,3 +138,22 @@ fn igrf14_inertial_field_matches_outside_reference() {
         );
     }
 }
+
+#[test]
+fn native_tdb_uses_the_circular_179_sin_2g_coefficient() {
+    // USNO Circular 179 eq. 2.6, terms 1 and 3: 0.001657 sin g + 0.000014 sin 2g
+    // seconds. A present-day Julian date resolves only 40 microseconds, so the
+    // sin 2g coefficient is recovered as a projection over 20000 epochs from
+    // 1990 to 2050, where the rounding averages to about 0.3 microsecond.
+    let n = 20_000;
+    let mut projection = 0.0;
+    for i in 0..n {
+        let utc = 2447892.5 + 21915.0 * i as f64 / n as f64;
+        let tt = tt_jd(utc).unwrap();
+        let g = (357.53 + 0.9856003 * (tt - 2451545.0)).to_radians();
+        let correction = (native_tdb_jd(utc).unwrap() - tt) * 86400.0;
+        projection += (correction - 0.001657 * g.sin()) * (2.0 * g).sin();
+    }
+    let coefficient = 2.0 * projection / n as f64;
+    assert!((coefficient - 0.000014).abs() < 2e-6, "coefficient={coefficient}");
+}

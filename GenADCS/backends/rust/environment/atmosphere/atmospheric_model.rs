@@ -16,7 +16,7 @@ pub fn co_rotating_velocity(
         return Err("position_inertial_m must be a finite 3-vector");
     }
     let position = position_inertial_m;
-    let omega = angular_velocity_inertial_rad_s.unwrap_or([0.0, 0.0, 7.2921150e-5]);
+    let omega = angular_velocity_inertial_rad_s.unwrap_or([0.0, 0.0, EARTH_ROTATION_RATE_RAD_S]);
     Ok([
         omega[1] * position[2] - omega[2] * position[1],
         omega[2] * position[0] - omega[0] * position[2],

@@ -2,7 +2,7 @@
 use super::{
     sensor_kernels as k,
     simulation_sampling::{
-        advance_biases, scaled_bias, EstimateState, SensorSpec, SimulationSampler, SENSOR_CLASSES,
+        advance_biases, earthshine, scaled_bias, EstimateState, SensorSpec, SimulationSampler, SENSOR_CLASSES,
         SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
@@ -87,6 +87,8 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         saturation: f64::INFINITY,
         sensitivity: 0.,
         std: 0.,
+        albedo: 0.,
+        earth_radius: 6378137.0, // WGS84, as CoarseSunSensor
     };
     // The truth bias model, when the sensor has one; `bias` stays the
     // current value read below, which is also what the estimator is told.
@@ -122,6 +124,11 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
         c.bias[0] = s.getattr("bias")?.extract()?;
         c.sensitivity = s.getattr("sensitivity")?.extract()?;
         c.std = s.getattr("noise_std")?.extract()?;
+        // Earthshine is optional; sensors saved before it existed have none.
+        if s.hasattr("albedo")? {
+            c.albedo = s.getattr("albedo")?.extract()?;
+            c.earth_radius = s.getattr("earth_radius")?.extract()?;
+        }
     } else {
         let l: Vec<Vec<f64>> = s
             .getattr("noise_cholesky")?
@@ -159,32 +166,100 @@ fn sensor_spec(py: Python<'_>, s: &PyAny, kind: usize, offset: usize) -> PyResul
     Ok(c)
 }
 
-pub(super) fn build_sampler_and_runtime(
+/// A star tracker's gates, or `None` when it uses none (the default).
+fn star_gate(
     py: Python<'_>,
-    epoch: f64,
-    runtime_py: &PyAny,
-    sensors: &PyAny,
+    s: &PyAny,
     environment: &PyAny,
-    seed: u64,
-    estimator: Option<&PyAny>,
-    nees: bool,
-    force_ephemeris: bool,
-) -> PyResult<(SimulationSampler, Runtime)> {
-    let mut counts = [0; 8];
-    let mut specs = Vec::new();
-    for item in sensors.iter()? {
-        let s = item?;
-        let name = s.get_type().name()?;
-        let kind = SENSOR_CLASSES
-            .iter()
-            .position(|x| *x == name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        specs.push(sensor_spec(py, s, kind, counts[kind])?);
-        counts[kind] += SENSOR_WIDTH[kind];
+) -> PyResult<Option<super::simulation_sampling::StarGate>> {
+    let read = |name: &str| -> PyResult<f64> {
+        Ok(if s.hasattr(name)? { s.getattr(name)?.extract()? } else { 0.0 })
+    };
+    let min_stars = read("min_stars")? as usize;
+    let moon = read("moon_exclusion_half_angle")?;
+    if min_stars == 0 && moon == 0.0 {
+        return Ok(None);
     }
-    let estimate = match estimator.filter(|e| !e.is_none()) {
-        None => None,
-        Some(e) => match e.get_type().name()? {
+    let directions = if min_stars > 0 {
+        let catalogue = if s.getattr("use_environment_catalogue")?.extract::<bool>()?
+            && !environment.getattr("star_catalogue")?.is_none()
+        {
+            environment.getattr("star_catalogue")?
+        } else {
+            s.getattr("star_catalogue")?
+        };
+        star_catalogue_native::star_catalogue_from_py(py, catalogue)?
+            .directions()
+            .to_vec()
+    } else {
+        Vec::new()
+    };
+    Ok(Some(super::simulation_sampling::StarGate {
+        min_stars,
+        star_fov_half_angle: read("star_fov_half_angle")?,
+        moon_exclusion_half_angle: moon,
+        directions: std::sync::Arc::new(directions),
+    }))
+}
+
+/// The runtime state of an attitude estimator object. `sensors` are the ADCS
+/// sensors (sensor bias blocks and QUEST weights) and `inertia_py` the
+/// satellite inertia an augmented filter falls back on.
+pub(super) fn estimate_state_from_py(
+    py: Python<'_>,
+    e: &PyAny,
+    sensor_count: usize,
+    sensors: &PyAny,
+    inertia_py: &PyAny,
+) -> PyResult<Option<EstimateState>> {
+    Ok(match e.get_type().name()? {
+            "AttitudeQUEST" | "AttitudeTRIAD" => {
+                let name = e.get_type().name()?;
+                if name == "AttitudeQUEST" {
+                    let weights = optional_f64_vec(py, e, "weights")?;
+                    if let Some(ref w) = weights {
+                        if w.len() != sensor_count {
+                            return Err(PyValueError::new_err(format!(
+                                "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                                sensor_count,
+                                w.len()
+                            )));
+                        }
+                    }
+                    Some(EstimateState::Quest(
+                        super::attitude_determination::AttitudeQUEST::new(weights, Vec::new())
+                            .map_err(PyValueError::new_err)?,
+                    ))
+                } else {
+                    Some(EstimateState::Triad(
+                        super::base::AttitudeEstimator::new(
+                            [1.0, 0.0, 0.0, 0.0],
+                            [0.0; 3],
+                            [[0.0; 6]; 6],
+                            [[0.0; 3]; 3],
+                            Vec::new(),
+                        )
+                        .map_err(PyValueError::new_err)?,
+                    ))
+                }
+            }
+            "AttitudeREQUEST" => {
+                let weights = optional_f64_vec(py, e, "weights")?;
+                if let Some(ref w) = weights {
+                    if w.len() != sensor_count {
+                        return Err(PyValueError::new_err(format!(
+                            "AttitudeREQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                            sensor_count,
+                            w.len()
+                        )));
+                    }
+                }
+                let rho: f64 = e.getattr("rho")?.extract()?;
+                Some(EstimateState::Request(
+                    super::attitude_determination::AttitudeREQUEST::new(rho, weights, Vec::new())
+                        .map_err(PyValueError::new_err)?,
+                ))
+            }
             "AttitudeMEKF" => {
                 let p = array::<36>(py, e, "covariance")?;
                 let a = array::<9>(py, e, "acceleration_psd")?;
@@ -285,14 +360,14 @@ pub(super) fn build_sampler_and_runtime(
                 ))
             }
             "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
-                extract_augmented_runtime_state(py, e, sensors, runtime_py.getattr("inertia")?)?,
+                extract_augmented_runtime_state(py, e, sensors, inertia_py)?,
             )),
             "AugmentedAttitudeUKF" => {
                 let base = extract_augmented_runtime_state(
                     py,
                     e,
                     sensors,
-                    runtime_py.getattr("inertia")?,
+                    inertia_py,
                 )?;
                 Some(EstimateState::AugmentedUkf(
                     super::augmented_attitude_ukf::AugmentedUkfRuntimeState {
@@ -308,7 +383,7 @@ pub(super) fn build_sampler_and_runtime(
                     py,
                     e,
                     sensors,
-                    runtime_py.getattr("inertia")?,
+                    inertia_py,
                 )?;
                 Some(EstimateState::AugmentedSrukf(
                     super::augmented_attitude_srukf::AugmentedSrukfRuntimeState {
@@ -320,7 +395,43 @@ pub(super) fn build_sampler_and_runtime(
                 ))
             }
             _ => return Err(PyValueError::new_err("unsupported Rust estimator")),
-        },
+    })
+}
+
+pub(super) fn build_sampler_and_runtime(
+    py: Python<'_>,
+    epoch: f64,
+    runtime_py: &PyAny,
+    sensors: &PyAny,
+    environment: &PyAny,
+    seed: u64,
+    estimator: Option<&PyAny>,
+    nees: bool,
+    force_ephemeris: bool,
+) -> PyResult<(SimulationSampler, Runtime)> {
+    let mut counts = [0; 8];
+    let mut specs = Vec::new();
+    let mut star_gates = Vec::new();
+    for item in sensors.iter()? {
+        let s = item?;
+        let name = s.get_type().name()?;
+        let kind = SENSOR_CLASSES
+            .iter()
+            .position(|x| *x == name)
+            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
+        specs.push(sensor_spec(py, s, kind, counts[kind])?);
+        star_gates.push(if kind == 2 { star_gate(py, s, environment)? } else { None });
+        counts[kind] += SENSOR_WIDTH[kind];
+    }
+    let estimate = match estimator.filter(|e| !e.is_none()) {
+        None => None,
+        Some(e) => estimate_state_from_py(
+            py,
+            e,
+            specs.len(),
+            sensors,
+            runtime_py.getattr("inertia")?,
+        )?,
     };
     let mut r = Runtime::from_py(py, runtime_py)?;
     r.body_disturbances.seed = seed;
@@ -364,10 +475,9 @@ pub(super) fn build_sampler_and_runtime(
             ));
         }
     }
-    Ok((
-        SimulationSampler::new(specs, counts, estimate, epoch, seed, nees),
-        r,
-    ))
+    let mut sampler = SimulationSampler::new(specs, counts, estimate, epoch, seed, nees);
+    sampler.star_gates = star_gates;
+    Ok((sampler, r))
 }
 
 /// Read the ADCS object's optional orbit estimator (any backend's OrbitGNSS
@@ -451,45 +561,28 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
             )?;
         }
     }
-    if let Some(ref est) = sampler.estimate {
-        let est_width = sampler.est_width;
-        let e = Array2::from_shape_vec((rows, est_width), sampler.recorded_estimates.clone())
+    let layout = &sampler.layout;
+    if layout.width > 0 {
+        let e = Array2::from_shape_vec((rows, layout.width), sampler.recorded_estimates.clone())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let cov_range = if let Some(n_aug) = est.aug_state_len() {
-            let n_total = 6 + n_aug;
-            (96 + n_aug, 96 + n_aug + n_total * n_total)
-        } else {
-            (7, 43)
-        };
-        let slices: [(&str, usize, usize); 11] = if sampler.is_ekf {
-            [
-                ("estimated_attitude", 0, 4),
-                ("estimated_rate", 4, 7),
-                ("estimated_covariance", 7, 56),
-                ("measurement_innovation", 56, 59),
-                ("measurement_innovation_covariance", 59, 68),
-                ("normalized_innovation_squared", 68, 69),
-                ("normalized_estimation_error_squared", 69, 70),
-                ("measurement_residual", 70, 73),
-                ("kalman_gain", 73, 91),
-                ("estimated_attitude_covariance", 91, 100),
-                ("estimated_rate_covariance", 100, 109),
-            ]
-        } else {
-            [
-                ("estimated_attitude", 0, 4),
-                ("estimated_rate", 4, 7),
-                ("estimated_covariance", cov_range.0, cov_range.1),
-                ("measurement_innovation", 43, 46),
-                ("measurement_innovation_covariance", 46, 55),
-                ("normalized_innovation_squared", 55, 56),
-                ("normalized_estimation_error_squared", 56, 57),
-                ("measurement_residual", 57, 60),
-                ("kalman_gain", 60, 78),
-                ("estimated_attitude_covariance", 78, 87),
-                ("estimated_rate_covariance", 87, 96),
-            ]
-        };
+        // One layout for every estimator of the run (see RecordLayout).
+        let slices: [(&str, usize, usize); 11] = [
+            ("estimated_attitude", 0, 4),
+            ("estimated_rate", 4, 7),
+            (
+                "estimated_covariance",
+                layout.cov_start,
+                layout.cov_start + layout.cov_width,
+            ),
+            ("measurement_innovation", 43, 46),
+            ("measurement_innovation_covariance", 46, 55),
+            ("normalized_innovation_squared", 55, 56),
+            ("normalized_estimation_error_squared", 56, 57),
+            ("measurement_residual", 57, 60),
+            ("kalman_gain", 60, 78),
+            ("estimated_attitude_covariance", 78, 87),
+            ("estimated_rate_covariance", 87, 96),
+        ];
         for (name, start, end) in slices {
             result.set_item(
                 name,
@@ -504,7 +597,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: &SimulationSampler) -> 
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         result.set_item("expected_reading_missing", expected.into_pyarray(py))?;
-        if let Some(m) = est.aug_meta() {
+        if let Some(m) = layout.aug_meta.as_ref() {
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
             if m.estimate_inertia {
@@ -567,6 +660,20 @@ fn array<const N: usize>(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<[f64
     a.try_into()
         .map_err(|_| PyValueError::new_err(format!("{name} must contain {N} values")))
 }
+/// Read an optional variable-length float attribute (``None`` or a 1-D array).
+fn optional_f64_vec(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<Option<Vec<f64>>> {
+    let attr = s.getattr(name)?;
+    if attr.is_none() {
+        return Ok(None);
+    }
+    let v: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (attr,))?
+        .call_method0("ravel")?
+        .call_method0("tolist")?
+        .extract()?;
+    Ok(Some(v))
+}
 #[pyfunction]
 #[pyo3(signature=(times, states, epoch, interval, runtime, sensors, environment, seed=0, estimator=None, nees=false))]
 pub fn sample_sensors(
@@ -609,6 +716,7 @@ pub fn sample_sensors(
     }
     let mut counts = [0; 8];
     let mut config = Vec::new();
+    let mut star_gates = Vec::new();
     for item in sensors.iter()? {
         let s = item?;
         let name = s.get_type().name()?;
@@ -617,6 +725,7 @@ pub fn sample_sensors(
             .position(|x| *x == name)
             .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
         config.push(sensor_spec(py, s, kind, counts[kind])?);
+        star_gates.push(if kind == 2 { star_gate(py, s, environment)? } else { None });
         counts[kind] += WIDTH[kind];
     }
     enum EstimateState {
@@ -625,6 +734,8 @@ pub fn sample_sensors(
         Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
         BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
         Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
+        Quest(super::attitude_determination::AttitudeQUEST),
+        Triad(super::base::AttitudeEstimator),
         AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
         AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
         AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
@@ -632,6 +743,36 @@ pub fn sample_sensors(
     let mut estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
         Some(e) => match e.get_type().name()? {
+            "AttitudeQUEST" | "AttitudeTRIAD" => {
+                let name = e.get_type().name()?;
+                if name == "AttitudeQUEST" {
+                    let weights = optional_f64_vec(py, e, "weights")?;
+                    if let Some(ref w) = weights {
+                        if w.len() != config.len() {
+                            return Err(PyValueError::new_err(format!(
+                                "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                                config.len(),
+                                w.len()
+                            )));
+                        }
+                    }
+                    Some(EstimateState::Quest(
+                        super::attitude_determination::AttitudeQUEST::new(weights, Vec::new())
+                            .map_err(PyValueError::new_err)?,
+                    ))
+                } else {
+                    Some(EstimateState::Triad(
+                        super::base::AttitudeEstimator::new(
+                            [1.0, 0.0, 0.0, 0.0],
+                            [0.0; 3],
+                            [[0.0; 6]; 6],
+                            [[0.0; 3]; 3],
+                            Vec::new(),
+                        )
+                        .map_err(PyValueError::new_err)?,
+                    ))
+                }
+            }
             "AttitudeMEKF" => {
                 let p = array::<36>(py, e, "covariance")?;
                 let a = array::<9>(py, e, "acceleration_psd")?;
@@ -860,7 +1001,7 @@ pub fn sample_sensors(
             let mut bias_time: Option<f64> = None;
             for (row, (&time, y)) in times.iter().zip(&states).enumerate() {
                 let tick = (time / interval).round();
-                if (time / interval - tick).abs() > 1e-9 {
+                if (time - tick * interval).abs() > super::GRID_RTOL * time.abs() {
                     continue;
                 }
                 // Truth bias models advance once per sample, as in
@@ -901,8 +1042,9 @@ pub fn sample_sensors(
                         sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
                     }
                     visible =
-                        ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.).0 > 0.;
+                        ephemeris_native::native_eclipse(pos, sp, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.;
                 }
+                let moon = super::simulation_sampling::gate_moon(&star_gates, &r, jd, pos)?;
                 let field = if counts[1] > 0 {
                     r.magnetic
                         .as_ref()
@@ -946,6 +1088,11 @@ pub fn sample_sensors(
                     if kind == 2 && !s.tracker_available(earth, sun, q) {
                         continue;
                     }
+                    if let Some(Some(gate)) = star_gates.get(index) {
+                        if !gate.open(q, ori, mis, pos, moon) {
+                            continue;
+                        }
+                    }
                     let draw =
                         philox_native::philox::standard_normals(seed, tick as u64, index as u32, 6);
                     let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
@@ -980,7 +1127,7 @@ pub fn sample_sensors(
                             )
                             .to_vec(),
                             2 => k::star_tracker_measurement(q, ori, mis, l, noisy, z).to_vec(),
-                            3 => vec![k::scalar_sun_measurement(
+                            3 => vec![k::scalar_sun_measurement_with_earthshine(
                                 sun_dir,
                                 q,
                                 ori,
@@ -993,6 +1140,7 @@ pub fn sample_sensors(
                                 noisy,
                                 noisy,
                                 Some(draw[0]),
+                                earthshine(s, q, sun, pos),
                             )],
                             4 | 5 => k::fine_direction_measurement(
                                 if kind == 4 { sun } else { earth },
@@ -1115,6 +1263,61 @@ pub fn sample_sensors(
                             .map_err(str::to_owned)?;
                             for (j, v) in values.into_iter().enumerate() {
                                 estimates.as_mut().unwrap()[[row, j]] = v;
+                            }
+                        }
+                        EstimateState::Quest(est) => {
+                            // One weight per sensor, validated above; none
+                            // means 1.0 for every sensor.
+                            let det_weights: &[f64] = est.weights.as_deref().unwrap_or(&[]);
+                            super::attitude_determination::step_determination(
+                                true,
+                                &mut est.base.quaternion,
+                                &mut est.base.rate,
+                                &mut est.base.covariance,
+                                &readings,
+                                &estimator_config,
+                                field,
+                                sun,
+                                earth,
+                                det_weights,
+                            );
+                            let out = estimates.as_mut().unwrap();
+                            for j in 0..4 {
+                                out[[row, j]] = est.base.quaternion[j];
+                            }
+                            for j in 0..3 {
+                                out[[row, 4 + j]] = est.base.rate[j];
+                            }
+                            for i in 0..6 {
+                                for j in 0..6 {
+                                    out[[row, 7 + 6 * i + j]] = est.base.covariance[i][j];
+                                }
+                            }
+                        }
+                        EstimateState::Triad(base) => {
+                            super::attitude_determination::step_determination(
+                                false,
+                                &mut base.quaternion,
+                                &mut base.rate,
+                                &mut base.covariance,
+                                &readings,
+                                &estimator_config,
+                                field,
+                                sun,
+                                earth,
+                                &[],
+                            );
+                            let out = estimates.as_mut().unwrap();
+                            for j in 0..4 {
+                                out[[row, j]] = base.quaternion[j];
+                            }
+                            for j in 0..3 {
+                                out[[row, 4 + j]] = base.rate[j];
+                            }
+                            for i in 0..6 {
+                                for j in 0..6 {
+                                    out[[row, 7 + 6 * i + j]] = base.covariance[i][j];
+                                }
                             }
                         }
                         EstimateState::AugmentedMekf(aug) => {

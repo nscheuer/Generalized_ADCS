@@ -69,7 +69,7 @@ def prepare_orbit_runtime(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def orbit_record_width(runtime: OrbitRuntime) -> int:
     """Columns the orbit estimate adds at the end of the estimates array.
 
@@ -79,7 +79,7 @@ def orbit_record_width(runtime: OrbitRuntime) -> int:
     return ORBIT_RECORD_WIDTH if runtime.kind != ORBIT_NONE else 0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def gnss_measurements(
     reading_row: np.ndarray, sensor_config: tuple[np.ndarray, ...]
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -109,7 +109,7 @@ def gnss_measurements(
     return z, noise
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def orbit_tick(
     rt: OrbitRuntime,
     y: np.ndarray,
@@ -151,7 +151,7 @@ def orbit_tick(
     return y[7:13].copy()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def goal_state(y: np.ndarray, orbit: np.ndarray) -> np.ndarray:
     """The state seen by goal evaluation: ``y`` with ``[7:13]`` set to ``orbit``."""
     out = y.copy()

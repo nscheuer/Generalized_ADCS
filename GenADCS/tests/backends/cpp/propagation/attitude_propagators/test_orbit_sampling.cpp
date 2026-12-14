@@ -48,7 +48,7 @@ int main() {
     Runtime runtime;
     orbit::OrbitGNSS estimator;
     SimulationSampler sampler(runtime, gnss(1.0e3), nullptr, 2461000.5, 3,
-                              kFields, &estimator, true);
+                              kFields, {}, &estimator, true);
     sampler.allocate(2);
     sampler.sample(y, 0.0, 0);
     sampler.record(0);
@@ -67,7 +67,7 @@ int main() {
     Runtime runtime;
     orbit::OrbitGNSS estimator;
     SimulationSampler sampler(runtime, gnss(1.0e3), nullptr, 2461000.5, 3,
-                              kFields, &estimator, false);
+                              kFields, {}, &estimator, false);
     sampler.allocate(1);
     sampler.sample(y, 0.0, 0);
     sampler.record(0);
@@ -81,7 +81,7 @@ int main() {
                               Eigen::Vector3d(0, 7.5e3, 0), p,
                               orbit::Matrix6::Zero(), 0);
     SimulationSampler sampler(runtime, gnss(10.0), nullptr, 2461000.5, 3,
-                              kFields, &estimator, true);
+                              kFields, {}, &estimator, true);
     sampler.allocate(2);
     sampler.sample(y, 0.0, 0);
     CHECK(sampler.orbit_estimate().predicted);
@@ -97,7 +97,7 @@ int main() {
     bool threw = false;
     try {
       SimulationSampler sampler(runtime, {}, nullptr, 2461000.5, 0, kFields,
-                                &estimator, true);
+                                {}, &estimator, true);
     } catch (const std::invalid_argument &) {
       threw = true;
     }

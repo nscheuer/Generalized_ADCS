@@ -2,13 +2,17 @@
 from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
-from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import drop_unrequested_fields, with_actuator_logs
+from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.record import (
+    check_requested_fields,
+    drop_unrequested_fields,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 
-__all__ = ["ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
+__all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
 
 
 def simulate(satellite, environment, dynamics, state, solver, backend="Rust", resultsformat=None, seed=0):
@@ -19,6 +23,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_j_gravity_unused(environment, dynamics, solver)
+    # Before integrating: a field that cannot be recorded must not cost a run.
+    check_requested_fields(resultsformat, satellite, environment, dynamics)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     logged_format = resultsformat
     if resultsformat is not None:

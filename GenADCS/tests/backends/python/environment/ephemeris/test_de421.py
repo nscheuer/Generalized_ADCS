@@ -1,4 +1,5 @@
 from pathlib import Path
+import pickle
 
 import numpy as np
 import pytest
@@ -19,6 +20,26 @@ def test_de421_packaged_kernel_loads_and_is_cached() -> None:
     assert _load_spk.cache_info().hits >= 1
     assert "earth" in model.available_bodies
     assert "sun" in model.available_bodies
+
+
+def test_de421_pickle_roundtrip_shares_parsed_arrays() -> None:
+    """Pickling round-trips through the path and reuses the cached arrays.
+
+    Multiprocessing workers reconstruct a ``DE421`` via ``__reduce__``; the
+    ``_load_spk`` lru_cache hands back the identical array objects, so the
+    ``is`` identity checks in the coupled dynamics ``_prepare`` keep working.
+    """
+    model = DE421()
+    restored = pickle.loads(pickle.dumps(model))
+
+    assert restored._path == model._path
+    assert restored._segments is model._segments
+    assert restored._times is model._times
+    assert restored._data is model._data
+    epoch = 2_458_849.5
+    np.testing.assert_array_equal(
+        restored.position_eci("sun", epoch), model.position_eci("sun", epoch)
+    )
 
 
 def test_de421_sun_state_is_plausible_and_consistent() -> None:

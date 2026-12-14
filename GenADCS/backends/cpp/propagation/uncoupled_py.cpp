@@ -1,7 +1,10 @@
 #include "uncoupled.hpp"
+#include <optional>
+#include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
 #include "coupled_propagators/runtime_python.hpp"
+#include "orbital_propagators/tle.hpp"
 #include "../hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
 #include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
 #include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
@@ -18,11 +21,14 @@
 #include "../hardware/ADCS_subsystem/controllers/allocator/qpallocator.hpp"
 #include "../hardware/ADCS_subsystem/goals/along_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/angular_rate_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/anti_bfield_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/bfield_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/coordinate_fmc_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/coordinate_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/cross_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/nadir_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/no_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/perp_bfield_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/quaternion_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/sun_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/two_vector_goal.hpp"
@@ -31,12 +37,14 @@
 #include "../hardware/ADCS_subsystem/goals/zenith_goal.hpp"
 
 #include <pybind11/eigen.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <cmath>
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <stdexcept>
 
 namespace py = pybind11;
 
@@ -110,9 +118,16 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
     return std::make_shared<g::VelocityGoal>(boresight(), constrain_roll());
   if (tname == "SunGoal")
     return std::make_shared<g::SunGoal>(boresight(), constrain_roll());
+  if (tname == "BFieldGoal")
+    return std::make_shared<g::BFieldGoal>(boresight(), constrain_roll());
+  if (tname == "AntiBFieldGoal")
+    return std::make_shared<g::AntiBFieldGoal>(boresight(), constrain_roll());
+  if (tname == "PerpBFieldGoal")
+    return std::make_shared<g::PerpBFieldGoal>(boresight(), constrain_roll());
   if (tname == "QuaternionGoal") {
     return std::make_shared<g::QuaternionGoal>(
-        obj.attr("quaternion").cast<Eigen::Vector4d>());
+        obj.attr("quaternion").cast<Eigen::Vector4d>(),
+        obj.attr("rate").cast<Eigen::Vector3d>());
   }
   if (tname == "AngularRateGoal") {
     return std::make_shared<g::AngularRateGoal>(
@@ -146,14 +161,98 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
   if (tname == "CoordinateGoal") {
     return std::make_shared<g::CoordinateGoal>(
         obj.attr("lat_deg").cast<double>(), obj.attr("lon_deg").cast<double>(),
-        obj.attr("alt_km").cast<double>());
+        obj.attr("alt_km").cast<double>(), boresight());
   }
   if (tname == "CoordinateFMCGoal") {
     return std::make_shared<g::CoordinateFMCGoal>(
         obj.attr("lat_deg").cast<double>(), obj.attr("lon_deg").cast<double>(),
-        obj.attr("alt_km").cast<double>(), obj.attr("fmc_level").cast<int>());
+        obj.attr("alt_km").cast<double>(),
+        obj.attr("fmc_level").cast<double>(),
+        obj.attr("max_off_nadir_deg").cast<double>());
   }
   throw py::type_error("unsupported Goal: " + tname);
+}
+
+// Field model for magnetic-field goals: the runtime's own model when the
+// dynamics built one (MTQs or a residual dipole), else a new one of the same
+// kind. Null when no such goal is compiled.
+std::shared_ptr<const omni::environment::MagneticFieldModel>
+goal_field_model(const std::vector<int> &goal_kinds,
+                 const omni::propagation::Runtime &runtime) {
+  bool needed = false;
+  for (int k : goal_kinds) {
+    if (k >= hardware::GOAL_BFIELD && k <= hardware::GOAL_PERP_BFIELD) {
+      needed = true;
+      break;
+    }
+  }
+  if (!needed) {
+    return nullptr;
+  }
+  using Model = const omni::environment::MagneticFieldModel;
+  if (runtime.igrf) {
+    return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.igrf.get());
+  }
+  if (runtime.chaos) {
+    return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.chaos.get());
+  }
+  if (runtime.wmm) {
+    return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.wmm.get());
+  }
+  if (runtime.magnetic_kind == 1) {
+    return std::make_shared<omni::environment::IGRF14>();
+  }
+  if (runtime.magnetic_kind == 2) {
+    return std::make_shared<omni::environment::CHAOS8>(
+        runtime.magnetic_include_static);
+  }
+  if (runtime.magnetic_kind == 3) {
+    return std::make_shared<omni::environment::WMM>();
+  }
+  throw py::value_error("BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
+                        "environment.magnetic_field (IGRF14, CHAOS8 or WMM)");
+}
+
+// Gain attribute of a Python controller or feedback object as a 3x3 matrix.
+// A scalar k means k * I, a 3-vector means diag(v), a 3x3 matrix is used as
+// given: the same rule as the Python ``to_gain_matrix`` and the Rust
+// ``gain_input_from_py``. The native constructors then validate the matrix
+// (finite, symmetric, definiteness).
+Eigen::Matrix3d extract_gain_matrix(const py::handle &owner,
+                                    const char *name) {
+  const std::string shape_error =
+      std::string(name) + " must be a scalar, 3-vector, or 3x3 matrix";
+  using GainArray =
+      py::array_t<double, py::array::c_style | py::array::forcecast>;
+  const py::object value = owner.attr(name);
+  GainArray arr = GainArray::ensure(value);
+  if (!arr) {
+    PyErr_Clear();
+    throw std::invalid_argument(shape_error);
+  }
+  Eigen::Matrix3d mat = Eigen::Matrix3d::Zero();
+  if (arr.ndim() == 0) {
+    const double k = *arr.data();
+    for (int i = 0; i < 3; ++i) {
+      mat(i, i) = k;
+    }
+    return mat;
+  }
+  if (arr.ndim() == 1 && arr.shape(0) == 3) {
+    for (int i = 0; i < 3; ++i) {
+      mat(i, i) = arr.at(i);
+    }
+    return mat;
+  }
+  if (arr.ndim() == 2 && arr.shape(0) == 3 && arr.shape(1) == 3) {
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        mat(r, c) = arr.at(r, c);
+      }
+    }
+    return mat;
+  }
+  throw std::invalid_argument(shape_error);
 }
 
 std::shared_ptr<hardware::controllers::Controller>
@@ -173,13 +272,13 @@ extract_controller(const py::handle &obj) {
     return std::make_shared<c::BCross>(obj.attr("gain").cast<double>());
   if (tname == "Lovera")
     return std::make_shared<c::Lovera>(
-        obj.attr("kp").cast<Eigen::Matrix3d>(),
-        obj.attr("kd").cast<Eigen::Matrix3d>(),
+        extract_gain_matrix(obj, "kp"),
+        extract_gain_matrix(obj, "kd"),
         obj.attr("epsilon").cast<double>());
   if (tname == "Wisniewski")
     return std::make_shared<c::Wisniewski>(
-        obj.attr("kp").cast<Eigen::Matrix3d>(),
-        obj.attr("kd").cast<Eigen::Matrix3d>());
+        extract_gain_matrix(obj, "kp"),
+        extract_gain_matrix(obj, "kd"));
   if (tname == "MagSpin") {
     std::optional<double> max_dip;
     if (!obj.attr("max_dipole").is_none()) {
@@ -202,12 +301,12 @@ extract_controller(const py::handle &obj) {
     std::shared_ptr<c::Feedback> fb;
     if (fb_name == "MRPFeedbackLinearized") {
       fb = std::make_shared<c::MRPFeedbackLinearized>(
-          fb_obj.attr("kp").cast<Eigen::Matrix3d>(),
-          fb_obj.attr("kd").cast<Eigen::Matrix3d>());
+          extract_gain_matrix(fb_obj, "kp"),
+          extract_gain_matrix(fb_obj, "kd"));
     } else if (fb_name == "QuaternionPD") {
       fb = std::make_shared<c::QuaternionPD>(
-          fb_obj.attr("kp").cast<Eigen::Matrix3d>(),
-          fb_obj.attr("kd").cast<Eigen::Matrix3d>());
+          extract_gain_matrix(fb_obj, "kp"),
+          extract_gain_matrix(fb_obj, "kd"));
     } else {
       throw py::type_error("unsupported Feedback: " + fb_name);
     }
@@ -235,10 +334,24 @@ extract_controller(const py::handle &obj) {
     std::shared_ptr<c::Desaturation> desat;
     if (py::str(py::type::handle_of(desat_obj).attr("__name__"))
             .cast<std::string>() == "HoganSchaubManagement") {
-      desat = std::make_shared<c::HoganSchaubManagement>(
-          desat_obj.attr("gain").cast<double>(),
-          desat_obj.attr("target_momentum").cast<double>(),
-          desat_obj.attr("mtq_gain").cast<double>());
+      const double gain = desat_obj.attr("gain").cast<double>();
+      const double mtq_gain = desat_obj.attr("mtq_gain").cast<double>();
+      auto target = py::array_t<double, py::array::c_style |
+                                            py::array::forcecast>::ensure(
+          desat_obj.attr("target_momentum"));
+      if (!target || target.ndim() > 1) {
+        throw py::value_error(
+            "target_momentum must be a scalar or a 1-D per-wheel sequence");
+      }
+      if (target.ndim() == 0) {
+        desat = std::make_shared<c::HoganSchaubManagement>(
+            gain, *target.data(), mtq_gain);
+      } else {
+        desat = std::make_shared<c::HoganSchaubManagement>(
+            gain,
+            Eigen::Map<const Eigen::VectorXd>(target.data(), target.size()),
+            mtq_gain);
+      }
     } else {
       desat = std::make_shared<c::NoDesaturation>();
     }
@@ -440,6 +553,7 @@ omni::propagation::ControlLoopContext build_control_context(
   }
 
   std::vector<std::string> rw_names;
+  std::vector<double> rw_max_momentum;
   std::vector<double> rw_max_t;
   for (py::handle rw : adcs.attr("reaction_wheels")) {
     std::string nm = "ReactionWheel";
@@ -447,6 +561,9 @@ omni::propagation::ControlLoopContext build_control_context(
       nm = rw.attr("name").cast<std::string>();
     }
     rw_names.push_back(nm);
+    rw_max_momentum.push_back(py::hasattr(rw, "max_momentum")
+                                  ? rw.attr("max_momentum").cast<double>()
+                                  : 0.0);
     rw_max_t.push_back(rw.attr("max_torque").cast<double>());
     ctx.rw_enabled.push_back(
         py::hasattr(rw, "enabled") ? rw.attr("enabled").cast<bool>() : true);
@@ -486,19 +603,44 @@ omni::propagation::ControlLoopContext build_control_context(
   if (has_sm) {
     std::vector<hardware::ADCSMode> modes;
     for (py::handle m : adcs_sm_obj.attr("modes")) {
+      std::shared_ptr<hardware::estimator::AttitudeEstimator> mode_est;
+      if (py::hasattr(m, "estimator") && !m.attr("estimator").is_none()) {
+        const py::object est_obj = m.attr("estimator");
+        if (!py::isinstance<hardware::estimator::AttitudeEstimator>(est_obj)) {
+          throw py::type_error(
+              "ADCSMode estimator must be an AttitudeEstimator instance");
+        }
+        auto *ptr = est_obj.cast<hardware::estimator::AttitudeEstimator *>();
+        mode_est = std::shared_ptr<hardware::estimator::AttitudeEstimator>(
+            ptr, [](hardware::estimator::AttitudeEstimator *) {});
+      }
+      const bool reset_est =
+          py::hasattr(m, "reset_estimator")
+              ? m.attr("reset_estimator").cast<bool>()
+              : false;
       modes.emplace_back(
           m.attr("name").cast<std::string>(), extract_goal(m.attr("goal")),
           extract_controller(m.attr("controller")),
           extract_device_mask(m.attr("sensors")),
-          extract_device_mask(m.attr("actuators")));
+          extract_device_mask(m.attr("actuators")), std::move(mode_est),
+          reset_est);
     }
     native_adcs_sm = std::make_shared<hardware::ADCSStateMachine>(
         adcs_sm_obj.attr("initial").cast<std::string>(), std::move(modes),
         extract_adcs_timeline(adcs_sm_obj.attr("timeline")));
   }
+  std::shared_ptr<hardware::estimator::AttitudeEstimator> default_est;
+  if (py::hasattr(adcs, "estimator") && !adcs.attr("estimator").is_none()) {
+    const py::object est_obj = adcs.attr("estimator");
+    if (py::isinstance<hardware::estimator::AttitudeEstimator>(est_obj)) {
+      auto *ptr = est_obj.cast<hardware::estimator::AttitudeEstimator *>();
+      default_est = std::shared_ptr<hardware::estimator::AttitudeEstimator>(
+          ptr, [](hardware::estimator::AttitudeEstimator *) {});
+    }
+  }
   ctx.adcs_sm_rt = hardware::prepare_adcs_sm(
       native_adcs_sm.get(), &goal_table, &ctrl_table, sensor_names, rw_names,
-      mtq_names, thruster_names);
+      mtq_names, thruster_names, std::move(default_est));
   ctx.adcs_work = hardware::init_adcs_work(ctx.adcs_sm_rt);
   ctx.adcs_sm_every = (has_sm || has_obc) ? adcs.attr("N").cast<int>() : 0;
 
@@ -608,6 +750,60 @@ omni::propagation::ControlLoopContext build_control_context(
           return std::make_shared<hardware::obc::InEclipse>(
               obj.attr("negate").cast<bool>());
         }
+        if (tname == "HoldFor") {
+          return std::make_shared<hardware::obc::HoldFor>(
+              extract_trigger(obj.attr("trigger")),
+              obj.attr("duration").cast<double>());
+        }
+        if (tname == "MissionTimeAfter") {
+          return std::make_shared<hardware::obc::MissionTimeAfter>(
+              obj.attr("time_s").cast<double>());
+        }
+        if (tname == "GroundStationElevationAbove") {
+          return std::make_shared<hardware::obc::GroundStationElevationAbove>(
+              obj.attr("lat").cast<double>(), obj.attr("lon").cast<double>(),
+              obj.attr("alt").cast<double>(),
+              obj.attr("min_el_deg").cast<double>(),
+              obj.attr("negate").cast<bool>());
+        }
+        if (tname == "SunAngleBelow") {
+          return std::make_shared<hardware::obc::SunAngleBelow>(
+              obj.attr("boresight").cast<std::array<double, 3>>(),
+              obj.attr("max_deg").cast<double>());
+        }
+        if (tname == "SunAngleAbove") {
+          return std::make_shared<hardware::obc::SunAngleAbove>(
+              obj.attr("boresight").cast<std::array<double, 3>>(),
+              obj.attr("min_deg").cast<double>());
+        }
+        if (tname == "AltitudeBelow") {
+          return std::make_shared<hardware::obc::AltitudeBelow>(
+              obj.attr("alt_m").cast<double>());
+        }
+        if (tname == "AltitudeAbove") {
+          return std::make_shared<hardware::obc::AltitudeAbove>(
+              obj.attr("alt_m").cast<double>());
+        }
+        if (tname == "WheelSaturationBelow") {
+          return std::make_shared<hardware::obc::WheelSaturationBelow>(
+              obj.attr("fraction").cast<double>());
+        }
+        if (tname == "WheelSaturationAbove") {
+          return std::make_shared<hardware::obc::WheelSaturationAbove>(
+              obj.attr("fraction").cast<double>());
+        }
+        if (tname == "RateErrorBelow") {
+          return std::make_shared<hardware::obc::RateErrorBelow>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "RateErrorAbove") {
+          return std::make_shared<hardware::obc::RateErrorAbove>(
+              obj.attr("threshold").cast<double>());
+        }
+        if (tname == "EstimatorValid") {
+          return std::make_shared<hardware::obc::EstimatorValid>(
+              obj.attr("negate").cast<bool>());
+        }
         throw py::type_error("unsupported Trigger: " + tname);
       };
       std::shared_ptr<hardware::obc::Trigger> trig = extract_trigger(trig_obj);
@@ -625,12 +821,35 @@ omni::propagation::ControlLoopContext build_control_context(
     if (!fdir_obj.is_none()) {
       std::vector<std::shared_ptr<hardware::obc::FDIRMonitor>> mons;
       for (py::handle mon : fdir_obj.attr("monitors")) {
+        const std::string mname =
+            py::str(py::type::of(mon).attr("__name__")).cast<std::string>();
         std::optional<std::string> tm;
         if (!mon.attr("target_mode").is_none())
           tm = mon.attr("target_mode").cast<std::string>();
-        mons.push_back(std::make_shared<hardware::obc::AngularRateMonitor>(
-            mon.attr("max_rate").cast<double>(),
-            mon.attr("name").cast<std::string>(), tm));
+        if (mname == "AngularRateMonitor") {
+          mons.push_back(std::make_shared<hardware::obc::AngularRateMonitor>(
+              mon.attr("max_rate").cast<double>(),
+              mon.attr("name").cast<std::string>(), tm));
+        } else if (mname == "WheelSaturationMonitor") {
+          mons.push_back(
+              std::make_shared<hardware::obc::WheelSaturationMonitor>(
+                  mon.attr("max_fraction").cast<double>(),
+                  mon.attr("name").cast<std::string>(), tm));
+        } else if (mname == "ACEMonitor") {
+          std::optional<std::vector<std::string>> modes;
+          if (!mon.attr("modes").is_none())
+            modes = mon.attr("modes").cast<std::vector<std::string>>();
+          mons.push_back(std::make_shared<hardware::obc::ACEMonitor>(
+              mon.attr("max_ace").cast<double>(),
+              mon.attr("name").cast<std::string>(), tm,
+              mon.attr("duration").cast<double>(), std::move(modes)));
+        } else if (mname == "CovarianceMonitor") {
+          mons.push_back(std::make_shared<hardware::obc::CovarianceMonitor>(
+              mon.attr("max_trace").cast<double>(),
+              mon.attr("name").cast<std::string>(), tm));
+        } else {
+          throw py::type_error("unsupported FDIRMonitor: " + mname);
+        }
       }
       native_fdir = std::make_shared<hardware::obc::FDIR>(
           std::move(mons), fdir_obj.attr("safe_mode").cast<std::string>());
@@ -648,7 +867,7 @@ omni::propagation::ControlLoopContext build_control_context(
     hardware::obc::GoalTable obc_gt;
     ctx.obc_rt = hardware::obc::prepare_obc(
         native_obc.get(), adcs_mode_to_id, &obc_gt, sensor_names, rw_names,
-        mtq_names, thruster_names);
+        mtq_names, thruster_names, rw_max_momentum);
     if (obc_gt.objects.size() > 1) {
       std::vector<int> remap(obc_gt.objects.size(), 0);
       for (std::size_t i = 1; i < obc_gt.objects.size(); ++i) {
@@ -682,6 +901,8 @@ omni::propagation::ControlLoopContext build_control_context(
       {}, sensor_names, runtime.mtq_axes, runtime.mtq_max_dipole, &ctrl_table,
       &runtime.wheel_axes, &ctx.base_wheel_max, &runtime.inertia,
       &runtime.inertia);
+  hardware::controllers::validate_desaturation_targets(
+      ctx.ctrl_rt, runtime.wheel_max_momentum);
   // Compute bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController:
   Eigen::Matrix3d bus_inertia = runtime.inertia;
   for (Eigen::Index i = 0; i < runtime.wheel_inertias.size(); ++i) {
@@ -695,7 +916,7 @@ omni::propagation::ControlLoopContext build_control_context(
   if (runtime.ephemeris) {
     ctx.goal_runtime.ephemeris = runtime.ephemeris.get();
   } else {
-    bool need_eph = ctx.obc_rt.has_eclipse_cond;
+    bool need_eph = ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond;
     for (int k : ctx.adcs_sm_rt.goal_kinds) {
       if (k == hardware::GOAL_SUN) {
         need_eph = true;
@@ -707,6 +928,7 @@ omni::propagation::ControlLoopContext build_control_context(
       ctx.goal_runtime.ephemeris = own_eph.get();
     }
   }
+  ctx.goal_runtime.magnetic = goal_field_model(ctx.adcs_sm_rt.goal_kinds, runtime);
   return ctx;
 }
 
@@ -728,15 +950,30 @@ orbit_option(const py::object &adcs) {
 } // namespace
 
 void bind_uncoupled(py::module_ &module) {
+  auto check_interrupted = [] {
+    if (omni::propagation::interrupted()) {
+      py::gil_scoped_acquire acquire;
+      PyErr_SetString(PyExc_KeyboardInterrupt, "simulation interrupted");
+      throw py::error_already_set();
+    }
+  };
+  module.def("set_interrupted", &omni::propagation::set_interrupted,
+             py::arg("value"));
   module.def("simulate_uncoupled",
-      [](const Eigen::VectorXd &initial, double mu, double epoch,
+      [check_interrupted](const Eigen::VectorXd &initial, double mu, double epoch,
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          const std::string &attitude_mode,
          bool progress, std::size_t chunk_steps, py::object obc,
-         bool ignore_thruster_force) {
+         bool ignore_thruster_force, py::object sgp4_tle, double sgp4_residual_s) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
+        std::optional<omni::propagation::Sgp4Record> sgp4;
+        if (!sgp4_tle.is_none()) {
+          const auto lines = sgp4_tle.cast<std::pair<std::string, std::string>>();
+          sgp4 = omni::propagation::tle_record(lines.first, lines.second);
+          omni::propagation::throw_if_sgp4_error(sgp4->init_error);
+        }
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
         native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
@@ -755,15 +992,17 @@ void bind_uncoupled(py::module_ &module) {
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
             progress, chunk_steps, &ctrl_ctx, ignore_thruster_force,
-            orbit_estimator, use_estimated_orbit);
+            sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
+            check_interrupted, sgp4_residual_s);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
       py::arg("attitude_mode"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
-      py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false);
+      py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false,
+      py::arg("sgp4_tle") = py::none(), py::arg("sgp4_residual_s") = 0.0);
   module.def("simulate_coupled",
-      [](const Eigen::VectorXd &initial, double epoch,
+      [check_interrupted](const Eigen::VectorXd &initial, double epoch,
          double dt, double tf, int record_every, py::object runtime,
          py::object adcs, std::uint64_t seed, std::set<std::string> fields,
          bool adaptive, double rtol, Eigen::VectorXd atol, double max_step, double min_step,
@@ -790,7 +1029,7 @@ void bind_uncoupled(py::module_ &module) {
         return omni::propagation::simulate_coupled(initial, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps, &ctrl_ctx,
-            orbit_estimator, use_estimated_orbit);
+            orbit_estimator, use_estimated_orbit, check_interrupted);
       }, py::arg("initial"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
@@ -799,7 +1038,7 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none());
   module.def("simulate_constellation_coupled",
-      [](std::vector<Eigen::VectorXd> initials, double epoch,
+      [check_interrupted](std::vector<Eigen::VectorXd> initials, double epoch,
          double dt, double tf, int record_every, py::list runtimes,
          py::list adcss, std::vector<std::uint64_t> seeds, std::set<std::string> fields,
          bool progress, std::size_t chunk_steps, py::list obcs) {
@@ -838,14 +1077,14 @@ void bind_uncoupled(py::module_ &module) {
         }
         py::gil_scoped_release release;
         return omni::propagation::simulate_constellation_coupled(
-            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps);
+            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps, check_interrupted);
       }, py::arg("initials"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtimes"),
       py::arg("adcss"), py::arg("seeds"), py::arg("fields"),
       py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obcs") = py::list());
   module.def("integrate_separate_reference",
-             [](const Eigen::VectorXd &initial, double mu, double epoch,
+             [check_interrupted](const Eigen::VectorXd &initial, double mu, double epoch,
                 double dt, double tf, int record_every,
                 const std::string &mode, bool progress,
                 std::size_t chunk_steps) {
@@ -855,18 +1094,19 @@ void bind_uncoupled(py::module_ &module) {
                omni::propagation::SeparateProgress update;
                if (progress) update = [&](std::size_t count) {
                  completed += count;
-                 if (completed % chunk_steps == 0 || completed * dt >= tf) {
+                 if (completed % chunk_steps == 0 || omni::propagation::time_reached(completed * dt, tf)) {
                    const double seconds = std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - started).count();
                    std::cerr << "\rRunning C++ (native): " << completed
-                             << "/" << static_cast<std::size_t>(std::ceil(tf / dt))
+                             << "/" << omni::propagation::step_count(tf, dt)
                              << " steps (" << completed / std::max(seconds, 1e-9)
                              << " step/s)" << std::flush;
                  }
                };
                py::gil_scoped_release release;
                auto result = omni::propagation::integrate_separate_reference(
-                   initial, mu, epoch, dt, tf, record_every, mode, update);
+                   initial, mu, epoch, dt, tf, record_every, mode, update,
+                   check_interrupted);
                if (progress) std::cerr << '\n';
                return result;
              },
@@ -875,17 +1115,18 @@ void bind_uncoupled(py::module_ &module) {
              py::arg("mode"), py::arg("progress") = false,
              py::arg("progress_chunk_steps") = 500);
   module.def("integrate_separate_rk4",
-             [](const Eigen::VectorXd &initial, double mu,
+             [check_interrupted](const Eigen::VectorXd &initial, double mu,
                 double initial_julian_date, double dt, double tf,
                 int record_every, py::object runtime, bool progress,
                 py::object progress_callback, std::size_t chunk_steps) {
                if (chunk_steps == 0) throw py::value_error("progress_chunk_steps must be positive");
                auto rt = omni::propagation::runtime_from_python(runtime);
                auto result = omni::propagation::integrate_separate_rk4(
-                   initial, mu, initial_julian_date, dt, tf, record_every, rt);
+                   initial, mu, initial_julian_date, dt, tf, record_every, rt,
+                   {}, nullptr, 1, nullptr, check_interrupted);
                // Notify Python only after the native integration has completed.
                if (progress && !progress_callback.is_none())
-                 progress_callback(static_cast<std::size_t>(std::ceil(tf / dt)));
+                 progress_callback(omni::propagation::step_count(tf, dt));
                return result;
              }, py::arg("initial"), py::arg("mu"),
              py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),

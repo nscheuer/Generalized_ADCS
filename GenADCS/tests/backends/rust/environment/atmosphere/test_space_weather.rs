@@ -220,16 +220,17 @@ fn bad_inputs_are_rejected() {
 #[test]
 fn density_with_recorded_indices_matches_pymsis() {
     let record = SpaceWeather::from_csv(&fixture("SW-2024-03_2024-08.csv")).unwrap();
-    let mut worst: f64 = 0.0;
+    // The C port differs from pymsis's Fortran by about 2e-6 at fixed inputs.
     for (jd, doy, seconds, lat, lon, _, _, _, expected) in PYMSIS {
         let [f107, f107a, ap] = record.indices(jd).unwrap();
         for (altitude, reference) in [300.0, 400.0, 550.0].into_iter().zip(expected) {
             let density = density_geodetic(doy, seconds, altitude, lat, lon, f107, f107a, ap, true);
-            worst = worst.max((density / reference - 1.0).abs());
+            assert!(
+                (density / reference - 1.0).abs() < 1e-5,
+                "JD {jd}, {altitude} km: {density} vs {reference}"
+            );
         }
     }
-    // The C port differs from pymsis's Fortran by about 2e-6 at fixed inputs.
-    assert!(worst < 1e-5, "worst relative difference {worst}");
 }
 
 #[test]

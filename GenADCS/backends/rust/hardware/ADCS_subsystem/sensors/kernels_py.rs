@@ -118,6 +118,32 @@ fn rate_measurement(
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn earthshine_measurement(
+    py: Python<'_>,
+    sun_from_earth: &PyAny,
+    position: &PyAny,
+    attitude: &PyAny,
+    orientation: &PyAny,
+    misalignment: &PyAny,
+    normal: &PyAny,
+    sensitivity: f64,
+    albedo: f64,
+    earth_radius: f64,
+) -> PyResult<f64> {
+    Ok(k::earthshine_measurement(
+        arr(py, sun_from_earth)?,
+        arr(py, position)?,
+        arr(py, attitude)?,
+        arr(py, orientation)?,
+        arr(py, misalignment)?,
+        arr(py, normal)?,
+        sensitivity,
+        albedo,
+        earth_radius,
+    ))
+}
+#[pyfunction]
 #[pyo3(signature=(sun_inertial,attitude,orientation,misalignment,normal,sensitivity,bias,noise_std,saturation,with_bias,with_noise,noise_draw=None))]
 fn scalar_sun_measurement(
     py: Python<'_>,
@@ -375,6 +401,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(vector_measurement, module)?)?;
     module.add_function(wrap_pyfunction!(rate_measurement, module)?)?;
     module.add_function(wrap_pyfunction!(scalar_sun_measurement, module)?)?;
+    module.add_function(wrap_pyfunction!(earthshine_measurement, module)?)?;
     module.add_function(wrap_pyfunction!(fine_direction_measurement, module)?)?;
     module.add_function(wrap_pyfunction!(gnss_measurement, module)?)?;
     module.add_function(wrap_pyfunction!(star_tracker_measurement, module)?)?;

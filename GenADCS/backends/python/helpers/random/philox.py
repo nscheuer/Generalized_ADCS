@@ -3,6 +3,10 @@
 Counter words are (sample tick low, sample tick high, sensor index, block).
 The 64-bit seed supplies the two key words.  Each stream is independent of
 sampling order and of adaptive integrator trial steps.
+
+Philox4x32-10: J. K. Salmon, M. A. Moraes, R. O. Dror and D. E. Shaw,
+"Parallel random numbers: as easy as 1, 2, 3", SC '11, 2011,
+doi:10.1145/2063384.2063405.
 """
 
 import math
@@ -12,7 +16,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _philox4x32(
     seed: int | np.integer, tick: int, sensor: int, block: int
 ) -> tuple[int, int, int, int]:
@@ -37,7 +41,7 @@ def _philox4x32(
     return int(c0), int(c1), int(c2), int(c3)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def standard_normals(
     seed: int | np.integer, tick: int, sensor: int, count: int
 ) -> np.ndarray:

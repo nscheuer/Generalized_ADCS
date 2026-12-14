@@ -1,6 +1,10 @@
 """Dormand-Prince 8(5,3) tableau used by the coupled adaptive solver.
 
-Coefficients are from SciPy scipy.integrate._ivp.dop853_coefficients.
+Coefficients are from SciPy scipy.integrate._ivp.dop853_coefficients. SciPy
+describes its DOP853 as a Python implementation of the algorithm originally
+written in Fortran. The method is described in E. Hairer, S. P. Norsett and
+G. Wanner, "Solving Ordinary Differential Equations I: Nonstiff Problems",
+2nd rev. ed., Springer, 1993, doi:10.1007/978-3-540-78862-1.
 """
 
 import numpy as np

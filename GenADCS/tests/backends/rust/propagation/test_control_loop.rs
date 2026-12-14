@@ -70,8 +70,8 @@ fn magnetorquer_runtime() -> Runtime {
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
-        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         space_weather: Default::default(),
+        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: Some(magnetic_native::NativeMagneticField::igrf14().unwrap()),
         wheel_axes: Vec::new(),
@@ -102,6 +102,8 @@ fn magnetometer_sampler() -> SimulationSampler {
         saturation: f64::INFINITY,
         sensitivity: 0.0,
         std: 0.0,
+        albedo: 0.0,
+        earth_radius: 6_378_137.0,
     };
     let mut counts = [0; 8];
     counts[1] = 3;
@@ -157,6 +159,8 @@ fn context(
         Vec::new(),
         vec![true; 3],
         Vec::new(),
+        Vec::new(),
+        Vec::new(),
     )
 }
 
@@ -198,14 +202,14 @@ fn two_control_ticks(
         vz,
     ];
 
-    ctx.step_state_machines(0.0, &y0, sampler, runtime, false, true);
+    ctx.step_state_machines(0.0, &y0, sampler, runtime, false, true).unwrap();
     sampler.sample(&y0, 0.0, 0, runtime).unwrap();
     let readings = sampler.readings_flat();
     let field_0 = [readings[0], readings[1], readings[2]];
     ctx.step_control(0.0, &y0, sampler, runtime).unwrap();
     let command_0 = runtime.dipole_commands.clone();
 
-    ctx.step_state_machines(DT, &y1, sampler, runtime, false, true);
+    ctx.step_state_machines(DT, &y1, sampler, runtime, false, true).unwrap();
     sampler.sample(&y1, DT, 1, runtime).unwrap();
     let readings = sampler.readings_flat();
     let field_1 = [readings[0], readings[1], readings[2]];

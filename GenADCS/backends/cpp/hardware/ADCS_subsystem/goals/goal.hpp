@@ -2,12 +2,14 @@
 #define ADCS_OMNI_HARDWARE_ADCS_SUBSYSTEM_GOALS_GOAL_HPP
 
 #include <Eigen/Core>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 
 namespace omni::environment {
 class DE421;
+class MagneticFieldModel;
 } // namespace omni::environment
 
 namespace omni::hardware::goals {
@@ -17,8 +19,10 @@ using Vector3 = Eigen::Vector3d;
 using GoalReference = std::pair<std::optional<Quaternion>, std::optional<Vector3>>;
 
 struct GoalRuntime {
-  double mu = 3.986004418e14;
+  double mu = 3.986004415e14; // TT-compatible GM, as Earth()
   const omni::environment::DE421 *ephemeris = nullptr;
+  /// Field model for BFieldGoal, AntiBFieldGoal and PerpBFieldGoal.
+  std::shared_ptr<const omni::environment::MagneticFieldModel> magnetic;
 };
 
 class Goal {
