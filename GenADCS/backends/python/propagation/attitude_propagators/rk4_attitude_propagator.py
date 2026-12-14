@@ -19,6 +19,9 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
+    refresh_runtime_in_place,
+    runtime_key,
+    runtime_type_key,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -26,7 +29,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 from GenADCS.backends.python.state import AttitudeState, State, WheelMomentumState
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def _attitude_derivative(
     y: np.ndarray, epoch_jd: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -65,7 +68,7 @@ def _attitude_derivative(
     return dy
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def _rk4_attitude_step_on_orbit(
     y: np.ndarray,
     epoch_jd: float,
@@ -101,7 +104,7 @@ def _rk4_attitude_step_on_orbit(
     return result
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def _rk4_attitude_step(
     y: np.ndarray, epoch_jd: float, dt: float, p: RuntimeParameters
 ) -> np.ndarray:
@@ -111,7 +114,53 @@ def _rk4_attitude_step(
     )
 
 
-@njit(cache=True, nogil=True)
+_ATTITUDE_CACHE: dict = {}
+
+
+def _make_integrate_attitude(p: RuntimeParameters):
+    """Build the attitude loop with the runtime captured by reference.
+
+    Passing the runtime by value copies a 62-field struct at every call
+    boundary; the closure reads the fields through its environment and the
+    inlined attitude chain flows straight through.
+    """
+    key = runtime_type_key(p)
+    entry = _ATTITUDE_CACHE.get(key)
+    if entry is not None:
+        cached_p, cached = entry
+        if cached_p is not p and runtime_key(cached_p) != runtime_key(p):
+            refresh_runtime_in_place(cached_p, p)
+        return cached
+
+    @njit(cache=True, nogil=True)
+    def integrate_attitude(
+        y: np.ndarray,
+        initial_jd: float,
+        dt: float,
+        full_steps: int,
+        remainder: float,
+        record_every: int,
+        output: np.ndarray,
+        seed: int = 0,
+):
+        """Run every attitude step inside one Numba call."""
+        total_steps = full_steps + int(remainder > 0.0)
+        for row in range(total_steps):
+            elapsed = row * dt
+            step_dt = remainder if row == full_steps else dt
+            refresh_body_disturbances(p, seed, row)
+            y = _rk4_attitude_step(y, initial_jd + elapsed / SECONDS_PER_DAY, step_dt, p)
+            completed = row + 1
+            if completed % record_every == 0:
+                output[completed // record_every] = y
+            elif completed == total_steps:
+                output[-1] = y
+
+
+    _ATTITUDE_CACHE[key] = (p, integrate_attitude)
+    return integrate_attitude
+
+
 def _integrate_attitude(
     y: np.ndarray,
     initial_jd: float,
@@ -123,19 +172,10 @@ def _integrate_attitude(
     output: np.ndarray,
     seed: int = 0,
 ) -> None:
-    """Run every attitude step inside one Numba call."""
-    total_steps = full_steps + int(remainder > 0.0)
-    for row in range(total_steps):
-        elapsed = row * dt
-        step_dt = remainder if row == full_steps else dt
-        refresh_body_disturbances(p, seed, row)
-        y = _rk4_attitude_step(y, initial_jd + elapsed / SECONDS_PER_DAY, step_dt, p)
-        completed = row + 1
-        if completed % record_every == 0:
-            output[completed // record_every] = y
-        elif completed == total_steps:
-            output[-1] = y
-
+    """Delegate to the by-reference attitude loop built for ``p``."""
+    return _make_integrate_attitude(p)(
+        y, initial_jd, dt, full_steps, remainder, record_every, output, seed
+    )
 
 class RK4AttitudePropagator:
     r"""Fixed-step 4th-order Runge-Kutta attitude-only propagator.

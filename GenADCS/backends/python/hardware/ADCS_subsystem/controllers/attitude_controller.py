@@ -44,7 +44,7 @@ if False:
     )
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def step(
     q: np.ndarray,
     omega: np.ndarray,

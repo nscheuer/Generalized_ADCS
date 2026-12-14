@@ -87,6 +87,9 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
+    refresh_runtime_in_place,
+    runtime_key,
+    runtime_type_key,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import (
     pack_state,
@@ -431,7 +434,438 @@ def _orbit_after(
     return position, velocity
 
 
-@njit(cache=True, nogil=True)
+_UNCOUPLED_LOOP_CACHE: dict = {}
+
+
+def _make_simulate_uncoupled_loop(runtime: RuntimeParameters):
+    """Build the uncoupled loop with the runtime captured by reference.
+
+    Passing the runtime by value copies a 62-field struct at every call
+    boundary; the closure reads the fields through its environment and the
+    inlined attitude chain flows straight through.
+    """
+    key = runtime_type_key(runtime)
+    entry = _UNCOUPLED_LOOP_CACHE.get(key)
+    if entry is not None:
+        cached_p, cached = entry
+        if cached_p is not runtime and runtime_key(cached_p) != runtime_key(runtime):
+            refresh_runtime_in_place(cached_p, runtime)
+        return cached
+
+    @njit(cache=True, nogil=True)
+    def simulate_uncoupled_loop(
+        y: np.ndarray,
+        initial_jd: float,
+        dt: float,
+        full_steps: int,
+        remainder: float,
+        output: np.ndarray,
+        start: int,
+        count: int,
+        record_every: int,
+        sensor_every: int,
+        sensor_config: SensorConfig,
+        clean: np.ndarray,
+        reading: np.ndarray,
+        seed: int,
+        estimator_kind: int,
+        estimate_q: np.ndarray,
+        estimate_w: np.ndarray,
+        estimate_p: np.ndarray,
+        acceleration_psd: np.ndarray,
+        estimates: np.ndarray,
+        estimator_flags: int,
+        reference_mode: int,
+        obc_every: int,
+        obc_runtime: OBCRuntime,
+        obc_work: np.ndarray,
+        adcs_sm_every: int,
+        adcs_sm_runtime: ADCSSMRuntime,
+        adcs_work: np.ndarray,
+        sm_trace: np.ndarray,
+        ctrl_rt: ControllerRuntime,
+        ctrl_work: np.ndarray,
+        default_ctrl_idx: int,
+        ctrl_log_flags: int,
+        ctrl_log: np.ndarray,
+        cmd_wheel_log: np.ndarray,
+        cmd_dipole_log: np.ndarray,
+        rw_enabled: np.ndarray,
+        mtq_enabled: np.ndarray,
+        base_wheel_max: np.ndarray,
+        base_mtq_max: np.ndarray,
+        sm_scalars: np.ndarray,
+        last_ff_torque: np.ndarray,
+        last_ff_q: np.ndarray,
+        last_ff_w: np.ndarray,
+        last_ref_torque: np.ndarray,
+        aug_state: np.ndarray,
+        aug_psd: np.ndarray,
+        aug_meta: np.ndarray,
+        sensor_bias_map: np.ndarray,
+        nom_inertia: np.ndarray,
+        ukf_params: np.ndarray,
+        weights: np.ndarray,
+        sensor_errors: SensorErrors,
+        orbit_rt: OrbitRuntime,
+        sgp4_record: np.ndarray,
+        sgp4_residual_s: float,
+    ) -> np.ndarray:
+        """Advance consecutive uncoupled steps without returning to Python between them.
+
+        ``sgp4_record`` is empty for the Keplerian orbit, or an SGP4 record.
+        """
+        total_steps = full_steps + int(remainder > 0.0)
+        active_obc_mode = int(sm_scalars[0])
+        active_adcs_mode = int(sm_scalars[1])
+        active_adcs_goal = int(sm_scalars[2])
+        prev_ctrl_idx = int(sm_scalars[3])
+        pending_cmd_mode = int(sm_scalars[4])
+        pending_cmd_goal = int(sm_scalars[5])
+
+        for row in range(start, start + count):
+            elapsed = row * dt
+            orbit_elapsed = sgp4_residual_s + elapsed
+            step_dt = remainder if row == full_steps else dt
+            epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
+            refresh_body_disturbances(runtime, seed, row)
+            # The orbit advances using its independent Keplerian or SGP4 model.
+            # Each attitude RK4 stage sees that orbit at its own stage time.
+            position, velocity = _orbit_after(
+                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
+            )
+            if reference_mode < 0:
+                mid_position, mid_velocity = _orbit_after(
+                    y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, 0.5 * step_dt
+                )
+                y = _rk4_attitude_step_on_orbit(
+                    y,
+                    epoch_jd,
+                    step_dt,
+                    runtime,
+                    mid_position,
+                    mid_velocity,
+                    position,
+                    velocity,
+                )
+            y[7:10] = position
+            y[10:13] = velocity
+            if reference_mode >= 0:
+                set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
+            completed = row + 1
+            entered_obc = -1
+            fired_tc = -1
+            hw_changed = False
+            if obc_every > 0 and completed <= full_steps and completed % obc_every == 0:
+                elapsed_now = completed * dt
+                cur_jd_obc = initial_jd + elapsed_now / SECONDS_PER_DAY
+                ace_rad, cov_tr, in_ecl, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
+                    obc_runtime,
+                    adcs_sm_runtime,
+                    active_adcs_goal,
+                    y,
+                    cur_jd_obc,
+                    runtime,
+                    estimator_kind,
+                    estimate_q,
+                    estimate_p,
+                )
+                active_obc_mode, cm, cg, entered_obc, fired_tc = _step_obc_core(
+                    y,
+                    elapsed_now,
+                    cur_jd_obc,
+                    dt * obc_every,
+                    obc_runtime,
+                    obc_work,
+                    ace_rad,
+                    cov_tr,
+                    in_ecl,
+                    rate_err,
+                    sun_x,
+                    sun_y,
+                    sun_z,
+                    est_valid,
+                )
+                if cm >= 0:
+                    pending_cmd_mode = cm
+                if cg >= 0:
+                    pending_cmd_goal = cg
+            if adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0:
+                prev_adcs_mode = active_adcs_mode
+                active_adcs_mode, active_adcs_goal = step_adcs_sm(
+                    completed * dt,
+                    adcs_sm_runtime,
+                    adcs_work,
+                    pending_cmd_mode,
+                    pending_cmd_goal,
+                )
+                pending_cmd_mode = -1
+                pending_cmd_goal = -1
+                if adcs_sm_runtime.enabled and active_adcs_mode != prev_adcs_mode:
+                    apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
+                    apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
+                    apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+                    hw_changed = True
+            if entered_obc >= 0:
+                apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
+                apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
+                apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
+                hw_changed = True
+            if fired_tc >= 0:
+                apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
+                apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
+                apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
+                hw_changed = True
+            if hw_changed:
+                sync_actuator_enable(
+                    rw_enabled,
+                    mtq_enabled,
+                    base_wheel_max,
+                    base_mtq_max,
+                    ctrl_rt,
+                    runtime.wheel_commands,
+                    runtime.dipole_commands,
+                )
+            if (
+                sensor_every > 0
+                and completed <= full_steps
+                and completed % sensor_every == 0
+            ):
+                index = completed // sensor_every
+                sample_sensors(
+                    y,
+                    initial_jd + completed * dt / SECONDS_PER_DAY,
+                    runtime,
+                    sensor_config,
+                    clean[index],
+                    reading[index],
+                    seed,
+                    index,
+                    sensor_errors,
+                )
+                orbit = orbit_tick(
+                    orbit_rt,
+                    y,
+                    initial_jd + completed * dt / SECONDS_PER_DAY,
+                    dt * sensor_every,
+                    reading[index],
+                    sensor_config,
+                    estimates[index],
+                )
+                if estimator_kind in (6, 7, 8):
+                    refs = _estimator_references(
+                        orbit[0:3],
+                        initial_jd + completed * dt / SECONDS_PER_DAY,
+                        runtime,
+                        sensor_config,
+                        aug_meta,
+                    )
+                    applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+                    update_augmented_estimator(
+                        estimate_q,
+                        estimate_w,
+                        aug_state,
+                        estimate_p,
+                        acceleration_psd,
+                        aug_psd,
+                        aug_meta,
+                        sensor_bias_map,
+                        nom_inertia,
+                        applied_t,
+                        wheel_h,
+                        dt * sensor_every,
+                        reading[index],
+                        sensor_config,
+                        references=refs,
+                        estimator_kind=estimator_kind,
+                        ukf_params=ukf_params,
+                    )
+                    if estimator_flags & 1:
+                        estimates[index, :4] = estimate_q
+                    if estimator_flags & 2:
+                        estimates[index, 4:7] = estimate_w
+                    if estimator_flags & 1024:
+                        estimates[index, 7:43] = estimate_p[:6, :6].ravel()
+                        cov_start = 96 + aug_state.size
+                        estimates[index, cov_start : cov_start + estimate_p.size] = estimate_p.ravel()
+                    if estimator_flags & 4:
+                        estimates[index, 78:87] = estimate_p[:3, :3].ravel()
+                    if estimator_flags & 8:
+                        estimates[index, 87:96] = estimate_p[3:6, 3:6].ravel()
+                    if aug_state.size > 0:
+                        estimates[index, 96 : 96 + aug_state.size] = aug_state
+                elif estimator_kind:
+                    update_estimator(
+                        estimator_kind,
+                        estimate_q,
+                        estimate_w,
+                        estimate_p,
+                        acceleration_psd,
+                        dt * sensor_every,
+                        reading[index],
+                        sensor_config,
+                        estimator_flags,
+                        y[:4],
+                        y[4:7],
+                        estimates[index, 43:],
+                        references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
+                        ukf_params=ukf_params,
+                        weights=weights,
+                    )
+                    if estimator_flags & 1:
+                        estimates[index, :4] = estimate_q
+                    if estimator_flags & 2:
+                        estimates[index, 4:7] = estimate_w
+                    if estimator_flags & 1024:
+                        if estimator_kind == 2:
+                            estimates[index, 96:145] = estimate_p.ravel()
+                        else:
+                            estimates[index, 7:43] = estimate_p.ravel()
+                if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
+                    count_missing_expected_readings(
+                        estimator_kind,
+                        estimate_q,
+                        estimate_p,
+                        reading[index],
+                        orbit[0:3],
+                        initial_jd + completed * dt / SECONDS_PER_DAY,
+                        runtime,
+                        sensor_config,
+                        # The orbit estimate keeps the last columns.
+                        estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
+                        index,
+                    )
+                if ctrl_rt.enabled:
+                    ctrl_idx = (
+                        adcs_sm_runtime.mode_default_controller[active_adcs_mode]
+                        if adcs_sm_runtime.enabled
+                        else default_ctrl_idx
+                    )
+                    if ctrl_idx != prev_ctrl_idx:
+                        ctrl_work[:] = 0.0
+                        prev_ctrl_idx = ctrl_idx
+                    cur_jd_ctrl = initial_jd + completed * dt / SECONDS_PER_DAY
+                    if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
+                        if (
+                            ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
+                            and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
+                        ):
+                            raise ValueError(
+                                "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
+                            )
+                        q_g, w_g = evaluate_goal(
+                            active_adcs_goal,
+                            adcs_sm_runtime.goal_kinds,
+                            adcs_sm_runtime.goal_params,
+                            goal_state(y, orbit),
+                            cur_jd_ctrl,
+                            runtime,
+                        )
+                    else:
+                        q_g = np.full(4, np.nan, dtype=np.float64)
+                        w_g = np.full(3, np.nan, dtype=np.float64)
+                    ctrl_q = estimate_q if estimator_kind else y[0:4]
+                    ctrl_w = estimate_w if estimator_kind else y[4:7]
+                    wc_cmd = runtime.wheel_commands
+                    dc_cmd = runtime.dipole_commands
+                    ff_t, ff_q, ff_w, ref_t = step_controller(
+                        ctrl_idx,
+                        dt * sensor_every,
+                        ctrl_q,
+                        ctrl_w,
+                        q_g,
+                        w_g,
+                        y[13:],
+                        reading[index],
+                        sensor_config,
+                        ctrl_rt,
+                        ctrl_work,
+                        wc_cmd,
+                        dc_cmd,
+                        completed * dt,
+                    )
+                    last_ff_torque[:] = ff_t
+                    last_ff_q[:] = ff_q
+                    last_ff_w[:] = ff_w
+                    last_ref_torque[:] = ref_t
+            if completed % record_every == 0:
+                rec_idx = completed // record_every
+                output[rec_idx] = y
+                if obc_every > 0:
+                    sm_trace[rec_idx, 0] = active_obc_mode
+                if adcs_sm_every > 0:
+                    sm_trace[rec_idx, 1] = active_adcs_mode
+                    sm_trace[rec_idx, 2] = active_adcs_goal
+                if ctrl_log_flags:
+                    if ctrl_log_flags & 1:
+                        cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
+                        gq, gw = evaluate_goal(
+                            active_adcs_goal,
+                            adcs_sm_runtime.goal_kinds,
+                            adcs_sm_runtime.goal_params,
+                            y,
+                            cur_jd,
+                            runtime,
+                        )
+                        ctrl_log[rec_idx, 0:4] = gq
+                        ctrl_log[rec_idx, 4:7] = gw
+                    if ctrl_log_flags & 2:
+                        ctrl_log[rec_idx, 7:10] = last_ff_torque
+                    if ctrl_log_flags & 4:
+                        ctrl_log[rec_idx, 10:14] = last_ff_q
+                    if ctrl_log_flags & 8:
+                        ctrl_log[rec_idx, 14:17] = last_ff_w
+                    if ctrl_log_flags & 16:
+                        ctrl_log[rec_idx, 17:20] = last_ref_torque
+                    if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
+                        cmd_wheel_log[rec_idx, :] = runtime.wheel_commands
+                    if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
+                        cmd_dipole_log[rec_idx, :] = runtime.dipole_commands
+            elif completed == total_steps:
+                output[-1] = y
+                if obc_every > 0:
+                    sm_trace[-1, 0] = active_obc_mode
+                if adcs_sm_every > 0:
+                    sm_trace[-1, 1] = active_adcs_mode
+                    sm_trace[-1, 2] = active_adcs_goal
+                if ctrl_log_flags:
+                    if ctrl_log_flags & 1:
+                        cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
+                        gq, gw = evaluate_goal(
+                            active_adcs_goal,
+                            adcs_sm_runtime.goal_kinds,
+                            adcs_sm_runtime.goal_params,
+                            y,
+                            cur_jd,
+                            runtime,
+                        )
+                        ctrl_log[-1, 0:4] = gq
+                        ctrl_log[-1, 4:7] = gw
+                    if ctrl_log_flags & 2:
+                        ctrl_log[-1, 7:10] = last_ff_torque
+                    if ctrl_log_flags & 4:
+                        ctrl_log[-1, 10:14] = last_ff_q
+                    if ctrl_log_flags & 8:
+                        ctrl_log[-1, 14:17] = last_ff_w
+                    if ctrl_log_flags & 16:
+                        ctrl_log[-1, 17:20] = last_ref_torque
+                    if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
+                        cmd_wheel_log[-1, :] = runtime.wheel_commands
+                    if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
+                        cmd_dipole_log[-1, :] = runtime.dipole_commands
+        sm_scalars[0] = active_obc_mode
+        sm_scalars[1] = active_adcs_mode
+        sm_scalars[2] = active_adcs_goal
+        sm_scalars[3] = prev_ctrl_idx
+        sm_scalars[4] = pending_cmd_mode
+        sm_scalars[5] = pending_cmd_goal
+        return y
+
+
+    _UNCOUPLED_LOOP_CACHE[key] = (runtime, simulate_uncoupled_loop)
+    return simulate_uncoupled_loop
+
+
 def _simulate_uncoupled_loop(
     y: np.ndarray,
     initial_jd: float,
@@ -491,354 +925,65 @@ def _simulate_uncoupled_loop(
     sgp4_record: np.ndarray,
     sgp4_residual_s: float,
 ) -> np.ndarray:
-    """Advance consecutive uncoupled steps without returning to Python between them.
-
-    ``sgp4_record`` is empty for the Keplerian orbit, or an SGP4 record.
-    """
-    total_steps = full_steps + int(remainder > 0.0)
-    active_obc_mode = int(sm_scalars[0])
-    active_adcs_mode = int(sm_scalars[1])
-    active_adcs_goal = int(sm_scalars[2])
-    prev_ctrl_idx = int(sm_scalars[3])
-    pending_cmd_mode = int(sm_scalars[4])
-    pending_cmd_goal = int(sm_scalars[5])
-
-    for row in range(start, start + count):
-        elapsed = row * dt
-        orbit_elapsed = sgp4_residual_s + elapsed
-        step_dt = remainder if row == full_steps else dt
-        epoch_jd = initial_jd + elapsed / SECONDS_PER_DAY
-        refresh_body_disturbances(runtime, seed, row)
-        # The orbit advances using its independent Keplerian or SGP4 model.
-        # Each attitude RK4 stage sees that orbit at its own stage time.
-        position, velocity = _orbit_after(
-            y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, step_dt
-        )
-        if reference_mode < 0:
-            mid_position, mid_velocity = _orbit_after(
-                y, runtime.mu, sgp4_record, initial_jd, orbit_elapsed, 0.5 * step_dt
-            )
-            y = _rk4_attitude_step_on_orbit(
-                y,
-                epoch_jd,
-                step_dt,
-                runtime,
-                mid_position,
-                mid_velocity,
-                position,
-                velocity,
-            )
-        y[7:10] = position
-        y[10:13] = velocity
-        if reference_mode >= 0:
-            set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
-        completed = row + 1
-        entered_obc = -1
-        fired_tc = -1
-        hw_changed = False
-        if obc_every > 0 and completed <= full_steps and completed % obc_every == 0:
-            elapsed_now = completed * dt
-            cur_jd_obc = initial_jd + elapsed_now / SECONDS_PER_DAY
-            ace_rad, cov_tr, in_ecl, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
-                obc_runtime,
-                adcs_sm_runtime,
-                active_adcs_goal,
-                y,
-                cur_jd_obc,
-                runtime,
-                estimator_kind,
-                estimate_q,
-                estimate_p,
-            )
-            active_obc_mode, cm, cg, entered_obc, fired_tc = _step_obc_core(
-                y,
-                elapsed_now,
-                cur_jd_obc,
-                dt * obc_every,
-                obc_runtime,
-                obc_work,
-                ace_rad,
-                cov_tr,
-                in_ecl,
-                rate_err,
-                sun_x,
-                sun_y,
-                sun_z,
-                est_valid,
-            )
-            if cm >= 0:
-                pending_cmd_mode = cm
-            if cg >= 0:
-                pending_cmd_goal = cg
-        if adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0:
-            prev_adcs_mode = active_adcs_mode
-            active_adcs_mode, active_adcs_goal = step_adcs_sm(
-                completed * dt,
-                adcs_sm_runtime,
-                adcs_work,
-                pending_cmd_mode,
-                pending_cmd_goal,
-            )
-            pending_cmd_mode = -1
-            pending_cmd_goal = -1
-            if adcs_sm_runtime.enabled and active_adcs_mode != prev_adcs_mode:
-                apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
-                apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
-                apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
-                hw_changed = True
-        if entered_obc >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
-            hw_changed = True
-        if fired_tc >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
-            hw_changed = True
-        if hw_changed:
-            sync_actuator_enable(
-                rw_enabled,
-                mtq_enabled,
-                base_wheel_max,
-                base_mtq_max,
-                ctrl_rt,
-                runtime.wheel_commands,
-                runtime.dipole_commands,
-            )
-        if (
-            sensor_every > 0
-            and completed <= full_steps
-            and completed % sensor_every == 0
-        ):
-            index = completed // sensor_every
-            sample_sensors(
-                y,
-                initial_jd + completed * dt / SECONDS_PER_DAY,
-                runtime,
-                sensor_config,
-                clean[index],
-                reading[index],
-                seed,
-                index,
-                sensor_errors,
-            )
-            orbit = orbit_tick(
-                orbit_rt,
-                y,
-                initial_jd + completed * dt / SECONDS_PER_DAY,
-                dt * sensor_every,
-                reading[index],
-                sensor_config,
-                estimates[index],
-            )
-            if estimator_kind in (6, 7, 8):
-                refs = _estimator_references(
-                    orbit[0:3],
-                    initial_jd + completed * dt / SECONDS_PER_DAY,
-                    runtime,
-                    sensor_config,
-                    aug_meta,
-                )
-                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
-                update_augmented_estimator(
-                    estimate_q,
-                    estimate_w,
-                    aug_state,
-                    estimate_p,
-                    acceleration_psd,
-                    aug_psd,
-                    aug_meta,
-                    sensor_bias_map,
-                    nom_inertia,
-                    applied_t,
-                    wheel_h,
-                    dt * sensor_every,
-                    reading[index],
-                    sensor_config,
-                    references=refs,
-                    estimator_kind=estimator_kind,
-                    ukf_params=ukf_params,
-                )
-                if estimator_flags & 1:
-                    estimates[index, :4] = estimate_q
-                if estimator_flags & 2:
-                    estimates[index, 4:7] = estimate_w
-                if estimator_flags & 1024:
-                    estimates[index, 7:43] = estimate_p[:6, :6].ravel()
-                    cov_start = 96 + aug_state.size
-                    estimates[index, cov_start : cov_start + estimate_p.size] = estimate_p.ravel()
-                if estimator_flags & 4:
-                    estimates[index, 78:87] = estimate_p[:3, :3].ravel()
-                if estimator_flags & 8:
-                    estimates[index, 87:96] = estimate_p[3:6, 3:6].ravel()
-                if aug_state.size > 0:
-                    estimates[index, 96 : 96 + aug_state.size] = aug_state
-            elif estimator_kind:
-                update_estimator(
-                    estimator_kind,
-                    estimate_q,
-                    estimate_w,
-                    estimate_p,
-                    acceleration_psd,
-                    dt * sensor_every,
-                    reading[index],
-                    sensor_config,
-                    estimator_flags,
-                    y[:4],
-                    y[4:7],
-                    estimates[index, 43:],
-                    references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
-                    ukf_params=ukf_params,
-                    weights=weights,
-                )
-                if estimator_flags & 1:
-                    estimates[index, :4] = estimate_q
-                if estimator_flags & 2:
-                    estimates[index, 4:7] = estimate_w
-                if estimator_flags & 1024:
-                    if estimator_kind == 2:
-                        estimates[index, 96:145] = estimate_p.ravel()
-                    else:
-                        estimates[index, 7:43] = estimate_p.ravel()
-            if estimator_kind and estimator_flags & EXPECTED_READING_FLAG:
-                count_missing_expected_readings(
-                    estimator_kind,
-                    estimate_q,
-                    estimate_p,
-                    reading[index],
-                    orbit[0:3],
-                    initial_jd + completed * dt / SECONDS_PER_DAY,
-                    runtime,
-                    sensor_config,
-                    # The orbit estimate keeps the last columns.
-                    estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
-                    index,
-                )
-            if ctrl_rt.enabled:
-                ctrl_idx = (
-                    adcs_sm_runtime.mode_default_controller[active_adcs_mode]
-                    if adcs_sm_runtime.enabled
-                    else default_ctrl_idx
-                )
-                if ctrl_idx != prev_ctrl_idx:
-                    ctrl_work[:] = 0.0
-                    prev_ctrl_idx = ctrl_idx
-                cur_jd_ctrl = initial_jd + completed * dt / SECONDS_PER_DAY
-                if ctrl_rt.kinds[ctrl_idx] in (CTRL_ATTITUDE, CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_MAGSPIN, CTRL_CUSTOM):
-                    if (
-                        ctrl_rt.kinds[ctrl_idx] == CTRL_MAGSPIN
-                        and adcs_sm_runtime.goal_kinds[active_adcs_goal] == 9
-                    ):
-                        raise ValueError(
-                            "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal"
-                        )
-                    q_g, w_g = evaluate_goal(
-                        active_adcs_goal,
-                        adcs_sm_runtime.goal_kinds,
-                        adcs_sm_runtime.goal_params,
-                        goal_state(y, orbit),
-                        cur_jd_ctrl,
-                        runtime,
-                    )
-                else:
-                    q_g = np.full(4, np.nan, dtype=np.float64)
-                    w_g = np.full(3, np.nan, dtype=np.float64)
-                ctrl_q = estimate_q if estimator_kind else y[0:4]
-                ctrl_w = estimate_w if estimator_kind else y[4:7]
-                ff_t, ff_q, ff_w, ref_t = step_controller(
-                    ctrl_idx,
-                    dt * sensor_every,
-                    ctrl_q,
-                    ctrl_w,
-                    q_g,
-                    w_g,
-                    y[13:],
-                    reading[index],
-                    sensor_config,
-                    ctrl_rt,
-                    ctrl_work,
-                    runtime.wheel_commands,
-                    runtime.dipole_commands,
-                    completed * dt,
-                )
-                last_ff_torque[:] = ff_t
-                last_ff_q[:] = ff_q
-                last_ff_w[:] = ff_w
-                last_ref_torque[:] = ref_t
-        if completed % record_every == 0:
-            rec_idx = completed // record_every
-            output[rec_idx] = y
-            if obc_every > 0:
-                sm_trace[rec_idx, 0] = active_obc_mode
-            if adcs_sm_every > 0:
-                sm_trace[rec_idx, 1] = active_adcs_mode
-                sm_trace[rec_idx, 2] = active_adcs_goal
-            if ctrl_log_flags:
-                if ctrl_log_flags & 1:
-                    cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
-                    gq, gw = evaluate_goal(
-                        active_adcs_goal,
-                        adcs_sm_runtime.goal_kinds,
-                        adcs_sm_runtime.goal_params,
-                        y,
-                        cur_jd,
-                        runtime,
-                    )
-                    ctrl_log[rec_idx, 0:4] = gq
-                    ctrl_log[rec_idx, 4:7] = gw
-                if ctrl_log_flags & 2:
-                    ctrl_log[rec_idx, 7:10] = last_ff_torque
-                if ctrl_log_flags & 4:
-                    ctrl_log[rec_idx, 10:14] = last_ff_q
-                if ctrl_log_flags & 8:
-                    ctrl_log[rec_idx, 14:17] = last_ff_w
-                if ctrl_log_flags & 16:
-                    ctrl_log[rec_idx, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
-                    cmd_wheel_log[rec_idx, :] = runtime.wheel_commands
-                if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
-                    cmd_dipole_log[rec_idx, :] = runtime.dipole_commands
-        elif completed == total_steps:
-            output[-1] = y
-            if obc_every > 0:
-                sm_trace[-1, 0] = active_obc_mode
-            if adcs_sm_every > 0:
-                sm_trace[-1, 1] = active_adcs_mode
-                sm_trace[-1, 2] = active_adcs_goal
-            if ctrl_log_flags:
-                if ctrl_log_flags & 1:
-                    cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
-                    gq, gw = evaluate_goal(
-                        active_adcs_goal,
-                        adcs_sm_runtime.goal_kinds,
-                        adcs_sm_runtime.goal_params,
-                        y,
-                        cur_jd,
-                        runtime,
-                    )
-                    ctrl_log[-1, 0:4] = gq
-                    ctrl_log[-1, 4:7] = gw
-                if ctrl_log_flags & 2:
-                    ctrl_log[-1, 7:10] = last_ff_torque
-                if ctrl_log_flags & 4:
-                    ctrl_log[-1, 10:14] = last_ff_q
-                if ctrl_log_flags & 8:
-                    ctrl_log[-1, 14:17] = last_ff_w
-                if ctrl_log_flags & 16:
-                    ctrl_log[-1, 17:20] = last_ref_torque
-                if (ctrl_log_flags & 32) and runtime.wheel_commands.size > 0:
-                    cmd_wheel_log[-1, :] = runtime.wheel_commands
-                if (ctrl_log_flags & 64) and runtime.dipole_commands.size > 0:
-                    cmd_dipole_log[-1, :] = runtime.dipole_commands
-    sm_scalars[0] = active_obc_mode
-    sm_scalars[1] = active_adcs_mode
-    sm_scalars[2] = active_adcs_goal
-    sm_scalars[3] = prev_ctrl_idx
-    sm_scalars[4] = pending_cmd_mode
-    sm_scalars[5] = pending_cmd_goal
-    return y
-
+    """Delegate to the by-reference uncoupled loop built for ``runtime``."""
+    return _make_simulate_uncoupled_loop(runtime)(
+        y,
+        initial_jd,
+        dt,
+        full_steps,
+        remainder,
+        output,
+        start,
+        count,
+        record_every,
+        sensor_every,
+        sensor_config,
+        clean,
+        reading,
+        seed,
+        estimator_kind,
+        estimate_q,
+        estimate_w,
+        estimate_p,
+        acceleration_psd,
+        estimates,
+        estimator_flags,
+        reference_mode,
+        obc_every,
+        obc_runtime,
+        obc_work,
+        adcs_sm_every,
+        adcs_sm_runtime,
+        adcs_work,
+        sm_trace,
+        ctrl_rt,
+        ctrl_work,
+        default_ctrl_idx,
+        ctrl_log_flags,
+        ctrl_log,
+        cmd_wheel_log,
+        cmd_dipole_log,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        sm_scalars,
+        last_ff_torque,
+        last_ff_q,
+        last_ff_w,
+        last_ref_torque,
+        aug_state,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nom_inertia,
+        ukf_params,
+        weights,
+        sensor_errors,
+        orbit_rt,
+        sgp4_record,
+        sgp4_residual_s,
+    )
 
 def require_sgp4_orbit(
     runtime: RuntimeParameters, ignore_thruster_force: bool = False

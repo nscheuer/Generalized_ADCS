@@ -99,7 +99,10 @@ def _prepared_array(model: object, attribute: str) -> np.ndarray:
 class _Runtime(NamedTuple):
     mu: float
     radius: float
-    mass: float
+    # One-element array so a by-reference runtime closure can be refreshed
+    # in place when only the mass changes (a plain float would be baked
+    # into the compiled code as a constant).
+    mass: np.ndarray
     inverse_inertia: np.ndarray
     inertia: np.ndarray
     zonals: np.ndarray
@@ -166,7 +169,7 @@ class _Runtime(NamedTuple):
     body_fixed_force: bool
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def refresh_body_disturbances(p: _Runtime, seed: int, tick: int) -> None:
     """Draw the constant-torque and body-fixed force noise for plant step ``tick``.
 
@@ -502,7 +505,7 @@ def _wheel_derivative(
         )
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
     q = y[0:4].copy()
     q /= np.sqrt(np.dot(q, q))
@@ -920,7 +923,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     return _Runtime(
         mu,
         radius,
-        mass,
+        np.array([mass], dtype=np.float64),
         np.ascontiguousarray(np.linalg.inv(inertia)),
         inertia,
         np.ascontiguousarray(zonals),
@@ -988,3 +991,59 @@ RuntimeParameters = _Runtime
 derivative = _derivative
 prepare_runtime = _prepare
 project_wheel_momentum = _project_wheel_momentum
+
+
+def runtime_key(p: _Runtime) -> tuple:
+    """A hashable identity for a prepared runtime, for closure caching.
+
+    Two runtimes with the same field types and values share one compiled
+    closure: the key covers every scalar and the dtype, shape and bytes of
+    every array the kernels read.
+    """
+    parts = []
+    for name in p._fields:
+        value = getattr(p, name)
+        if isinstance(value, np.ndarray):
+            parts.append(
+                (
+                    name,
+                    value.dtype.str,
+                    value.shape,
+                    hash(value.tobytes()) if value.size else 0,
+                )
+            )
+        else:
+            parts.append((name, value))
+    return tuple(parts)
+
+
+def runtime_type_key(p: _Runtime) -> tuple:
+    """A hashable type identity for a prepared runtime.
+
+    Two runtimes that agree on this key share one compiled closure: the
+    array fields may differ only in contents (refreshed in place), and the
+    scalar fields must be equal (they are baked into the compiled code).
+    """
+    parts = []
+    for name in p._fields:
+        value = getattr(p, name)
+        if isinstance(value, np.ndarray):
+            parts.append((name, value.dtype.str, value.shape))
+        else:
+            parts.append((name, value))
+    return tuple(parts)
+
+
+def refresh_runtime_in_place(old: _Runtime, new: _Runtime) -> None:
+    """Copy ``new``'s array contents into ``old``'s existing buffers.
+
+    The array fields of ``old`` keep their identity, so a closure compiled
+    against ``old`` sees the new values on its next call. Shapes and dtypes
+    must already match (guaranteed by ``runtime_type_key``).
+    """
+    for name in old._fields:
+        value = getattr(old, name)
+        if isinstance(value, np.ndarray):
+            fresh = getattr(new, name)
+            if value.size and not np.array_equal(value, fresh):
+                value[...] = fresh

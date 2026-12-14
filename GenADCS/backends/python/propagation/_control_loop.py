@@ -448,7 +448,7 @@ def step_obc_and_sm(
     )
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def step_ctrl(
     y: np.ndarray,
     elapsed_s: float,
@@ -524,6 +524,8 @@ def step_ctrl(
             w_g = np.full(3, np.nan, dtype=np.float64)
         ctrl_q = estimate_q if estimator_kind else y[0:4]
         ctrl_w = estimate_w if estimator_kind else y[4:7]
+        wheel_commands = runtime.wheel_commands
+        dipole_commands = runtime.dipole_commands
         last_ff_torque, last_ff_q, last_ff_w, last_ref_torque = step_controller(
             ctrl_idx,
             dt_ctrl,
@@ -536,8 +538,8 @@ def step_ctrl(
             sensor_config,
             ctrl_rt,
             ctrl_work,
-            runtime.wheel_commands,
-            runtime.dipole_commands,
+            wheel_commands,
+            dipole_commands,
             elapsed_s,
         )
     return (

@@ -355,7 +355,7 @@ def sync_actuator_enable(
             ctrl_rt.null_basis[r, c] = null_basis_act[j, c]
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def step_controller(
     ctrl_idx: int,
     dt_ctrl: float,
@@ -382,14 +382,14 @@ def step_controller(
             ctrl_idx, time_s, dt_ctrl, q, omega, q_goal, w_goal, wheel_momenta,
             readings, sensor_config[9], ctrl_rt, ctrl_work, wheel_commands, dipole_commands,
         )
-        return nan_3, nan_q, nan_3, nan_3
+        return np.full(3, np.nan), nan_q, np.full(3, np.nan), np.full(3, np.nan)
 
     if kind == CTRL_NONE:
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
-        return nan_3, nan_q, nan_3, nan_3
+        return np.full(3, np.nan), nan_q, np.full(3, np.nan), np.full(3, np.nan)
 
     if kind == CTRL_BDOT:
         for i in range(wheel_commands.size):
@@ -405,7 +405,7 @@ def step_controller(
                 ctrl_work,
                 dipole_commands,
             )
-        return nan_3, nan_q, nan_3, nan_3
+        return np.full(3, np.nan), nan_q, np.full(3, np.nan), np.full(3, np.nan)
 
     if kind == CTRL_BCROSS:
         for i in range(wheel_commands.size):
@@ -419,7 +419,7 @@ def step_controller(
                 ctrl_rt.mtq_max_dipole,
                 dipole_commands,
             )
-        return nan_3, nan_q, nan_3, nan_3
+        return np.full(3, np.nan), nan_q, np.full(3, np.nan), np.full(3, np.nan)
 
     if kind == CTRL_LOVERA:
         for i in range(wheel_commands.size):
@@ -440,7 +440,7 @@ def step_controller(
                 dipole_commands,
             )
             return nan_3, q_goal, w_goal, tau_des
-        return nan_3, q_goal, w_goal, nan_3
+        return np.full(3, np.nan), q_goal, w_goal, np.full(3, np.nan)
 
     if kind == CTRL_WISNIEWSKI:
         for i in range(wheel_commands.size):
@@ -460,7 +460,7 @@ def step_controller(
                 dipole_commands,
             )
             return nan_3, q_goal, w_goal, tau_des
-        return nan_3, q_goal, w_goal, nan_3
+        return np.full(3, np.nan), q_goal, w_goal, np.full(3, np.nan)
 
     if kind == CTRL_MAGSPIN:
         for i in range(wheel_commands.size):
@@ -484,38 +484,58 @@ def step_controller(
                 dipole_commands,
             )
             return nan_3, q_goal, w_goal, tau_des
-        return nan_3, q_goal, w_goal, nan_3
+        return np.full(3, np.nan), q_goal, w_goal, np.full(3, np.nan)
 
     if kind == CTRL_ATTITUDE:
-        return attitude_step(
+        null_basis = ctrl_rt.null_basis[:, : int(ctrl_rt.null_dim[0])]
+        desat_target = ctrl_rt.desat_targets[ctrl_idx]
+        p0 = int(ctrl_rt.params[ctrl_idx, 0])
+        p1 = int(ctrl_rt.params[ctrl_idx, 1])
+        p2 = int(ctrl_rt.params[ctrl_idx, 2])
+        p3 = int(ctrl_rt.params[ctrl_idx, 3])
+        p4 = ctrl_rt.params[ctrl_idx, 4]
+        p6 = ctrl_rt.params[ctrl_idx, 6]
+        kp = ctrl_rt.kp[ctrl_idx]
+        kd = ctrl_rt.kd[ctrl_idx]
+        total_inertia = ctrl_rt.total_inertia
+        bus_inertia = ctrl_rt.bus_inertia
+        wheel_axes = ctrl_rt.wheel_axes
+        wheel_max_torque = ctrl_rt.wheel_max_torque
+        a_pinv = ctrl_rt.a_pinv
+        null_proj = ctrl_rt.null_proj
+        mtq_axes = ctrl_rt.mtq_axes
+        mtq_pinv = ctrl_rt.mtq_pinv
+        mtq_max_dipole = ctrl_rt.mtq_max_dipole
+        ff_t, q_d, w_d, tau_c = attitude_step(
             q,
             omega,
             q_goal,
             w_goal,
             wheel_momenta,
-            ctrl_rt.total_inertia,
-            ctrl_rt.bus_inertia,
-            ctrl_rt.wheel_axes,
-            ctrl_rt.wheel_max_torque,
-            ctrl_rt.a_pinv,
-            ctrl_rt.null_basis[:, : int(ctrl_rt.null_dim[0])],
-            ctrl_rt.null_proj,
-            int(ctrl_rt.params[ctrl_idx, 0]),
-            int(ctrl_rt.params[ctrl_idx, 1]),
-            int(ctrl_rt.params[ctrl_idx, 2]),
-            int(ctrl_rt.params[ctrl_idx, 3]),
-            ctrl_rt.kp[ctrl_idx],
-            ctrl_rt.kd[ctrl_idx],
-            ctrl_rt.params[ctrl_idx, 4],
-            ctrl_rt.desat_targets[ctrl_idx],
-            ctrl_rt.params[ctrl_idx, 6],
+            total_inertia,
+            bus_inertia,
+            wheel_axes,
+            wheel_max_torque,
+            a_pinv,
+            null_basis,
+            null_proj,
+            p0,
+            p1,
+            p2,
+            p3,
+            kp,
+            kd,
+            p4,
+            desat_target,
+            p6,
             readings,
             sensor_config,
-            ctrl_rt.mtq_axes,
-            ctrl_rt.mtq_pinv,
-            ctrl_rt.mtq_max_dipole,
+            mtq_axes,
+            mtq_pinv,
+            mtq_max_dipole,
             wheel_commands,
             dipole_commands,
         )
+        return ff_t, q_d, w_d, tau_c
 
-    return nan_3, nan_q, nan_3, nan_3
+    return np.full(3, np.nan), nan_q, np.full(3, np.nan), np.full(3, np.nan)

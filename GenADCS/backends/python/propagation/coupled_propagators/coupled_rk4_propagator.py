@@ -53,6 +53,7 @@ from ._coupled_dynamics import (
     project_wheel_momentum as _project_wheel_momentum,
 )
 from ._coupled_dynamics import refresh_body_disturbances
+from ._coupled_dynamics import refresh_runtime_in_place, runtime_key, runtime_type_key
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     _estimator_actuator_state,
     _estimator_references,
@@ -63,7 +64,7 @@ from ._state_layout import pack_state, unpack_state
 # Keep the _Runtime re-export so existing Numba disk caches can be unpickled.
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
@@ -77,6 +78,277 @@ def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndar
     if p.wheel_commands.size:
         _project_wheel_momentum(result, p)
     return result
+
+
+_KERNEL_CACHE: dict = {}
+
+
+def _make_integrate_chunk(p: _Runtime):
+    """Build the chunk loop with the runtime captured by reference.
+
+    A 62-field ``_Runtime`` passed by value is copied at every call
+    boundary (array fields are reference-counted), which dominated the
+    per-step cost. The closure reads the fields through its environment
+    instead, and the inlined derivative chain flows straight through.
+    """
+    key = runtime_type_key(p)
+    entry = _KERNEL_CACHE.get(key)
+    if entry is not None:
+        cached_p, cached = entry
+        if cached_p is not p and runtime_key(cached_p) != runtime_key(p):
+            refresh_runtime_in_place(cached_p, p)
+        return cached
+
+    @njit(cache=True, nogil=True)
+    def integrate_chunk(
+        y: np.ndarray,
+        initial_jd: float,
+        dt: float,
+        full_steps: int,
+        remainder: float,
+        output: np.ndarray,
+        start: int,
+        count: int,
+        record_every: int,
+        sensor_every: int,
+        sensor_config: SensorConfig,
+        clean: np.ndarray,
+        reading: np.ndarray,
+        seed: int,
+        est_rt,
+        est_inherit: int,
+        est_work: np.ndarray,
+        live,
+        cov_start: int,
+        estimates: np.ndarray,
+        estimator_flags: int,
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        obc_work: np.ndarray,
+        adcs_work: np.ndarray,
+        ctrl_work: np.ndarray,
+        default_ctrl_idx: int,
+        obc_every: int,
+        adcs_sm_every: int,
+        rw_enabled: np.ndarray,
+        mtq_enabled: np.ndarray,
+        base_wheel_max: np.ndarray,
+        base_mtq_max: np.ndarray,
+        sm_scalars: np.ndarray,
+        last_ff_torque: np.ndarray,
+        last_ff_q: np.ndarray,
+        last_ff_w: np.ndarray,
+        last_ref_torque: np.ndarray,
+        ctrl_log_flags: int,
+        sm_trace: np.ndarray,
+        ctrl_log: np.ndarray,
+        cmd_wheel_log: np.ndarray,
+        cmd_dipole_log: np.ndarray,
+        sensor_errors: SensorErrors,
+        orbit_rt: OrbitRuntime,
+    ) -> np.ndarray:
+        """Advance consecutive RK4 steps without returning to Python between them."""
+        for row in range(start, start + count):
+            elapsed_s = row * dt
+            step_dt = remainder if row == full_steps else dt
+            refresh_body_disturbances(p, seed, row)
+            y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
+            goal_y = y
+            completed = row + 1
+            on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+            on_adcs = (
+                adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+            )
+            on_sensor = (
+                sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
+            )
+            dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
+            dt_obc = dt * obc_every if obc_every > 0 else dt
+            jd_now = initial_jd + completed * dt / SECONDS_PER_DAY
+            # As in the C++ and Rust loops: the OBC and ADCS state machines step
+            # first (the OBC sees the previous tick's estimate), then the sensors
+            # are sampled, the estimator of the active mode is switched in and
+            # updated, and the controller runs on that estimate.
+            if on_obc or on_adcs:
+                loaded = est_work[0]
+                kind = est_rt.kinds[loaded] if loaded >= 0 else 0
+                (
+                    sm_scalars[1],
+                    sm_scalars[2],
+                    sm_scalars[3],
+                    sm_scalars[4],
+                    sm_scalars[5],
+                ) = step_obc_and_sm(
+                    y,
+                    completed * dt,
+                    jd_now,
+                    dt_obc,
+                    on_obc,
+                    on_adcs,
+                    p,
+                    sensor_config,
+                    adcs_sm_runtime,
+                    obc_runtime,
+                    obc_work,
+                    adcs_work,
+                    kind,
+                    live.q,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    int(sm_scalars[4]),
+                    int(sm_scalars[5]),
+                    rw_enabled,
+                    mtq_enabled,
+                    base_wheel_max,
+                    base_mtq_max,
+                    ctrl_rt,
+                    live_trace(est_rt, live, est_work),
+                )
+            if on_sensor:
+                index = completed // sensor_every
+                sample_sensors(
+                    y,
+                    jd_now,
+                    p,
+                    sensor_config,
+                    clean[index],
+                    reading[index],
+                    seed,
+                    index,
+                    sensor_errors,
+                )
+                orbit = orbit_tick(
+                    orbit_rt,
+                    y,
+                    jd_now,
+                    dt * sensor_every,
+                    reading[index],
+                    sensor_config,
+                    estimates[index],
+                )
+                goal_y = goal_state(y, orbit)
+                mode = int(sm_scalars[2])
+                est_idx = (
+                    adcs_sm_runtime.mode_default_estimator[mode]
+                    if adcs_sm_runtime.enabled
+                    else est_inherit
+                )
+                reset_est = (
+                    bool(adcs_sm_runtime.mode_reset_estimator[mode])
+                    if adcs_sm_runtime.enabled
+                    else False
+                )
+                kind = estimator_tick(
+                    est_idx,
+                    mode,
+                    reset_est,
+                    est_work,
+                    est_rt,
+                    live,
+                    y,
+                    jd_now,
+                    dt * sensor_every,
+                    p,
+                    sensor_config,
+                    reading[index],
+                    estimator_flags,
+                    estimates,
+                    index,
+                    cov_start,
+                    orbit[0:3],
+                    orbit_record_width(orbit_rt),
+                )
+                if ctrl_rt.enabled:
+                    (
+                        sm_scalars[0],
+                        ff_t,
+                        ff_q,
+                        ff_w,
+                        ref_t,
+                    ) = step_ctrl(
+                        y,
+                        completed * dt,
+                        jd_now,
+                        dt_ctrl,
+                        True,
+                        p,
+                        sensor_config,
+                        reading[index],
+                        kind,
+                        live.q,
+                        live.w,
+                        ctrl_rt,
+                        adcs_sm_runtime,
+                        ctrl_work,
+                        default_ctrl_idx,
+                        int(sm_scalars[0]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                        goal_y,
+                    )
+                    last_ff_torque[:] = ff_t
+                    last_ff_q[:] = ff_q
+                    last_ff_w[:] = ff_w
+                    last_ref_torque[:] = ref_t
+            if completed % record_every == 0:
+                rec_idx = completed // record_every
+                output[rec_idx, :] = y
+                if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
+                    record_control_row(
+                        rec_idx,
+                        y,
+                        initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY,
+                        p,
+                        adcs_sm_runtime,
+                        obc_every,
+                        adcs_sm_every,
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        ctrl_log_flags,
+                        sm_trace,
+                        ctrl_log,
+                        cmd_wheel_log,
+                        cmd_dipole_log,
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                    )
+            elif completed == full_steps + int(remainder > 0.0):
+                output[-1, :] = y
+                if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
+                    record_control_row(
+                        output.shape[0] - 1,
+                        y,
+                        initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY,
+                        p,
+                        adcs_sm_runtime,
+                        obc_every,
+                        adcs_sm_every,
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        ctrl_log_flags,
+                        sm_trace,
+                        ctrl_log,
+                        cmd_wheel_log,
+                        cmd_dipole_log,
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                    )
+        return y
+
+    _KERNEL_CACHE[key] = (p, integrate_chunk)
+    return integrate_chunk
 
 
 @njit(cache=True, nogil=True)
@@ -435,6 +707,7 @@ class CoupledRK4Propagator:
             est_table,
             runtime,
         ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
+        integrate_chunk = _make_integrate_chunk(runtime)
         live = est_table.allocate_live()
         cov_start, cov_width = est_table.record_layout()
         cov_extra = cov_width if cov_start != 7 else 0
@@ -644,13 +917,12 @@ class CoupledRK4Propagator:
             from tqdm import tqdm
 
             with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
-                _integrate_chunk(
+                integrate_chunk(
                     y,
                     state.orbit.julian_date,
                     self.dt,
                     full_steps,
                     remainder,
-                    runtime,
                     output,
                     0,
                     0,
@@ -697,13 +969,12 @@ class CoupledRK4Propagator:
             with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
                 for start in range(0, step_count, progress_chunk_steps):
                     count = min(progress_chunk_steps, step_count - start)
-                    y = _integrate_chunk(
+                    y = integrate_chunk(
                         y,
                         state.orbit.julian_date,
                         self.dt,
                         full_steps,
                         remainder,
-                        runtime,
                         output,
                         start,
                         count,
@@ -748,13 +1019,12 @@ class CoupledRK4Propagator:
                     )
                     bar.update(count)
         elif step_count:
-            _integrate_chunk(
+            integrate_chunk(
                 y,
                 state.orbit.julian_date,
                 self.dt,
                 full_steps,
                 remainder,
-                runtime,
                 output,
                 0,
                 step_count,
