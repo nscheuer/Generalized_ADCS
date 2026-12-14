@@ -657,6 +657,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         for wheel in cast(list[object], wheels)
     ):
         raise TypeError("reaction wheels must be ReactionWheel instances")
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+
+    validate_wheel_misalignment(wheels)
     if any(wheel.bias != 0.0 or wheel.noise != 0.0 for wheel in wheels):
         raise NotImplementedError(
             "compiled wheel torque bias and noise are not yet supported"
