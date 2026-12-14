@@ -213,6 +213,7 @@ and models.
    :maxdepth: 1
    :caption: Project
 
+   release_notes/index
    papers/index
    contributing/index
    contributing/about
