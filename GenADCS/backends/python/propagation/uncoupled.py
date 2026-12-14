@@ -189,7 +189,12 @@ def _init_uncoupled_step0(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
             init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
         )
-        if entered_obc_0 < 0:
+        if entered_obc_0 >= 0:
+            # Apply the initial settings first. The new mode overrides only what it specifies.
+            apply_hw_mask(obc_runtime.state_sensor_mask[init_state], sensor_config[8])
+            apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
+            apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
+        else:
             entered_obc_0 = init_state
         if cm >= 0:
             pending_cmd_mode = cm
