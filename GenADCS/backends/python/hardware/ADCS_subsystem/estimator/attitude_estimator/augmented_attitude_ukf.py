@@ -102,10 +102,12 @@ class _AugmentedUKFBase(AttitudeFilter):
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
             Default ``None``, which means ``3 - n`` with ``n`` the size of
-            the error state (6 plus the augmented blocks): the sigma points
-            then sit at ``sqrt(3)`` standard deviations for every ``n``, the
-            spread that matches the fourth moment of a Gaussian (Julier and
-            Uhlmann, 2004). ``alpha**2 * (n + kappa)`` must be positive. For
+            the error state (6 plus the augmented blocks). With alpha 1,
+            the nominal spread of ``sqrt(3)`` matches the Gaussian fourth
+            moment along each standardized axis (Julier and Uhlmann, 2004).
+            If a rotation would exceed ``2 * asin(0.95)``, the filter reduces
+            the spread of the whole set and recomputes its weights.
+            ``alpha**2 * (n + kappa)`` must be positive. For
             ``n > 9`` the default makes the centre covariance weight
             negative; the square-root filter then applies the centre point
             as a Cholesky downdate.
@@ -358,10 +360,12 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
             Default ``None``, which means ``3 - n`` with ``n`` the size of
-            the error state (6 plus the augmented blocks): the sigma points
-            then sit at ``sqrt(3)`` standard deviations for every ``n``, the
-            spread that matches the fourth moment of a Gaussian (Julier and
-            Uhlmann, 2004). ``alpha**2 * (n + kappa)`` must be positive. For
+            the error state (6 plus the augmented blocks). With alpha 1,
+            the nominal spread of ``sqrt(3)`` matches the Gaussian fourth
+            moment along each standardized axis (Julier and Uhlmann, 2004).
+            If a rotation would exceed ``2 * asin(0.95)``, the filter reduces
+            the spread of the whole set and recomputes its weights.
+            ``alpha**2 * (n + kappa)`` must be positive. For
             ``n > 9`` the default makes the centre covariance weight
             negative; the square-root filter then applies the centre point
             as a Cholesky downdate.
