@@ -5,8 +5,8 @@
 ``AugmentedAttitudeSRUKF`` default to ``kappa=None``, which means 3 - n for their
 own n. Python, C++ and Rust.
 
-With the augmented default, n + kappa = 3: the sigma points sit at sqrt(3) standard deviations for
-every n, the mean weight of the centre point is 1 - n/3 and its covariance
+With the augmented default, n + kappa = 3. Before any chart limit, the sigma
+points sit at sqrt(3) standard deviations for every n, the mean weight of the centre point is 1 - n/3 and its covariance
 weight is 3 - n/3. For n > 9 that covariance weight is negative. The last
 tests pin what the filters do then, with 12 states (gyroscope bias and
 magnetometer bias): the square-root filter equals the UKF and no covariance is
@@ -275,9 +275,17 @@ def _twelve_state_step(adcs_api: Any, filter_name: str) -> Any:
         sensors=config_sensors
     )
     assert aug_state.size == 6
-    field = REFERENCES if field_keyword == "references" else FIELD
 
-    def step(q: Any, w: Any, aug: Any, p: Any, dt: float, readings: Any, **tuning: float) -> Any:
+    def step(
+        q: Any, w: Any, aug: Any, p: Any, dt: float, readings: Any,
+        *, reference: np.ndarray = FIELD, **tuning: float,
+    ) -> Any:
+        if field_keyword == "references":
+            field = REFERENCES.copy()
+            field[0] = reference
+        else:
+            field = reference
+            step_sensors[-1].reference = reference
         return tuple(
             np.asarray(v)
             for v in kernel(
@@ -428,6 +436,8 @@ def test_twelve_state_acquisition_keeps_the_covariance_positive_definite(adcs_ap
             assert np.all(np.isfinite(p_u)) and np.all(np.isfinite(p_s))
             assert np.linalg.eigvalsh(0.5 * (p_u + p_u.T)).min() > 0.0
             assert np.linalg.eigvalsh(0.5 * (p_s + p_s.T)).min() > 0.0
+            np.testing.assert_allclose(w_u, w_s, rtol=0.0, atol=1e-9)
+            np.testing.assert_allclose(aug_u, aug_s, rtol=0.0, atol=1e-9)
             worst_attitude = max(worst_attitude, _rotation_angle(q_u, q_s))
             worst_covariance = max(
                 worst_covariance, float(np.abs(p_u - p_s).max() / np.abs(p_u).max())
@@ -436,3 +446,31 @@ def test_twelve_state_acquisition_keeps_the_covariance_positive_definite(adcs_ap
     # eigenvalue of 5e-10.
     assert worst_attitude < 1e-9
     assert worst_covariance < 1e-9
+
+
+@pytest.mark.parametrize("filter_name", ["augmented_ukf", "augmented_srukf"])
+@pytest.mark.parametrize("kappa", [0.0, -9.0])
+def test_twelve_state_tracking_with_turning_reference(
+    adcs_api: Any, filter_name: str, kappa: float
+) -> None:
+    """Both tunings track the same independently generated truth and sensor noise."""
+    step = _twelve_state_step(adcs_api, filter_name)
+    truth = TRUE_Q.copy()
+    state = (PRIOR_Q.copy(), PRIOR_RATE.copy(), np.zeros(6), np.diag(PRIOR_VARIANCES))
+    rng = np.random.default_rng(418)
+    for tick in range(1, 121):
+        truth = _mul(_exp(-TRUE_RATE), truth)
+        field = _dcm(_exp(np.array([0.0, 0.01 * tick, 0.0]))) @ FIELD
+        readings = np.concatenate(
+            (
+                TRUE_RATE + TRUE_GYRO_BIAS + GYRO_SIGMA * rng.normal(size=3),
+                _dcm(truth) @ field + TRUE_MAG_BIAS + MAG_SIGMA * rng.normal(size=3),
+            )
+        )
+        state = step(*state, 1.0, readings, reference=field, kappa=kappa)
+        assert np.linalg.eigvalsh(state[3]).min() > 0.0
+    q, rate, biases, _ = state
+    assert _rotation_angle(q, truth) < np.deg2rad(2.0)
+    assert np.linalg.norm(rate - TRUE_RATE) < 5e-4
+    assert np.linalg.norm(biases[:3] - TRUE_GYRO_BIAS) < 5e-4
+    assert np.linalg.norm(biases[3:] - TRUE_MAG_BIAS) < 0.01

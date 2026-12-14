@@ -24,29 +24,43 @@ For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf
 
 $$\lambda = \alpha^2 (n + \kappa) - n, \quad \gamma = \sqrt{n + \lambda}, \quad w^m_0 = \frac{\lambda}{n + \lambda}, \quad w^c_0 = w^m_0 + 1 - \alpha^2 + \beta, \quad w^m_i = w^c_i = \frac{1}{2(n + \lambda)}.$$
 
-The defaults are $\alpha = 1$ and $\beta = 2$. The six-state filters (`AttitudeSequentialUKF`, `AttitudeSequentialSRUKF`, `AttitudeBatchedUKF`) default to $\kappa = 0$: $\lambda = 0$, $w^m_0 = 0$, $w^c_0 = 2$ and $\gamma = \sqrt{6}$. The augmented filters default to `kappa=None`, which means $\kappa = 3 - n$ for their own $n$ (6 plus the augmented blocks): $\lambda = 3 - n$, $\gamma = \sqrt{3}$, $w^m_0 = 1 - n/3$, $w^c_0 = 3 - n/3$ and $w_i = 1/6$. With $n + \kappa = 3$ the sigma points match the fourth moment of a Gaussian (Julier and Uhlmann, Appendix II: $W^{(0)} = 1 - n/3$); $\beta = 2$ is the value Wan and van der Merwe give as optimal for a Gaussian prior. An explicit number for `kappa` is used as given. The attitude part of each sigma point is applied as $\operatorname{Exp}(\gamma\,\mathbf{S}_i) \otimes \hat{\mathbf{q}}$; if the widest point would rotate more than $2\arcsin 0.95$ (about 144°), the six-state UKFs shrink $\alpha$ for that step so that every point stays on the chart, and the augmented UKFs clip that point's attitude offset. `alpha`, `beta` and `kappa` are constructor arguments.
+The defaults are $\alpha=1$ and $\beta=2$. Six-state sequential, square-root
+and batched filters default to $\kappa=0$. The augmented UKF and SRUKF use
+$3-n$ when given `kappa=None`, including when no extra blocks are enabled.
+An explicit value overrides the default.
 
-For the augmented default, the centre mean weight $w^m_0$ is negative for $n > 3$, which the transform allows. The centre covariance weight $w^c_0$ is positive below $n = 9$, zero at $n = 9$ and negative above (12 or more states, for example with two estimated three-axis biases). A negative $w^c_0$ can in principle make a predicted or innovation covariance indefinite; the square-root filters apply the centre point as a Cholesky downdate. With the default weights no indefinite covariance appeared in 180 acquisition and tracking runs of 300 ticks with 9, 12 and 16 states (120 of them with a negative centre weight), and the square-root filter matched the UKF.
+With $\alpha=1$ and $\kappa=3-n$, $\gamma=\sqrt{3}$ and every off-centre
+weight is $1/6$. In standardized coordinates the two points on each axis
+reproduce the Gaussian fourth moment $2(\sqrt{3})^4/6=3$. The same points
+give zero for mixed fourth moments $E[x_i^2 x_j^2]$ with $i\ne j$, where
+independent standard Gaussians give one. This motivates the tuning. Accuracy still depends on the nonlinear sensor model. See Julier and Uhlmann,
+[Unscented Filtering and Nonlinear Estimation, Appendix II](https://www.cs.ubc.ca/~murphyk/Papers/Julier_Uhlmann_mar04.pdf).
+
+For the augmented default, $w_0^m=1-n/3$ and $w_0^c=3-n/3$. With twelve
+states these are $-3$ and $-1$. The square-root filter handles negative
+covariance weight by a Cholesky downdate. Check the resulting covariance
+when using broad priors or custom parameters.
 
 ### Tuning for acquisition
 
-The spread $\gamma$ decides how a UKF behaves from a loose prior. With $\kappa = 0$ it is $\sqrt{n}$: 2.45 standard deviations for six states, 3.5 for twelve and 4 for sixteen. The augmented filters therefore default to $\kappa = 3 - n$ ($\gamma = \sqrt{3}$), and the six-state filters keep $\kappa = 0$. In tracking (a prior of 0.01 to 0.02 rad) every tuning gives the same NEES to three digits.
+The augmented default keeps the nominal distance of a sigma point independent
+of how many bias or dynamics states are added. Setting `kappa=0.0` restores
+the previous tuning. Compare the two with the same initial errors and
+measurements. In the twelve-state turning-reference test, both filters
+estimate gyroscope and magnetometer biases with a 0.4 rad prior. The field
+rotates about the inertial y axis at 0.01 rad/s. After 120 one-second samples
+the attitude errors for seed 418 were 0.74° with $\kappa=-9$ and 0.84°
+with $\kappa=0$. This example tests the state and both bias estimates
+against known truth. Different priors and viewing geometries can change
+the ranking.
 
-Share of ticks with the NEES above its 99.9% chi-square bound, $\kappa = 0$ → $\kappa = 3 - n$, with the prior errors drawn from the prior (a consistent filter gives 0.1%):
+See `test_ukf_default_tuning.py` in the conformance estimator tests for the
+paired run, an independent single-update reference and a test of covariance
+and state agreement between both implementations during acquisition.
 
-| Filter and sensors | Prior 0.2–0.3 rad | 0.5 rad | 0.8 rad | 1 rad |
-|---|---|---|---|---|
-| Augmented UKF, $n = 9$ (20 runs, 300 ticks) | 3.0 → 2.5% | | 44 → 33% | |
-| Augmented UKF, $n = 12$ | 20 → 21% | | 51 → 19% | |
-| Augmented UKF, $n = 16$ | 19 → 27% | | 66 → 33% | |
-| Six-state UKF, gyroscope + magnetometer (30 runs, 600 ticks) | 1.3 → 2.4% | 5.3 → 7.9% | | 29 → 21% |
-| Six-state UKF, + fine Sun and Earth sensors (30 runs, 300 ticks) | 1.3 → 1.7% | 3.1 → 4.5% | | 23 → 17% |
-| Six-state UKF in `simulate()` (100 runs, 120 ticks) | 0.4 → 0.7% | 1.3 → 2.3% | 7.2 → 10.2% | 23 → 12% |
-
-- Augmented filters: $\kappa = 3 - n$ is clearly better from 0.8 rad (with 12 states, 6 → 0 of 20 runs more than 10° off after 300 s), because $\gamma = \sqrt{n}$ put the sigma points 3 to 4 standard deviations out. At 0.3 rad the two are close, and with 16 states $\kappa = 0$ is somewhat better. Pass `kappa=0.0` to get the old behaviour.
-- Six-state filters: $\kappa = 3 - n = -3$ is worse up to 0.8 rad, by a factor of 1.3 to 2 in overconfident ticks, and better only from about 1 rad (in `simulate()`, 9 → 1 of 100 runs more than 1° off after 120 s). That is why the default stays $\kappa = 0$. Pass `kappa=-3.0` when the prior is about 1 rad per axis or larger.
-- A small `alpha` (0.1 or less) makes the filter behave like an EKF and is far worse from every loose prior.
-- No tuning makes a Gaussian filter consistent from an error of 90° or more. Every case above 0.5 rad is overconfident in its first ticks, and in a 90° to 150° acquisition with a gyroscope, a magnetometer and fine Sun and Earth sensors about 4% of 960 runs were still more than 10° off after 600 s with either tuning. Start such a filter from a measured attitude instead (for example a TRIAD or QUEST solution), and make the prior covariance cover the real initial error.
+The six-state filters reduce the common spread when an attitude offset exceeds
+$2\arcsin(0.95)$. The augmented filters currently shorten individual rotations
+without changing the weights. This can reduce the represented covariance.
 
 - The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one measurement vector and one update, which does not depend on their order, at the cost of a larger innovation covariance. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
