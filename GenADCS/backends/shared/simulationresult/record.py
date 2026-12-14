@@ -164,6 +164,15 @@ _AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor"
                      "estimated_inertia": "estimate_inertia=True",
                      "estimated_residual_dipole": "estimate_residual_dipole=True",
                      "estimated_external_torque": "estimate_external_torque=True"}
+_CORE_ESTIMATE_FIELDS = frozenset({
+    "estimated_attitude", "estimated_rate", "estimated_covariance",
+    "estimated_attitude_covariance", "estimated_rate_covariance",
+})
+_NAN_WITHOUT_ESTIMATOR = _CORE_ESTIMATE_FIELDS | frozenset({
+    "measurement_innovation", "measurement_innovation_covariance",
+    "normalized_innovation_squared", "normalized_estimation_error_squared",
+    "measurement_residual", "kalman_gain", "expected_reading_missing",
+})
 _SUN_FIELDS = frozenset({"relative_sun_vector", "eclipse_state"})
 _ATMOSPHERE_FIELDS = frozenset({"atmospheric_density", "relative_atmospheric_velocity"})
 
@@ -237,6 +246,12 @@ def check_requested_fields(
                 continue
             pool = orbit_estimators if name in _ORBIT_ESTIMATE_FIELDS else estimators
             if not pool:
+                # With no estimator anywhere, a requested core estimate field
+                # records NaN at the standard widths on every backend, and so do
+                # the other attitude-filter diagnostics requested with it.
+                if (name in _NAN_WITHOUT_ESTIMATOR and not estimators and not orbit_estimators
+                        and requested & _CORE_ESTIMATE_FIELDS):
+                    continue
                 raise _estimator_error(name)
             if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
                 raise _estimator_error(name)
