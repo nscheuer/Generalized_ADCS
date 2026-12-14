@@ -69,6 +69,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
+    _merge_adcs_command,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
@@ -166,6 +167,11 @@ def _init_uncoupled_step0(
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
         pending_cmd_goal = obc_runtime.state_adcs_goal[init_state]
+        # Initial settings survive a t=0 transition unless explicitly overridden.
+        apply_hw_mask(obc_runtime.state_sensor_mask[init_state], sensor_config[8])
+        apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
+        apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
+        apply_hw_mask(obc_runtime.state_thruster_mask[init_state], runtime.thruster_enabled)
         # The t=0 conditions see the goal the ADCS tracks once it takes the
         # OBC's initial command (a dry run of the ADCS state machine); the ADCS
         # itself steps after the OBC, as on every tick.
@@ -189,12 +195,21 @@ def _init_uncoupled_step0(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
             init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
         )
-        if entered_obc_0 < 0:
-            entered_obc_0 = init_state
-        if cm >= 0:
-            pending_cmd_mode = cm
-        if cg >= 0:
-            pending_cmd_goal = cg
+        # The OBC's masks go on before the ADCS state machine steps, so the
+        # ADCS mode masks applied below take precedence (as in C++ and Rust).
+        if entered_obc_0 >= 0:
+            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
+            apply_hw_mask(obc_runtime.state_thruster_mask[entered_obc_0], runtime.thruster_enabled)
+        if fired_tc_0 >= 0:
+            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
+        pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+            pending_cmd_mode, pending_cmd_goal, cm, cg
+        )
         sm_trace[0, 0] = active_obc_mode
     if adcs_sm_every > 0:
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
@@ -208,15 +223,7 @@ def _init_uncoupled_step0(
             apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
-    if obc_every > 0:
-        if entered_obc_0 >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
-        if fired_tc_0 >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
+            apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
     sync_actuator_enable(
         rw_enabled,
         mtq_enabled,
@@ -566,10 +573,23 @@ def _simulate_uncoupled_loop(
                 sun_z,
                 est_valid,
             )
-            if cm >= 0:
-                pending_cmd_mode = cm
-            if cg >= 0:
-                pending_cmd_goal = cg
+            # OBC masks before the ADCS state machine steps, so the ADCS mode
+            # masks take precedence (as in C++ and Rust).
+            if entered_obc >= 0:
+                apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
+                apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
+                apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
+                apply_hw_mask(obc_runtime.state_thruster_mask[entered_obc], runtime.thruster_enabled)
+                hw_changed = True
+            if fired_tc >= 0:
+                apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
+                apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
+                apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
+                apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc], runtime.thruster_enabled)
+                hw_changed = True
+            pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+                pending_cmd_mode, pending_cmd_goal, cm, cg
+            )
         if adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0:
             prev_adcs_mode = active_adcs_mode
             active_adcs_mode, active_adcs_goal = step_adcs_sm(
@@ -585,17 +605,8 @@ def _simulate_uncoupled_loop(
                 apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
                 apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
                 apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+                apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
                 hw_changed = True
-        if entered_obc >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
-            hw_changed = True
-        if fired_tc >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
-            hw_changed = True
         if hw_changed:
             sync_actuator_enable(
                 rw_enabled,
@@ -1069,6 +1080,7 @@ def simulate_uncoupled(
         sensors=satellite.adcs.sensors,
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
+        thrusters=satellite.adcs.thrusters,
     )
     wheel_torque_limits = np.asarray(
         [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
@@ -1094,6 +1106,7 @@ def simulate_uncoupled(
         sensors=satellite.adcs.sensors,
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
+        thrusters=satellite.adcs.thrusters,
     )
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(

@@ -22,6 +22,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 
 from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
 from .attitude_sequential_ukf import _cholesky_psd, _circular_mean, _wrap_angles
+from .augmented_attitude_mekf import _direction_measurement
 from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,

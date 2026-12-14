@@ -634,6 +634,10 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       blocks.push_back({static_cast<Eigen::Index>(sensor_index), block_start,
                         m_total - block_start});
     }
+    if (m_total > block_start) {
+      blocks.push_back({static_cast<Eigen::Index>(sensor_index), block_start,
+                        m_total - block_start});
+    }
   }
 
   if (m_total > 0) {
