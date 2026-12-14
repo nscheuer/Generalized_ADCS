@@ -15,7 +15,7 @@ resolver = "2"
 members = [
     "bias", "config", "dynamics", "noise", "environment/atmosphere",
     "environment/ephemeris", "environment/gravity",
-    "environment/magnetic_field_model", "environment/planetary_body",
+    "environment/magnetic_field_model", "environment/planetary_body", "environment/star_catalogue",
     "hardware/ADCS_subsystem", "hardware/OBC_subsystem", "hardware/satellite",
     "hardware/satellite_geometry", "helpers/math", "helpers/math/frames", "helpers/random",
     "propagation/coupled_propagators", "solver", "state",
@@ -24,7 +24,7 @@ default-members = [
     "config", "dynamics", "noise", "hardware/ADCS_subsystem", "hardware/OBC_subsystem",
     "hardware/satellite_geometry", "helpers/math", "helpers/math/frames", "state",
     "environment/atmosphere", "environment/ephemeris", "environment/gravity",
-    "environment/magnetic_field_model",
+    "environment/magnetic_field_model", "environment/star_catalogue",
 ]
 
 [features]

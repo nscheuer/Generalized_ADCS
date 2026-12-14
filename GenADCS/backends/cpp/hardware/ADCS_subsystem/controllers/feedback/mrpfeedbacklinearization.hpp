@@ -7,6 +7,9 @@
 
 namespace omni::hardware::controllers {
 
+// MRP kinematics and attitude feedback control: H. Schaub and J. L. Junkins,
+// "Analytical Mechanics of Space Systems", 4th ed., AIAA, 2018,
+// doi:10.2514/4.105210. See docs/source/contributing/citations.rst.
 Eigen::Vector3d mrp_feedback_linearized_step(
     const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
     const Eigen::Vector4d &q_d, const Eigen::Vector3d &omega_d,

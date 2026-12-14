@@ -48,6 +48,8 @@ def _to_cpp_sensor(sensor, sensors_mod):
             sensor.normal, sensor.sensitivity, sensor.saturation_value,
             sensor.noise_variance, _sensor_bias(sensor), sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
+            albedo=float(getattr(sensor, "albedo", 0.0)),
+            earth_radius=float(getattr(sensor, "earth_radius", 6378137.0)),
         )
     elif name in ("FineSunSensor", "FineEarthSensor"):
         converted = cls(
@@ -67,6 +69,11 @@ def _to_cpp_sensor(sensor, sensors_mod):
             fov_half_angle=sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
             earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
+            min_stars=int(getattr(sensor, "min_stars", 0)),
+            star_fov_half_angle=getattr(sensor, "star_fov_half_angle", np.deg2rad(10.0)),
+            star_catalogue=(None if getattr(sensor, "use_environment_catalogue", False)
+                            else getattr(sensor, "star_catalogue", None)),
+            moon_exclusion_half_angle=getattr(sensor, "moon_exclusion_half_angle", 0.0),
         )
     else:
         raise TypeError(f"unsupported sensor {name!r}")

@@ -182,6 +182,8 @@ pub struct ControllerRuntime {
     pub null_proj: DMatrix<f64>,
     pub total_inertia: Mat3,
     pub bus_inertia: Mat3,
+    /// Per-wheel desaturation targets, one row per registered controller.
+    pub desat_targets: Vec<Vec<f64>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -233,6 +235,11 @@ pub fn prepare_controllers(
     let t_iner = total_inertia.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     let b_iner = bus_inertia.unwrap_or(t_iner);
 
+    let mut desat_targets = Vec::with_capacity(tbl.objects.len());
+    for ctrl in &tbl.objects {
+        desat_targets.push(ctrl.desaturation_targets(n_w)?.unwrap_or_else(|| vec![0.0; n_w]));
+    }
+
     Ok(ControllerRuntime {
         enabled,
         kinds: tbl.kinds.clone(),
@@ -250,7 +257,32 @@ pub fn prepare_controllers(
         null_proj,
         total_inertia: t_iner,
         bus_inertia: b_iner,
+        desat_targets,
     })
+}
+
+/// Fail if any desaturation target exceeds its wheel's momentum limit: `|h*_i| <= h_max_i`.
+pub fn validate_desaturation_targets(
+    ctrl_rt: &ControllerRuntime,
+    wheel_max_momentum: &[f64],
+) -> Result<(), String> {
+    for row in &ctrl_rt.desat_targets {
+        if row.len() != wheel_max_momentum.len() {
+            return Err(format!(
+                "desaturation targets have {} entries but {} wheel momentum limits were given",
+                row.len(),
+                wheel_max_momentum.len()
+            ));
+        }
+        for (w, (&t, &h_max)) in row.iter().zip(wheel_max_momentum).enumerate() {
+            if t.abs() > h_max {
+                return Err(format!(
+                    "desaturation target {t} for wheel {w} exceeds its max_momentum {h_max}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn init_controller_work() -> [f64; 4] {
@@ -484,7 +516,7 @@ pub fn step_controller(
             &ctrl_rt.kp[ctrl_idx],
             &ctrl_rt.kd[ctrl_idx],
             p[4],
-            p[5],
+            &ctrl_rt.desat_targets[ctrl_idx],
             p[6],
             readings,
             sensor_config,

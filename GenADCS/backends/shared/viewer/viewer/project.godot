@@ -1,4 +1,4 @@
-; Generalized ADCS 3-D viewer. Run from Python: `python -m ADCS.viz view run.vizlog`.
+; Generalized ADCS 3-D viewer. Run from Python: `python -m GenADCS.backends.shared.viewer view run.vizlog`.
 
 config_version=5
 

@@ -1,4 +1,8 @@
 //! Counter-based Philox4x32-10 generator and fixed Box-Muller normal mapping.
+//!
+//! Philox4x32-10: J. K. Salmon, M. A. Moraes, R. O. Dror and D. E. Shaw,
+//! "Parallel random numbers: as easy as 1, 2, 3", SC '11, 2011,
+//! doi:10.1145/2063384.2063405.
 
 const MASK32: u64 = 0xffff_ffff;
 const INVERSE_U32_RANGE: f64 = 1.0 / 4_294_967_296.0;

@@ -68,6 +68,7 @@ packages=(
     "environment/gravity:_gravity"
     "environment/magnetic_field_model:_magnetic_field_model"
     "environment/planetary_body:_planetary_body"
+    "environment/star_catalogue:_star_catalogue"
     "dynamics:_dynamics"
     "config:_config"
     "solver:_solver"
@@ -85,7 +86,10 @@ for entry in "${packages[@]}"; do
         options+=(--package adcs-omni-rust-simulate)
     fi
     case "$directory" in
-        bias|state|helpers/math|helpers/math/frames|helpers/random|hardware/satellite_geometry|hardware/ADCS_subsystem|hardware/OBC_subsystem|hardware/satellite|environment/atmosphere|environment/ephemeris|environment/gravity|environment/magnetic_field_model|environment/planetary_body|dynamics|config|solver|propagation/coupled_propagators|.)
+        bias|state|helpers/math|helpers/math/frames|helpers/random|hardware/satellite_geometry|hardware/ADCS_subsystem|hardware/OBC_subsystem|hardware/satellite|environment/atmosphere|environment/ephemeris|environment/gravity|environment/magnetic_field_model|environment/planetary_body|environment/star_catalogue|dynamics|config|solver|propagation/coupled_propagators|.)
+            options+=(--features python-extension)
+            ;;
+        noise)
             options+=(--features python-extension)
             ;;
         noise)

@@ -107,6 +107,10 @@ pub trait Controller: Send + Sync {
     fn feedback_matrices(&self) -> Option<(super::feedback::Mat3, super::feedback::Mat3)> {
         None
     }
+    /// Per-wheel desaturation targets for `n_wheels` wheels, if this controller has any.
+    fn desaturation_targets(&self, _n_wheels: usize) -> Result<Option<Vec<f64>>, String> {
+        Ok(None)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

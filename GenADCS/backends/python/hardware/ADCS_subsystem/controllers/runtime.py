@@ -110,6 +110,7 @@ class ControllerRuntime(NamedTuple):
     null_proj: np.ndarray
     total_inertia: np.ndarray
     bus_inertia: np.ndarray
+    desat_targets: np.ndarray
     custom: CustomRuntime
 
 
@@ -223,6 +224,11 @@ def prepare_controllers(
     for i, values in enumerate(table.params):
         params[i, :values.size] = values
 
+    desat_targets = np.zeros((len(table.objects), n_w), dtype=np.float64)
+    for i, ctrl in enumerate(table.objects):
+        if isinstance(ctrl, AttitudeController):
+            desat_targets[i] = ctrl.desaturation.target_vector(n_w)
+
     return ControllerRuntime(
         enabled=enabled,
         kinds=np.asarray(table.kinds, dtype=np.int64),
@@ -240,8 +246,32 @@ def prepare_controllers(
         null_proj=null_proj,
         total_inertia=t_iner,
         bus_inertia=b_iner,
+        desat_targets=desat_targets,
         custom=prepare_custom(table.objects),
     )
+
+
+def validate_desaturation_targets(
+    ctrl_rt: ControllerRuntime, wheel_max_momentum: np.ndarray
+) -> None:
+    """Raise ``ValueError`` if a desaturation target exceeds a wheel's momentum limit.
+
+    Every row of ``ctrl_rt.desat_targets`` must satisfy ``|h*_i| <= max_momentum_i``.
+    """
+    h_max = np.asarray(wheel_max_momentum, dtype=np.float64)
+    targets = ctrl_rt.desat_targets
+    if targets.shape[1] != h_max.size:
+        raise ValueError(
+            f"desaturation targets have {targets.shape[1]} entries but "
+            f"{h_max.size} wheel momentum limits were given"
+        )
+    for i in range(targets.shape[0]):
+        for w in range(h_max.size):
+            if abs(targets[i, w]) > h_max[w]:
+                raise ValueError(
+                    f"desaturation target {targets[i, w]} for wheel {w} exceeds its "
+                    f"max_momentum {h_max[w]}"
+                )
 
 
 def init_controller_work(runtime: ControllerRuntime | None = None) -> np.ndarray:
@@ -477,7 +507,7 @@ def step_controller(
             ctrl_rt.kp[ctrl_idx],
             ctrl_rt.kd[ctrl_idx],
             ctrl_rt.params[ctrl_idx, 4],
-            ctrl_rt.params[ctrl_idx, 5],
+            ctrl_rt.desat_targets[ctrl_idx],
             ctrl_rt.params[ctrl_idx, 6],
             readings,
             sensor_config,

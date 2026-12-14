@@ -43,6 +43,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     prepare_controllers,
     step_controller,
     sync_actuator_enable,
+    validate_desaturation_targets,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     EXPECTED_READING_FLAG,
@@ -1019,7 +1020,7 @@ def simulate_uncoupled(
         satellite.adcs.sensors if sensor_every else [], environment
     )
     sensor_errors = prepare_sensor_errors(
-        satellite.adcs.sensors if sensor_every else [], dt * sensor_every
+        satellite.adcs.sensors if sensor_every else [], dt * sensor_every, environment
     )
     width = max(1, int(np.sum(sensor_config[-2])))
     sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
@@ -1084,6 +1085,7 @@ def simulate_uncoupled(
         total_inertia=runtime.inertia,
         bus_inertia=bus_inertia,
     )
+    validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
     ctrl_work = init_controller_work(ctrl_rt)
     obc_runtime = prepare_obc(
         satellite.obc,

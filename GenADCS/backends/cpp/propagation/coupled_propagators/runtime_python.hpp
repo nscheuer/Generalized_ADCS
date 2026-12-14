@@ -1,5 +1,6 @@
 #pragma once
 #include "_coupled_dynamics.hpp"
+#include "../../environment/star_catalogue/star_catalogue_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -17,6 +18,10 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
   r.inertia = p.attr("inertia").cast<Eigen::Matrix3d>();
   r.inverse_inertia = p.attr("inverse_inertia").cast<Eigen::Matrix3d>();
   r.inverse_bus_inertia = p.attr("inverse_bus_inertia").cast<Eigen::Matrix3d>();
+  const auto stars = pybind11::getattr(p, "star_catalogue", pybind11::none());
+  if (!stars.is_none()) {
+    r.star_catalogue = omni::environment::python::star_catalogue_from_python(stars);
+  }
   r.zonals = p.attr("zonals").cast<Vector>();
   r.areas = p.attr("areas").cast<Vector>();
   r.drag_coefficients = p.attr("drag_coefficients").cast<Vector>();

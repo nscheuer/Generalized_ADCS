@@ -3,9 +3,27 @@
 It carries every fix of the C releases up to 20190709 (the last one, the
 node fill at exactly 32.5 km, is the ``<=`` in ``_model_gtd7``).
 
-Adapted from the public-domain TCL Python transcription by N. Donatelli
-(https://github.com/nedonatelli/TCL). Coefficients originate in the
-public-domain NRL reference C tables supplied with this task.
+Lineage:
+
+1. The model and its Fortran code are by J. M. Picone, A. E. Hedin and
+   D. P. Drob of the U.S. Naval Research Laboratory (Picone et al., J.
+   Geophys. Res. 107(A12), 1468, 2002, doi:10.1029/2002JA009430).
+2. D. Brodowski translated the Fortran to C (NRLMSISE-00 C source code
+   package, release 20041227, https://git.linta.de/~brodo/nrlmsise-00.git).
+3. The U.S. Naval Research Laboratory's Tracker Component Library carries
+   that C package, with small changes, as
+   ``3rd_Party_Libraries/nrlmsise-00-bc9a2fe``
+   (https://github.com/USNavalResearchLaboratory/TrackerComponentLibrary).
+4. N. Donatelli's Python port of that library
+   (https://github.com/nedonatelli/TCL) transcribed the C code to Python.
+5. This module is adapted from that transcription.
+
+What each source states about its terms: the C package's ``DOCUMENTATION``
+file gives a warranty disclaimer and no licence. The Tracker Component
+Library copy adds a ``License.txt`` with a 2016 e-mail from D. Brodowski
+placing the C code in the public domain "contingent on the original Fortran
+code not being subject to US copyright". The ``LICENSE`` file of the Python
+port says "This work is in the public domain."
 """
 
 from collections.abc import Sequence
