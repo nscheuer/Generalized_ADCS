@@ -327,7 +327,17 @@ inline void sigma_points_from_factor_augmented(
   const Eigen::Index n_total = s_mat.rows();
   const Eigen::Index n_aug = aug_state.size();
   double gamma = 0.0;
-  ukf_weights_dyn(alpha, beta, kappa, n_total, gamma, w_m, w_c);
+  // Rescale the entire set and its weights to preserve cross-covariances.
+  double widest = 0.0;
+  for (Eigen::Index i = 0; i < n_total; ++i) {
+    widest = std::max(widest, s_mat.col(i).head<3>().norm());
+  }
+  const double root = std::sqrt(static_cast<double>(n_total) + kappa);
+  const double spread = alpha * root * widest;
+  const double effective_alpha = std::isfinite(spread) && spread > kChartLimitAngle
+                                     ? kChartLimitAngle / (root * widest)
+                                     : alpha;
+  ukf_weights_dyn(effective_alpha, beta, kappa, n_total, gamma, w_m, w_c);
   const Eigen::Index count = 2 * n_total + 1;
   q_pts.resize(static_cast<std::size_t>(count));
   w_pts.resize(count, 3);
@@ -340,11 +350,7 @@ inline void sigma_points_from_factor_augmented(
   }
   for (Eigen::Index i = 0; i < n_total; ++i) {
     const Eigen::VectorXd offset = gamma * s_mat.col(i);
-    Eigen::Vector3d d_theta = offset.head<3>();
-    const double theta_norm = d_theta.norm();
-    if (theta_norm > kChartLimitAngle) {
-      d_theta *= (kChartLimitAngle / theta_norm);
-    }
+    const Eigen::Vector3d d_theta = offset.head<3>();
     const Q dq = expmap(d_theta);
     const std::size_t idx_p = static_cast<std::size_t>(1 + i);
     const std::size_t idx_m = static_cast<std::size_t>(1 + n_total + i);

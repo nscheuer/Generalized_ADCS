@@ -449,6 +449,29 @@ def test_twelve_state_acquisition_keeps_the_covariance_positive_definite(adcs_ap
 
 
 @pytest.mark.parametrize("filter_name", ["augmented_ukf", "augmented_srukf"])
+@pytest.mark.parametrize("sigma,kappa", [(0.8, 0.0), (1.5, -9.0)])
+def test_chart_limit_preserves_joint_covariance(
+    adcs_api: Any, filter_name: str, sigma: float, kappa: float
+) -> None:
+    """A nearly instantaneous prediction without readings must preserve P.
+
+    Clipping only the rotation used to lose variance and correlations even in
+    this limit. Use positive dt because zero skips prediction altogether.
+    """
+    step = _twelve_state_step(adcs_api, filter_name)
+    factor = np.diag(np.sqrt(PRIOR_VARIANCES))
+    factor[:3, :3] = np.eye(3) * sigma
+    # Link one large rotation to rate and both bias blocks.
+    factor[3, 0], factor[7, 0], factor[11, 0] = 0.003, -0.001, 0.008
+    prior = factor @ factor.T
+    scale = np.sqrt(np.diag(prior))
+    _, _, _, predicted = step(
+        TRUE_Q, np.zeros(3), np.zeros(6), prior.copy(), 1e-10, np.full(6, np.nan), kappa=kappa
+    )
+    np.testing.assert_allclose((predicted - prior) / np.outer(scale, scale), 0.0, atol=1e-8)
+
+
+@pytest.mark.parametrize("filter_name", ["augmented_ukf", "augmented_srukf"])
 @pytest.mark.parametrize("kappa", [0.0, -9.0])
 def test_twelve_state_tracking_with_turning_reference(
     adcs_api: Any, filter_name: str, kappa: float

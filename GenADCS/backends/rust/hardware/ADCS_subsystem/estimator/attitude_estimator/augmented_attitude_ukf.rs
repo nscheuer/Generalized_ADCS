@@ -383,7 +383,21 @@ pub(crate) fn sigma_points_from_factor_augmented(
     kappa: f64,
 ) -> Result<AugmentedSigmaPoints, &'static str> {
     let n_aug = aug_state.len();
-    let (gamma, w_m, w_c) = ukf_weights_dyn(alpha, beta, kappa, n_total)?;
+    // Rescale the entire set and its weights to preserve cross-covariances.
+    let mut widest = 0.0_f64;
+    for i in 0..n_total {
+        let d = [s_mat[i], s_mat[n_total + i], s_mat[2 * n_total + i]];
+        widest = widest.max(dot3(d, d).sqrt());
+    }
+    let root = (n_total as f64 + kappa).sqrt();
+    let spread = alpha * root * widest;
+    let limit = chart_limit_angle();
+    let effective_alpha = if spread.is_finite() && spread > limit {
+        limit / (root * widest)
+    } else {
+        alpha
+    };
+    let (gamma, w_m, w_c) = ukf_weights_dyn(effective_alpha, beta, kappa, n_total)?;
     let count = 2 * n_total + 1;
     let mut q_pts = vec![[0.0; 4]; count];
     let mut w_pts = vec![[0.0; 3]; count];
@@ -393,20 +407,12 @@ pub(crate) fn sigma_points_from_factor_augmented(
     if n_aug > 0 {
         aug_pts[0].copy_from_slice(aug_state);
     }
-    let limit = chart_limit_angle();
     let mut offset = vec![0.0; n_total];
     for i in 0..n_total {
         for r in 0..n_total {
             offset[r] = gamma * s_mat[r * n_total + i];
         }
-        let mut d_theta = [offset[0], offset[1], offset[2]];
-        let theta_norm = dot3(d_theta, d_theta).sqrt();
-        if theta_norm > limit {
-            let scale = limit / theta_norm;
-            d_theta[0] *= scale;
-            d_theta[1] *= scale;
-            d_theta[2] *= scale;
-        }
+        let d_theta = [offset[0], offset[1], offset[2]];
         let dq = rotation_to_q(d_theta);
         q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
         w_pts[1 + i] = [w[0] + offset[3], w[1] + offset[4], w[2] + offset[5]];

@@ -58,9 +58,22 @@ See `test_ukf_default_tuning.py` in the conformance estimator tests for the
 paired run, an independent single-update reference and a test of covariance
 and state agreement between both implementations during acquisition.
 
-The six-state filters reduce the common spread when an attitude offset exceeds
-$2\arcsin(0.95)$. The augmented filters currently shorten individual rotations
-without changing the weights. This can reduce the represented covariance.
+### Limiting the rotation spread
+
+The attitude part of a sigma point uses a rotation vector. To stay in the
+local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
+the largest norm of the first three entries of a factor column. When
+$\alpha\sqrt{n+\kappa}\,m>c$, use
+
+$$\alpha_{\rm eff}=\frac{c}{m\sqrt{n+\kappa}}$$
+
+for this set of points and recompute **all** weights with that value.
+Otherwise use the requested $\alpha$. This does not change the stored
+tuning. For each column, the two points at offsets $\pm\gamma\mathbf S_i$
+contribute $2(1/(2\gamma^2))\gamma^2\mathbf S_i\mathbf S_i^T$ to the
+covariance. Together they reproduce $P$, including correlations with
+the other states. Shortening only individual rotations while keeping the
+original weights would shrink the prior before any observation.
 
 - The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one measurement vector and one update, which does not depend on their order, at the cost of a larger innovation covariance. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.

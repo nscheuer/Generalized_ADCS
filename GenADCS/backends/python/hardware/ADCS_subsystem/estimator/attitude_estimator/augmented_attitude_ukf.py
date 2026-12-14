@@ -22,7 +22,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 
 from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
-    _CHART_LIMIT_ANGLE,
+    _chart_limited_alpha,
     _cholesky_psd,
     _sensor_noise_matrix,
     _ukf_weights,
@@ -414,7 +414,9 @@ def _sigma_points_from_factor_augmented(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n_total = s_mat.shape[0]
     n_aug = aug_state.size
-    gamma, w_m, w_c = _ukf_weights(alpha, beta, kappa, n_total)
+    # Rescale the entire set and its weights to preserve attitude cross-covariances.
+    effective_alpha = _chart_limited_alpha(alpha, kappa, s_mat)
+    gamma, w_m, w_c = _ukf_weights(effective_alpha, beta, kappa, n_total)
     count = 2 * n_total + 1
     q_pts = np.empty((count, 4))
     w_pts = np.empty((count, 3))
@@ -426,9 +428,6 @@ def _sigma_points_from_factor_augmented(
     for i in range(n_total):
         offset = gamma * s_mat[:, i]
         d_theta = offset[:3]
-        theta_norm = np.sqrt(np.dot(d_theta, d_theta))
-        if theta_norm > _CHART_LIMIT_ANGLE:
-            d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
         dq = rotation_vector_to_quaternion(d_theta)
         q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
         w_pts[1 + i] = w + offset[3:6]
