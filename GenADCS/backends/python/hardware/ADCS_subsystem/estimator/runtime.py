@@ -33,6 +33,7 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
     thruster_body_torque,
 )
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 from .attitude_estimator import (
@@ -56,10 +57,14 @@ from .attitude_estimator.attitude_determination import (
     step_determination,
     step_request,
 )
+from .attitude_estimator.attitude_ekf import predict_dynamics as predict_ekf
 from .attitude_estimator.attitude_ekf import step as ekf_step
+from .attitude_estimator.attitude_mekf import predict_dynamics as predict_mekf
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
+from .attitude_estimator.attitude_sequential_srukf import predict_dynamics as predict_srukf
 from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
+from .attitude_estimator.attitude_sequential_ukf import predict_dynamics as predict_ukf
 from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
 from .attitude_estimator.augmented_attitude_mekf import step_augmented
 from .attitude_estimator.augmented_attitude_srukf import step_augmented_srukf
@@ -254,6 +259,93 @@ def estimator_inputs(model, y: np.ndarray, jd: float, p):
     return advance_inputs(model, environment, commands, y[13 : 13 + n_w].copy())
 
 
+def thruster_history(models, runtime, sensor_every, obc_every):
+    """One sensor interval of change points, shared by all selectable models.
+
+    An OBC tick can change the torque between samples. The ADCS state
+    machine runs on the sensor clock, so it needs at most one more slot.
+    Row zero counts the used slots. Each slot holds the boundary time,
+    previous torque, commands and orbital state including wheel momenta.
+    """
+    if not sensor_every or not runtime.thruster_enabled.size or not any(
+        model[0][1] & THRUSTER for model in models
+    ):
+        return np.empty((0, 0))
+    slots = 1 + (1 + (sensor_every - 1) // obc_every if obc_every else 0)
+    width = 4 + runtime.wheel_commands.size * 2 + runtime.dipole_commands.size + 13
+    return np.zeros((1 + slots, width))
+
+
+@njit(cache=True, nogil=True)
+def snapshot_thrusters(history, runtime):
+    """Read the old torque before hardware masks change."""
+    if history.size:
+        return thruster_body_torque(
+            runtime.thruster_axes, runtime.thruster_arms,
+            runtime.thruster_thrust, runtime.thruster_enabled,
+        )
+    return runtime.thruster_thrust[:0]
+
+
+@njit(cache=True, nogil=True)
+def end_thruster_interval(history, old, elapsed, y, runtime):
+    """Capture a real change before sync clears disabled commands."""
+    if not history.size or np.array_equal(old, snapshot_thrusters(history, runtime)):
+        return
+    slot = int(history[0, 0]) + 1
+    if slot >= history.shape[0]:
+        raise RuntimeError("too many thruster changes in one sensor interval")
+    history[0, 0] = slot
+    row = history[slot]
+    row[0] = elapsed
+    row[1:4] = old
+    w = 4 + runtime.wheel_commands.size
+    c = w + runtime.dipole_commands.size
+    row[4:w] = runtime.wheel_commands
+    row[w:c] = runtime.dipole_commands
+    row[c:] = y[:row.size - c]
+
+
+@njit(cache=True, nogil=True)
+def prediction_interval(history, kind, q, w, cov, psd, params, model, y, now, jd, dt, runtime):
+    """Predict across earlier changes. Only the last span gets a measurement.
+
+    The OBC has already seen the last sampled estimate. Deferring these
+    predictions also lets a newly selected estimator use its own model.
+    """
+    if not history.size or history[0, 0] == 0 or not (model[0][1] & THRUSTER):
+        return dt, estimator_inputs(model, y, jd, runtime)
+    start = now - dt
+    c = 4 + runtime.wheel_commands.size + runtime.dipole_commands.size
+    for i in range(1, int(history[0, 0]) + 1):
+        row = history[i]
+        end = row[0]
+        inputs = estimator_inputs(model, row[c:], jd - (now - end) / 86400.0, runtime)
+        inputs[0][:] = row[4:c]
+        inputs[3][14:17] = row[1:4]
+        # A coincident mask change belongs to the next sensor interval.
+        if time_reached(end, now):
+            return now - start, inputs
+        span = end - start
+        if kind == EST_MEKF:
+            q1, w1, p1 = predict_mekf(q, w, cov, psd, span, model, inputs)
+        elif kind == EST_EKF:
+            q1, w1, p1 = predict_ekf(q, w, cov, psd, span, model, inputs)
+        elif kind == EST_SRUKF:
+            q1, w1, p1 = predict_srukf(
+                q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
+            )
+        else:  # Sequential and batched UKF share the same prediction.
+            q1, w1, p1 = predict_ukf(
+                q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
+            )
+        q[:] = q1
+        w[:] = w1
+        cov[:, :] = p1
+        start = end
+    return now - start, estimator_inputs(model, y, jd, runtime)
+
+
 class EstimatorRuntime(NamedTuple):
     """Flat numeric representation of the estimators switchable at runtime.
 
@@ -277,6 +369,7 @@ class EstimatorRuntime(NamedTuple):
     aug_metas: np.ndarray
     bias_maps: np.ndarray
     nom_inertias: np.ndarray
+    thruster_changes: np.ndarray
     models: tuple = ()
     """One process-model tuple per row (see :func:`prepare_estimator_model`).
 
@@ -451,7 +544,7 @@ class EstimatorTable:
             prepare_estimator_model(obj, satellite, runtime) for obj in self.objects
         )
 
-    def to_runtime(self, models: tuple | None = None) -> EstimatorRuntime:
+    def to_runtime(self, models: tuple | None = None, thruster_changes=None) -> EstimatorRuntime:
         n = len(self.kinds)
         p_max = self.max_covariance_size
         a_max = self.max_augmented_size
@@ -489,6 +582,7 @@ class EstimatorTable:
             aug_metas=aug_metas,
             bias_maps=bias_maps,
             nom_inertias=nom_inertias,
+            thruster_changes=np.empty((0, 0)) if thruster_changes is None else thruster_changes,
             models=(
                 tuple(models)
                 if models is not None

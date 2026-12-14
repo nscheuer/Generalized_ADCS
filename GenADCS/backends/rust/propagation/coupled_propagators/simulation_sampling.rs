@@ -301,6 +301,36 @@ pub enum EstimateState {
 }
 
 impl EstimateState {
+    /// Advance only the prior at an intermediate thruster change. There is
+    /// no new sensor reading, controller tick or diagnostic row here.
+    fn predict_interval(
+        &mut self,
+        dt: f64,
+        model: &ProcessModel,
+        inputs: &ProcessInputs,
+    ) -> Result<(), &'static str> {
+        // The EKF propagates a 7x7 covariance, the other filters a 6x6 one.
+        // Keep each filter's own prediction, including square-root noise.
+        macro_rules! predict {
+            ($module:ident, $state:expr $(, $parameter:expr)*) => {{
+                let state = &mut $state;
+                (state.quaternion, state.rate, state.covariance) = super::$module::predict_dynamics(
+                    state.quaternion, state.rate, state.covariance, state.acceleration_psd,
+                    dt, $($parameter,)* model, inputs,
+                )?;
+            }};
+        }
+        match self {
+            Self::Mekf(s) => predict!(attitude_mekf, *s),
+            Self::Ekf(s) => predict!(attitude_ekf, *s),
+            Self::Ukf(s) => predict!(attitude_sequential_ukf, s.base, s.alpha, s.beta, s.kappa),
+            Self::BatchedUkf(s) => predict!(attitude_batched_ukf, s.base, s.alpha, s.beta, s.kappa),
+            Self::Srukf(s) => predict!(attitude_sequential_srukf, s.base, s.alpha, s.beta, s.kappa),
+            _ => return Err("a dynamics process model requires a plain attitude filter"),
+        }
+        Ok(())
+    }
+
     pub fn aug_meta(&self) -> Option<&super::augmented_attitude_mekf::AugmentedMeta> {
         match self {
             EstimateState::AugmentedMekf(aug) => Some(&aug.aug_meta),
@@ -724,16 +754,34 @@ pub(super) fn estimator_environment(
         }
     }
     if flags & THRUSTER != 0 {
-        let mut torque = [0.0; 3];
-        for i in 0..r.thruster_axes.len() {
-            if r.thruster_enabled[i] && r.thruster_thrust[i] > 0.0 {
-                let force = super::scale3(r.thruster_axes[i], r.thruster_thrust[i]);
-                torque = super::add3(torque, super::cross3(r.thruster_arms[i], force));
-            }
-        }
-        env[14..17].copy_from_slice(&torque);
+        env[14..17].copy_from_slice(&thruster_torque(r, &r.thruster_enabled));
     }
     Ok(env)
+}
+
+fn thruster_torque(r: &Runtime, enabled: &[bool]) -> [f64; 3] {
+    let mut torque = [0.0; 3];
+    for i in 0..r.thruster_axes.len() {
+        if enabled.get(i).copied().unwrap_or(r.thruster_enabled[i]) && r.thruster_thrust[i] > 0.0 {
+            let force = super::scale3(r.thruster_axes[i], r.thruster_thrust[i]);
+            torque = super::add3(torque, super::cross3(r.thruster_arms[i], force));
+        }
+    }
+    torque
+}
+
+fn held_commands(r: &Runtime) -> Vec<f64> {
+    let mut commands = r.wheel_commands.clone();
+    commands.extend_from_slice(&r.dipole_commands);
+    commands
+}
+
+/// End state and inputs held up to a mask change since the previous sample.
+struct ThrusterInterval {
+    time: f64,
+    state: Vec<f64>,
+    torque: [f64; 3],
+    commands: Vec<f64>,
 }
 
 /// Advance the process model to this tick: commands held since the last
@@ -743,10 +791,15 @@ fn process_inputs(
     r: &Runtime,
     y: &[f64],
     jd: f64,
+    interval: Option<ThrusterInterval>,
 ) -> Result<ProcessInputs, String> {
-    let env = estimator_environment(r, y, jd, model.flags)?;
-    let mut commands = r.wheel_commands.clone();
-    commands.extend_from_slice(&r.dipole_commands);
+    let mut env = estimator_environment(r, y, jd, model.flags)?;
+    let commands = if let Some(interval) = interval {
+        env[14..17].copy_from_slice(&interval.torque);
+        interval.commands
+    } else {
+        held_commands(r)
+    };
     let n_w = r.wheel_commands.len();
     let momentum = (0..n_w).map(|i| y[13 + i]).collect();
     Ok(model.advance(env, commands, momentum))
@@ -761,6 +814,7 @@ pub struct SimulationSampler {
     /// [`SimulationSampler::switch_estimator`]; `None` keeps constant-rate
     /// prediction.
     pub process: Option<ProcessModel>,
+    thruster_intervals: Vec<ThrusterInterval>,
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
     pub layout: RecordLayout,
@@ -863,6 +917,7 @@ impl SimulationSampler {
             estimator_config,
             estimate,
             process,
+            thruster_intervals: Vec::new(),
             is_ekf,
             layout,
             epoch_jd,
@@ -965,6 +1020,25 @@ impl SimulationSampler {
         r: &'a Runtime,
     ) -> Option<&'a magnetic_native::NativeMagneticField> {
         r.magnetic.as_ref().or(self.sampling_magnetic.as_ref())
+    }
+
+    pub(super) fn end_thruster_interval(
+        &mut self,
+        time: f64,
+        y: &[f64],
+        r: &Runtime,
+        next_enabled: &[bool],
+    ) {
+        let torque = thruster_torque(r, &r.thruster_enabled);
+        if torque == thruster_torque(r, next_enabled) {
+            return;
+        }
+        self.thruster_intervals.push(ThrusterInterval {
+            time,
+            state: y.to_vec(),
+            torque,
+            commands: held_commands(r),
+        });
     }
 
     pub fn sample(
@@ -1212,12 +1286,34 @@ impl SimulationSampler {
 
         // A mode without an estimator still advances the clock, so the next
         // estimator predicts over one sensor interval, as in Python.
-        let dt = time - self.previous_time;
+        let mut start = self.previous_time;
         self.previous_time = time;
-        let inputs = match self.process.as_mut() {
-            Some(model) if self.estimate.is_some() => Some(process_inputs(model, r, y, jd)?),
+        // Replay after mode selection, so intermediate OBC monitors saw
+        // the last sampled estimate and the selected filter owns the prior.
+        let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
+            (Some(model), Some(est)) => {
+                let mut last = None;
+                if model.flags & THRUSTER != 0 {
+                    for mut interval in self.thruster_intervals.drain(..) {
+                        let end = interval.time;
+                        if end == time {
+                            // A coincident change ends the normal measurement step.
+                            last = Some(interval);
+                            break;
+                        }
+                        let state = std::mem::take(&mut interval.state);
+                        let end_jd = self.epoch_jd + end / 86400.0;
+                        let inputs = process_inputs(model, r, &state, end_jd, Some(interval))?;
+                        est.predict_interval(end - start, model, &inputs)?;
+                        start = end;
+                    }
+                }
+                Some(process_inputs(model, r, y, jd, last)?)
+            }
             _ => None,
         };
+        self.thruster_intervals.clear();
+        let dt = time - start;
         let process = self.process.as_ref().zip(inputs.as_ref());
         if let Some(est) = self.estimate.as_mut() {
             match est {

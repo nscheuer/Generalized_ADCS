@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 namespace omni::propagation {
 namespace est = omni::hardware::estimator;
@@ -249,6 +250,8 @@ void SimulationSampler::ensure_process_environment(
       candidate->options.propagation != est::Propagation::dynamics)
     return;
   const unsigned flags = candidate->options.flags();
+  if (flags & est::kThruster)
+    tracks_thrusters_ = true;
   if ((flags & est::kSrp) && !runtime_.ephemeris) {
     runtime_.ephemeris = std::make_unique<omni::environment::DE421>();
   }
@@ -376,6 +379,29 @@ void SimulationSampler::count_missing_expected_readings(
 }
 
 namespace {
+Eigen::Vector3d thruster_torque(const Runtime &runtime,
+                                const std::vector<bool> &enabled) {
+  Eigen::Vector3d torque = Eigen::Vector3d::Zero();
+  for (Eigen::Index i = 0; i < runtime.thruster_thrust.size(); ++i) {
+    const auto index = static_cast<std::size_t>(i);
+    if ((index < enabled.size() && !enabled[index]) ||
+        runtime.thruster_thrust[i] <= 0.0)
+      continue;
+    const Eigen::Vector3d force =
+        runtime.thruster_axes.row(i).transpose() * runtime.thruster_thrust[i];
+    torque += Eigen::Vector3d(runtime.thruster_arms.row(i).transpose())
+                  .cross(force);
+  }
+  return torque;
+}
+
+Vector held_commands(const Runtime &runtime) {
+  Vector commands(runtime.wheel_commands.size() + runtime.dipole_commands.size());
+  commands.head(runtime.wheel_commands.size()) = runtime.wheel_commands;
+  commands.tail(runtime.dipole_commands.size()) = runtime.dipole_commands;
+  return commands;
+}
+
 /// Environment of the plain filters' process model at one tick, in the
 /// layout documented in process_model.hpp.
 est::ProcessEnvironment estimator_environment(const Runtime &runtime,
@@ -416,22 +442,42 @@ est::ProcessEnvironment estimator_environment(const Runtime &runtime,
       env.segment<3>(6) = runtime.wmm->field_inertial_tesla(pos, jd);
     }
   }
-  if (flags & est::kThruster) {
-    Eigen::Vector3d torque = Eigen::Vector3d::Zero();
-    for (Eigen::Index i = 0; i < runtime.thruster_axes.rows(); ++i) {
-      if (runtime.thruster_enabled[static_cast<std::size_t>(i)] &&
-          runtime.thruster_thrust[i] > 0.0) {
-        const Eigen::Vector3d force =
-            runtime.thruster_axes.row(i).transpose() * runtime.thruster_thrust[i];
-        torque += Eigen::Vector3d(runtime.thruster_arms.row(i).transpose())
-                      .cross(force);
-      }
-    }
-    env.segment<3>(14) = torque;
-  }
   return env;
 }
 } // namespace
+
+void SimulationSampler::remember_thruster_switch(
+    const Vector &state, double time, const std::vector<bool> &next_enabled) {
+  if (!tracks_thrusters_)
+    return;
+  const Eigen::Vector3d prior =
+      thruster_torque(runtime_, runtime_.thruster_enabled);
+  if (prior != thruster_torque(runtime_, next_enabled))
+    thruster_boundaries_.push_back({time, state, held_commands(runtime_), prior});
+}
+
+void SimulationSampler::predict_interval(double dt,
+                                         const est::ProcessInputs &inputs) {
+  const auto &psd = estimator_->acceleration_psd;
+  if (ekf_)
+    estimate_ = est::AttitudeEKF::predict_dynamics(
+        estimate_, psd, dt, *process_, inputs);
+  else if (ukf_)
+    estimate_ = est::AttitudeSequentialUKF::predict_dynamics(
+        estimate_, psd, dt, *process_, inputs, ukf_->alpha, ukf_->beta,
+        ukf_->kappa);
+  else if (batched_ukf_)
+    estimate_ = est::AttitudeBatchedUKF::predict_dynamics(
+        estimate_, psd, dt, *process_, inputs, batched_ukf_->alpha,
+        batched_ukf_->beta, batched_ukf_->kappa);
+  else if (srukf_)
+    estimate_ = est::AttitudeSequentialSRUKF::predict_dynamics(
+        estimate_, psd, dt, *process_, inputs, srukf_->alpha, srukf_->beta,
+        srukf_->kappa);
+  else
+    estimate_ = est::AttitudeMEKF::predict_dynamics(
+        estimate_, psd, dt, *process_, inputs);
+}
 void SimulationSampler::allocate(Eigen::Index rows) {
   for (const auto &[name, values] : scratch_) {
     const auto width = output_widths_.find(name);
@@ -463,6 +509,7 @@ void SimulationSampler::sample(const Vector &state, double time,
   if (!estimator_) {
     // A mode without an estimator still advances the clock, so the next
     // estimator predicts over one sensor interval, as in Python.
+    thruster_boundaries_.clear();
     previous_time_ = time;
     return;
   }
@@ -499,22 +546,41 @@ void SimulationSampler::sample(const Vector &state, double time,
     else if (device.code == 5)
       device.reference = -pos;
   }
-  // The commands are those held since the previous control update; the
-  // estimator runs before the controller on a tick.
   std::optional<est::ProcessInputs> inputs;
   if (process_) {
-    const Eigen::Index n_w = runtime_.wheel_commands.size(),
-                       n_m = runtime_.dipole_commands.size();
-    Eigen::VectorXd commands(n_w + n_m), momentum = Eigen::VectorXd::Zero(n_w);
-    commands.head(n_w) = runtime_.wheel_commands;
-    commands.tail(n_m) = runtime_.dipole_commands;
-    for (Eigen::Index i = 0; i < n_w && 13 + i < state.size(); ++i) {
-      momentum[i] = state[13 + i];
+    const bool use_thrusters = (process_->flags & est::kThruster) != 0;
+    const auto advance = [&](const Vector &y, double end_jd, Vector commands,
+                             const Eigen::Vector3d &torque) {
+      const auto n_w = runtime_.wheel_commands.size();
+      Vector momentum = Vector::Zero(n_w);
+      for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
+        momentum[i] = y[13 + i];
+      auto env = estimator_environment(runtime_, y, end_jd, process_->flags);
+      env.segment<3>(14) = torque;
+      return process_->advance(env, std::move(commands), std::move(momentum));
+    };
+    // Predict only at changes inside this interval. The regular update below
+    // handles the final segment and the only measurement at this tick.
+    if (use_thrusters) {
+      for (auto &boundary : thruster_boundaries_) {
+        auto part = advance(boundary.state, epoch_ + boundary.time / 86400.0,
+                            std::move(boundary.commands), boundary.torque);
+        if (boundary.time == time) {
+          inputs.emplace(std::move(part));
+          break;
+        }
+        predict_interval(boundary.time - previous_time_, part);
+        previous_time_ = boundary.time;
+      }
     }
-    inputs = process_->advance(
-        estimator_environment(runtime_, state, jd, process_->flags), commands,
-        momentum);
+    if (!inputs) {
+      Eigen::Vector3d torque = Eigen::Vector3d::Zero();
+      if (use_thrusters)
+        torque = thruster_torque(runtime_, runtime_.thruster_enabled);
+      inputs.emplace(advance(state, jd, held_commands(runtime_), torque));
+    }
   }
+  thruster_boundaries_.clear();
   const est::ProcessModel *model = process_ ? &*process_ : nullptr;
   const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;
   try {

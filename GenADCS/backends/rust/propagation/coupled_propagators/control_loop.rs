@@ -9,7 +9,7 @@ use adcs_subsystem::state_machine::{
 };
 use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_core, OBCRuntime};
 
-use super::process_model::ProcessModel;
+use super::process_model::{ProcessModel, THRUSTER};
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
@@ -592,6 +592,15 @@ impl ControlLoopContext {
         }
 
         if hw_dirty {
+            // The new mask governs the next interval. Save the old commands
+            // before sync_hardware clears any disabled wheels or dipoles too.
+            if self.dt_ctrl > 0.0
+                && t > sampler.previous_time
+                && runtime.thruster_enabled != self.thruster_enabled
+                && self.slot_processes.iter().flatten().any(|m| m.flags & THRUSTER != 0)
+            {
+                sampler.end_thruster_interval(t, y, runtime, &self.thruster_enabled);
+            }
             self.sync_hardware(sampler, runtime);
         }
 
