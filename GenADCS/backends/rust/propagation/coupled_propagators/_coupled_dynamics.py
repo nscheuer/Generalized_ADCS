@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
-from GenADCS.backends.shared.space_weather import space_weather_runtime
+from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
 SECONDS_PER_DAY=86400.0
@@ -152,7 +152,9 @@ def _prepare(satellite, environment, dynamics):
         drag_torque=dt is not None,
         **_sentman_fields(df,dt),
         **atmosphere_fields,
-        **space_weather_runtime(environment.atmosphere, include_record=has_drag),
+        **space_weather_runtime(
+            environment.atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+        ),
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
