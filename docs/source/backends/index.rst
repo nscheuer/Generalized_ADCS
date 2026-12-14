@@ -104,6 +104,14 @@ Model the environment and errors
       Zonal gravity, drag, solar radiation pressure, third-body,
       gravity-gradient and residual-dipole models.
 
+   .. grid-item-card:: Environment
+      :link: environment/index
+      :link-type: doc
+
+      The central body, zonal gravity, atmosphere and space weather,
+      magnetic field, ephemeris and star catalogue that ``Environment``
+      holds.
+
    .. grid-item-card:: Noise
       :link: noise/index
       :link-type: doc
@@ -156,6 +164,7 @@ The whole configuration API
    config/index
    hardware/index
    dynamics/index
+   environment/index
    noise/index
    bias/index
    propagation/index
@@ -168,6 +177,5 @@ The whole configuration API
 .. toctree::
    :hidden:
 
-   environment/index
    python_reference/simulate
    python_reference/simulate_constellation
