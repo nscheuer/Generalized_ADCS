@@ -52,6 +52,9 @@ def _thruster_direction_with_misalignment(orientation, misalignment):
 
 
 def _prepare(satellite, environment, dynamics):
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     geometry=satellite.geometry
     mass=float(geometry.mass)
     inertia=np.ascontiguousarray(geometry.inertia,dtype=np.float64)

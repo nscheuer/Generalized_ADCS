@@ -49,6 +49,9 @@ def _atmosphere_fields(atmosphere, has_drag):
 
 
 def _prepare(satellite, environment, dynamics):
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     forces = dynamics.forces
     torques = dynamics.torques
     geometry = satellite.geometry
