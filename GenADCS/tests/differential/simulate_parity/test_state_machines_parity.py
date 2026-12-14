@@ -280,25 +280,15 @@ def _precedence_case(solver: str) -> Case:
     )
 
 
-_PRECEDENCE_XFAIL = pytest.mark.xfail(
-    strict=True,
-    reason="Python's split solver applies the OBC binding after the ADCS-mode mask (dipole 0); "
-    "every other path lets the ADCS-mode mask win (dipole 0.04 A m^2)",
-)
-
-
 @pytest.mark.parametrize("solver", ("rk4", "dop853", "split"))
 @pytest.mark.parametrize("backend", ("Python", *NATIVE))
-def test_adcs_mode_mask_against_obc_binding(backend: str, solver: str, request: pytest.FixtureRequest) -> None:
+def test_adcs_mode_mask_against_obc_binding(backend: str, solver: str) -> None:
     """OBC binding {"*": False} against ADCS mode actuators={"magnetorquers": True}.
 
-    The coupled solvers on Python, and C++ and Rust on every solver, give the
-    magnetorquers to the ADCS mode (B-dot commands about 0.04 A m^2). Python's
-    split solver keeps them off, so the same configuration detumbles on one
-    path and not on the other (the learning_genadcs state_machines.py example
-    is exactly this configuration).
+    Every backend and solver gives the magnetorquers to the ADCS mode (B-dot
+    commands about 0.04 A m^2). Python's split solver used to apply the OBC
+    binding last and keep them off; that is fixed by the t = 0 mask-order change.
+    The learning_genadcs state_machines.py example is exactly this configuration.
     """
-    if backend == "Python" and solver == "split":
-        request.applymarker(_PRECEDENCE_XFAIL)
     run = run_case(f"sm-precedence-{solver}", lambda: _precedence_case(solver), backend)
     assert np.max(np.abs(run["commanded_magnetic_dipole"])) > 1e-2

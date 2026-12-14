@@ -157,11 +157,10 @@ def _state_machines(conflict: bool = True) -> Case:
     """state_machines.py with its times divided by 60 (checkout 5 s, telecommand at 40 s).
 
     The example's ``detumble`` ADCS mode switches the magnetorquers on while the
-    OBC ``checkout`` mode, which binds it, switches every actuator off. On the
-    split solver Python lets the OBC binding win and the compiled backends let the
-    ADCS mode win (see test_state_machines_parity.py); with
-    ``conflict=False`` the ADCS modes leave the magnetorquers alone so that the
-    rest of the configuration can be compared.
+    OBC ``checkout`` mode, which binds it, switches every actuator off. Python's
+    split solver used to let the OBC binding win; all backends now let the ADCS
+    mode win (see test_state_machines_parity.py). ``conflict=False`` drops the
+    clash and is kept as a second case.
     """
     on = {"reaction_wheels": False, "magnetorquers": True} if conflict else {"reaction_wheels": False}
     geometry = SatelliteGeometry(mass=12.0, inertia=np.diag((0.15, 0.12, 0.08)), panels=[])
@@ -238,12 +237,6 @@ EXAMPLES = {
     "state_machines": (_state_machines, "split"),
     "state_machines-no-conflict": (lambda: _state_machines(conflict=False), "split"),
 }
-XFAIL_ACTUATOR_PRECEDENCE = pytest.mark.xfail(
-    strict=True,
-    reason="Python's split solver keeps the magnetorquers off in checkout (the OBC binding wins over the ADCS "
-    "mode mask), so B-dot never acts; C++, Rust and Python's coupled solvers give them to the ADCS mode "
-    "(dipole 0.07 A m^2, rate off by 5e-4 rad/s at 47 s)",
-)
 
 
 def _run(name: str, backend: str) -> dict[str, np.ndarray]:
@@ -251,14 +244,8 @@ def _run(name: str, backend: str) -> dict[str, np.ndarray]:
     return run_case(f"example-{name}", build, backend)
 
 
-CASES = [
-    pytest.param(name, backend, marks=[XFAIL_ACTUATOR_PRECEDENCE] if name == "state_machines" else [])
-    for name in EXAMPLES
-    for backend in NATIVE
-]
-
-
-@pytest.mark.parametrize(("name", "backend"), CASES)
+@pytest.mark.parametrize("backend", NATIVE)
+@pytest.mark.parametrize("name", EXAMPLES)
 def test_example_configuration_matches_python(name: str, backend: str) -> None:
     ref = _run(name, "Python")
     act = _run(name, backend)
