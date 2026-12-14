@@ -133,7 +133,8 @@ Each controller forms its own error from the reference, and none of them rotates
 
 .. cpp:class:: CoordinateGoal
 
-   Point a body axis toward a WGS84 geodetic target.
+   Point a body axis toward a WGS84 geodetic target. The optional
+   ``boresight`` constructor argument picks the body axis (default +Z).
 
 .. cpp:class:: CoordinateFMCGoal
 
@@ -196,7 +197,8 @@ Each controller forms its own error from the reference, and none of them rotates
 
 .. describe:: struct CoordinateGoal
 
-   Point a body axis toward a WGS84 geodetic target.
+   Point a body axis toward a WGS84 geodetic target. ``with_boresight(Some(b))``
+   picks the body axis (default +Z).
 
 .. describe:: struct CoordinateFMCGoal
 
