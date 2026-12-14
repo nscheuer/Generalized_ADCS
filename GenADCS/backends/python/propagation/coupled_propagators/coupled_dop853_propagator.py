@@ -702,7 +702,7 @@ class CoupledDOP853Propagator:
             satellite.adcs.sensors if sensor_every else [], environment
         )
         sensor_errors = prepare_sensor_errors(
-            satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every
+            satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every, environment
         )
         width = max(1, int(np.sum(sensor_config[-2])))
         sensor_rows = (

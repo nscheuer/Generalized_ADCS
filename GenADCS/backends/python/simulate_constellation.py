@@ -336,7 +336,9 @@ def simulate_constellation(
         )
         sensor_everys[i] = s_every
         s_cfg = prepare_sensors(sat.adcs.sensors if s_every else [], environment)
-        s_err = prepare_sensor_errors(sat.adcs.sensors if s_every else [], dt * s_every)
+        s_err = prepare_sensor_errors(
+            sat.adcs.sensors if s_every else [], dt * s_every, environment
+        )
         width = max(1, int(np.sum(s_cfg[-2])))
         s_rows = full_steps // s_every + 1 if s_every else 1
         clean = np.full((s_rows, width), np.nan)

@@ -69,6 +69,11 @@ def _to_cpp_sensor(sensor, sensors_mod):
             fov_half_angle=sensor.fov_half_angle,
             estimate_bias=bool(getattr(sensor, "estimate_bias", False)),
             earth_limb_margin=getattr(sensor, "earth_limb_margin", 0.0),
+            min_stars=int(getattr(sensor, "min_stars", 0)),
+            star_fov_half_angle=getattr(sensor, "star_fov_half_angle", np.deg2rad(10.0)),
+            star_catalogue=(None if getattr(sensor, "use_environment_catalogue", False)
+                            else getattr(sensor, "star_catalogue", None)),
+            moon_exclusion_half_angle=getattr(sensor, "moon_exclusion_half_angle", 0.0),
         )
     else:
         raise TypeError(f"unsupported sensor {name!r}")

@@ -258,6 +258,38 @@ _CPP_SENSOR_ARGS = {
 }
 
 
+def _star_catalogue_config(catalogue):
+    """A catalogue as its bundled source, or as arrays when it is custom."""
+    source = getattr(catalogue, "source", None)
+    if source is not None:
+        return dict(source)
+    return {"kind": "arrays", "directions": _values(catalogue.directions),
+            "vmag": _values(catalogue.vmag), "ids": _values(catalogue.ids)}
+
+
+def _star_catalogue_from_config(config, backend_name):
+    environment = __import__(f"GenADCS.backends.{backend_name}.environment", fromlist=["StarCatalogue"])
+    if config["kind"] == "default":
+        return environment.StarCatalogue.default()
+    if config["kind"] == "bright_star":
+        return environment.StarCatalogue.bright_star(config["max_vmag"])
+    return environment.StarCatalogue(config["directions"], config["vmag"], config["ids"])
+
+
+def _star_gate_kwargs(sensor):
+    """Non-default star-tracker gates; empty for trackers that use none."""
+    min_stars = int(getattr(sensor, "min_stars", 0))
+    moon = float(getattr(sensor, "moon_exclusion_half_angle", 0.0))
+    if min_stars == 0 and moon == 0.0:
+        return {}
+    kwargs = {"min_stars": min_stars,
+              "star_fov_half_angle": float(sensor.star_fov_half_angle),
+              "moon_exclusion_half_angle": moon}
+    if min_stars > 0 and not sensor.use_environment_catalogue:
+        kwargs["star_catalogue"] = _star_catalogue_config(sensor.star_catalogue)
+    return kwargs
+
+
 def _cpp_sensor_config(sensor):
     kind = type(sensor).__name__
     if kind not in _CPP_SENSOR_ARGS:
@@ -274,14 +306,16 @@ def _cpp_sensor_config(sensor):
     if kind == "CoarseSunSensor" and float(getattr(sensor, "albedo", 0.0)) > 0.0:
         config["albedo"] = float(sensor.albedo)
         config["earth_radius"] = float(sensor.earth_radius)
+    if kind == "AutonomousStarTracker" and (gates := _star_gate_kwargs(sensor)):
+        config["kwargs"] = gates
     return config
 
 
-def from_satellite(satellite, backend=None):
+def from_satellite(satellite, backend=None, environment=None):
     """Capture hardware data once, independently of sampled state vectors."""
     geometry = satellite.geometry
     adcs = satellite.adcs
-    return {
+    config = {
         "geometry": {
             "mass": float(geometry.mass),
             "inertia": _values(geometry.inertia),
@@ -332,6 +366,13 @@ def from_satellite(satellite, backend=None):
             else None
         ),
     }
+    # The viewer rebuilds satellite hardware without the original environment.
+    stars = getattr(environment, "star_catalogue", None)
+    if stars is not None and any(
+        getattr(sensor, "use_environment_catalogue", False) for sensor in adcs.sensors
+    ):
+        config["environment_star_catalogue"] = _star_catalogue_config(stars)
+    return config
 
 
 def to_satellite(config, backend):
@@ -361,12 +402,19 @@ def to_satellite(config, backend):
         adcs = hardware.ADCSSubsystem(wheels, magnetorquers, thrusters)
     else:
         adcs = hardware.ADCSSubsystem(wheels, magnetorquers)
+    stars = config.get("environment_star_catalogue")
+    catalogue = _star_catalogue_from_config(stars, backend_name) if stars is not None else None
     if backend in ("C", "Rust"):
         adcs.N = config.get("adcs_N", 1)
         sensors = []
         for entry in config.get("sensors") or []:
             sensor_module = __import__(f"GenADCS.backends.{backend_name}.hardware.ADCS_subsystem.sensors", fromlist=[entry["type"]])
-            sensor = getattr(sensor_module, entry["type"])(*entry["args"])
+            kwargs = dict(entry.get("kwargs", {}))
+            if "star_catalogue" in kwargs:
+                kwargs["star_catalogue"] = _star_catalogue_from_config(kwargs["star_catalogue"], backend_name)
+            elif kwargs.get("min_stars", 0) > 0:
+                kwargs["star_catalogue"] = catalogue
+            sensor = getattr(sensor_module, entry["type"])(*entry["args"], **kwargs)
             sensor.enabled = entry["enabled"]
             if "estimate_bias" in entry:
                 sensor.estimate_bias = entry["estimate_bias"]
@@ -385,6 +433,10 @@ def to_satellite(config, backend):
     if backend == "Python":
         adcs.N = config.get("adcs_N", 1)
         adcs.sensors = _unpacked(config["sensors"]) if config.get("sensors") else []
+        if catalogue is not None:
+            for sensor in adcs.sensors:
+                if getattr(sensor, "use_environment_catalogue", False):
+                    sensor.star_catalogue = catalogue
         adcs.estimator = _unpacked(config["estimator"]) if config.get("estimator") else None
     state_machine = (_unpacked(config["state_machine"])
                      if config["state_machine"] is not None else None)

@@ -5,6 +5,7 @@
 #include "../../helpers/random/philox.hpp"
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <type_traits>
 namespace omni::propagation {
 namespace {
@@ -31,6 +32,15 @@ SensorSampler::SensorSampler(Runtime &runtime,
     counts[kind] += widths[kind];
   }
   need_sun = counts[3] || counts[4] || counts[7];
+  // The Moon is looked up only when a star tracker gates on it or on stars.
+  for (auto &sensor : sensors) {
+    if (auto *tracker = std::get_if<AutonomousStarTracker>(&sensor)) {
+      if (tracker->use_environment_catalogue && r.star_catalogue) {
+        tracker->star_catalogue = r.star_catalogue;
+      }
+      need_moon = need_moon || tracker->needs_moon();
+    }
+  }
   if (need_sun && !r.ephemeris) {
     r.ephemeris = std::make_unique<omni::environment::DE421>();
   }
@@ -91,6 +101,13 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
   V earth{-pos[0], -pos[1], -pos[2]}, sun{}, sun_dir{}, field{}, acceleration{},
       gravity{};
   bool visible = false;
+  std::optional<V> moon;
+  if (need_moon) {
+    const Eigen::Vector3d moon_vec =
+        1000. * r.ephemeris->position(2, omni::time::utc_jd_to_tdb_jd(jd)) -
+        y.segment<3>(7);
+    moon = array(moon_vec);
+  }
   if (need_sun) {
     Eigen::Vector3d sp =
         1000. * r.ephemeris->position(0, omni::time::utc_jd_to_tdb_jd(jd));
@@ -149,7 +166,7 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
             store(s.noiseless_biasfree_measurement(pos, vel),
                   s.noisy_biased_measurement(pos, vel));
           } else if constexpr (std::is_same_v<T, AutonomousStarTracker>) {
-            if (s.availability(q, earth, sun)) {
+            if (s.availability(q, earth, sun, moon, pos)) {
               store(s.noiseless_biasfree_measurement(q),
                     s.noisy_biased_measurement(q));
             }

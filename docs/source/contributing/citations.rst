@@ -152,6 +152,14 @@ Environment models
      - ``SUN_RADIUS_M``
      - International Astronomical Union, "Resolution B3 on Recommended Nominal Conversion Constants for Selected Solar and Planetary Properties," XXIXth General Assembly (2015): nominal solar radius :math:`6.957 \times 10^8` m.
      - `arXiv:1510.07674 <https://arxiv.org/abs/1510.07674>`__
+   * - Bright Star Catalogue
+     - ``StarCatalogue.bright_star``
+     - D\. Hoffleit and W. H. Warren Jr., *The Bright Star Catalogue, 5th Revised Edition (Preliminary Version)*, Yale University Observatory (1991), distributed by the CDS as catalogue V/50. GenADCS bundles the CDS ``catalog`` file unchanged and credits the authors and the CDS. The 30-star default catalogue is GenADCS 0.2.2's table. Star directions from right ascension and declination, and the Earth-disc occlusion test, follow D. A. Vallado, *Fundamentals of Astrodynamics and Applications*, 4th ed., Microcosm Press (2013).
+     - `HEASARC BSC5P description <https://heasarc.gsfc.nasa.gov/w3browse/star-catalog/bsc5p.html>`__
+   * - Star-tracker exclusion cones
+     - ``AutonomousStarTracker`` (``moon_exclusion_half_angle``, ``min_stars``)
+     - C\. C. Liebe, "Accuracy performance of star trackers - a tutorial," *IEEE Transactions on Aerospace and Electronic Systems*, Vol. 38, No. 2, 2002, pp. 587-599.
+     - `doi:10.1109/TAES.2002.1008988 <https://doi.org/10.1109/TAES.2002.1008988>`__
 
 Dynamics models and test references
 -----------------------------------
