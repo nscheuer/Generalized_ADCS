@@ -4,6 +4,7 @@ from typing import NamedTuple, cast
 
 import numpy as np
 from numba import njit
+from numba.extending import register_jitable
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.dynamics.drag_model.projected_area import (
@@ -191,6 +192,21 @@ def refresh_body_disturbances(p: _Runtime, seed: int, tick: int) -> None:
     p.disturbance_force_b[:] = force
 
 
+@register_jitable(inline="always")
+def environment_requirements(p: _Runtime) -> tuple[bool, bool, bool, bool]:
+    """Lookups shared by Python stage selection and compiled dynamics.
+
+    Register new consumers here. An installed magnetorquer can receive a
+    command on any later tick, even if its initial command is zero.
+    """
+    return (
+        p.drag_force or p.drag_torque,
+        p.srp_force or p.srp_torque,
+        p.third_body,
+        p.residual_dipole or p.dipole_commands.size > 0,
+    )
+
+
 @njit(cache=True, nogil=True, inline="always")
 def _environment_conditions(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, p: _Runtime
@@ -212,7 +228,8 @@ def _environment_conditions(
     # three sets of environment tables together when no stage consumes them.
     if not hasattr(p, "atmosphere_kind"):
         return density, relative_velocity, sun, moon, illumination, field
-    if p.drag_force or p.drag_torque:
+    need_air, need_illumination, need_moon, need_field = environment_requirements(p)
+    if need_air:
         if p.atmosphere_kind == ATMOSPHERE_SMAD:
             density = smad_density(
                 position,
@@ -234,12 +251,12 @@ def _environment_conditions(
         relative_velocity = velocity - co_rotating_atmosphere_velocity(
             position, epoch_jd
         )
-    if p.srp_force or p.srp_torque or p.third_body:
+    if need_illumination or need_moon:
         tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
         sun = 1000.0 * ephemeris_position(
             BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
         )
-        if p.third_body:
+        if need_moon:
             moon = 1000.0 * ephemeris_position(
                 BODY_MOON,
                 tdb_jd,
@@ -247,9 +264,9 @@ def _environment_conditions(
                 p.ephemeris_times,
                 p.ephemeris_data,
             )
-        if p.srp_force or p.srp_torque:
+        if need_illumination:
             illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
-    if p.residual_dipole or p.dipole_commands.size > 0:
+    if need_field:
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h

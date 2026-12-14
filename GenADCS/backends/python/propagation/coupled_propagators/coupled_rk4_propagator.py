@@ -55,7 +55,7 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     project_wheel_momentum as _project_wheel_momentum,
 )
-from ._coupled_dynamics import refresh_body_disturbances
+from ._coupled_dynamics import environment_requirements, refresh_body_disturbances
 from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
     _estimator_actuator_state,
     _estimator_references,
@@ -116,22 +116,18 @@ _local_stage_values = attrgetter(*_LocalStageRuntime._fields)
 
 def _stage_runtime(runtime: _Runtime):
     """Select once per integration. Sensors and control keep the full runtime."""
-    if (
-        runtime.drag_force
-        or runtime.drag_torque
-        or runtime.srp_force
-        or runtime.srp_torque
-        or runtime.third_body
-        or runtime.residual_dipole
-        # An installed magnetorquer can receive a command on any later tick.
-        or runtime.dipole_commands.size
-    ):
+    if any(environment_requirements(runtime)):
         return _StageRuntime._make(_stage_values(runtime))
     return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
+    # Guard a mismatched stage once per step, before any derivative can use it.
+    if not hasattr(p, "atmosphere_kind"):
+        for needed in environment_requirements(p):
+            if needed:
+                raise ValueError("RK4 stage is missing required environment tables")
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
     k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
