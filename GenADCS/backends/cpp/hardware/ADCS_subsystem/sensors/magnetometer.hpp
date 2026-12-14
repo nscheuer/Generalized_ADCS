@@ -53,7 +53,8 @@ struct Magnetometer {
 
 private:
   V measure(const V &field, const Q &attitude, bool with_bias, bool with_noise);
-  V sensor_field(const V &field, const Q &attitude) const;
+  V body_field(const V &field, const Q &attitude) const;
+  M mounted(const M &body_jacobian) const;
 };
 } // namespace omni::hardware::sensors
 

@@ -7,6 +7,10 @@ from .atmosphere import (
 from .atmosphere import (
     AtmosphericModel as AtmosphericModel,
 )
+from .atmosphere import (
+    SMADAtmosphere as SMADAtmosphere,
+    SpaceWeather as SpaceWeather,
+)
 from .environment import Environment as Environment
 from .ephemeris import DE421 as DE421
 from .ephemeris import EphemerisModel as EphemerisModel
@@ -42,3 +46,4 @@ from .magnetic_field_model import (
 )
 from .planetary_body import Earth as Earth
 from .planetary_body import PlanetaryBody as PlanetaryBody
+from .star_catalogue import StarCatalogue as StarCatalogue

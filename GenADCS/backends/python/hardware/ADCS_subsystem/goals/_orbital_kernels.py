@@ -15,7 +15,7 @@ from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_
 from .goal import shortest_arc_goal_quaternion
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _unit_rate(vector, derivative):
     length = np.linalg.norm(vector)
     if length <= 0.0:
@@ -24,7 +24,7 @@ def _unit_rate(vector, derivative):
     return unit, (derivative - np.dot(unit, derivative) * unit) / length
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _boresight_rotation(boresight):
     """Return the rotation matrix mapping +Z [0, 0, 1] to unit vector boresight."""
     bx, by, bz = boresight[0], boresight[1], boresight[2]
@@ -51,7 +51,83 @@ def _boresight_rotation(boresight):
     return rot
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
+def _orbit_axes(position, velocity, mu):
+    """Return the radial and along-track unit vectors and their time derivatives.
+
+    The derivatives follow two-body motion, ``a = -mu r / |r|^3``.
+    """
+    radius = np.linalg.norm(position)
+    if radius <= 0.0:
+        raise ValueError("orbital frame is undefined at zero position")
+    acceleration = -mu * position / radius**3
+    radial, radial_dot = _unit_rate(position, velocity)
+
+    tangent_raw = velocity - np.dot(velocity, radial) * radial
+    tangent_dot_raw = (
+        acceleration
+        - (np.dot(acceleration, radial) + np.dot(velocity, radial_dot)) * radial
+        - np.dot(velocity, radial) * radial_dot
+    )
+    tangent, tangent_dot = _unit_rate(tangent_raw, tangent_dot_raw)
+    return radial, radial_dot, tangent, tangent_dot, acceleration
+
+
+@njit(cache=True, nogil=True)
+def _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight):
+    """Build the reference quaternion and body rate from a pointing axis.
+
+    ``z`` is the inertial direction of body +Z and ``x_raw`` the inertial
+    direction that fixes roll. The roll axis is projected into the plane
+    normal to ``z`` with the derivative of the projection, so the returned
+    body rate is the exact rate of the reference frame. A custom boresight
+    rotates body +Z onto it.
+    """
+    scalar = np.dot(x_raw, z)
+    scalar_dot = np.dot(x_dot_raw, z) + np.dot(x_raw, z_dot)
+    x_projected = x_raw - scalar * z
+    x_projected_dot = x_dot_raw - scalar_dot * z - scalar * z_dot
+    x, x_dot = _unit_rate(x_projected, x_projected_dot)
+    y_raw = np.cross(z, x)
+    y_dot_raw = np.cross(z_dot, x) + np.cross(z, x_dot)
+    body_y, body_y_dot = _unit_rate(y_raw, y_dot_raw)
+    body_x = np.cross(body_y, z)
+    body_x_dot = np.cross(body_y_dot, z) + np.cross(body_y, z_dot)
+
+    dcm = np.empty((3, 3))
+    dcm[0, :] = body_x
+    dcm[1, :] = body_y
+    dcm[2, :] = z
+    rate = np.empty(3)
+    rate[0] = np.dot(body_y_dot, z)
+    rate[1] = np.dot(z_dot, body_x)
+    rate[2] = np.dot(body_x_dot, body_y)
+    if boresight[2] < 1.0 - 1e-12:
+        rot = _boresight_rotation(boresight)
+        dcm = rot @ dcm
+        rate = rot @ rate
+    quaternion = dcm_to_quaternion(dcm)
+    return quaternion, rate
+
+
+@njit(cache=True, nogil=True)
+def _pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll):
+    """Reference for pointing ``boresight`` along the inertial direction ``z``.
+
+    When ``constrain_roll`` is True, ``x_raw`` fixes roll through
+    :func:`_frame_reference`. When False, the shortest-arc rotation from the
+    current attitude aligns the boresight with zero roll torque, and the
+    reference rate is the turn rate of ``z``, ``z x z_dot``, in body axes.
+    """
+    if not constrain_roll:
+        quaternion = shortest_arc_goal_quaternion(state[:4], z, boresight)
+        w_inertial = np.cross(z, z_dot)
+        rate = quaternion_to_dcm(quaternion) @ w_inertial
+        return quaternion, rate
+    return _frame_reference(z, z_dot, x_raw, x_dot_raw, boresight)
+
+
+@njit(cache=True, nogil=True)
 def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
     """Construct attitude/rate using the propagator's moving-frame convention.
 
@@ -64,19 +140,9 @@ def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
     """
     position = state[7:10]
     velocity = state[10:13]
-    radius = np.linalg.norm(position)
-    if radius <= 0.0:
-        raise ValueError("orbital frame is undefined at zero position")
-    acceleration = -runtime.mu * position / radius**3
-    radial, radial_dot = _unit_rate(position, velocity)
-
-    tangent_raw = velocity - np.dot(velocity, radial) * radial
-    tangent_dot_raw = (
-        acceleration
-        - (np.dot(acceleration, radial) + np.dot(velocity, radial_dot)) * radial
-        - np.dot(velocity, radial) * radial_dot
+    radial, radial_dot, tangent, tangent_dot, acceleration = _orbit_axes(
+        position, velocity, runtime.mu
     )
-    tangent, tangent_dot = _unit_rate(tangent_raw, tangent_dot_raw)
     orbit_normal_raw = np.cross(position, velocity)
     orbit_normal_dot_raw = np.cross(position, acceleration)
     orbit_normal, orbit_normal_dot = _unit_rate(
@@ -115,66 +181,36 @@ def _reference(state, epoch_jd, runtime, mode, boresight, constrain_roll=False):
         if np.linalg.norm(projected) < 1e-10:
             x_raw, x_dot_raw = radial, radial_dot
 
-    if not constrain_roll:
-        quaternion = shortest_arc_goal_quaternion(state[:4], z, boresight)
-        w_inertial = np.cross(z, z_dot)
-        rate = quaternion_to_dcm(quaternion) @ w_inertial
-        return quaternion, rate
-
-    # Project the secondary axis into the plane normal to body +Z and include
-    # the derivative of the projection so the reference rate tracks the frame.
-    scalar = np.dot(x_raw, z)
-    scalar_dot = np.dot(x_dot_raw, z) + np.dot(x_raw, z_dot)
-    x_projected = x_raw - scalar * z
-    x_projected_dot = x_dot_raw - scalar_dot * z - scalar * z_dot
-    x, x_dot = _unit_rate(x_projected, x_projected_dot)
-    y_raw = np.cross(z, x)
-    y_dot_raw = np.cross(z_dot, x) + np.cross(z, x_dot)
-    body_y, body_y_dot = _unit_rate(y_raw, y_dot_raw)
-    body_x = np.cross(body_y, z)
-    body_x_dot = np.cross(body_y_dot, z) + np.cross(body_y, z_dot)
-
-    dcm = np.empty((3, 3))
-    dcm[0, :] = body_x
-    dcm[1, :] = body_y
-    dcm[2, :] = z
-    rate = np.empty(3)
-    rate[0] = np.dot(body_y_dot, z)
-    rate[1] = np.dot(z_dot, body_x)
-    rate[2] = np.dot(body_x_dot, body_y)
-    if boresight[2] < 1.0 - 1e-12:
-        rot = _boresight_rotation(boresight)
-        dcm = rot @ dcm
-        rate = rot @ rate
-    quaternion = dcm_to_quaternion(dcm)
-    return quaternion, rate
+    return _pointing_reference(
+        state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll
+    )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _nadir(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 0, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _zenith(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 1, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _alongtrack(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 2, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _crosstrack(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 3, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _velocity(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 4, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _sun(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _reference(state, epoch_jd, runtime, 5, boresight, constrain_roll)

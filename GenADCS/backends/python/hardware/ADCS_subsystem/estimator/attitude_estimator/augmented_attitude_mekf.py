@@ -27,7 +27,7 @@ from ...sensors.kernels import (
     scalar_sun_measurement,
     vector_measurement,
 )
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .innovation import innovation_solve, null_direction_covariance
 
 
@@ -68,7 +68,7 @@ def _to_psd_vector(value: float | np.ndarray, size: int, name: str) -> np.ndarra
     raise ValueError(f"{name} must be a scalar, {size}-vector, or {size}x{size} matrix")
 
 
-class AugmentedAttitudeMEKF(AttitudeEstimator):
+class AugmentedAttitudeMEKF(AttitudeFilter):
     """MEKF with optional augmented state blocks for biases, inertia, dipole, and external torque.
 
     Augmented state layout (each block is optional):
@@ -137,7 +137,7 @@ class AugmentedAttitudeMEKF(AttitudeEstimator):
     """
 
     COVARIANCE_SIZE = None
-    DIAGNOSTIC_FIELDS = AttitudeEstimator.DIAGNOSTIC_FIELDS | frozenset(
+    DIAGNOSTIC_FIELDS = AttitudeFilter.DIAGNOSTIC_FIELDS | frozenset(
         (
             "estimated_sensor_biases",
             "estimated_inertia",
@@ -317,7 +317,7 @@ class AugmentedAttitudeMEKF(AttitudeEstimator):
         return aug_state, aug_psd, aug_meta, sensor_bias_map, nom_inertia
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _build_inertia(j6: np.ndarray) -> np.ndarray:
     j = np.empty((3, 3), dtype=np.float64)
     j[0, 0] = j6[0]
@@ -332,7 +332,7 @@ def _build_inertia(j6: np.ndarray) -> np.ndarray:
     return j
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _omega_dot(
     q: np.ndarray,
     w: np.ndarray,
@@ -366,7 +366,7 @@ def _omega_dot(
     return np.linalg.solve(j, rhs)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _rk4_propagate_state(
     q: np.ndarray,
     w: np.ndarray,
@@ -401,7 +401,7 @@ def _rk4_propagate_state(
     return q_next, w_next
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def predict_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -488,7 +488,7 @@ def predict_augmented(
     return q_next, w_next, aug_state.copy(), 0.5 * (p_next + p_next.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def correct_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -520,7 +520,7 @@ def correct_augmented(
     return q_next, w_next, aug_next, 0.5 * (updated + updated.T)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _direction_measurement(q, i, config, references, bias_override, use_override):
     (
         code,
@@ -578,7 +578,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_augmented(
     q: np.ndarray,
     w: np.ndarray,

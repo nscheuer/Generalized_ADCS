@@ -136,6 +136,14 @@ int main() {
   CHECK(std::isnan(result.at("estimated_rate")(1, 0)));
   CHECK(std::isnan(result.at("measurement_residual")(2, 0)));
   CHECK(std::abs(result.at("estimated_rate")(2, 0) - 0.5) < 1e-12);
+
+  // At 10 Hz the sample just before 300 ms must not update the estimate.
+  times << 0.0, 0.3 - 1e-11, 0.3;
+  const auto decimal = AttitudeMEKF::sample(
+      estimator, times, truth, samples, {sensor}, 0.1, {"estimated_rate"});
+  CHECK(std::isnan(decimal.at("estimated_rate")(1, 0)));
+  CHECK(std::abs(decimal.at("estimated_rate")(2, 0) - 0.5) < 1e-12);
+
   rejected = false;
   try {
     (void)AttitudeMEKF::sample(estimator, times, truth, samples, {sensor}, 0,
@@ -312,4 +320,35 @@ int main() {
     CHECK(css_predicted.size() == 1);
     CHECK(std::abs(css_predicted[0] - c.expected) < 1e-12);
   }
+
+  // A 0.1 rad correction about x mixes unequal y and z variances on reset.
+  State prior{Eigen::Vector4d(1, 0, 0, 0), Eigen::Vector3d::Zero(),
+              Matrix6::Zero()};
+  prior.covariance.diagonal() << 0.04, 0.02, 0.08, 0.01, 0.02, 0.03;
+  Eigen::Matrix<double, 3, 6> h = Eigen::Matrix<double, 3, 6>::Zero();
+  h(0, 0) = 1.0;
+  const auto reset = AttitudeMEKF::correct(prior, Eigen::Vector3d(0.2, 0, 0), h,
+                                           0.04 * Eigen::Matrix3d::Identity());
+  const auto &p = reset.state.covariance;
+  CHECK(std::abs(p(0, 0) - 0.02) < 1e-15);
+  CHECK(std::abs(p(1, 2) + 0.003) < 1e-15);
+  CHECK(std::abs(p(2, 1) + 0.003) < 1e-15);
+
+  // At zero spin, a rate impulse s seconds before the end maps to [-s I, I].
+  // Two Gauss points integrate the quadratic covariance exactly.
+  const double dt = 0.75;
+  Eigen::Matrix3d psd;
+  psd << 3e-6, 1e-6, 0, 1e-6, 2e-6, 0, 0, 0, 1e-6;
+  prior.covariance.setZero();
+  const auto predicted_noise = AttitudeMEKF::predict(prior, psd, dt);
+  Matrix6 expected = Matrix6::Zero();
+  for (double sign : {-1.0, 1.0}) {
+    const double s = 0.5 * dt * (1.0 + sign / std::sqrt(3.0));
+    Eigen::Matrix<double, 6, 3> g;
+    g.topRows<3>() = -s * Eigen::Matrix3d::Identity();
+    g.bottomRows<3>().setIdentity();
+    expected += 0.5 * dt * g * psd * g.transpose();
+  }
+  CHECK((predicted_noise.covariance - expected).norm() < 1e-19);
+  return 0;
 }

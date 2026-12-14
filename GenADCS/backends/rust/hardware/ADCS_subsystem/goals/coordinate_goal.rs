@@ -3,8 +3,8 @@ use math_native::dcm_to_quaternion_native;
 use nalgebra::{Matrix3, Vector3};
 
 use super::goal::{
-    dcm_from_rows, validate_reference_state, vec_add, vec_cross, vec_dot, vec_norm, vec_scale,
-    vec_sub, Goal, GoalReference,
+    dcm_from_rows, validate_reference_state, validate_vector, vec_add, vec_cross, vec_dot,
+    vec_norm, vec_scale, vec_sub, Goal, GoalReference,
 };
 
 #[inline]
@@ -103,13 +103,41 @@ fn coordinate_dcm(
     Ok(finish_dcm(z_axis, x_raw, x_norm))
 }
 
+/// Minimal rotation taking +Z to the unit `boresight` (Rodrigues), with the
+/// 180 degree flip about +X for -Z. Same matrix as the orbit goals use.
+fn coordinate_boresight_rotation(boresight: [f64; 3]) -> Matrix3<f64> {
+    let [bx, by, bz] = boresight;
+    if bz < -1.0 + 1e-12 {
+        return Matrix3::from_diagonal(&Vector3::new(1.0, -1.0, -1.0));
+    }
+    let vx = -by;
+    let vy = bx;
+    let k = 1.0 / (1.0 + bz);
+    Matrix3::new(
+        1.0 - vy * vy * k,
+        vx * vy * k,
+        vy,
+        vx * vy * k,
+        1.0 - vx * vx * k,
+        -vx,
+        -vy,
+        vx,
+        1.0 - (vx * vx + vy * vy) * k,
+    )
+}
+
 /// Track a fixed WGS84 latitude/longitude/altitude coordinate.
+///
+/// The body boresight (default +Z) points at the coordinate. A boresight
+/// other than +Z rotates the +Z pointing frame by the minimal rotation taking
+/// +Z to the boresight, as the orbit-relative goals do.
 #[derive(Debug, Clone, Copy)]
 pub struct CoordinateGoal {
     pub lat_deg: f64,
     pub lon_deg: f64,
     pub alt_km: f64,
     pub target_ecef_m: [f64; 3],
+    boresight: [f64; 3],
 }
 
 impl CoordinateGoal {
@@ -133,7 +161,21 @@ impl CoordinateGoal {
             lon_deg: lon,
             alt_km: alt,
             target_ecef_m,
+            boresight: [0.0, 0.0, 1.0],
         })
+    }
+
+    /// Point `boresight` (body frame, normalized; `None` keeps +Z) at the coordinate.
+    pub fn with_boresight(mut self, boresight: Option<[f64; 3]>) -> Result<Self, String> {
+        if let Some(b) = boresight {
+            self.boresight = validate_vector(b, "boresight")?;
+        }
+        Ok(self)
+    }
+
+    /// Unit body boresight pointed at the coordinate.
+    pub fn boresight(&self) -> [f64; 3] {
+        self.boresight
     }
 
     pub fn geodetic_to_ecef(lat_deg: f64, lon_deg: f64, alt_km: f64) -> [f64; 3] {
@@ -162,13 +204,24 @@ impl Goal for CoordinateGoal {
         }
         let position = [state[7], state[8], state[9]];
         let velocity = [state[10], state[11], state[12]];
-        central_difference_reference(
+        let reference = central_difference_reference(
             position,
             velocity,
             epoch_jd,
             mu,
             "coordinate goal is undefined at zero position",
             |pos, vel, jd| coordinate_dcm(pos, vel, jd, self.target_ecef_m),
-        )
+        )?;
+        if self.boresight[2] >= 1.0 - 1e-12 {
+            return Ok(reference);
+        }
+        let rot = coordinate_boresight_rotation(self.boresight);
+        let dcm = coordinate_dcm(position, velocity, epoch_jd, self.target_ecef_m)?;
+        let quaternion = dcm_to_quaternion_native(rot * dcm).map_err(|e| e.to_string())?;
+        let rate = reference.1.map(|w| {
+            let r = rot * Vector3::new(w[0], w[1], w[2]);
+            [r[0], r[1], r[2]]
+        });
+        Ok((Some(quaternion), rate))
     }
 }

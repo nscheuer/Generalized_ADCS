@@ -13,13 +13,18 @@ class OrbitalSolver:
         return self._propagator
     @propagator.setter
     def propagator(self, value):
-        native_propagator = getattr(value, "_native", value)
-        self._native = _NativeOrbitalSolver(native_propagator)
+        # SGP4 needs the epoch rather than mu; it is driven through its wrapper.
+        self._sgp4 = type(value).__name__ == "SGP4OrbitalPropagator"
+        if not self._sgp4:
+            native_propagator = getattr(value, "_native", value)
+            self._native = _NativeOrbitalSolver(native_propagator)
         self._propagator = value
     @property
     def dt(self):
-        return self._native.dt
+        return float(self._propagator.dt) if self._sgp4 else self._native.dt
     def step(self, state, environment, dynamics):
+        if self._sgp4:
+            return self._propagator.step(state, environment, dynamics)
         mu = float(environment.planetary_body.gravitational_parameter)
         values = self._native.step(pack_state(state, state.internal.wheel_momentum.size), mu)
         orbit = OrbitalState.from_cartesian(values[7:10], values[10:13],
@@ -28,6 +33,8 @@ class OrbitalSolver:
     def integrate(self, state, environment, dynamics, tf, record_every=1):
         if isinstance(record_every, bool) or not isinstance(record_every, int) or record_every < 1:
             raise ValueError("record_every must be a positive integer")
+        if self._sgp4:
+            return self._propagator.integrate(state, environment, dynamics, tf, record_every)
         mu = float(environment.planetary_body.gravitational_parameter)
         times, values = self._native.integrate(
             pack_state(state, state.internal.wheel_momentum.size), mu, float(tf), record_every)

@@ -7,11 +7,20 @@ from .estimator import (
 from .estimator import (
     AttitudeMEKF as AttitudeMEKF,
 )
+from .estimator import AttitudeQUEST as AttitudeQUEST
+from .estimator import AttitudeREQUEST as AttitudeREQUEST
 from .estimator import AttitudeSequentialSRUKF as AttitudeSequentialSRUKF
 from .estimator import AttitudeSequentialUKF as AttitudeSequentialUKF
+from .estimator import AttitudeTRIAD as AttitudeTRIAD
 from .estimator import AugmentedAttitudeMEKF as AugmentedAttitudeMEKF
 from .estimator import AugmentedAttitudeSRUKF as AugmentedAttitudeSRUKF
 from .estimator import AugmentedAttitudeUKF as AugmentedAttitudeUKF
+from .estimator import AttitudeEstimate as AttitudeEstimate
+from .estimator import EstimateHandoffReport as EstimateHandoffReport
+from .estimator import OrbitEKF as OrbitEKF
+from .estimator import OrbitEstimate as OrbitEstimate
+from .estimator import OrbitEstimator as OrbitEstimator
+from .estimator import OrbitGNSS as OrbitGNSS
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
 from .actuators import Thruster as Thruster
@@ -21,6 +30,8 @@ from .controllers import (
     BCross as BCross,
     BDot as BDot,
     Controller as Controller,
+    ControllerInput as ControllerInput,
+    CustomController as CustomController,
     Desaturation as Desaturation,
     Feedback as Feedback,
     Feedforward as Feedforward,

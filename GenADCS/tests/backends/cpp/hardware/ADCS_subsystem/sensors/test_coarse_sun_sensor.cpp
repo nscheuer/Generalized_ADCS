@@ -1,4 +1,5 @@
 #include "coarse_sun_sensor.hpp"
+#include "../../../bias/scale_factor_error.hpp"
 
 #include <cmath>
 #include <functional>
@@ -136,6 +137,111 @@ void unnormalized_sun_vector_does_not_saturate() {
     for (int j = 0; j < 3; ++j)
       CHECK(std::abs(info_scaled[i][j] - info_unit[i][j]) < 1e-12);
 }
+// Earthshine: k a (R/|r|)^2 max(r_hat . s_hat_earth, 0) max(n . nadir, 0),
+// worked by hand (GenADCS 0.2.2's point-Earth model).
+constexpr double AU = 1.495978707e11, R_EARTH = 6378137.0, R_SAT = 6878137.0;
+const CoarseSunSensor::V position{{R_SAT, 0, 0}};
+const CoarseSunSensor::V noon_sun{{AU - R_SAT, 0, 0}};
+
+CoarseSunSensor shine_sensor(CoarseSunSensor::V normal, double sensitivity = .5,
+                             double limit = 10, double bias = 0) {
+  return {{{0, 0, 0}}, identity, identity, normal,  sensitivity, limit,
+          1e-4,        bias,     1.5707963267948966, false,      .3};
+}
+
+void earthshine_closed_form_cases() {
+  const double ratio = R_EARTH / R_SAT;
+  const double noon = .5 * .3 * ratio * ratio;
+  CHECK(std::abs(noon - .128984) < 1e-6);
+  // Nadir sensor, Sun behind it: earthshine only.
+  auto nadir = shine_sensor({{-1, 0, 0}});
+  CHECK(nadir.albedo == .3 && nadir.earth_radius == R_EARTH);
+  CHECK(nadir.noiseless_biasfree_measurement(noon_sun, identity) == 0.);
+  CHECK(std::abs(nadir.noiseless_biasfree_measurement(noon_sun, identity,
+                                                      position) -
+                 noon) < 1e-14);
+  CHECK(std::abs(nadir.earthshine_measurement(noon_sun, identity, position) -
+                 noon) < 1e-14);
+  // Zenith sensor: the direct term only.
+  auto zenith = shine_sensor({{1, 0, 0}});
+  CHECK(std::abs(zenith.noiseless_biasfree_measurement(noon_sun, identity,
+                                                       position) -
+                 .5) < 1e-14);
+  // Night side (r_hat . s_hat_earth = -0.1): no earthshine.
+  const double y = std::sqrt(.99);
+  const CoarseSunSensor::V night{{-.1 * R_SAT, y * R_SAT, 0}};
+  const CoarseSunSensor::V night_sun{{AU + .1 * R_SAT, -y * R_SAT, 0}};
+  auto facing_night = shine_sensor({{.1, -y, 0}});
+  CHECK(facing_night.earthshine_measurement(night_sun, identity, night) == 0.);
+  // 0.2.2's 45 deg case: both cosines 1/sqrt(2).
+  const double h = std::sqrt(.5);
+  const CoarseSunSensor::V sun45{{AU * h - R_SAT, AU * h, 0}};
+  auto tilted = shine_sensor({{-1, 1, 0}}, 1.);
+  CHECK(std::abs(tilted.earthshine_measurement(sun45, identity, position) -
+                 .3 * ratio * ratio * .5) < 1e-14);
+  // Twice the radius: a quarter of the earthshine.
+  const CoarseSunSensor::V far{{2 * R_SAT, 0, 0}};
+  CHECK(std::abs(nadir.earthshine_measurement(noon_sun, identity, position) /
+                     nadir.earthshine_measurement({{AU - 2 * R_SAT, 0, 0}},
+                                                  identity, far) -
+                 4.) < 1e-12);
+  // Scale factor and saturation act on the sum.
+  auto scaled = shine_sensor({{-1, 0, 0}});
+  scaled.set_bias_model(omni::bias::ScaleFactorError(.1));
+  CHECK(std::abs(scaled.noiseless_biased_measurement(noon_sun, identity,
+                                                     position) -
+                 1.1 * noon) < 1e-14);
+  auto clipped = shine_sensor({{-1, 0, 0}}, .5, .1);
+  CHECK(clipped.noiseless_biasfree_measurement(noon_sun, identity, position) ==
+        .1);
+}
+
+void earthshine_jacobian_and_validation() {
+  // A small rotation about +z tilts nadir (-x) towards -/+y: the extra angle
+  // Jacobian is (0, 0, +/- noon / sqrt(2)) for a normal half-way to +y.
+  const double ratio = R_EARTH / R_SAT, noon = .5 * .3 * ratio * ratio;
+  const double h = std::sqrt(.5);
+  auto plain = make_sensor({{-h, h, 0}}, .5);
+  auto shine = shine_sensor({{-h, h, 0}});
+  const auto base =
+      plain.jacobian_relative_angle_vector(noon_sun, identity, {{0, 0, 0}});
+  const auto with = shine.jacobian_relative_angle_vector(
+      noon_sun, identity, {{0, 0, 0}}, position);
+  CHECK(std::abs(with[0] - base[0]) < 1e-15);
+  CHECK(std::abs(with[1] - base[1]) < 1e-15);
+  CHECK(std::abs(std::abs(with[2] - base[2]) - noon * h) < 1e-14);
+  // Facing away from the Earth: unchanged.
+  auto away = shine_sensor({{h, -h, 0}});
+  const auto away_base = make_sensor({{h, -h, 0}}, .5)
+                             .jacobian_relative_quaternion(noon_sun, identity,
+                                                           identity);
+  const auto away_with = away.jacobian_relative_quaternion(noon_sun, identity,
+                                                           identity, position);
+  for (int i = 0; i < 3; ++i)
+    CHECK(away_with[i] == away_base[i]);
+
+  const auto rejects = [](const std::function<void()> &call) {
+    try {
+      call();
+    } catch (const std::invalid_argument &) {
+      return true;
+    }
+    return false;
+  };
+  CHECK(rejects([] {
+    CoarseSunSensor({{0, 0, 0}}, identity, identity, {{1, 0, 0}}, 1, 1, .1, 0,
+                    1, false, -.1);
+  }));
+  CHECK(rejects([] {
+    CoarseSunSensor({{0, 0, 0}}, identity, identity, {{1, 0, 0}}, 1, 1, .1, 0,
+                    1, false, .3, 0.);
+  }));
+  CHECK(rejects([&] { shine.set_earthshine(std::nan(""), R_EARTH); }));
+  CHECK(shine.albedo == .3);
+  CHECK(rejects([&] {
+    shine.earthshine_measurement({{1, 0, 0}}, identity, position);
+  }));
+}
 } // namespace
 
 int main() {
@@ -144,4 +250,6 @@ int main() {
   jacobians_availability_and_information();
   rejects_invalid_configuration();
   unnormalized_sun_vector_does_not_saturate();
+  earthshine_closed_form_cases();
+  earthshine_jacobian_and_validation();
 }

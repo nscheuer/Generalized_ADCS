@@ -22,12 +22,16 @@ fn runtime() -> Runtime {
         drag_coefficients: Vec::new(),
         optical_coefficients: Vec::new(),
         dipole: [0.0; 3],
+        body_disturbances: crate::BodyDisturbances::default(),
         drag_force: false,
         drag_torque: false,
+        sentman: None,
         srp_force: false,
         srp_torque: false,
         gravity_gradient: false,
         third_body: false,
+        space_weather: Default::default(),
+        atmosphere: atmosphere_native::NativeAtmosphere::Nrlmsise,
         ephemeris: None,
         magnetic: None,
         wheel_axes: Vec::new(),
@@ -75,6 +79,8 @@ fn spec(kind: usize) -> SensorSpec {
         saturation: 10.0,
         sensitivity: 0.,
         std: 0.,
+        albedo: 0.,
+        earth_radius: 6_378_137.0,
     }
 }
 

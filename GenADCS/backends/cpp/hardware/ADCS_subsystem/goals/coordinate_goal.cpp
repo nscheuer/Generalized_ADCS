@@ -40,6 +40,25 @@ Eigen::Matrix3d coordinate_dcm(const Vector3 &position, const Vector3 &velocity,
   return detail::build_triad_dcm(z_axis, x_raw / x_norm);
 }
 
+// Minimal rotation taking +Z to the unit boresight (Rodrigues), with the
+// 180 degree flip about +X for -Z. Same matrix as the orbit goals use.
+Eigen::Matrix3d coordinate_boresight_rotation(const Vector3 &boresight) {
+  const double bx = boresight[0];
+  const double by = boresight[1];
+  const double bz = boresight[2];
+  if (bz < -1.0 + 1e-12) {
+    return Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal();
+  }
+  const double vx = -by;
+  const double vy = bx;
+  const double k = 1.0 / (1.0 + bz);
+  Eigen::Matrix3d rot;
+  rot << 1.0 - vy * vy * k, vx * vy * k, vy, //
+      vx * vy * k, 1.0 - vx * vx * k, -vx,  //
+      -vy, vx, 1.0 - (vx * vx + vy * vy) * k;
+  return rot;
+}
+
 } // namespace
 
 Vector3 CoordinateGoal::geodetic_to_ecef(double lat_deg, double lon_deg,
@@ -59,8 +78,9 @@ Vector3 CoordinateGoal::geodetic_to_ecef(double lat_deg, double lon_deg,
       (prime_vertical * (1.0 - eccentricity_sq) + altitude_m) * sin_lat);
 }
 
-CoordinateGoal::CoordinateGoal(double lat, double lon, double alt)
-    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt) {
+CoordinateGoal::CoordinateGoal(double lat, double lon, double alt,
+                               std::optional<Vector3> boresight)
+    : lat_deg_(lat), lon_deg_(lon), alt_km_(alt), boresight_(0.0, 0.0, 1.0) {
   if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt)) {
     throw std::invalid_argument(
         "latitude, longitude, and altitude must be finite");
@@ -77,6 +97,16 @@ CoordinateGoal::CoordinateGoal(double lat, double lon, double alt)
         "altitude is below the WGS84 ellipsoid center");
   }
   target_ecef_m_ = geodetic_to_ecef(lat, lon, alt);
+  if (boresight.has_value()) {
+    if (!boresight->allFinite()) {
+      throw std::invalid_argument("boresight must be finite");
+    }
+    const double norm = boresight->norm();
+    if (norm <= 0.0) {
+      throw std::invalid_argument("boresight must be non-zero");
+    }
+    boresight_ = *boresight / norm;
+  }
 }
 
 GoalReference CoordinateGoal::reference(
@@ -86,12 +116,20 @@ GoalReference CoordinateGoal::reference(
   if (!std::isfinite(epoch_jd)) {
     throw std::invalid_argument("epoch_jd must be finite");
   }
-  return detail::central_difference_reference(
+  GoalReference ref = detail::central_difference_reference(
       state, epoch_jd, runtime.mu,
       [this](const Vector3 &pos, const Vector3 &vel, double jd) {
         return coordinate_dcm(pos, vel, jd, target_ecef_m_);
       },
       "coordinate goal is undefined at zero position");
+  if (boresight_[2] < 1.0 - 1e-12) {
+    const Eigen::Matrix3d rot = coordinate_boresight_rotation(boresight_);
+    const Eigen::Matrix3d dcm = coordinate_dcm(
+        state.segment<3>(7), state.segment<3>(10), epoch_jd, target_ecef_m_);
+    ref.first = omni::rotations::dcm_to_quaternion(rot * dcm);
+    ref.second = rot * *ref.second;
+  }
+  return ref;
 }
 
 } // namespace omni::hardware::goals

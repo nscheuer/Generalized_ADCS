@@ -11,7 +11,7 @@ from numba import njit
 from .feedforward import FF_PASSTHROUGH, Feedforward
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def passthrough_step(
     q_goal: np.ndarray,
     w_goal: np.ndarray,

@@ -1,8 +1,10 @@
 #pragma once
 
 #include "coupled_propagators/_coupled_dynamics.hpp"
+#include "coupled_propagators/integrate.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
+#include "orbital_propagators/sgp4_orbit_propagator.hpp"
 #include <tuple>
 #include <Eigen/Dense>
 #include <utility>
@@ -27,22 +29,37 @@ void require_two_body_orbit(const Runtime &runtime,
 SeparateTrajectory integrate_separate_reference(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
-    const SeparateProgress &progress = {});
+    const SeparateProgress &progress = {},
+    const SignalCheck &check_signal = {});
+
+/// Reject orbit forces that SGP4 cannot apply (it has its own WGS-72 J2-J4
+/// gravity and B* drag; a drag force or torque is the B* source). With
+/// ignore_thruster_force, thrusters are accepted as in require_two_body_orbit.
+void require_sgp4_orbit(const Runtime &runtime,
+                        bool ignore_thruster_force = false);
 
 /// Integrate uncoupled orbit and attitude (reference or RK4) with optional sampling and control loop.
+/// With @p sgp4 the orbit is SGP4 at the absolute time of every stage and
+/// the initial orbit is replaced by SGP4 at the initial epoch; otherwise it
+/// is the Keplerian two-body step with @p mu.
+/// @p sgp4_residual_s restores signed seconds lost when rounding the initial
+/// Julian date. Only the SGP4 orbit uses it, never the simulation clock.
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler = nullptr, int sensor_every = 1,
-    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false);
+    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false,
+    const Sgp4Record *sgp4 = nullptr,
+    const SignalCheck &check_signal = {}, double sgp4_residual_s = 0.0);
 
 /// Integrate separate Keplerian orbit and RK4 attitude dynamics.
 SeparateTrajectory integrate_separate_rk4(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, Runtime &runtime,
     const SeparateProgress &progress = {}, SimulationSampler *sampler = nullptr,
-    int sensor_every = 1, ControlLoopContext *ctrl_ctx = nullptr);
+    int sensor_every = 1, ControlLoopContext *ctrl_ctx = nullptr,
+    const SignalCheck &check_signal = {});
 /// Full simulation output: elapsed times, state matrix, and sampled sensor/control rows.
 using SeparateSimulation = std::tuple<std::vector<double>, Eigen::MatrixXd, SampleRows>;
 /// Run an uncoupled simulation with sensors, estimator, and optional control loop.
@@ -53,7 +70,12 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress = false, std::size_t chunk_steps = 500,
-    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false);
+    ControlLoopContext *ctrl_ctx = nullptr, bool ignore_thruster_force = false,
+    const Sgp4Record *sgp4 = nullptr,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
+        nullptr,
+    bool use_estimated_orbit = true,
+    const SignalCheck &check_signal = {}, double sgp4_residual_s = 0.0);
 /// Run a coupled 6-DOF simulation (RK4 or adaptive DOP853) with sensors, estimator, and optional control loop.
 SeparateSimulation simulate_coupled(
     const Eigen::VectorXd &initial, double epoch, double dt, double tf,
@@ -62,7 +84,11 @@ SeparateSimulation simulate_coupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     bool adaptive, double rtol, Vector atol, double max_step, double min_step,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx = nullptr);
+    ControlLoopContext *ctrl_ctx = nullptr,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
+        nullptr,
+    bool use_estimated_orbit = true,
+    const SignalCheck &check_signal = {});
 /// Per-satellite configuration for synchronous constellation propagation.
 struct ConstellationMember {
   Eigen::VectorXd initial;
@@ -72,12 +98,16 @@ struct ConstellationMember {
   int sensor_every = 0;
   std::uint64_t seed = 0;
   ControlLoopContext *ctrl_ctx = nullptr;
+  const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
+      nullptr;
+  bool use_estimated_orbit = true;
 };
 /// Run a coupled RK4 constellation simulation, stepping all satellites together at each step.
 std::vector<SeparateSimulation> simulate_constellation_coupled(
     std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
     int record_every, std::set<std::string> fields,
-    bool progress = false, std::size_t chunk_steps = 500);
+    bool progress = false, std::size_t chunk_steps = 500,
+    const SignalCheck &check_signal = {});
 /// Indices of the rows that end a whole step k = round(t / dt) with k a multiple of every.
 std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
                                         int every);

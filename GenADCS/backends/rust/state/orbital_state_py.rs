@@ -14,6 +14,9 @@ pub struct OrbitalState {
     pub keplerian_elements: Option<KeplerianElements>,
     body_positions: HashMap<String, Py<PyAny>>,
     body_positions_source: Option<(f64, Option<Py<PyAny>>)>,
+    // Standalone SGP4 keeps the public Julian date and its rounding error (s).
+    #[pyo3(get, set)]
+    _sgp4_epoch: Option<(f64, f64)>,
 }
 
 #[pymethods]
@@ -76,6 +79,44 @@ impl OrbitalState {
             ]),
         )
     }
+    #[staticmethod]
+    #[pyo3(signature = (line1, line2, julian_date=None, ephemeris=None))]
+    pub fn from_tle(
+        py: Python<'_>,
+        line1: &str,
+        line2: &str,
+        julian_date: Option<f64>,
+        ephemeris: Option<Py<PyAny>>,
+    ) -> PyResult<Self> {
+        let core = crate::orbital_state::OrbitalState::from_tle(line1, line2, julian_date)
+            .map_err(PyValueError::new_err)?;
+        let _ = py;
+        Ok(Self {
+            position: core.position,
+            velocity: core.velocity,
+            julian_date: core.julian_date,
+            ephemeris,
+            keplerian_elements: None,
+            body_positions: HashMap::new(),
+            body_positions_source: None,
+            _sgp4_epoch: None,
+        })
+    }
+    #[pyo3(signature = (*, satellite_number=99999, classification="U"))]
+    fn to_tle(&self, satellite_number: i64, classification: &str) -> PyResult<(String, String)> {
+        let mut chars = classification.chars();
+        let class = match (chars.next(), chars.next()) {
+            (Some(c), None) => c,
+            _ => return Err(PyValueError::new_err("classification must be 'U', 'C', or 'S'")),
+        };
+        let core = crate::orbital_state::OrbitalState {
+            position: self.position,
+            velocity: self.velocity,
+            julian_date: self.julian_date,
+            keplerian_elements: self.keplerian_elements,
+        };
+        core.to_tle(satellite_number, class).map_err(PyValueError::new_err)
+    }
     #[getter(_position)]
     fn get_position(&self, py: Python<'_>) -> PyResult<PyObject> {
         option_vec3(py, self.position)
@@ -101,6 +142,15 @@ impl OrbitalState {
     #[getter]
     pub fn velocity(&self, py: Python<'_>) -> PyResult<PyObject> {
         array(py, self.cartesian_vectors()?.1)
+    }
+    /// Return `(semi_major_axis, eccentricity, inclination, ascending_node,
+    /// argument_of_periapsis, true_anomaly)` in metres and radians (Vallado's RV2COE).
+    #[pyo3(signature = (*, mu=crate::orbital_state::EARTH_MU))]
+    pub fn to_keplerian(&self, mu: f64) -> PyResult<(f64, f64, f64, f64, f64, f64)> {
+        let (position, velocity) = self.cartesian_vectors()?;
+        let e = crate::orbital_state::cartesian_to_keplerian(position, velocity, mu)
+            .map_err(PyValueError::new_err)?;
+        Ok((e[0], e[1], e[2], e[3], e[4], e[5]))
     }
     #[getter]
     fn julian_date(&self) -> f64 {
@@ -195,7 +245,7 @@ impl OrbitalState {
         } else {
             Some(ephem.into_py(py))
         };
-        if elements.is_none() {
+        let mut orbit = if elements.is_none() {
             Self::build(
                 py,
                 Some(state.getattr("_position")?),
@@ -210,7 +260,11 @@ impl OrbitalState {
                 .try_into()
                 .map_err(|_| PyValueError::new_err("expected six Keplerian elements"))?;
             Self::build(py, None, None, jd, ephem, Some(el))
+        }?;
+        if state.hasattr("_sgp4_epoch")? {
+            orbit._sgp4_epoch = state.getattr("_sgp4_epoch")?.extract()?;
         }
+        Ok(orbit)
     }
     pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
         let cls = py
@@ -228,14 +282,16 @@ impl OrbitalState {
                 )?
                 .into())
         } else {
-            Ok(cls
-                .call1((
-                    option_vec3(py, self.position)?,
-                    option_vec3(py, self.velocity)?,
-                    self.julian_date,
-                    ephem,
-                ))?
-                .into())
+            let orbit = cls.call1((
+                option_vec3(py, self.position)?,
+                option_vec3(py, self.velocity)?,
+                self.julian_date,
+                ephem,
+            ))?;
+            if let Some(epoch) = self._sgp4_epoch {
+                orbit.setattr("_sgp4_epoch", epoch)?;
+            }
+            Ok(orbit.into())
         }
     }
 }
@@ -277,6 +333,7 @@ impl OrbitalState {
             keplerian_elements: core.keplerian_elements,
             body_positions: HashMap::new(),
             body_positions_source: None,
+            _sgp4_epoch: None,
         })
     }
 }

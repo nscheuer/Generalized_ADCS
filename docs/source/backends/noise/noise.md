@@ -14,6 +14,25 @@ $$
 \mathbf{y} = \mathbf{x} + \mathbf{w} = \mathbf{x} + L \mathbf{z}
 $$
 
+An optional constant offset $\boldsymbol{\mu}$ (`mean`) and per-axis limits
+$[\mathbf{n}_{\min}, \mathbf{n}_{\max}]$ (`bounds`) shape the sample before it
+is added. The bounds clip the noise sample, not the output:
+
+$$
+\mathbf{y} = \mathbf{x} + \mathrm{clip}\left(\boldsymbol{\mu} + L \mathbf{z},\ \mathbf{n}_{\min},\ \mathbf{n}_{\max}\right)
+$$
+
+Both default to off (zero mean, no clipping). A scalar applies to every axis,
+and the limits may be infinite:
+
+```python
+import numpy as np
+from GenADCS import Noise
+
+noise = Noise(1e-6 * np.eye(3), mean=[1e-3, 0.0, 0.0], bounds=(-5e-3, 5e-3))
+y = noise.apply(np.zeros(3), 0.1)
+```
+
 ## API Reference
 
 ::::{tab-set}
@@ -39,9 +58,14 @@ $$
 
    Gaussian covariance noise model with Cholesky factorization.
 
-   .. cpp:function:: explicit Noise(std::optional<Eigen::MatrixXd> covariance = std::nullopt)
+   .. cpp:function:: explicit Noise(std::optional<Eigen::MatrixXd> covariance = std::nullopt, std::optional<Eigen::VectorXd> mean = std::nullopt, std::optional<Bounds> bounds = std::nullopt)
 
-      Construct a Noise model from an optional covariance matrix.
+      Construct a Noise model from an optional covariance matrix, constant
+      offset and (lower, upper) sample limits (size 1 broadcasts).
+
+   .. cpp:function:: Eigen::VectorXd shape(Eigen::VectorXd sample) const
+
+      Return ``clip(mean + sample, lower, upper)``.
 
    .. cpp:function:: Eigen::VectorXd apply(const Eigen::VectorXd& value, double dt)
 
@@ -58,6 +82,14 @@ $$
    .. cpp:member:: std::optional<Eigen::MatrixXd> cholesky_factor
 
       Lower-triangular Cholesky factor of the covariance matrix, if configured.
+
+   .. cpp:member:: std::optional<Eigen::VectorXd> mean
+
+      Constant noise offset, if configured.
+
+   .. cpp:member:: std::optional<Bounds> bounds
+
+      Per-axis (lower, upper) limits on the noise sample, if configured.
 
    .. cpp:member:: std::uint64_t seed
 
@@ -79,10 +111,20 @@ $$
 
    :field covariance: ``Option<Vec<Vec<f64>>>`` — Configured covariance matrix, if any.
    :field cholesky_factor: ``Option<Vec<Vec<f64>>>`` — Lower-triangular Cholesky factor, if configured.
+   :field mean: ``Option<Vec<f64>>`` — Constant noise offset, if configured.
+   :field bounds: ``Option<(Vec<f64>, Vec<f64>)>`` — Per-axis (lower, upper) limits on the noise sample, if configured.
 
 .. describe:: fn Noise::new(covariance: Option<Vec<Vec<f64>>>) -> Result<Self, &'static str>
 
    Construct a ``Noise`` model from an optional positive-definite covariance matrix.
+
+.. describe:: fn Noise::with_mean_and_bounds(self, mean: Option<Vec<f64>>, bounds: Option<(Vec<f64>, Vec<f64>)>) -> Result<Self, &'static str>
+
+   Set a constant offset and (lower, upper) sample limits; one value broadcasts to every axis.
+
+.. describe:: fn Noise::shape(&self, sample: Vec<f64>) -> Vec<f64>
+
+   Return ``clip(mean + sample, lower, upper)``.
 
 .. describe:: fn Noise::gaussian_sample(&self, seed: u64, tick: u64) -> Result<Vec<f64>, &'static str>
 

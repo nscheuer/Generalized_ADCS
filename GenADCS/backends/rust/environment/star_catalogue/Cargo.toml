@@ -1,0 +1,20 @@
+[package]
+name = "adcs-omni-rust-star-catalogue"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "_star_catalogue"
+path = "lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+python-extension = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.20" }
+numpy = { version = "0.20" }
+
+[dev-dependencies]
+pyo3 = { version = "0.20", features = ["auto-initialize"] }

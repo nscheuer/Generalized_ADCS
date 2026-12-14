@@ -55,6 +55,10 @@ jobs:
         with:
           name: cpp-extensions-${{ inputs.runner }}
           path: GenADCS/backends/cpp
-      - name: Test Python backend
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-extensions-${{ inputs.runner }}
+          path: GenADCS/backends/rust
+      - name: Test Python backend and shared components
         shell: bash
-        run: python -m pytest GenADCS/tests/backends/python -n auto --dist loadfile
+        run: python -m pytest GenADCS/tests/backends/python GenADCS/tests/backends/shared -n auto --dist loadfile

@@ -231,7 +231,7 @@ def test_separate_simulation_updates_augmented_estimator() -> None:
 # DOP853 on one coupled ODE written below with direction-cosine kinematics; it
 # shares no code with GenADCS. The C++ and Rust split-solver tests pin the same
 # reference numbers.
-_SPLIT_MU = 3.986004418e14
+_SPLIT_MU = 3.986004415e14  # Earth(): TT-compatible GM, IERS Conventions (2010)
 _SPLIT_INERTIA = np.diag([12.0, 15.0, 20.0])
 _SPLIT_POSITION = np.array([6.9e6, 0.0, 0.0])
 _SPLIT_VELOCITY = np.array([0.0, 5.9e3, 5.2e3])

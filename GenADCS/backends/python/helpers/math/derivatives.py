@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_derivative(
     q_b_from_i: np.ndarray, angular_velocity_b: np.ndarray
 ) -> np.ndarray:
@@ -28,7 +28,7 @@ def quaternion_derivative(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_rate_matrix(q_b_from_i: np.ndarray) -> np.ndarray:
     r"""Compute the 4x3 kinematic matrix ``G(q)`` such that ``dq/dt = G(q) * omega``.
 
@@ -42,7 +42,7 @@ def quaternion_rate_matrix(q_b_from_i: np.ndarray) -> np.ndarray:
     return 0.5 * np.array(((x, y, z), (-w, -z, y), (z, -w, -x), (-y, x, -w)))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def angular_velocity_from_quaternion_derivative(
     q_b_from_i: np.ndarray, qdot_b_from_i: np.ndarray
 ) -> np.ndarray:
@@ -67,7 +67,7 @@ def angular_velocity_from_quaternion_derivative(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_normalization_jacobian(quaternion: np.ndarray) -> np.ndarray:
     r"""Compute the 4x4 Jacobian of ``q / ||q||`` with respect to ``q``.
 
@@ -83,7 +83,7 @@ def quaternion_normalization_jacobian(quaternion: np.ndarray) -> np.ndarray:
     return np.eye(4) / magnitude - np.outer(quaternion, quaternion) / magnitude**3
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rotated_vector_quaternion_jacobian(
     q_b_from_i: np.ndarray, vector_i: np.ndarray
 ) -> np.ndarray:
@@ -116,19 +116,30 @@ def rotated_vector_quaternion_jacobian(
     return jacobian
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def quaternion_to_euler321(q_b_from_i: np.ndarray) -> np.ndarray:
     r"""Convert an attitude quaternion to ZYX (3-2-1) Euler angles.
 
-    :param q_b_from_i: Attitude quaternion ``[w, x, y, z]``.
+    The angles are those of the body frame relative to the inertial frame: for
+    the body-from-inertial quaternion, the inertial-to-body direction cosine
+    matrix is :math:`C = R_1(\text{roll})\,R_2(\text{pitch})\,R_3(\text{yaw})`,
+    with :math:`R_i` the elementary frame rotations. The quaternion is assumed
+    to be unit norm.
+
+    Pitch lies in :math:`[-\pi/2, \pi/2]`; its sine is clamped to
+    :math:`[-1, 1]` against round-off. At pitch :math:`= \pm\pi/2` (gimbal
+    lock) roll and yaw are not separately defined: the output is finite, but
+    only the pitch is meaningful.
+
+    :param q_b_from_i: Body-from-inertial attitude quaternion ``[w, x, y, z]``.
     :type q_b_from_i: np.ndarray
 
     :return: Euler angles ``[roll, pitch, yaw]`` in radians.
     :rtype: np.ndarray
     """
     w, x, y, z = q_b_from_i
-    roll = np.arctan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
-    sin_pitch = 2.0 * (w * y - z * x)
+    roll = np.arctan2(2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y))
+    sin_pitch = -2.0 * (w * y + z * x)
     pitch = np.arcsin(min(max(sin_pitch, -1.0), 1.0))
-    yaw = np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    yaw = np.arctan2(2.0 * (x * y - w * z), 1.0 - 2.0 * (y * y + z * z))
     return np.array((roll, pitch, yaw))

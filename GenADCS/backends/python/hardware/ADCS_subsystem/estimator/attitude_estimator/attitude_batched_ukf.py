@@ -29,7 +29,7 @@ from .attitude_sequential_ukf import (
     _wrap_angles,
     predict,
 )
-from .base import AttitudeEstimator
+from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
@@ -38,7 +38,7 @@ from .direction_updates import (
 )
 
 
-class AttitudeBatchedUKF(AttitudeEstimator):
+class AttitudeBatchedUKF(AttitudeFilter):
     """Multiplicative batched unscented Kalman attitude estimator.
 
     The state is the Hamilton quaternion (scalar first) q_B←I, which maps
@@ -128,7 +128,7 @@ class AttitudeBatchedUKF(AttitudeEstimator):
         self.ukf_params = np.array([alpha_f, beta_f, kappa_f], dtype=np.float64)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _select(matrix, rows, cols):
     out = np.empty((rows.size, cols.size))
     for a in range(rows.size):
@@ -137,7 +137,7 @@ def _select(matrix, rows, cols):
     return out
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _nonsingular_rows(p_zz, block_sensor, block_start, block_width, n_blocks):
     """Rows of the sensor blocks kept after dropping each block that makes
     the stacked innovation covariance fail the shared singular test."""
@@ -159,7 +159,7 @@ def _nonsingular_rows(p_zz, block_sensor, block_start, block_width, n_blocks):
     return rows[:kept].copy()
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     w: np.ndarray,

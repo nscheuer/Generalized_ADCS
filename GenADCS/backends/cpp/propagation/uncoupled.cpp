@@ -1,4 +1,5 @@
 #include "uncoupled.hpp"
+#include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 
 #include "orbital_propagators/keplerian_orbit_propagator.hpp"
@@ -18,6 +19,28 @@
 #include <string>
 
 namespace omni::propagation {
+void require_sgp4_orbit(const Runtime &runtime, bool ignore_thruster_force) {
+  const char *dropped = nullptr;
+  const char *hint = "";
+  if ((runtime.zonals.array() != 0.0).any()) {
+    dropped = "zonal gravity terms";
+  } else if (runtime.srp_force) {
+    dropped = "an SRP force";
+  } else if (runtime.third_body) {
+    dropped = "a third-body force";
+  } else if (!ignore_thruster_force &&
+             (runtime.thruster_thrust.array() != 0.0).any()) {
+    dropped = "thruster thrust";
+    hint = ", or set Solver(ignore_thruster_force=True) to apply thruster "
+           "torque only";
+  }
+  if (dropped) {
+    throw std::invalid_argument(
+        std::string("SGP4 includes its own WGS-72 J2-J4 gravity and B* drag; "
+                    "it cannot apply ") + dropped + hint);
+  }
+}
+
 void require_two_body_orbit(const Runtime &runtime,
                             bool ignore_thruster_force) {
   const char *dropped = nullptr;
@@ -44,18 +67,36 @@ void require_two_body_orbit(const Runtime &runtime,
   }
 }
 
+namespace {
+// The split solver flies a two-body Keplerian orbit, so it cannot apply a
+// body-fixed force. Its torque alone can be given as a ConstantTorqueModel.
+void reject_body_fixed_force(const Runtime &runtime) {
+  if (runtime.body_fixed_force) {
+    throw std::invalid_argument(
+        "the split (Keplerian) solver flies a two-body orbit and cannot apply "
+        "a body-fixed force; use a CoupledSolver, or a ConstantTorqueModel for "
+        "its torque alone");
+  }
+}
+} // namespace
+
 SeparateTrajectory integrate_uncoupled(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
     const SeparateProgress &progress, Runtime *runtime,
     SimulationSampler *sampler, int sensor_every,
-    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force) {
+    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
+    const Sgp4Record *sgp4, const SignalCheck &check_signal,
+    double sgp4_residual_s) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   const bool rk4 = mode == "rk4";
   if (rk4 && !runtime)
     throw std::invalid_argument("RK4 requires a prepared runtime");
-  if (runtime) require_two_body_orbit(*runtime, ignore_thruster_force);
+  if (runtime) {
+    if (!sgp4) require_two_body_orbit(*runtime, ignore_thruster_force);
+    reject_body_fixed_force(*runtime);
+  }
   if (!std::isfinite(dt) || dt <= 0.0) {
     throw std::invalid_argument("dt must be finite and positive seconds");
   }
@@ -93,21 +134,41 @@ SeparateTrajectory integrate_uncoupled(
     state.segment<3>(4) = attitude.angular_velocity;
   };
 
+  // The orbit advances with its independent Keplerian or SGP4 model; SGP4 is
+  // evaluated at the absolute time, so steps do not accumulate error.
+  const double sgp4_offset =
+      sgp4 ? (initial_julian_date - sgp4->elements.epoch_jd) * 1440.0 : 0.0;
+  auto orbit_after = [&](const Eigen::VectorXd &from, double elapsed, double h,
+                         Eigen::Vector3d &next_velocity) -> Eigen::Vector3d {
+    if (!sgp4) {
+      return keplerian_position_velocity_step(
+          from.segment<3>(7), from.segment<3>(10), mu, h, next_velocity);
+    }
+    Eigen::Vector3d next_position;
+    const double t = sgp4_residual_s + elapsed + h;
+    throw_if_sgp4_error(sgp4_gcrf_tsince(*sgp4, sgp4_offset + t / 60.0,
+                                         initial_julian_date + t / 86400.0,
+                                         next_position, next_velocity));
+    return next_position;
+  };
+
   Eigen::VectorXd state = initial;
   const double quaternion_norm = state.head<4>().norm();
   if (!std::isfinite(quaternion_norm) || quaternion_norm <= 0.0) {
     throw std::invalid_argument("attitude quaternion must have nonzero norm");
   }
   state.head<4>() /= quaternion_norm;
+  if (sgp4) {
+    if (runtime) require_sgp4_orbit(*runtime, ignore_thruster_force);
+    Eigen::Vector3d v0;
+    state.segment<3>(7) = orbit_after(state, 0.0, 0.0, v0);
+    state.segment<3>(10) = v0;
+  }
   if (rk4 && runtime->wheel_commands.size() != 0)
     project(state, *runtime);
   if (!rk4) apply_reference(state, 0.0);
 
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - static_cast<double>(full_steps) * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) {
-    remainder = 0.0;
-  }
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const auto stride = static_cast<std::size_t>(record_every);
   const std::size_t sample_count =
@@ -131,15 +192,16 @@ SeparateTrajectory integrate_uncoupled(
 
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
+    if (runtime) refresh_body_disturbances(*runtime, step);
+    const double step_start = static_cast<double>(step) * dt;
     Eigen::Vector3d next_velocity;
-    const Eigen::Vector3d next_position = keplerian_position_velocity_step(
-        state.segment<3>(7), state.segment<3>(10), mu, step_dt, next_velocity);
+    const Eigen::Vector3d next_position =
+        orbit_after(state, step_start, step_dt, next_velocity);
     if (rk4) {
-      // Each attitude RK4 stage sees the Keplerian orbit at its own stage time.
+      // Each attitude RK4 stage sees the orbit at its own stage time.
       Eigen::Vector3d mid_velocity;
-      const Eigen::Vector3d mid_position = keplerian_position_velocity_step(
-          state.segment<3>(7), state.segment<3>(10), mu, 0.5 * step_dt,
-          mid_velocity);
+      const Eigen::Vector3d mid_position =
+          orbit_after(state, step_start, 0.5 * step_dt, mid_velocity);
       state = rk4_attitude_step_on_orbit(state,
           initial_julian_date + static_cast<double>(step) * dt / 86400.0,
           step_dt, *runtime, mid_position, mid_velocity, next_position,
@@ -176,6 +238,7 @@ SeparateTrajectory integrate_uncoupled(
     if (progress) {
       progress(1);
     }
+    if (check_signal && (step + 1) % 256 == 0) check_signal();
   }
   return trajectory;
 }
@@ -183,16 +246,18 @@ SeparateTrajectory integrate_uncoupled(
 SeparateTrajectory integrate_separate_reference(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, const std::string &mode,
-    const SeparateProgress &progress) {
+    const SeparateProgress &progress, const SignalCheck &check_signal) {
   return integrate_uncoupled(initial, mu, initial_julian_date, dt, tf,
-                             record_every, mode, progress, nullptr);
+                             record_every, mode, progress, nullptr, nullptr,
+                             1, nullptr, false, nullptr, check_signal);
 }
 
 SeparateTrajectory integrate_separate_rk4(
     const Eigen::VectorXd &initial, double mu, double initial_julian_date,
     double dt, double tf, int record_every, Runtime &runtime,
     const SeparateProgress &progress, SimulationSampler *sampler,
-    int sensor_every, ControlLoopContext *ctrl_ctx) {
+    int sensor_every, ControlLoopContext *ctrl_ctx,
+    const SignalCheck &check_signal) {
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   require_two_body_orbit(runtime);
@@ -208,6 +273,7 @@ SeparateTrajectory integrate_separate_rk4(
   if (initial.size() != 13 + runtime.wheel_commands.size()) {
     throw std::invalid_argument("state has incompatible wheel momentum size");
   }
+  reject_body_fixed_force(runtime);
   Vector state = initial;
   const double norm = state.head<4>().norm();
   if (!std::isfinite(norm) || norm <= 0.0) {
@@ -218,11 +284,7 @@ SeparateTrajectory integrate_separate_rk4(
     project(state, runtime);
   }
 
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - static_cast<double>(full_steps) * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) {
-    remainder = 0.0;
-  }
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const auto stride = static_cast<std::size_t>(record_every);
   const std::size_t sample_count =
@@ -246,6 +308,7 @@ SeparateTrajectory integrate_separate_rk4(
   }
   for (std::size_t step = 0; step < total_steps; ++step) {
     const double step_dt = step == full_steps ? remainder : dt;
+    refresh_body_disturbances(runtime, step);
     // Match the Python split step: Keplerian propagation advances the orbit,
     // and each attitude RK4 stage sees that orbit at its own stage time.
     Eigen::Vector3d next_velocity;
@@ -288,6 +351,7 @@ SeparateTrajectory integrate_separate_rk4(
     if (progress) {
       progress(1);
     }
+    if (check_signal && (step + 1) % 256 == 0) check_signal();
   }
   return trajectory;
 }
@@ -298,14 +362,16 @@ SeparateSimulation simulate_uncoupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     const std::string &attitude_mode,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force) {
+    ControlLoopContext *ctrl_ctx, bool ignore_thruster_force,
+    const Sgp4Record *sgp4,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator,
+    bool use_estimated_orbit, const SignalCheck &check_signal,
+    double sgp4_residual_s) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid separate simulation time or sampling interval");
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - static_cast<double>(full_steps) * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf))
-    remainder = 0.0;
+  if (sgp4) require_sgp4_orbit(runtime, ignore_thruster_force);
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const auto stride = static_cast<std::size_t>(record_every);
   const std::size_t sample_count =
@@ -315,25 +381,28 @@ SeparateSimulation simulate_uncoupled(
                        runtime.wheel_commands.size(),
                        runtime.dipole_commands.size(), fields);
   }
-  SimulationSampler sampler(runtime, std::move(sensors), estimator, epoch,
-                            seed, std::move(fields));
+  SimulationSampler sampler(
+      runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
+      ctrl_ctx ? ctrl_ctx->mode_estimators()
+               : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
+      orbit_estimator, use_estimated_orbit);
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
   if (progress) update = [&](std::size_t count) {
     completed += count;
-    if (completed % chunk_steps == 0 || completed * dt >= tf) {
+    if (completed % chunk_steps == 0 || time_reached(completed * dt, tf)) {
       const double seconds = std::chrono::duration<double>(
           std::chrono::steady_clock::now() - started).count();
       std::cerr << "\rRunning C++ (native): " << completed
-                << "/" << static_cast<std::size_t>(std::ceil(tf / dt))
+                << "/" << step_count(tf, dt)
                 << " steps (" << completed / std::max(seconds, 1e-9)
                 << " step/s)" << std::flush;
     }
   };
   auto trajectory = integrate_uncoupled(initial, mu, epoch, dt, tf,
       record_every, attitude_mode, update, &runtime, &sampler, sensor_every,
-      ctrl_ctx, ignore_thruster_force);
+      ctrl_ctx, ignore_thruster_force, sgp4, check_signal, sgp4_residual_s);
   if (progress) std::cerr << '\n';
   if (ctrl_ctx && ctrl_ctx->active) {
     for (auto &[k, v] : ctrl_ctx->output) {
@@ -350,7 +419,9 @@ SeparateSimulation simulate_coupled(
     int sensor_every, std::uint64_t seed, std::set<std::string> fields,
     bool adaptive, double rtol, Vector atol, double max_step, double min_step,
     bool progress, std::size_t chunk_steps,
-    ControlLoopContext *ctrl_ctx) {
+    ControlLoopContext *ctrl_ctx,
+    const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator,
+    bool use_estimated_orbit, const SignalCheck &check_signal) {
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
       record_every < 1 || sensor_every < 0 ||
       (ctrl_ctx && ctrl_ctx->active && sensor_every < 1) || chunk_steps == 0)
@@ -369,10 +440,13 @@ SeparateSimulation simulate_coupled(
     ctrl_ctx->allocate(alloc_rows, runtime.wheel_commands.size(),
                        runtime.dipole_commands.size(), fields);
   }
-  SimulationSampler sampler(runtime, std::move(sensors), estimator, epoch,
-                            seed, std::move(fields));
+  SimulationSampler sampler(
+      runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
+      ctrl_ctx ? ctrl_ctx->mode_estimators()
+               : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
+      orbit_estimator, use_estimated_orbit);
   sampler.allocate(alloc_rows);
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
+  const auto full_steps = split_duration(tf, dt).first;
   Eigen::Index row = 0;
   long long last_tick = -1;
   Observer observe = [&](double time, const Vector &state, bool recorded,
@@ -431,12 +505,12 @@ SeparateSimulation simulate_coupled(
   Progress update;
   if (progress) update = [&](std::size_t count) {
     completed += count;
-    if (completed - reported >= chunk_steps || completed * dt >= tf) {
+    if (completed - reported >= chunk_steps || time_reached(completed * dt, tf)) {
       const double seconds = std::chrono::duration<double>(
           std::chrono::steady_clock::now() - started).count();
       std::cerr << "\rRunning C++ (native)"
                 << ": " << completed << "/"
-                << static_cast<std::size_t>(std::ceil(tf / dt))
+                << step_count(tf, dt)
                 << " steps (" << completed / std::max(seconds, 1e-9)
                 << " step/s)" << std::flush;
       reported = completed;
@@ -444,8 +518,10 @@ SeparateSimulation simulate_coupled(
   };
   auto trajectory = adaptive
       ? integrate_dop853(initial, epoch, dt, tf, runtime, rtol, atol,
-                        max_step, min_step, update, stride, observe)
-      : integrate_rk4(initial, epoch, dt, tf, runtime, update, stride, observe);
+                        max_step, min_step, update, stride, observe,
+                        check_signal)
+      : integrate_rk4(initial, epoch, dt, tf, runtime, update, stride, observe,
+                      check_signal);
   if (progress) std::cerr << '\n';
   Eigen::MatrixXd states(trajectory.states.size(), initial.size());
   for (Eigen::Index i = 0; i < states.rows(); ++i)
@@ -463,7 +539,7 @@ SeparateSimulation simulate_coupled(
 std::vector<SeparateSimulation> simulate_constellation_coupled(
     std::vector<ConstellationMember> &members, double epoch, double dt, double tf,
     int record_every, std::set<std::string> fields,
-    bool progress, std::size_t chunk_steps) {
+    bool progress, std::size_t chunk_steps, const SignalCheck &check_signal) {
   if (members.empty())
     throw std::invalid_argument("constellation must contain at least one satellite");
   if (!std::isfinite(dt) || dt <= 0 || !std::isfinite(tf) || tf < 0 ||
@@ -498,7 +574,11 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       m.ctrl_ctx->allocate(alloc_rows, m.runtime.wheel_commands.size(),
                            m.runtime.dipole_commands.size(), fields);
     }
-    samplers.emplace_back(m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields);
+    samplers.emplace_back(
+        m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields,
+        m.ctrl_ctx ? m.ctrl_ctx->mode_estimators()
+                   : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
+        m.orbit_estimator, m.use_estimated_orbit);
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
     project(y, m.runtime);
@@ -506,9 +586,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     recorded_states[s].reserve(static_cast<std::size_t>(alloc_rows));
   }
 
-  const auto full_steps = static_cast<std::size_t>(std::floor(tf / dt));
-  double remainder = tf - full_steps * dt;
-  if (remainder <= 1e-12 * std::max(1.0, tf)) remainder = 0.0;
+  const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
 
   std::vector<double> times;
@@ -546,6 +624,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
 
     for (std::size_t s = 0; s < n_sats; ++s) {
       auto &m = members[s];
+      refresh_body_disturbances(m.runtime, step);
       states[s] = rk4_step(states[s], jd_step, h, m.runtime);
 
       long long tick = 0;
@@ -589,6 +668,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
                 << " step/s)" << std::flush;
       reported = step + 1;
     }
+    if (check_signal && (step + 1) % 256 == 0) check_signal();
   }
   if (progress) std::cerr << '\n';
   if (!times.empty()) times.back() = tf;
@@ -611,9 +691,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
 }
 
 // The step index is an integer, so the selection keeps its resolution on long
-// runs. A row ends step k when its time is k * dt within the relative 1e-12
-// that decides a tf remainder step, so only a final row off the step grid is
-// left out.
+// runs. Use the same tolerance as split_duration to exclude a partial step.
 std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
                                         int every) {
   if (!std::isfinite(dt) || dt <= 0 || every < 1)
@@ -623,9 +701,7 @@ std::vector<Eigen::Index> recorded_rows(const Eigen::VectorXd &times, double dt,
   for (Eigen::Index row = 0; row < times.size(); ++row) {
     const double time = times[row];
     const long long step = std::llround(time / dt);
-    if (step % every == 0 &&
-        std::abs(time - static_cast<double>(step) * dt) <=
-            1e-12 * std::max(1.0, std::abs(time)))
+    if (step % every == 0 && matches_tick(time, static_cast<double>(step), dt))
       rows.push_back(row);
   }
   return rows;
