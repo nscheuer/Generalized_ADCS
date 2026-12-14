@@ -6,7 +6,6 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
@@ -15,7 +14,7 @@ from GenADCS.backends.shared.simulationresult.record import (
     with_actuator_logs,
 )
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 from .config import DynamicsConfig
 from .environment import Environment
@@ -146,7 +145,6 @@ def simulate(
     ``"rust"``); names are case-sensitive.
     """
     backend = normalize_backend(backend)
-    validate_simulation_config(satellite, backend)
     validate_simulation_config(satellite, backend)
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate

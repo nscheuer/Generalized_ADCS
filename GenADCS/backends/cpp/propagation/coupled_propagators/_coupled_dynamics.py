@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from GenADCS.backends.shared.space_weather import space_weather_runtime
 import numpy as np
 from GenADCS.backends.cpp.dynamics._body_disturbances import prepare_body_disturbances
+from GenADCS.backends.shared.validation import is_builtin_dynamics_model
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
@@ -176,9 +177,9 @@ def _prepare(satellite, environment, dynamics):
     mu, radius = float(body.gravitational_parameter), float(body.reference_radius)
     if not np.isfinite(mu) or not np.isfinite(radius) or mu <= 0 or radius <= 0:
         raise ValueError("planetary body requires positive finite mu and radius")
-    if any(type(model).__name__ not in _SUPPORTED_FORCE_NAMES for model in forces):
+    if any(not is_builtin_dynamics_model(model, _SUPPORTED_FORCE_NAMES) for model in forces):
         raise TypeError("dynamics.forces contains an unsupported force model")
-    if any(type(model).__name__ not in _SUPPORTED_TORQUE_NAMES for model in torques):
+    if any(not is_builtin_dynamics_model(model, _SUPPORTED_TORQUE_NAMES) for model in torques):
         raise TypeError("dynamics.torques contains an unsupported torque model")
     pick = lambda models, name: next((m for m in models if type(m).__name__ == name), None)
     if sum(type(m).__name__ in _DRAG_FORCE_NAMES for m in forces) > 1:
