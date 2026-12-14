@@ -174,7 +174,10 @@ Matrix6 central_difference_transition(const V4 &q, const V3 &w,
       const double vn = rel.tail<3>().norm();
       const double scale = vn > 0 ? 2.0 * std::atan2(vn, rel[0]) / vn : 2.0;
       Eigen::Matrix<double, 6, 1> e;
-      e << scale * rel.tail<3>(), wp - w1;
+      for (int i = 0; i < 3; ++i) {
+        e[i] = scale * rel[i + 1];
+        e[i + 3] = wp[i] - w1[i];
+      }
       phi.col(j) += sign * e / (2.0 * eps);
     }
   }

@@ -252,13 +252,9 @@ void SimulationSampler::ensure_process_environment(
   if ((flags & est::kSrp) && !runtime_.ephemeris) {
     runtime_.ephemeris = std::make_unique<omni::environment::DE421>();
   }
-  if ((flags & est::kResidualDipole) && !runtime_.igrf && !runtime_.chaos) {
-    if (runtime_.magnetic_kind == 1) {
-      runtime_.igrf = std::make_unique<omni::environment::IGRF14>();
-    } else if (runtime_.magnetic_kind == 2) {
-      runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(
-          runtime_.magnetic_include_static);
-    } else {
+  if (flags & est::kResidualDipole) {
+    ensure_magnetic_model();
+    if (!runtime_.igrf && !runtime_.chaos && !runtime_.wmm) {
       throw std::invalid_argument("the residual_dipole disturbance torque "
                                   "requires a magnetic field model");
     }
@@ -390,20 +386,25 @@ est::ProcessEnvironment estimator_environment(const Runtime &runtime,
   env.segment<3>(0) = pos;
   env.segment<3>(3) = vel;
   if (flags & est::kDrag) {
-    std::array<double, 7> history;
-    history.fill(-1.);
     env.segment<3>(3) =
         vel - omni::environment::co_rotating_atmosphere_velocity(pos, jd);
-    env[12] = omni::environment::nrlmsise_density(pos, jd, 150., 150., 4.,
-                                                  true, history);
+    if (runtime.smad) {
+      env[12] = runtime.smad->density(pos, jd);
+    } else {
+      std::array<double, 7> history;
+      history.fill(-1.);
+      const auto indices = runtime.space_weather.at(jd);
+      env[12] = omni::environment::nrlmsise_density(
+          pos, jd, indices.f107, indices.f107a, indices.ap, true, history);
+    }
   }
   if (flags & est::kSrp) {
     const Eigen::Vector3d sun =
         1000.0 *
         runtime.ephemeris->position(0, omni::time::utc_jd_to_tdb_jd(jd));
     env.segment<3>(9) = sun;
-    env[13] = std::get<0>(
-        omni::environment::eclipse_state(pos, sun, runtime.radius, 696340000.));
+    env[13] = std::get<0>(omni::environment::eclipse_state(
+        pos, sun, runtime.radius, omni::environment::kSunRadiusM));
   }
   env.segment<3>(6).setConstant(std::numeric_limits<double>::quiet_NaN());
   if (runtime.mtq_axes.rows() > 0 || (flags & est::kResidualDipole)) {
@@ -411,6 +412,8 @@ est::ProcessEnvironment estimator_environment(const Runtime &runtime,
       env.segment<3>(6) = runtime.igrf->field_inertial_tesla(pos, jd);
     } else if (runtime.chaos) {
       env.segment<3>(6) = runtime.chaos->field_inertial_tesla(pos, jd);
+    } else if (runtime.wmm) {
+      env.segment<3>(6) = runtime.wmm->field_inertial_tesla(pos, jd);
     }
   }
   if (flags & est::kThruster) {

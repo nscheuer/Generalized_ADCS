@@ -24,6 +24,8 @@ import pytest
 from GenADCS import (
     DE421,
     IGRF14,
+    NRLMSISE00,
+    WMM,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
@@ -32,12 +34,13 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
-    NRLMSISE00,
     OrbitalState,
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
     SatellitePanel,
+    SMADAtmosphere,
+    SpaceWeather,
     State,
     simulate,
 )
@@ -49,7 +52,10 @@ from GenADCS.backends.python.dynamics import (
 )
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine, BCross
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NoGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Gyroscope,
+    Magnetometer,
+)
 
 from ._plain_propagation_scenarios import BACKENDS, IDENTITY, estimator
 
@@ -170,3 +176,78 @@ def test_disturbance_torque_prediction_follows_truth(backend: str, kind: str) ->
     error = _disturbance_run(backend, kind, DISTURBANCES)
     assert error.max() < DISTURBANCE_TOLERANCE_DEG, error.max()
     assert _disturbance_run(backend, kind, ()).max() > 10.0
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("backend", BACKENDS, ids=("python", "cpp", "rust"))
+def test_wmm_dipole_prediction_without_magnetometer(backend: str, kind: str) -> None:
+    """One millisecond from rest, with no sensor or feedback corrections."""
+    # NOAA WMM2025 test row, 2025.0, 100 km, 0° N, 120° E. Rotate the
+    # published North/East/Down field (37688.6, -96.2, -10152.1) nT to
+    # GCRF using Skyfield's itrs.rotation_at(t).T at t = ut1_jd(2460676.5).
+    position = (-4920176.816, -4214020.967, 12098.944)
+    field = 1e-9 * np.array([-7681.579, -6529.570, 37707.599])
+    dipole = np.array([0.6, -0.3, 0.5])
+    inertia = np.diag([0.12, 0.15, 0.18])
+    dt = 0.001
+    predictor = estimator(
+        kind, IDENTITY, np.zeros(3), 1e-16, 1e-24, disturbance_torques=("residual_dipole",)
+    )
+    result = simulate(
+        Satellite(SatelliteGeometry(10.0, inertia), ADCSSubsystem(sensors=[], estimator=predictor, N=1)),
+        Environment(magnetic_field=WMM()),
+        DynamicsConfig(forces=[], torques=[StaticResidualDipoleModel(dipole)]),
+        State(
+            AttitudeState(IDENTITY, np.zeros(3)),
+            OrbitalState.from_cartesian(position, (-5200.0, 6100.0, 0.0), 2460676.5),
+        ),
+        CoupledSolver(CoupledRK4Propagator(dt), tf=dt, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(estimated_rate=True),
+    ).satellites["sat_000"]
+    expected = dt * np.linalg.solve(inertia, np.cross(dipole, field))
+    # Allow for the rounded NOAA field and 8 m of motion in the time step.
+    np.testing.assert_allclose(result.estimated_rate[-1], expected, rtol=0, atol=2e-12)
+
+
+@pytest.mark.parametrize("model", ("smad", "recorded", "pinned"))
+@pytest.mark.parametrize("backend", BACKENDS, ids=("python", "cpp", "rust"))
+def test_estimator_drag_uses_configured_atmosphere(backend: str, model: str) -> None:
+    """Only the estimator requests drag. The plant has no drag model."""
+    # 2024-05-12 06:00 UTC at lat = lon = 0 and 400 km, from Skyfield
+    # wgs84.latlon(0, 0, elevation_m=400000).at(ts.ut1_jd(jd)).position.m.
+    jd = 2460442.75
+    position = np.array([5206937.894, -4339446.049, -12121.985])
+    altitude = np.linalg.norm(position) * 1e-3 - 6378.1363
+    if model == "smad":
+        density = 1.6e-11
+        atmosphere = SMADAtmosphere([altitude - 10, altitude + 10], [2 * density, 0.5 * density])
+    else:
+        # pymsis 0.13 NRLMSISE-00 reference in the space-weather tests.
+        density = 6.797019544424465e-12
+        if model == "recorded":
+            record = SpaceWeather.from_arrays(2460442.5, [213.7], [178.0], [53.0])
+            atmosphere = NRLMSISE00(space_weather=record)
+        else:
+            atmosphere = NRLMSISE00(f107=213.7, f107a=178.0, ap=53.0)
+    # Pick the velocity along +z relative to the atmosphere. One panel
+    # normal to +z at x = 0.2 m gives a positive torque about y.
+    speed, dt = 7600.0, 0.001
+    velocity = np.array([0.0, 0.0, speed]) + np.cross([0, 0, 7.292115e-5], position)
+    panel = SatellitePanel((0.2, 0, 0), (0, 0, 0), (0.3, 0.6), cd=2.2)
+    geometry = SatelliteGeometry(4.0, np.diag([0.08, 0.06, 0.05]), [panel])
+    predictor = estimator(
+        "AttitudeMEKF", IDENTITY, np.zeros(3), 1e-16, 1e-24, disturbance_torques=("drag",)
+    )
+    result = simulate(
+        Satellite(geometry, ADCSSubsystem(sensors=[], estimator=predictor, N=1)),
+        Environment(atmosphere=atmosphere),
+        DynamicsConfig(forces=[], torques=[]),
+        State(AttitudeState(IDENTITY, np.zeros(3)), OrbitalState.from_cartesian(position, velocity, jd)),
+        CoupledSolver(CoupledRK4Propagator(dt), tf=dt, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(estimated_rate=True),
+    ).satellites["sat_000"]
+    force = 0.5 * density * speed**2 * 0.3 * 0.6 * 2.2
+    expected = dt * 0.2 * force / 0.06
+    np.testing.assert_allclose(result.estimated_rate[-1, 1], expected, rtol=5e-5, atol=0.0)

@@ -201,6 +201,7 @@ fn load_process_environment(
                 runtime_py.getattr("magnetic_include_static")?.extract()?,
             )
             .map_err(PyValueError::new_err)?,
+            3 => magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
             _ => {
                 return Err(PyValueError::new_err(
                     "the residual_dipole disturbance torque requires a magnetic field model",

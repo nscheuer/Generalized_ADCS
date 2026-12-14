@@ -12,6 +12,10 @@ from GenADCS.backends.python.environment.atmosphere.atmospheric_model import (
 from GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00 import (
     nrlmsise00_density,
 )
+from GenADCS.backends.python.environment.atmosphere.SMAD.smad import smad_density
+from GenADCS.backends.python.environment.atmosphere.space_weather import (
+    space_weather_indices,
+)
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
     eclipse_state,
@@ -22,6 +26,9 @@ from GenADCS.backends.python.environment.magnetic_field_model.chaos8.chaos8 impo
 )
 from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import (
     igrf14_field_inertial_tesla,
+)
+from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
+    wmm_field_inertial_tesla,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.thruster import (
     thruster_body_torque,
@@ -50,7 +57,6 @@ from .attitude_estimator.attitude_determination import (
     step_request,
 )
 from .attitude_estimator.attitude_ekf import step as ekf_step
-from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
 from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
@@ -58,6 +64,7 @@ from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
 from .attitude_estimator.augmented_attitude_mekf import step_augmented
 from .attitude_estimator.augmented_attitude_srukf import step_augmented_srukf
 from .attitude_estimator.augmented_attitude_ukf import step_augmented_ukf
+from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.process_model import (
     DRAG,
     ENVIRONMENT_SIZE,
@@ -198,7 +205,16 @@ def estimator_inputs(model, y: np.ndarray, jd: float, p):
     environment[3:6] = y[10:13]
     if flags & DRAG:
         environment[3:6] = y[10:13] - co_rotating_atmosphere_velocity(position, jd)
-        environment[12] = nrlmsise00_density(position, jd)
+        if p.atmosphere_kind == 2:  # SMAD
+            environment[12] = smad_density(
+                position, jd, p.atmosphere_altitude_km, p.atmosphere_log_density
+            )
+        else:
+            # With no atmosphere configured the runtime supplies 150/150/4.
+            f107, f107a, ap = space_weather_indices(
+                jd, p.sw_start_jd, p.sw_f107, p.sw_f107a, p.sw_ap, p.sw_pinned, p.sw_fallback
+            )
+            environment[12] = nrlmsise00_density(position, jd, f107, f107a, ap)
     if flags & SRP:
         sun = 1000.0 * ephemeris_position(
             BODY_SUN, utc_jd_to_tdb_jd(jd), p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
@@ -211,6 +227,10 @@ def estimator_inputs(model, y: np.ndarray, jd: float, p):
         if p.magnetic_kind == 1:
             environment[6:9] = igrf14_field_inertial_tesla(
                 position, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
+            )
+        elif p.magnetic_kind == 3:
+            environment[6:9] = wmm_field_inertial_tesla(
+                position, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
         elif p.magnetic_kind == 2:
             environment[6:9] = chaos8_field_inertial_tesla(

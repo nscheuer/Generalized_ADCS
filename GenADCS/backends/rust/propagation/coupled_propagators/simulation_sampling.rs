@@ -696,7 +696,12 @@ pub(super) fn estimator_environment(
     if flags & DRAG != 0 {
         let relative = super::sub3(vel, atmosphere_native::native_corotation(pos));
         env[3..6].copy_from_slice(&relative);
-        env[12] = atmosphere_native::native_density(pos, jd)?;
+        env[12] = match r.atmosphere {
+            atmosphere_native::NativeAtmosphere::Nrlmsise => {
+                atmosphere_native::native_density_indexed(pos, jd, &r.space_weather)?
+            }
+            _ => r.atmosphere.density(pos, jd)?,
+        };
     }
     if flags & SRP != 0 {
         let eph = r
@@ -706,7 +711,8 @@ pub(super) fn estimator_environment(
         let tdb = magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?;
         let sun = super::scale3(eph.position_km(0, tdb).map_err(|e| e.to_string())?, 1000.0);
         env[9..12].copy_from_slice(&sun);
-        env[13] = ephemeris_native::native_eclipse(pos, sun, r.radius, 696340000.0).0;
+        env[13] =
+            ephemeris_native::native_eclipse(pos, sun, r.radius, ephemeris_native::SUN_RADIUS_M).0;
     }
     env[6..9].copy_from_slice(&[f64::NAN; 3]);
     if !r.mtq_axes.is_empty() || flags & RESIDUAL_DIPOLE != 0 {
