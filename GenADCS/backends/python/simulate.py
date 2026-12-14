@@ -105,7 +105,6 @@ def simulate(
     """
     backend = normalize_backend(backend)
     validate_simulation_config(satellite, backend, solver, dynamics)
-    validate_simulation_config(satellite, backend, solver, dynamics)
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 

@@ -160,3 +160,21 @@ def test_constellation_samples_each_member_on_its_own_grid(progress, backend):
                 atol=1e-13,
                 err_msg=name,
             )
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_solver_dynamics_must_match_every_member(backend):
+    from GenADCS import Solver
+    from GenADCS.backends.python.dynamics import ConstantTorqueModel
+
+    satellite, states = _scenario(2)
+    dynamics = DynamicsConfig(torques=[ConstantTorqueModel([0.0, 0.0, 1e-6])])
+    solver = Solver(
+        dynamics=dynamics,
+        coupled=CoupledSolver(CoupledRK4Propagator(0.25), tf=1.0, progress=False),
+    )
+    with pytest.raises(ValueError, match="Solver.dynamics"):
+        simulate_constellation(
+            satellite, Environment(), [dynamics, DynamicsConfig()], states, solver,
+            backend=backend,
+        )

@@ -51,7 +51,7 @@ def _satellite(controller=None, state_machine=None):
 
 def _controller(**stages):
     """Same type name as the real controller, with stages that can be replaced."""
-    values = dict(feedback=None, feedforward=None, allocator=None, desaturation=None)
+    values = {"feedback": None, "feedforward": None, "allocator": None, "desaturation": None}
     values.update(stages)
     return type("AttitudeController", (), values)()
 
@@ -115,3 +115,13 @@ def test_built_in_stages_are_accepted(backend: str, allocator, feedback) -> None
     validate_simulation_config(
         _satellite(state_machine=SimpleNamespace(modes=(mode,))), backend
     )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_same_name_allocator_subclass_is_rejected(backend):
+    custom = type("L2Allocator", (L2Allocator,), {"kind": -1})
+    controller = AttitudeController(
+        feedback=QuaternionPD(kp=1.0, kd=1.0), allocator=custom()
+    )
+    with pytest.raises(NotImplementedError, match="Allocator 'L2Allocator'"):
+        validate_simulation_config(_satellite(controller=controller), backend)

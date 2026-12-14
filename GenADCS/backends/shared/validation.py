@@ -9,6 +9,7 @@ falling back to default behaviour.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import numpy as np
@@ -149,6 +150,21 @@ def _validate_native_controller(ctrl: Any, backend: str) -> None:
     _validate_attitude_controller_stages(ctrl, backend)
 
 
+def _is_builtin_stage(stage: Any, supported: frozenset[str]) -> bool:
+    """Check exact exported types without importing optional native backends."""
+    name = _type_name(stage)
+    if name not in supported:
+        return False
+    return any(
+        getattr(sys.modules.get(module), name, None) is type(stage)
+        for module in (
+            "GenADCS.backends.python.hardware.ADCS_subsystem.controllers",
+            "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",
+            "GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem",
+        )
+    )
+
+
 def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
     """Reject a feedback, feedforward, allocator or desaturation stage the kernel lacks.
 
@@ -158,32 +174,32 @@ def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
     desaturation for a ``kind`` it does not know, so a user-defined stage would
     be run as something else without a message.
     """
-    if _type_name(ctrl) != "AttitudeController":
+    if not any(cls.__name__ == "AttitudeController" for cls in type(ctrl).__mro__):
         return
 
     fb = getattr(ctrl, "feedback", None)
-    if fb is not None and _type_name(fb) not in _NATIVE_FEEDBACKS:
+    if fb is not None and not _is_builtin_stage(fb, _NATIVE_FEEDBACKS):
         raise NotImplementedError(
             f"Feedback {_type_name(fb)!r} is not supported on the {backend} backend "
             f"(supported: {sorted(_NATIVE_FEEDBACKS)})."
         )
 
     ff = getattr(ctrl, "feedforward", None)
-    if ff is not None and _type_name(ff) not in _NATIVE_FEEDFORWARDS:
+    if ff is not None and not _is_builtin_stage(ff, _NATIVE_FEEDFORWARDS):
         raise NotImplementedError(
             f"Feedforward {_type_name(ff)!r} is not supported on the {backend} backend "
             f"(supported: {sorted(_NATIVE_FEEDFORWARDS)})."
         )
 
     alloc = getattr(ctrl, "allocator", None)
-    if alloc is not None and _type_name(alloc) not in _NATIVE_ALLOCATORS:
+    if alloc is not None and not _is_builtin_stage(alloc, _NATIVE_ALLOCATORS):
         raise NotImplementedError(
             f"Allocator {_type_name(alloc)!r} is not supported on the {backend} backend "
             f"(supported: {sorted(_NATIVE_ALLOCATORS)})."
         )
 
     desat = getattr(ctrl, "desaturation", None)
-    if desat is not None and _type_name(desat) not in _NATIVE_DESATURATIONS:
+    if desat is not None and not _is_builtin_stage(desat, _NATIVE_DESATURATIONS):
         raise NotImplementedError(
             f"Desaturation {_type_name(desat)!r} is not supported on the {backend} backend "
             f"(supported: {sorted(_NATIVE_DESATURATIONS)})."
@@ -198,6 +214,37 @@ def _validate_native_goal(goal: Any, backend: str) -> None:
             f"Goal {gname!r} is not supported on the {backend} backend "
             f"(supported: {sorted(_NATIVE_GOALS)})."
         )
+
+
+def _same_model(left: Any, right: Any) -> bool:
+    """Compare built-in model parameters exactly, including array shape and values."""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if any(
+        getattr(sys.modules.get(f"GenADCS.backends.{backend}.dynamics"), _type_name(left), None)
+        is type(left)
+        for backend in ("python", "cpp", "rust")
+    ):
+        a, b = vars(left), vars(right)
+        # Disturbance models consume the derived noise_factor, not the noise wrapper.
+        return a.keys() == b.keys() and all(
+            a[key] is b[key] or np.array_equal(a[key], b[key])
+            for key in a
+            if key != "noise" or "noise_factor" not in a
+        )
+    try:
+        return bool(left == right)
+    except (TypeError, ValueError):
+        # An unknown model's equality may return an ambiguous NumPy array.
+        return False
+
+
+def _same_models(left: list[Any], right: list[Any]) -> bool:
+    return len(left) == len(right) and all(
+        _same_model(a, b) for a, b in zip(left, right, strict=True)
+    )
 
 
 def _validate_solver_dynamics(solver: Any, dynamics: Any) -> None:
@@ -215,8 +262,8 @@ def _validate_solver_dynamics(solver: Any, dynamics: Any) -> None:
     if not forces and not torques:
         return
     if (
-        forces == list(getattr(dynamics, "forces", ()) or ())
-        and torques == list(getattr(dynamics, "torques", ()) or ())
+        _same_models(forces, list(getattr(dynamics, "forces", ()) or ()))
+        and _same_models(torques, list(getattr(dynamics, "torques", ()) or ()))
     ):
         return
     raise ValueError(

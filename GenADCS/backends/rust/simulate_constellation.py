@@ -69,8 +69,8 @@ def simulate_constellation(
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
 
-    for sat in sat_list:
-        validate_simulation_config(sat, "Rust")
+    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+        validate_simulation_config(sat, "Rust", solver, dyn)
 
     if resultsformat is None:
         resultsformat = ResultsFormat()

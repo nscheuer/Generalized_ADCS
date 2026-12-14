@@ -13,8 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from GenADCS.backends.shared.validation import validate_simulation_config
 from GenADCS.backends.python import simulate
+from GenADCS.backends.shared.validation import validate_simulation_config
 
 BACKENDS = ("Python", "C", "Rust")
 MODEL_A = object()
@@ -63,3 +63,28 @@ def test_python_simulate_raises_before_integrating():
     solver = SimpleNamespace(dynamics=_config(torques=[MODEL_A]))
     with pytest.raises(ValueError, match="Solver.dynamics"):
         simulate(_satellite(), None, _config(), None, solver, backend="Python")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_separately_constructed_array_models(backend):
+    from GenADCS.backends.python.dynamics import (
+        BodyFixedForceModel,
+        ConstantTorqueModel,
+    )
+
+    def models():
+        return _config(
+            forces=[BodyFixedForceModel([0, 1, 0], point_b=[1, 0, 0])],
+            torques=[ConstantTorqueModel([0, 0, 1])],
+        )
+
+    solver = SimpleNamespace(dynamics=models())
+    dynamics = models()
+    validate_simulation_config(_satellite(), backend, solver, dynamics)
+    dynamics.torques[0].torque_b[0] = 1e-15
+    with pytest.raises(ValueError, match="Solver.dynamics"):
+        validate_simulation_config(_satellite(), backend, solver, dynamics)
+    dynamics = models()
+    dynamics.forces[0].point_b[0] = 2.0
+    with pytest.raises(ValueError, match="Solver.dynamics"):
+        validate_simulation_config(_satellite(), backend, solver, dynamics)
