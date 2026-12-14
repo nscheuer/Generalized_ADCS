@@ -55,6 +55,19 @@ def _records_augmented_block(estimator: Any, name: str) -> bool:
     return flag is None or bool(getattr(estimator, flag, True))
 
 
+def _estimators_of(satellite: Any, attribute: str) -> list:
+    """The subsystem estimator and every state-machine mode estimator, ``attribute`` being
+    ``"estimator"`` or ``"orbit_estimator"``."""
+    adcs = getattr(satellite, "adcs", None)
+    found = [getattr(adcs, attribute, None)]
+    machines = [getattr(adcs, "state_machine", None)]
+    machines.append(getattr(getattr(satellite, "obc", None), "state_machine", None))
+    for machine in machines:
+        for mode in getattr(machine, "modes", None) or ():
+            found.append(getattr(mode, attribute, None))
+    return [e for e in found if e is not None]
+
+
 def _estimator_error(name: str) -> ValueError:
     if name in _AUGMENTED_BLOCKS:
         return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
@@ -78,18 +91,21 @@ def check_requested_fields(
     """
     requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
     adcs = getattr(satellite, "adcs", None)
-    estimator = getattr(adcs, "estimator", None)
-    orbit_estimator = getattr(adcs, "orbit_estimator", None)
     if hardware:
-        for source in (estimator, orbit_estimator):
+        # Any mode of an ADCS or OBC state machine may bring an estimator, and
+        # until it does the estimate fields record NaN, so a field is only
+        # unsatisfiable when no estimator can ever be present.
+        estimators = _estimators_of(satellite, "estimator")
+        orbit_estimators = _estimators_of(satellite, "orbit_estimator")
+        for source in (*estimators, *orbit_estimators):
             requested |= set(getattr(source, "record", None) or ())
         for name in RESULT_FIELDS:
             if name not in requested or name not in _ESTIMATE_FIELDS:
                 continue
-            needed = orbit_estimator if name in _ORBIT_ESTIMATE_FIELDS else estimator
-            if needed is None:
+            pool = orbit_estimators if name in _ORBIT_ESTIMATE_FIELDS else estimators
+            if not pool:
                 raise _estimator_error(name)
-            if name in _AUGMENTED_BLOCKS and not _records_augmented_block(needed, name):
+            if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
                 raise _estimator_error(name)
         obc = getattr(satellite, "obc", None)
         obc_machine = getattr(obc, "state_machine", None)
