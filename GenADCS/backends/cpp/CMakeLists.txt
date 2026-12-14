@@ -543,6 +543,7 @@ set_target_properties(_helpers PROPERTIES
 add_library(goals_native_core STATIC
     hardware/ADCS_subsystem/goals/goal.cpp
     hardware/ADCS_subsystem/goals/_orbit_goal.cpp
+    hardware/ADCS_subsystem/goals/_bfield_goal.cpp
     hardware/ADCS_subsystem/goals/no_goal.cpp
     hardware/ADCS_subsystem/goals/quaternion_goal.cpp
     hardware/ADCS_subsystem/goals/angular_rate_goal.cpp
@@ -550,6 +551,7 @@ add_library(goals_native_core STATIC
     hardware/ADCS_subsystem/goals/two_vector_goal.cpp
     hardware/ADCS_subsystem/goals/coordinate_goal.cpp
     hardware/ADCS_subsystem/goals/coordinate_fmc_goal.cpp
+    propagation/orbital_propagators/keplerian_orbit_propagator.cpp
     helpers/math/rotations/quaternion/conversions.cpp
     helpers/math/rotations/quaternion/algebra.cpp
     helpers/math/vector.cpp
@@ -579,6 +581,16 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cpp_test_goals PRIVATE goals_native_core)
     add_test(NAME cpp_goals COMMAND cpp_test_goals)
+
+    add_executable(cpp_test_bfield_goals
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/goals/test_bfield_goals.cpp"
+        hardware/ADCS_subsystem/state_machine.cpp
+    )
+    target_include_directories(cpp_test_bfield_goals PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_bfield_goals PRIVATE goals_native_core controllers_native_core)
+    add_test(NAME cpp_bfield_goals COMMAND cpp_test_bfield_goals)
 endif()
 
 add_library(controllers_native_core STATIC
@@ -674,6 +686,9 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     bias/bias.cpp
+    environment/magnetic_field_model/igrf14/igrf14.cpp
+    environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/math/rotations/sensor_kernels_py.cpp
     helpers/random/philox.cpp

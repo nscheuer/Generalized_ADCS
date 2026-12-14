@@ -10,6 +10,7 @@ dependencies = [
  "adcs-omni-rust-ephemeris",
  "adcs-omni-rust-frames",
  "adcs-omni-rust-gravity",
+ "adcs-omni-rust-magnetic-field",
  "adcs-omni-rust-math",
  "adcs-omni-rust-random",
  "adcs-omni-rust-star-catalogue",

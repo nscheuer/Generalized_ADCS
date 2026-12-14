@@ -2,10 +2,13 @@
 
 #include "goals/along_track_goal.hpp"
 #include "goals/angular_rate_goal.hpp"
+#include "goals/anti_bfield_goal.hpp"
+#include "goals/bfield_goal.hpp"
 #include "goals/coordinate_fmc_goal.hpp"
 #include "goals/coordinate_goal.hpp"
 #include "goals/cross_track_goal.hpp"
 #include "goals/nadir_goal.hpp"
+#include "goals/perp_bfield_goal.hpp"
 #include "goals/quaternion_goal.hpp"
 #include "goals/sun_goal.hpp"
 #include "goals/two_vector_goal.hpp"
@@ -62,15 +65,27 @@ int GoalTable::register_goal(const std::shared_ptr<goals::Goal> &goal) {
   } else if (dynamic_cast<const goals::SunGoal *>(goal.get()) != nullptr) {
     kind = GOAL_SUN;
     label = "SunGoal";
+  } else if (dynamic_cast<const goals::BFieldGoal *>(goal.get()) != nullptr) {
+    kind = GOAL_BFIELD;
+    label = "BFieldGoal";
+  } else if (dynamic_cast<const goals::AntiBFieldGoal *>(goal.get()) !=
+             nullptr) {
+    kind = GOAL_ANTI_BFIELD;
+    label = "AntiBFieldGoal";
+  } else if (dynamic_cast<const goals::PerpBFieldGoal *>(goal.get()) !=
+             nullptr) {
+    kind = GOAL_PERP_BFIELD;
+    label = "PerpBFieldGoal";
   } else if (const auto *cfmc =
                  dynamic_cast<const goals::CoordinateFMCGoal *>(goal.get())) {
     kind = GOAL_COORDINATE_FMC;
     p.head<3>() = cfmc->target_ecef_m();
-    p[3] = static_cast<double>(cfmc->fmc_level());
+    p[3] = cfmc->fmc_level();
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(2) << "CoordinateFMCGoal("
-        << cfmc->lat_deg() << ", " << cfmc->lon_deg()
-        << ", fmc=" << cfmc->fmc_level() << ")";
+        << cfmc->lat_deg() << ", " << cfmc->lon_deg() << ", fmc=";
+    oss.unsetf(std::ios_base::floatfield);
+    oss << std::setprecision(6) << cfmc->fmc_level() << ")";
     label = oss.str();
   } else if (const auto *coord =
                  dynamic_cast<const goals::CoordinateGoal *>(goal.get())) {

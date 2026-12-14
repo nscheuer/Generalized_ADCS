@@ -15,18 +15,22 @@ from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from .controllers import Controller, NoController
 from .controllers.runtime import ControllerTable
 from .estimator.attitude_estimator.base import AttitudeEstimator
+from .goals._bfield_kernels import _bfield_goal
 from .goals._orbital_kernels import _reference as _orbital_goal_ref
 from .goals.coordinate_goal import _coordinate_fmc_rate, _coordinate_reference
 from .goals.vector_goal import _vector_boresight_reference
 from .goals import (
     AlongTrackGoal,
     AngularRateGoal,
+    AntiBFieldGoal,
+    BFieldGoal,
     CoordinateFMCGoal,
     CoordinateGoal,
     CrossTrackGoal,
     Goal,
     NadirGoal,
     NoGoal,
+    PerpBFieldGoal,
     QuaternionGoal,
     SunGoal,
     TwoVectorGoal,
@@ -49,6 +53,9 @@ GOAL_QUATERNION = 9
 GOAL_ANGULAR_RATE = 10
 GOAL_VECTOR = 11
 GOAL_TWO_VECTOR = 12
+GOAL_BFIELD = 13
+GOAL_ANTI_BFIELD = 14
+GOAL_PERP_BFIELD = 15
 
 _GOAL_PARAM_WIDTH = 7
 _DUMMY_GOAL_STATE = np.array(
@@ -99,11 +106,28 @@ class GoalTable:
             p[0:3] = goal._boresight
             p[3] = 1.0 if goal.constrain_roll else 0.0
             label = "SunGoal"
+        elif isinstance(goal, BFieldGoal):
+            kind = GOAL_BFIELD
+            p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
+            label = "BFieldGoal"
+        elif isinstance(goal, AntiBFieldGoal):
+            kind = GOAL_ANTI_BFIELD
+            p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
+            label = "AntiBFieldGoal"
+        elif isinstance(goal, PerpBFieldGoal):
+            kind = GOAL_PERP_BFIELD
+            p[0:3] = goal._boresight
+            p[3] = 1.0 if goal.constrain_roll else 0.0
+            label = "PerpBFieldGoal"
         elif isinstance(goal, CoordinateFMCGoal):
             kind = GOAL_COORDINATE_FMC
-            p[0:3] = goal.target_ecef_m
+            p[0:3] = goal._geodetic_to_ecef(goal.lat_deg, goal.lon_deg, 0.0)
             p[3] = float(goal.fmc_level)
-            label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level})"
+            p[4] = math.radians(goal.max_off_nadir_deg)
+            p[5] = goal.alt_km * 1000.0
+            label = f"CoordinateFMCGoal({goal.lat_deg:.2f}, {goal.lon_deg:.2f}, fmc={goal.fmc_level:g})"
         elif isinstance(goal, CoordinateGoal):
             kind = GOAL_COORDINATE
             p[0:3] = goal.target_ecef_m
@@ -547,7 +571,9 @@ def evaluate_goal(
             epoch_jd,
             goal_params[goal_idx, :3],
             runtime.mu,
-            int(goal_params[goal_idx, 3]),
+            goal_params[goal_idx, 3],
+            goal_params[goal_idx, 4],
+            goal_params[goal_idx, 5],
         )
     if kind == GOAL_QUATERNION:
         return goal_params[goal_idx, :4].copy(), goal_params[goal_idx, 4:7].copy()
@@ -563,4 +589,25 @@ def evaluate_goal(
         )
     if kind == GOAL_TWO_VECTOR:
         return goal_params[goal_idx, :4].copy(), np.zeros(3, dtype=np.float64)
+    if kind >= GOAL_BFIELD and kind <= GOAL_PERP_BFIELD:
+        return _bfield_goal(
+            state,
+            epoch_jd,
+            runtime,
+            kind - GOAL_BFIELD,
+            goal_params[goal_idx, :3],
+            goal_params[goal_idx, 3] != 0.0,
+        )
     return nan_q, nan_w
+
+
+def require_goal_field_model(goal_kinds: np.ndarray, magnetic_kind: int) -> None:
+    """Raise when a magnetic-field goal is compiled without a field model."""
+    kinds = np.asarray(goal_kinds)
+    if magnetic_kind not in (1, 2, 3) and np.any(
+        (kinds >= GOAL_BFIELD) & (kinds <= GOAL_PERP_BFIELD)
+    ):
+        raise ValueError(
+            "BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
+            "environment.magnetic_field (IGRF14, CHAOS8 or WMM)"
+        )

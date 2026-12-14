@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use math_native::{dcm_to_quaternion_native, quaternion_to_dcm_native};
 use nalgebra::{Matrix3, RowVector3};
+
+use super::bfield_goal_base::GoalFieldModel;
 
 /// Default Earth gravitational parameter (m^3 / s^2).
 pub const DEFAULT_MU: f64 = 3.986004415e14;
@@ -11,6 +15,15 @@ pub type GoalReference = (Option<[f64; 4]>, Option<[f64; 3]>);
 pub trait Goal {
     /// Return desired `(q_body_from_inertial, omega_body)`; `None` means unset.
     fn reference(&self, state: &[f64], epoch_jd: f64, mu: f64) -> Result<GoalReference, String>;
+
+    /// Attach the simulation's magnetic field model; a no-op for goals that
+    /// do not use one.
+    fn bind_magnetic_field(&self, _field: &Arc<dyn GoalFieldModel>) {}
+
+    /// Whether `reference` needs a bound magnetic field model.
+    fn requires_magnetic_field(&self) -> bool {
+        false
+    }
 }
 
 /// Validate that `state` has a finite 13-element prefix with nonzero quaternion.

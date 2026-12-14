@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from GenADCS.backends.python.environment.ephemeris.de421 import DE421
+from GenADCS.backends.python.helpers.math.frames.conversions import ecef_to_gcrf_matrix
 
 
 class _GoalRuntime(NamedTuple):
@@ -190,9 +191,27 @@ def test_coordinate_goals_differential(
     q_coord_py, w_coord_py = py_mod.CoordinateGoal(47.3769, 8.5417, 0.4).reference(
         orbital_state, epoch_jd, goal_runtime
     )
-    q_fmc_py, w_fmc_py = py_mod.CoordinateFMCGoal(47.3769, 8.5417, 0.4, 3).reference(
+    # Target 3 deg of latitude from the sub-satellite point: inside the pass.
+    position_ecef = ecef_to_gcrf_matrix(epoch_jd, epoch_jd).T @ orbital_state[7:10]
+    sub_lat = float(np.rad2deg(np.arcsin(position_ecef[2] / np.linalg.norm(position_ecef))))
+    sub_lon = float(np.rad2deg(np.arctan2(position_ecef[1], position_ecef[0])))
+    fmc_args = (
+        (sub_lat + 3.0, sub_lon, 0.4, 3),
+        (sub_lat + 3.0, sub_lon, 0.4, 7.5, 60.0),
+        (47.3769, 8.5417, 0.4, 3),
+    )
+    fmc_py = [
+        py_mod.CoordinateFMCGoal(*args).reference(orbital_state, epoch_jd, goal_runtime)
+        for args in fmc_args
+    ]
+    q_nadir, _ = py_mod.NadirGoal(constrain_roll=True).reference(
         orbital_state, epoch_jd, goal_runtime
     )
+    in_pass = [
+        not (np.allclose(q, q_nadir, atol=1e-6) or np.allclose(q, -q_nadir, atol=1e-6))
+        for q, _ in fmc_py
+    ]
+    assert in_pass[:2] == [True, True]
 
     for name in ("cpp", "rust"):
         mod = goal_backends[name]
@@ -202,11 +221,12 @@ def test_coordinate_goals_differential(
         _assert_quat_close(q_coord, q_coord_py, atol=1e-10)
         assert np.allclose(w_coord, w_coord_py, atol=1e-10)
 
-        q_fmc, w_fmc = mod.CoordinateFMCGoal(47.3769, 8.5417, 0.4, 3).reference(
-            orbital_state, epoch_jd, goal_runtime
-        )
-        _assert_quat_close(q_fmc, q_fmc_py, atol=1e-10)
-        assert np.allclose(w_fmc, w_fmc_py, atol=1e-10)
+        for args, (q_fmc_py, w_fmc_py) in zip(fmc_args, fmc_py):
+            q_fmc, w_fmc = mod.CoordinateFMCGoal(*args).reference(
+                orbital_state, epoch_jd, goal_runtime
+            )
+            _assert_quat_close(q_fmc, q_fmc_py, atol=1e-10)
+            assert np.allclose(w_fmc, w_fmc_py, atol=1e-10)
 
 
 def test_goal_validation_errors(goal_backends: dict[str, Any]) -> None:
@@ -214,7 +234,9 @@ def test_goal_validation_errors(goal_backends: dict[str, Any]) -> None:
         with pytest.raises((ValueError, TypeError)):
             mod.CoordinateFMCGoal(0.0, 0.0, 0.0, True)
         with pytest.raises(ValueError):
-            mod.CoordinateFMCGoal(0.0, 0.0, 0.0, 11)
+            mod.CoordinateFMCGoal(0.0, 0.0, 0.0, 0.5)
+        with pytest.raises(ValueError):
+            mod.CoordinateFMCGoal(0.0, 0.0, 0.0, 2.0, 90.0)
         with pytest.raises(ValueError):
             mod.CoordinateGoal(95.0, 0.0, 0.0)
         with pytest.raises(ValueError):

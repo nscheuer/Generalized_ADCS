@@ -8,6 +8,83 @@ Each controller forms its own error from the reference, and none of them rotates
 - `QuaternionPD` uses $\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}} \otimes \mathbf{q}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
 - `MRPFeedbackLinearized` uses the difference of modified Rodrigues parameters, $\boldsymbol{\sigma} - \boldsymbol{\sigma}_{\text{ref}}$.
 
+## Magnetic-field goals
+
+`BFieldGoal`, `AntiBFieldGoal` and `PerpBFieldGoal` point body +Z (or the
+`boresight` argument) along a direction built from the local field
+$\mathbf{B}$ of `environment.magnetic_field` (IGRF14, CHAOS8 or WMM) at the
+spacecraft:
+
+| Goal | Pointing direction |
+| --- | --- |
+| `BFieldGoal` | $\hat{\mathbf{B}}$ |
+| `AntiBFieldGoal` | $-\hat{\mathbf{B}}$ |
+| `PerpBFieldGoal` | $\hat{\mathbf{B}}\times\hat{\mathbf{v}}$ normalized; $\hat{\mathbf{B}}\times\mathbf{e}_x$, then $\hat{\mathbf{B}}\times\mathbf{e}_y$, when its norm is below $10^{-6}$ |
+
+Roll follows the `constrain_roll` flag of the orbit goals. With
+`constrain_roll=False` (the default) the reference is the shortest-arc rotation
+from the current attitude that puts the boresight on the pointing direction
+$\hat{\mathbf{z}}$, and the reference rate is
+$\hat{\mathbf{z}}\times\dot{\hat{\mathbf{z}}}$ in body axes. With
+`constrain_roll=True` the `SunGoal` rule fixes roll: body +X lies along the
+along-track direction projected normal to the pointing axis, or along the
+radial direction when the two are parallel, and the reference rate is the
+exact body rate of this frame. In both cases
+$\dot{\mathbf{B}}$ comes from a central difference of the field model over
+$\pm 1$ s along the two-body arc. A simulation with one of these goals and no
+field model stops at setup with a `ValueError`. A standalone
+`goal.reference(state, epoch_jd, runtime)` reads the model from
+`runtime.magnetic_kind` (1 IGRF14, 2 CHAOS8, 3 WMM).
+
+Differences from 0.2.2 (`BField_Goal`, `AntiBField_Goal`, `PerpBField_Goal`):
+those had free roll, as the default here does, and a zero reference rate (the
+perpendicular goal used the inertial orbital rate $\mathbf{r}\times\mathbf{v}/\|\mathbf{r}\|^2$);
+here the rate is the turn rate of the pointing direction, because a zero rate
+makes the controller lag a target that turns at about twice the orbital rate.
+`constrain_roll=True` is new. The boresight is a body vector rather than a
+named boresight.
+
+## Forward-motion compensation
+
+At level $n$ (`fmc_level`, at least 1), `CoordinateFMCGoal` advances an imaging footprint along the ground track using a clock slowed by a factor of $n$. This reduces image smear during exposure.
+
+The sub-satellite point $P(t)$ is where geocentric nadir intersects WGS84. In Earth-fixed coordinates, let $T$ be the target at zero altitude. The centre of this pass minimizes the straight-line distance between those two surface points.
+
+$$t_c = \arg\min_t \|P(t)-T\|^2, \qquad \tau = t_c + \frac{t-t_c}{n}.$$
+
+A climbing spacecraft can reach minimum slant range before it passes overhead. Using the two surface points keeps the footprint on target at ground-track crossing even when the orbit is eccentric.
+
+Apply the shortest rotation from the direction of $P(t_c)$ to that of $P(\tau)$ to the target direction. Intersect the resulting direction with WGS84 and add the target height along the local ellipsoid normal. Body $+Z$ points at this aim point.
+
+- For an on-track surface target, $n=1$ gives nadir pointing. At higher levels the footprint speed is the ground speed at $\tau$ divided by $n$.
+- For an off-track target, the rotation carries its offset along the track. The speed reduction is approximate.
+- Large $n$ approaches `CoordinateGoal` staring at the target.
+- Body $+X$ follows the velocity projected normal to the line of sight, as in `CoordinateGoal`.
+- Near nadir the pitch rate is larger than the nadir-pointing rate by about $(v_\text{ground}/h)(1 - 1/n)$, for ground speed $v_\text{ground}$ and height $h$. The reference rate is the derivative of the reference attitude.
+
+**Pass window.** The goal tracks the footprint while all three conditions hold.
+
+1. The spacecraft is above the target's local WGS84 horizon.
+2. The angle from nadir to the aim point is at most `max_off_nadir_deg` (default 45°).
+3. The spacecraft is at least 1° above the aim point's local WGS84 horizon. This margin applies at the requested altitude.
+
+Outside the window the goal returns nadir pointing with the nadir rate. The reference steps at the boundaries. Allow time for the controller to settle before exposing an image. The goal keeps no memory of earlier passes.
+
+**Two-body step.** The orbit at $t_c$ and $\tau$ comes from a two-body Kepler step of the current position and velocity, in every backend. On a 500 km orbit with $J_2$, at level 5, the resulting pointing error is about 0.001° at 90 s from closest approach and smaller nearer to it. It grows with the time from closest approach, so a wide window (small $n$ or a large `max_off_nadir_deg`) has a larger error at its edges.
+
+```python
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateFMCGoal
+
+# Image Zurich with the footprint slowed to a fifth of the ground speed,
+# out to 30 deg off nadir.
+goal = CoordinateFMCGoal(lat=47.3769, lon=8.5417, alt=0.4, fmc_level=5, max_off_nadir_deg=30.0)
+state_machine = ADCSStateMachine(
+    initial="image",
+    modes=[ADCSMode("image", goal=goal, controller=controller)],
+)
+```
+
 ## API Reference
 
 ::::{tab-set}
@@ -47,6 +124,21 @@ Each controller forms its own error from the reference, and none of them rotates
    :show-inheritance:
 
 .. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.goals.velocity_goal
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.goals.bfield_goal
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.goals.anti_bfield_goal
+   :members:
+   :undoc-members: false
+   :show-inheritance:
+
+.. automodule:: GenADCS.backends.python.hardware.ADCS_subsystem.goals.perp_bfield_goal
    :members:
    :undoc-members: false
    :show-inheritance:
@@ -123,6 +215,18 @@ Each controller forms its own error from the reference, and none of them rotates
 
    Point a body axis along the orbital velocity vector.
 
+.. cpp:class:: BFieldGoal
+
+   Point a body axis along the local magnetic field.
+
+.. cpp:class:: AntiBFieldGoal
+
+   Point a body axis against the local magnetic field.
+
+.. cpp:class:: PerpBFieldGoal
+
+   Point a body axis perpendicular to the local magnetic field and the velocity.
+
 .. cpp:class:: AlongTrackGoal
 
    Along-track pointing goal.
@@ -138,7 +242,10 @@ Each controller forms its own error from the reference, and none of them rotates
 
 .. cpp:class:: CoordinateFMCGoal
 
-   Forward-motion-compensated geodetic target pointing goal.
+   Forward-motion compensation over a WGS84 geodetic target: the boresight
+   footprint follows the ground track at ``1 / fmc_level`` of the ground speed
+   and crosses the target at closest ground-track approach.
+   ``CoordinateFMCGoal(lat, lon, alt = 0.0, fmc_level = 1.0, max_off_nadir_deg = 45.0)``.
 
 .. cpp:class:: VectorGoal
 
@@ -187,6 +294,18 @@ Each controller forms its own error from the reference, and none of them rotates
 
    Point a body axis along the orbital velocity vector.
 
+.. describe:: struct BFieldGoal
+
+   Point a body axis along the local magnetic field.
+
+.. describe:: struct AntiBFieldGoal
+
+   Point a body axis against the local magnetic field.
+
+.. describe:: struct PerpBFieldGoal
+
+   Point a body axis perpendicular to the local magnetic field and the velocity.
+
 .. describe:: struct AlongTrackGoal
 
    Along-track pointing goal.
@@ -202,7 +321,10 @@ Each controller forms its own error from the reference, and none of them rotates
 
 .. describe:: struct CoordinateFMCGoal
 
-   Forward-motion-compensated geodetic target pointing goal.
+   Forward-motion compensation over a WGS84 geodetic target: the boresight
+   footprint follows the ground track at ``1 / fmc_level`` of the ground speed
+   and crosses the target at closest ground-track approach.
+   ``CoordinateFMCGoal::new(lat, lon, alt, fmc_level, max_off_nadir_deg)``.
 
 .. describe:: struct VectorGoal
 
@@ -228,16 +350,21 @@ Each controller forms its own error from the reference, and none of them rotates
 ```{toctree}
 :maxdepth: 1
 
+Bfield Kernels <../python_reference/hardware/ADCS_subsystem/goals/_bfield_kernels>
+Magnetic Field Goal <../python_reference/hardware/ADCS_subsystem/goals/_magnetic_field_goal>
 Orbit Goal <../python_reference/hardware/ADCS_subsystem/goals/_orbit_goal>
 Orbital Kernels <../python_reference/hardware/ADCS_subsystem/goals/_orbital_kernels>
 Along Track Goal <../python_reference/hardware/ADCS_subsystem/goals/along_track_goal>
 Angular Rate Goal <../python_reference/hardware/ADCS_subsystem/goals/angular_rate_goal>
+Anti Bfield Goal <../python_reference/hardware/ADCS_subsystem/goals/anti_bfield_goal>
+Bfield Goal <../python_reference/hardware/ADCS_subsystem/goals/bfield_goal>
 Coordinate Fmc Goal <../python_reference/hardware/ADCS_subsystem/goals/coordinate_fmc_goal>
 Coordinate Goal <../python_reference/hardware/ADCS_subsystem/goals/coordinate_goal>
 Cross Track Goal <../python_reference/hardware/ADCS_subsystem/goals/cross_track_goal>
 Goal <../python_reference/hardware/ADCS_subsystem/goals/goal>
 Nadir Goal <../python_reference/hardware/ADCS_subsystem/goals/nadir_goal>
 No Goal <../python_reference/hardware/ADCS_subsystem/goals/no_goal>
+Perp Bfield Goal <../python_reference/hardware/ADCS_subsystem/goals/perp_bfield_goal>
 Quaternion Goal <../python_reference/hardware/ADCS_subsystem/goals/quaternion_goal>
 Sun Goal <../python_reference/hardware/ADCS_subsystem/goals/sun_goal>
 Two Vector Goal <../python_reference/hardware/ADCS_subsystem/goals/two_vector_goal>

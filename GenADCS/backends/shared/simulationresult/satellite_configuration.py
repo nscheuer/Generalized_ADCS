@@ -16,7 +16,17 @@ def _to_py_goal(goal):
         return None
     from GenADCS.backends.python.hardware.ADCS_subsystem import goals as py_goals
     name = type(goal).__name__
-    if name in ("NadirGoal", "ZenithGoal", "AlongTrackGoal", "CrossTrackGoal", "VelocityGoal", "SunGoal"):
+    if name in (
+        "NadirGoal",
+        "ZenithGoal",
+        "AlongTrackGoal",
+        "CrossTrackGoal",
+        "VelocityGoal",
+        "SunGoal",
+        "BFieldGoal",
+        "AntiBFieldGoal",
+        "PerpBFieldGoal",
+    ):
         return getattr(py_goals, name)(
             boresight=getattr(goal, "_boresight", None),
             constrain_roll=getattr(goal, "constrain_roll", False),
@@ -28,7 +38,13 @@ def _to_py_goal(goal):
             goal.lat_deg, goal.lon_deg, goal.alt_km, getattr(goal, "_boresight", None)
         )
     if name == "CoordinateFMCGoal":
-        return py_goals.CoordinateFMCGoal(goal.lat_deg, goal.lon_deg, goal.alt_km, goal.fmc_level)
+        return py_goals.CoordinateFMCGoal(
+            goal.lat_deg,
+            goal.lon_deg,
+            goal.alt_km,
+            goal.fmc_level,
+            goal.max_off_nadir_deg,
+        )
     if name == "QuaternionGoal":
         return py_goals.QuaternionGoal(goal.quaternion, getattr(goal, "rate", None))
     if name == "VectorGoal":
