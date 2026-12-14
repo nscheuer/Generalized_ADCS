@@ -46,6 +46,7 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import split_duration
 from .helpers.random.philox import validate_seed
+from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
     _integrate_chunk,
@@ -384,31 +385,16 @@ def simulate_constellation(
         est_rts.append(est_rt)
         est_inherits[i] = est_inherit
         live = est_table.allocate_live()
-        cov_start, cov_width = est_table.record_layout()
-        cov_starts[i] = cov_start
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),
             sat.adcs.sensors,
         )
-        estimates = np.full(
-            (s_rows, 96 + est_table.max_augmented_size + (cov_width if cov_start != 7 else 0)),
-            np.nan,
+        cov_start, estimates = allocate_estimates(
+            s_rows, est_table, s_cfg,
+            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
         )
-        if estimator_flags & EXPECTED_READING_FLAG:
-            # One more column per fine Sun or Earth sensor, after everything
-            # else, matching the single-satellite propagators.
-            estimates = np.hstack(
-                (
-                    estimates,
-                    np.full((s_rows, expected_reading_width(s_cfg)), np.nan),
-                )
-            )
-        if orbit_record_width(orbit_rt):
-            # The orbit estimate always takes the last columns.
-            estimates = np.hstack(
-                (estimates, np.full((s_rows, orbit_record_width(orbit_rt)), np.nan))
-            )
+        cov_starts[i] = cov_start
         # [loaded table row, ADCS mode of the last switch].
         est_work = new_estimator_work()
         est_works.append(est_work)

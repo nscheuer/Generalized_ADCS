@@ -1066,14 +1066,15 @@ def simulate_uncoupled(
         if estimator_flags & EXPECTED_READING_FLAG
         else 0
     )
-    estimates = np.full(
-        (
-            sensor_rows,
-            96 + aug_state.size + cov_extra + expected_width + orbit_record_width(orbit_rt),
-        ),
-        np.nan,
-    )
     has_estimates = bool(estimator_kind or orbit_rt.kind)
+    # Keep a valid row for each orbit_tick call without reserving payload
+    # columns when neither estimator is present.
+    estimate_width = (
+        96 + aug_state.size + cov_extra + expected_width + orbit_record_width(orbit_rt)
+        if has_estimates
+        else 0
+    )
+    estimates = np.full((sensor_rows, estimate_width), np.nan)
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
     default_ctrl_idx = ctrl_table.register(satellite.adcs.controller)
