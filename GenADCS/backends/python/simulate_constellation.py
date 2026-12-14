@@ -31,7 +31,6 @@ from .hardware.ADCS_subsystem.estimator.runtime import (
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     EXPECTED_READING_FLAG,
-    SENSOR_NAMES,
     expected_reading_width,
     prepare_sensor_errors,
     prepare_sensors,
@@ -55,7 +54,13 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
-from .simulate import _log_flags, _record_controls, _record_orbit_estimates, recorded_rows
+from .simulate import (
+    _log_flags,
+    _record_controls,
+    _record_orbit_estimates,
+    _record_sensors,
+    recorded_rows,
+)
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -586,21 +591,14 @@ def simulate_constellation(
 
     for i, (sat, dyn) in enumerate(zip(sat_list, dyn_list)):
         s_every = int(sensor_everys[i])
-        counts, starts = sensor_configs[i][-2:]
-        sensor_rows: dict[str, np.ndarray] = {}
         ticks = sensor_ticks(times_out, dt, s_every)
-        for kind, name in enumerate(SENSOR_NAMES):
-            width = counts[kind]
-            for suffix, source in (
-                ("_clean", cleans[i] if s_every else None),
-                ("_reading", readings[i] if s_every else None),
-            ):
-                values = np.full((len(times_out), width), np.nan)
-                if source is not None:
-                    for row_idx, tick in enumerate(ticks):
-                        if 0 <= tick < source.shape[0]:
-                            values[row_idx] = source[tick, starts[kind] : starts[kind] + width]
-                sensor_rows[name + suffix] = values
+        sensor_rows = _record_sensors(
+            resultsformat,
+            sensor_configs[i],
+            ticks,
+            cleans[i] if s_every else None,
+            readings[i] if s_every else None,
+        )
 
         # Estimate diagnostics, sliced like the single-satellite Python, C++
         # and Rust backends record them.
