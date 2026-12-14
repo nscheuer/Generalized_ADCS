@@ -129,3 +129,20 @@ fn rigid_body_and_wheel_dynamics_match_euler_equations() {
         .is_empty());
     });
 }
+
+#[test]
+fn relative_spin_rates_use_one_inertia_per_wheel() {
+    let axes = [[1., 0., 0.], [0., 0.6, 0.8]];
+    let alpha = [0.3, -0.4, 0.2];
+    let motor = [0.003, -0.001];
+    // Axis projections of alpha are 0.3 and -0.08 rad/s^2.
+    let rates =
+        relative_wheel_momentum_derivative_native(&motor, alpha, &axes, &[0.002, 0.005]).unwrap();
+    near(&rates, &[0.0024, -0.0006], 1e-16);
+    assert!(
+        relative_wheel_momentum_derivative_native(&[], alpha, &[], &[])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(relative_wheel_momentum_derivative_native(&motor, alpha, &axes, &[0., 0.005]).is_err());
+}
