@@ -40,6 +40,9 @@ mod censored_measurement;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.rs"]
 mod direction_correction;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/process_model.rs"]
+mod process_model;
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.rs"]
 mod attitude_mekf;
 #[allow(dead_code)]

@@ -9,6 +9,7 @@
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/orbit_estimator/base.hpp"
 #include "../coupled_propagators/sensor_sampling.hpp"
+#include <optional>
 
 namespace omni::propagation {
 // A fine Sun or Earth sensor reading is expected when the estimate puts the
@@ -75,6 +76,13 @@ private:
   Eigen::VectorXd request_memory_ = Eigen::VectorXd::Zero(
       omni::hardware::estimator::REQUEST_MEMORY_SIZE);
   omni::hardware::estimator::State estimate_;
+  /// Dynamics model of the live plain filter, built from that estimator's own
+  /// options when it is loaded; empty keeps constant-rate prediction.
+  std::optional<omni::hardware::estimator::ProcessModel> process_;
+  void ensure_process_environment(
+      const omni::hardware::estimator::AttitudeEstimator *candidate);
+  void load_process_model(
+      const omni::hardware::estimator::AttitudeEstimator *candidate);
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;
   double previous_time_ = 0.0;

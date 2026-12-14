@@ -212,6 +212,7 @@ pub(super) fn simulate_coupled(
         estimator,
         nees,
         false,
+        adcs,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
     let sensor_interval = dt * sensor_every as f64;
@@ -383,6 +384,7 @@ pub(super) fn simulate_constellation_coupled(
             estimators[i],
             nees,
             false,
+            adcs_list[i],
         )?;
         attach_orbit_estimator(py, &mut sampler, adcs_list[i])?;
         runtime.validate().map_err(PyValueError::new_err)?;

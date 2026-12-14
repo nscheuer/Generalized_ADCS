@@ -222,7 +222,8 @@ impl PyAttitudeMEKF {
     }
 
     #[new]
-    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -230,7 +231,18 @@ impl PyAttitudeMEKF {
         covariance: &PyAny,
         acceleration_psd: &PyAny,
         record: Option<&PyAny>,
+        propagation: &str,
+        inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
+        let options = super::base_py::propagation_options(
+            py,
+            propagation,
+            inertia,
+            disturbance_torques,
+            control_noise,
+        )?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
@@ -247,7 +259,9 @@ impl PyAttitudeMEKF {
             Some(value) => value.extract::<Vec<String>>()?,
             None => Vec::new(),
         };
-        let base = AttitudeEstimator::new(q, w, p, a, record).map_err(PyValueError::new_err)?;
+        let base = AttitudeEstimator::new(q, w, p, a, record)
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         Ok((
             Self {
                 _inner: AttitudeMEKF::new(base.clone()),

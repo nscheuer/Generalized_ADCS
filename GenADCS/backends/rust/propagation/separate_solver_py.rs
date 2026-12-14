@@ -140,6 +140,7 @@ pub(super) fn simulate_uncoupled(
         estimator,
         nees,
         reference_mode == 2,
+        adcs,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
     let sensor_interval = dt * sensor_every as f64;

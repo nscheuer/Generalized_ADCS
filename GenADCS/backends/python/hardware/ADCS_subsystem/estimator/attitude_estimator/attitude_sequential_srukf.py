@@ -34,6 +34,7 @@ from .direction_updates import (
     ungated_measurement as direction_measurement,
     non_detection_sigma_terms,
 )
+from .process_model import discrete_noise, propagate
 
 
 class AttitudeSequentialSRUKF(AttitudeFilter):
@@ -86,6 +87,10 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
             to the noise of fine Sun/Earth updates (see above). Default False.
         fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
             as a non-detection update (see above). Default False.
+        propagation, inertia, disturbance_torques, control_noise: The
+            process model, as in ``AttitudeEstimator``. Default
+            ``"dynamics"`` (sigma points follow the rigid-body model);
+            ``"constant_rate"`` keeps the constant-rate model.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -103,6 +108,10 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
         fine_sensor_underweighting: bool = False,
         fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
+        propagation: str = "dynamics",
+        inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -110,6 +119,10 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -184,35 +197,19 @@ def _sigma_points_from_sqrt(
 
 
 @njit(cache=True, nogil=True)
-def _predict_sqrt(
-    q: np.ndarray,
-    w: np.ndarray,
-    s_mat: np.ndarray,
-    acceleration_psd: np.ndarray,
+def _square_root_prediction(
+    q_prop: np.ndarray,
+    w_prop: np.ndarray,
+    w_m: np.ndarray,
+    w_c: np.ndarray,
+    noise: np.ndarray,
     dt: float,
-    alpha: float = 1.0,
-    beta: float = 2.0,
-    kappa: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    if dt < 0.0:
-        raise ValueError("dt must be nonnegative")
-    q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)
-    count = q_pts.shape[0]
-    q_prop = np.empty((count, 4))
-    w_prop = np.empty((count, 3))
-    for k in range(count):
-        increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
-        q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
-        w_prop[k] = w_pts[k]
+    """Mean and QR/cholupdate square root of propagated sigma points plus ``noise``."""
+    count = q_prop.shape[0]
     q_mean = quaternion_mean(q_prop, w_m)
     w_mean = w_m @ w_prop
     deviations = _state_deviations(q_prop, w_prop, q_mean, w_mean)
-
-    noise = np.zeros((6, 6))
-    noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
-    noise[:3, 3:6] = -acceleration_psd * (dt**2 / 2.0)
-    noise[3:6, :3] = noise[:3, 3:6]
-    noise[3:6, 3:6] = acceleration_psd * dt
 
     # Build compound matrix A = [sqrt(w_c[1:]) * deviations[1:]; S_Q.T]
     has_noise = dt > 0.0 and np.max(np.abs(noise)) > 0.0
@@ -236,6 +233,67 @@ def _predict_sqrt(
 
 
 @njit(cache=True, nogil=True)
+def _predict_sqrt(
+    q: np.ndarray,
+    w: np.ndarray,
+    s_mat: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)
+    count = q_pts.shape[0]
+    q_prop = np.empty((count, 4))
+    w_prop = np.empty((count, 3))
+    for k in range(count):
+        increment = rotation_vector_to_quaternion(-w_pts[k] * dt)
+        q_prop[k] = normalize_quaternion(multiply(increment, q_pts[k]))
+        w_prop[k] = w_pts[k]
+
+    noise = np.zeros((6, 6))
+    noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
+    noise[:3, 3:6] = -acceleration_psd * (dt**2 / 2.0)
+    noise[3:6, :3] = noise[:3, 3:6]
+    noise[3:6, 3:6] = acceleration_psd * dt
+    return _square_root_prediction(q_prop, w_prop, w_m, w_c, noise, dt)
+
+
+@njit(cache=True, nogil=True)
+def _predict_sqrt_dynamics(
+    q: np.ndarray,
+    w: np.ndarray,
+    s_mat: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    model,
+    inputs,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Square-root prediction through the rigid-body process model.
+
+    The additive noise is the Van Loan ``Qd`` at the prior mean plus the held
+    actuator-noise term, folded in through the same QR as the constant-rate
+    noise.
+    """
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    q_pts, w_pts, w_m, w_c = _sigma_points_from_sqrt(q, w, s_mat, alpha, beta, kappa)
+    count = q_pts.shape[0]
+    q_prop = np.empty((count, 4))
+    w_prop = np.empty((count, 3))
+    for k in range(count):
+        q_prop[k], w_prop[k] = propagate(q_pts[k], w_pts[k], model, inputs, dt)
+    _, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    return _square_root_prediction(q_prop, w_prop, w_m, w_c, noise, dt)
+
+
+@njit(cache=True, nogil=True)
 def predict(
     q: np.ndarray,
     w: np.ndarray,
@@ -250,6 +308,28 @@ def predict(
     s_in = _cholesky_psd(p)
     q_mean, w_mean, s_pred = _predict_sqrt(
         q, w, s_in, acceleration_psd, dt, alpha, beta, kappa
+    )
+    p_pred = s_pred @ s_pred.T
+    return q_mean, w_mean, 0.5 * (p_pred + p_pred.T)
+
+
+@njit(cache=True, nogil=True)
+def predict_dynamics(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    model,
+    inputs,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Dynamics-model prediction in square-root form; returns ``P = S S^T``."""
+    s_in = _cholesky_psd(p)
+    q_mean, w_mean, s_pred = _predict_sqrt_dynamics(
+        q, w, s_in, acceleration_psd, dt, model, inputs, alpha, beta, kappa
     )
     p_pred = s_pred @ s_pred.T
     return q_mean, w_mean, 0.5 * (p_pred + p_pred.T)
@@ -354,6 +434,8 @@ def step(
     fine_sensor_underweighting: bool = False,
     no_reading_update: bool = False,
     sun_lit: bool = False,
+    model=None,
+    inputs=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings in square-root form.
 
@@ -365,9 +447,14 @@ def step(
     it.
     """
     s_mat = _cholesky_psd(p)
-    q, w, s_mat = _predict_sqrt(
-        q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa
-    )
+    if model is not None and model[0][0] == 1:
+        q, w, s_mat = _predict_sqrt_dynamics(
+            q, w, s_mat, acceleration_psd, dt, model, inputs, alpha, beta, kappa
+        )
+    else:
+        q, w, s_mat = _predict_sqrt(
+            q, w, s_mat, acceleration_psd, dt, alpha, beta, kappa
+        )
     (
         code,
         orientation,

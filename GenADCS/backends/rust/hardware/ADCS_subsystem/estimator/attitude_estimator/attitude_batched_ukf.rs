@@ -6,7 +6,9 @@ use super::attitude_sequential_ukf::{
     quaternion_to_rotation_vector, rotation_to_q, sensor_noise_matrix, sigma_points, skew,
     state_deviations, sym6, transpose6, validate_ukf_params, wrap_angle, SIGMA_COUNT,
 };
-pub use super::attitude_sequential_ukf::{predict, quaternion_mean};
+#[allow(unused_imports)]
+pub use super::attitude_sequential_ukf::{predict, predict_dynamics, predict_with, quaternion_mean};
+use super::process_model::Process;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{coarse_sun_censoring, latent_prediction, ldlt_solve};
 
@@ -57,9 +59,10 @@ fn step_impl(
     beta: f64,
     kappa: f64,
     mut diagnostics: Option<&mut [f64; 96]>,
+    process: Process,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let (mut q, mut w, mut p) =
-        predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?;
+        predict_with(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa, process)?;
 
     let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
     let dx_pts = state_deviations(&q_pts, &w_pts, q, w);
@@ -374,6 +377,7 @@ pub fn step(
         beta,
         kappa,
         None,
+        None,
     )
 }
 
@@ -386,6 +390,19 @@ pub fn step_diagnostics(
     config: &SensorConfig,
     truth: &[f64],
     nees: bool,
+) -> Result<[f64; 96], &'static str> {
+    step_diagnostics_process(state, dt, readings, config, truth, nees, None)
+}
+
+/// [`step_diagnostics`] with an optional dynamics process model.
+pub fn step_diagnostics_process(
+    state: &mut AttitudeBatchedUKF,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    process: Process,
 ) -> Result<[f64; 96], &'static str> {
     let mut out = [f64::NAN; 96];
     let (q, w, p) = step_impl(
@@ -400,6 +417,7 @@ pub fn step_diagnostics(
         state.beta,
         state.kappa,
         Some(&mut out),
+        process,
     )?;
 
     out[..4].copy_from_slice(&q);

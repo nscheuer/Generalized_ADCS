@@ -22,6 +22,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_SRUKF,
     EST_AUGMENTED_UKF,
     EST_NONE,
+    estimator_inputs,
     live_augmented,
     live_covariance,
     switch_estimator,
@@ -119,7 +120,8 @@ def estimator_tick(
     filter runs. Measurement references and missing-reading counters use
     ``orbit_pos``, the estimated position when available and selected, or
     the true ``y[7:10]`` otherwise. The last ``orbit_width`` columns hold
-    the orbit estimate and stay untouched.
+    the orbit estimate and stay untouched. A plain filter predicts with the
+    process model of its own row, ``est_rt.models[est_idx]``.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     if kind == EST_NONE:
@@ -158,6 +160,9 @@ def estimator_tick(
             estimates[index, 96 : 96 + aug_len] = aug_state
         live.aug[:aug_len] = aug_state
     else:
+        # The row's own process model: its propagation mode, inertia,
+        # disturbance torques and control noise.
+        model = est_rt.models[est_idx]
         update_estimator(
             kind,
             live.q,
@@ -175,6 +180,8 @@ def estimator_tick(
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
             memory=live.mem,
+            model=model,
+            inputs=estimator_inputs(model, y, jd, p),
         )
     # The update worked on contiguous copies; store the covariance back.
     n = covariance.shape[0]

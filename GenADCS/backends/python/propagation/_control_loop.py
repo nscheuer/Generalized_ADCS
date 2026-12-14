@@ -159,7 +159,7 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
-        est_table.to_runtime(),
+        est_table.to_runtime(est_table.build_models(satellite, runtime)),
         est_inherit,
         est_table,
         runtime,

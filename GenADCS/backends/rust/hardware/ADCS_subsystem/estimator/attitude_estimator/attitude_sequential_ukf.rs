@@ -8,6 +8,7 @@ use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
     ldlt_solve, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
+use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 
 pub const COVARIANCE_SIZE: usize = 6;
 pub(crate) const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -494,6 +495,75 @@ pub fn predict(
     Ok((q_mean, w_mean, sym6(p_pred)))
 }
 
+/// Propagate sigma points through the rigid-body process model.
+///
+/// The additive noise is the Van Loan `Qd` of the error-state Jacobian at the
+/// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`.
+#[allow(clippy::too_many_arguments)]
+pub fn predict_dynamics(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    if dt < 0.0 {
+        return Err("dt must be nonnegative");
+    }
+    let (q_pts, w_pts, w_m, w_c) = sigma_points(q, w, p, alpha, beta, kappa)?;
+    let mut q_prop = [[0.0; 4]; SIGMA_COUNT];
+    let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
+    let mut w_mean = [0.0; 3];
+    for k in 0..SIGMA_COUNT {
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        q_prop[k] = qk;
+        w_prop[k] = wk;
+        for i in 0..3 {
+            w_mean[i] += w_m[k] * wk[i];
+        }
+    }
+    let q_mean = quaternion_mean(&q_prop, &w_m);
+    let deviations = state_deviations(&q_prop, &w_prop, q_mean, w_mean);
+    let (_, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    let mut p_pred = [[0.0; 6]; 6];
+    for a in 0..6 {
+        for b in 0..6 {
+            let mut sum = 0.0;
+            for k in 0..SIGMA_COUNT {
+                sum += w_c[k] * deviations[k][a] * deviations[k][b];
+            }
+            p_pred[a][b] = sum + noise[a][b];
+        }
+    }
+    Ok((q_mean, w_mean, sym6(p_pred)))
+}
+
+/// Dynamics prediction when a process model is given, constant rate otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn predict_with(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    process: Process,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    match process {
+        Some((model, inputs)) => {
+            predict_dynamics(q, w, p, acceleration_psd, dt, alpha, beta, kappa, model, inputs)
+        }
+        None => predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa),
+    }
+}
+
 struct UnscentedCorrection {
     q: [f64; 4],
     w: [f64; 3],
@@ -724,8 +794,10 @@ fn step_impl(
     no_reading_update: bool,
     sun_lit: bool,
     mut diagnostics: Option<&mut [f64; 96]>,
+    process: Process,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let (mut q, mut w, mut p) = predict(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa)?;
+    let (mut q, mut w, mut p) =
+        predict_with(q_init, w_init, p_init, acceleration_psd, dt, alpha, beta, kappa, process)?;
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
@@ -1013,6 +1085,7 @@ pub fn step_with_underweighting(
         false,
         false,
         None,
+        None,
     )
 }
 
@@ -1048,6 +1121,7 @@ pub fn step_no_reading(
         false,
         true,
         sun_lit,
+        None,
         None,
     )
 }
@@ -1086,6 +1160,7 @@ pub fn step_with_switches(
         no_reading_update,
         sun_lit,
         None,
+        None,
     )
 }
 
@@ -1114,6 +1189,21 @@ pub fn step_diagnostics_sun(
     nees: bool,
     sun_lit: bool,
 ) -> Result<[f64; 96], &'static str> {
+    step_diagnostics_process(state, dt, readings, config, truth, nees, sun_lit, None)
+}
+
+/// [`step_diagnostics_sun`] with an optional dynamics process model.
+#[allow(clippy::too_many_arguments)]
+pub fn step_diagnostics_process(
+    state: &mut AttitudeSequentialUKF,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    sun_lit: bool,
+    process: Process,
+) -> Result<[f64; 96], &'static str> {
     let mut out = [f64::NAN; 96];
     let (q, w, p) = step_impl(
         state.base.quaternion,
@@ -1130,6 +1220,7 @@ pub fn step_diagnostics_sun(
         state.fine_sensor_no_reading_update,
         sun_lit,
         Some(&mut out),
+        process,
     )?;
 
     out[..4].copy_from_slice(&q);

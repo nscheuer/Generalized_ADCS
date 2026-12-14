@@ -13,7 +13,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_determination_weights,
     prepare_estimator,
+    prepare_estimator_model,
     prepare_ukf_params,
+    estimator_inputs,
     update_augmented_estimator,
     update_estimator,
 )
@@ -151,6 +153,7 @@ def _init_uncoupled_step0(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     weights: np.ndarray,
+    est_model,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
 ) -> None:
@@ -297,6 +300,8 @@ def _init_uncoupled_step0(
                 references=attitude_references(orbit[0:3], initial_jd, runtime, sensor_config),
                 ukf_params=ukf_params,
                 weights=weights,
+                model=est_model,
+                inputs=estimator_inputs(est_model, y, initial_jd, runtime),
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -486,6 +491,7 @@ def _simulate_uncoupled_loop(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     weights: np.ndarray,
+    est_model,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
     sgp4_record: np.ndarray,
@@ -691,6 +697,10 @@ def _simulate_uncoupled_loop(
                     references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
                     ukf_params=ukf_params,
                     weights=weights,
+                    model=est_model,
+                    inputs=estimator_inputs(
+                        est_model, y, initial_jd + completed * dt / SECONDS_PER_DAY, runtime
+                    ),
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -1035,6 +1045,7 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+    est_model = prepare_estimator_model(satellite.adcs.estimator, satellite, runtime)
     determination_weights = prepare_determination_weights(
         satellite.adcs.estimator, len(satellite.adcs.sensors)
     )
@@ -1199,6 +1210,7 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             determination_weights,
+            est_model,
             sensor_errors,
             orbit_rt,
         )
@@ -1258,6 +1270,7 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             determination_weights,
+            est_model,
             sensor_errors,
             orbit_rt,
             sgp4_record,

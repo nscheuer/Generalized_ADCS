@@ -2,6 +2,7 @@
 
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{correct_direction, inverse_submatrix};
+use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeMEKF {
@@ -66,6 +67,44 @@ pub fn predict(
     }
     let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
     Ok((q_next, w, sym6(result)))
+}
+
+/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+///
+/// The mean follows normalized RK4 of the estimator dynamics; `Phi` and `Qd`
+/// come from Van Loan on the left-error Jacobian at the prior mean, plus the
+/// held actuator-noise term.
+pub fn predict_dynamics(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    if dt < 0.0 {
+        return Err("dt must be nonnegative");
+    }
+    let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt);
+    let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
+    Ok((q_next, w_next, sym6(result)))
+}
+
+/// Dynamics prediction when a process model is given, constant rate otherwise.
+pub fn predict_with(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    process: Process,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    match process {
+        Some((model, inputs)) => predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs),
+        None => predict(q, w, p, acceleration_psd, dt),
+    }
 }
 
 pub fn correct(
@@ -160,7 +199,22 @@ pub fn step(
     readings: &[f64],
     config: &SensorConfig,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let (mut q, mut w, mut p) = predict(q, w, p, acceleration_psd, dt)?;
+    step_process(q, w, p, acceleration_psd, dt, readings, config, None)
+}
+
+/// [`step`] with an optional dynamics process model for the prediction.
+#[allow(clippy::too_many_arguments)]
+pub fn step_process(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    process: Process,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    let (mut q, mut w, mut p) = predict_with(q, w, p, acceleration_psd, dt, process)?;
     for i in 0..config.code.len() {
         let kind = config.code[i];
         if !config.enabled[i] || !(0..=5).contains(&kind) {
@@ -397,12 +451,26 @@ pub fn step_diagnostics(
     truth: &[f64],
     nees: bool,
 ) -> Result<[f64; 96], &'static str> {
-    let (mut q, mut w, mut p) = predict(
+    step_diagnostics_process(state, dt, readings, config, truth, nees, None)
+}
+
+/// [`step_diagnostics`] with an optional dynamics process model.
+pub fn step_diagnostics_process(
+    state: &mut AttitudeEstimator,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    process: Process,
+) -> Result<[f64; 96], &'static str> {
+    let (mut q, mut w, mut p) = predict_with(
         state.quaternion,
         state.rate,
         state.covariance,
         state.acceleration_psd,
         dt,
+        process,
     )?;
     let mut out = [f64::NAN; 96];
     for i in 0..config.code.len() {

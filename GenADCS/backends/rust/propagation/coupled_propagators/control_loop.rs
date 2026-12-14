@@ -9,6 +9,7 @@ use adcs_subsystem::state_machine::{
 };
 use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
 
+use super::process_model::ProcessModel;
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
@@ -206,6 +207,9 @@ pub struct ControlLoopContext {
     /// The estimators the run may switch to, at their priors: slot 0 is the
     /// subsystem estimator, the others the ADCS modes' (one slot per object).
     estimator_slots: Vec<Option<EstimateState>>,
+    /// The dynamics process model of each slot's estimator (each estimator
+    /// carries its own); a switch loads a fresh clone of the slot's model.
+    slot_processes: Vec<Option<ProcessModel>>,
     /// The slot of each ADCS mode.
     mode_slot: Vec<usize>,
     /// The slot loaded in the sampler (None before the first switch).
@@ -314,10 +318,19 @@ impl ControlLoopContext {
             estimator_slots: std::iter::once(sampler.estimate.clone())
                 .chain(mode_estimators)
                 .collect(),
+            slot_processes: vec![sampler.process.clone()],
             mode_slot,
             active_slot: None,
             initialized: false,
         }
+    }
+
+    /// Set the dynamics process models of the mode estimators, one per slot
+    /// after the subsystem estimator's (a slot without one predicts at
+    /// constant rate).
+    pub fn with_mode_processes(mut self, mode_processes: Vec<Option<ProcessModel>>) -> Self {
+        self.slot_processes.extend(mode_processes);
+        self
     }
 
     fn sync_hardware(
@@ -601,7 +614,11 @@ impl ControlLoopContext {
                     .unwrap_or(false);
             let first = self.active_slot.is_none();
             if first || self.active_slot != Some(slot) || reset {
-                sampler.switch_estimator(self.estimator_slots[slot].clone(), first || reset)?;
+                sampler.switch_estimator(
+                    self.estimator_slots[slot].clone(),
+                    self.slot_processes.get(slot).cloned().flatten(),
+                    first || reset,
+                )?;
                 self.active_slot = Some(slot);
             }
             self.prev_est_mode = mode;

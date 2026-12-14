@@ -15,7 +15,8 @@ class AttitudeEKF : public AttitudeEstimator {
 public:
   AttitudeEKF(Eigen::Vector4d quaternion, Eigen::Vector3d rate,
               Eigen::MatrixXd covariance, Eigen::Matrix3d acceleration_psd,
-              std::set<std::string> record = {});
+              std::set<std::string> record = {},
+              PropagationOptions options = {});
 
   // Update persistent state and write diagnostics for one sensor tick.
   static std::map<std::string, Eigen::MatrixXd>
@@ -24,9 +25,16 @@ public:
       const Eigen::Matrix3d &acceleration_psd, double dt,
       const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
       const std::vector<Sensor> &sensors,
-      std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row);
+      std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
+      const ProcessModel *model = nullptr, const ProcessInputs *inputs = nullptr);
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt);
+  /// Propagate with the rigid-body process model (v0.2.2 behaviour): central
+  /// difference of the RK4 step and the lifted Van Loan noise.
+  static State predict_dynamics(const State &state,
+                                const Eigen::Matrix3d &acceleration_psd,
+                                double dt, const ProcessModel &model,
+                                const ProcessInputs &inputs);
   static EKFCorrection correct(const State &state,
                                const Eigen::Vector3d &residual,
                                const Eigen::Matrix<double, 3, 7> &h,

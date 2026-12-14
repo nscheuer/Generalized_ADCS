@@ -1,8 +1,11 @@
 #include "simulation_sampling.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.hpp"
+#include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../hardware/ADCS_subsystem/sensors/kernels.hpp"
 #include "../../helpers/math/time/conversions.hpp"
+#include <array>
+#include <tuple>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -211,6 +214,10 @@ SimulationSampler::SimulationSampler(
     for (const auto &[name, width] : output_widths_)
       scratch_[name] = Eigen::MatrixXd::Constant(
           1, width, std::numeric_limits<double>::quiet_NaN());
+    // Every plain filter the run may use needs its disturbance-torque models
+    // (ephemeris, magnetic field): fail here, not at a later switch.
+    for (const auto *e : all)
+      ensure_process_environment(e);
     if (fields.count("expected_reading_missing")) {
       for (const auto &device : devices_) {
         if (device.code == 4 || device.code == 5)
@@ -223,6 +230,61 @@ SimulationSampler::SimulationSampler(
   }
   if (estimator)
     switch_estimator(estimator, true);
+}
+namespace {
+/// The plain filters (EKF, MEKF and the UKF family) predict with a dynamics
+/// model; the augmented filters and the determinations keep their own.
+bool is_plain_filter(const est::AttitudeEstimator *e) {
+  return e != nullptr &&
+         (dynamic_cast<const est::AttitudeMEKF *>(e) ||
+          dynamic_cast<const est::AttitudeEKF *>(e) ||
+          dynamic_cast<const est::AttitudeSequentialUKF *>(e) ||
+          dynamic_cast<const est::AttitudeBatchedUKF *>(e) ||
+          dynamic_cast<const est::AttitudeSequentialSRUKF *>(e));
+}
+} // namespace
+void SimulationSampler::ensure_process_environment(
+    const est::AttitudeEstimator *candidate) {
+  if (!is_plain_filter(candidate) ||
+      candidate->options.propagation != est::Propagation::dynamics)
+    return;
+  const unsigned flags = candidate->options.flags();
+  if ((flags & est::kSrp) && !runtime_.ephemeris) {
+    runtime_.ephemeris = std::make_unique<omni::environment::DE421>();
+  }
+  if ((flags & est::kResidualDipole) && !runtime_.igrf && !runtime_.chaos) {
+    if (runtime_.magnetic_kind == 1) {
+      runtime_.igrf = std::make_unique<omni::environment::IGRF14>();
+    } else if (runtime_.magnetic_kind == 2) {
+      runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(
+          runtime_.magnetic_include_static);
+    } else {
+      throw std::invalid_argument("the residual_dipole disturbance torque "
+                                  "requires a magnetic field model");
+    }
+  }
+}
+void SimulationSampler::load_process_model(
+    const est::AttitudeEstimator *candidate) {
+  // Each estimator carries its own process model: its propagation mode,
+  // inertia, disturbance torques and control noise. A fresh model remembers
+  // no inputs, so the first prediction after a load uses the current inputs
+  // at both ends of the step.
+  process_.reset();
+  if (!is_plain_filter(candidate) ||
+      candidate->options.propagation != est::Propagation::dynamics)
+    return;
+  ensure_process_environment(candidate);
+  const est::PropagationOptions &options = candidate->options;
+  const Eigen::Index n_actuators =
+      runtime_.wheel_axes.rows() + runtime_.mtq_axes.rows();
+  process_.emplace(
+      options.flags(), options.inertia.value_or(runtime_.inertia),
+      runtime_.wheel_axes, runtime_.wheel_inertias, runtime_.mtq_axes,
+      options.control_noise.value_or(Eigen::VectorXd::Zero(n_actuators)),
+      runtime_.normals, runtime_.arms, runtime_.areas,
+      runtime_.drag_coefficients, runtime_.optical_coefficients,
+      runtime_.dipole, runtime_.mu);
 }
 void SimulationSampler::ensure_magnetic_model() {
   if (runtime_.magnetic_kind == 0 || runtime_.igrf || runtime_.chaos ||
@@ -316,6 +378,57 @@ void SimulationSampler::count_missing_expected_readings(
     ++column;
   }
 }
+
+namespace {
+/// Environment of the plain filters' process model at one tick, in the
+/// layout documented in process_model.hpp.
+est::ProcessEnvironment estimator_environment(const Runtime &runtime,
+                                       const Vector &state, double jd,
+                                       unsigned flags) {
+  const Eigen::Vector3d pos = state.segment<3>(7), vel = state.segment<3>(10);
+  est::ProcessEnvironment env = est::ProcessEnvironment::Zero();
+  env.segment<3>(0) = pos;
+  env.segment<3>(3) = vel;
+  if (flags & est::kDrag) {
+    std::array<double, 7> history;
+    history.fill(-1.);
+    env.segment<3>(3) =
+        vel - omni::environment::co_rotating_atmosphere_velocity(pos, jd);
+    env[12] = omni::environment::nrlmsise_density(pos, jd, 150., 150., 4.,
+                                                  true, history);
+  }
+  if (flags & est::kSrp) {
+    const Eigen::Vector3d sun =
+        1000.0 *
+        runtime.ephemeris->position(0, omni::time::utc_jd_to_tdb_jd(jd));
+    env.segment<3>(9) = sun;
+    env[13] = std::get<0>(
+        omni::environment::eclipse_state(pos, sun, runtime.radius, 696340000.));
+  }
+  env.segment<3>(6).setConstant(std::numeric_limits<double>::quiet_NaN());
+  if (runtime.mtq_axes.rows() > 0 || (flags & est::kResidualDipole)) {
+    if (runtime.igrf) {
+      env.segment<3>(6) = runtime.igrf->field_inertial_tesla(pos, jd);
+    } else if (runtime.chaos) {
+      env.segment<3>(6) = runtime.chaos->field_inertial_tesla(pos, jd);
+    }
+  }
+  if (flags & est::kThruster) {
+    Eigen::Vector3d torque = Eigen::Vector3d::Zero();
+    for (Eigen::Index i = 0; i < runtime.thruster_axes.rows(); ++i) {
+      if (runtime.thruster_enabled[static_cast<std::size_t>(i)] &&
+          runtime.thruster_thrust[i] > 0.0) {
+        const Eigen::Vector3d force =
+            runtime.thruster_axes.row(i).transpose() * runtime.thruster_thrust[i];
+        torque += Eigen::Vector3d(runtime.thruster_arms.row(i).transpose())
+                      .cross(force);
+      }
+    }
+    env.segment<3>(14) = torque;
+  }
+  return env;
+}
+} // namespace
 void SimulationSampler::allocate(Eigen::Index rows) {
   for (const auto &[name, values] : scratch_) {
     const auto width = output_widths_.find(name);
@@ -383,6 +496,24 @@ void SimulationSampler::sample(const Vector &state, double time,
     else if (device.code == 5)
       device.reference = -pos;
   }
+  // The commands are those held since the previous control update; the
+  // estimator runs before the controller on a tick.
+  std::optional<est::ProcessInputs> inputs;
+  if (process_) {
+    const Eigen::Index n_w = runtime_.wheel_commands.size(),
+                       n_m = runtime_.dipole_commands.size();
+    Eigen::VectorXd commands(n_w + n_m), momentum = Eigen::VectorXd::Zero(n_w);
+    commands.head(n_w) = runtime_.wheel_commands;
+    commands.tail(n_m) = runtime_.dipole_commands;
+    for (Eigen::Index i = 0; i < n_w && 13 + i < state.size(); ++i) {
+      momentum[i] = state[13 + i];
+    }
+    inputs = process_->advance(
+        estimator_environment(runtime_, state, jd, process_->flags), commands,
+        momentum);
+  }
+  const est::ProcessModel *model = process_ ? &*process_ : nullptr;
+  const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;
   try {
     if (aug_mekf_ || aug_ukf_ || aug_srukf_) {
       Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
@@ -432,24 +563,25 @@ void SimulationSampler::sample(const Vector &state, double time,
     } else if (ekf_)
       est::AttitudeEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                       time - previous_time_, state, readings_,
-                                      devices_, scratch_, 0);
+                                      devices_, scratch_, 0, model,
+                                      process_inputs);
     else if (ukf_)
       est::AttitudeSequentialUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, ukf_->alpha, ukf_->beta,
           ukf_->kappa, ukf_->fine_sensor_underweighting, no_reading_update,
-          sun_lit);
+          sun_lit, model, process_inputs);
     else if (batched_ukf_)
       est::AttitudeBatchedUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, batched_ukf_->alpha,
-          batched_ukf_->beta, batched_ukf_->kappa);
+          batched_ukf_->beta, batched_ukf_->kappa, model, process_inputs);
     else if (srukf_)
       est::AttitudeSequentialSRUKF::update_sample(
           estimate_, estimator_->acceleration_psd, time - previous_time_, state,
           readings_, devices_, scratch_, 0, srukf_->alpha, srukf_->beta,
           srukf_->kappa, srukf_->fine_sensor_underweighting, no_reading_update,
-          sun_lit);
+          sun_lit, model, process_inputs);
     else if (quest_ || triad_ || request_) {
       // One weight per ADCS sensor (validated in switch_estimator); empty
       // weights count as 1.0 for every sensor.
@@ -488,7 +620,8 @@ void SimulationSampler::sample(const Vector &state, double time,
     } else
       est::AttitudeMEKF::update_sample(estimate_, estimator_->acceleration_psd,
                                        time - previous_time_, state, readings_,
-                                       devices_, scratch_, 0);
+                                       devices_, scratch_, 0, model,
+                                       process_inputs);
   } catch (const std::invalid_argument &e) {
     std::cerr << "WARNING: estimator update skipped (" << e.what() << ")\n";
   }
@@ -585,6 +718,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       estimate_.covariance};
   estimator_ = new_estimator;
   if (!estimator_) {
+    process_.reset();
     ekf_ = false;
     ukf_ = nullptr;
     batched_ukf_ = nullptr;
@@ -615,6 +749,7 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       !dynamic_cast<const est::AttitudeMEKF *>(estimator_)) {
     throw std::invalid_argument("unsupported native attitude estimator");
   }
+  load_process_model(estimator_);
   const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
   const est::State prior = estimator_->prepare();
   est::AugmentedState target{prior.quaternion, prior.rate, Eigen::VectorXd(),

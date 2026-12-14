@@ -356,7 +356,7 @@ if(BUILD_TESTING)
             )
         endif()
     endforeach()
-    foreach(component derivatives dynamics vector)
+    foreach(component derivatives dynamics vector matrix_exponential)
         add_executable(cpp_test_math_${component}
             ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/helpers/math/test_${component}.cpp
             helpers/math/${component}.cpp
@@ -1107,6 +1107,8 @@ set(ATTITUDE_ESTIMATOR_DIR hardware/ADCS_subsystem/estimator/attitude_estimator)
 add_library(attitude_estimator_native STATIC
     ${ATTITUDE_ESTIMATOR_DIR}/base.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/censored_measurement.cpp
+    ${ATTITUDE_ESTIMATOR_DIR}/process_model.cpp
+    helpers/math/matrix_exponential.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_mekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_ekf.cpp
     ${ATTITUDE_ESTIMATOR_DIR}/attitude_sequential_ukf.cpp
@@ -1137,7 +1139,7 @@ pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
 target_link_libraries(_attitude_estimator PRIVATE attitude_estimator_native)
 set_target_properties(_attitude_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ATTITUDE_ESTIMATOR_DIR}")
 if(BUILD_TESTING)
-    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation handoff)
+    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation handoff process_model)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)

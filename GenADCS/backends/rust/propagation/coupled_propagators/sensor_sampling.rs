@@ -7,6 +7,9 @@ use super::{
     },
     Runtime,
 };
+use super::process_model::{
+    ProcessModel, Propagation, PropagationOptions, RESIDUAL_DIPOLE, SRP,
+};
 use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
@@ -65,6 +68,173 @@ fn extract_augmented_runtime_state(
         sensor_bias_map,
         nominal_inertia,
     })
+}
+
+/// Read the plain filters' propagation options from an estimator object.
+fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<PropagationOptions> {
+    let propagation: String = e.getattr("propagation")?.extract()?;
+    let inertia_value = e.getattr("inertia")?;
+    let inertia = if inertia_value.is_none() {
+        None
+    } else {
+        let rows: Vec<Vec<f64>> = py
+            .import("numpy")?
+            .call_method1("asarray", (inertia_value, "float64"))?
+            .call_method0("tolist")?
+            .extract()?;
+        if rows.len() != 3 || rows.iter().any(|r| r.len() != 3) {
+            return Err(PyValueError::new_err("inertia must be a 3x3 matrix"));
+        }
+        Some(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
+    };
+    let names: Vec<String> = e.getattr("disturbance_torques")?.extract()?;
+    let noise_value = e.getattr("control_noise")?;
+    let noise = if noise_value.is_none() {
+        None
+    } else {
+        Some(
+            py.import("numpy")?
+                .call_method1("asarray", (noise_value, "float64"))?
+                .call_method1("reshape", (-1,))?
+                .call_method0("tolist")?
+                .extract::<Vec<f64>>()?,
+        )
+    };
+    PropagationOptions::new(&propagation, inertia, names, noise).map_err(PyValueError::new_err)
+}
+
+/// Build the plain filter's process model from the runtime, the options and
+/// the actuators' noise.
+fn build_process_model(
+    r: &Runtime,
+    options: &PropagationOptions,
+    adcs: Option<&PyAny>,
+) -> PyResult<ProcessModel> {
+    let noise = match &options.control_noise {
+        Some(noise) => noise.clone(),
+        None => {
+            let mut noise = Vec::new();
+            match adcs.filter(|a| !a.is_none()) {
+                Some(adcs) => {
+                    for name in ["reaction_wheels", "magnetorquers"] {
+                        for actuator in adcs.getattr(name)?.iter()? {
+                            noise.push(actuator?.getattr("noise")?.extract::<f64>()?);
+                        }
+                    }
+                }
+                None => noise.resize(r.wheel_axes.len() + r.mtq_axes.len(), 0.0),
+            }
+            noise
+        }
+    };
+    ProcessModel::new(
+        options.flags(),
+        options.inertia.unwrap_or(r.inertia),
+        r.wheel_axes.clone(),
+        r.wheel_inertias.clone(),
+        r.mtq_axes.clone(),
+        &noise,
+        r.normals.clone(),
+        r.arms.clone(),
+        r.areas.clone(),
+        r.drag_coefficients.clone(),
+        r.optical_coefficients.clone(),
+        r.dipole,
+        r.mu,
+    )
+    .map_err(PyValueError::new_err)
+}
+
+/// The propagation options of a plain filter (EKF, MEKF and the UKF family);
+/// `None` for the augmented filters and the determinations, which keep their
+/// own model.
+fn plain_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<PropagationOptions>> {
+    Ok(match e.get_type().name()? {
+        "AttitudeMEKF" | "AttitudeEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF"
+        | "AttitudeSequentialSRUKF" => Some(extract_propagation_options(py, e)?),
+        _ => None,
+    })
+}
+
+/// The dynamics process model of one estimator object: its own propagation
+/// mode, inertia, disturbance torques and control noise. `None` predicts at
+/// constant rate.
+pub(super) fn process_model_for(
+    py: Python<'_>,
+    e: &PyAny,
+    r: &Runtime,
+    adcs: Option<&PyAny>,
+) -> PyResult<Option<ProcessModel>> {
+    match plain_options(py, e)? {
+        Some(options) if options.propagation == Propagation::Dynamics => {
+            Ok(Some(build_process_model(r, &options, adcs)?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Load what an estimator's disturbance torques need (the ephemeris for the
+/// Sun, a magnetic field for the residual dipole), or reject the estimator.
+fn load_process_environment(
+    r: &mut Runtime,
+    runtime_py: &PyAny,
+    environment: &PyAny,
+    options: &PropagationOptions,
+) -> PyResult<()> {
+    let flags = options.flags();
+    if flags & SRP != 0 && r.ephemeris.is_none() {
+        if environment.getattr("ephemeris")?.is_none() {
+            return Err(PyValueError::new_err(
+                "the srp disturbance torque requires environment.ephemeris=DE421()",
+            ));
+        }
+        let path: String = runtime_py.getattr("ephemeris_path")?.extract()?;
+        r.ephemeris = Some(
+            ephemeris_native::NativeEphemeris::from_path(std::path::Path::new(&path))
+                .map_err(PyValueError::new_err)?,
+        );
+    }
+    if flags & RESIDUAL_DIPOLE != 0 && r.magnetic.is_none() {
+        r.magnetic = Some(match runtime_py.getattr("magnetic_kind")?.extract::<i32>()? {
+            1 => magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?,
+            2 => magnetic_native::NativeMagneticField::chaos8(
+                runtime_py.getattr("magnetic_include_static")?.extract()?,
+            )
+            .map_err(PyValueError::new_err)?,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "the residual_dipole disturbance torque requires a magnetic field model",
+                ))
+            }
+        });
+    }
+    Ok(())
+}
+
+/// The attitude estimator objects of a run: the subsystem's, then each ADCS
+/// mode's (an object once).
+pub(super) fn run_estimators<'py>(
+    estimator: Option<&'py PyAny>,
+    adcs: Option<&'py PyAny>,
+) -> PyResult<Vec<&'py PyAny>> {
+    let mut all: Vec<&PyAny> = Vec::new();
+    if let Some(e) = estimator.filter(|e| !e.is_none()) {
+        all.push(e);
+    }
+    if let Some(adcs) = adcs.filter(|a| !a.is_none()) {
+        if adcs.hasattr("state_machine")? {
+            let machine = adcs.getattr("state_machine")?;
+            if !machine.is_none() {
+                for mode in machine.getattr("modes")?.iter()? {
+                    let e = mode?.getattr("estimator")?;
+                    if !e.is_none() && !all.iter().any(|known| known.is(e)) {
+                        all.push(e);
+                    }
+                }
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Read one sensor's configuration for the in-loop and post-hoc samplers.
@@ -408,6 +578,7 @@ pub(super) fn build_sampler_and_runtime(
     estimator: Option<&PyAny>,
     nees: bool,
     force_ephemeris: bool,
+    adcs: Option<&PyAny>,
 ) -> PyResult<(SimulationSampler, Runtime)> {
     let mut counts = [0; 8];
     let mut specs = Vec::new();
@@ -475,7 +646,22 @@ pub(super) fn build_sampler_and_runtime(
             ));
         }
     }
-    let mut sampler = SimulationSampler::new(specs, counts, estimate, epoch, seed, nees);
+    // Every plain filter the run may use (the subsystem's and each mode's)
+    // needs its disturbance-torque models loaded now; the subsystem
+    // estimator's own model starts the run.
+    for e in run_estimators(estimator, adcs)? {
+        if let Some(options) = plain_options(py, e)? {
+            if options.propagation == Propagation::Dynamics {
+                load_process_environment(&mut r, runtime_py, environment, &options)?;
+            }
+        }
+    }
+    let process = match estimator.filter(|e| !e.is_none()) {
+        Some(e) => process_model_for(py, e, &r, adcs)?,
+        None => None,
+    };
+    let mut sampler =
+        SimulationSampler::with_process(specs, counts, estimate, process, epoch, seed, nees);
     sampler.star_gates = star_gates;
     Ok((sampler, r))
 }
