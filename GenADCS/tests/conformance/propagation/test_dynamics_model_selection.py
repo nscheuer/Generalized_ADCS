@@ -59,7 +59,7 @@ from GenADCS.backends.python.dynamics import (
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
 from GenADCS.backends.python.hardware.satellite_geometry import SatellitePanel
-from GenADCS.backends.shared.simulationresult.record import record_samples
+from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("rk4", "dop853", "split")
@@ -265,7 +265,6 @@ MISSING = {
     "eclipse_state": "Sun diagnostics require an ephemeris",
     "atmospheric_density": "atmospheric diagnostics require an atmosphere",
     "relative_atmospheric_velocity": "atmospheric diagnostics require an atmosphere",
-    "estimated_attitude": "estimated_attitude requires an estimator",
     "kalman_gain": "kalman_gain requires an estimator",
     "expected_reading_missing": "expected_reading_missing requires an estimator",
     "estimated_position": "estimated_position requires an estimator",
@@ -290,6 +289,18 @@ def test_unavailable_field_raises_before_integrating(backend: str, kind: str, fi
         _run(backend, DynamicsConfig(), kind, environment=Environment(), tf=LONG_TF_S,
              resultsformat=resultsformat)
     assert time.perf_counter() - start < FAIL_FAST_S
+
+
+def test_core_estimate_fields_without_an_estimator_are_accepted() -> None:
+    """They record NaN, so only the other estimate diagnostics need an estimator on their own."""
+    satellite = Satellite(GEOMETRY)
+    check_requested_fields(ResultsFormat(estimated_attitude=True, kalman_gain=True), satellite, Environment(),
+                           DynamicsConfig())
+    with pytest.raises(ValueError, match="kalman_gain requires an estimator"):
+        check_requested_fields(ResultsFormat(kalman_gain=True), satellite, Environment(), DynamicsConfig())
+    with pytest.raises(ValueError, match="estimated_inertia requires an augmented estimator"):
+        check_requested_fields(ResultsFormat(estimated_attitude=True, estimated_inertia=True), satellite,
+                               Environment(), DynamicsConfig())
 
 
 @pytest.mark.parametrize("field", ("estimated_inertia", "estimated_residual_dipole", "estimated_external_torque",
