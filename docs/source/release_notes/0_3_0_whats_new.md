@@ -58,7 +58,7 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 - **Forward-motion compensation.** `CoordinateFMCGoal` is real forward-motion compensation. It was a fixed tilt of arccos(1/`fmc_level`). `fmc_level` is any finite number of at least 1 (#359).
 - **Drag.** `dynamics.forces` takes at most one drag force model and `dynamics.torques` at most one drag torque model. A second one raises `ValueError`; an earlier 3.0 build ignored it (#331). A Sentman force and torque pair share their parameters.
 - **SGP4.** SGP4 and SDP4 run on all three backends on the split solver. Orbit forces raise `ValueError` with it instead of being ignored, and an SGP4 error code (for example a decayed satellite) raises instead of returning NaN, which differs from 0.2.2 (#334).
-- **Desaturation targets.** A target above a wheel's `max_momentum` raises `ValueError` at setup. 0.2.2 projected it with a warning (#343).
+- **Desaturation targets.** 3.0 checks each wheel's target at setup and raises `ValueError` if its absolute value exceeds `max_momentum` (#343). In 0.2.2, `MTQ_w_RW` already rejected a positive target component above the corresponding wheel limit. The `MTQ_w_RW_LP` warning concerned direction. If a body-frame target lay outside the span of the wheel axes, the controller projected it onto that span.
 
 ### Estimation (3.0 series)
 
