@@ -2,14 +2,13 @@
 
 ``ADCSMode(sensors={...}, actuators={...})`` and an OBC ``Mode(bindings={"sensors":
 {...}, "actuators": {...}})`` name the devices to switch with an index, a device
-instance, a class, a class name, a group name, ``"all"``/``"*"`` or a
+instance, a class, a class name, a device name, a group name, ``"all"``/``"*"`` or a
 ``("reaction_wheel", i)`` tuple. Each key kind is run alone, on a scenario in
 which the named device visibly acts, and the expectation is derived from the
-mask and not from another backend: a switched-off magnetometer leaves B-dot with
-no field to read, so the dipole is exactly zero; a switched-off wheel or
-magnetorquer commands exactly zero while the others act. A key kind a backend
-does not accept (it raises) or does not honour is an xfail with the measured
-behaviour.
+mask. Disabled sensors report NaN and active sensors report finite readings.
+A switched-off magnetometer leaves B-dot with no field to read, so the dipole
+is exactly zero. A switched-off wheel or magnetorquer commands exactly zero.
+Known differences are strict xfails limited to the observed failure.
 """
 
 from __future__ import annotations
@@ -20,7 +19,13 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
-from GenADCS import ADCSSubsystem, Magnetorquer, ReactionWheel, Satellite, SatelliteGeometry
+from GenADCS import (
+    ADCSSubsystem,
+    Magnetorquer,
+    ReactionWheel,
+    Satellite,
+    SatelliteGeometry,
+)
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
@@ -35,9 +40,22 @@ from GenADCS.backends.python.hardware import (
     Passthrough,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NoGoal, QuaternionGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Gyroscope,
+    Magnetometer,
+)
 
-from ._harness import IDENTITY, NATIVE, Case, environment, fmt, initial_state, make_solver, no_disturbances, run_case
+from ._harness import (
+    IDENTITY,
+    NATIVE,
+    Case,
+    environment,
+    fmt,
+    initial_state,
+    make_solver,
+    no_disturbances,
+    run_case,
+)
 
 INERTIA = np.diag((0.08, 0.06, 0.03))
 DT, TF = 0.5, 6.0
@@ -52,8 +70,14 @@ class _Devices:
         self.mtqs = [Magnetorquer((0.0, 0.0, 0.0), tuple(a), 0.3) for a in np.eye(3)]
 
 
-def _build(mode_kwargs: dict, controller, goal, placement: str, wheels: bool) -> Case:
+def _build(
+    mode_kwargs: dict, controller, goal, placement: str, wheels: bool, *, named_pair: bool = False
+) -> Case:
     dev = _Devices()
+    sensors = [dev.mag, dev.gyro]
+    if named_pair:
+        dev.gyro.name = "A"
+        sensors.append(Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, 1e-30 * np.eye(3), np.zeros(3)))
     kwargs = {k: v(dev) for k, v in mode_kwargs.items()}
     if placement == "mode":
         modes = [ADCSMode("m", goal=goal, controller=controller, **kwargs)]
@@ -64,7 +88,7 @@ def _build(mode_kwargs: dict, controller, goal, placement: str, wheels: bool) ->
             initial="op", modes=[Mode("op", bindings={"adcs": "m", **kwargs})]
         ))
     adcs = ADCSSubsystem(
-        reaction_wheels=dev.wheels if wheels else [], magnetorquers=dev.mtqs, sensors=[dev.mag, dev.gyro], N=1,
+        reaction_wheels=dev.wheels if wheels else [], magnetorquers=dev.mtqs, sensors=sensors, N=1,
         state_machine=ADCSStateMachine(initial="m", modes=modes),
     )
     return Case(
@@ -73,7 +97,10 @@ def _build(mode_kwargs: dict, controller, goal, placement: str, wheels: bool) ->
         initial_state(rates=(0.05, -0.04, 0.03), wheel_count=3 if wheels else 0,
                       wheel_momentum=(0.004, -0.003, 0.002)),
         make_solver("rk4", DT, TF),
-        fmt(N=1, commanded_magnetic_dipole=True, commanded_wheel_torque=True, satellite_rate=True),
+        fmt(
+            N=1, commanded_magnetic_dipole=True, commanded_wheel_torque=True, satellite_rate=True,
+            magnetometer_reading=True, gyroscope_reading=True,
+        ),
     )
 
 
@@ -103,31 +130,32 @@ def _sensor_run(key: str, placement: str, backend: str) -> dict[str, np.ndarray]
     )
 
 
-# Measured: Python accepts every key kind; C++ and Rust accept only the string
-# keys (class names, group names, "all", "*"). A key of another kind makes C++
-# raise TypeError ("... cannot be converted to 'PyString'") and Rust raise
-# ValueError ("unknown sensor/actuator/hardware reference"). The only non-string
-# key C++ takes is the ("reaction_wheel", i) tuple in an OBC binding.
-_REASON = {
-    "C": "C++ accepts only string device keys here and raises TypeError for this key kind; Python accepts it",
-    "Rust": "Rust accepts only string device keys here and raises ValueError (unknown reference) for this key kind; "
-    "Python accepts it",
-}
-SENSOR_XFAIL: dict[tuple[str, str, str], str] = {
-    (key, placement, backend): _REASON[backend]
+# C++ reports unknown references, except for OBC actuator tuples. Rust
+# rejects non-string keys when converting the dictionary keys to strings.
+def _rejected_key(backend: str, placement: str, kind: str):
+    if backend == "C":
+        reference = "hardware" if placement == "obc" else kind
+        error = pytest.RaisesExc(ValueError, match=rf"^unknown {reference} reference in state machine:")
+    else:
+        error = pytest.RaisesExc(TypeError, match="cannot be converted to 'PyString'")
+    return pytest.mark.xfail(strict=True, raises=error, reason=f"{backend} rejects this {kind} key")
+
+
+SENSOR_XFAIL = {
+    (key, placement, backend): _rejected_key(backend, placement, "sensor")
     for key in ("index-0", "index-1", "instance-mag", "instance-gyro", "class-Magnetometer", "class-Gyroscope")
     for placement in PLACEMENTS
     for backend in NATIVE
 }
-ACTUATOR_XFAIL: dict[tuple[str, str, str], str] = {
+ACTUATOR_XFAIL = {
     **{
-        (key, placement, backend): _REASON[backend]
+        (key, placement, backend): _rejected_key(backend, placement, "actuator")
         for key in ("class-ReactionWheel", "class-Magnetorquer")
         for placement in PLACEMENTS
         for backend in NATIVE
     },
     **{
-        (key, placement, backend): _REASON[backend]
+        (key, placement, backend): _rejected_key(backend, placement, "actuator")
         for key in ("tuple-rw", "tuple-rw1", "tuple-mtq", "tuple-mtq2")
         for placement, backend in (("mode", "C"), ("mode", "Rust"), ("obc", "Rust"))
     },
@@ -139,20 +167,64 @@ def _params(keys, xfails) -> list:
     for key in keys:
         for placement in PLACEMENTS:
             for backend in ("Python", *NATIVE):
-                reason = xfails.get((key, placement, backend))
-                marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
+                mark = xfails.get((key, placement, backend))
+                marks = [mark] if mark else []
                 out.append(pytest.param(key, placement, backend, marks=marks, id=f"{key}-{placement}-{backend}"))
     return out
+
+
+def _check_reading(values: np.ndarray, disabled: bool) -> None:
+    assert values.shape == (int(TF / DT) + 1, 3)
+    if disabled:
+        assert np.isnan(values).all()
+    else:
+        assert np.isfinite(values).all()
 
 
 @pytest.mark.parametrize(("key", "placement", "backend"), _params(SENSOR_KEYS, SENSOR_XFAIL))
 def test_sensor_mask_key_kind(key: str, placement: str, backend: str) -> None:
     run = _sensor_run(key, placement, backend)
+    off = SENSOR_KEYS[key][1]
+    _check_reading(run["gyroscope_reading"], "gyro" in off)
+    _check_reading(run["magnetometer_reading"], "mag" in off)
     dipole = run["commanded_magnetic_dipole"]
-    if "mag" in SENSOR_KEYS[key][1]:
-        np.testing.assert_array_equal(dipole, 0.0)  # B-dot has no field to read
+    if "mag" in off:
+        np.testing.assert_array_equal(dipole, 0.0)
     else:
-        assert np.max(np.abs(dipole)) > 1e-2  # only the gyro went off: B-dot is unaffected
+        assert np.max(np.abs(dipole)) > 1e-2
+
+
+NAMED_XFAIL = {
+    **{("A", placement, "C"): _rejected_key("C", placement, "sensor") for placement in PLACEMENTS},
+    **{
+        ("Gyroscope", placement, "Rust"): pytest.mark.xfail(
+            strict=True,
+            raises=pytest.RaisesExc(AssertionError, match="^named gyro stayed active"),
+            reason="Rust checks only the assigned name on a named gyro",
+        )
+        for placement in PLACEMENTS
+    },
+}
+
+
+@pytest.mark.parametrize(("key", "placement", "backend"), _params(("A", "Gyroscope", "sensors"), NAMED_XFAIL))
+def test_named_gyroscope_mask(key: str, placement: str, backend: str) -> None:
+    """A selects the first gyro, Gyroscope selects both, sensors also selects the magnetometer."""
+    run = run_case(
+        f"mask-named-{key}-{placement}",
+        lambda: _build(
+            {"sensors": lambda d: {key: False}}, BDot(gain=3e4), NoGoal(), placement,
+            wheels=False, named_pair=True,
+        ),
+        backend,
+    )
+    named, other = np.split(run["gyroscope_reading"], 2, axis=1)
+    _check_reading(other, key != "A")
+    _check_reading(run["magnetometer_reading"], key == "sensors")
+    assert named.shape == (int(TF / DT) + 1, 3)
+    if np.isfinite(named).all():
+        raise AssertionError("named gyro stayed active")
+    assert np.isnan(named).all()
 
 
 # ---------------------------------------------------------------- actuators

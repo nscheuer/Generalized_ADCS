@@ -20,7 +20,13 @@ import math
 import numpy as np
 import pytest
 
-from GenADCS import ADCSSubsystem, Magnetorquer, ReactionWheel, Satellite, SatelliteGeometry
+from GenADCS import (
+    ADCSSubsystem,
+    Magnetorquer,
+    ReactionWheel,
+    Satellite,
+    SatelliteGeometry,
+)
 from GenADCS.backends.python.hardware import (
     AttitudeController,
     L2Allocator,
@@ -32,7 +38,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     AttitudeEKF,
     AttitudeMEKF,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal, QuaternionGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    NadirGoal,
+    QuaternionGoal,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
     CoarseSunSensor,

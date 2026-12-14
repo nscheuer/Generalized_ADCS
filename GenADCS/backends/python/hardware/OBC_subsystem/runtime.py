@@ -1315,6 +1315,20 @@ def _eval_entry_conditions(
         )
 
 
+@njit(cache=True, nogil=True, inline="always")
+def _merge_adcs_command(
+    pending_mode: int, pending_goal: int, mode: int, goal: int
+) -> tuple[int, int]:
+    """A new mode replaces the whole command, including any earlier goal.
+
+    A goal alone overrides the goal without dropping a pending mode. This
+    applies both within an OBC tick and between successive ADCS ticks.
+    """
+    if mode >= 0:
+        return mode, goal
+    return pending_mode, goal if goal >= 0 else pending_goal
+
+
 @njit(cache=True, nogil=True)
 def _step_obc_core(
     y: np.ndarray,
@@ -1423,10 +1437,7 @@ def _step_obc_core(
                     state, cm, cg = _enter_state(target, elapsed_s, obc, work, override)
                     entered_state = state
                     fired_tc_idx = k
-                    if cm >= 0:
-                        cmd_mode = cm
-                    if cg >= 0:
-                        cmd_goal = cg
+                    cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                     break
 
         # Timed transitions (After, Completion, Mode.duration), one clock each.
@@ -1475,10 +1486,7 @@ def _step_obc_core(
                     work[after_base + best] = elapsed_s
                     _refresh_next_timed(state, obc, work)
                 entered_state = state
-                if cm >= 0:
-                    cmd_mode = cm
-                if cg >= 0:
-                    cmd_goal = cg
+                cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
 
     # 3. Active-state orbital/nadir swath (InFOV) check with spatial skip timer.
     fov_start = obc.fov_trans_start[state]
@@ -1522,10 +1530,7 @@ def _step_obc_core(
                     fov_target, elapsed_s, obc, work, obc.fov_goal[k]
                 )
                 entered_state = state
-                if cm >= 0:
-                    cmd_mode = cm
-                if cg >= 0:
-                    cmd_goal = cg
+                cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                 _eval_entry_conditions(
                     state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
                     in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,
@@ -1571,10 +1576,7 @@ def _step_obc_core(
                     state, elapsed_s, obc, work,
                 )
                 entered_state = state
-                if cm >= 0:
-                    cmd_mode = cm
-                if cg >= 0:
-                    cmd_goal = cg
+                cmd_mode, cmd_goal = _merge_adcs_command(cmd_mode, cmd_goal, cm, cg)
                 _eval_entry_conditions(
                     state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
                     in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid,

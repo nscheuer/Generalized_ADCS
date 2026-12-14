@@ -43,9 +43,18 @@ from GenADCS.backends.python.hardware import (
     QuaternionPD,
     Wisniewski,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import LPAllocator, QPAllocator
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal, VectorGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
+    LPAllocator,
+    QPAllocator,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    QuaternionGoal,
+    VectorGoal,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Gyroscope,
+    Magnetometer,
+)
 
 from ._harness import (
     COMMAND_ATOL,
@@ -209,9 +218,12 @@ def _attitude_case(feedback: str, allocator: str, desat: str, solver: str, place
     )
     goal = QuaternionGoal(tuple(GOAL_Q))
     wheels = _pyramid()
-    kwargs = dict(
-        reaction_wheels=wheels, magnetorquers=_magnetorquers(0.5), sensors=_sensors(), N=EVERY
-    )
+    kwargs = {
+        "reaction_wheels": wheels,
+        "magnetorquers": _magnetorquers(0.5),
+        "sensors": _sensors(),
+        "N": EVERY,
+    }
     if placement == "mode":
         adcs = ADCSSubsystem(
             state_machine=ADCSStateMachine(

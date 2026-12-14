@@ -468,15 +468,8 @@ def test_later_tick_covariance_condition_uses_the_full_augmented_covariance(
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_two_transition_chain_takes_one_step_per_tick_from_t0(
-    backend: str, path: str, request: pytest.FixtureRequest
+    backend: str, path: str
 ) -> None:
-    if backend == "Python" and path == "coupled_dop853":
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=False,
-                reason="fixed by #382 (second state-machine step in the Python DOP853 loop)",
-            )
-        )
     adcs = ADCSSubsystem(
         sensors=_sensors(),
         N=1,

@@ -18,25 +18,38 @@ import math
 import numpy as np
 import pytest
 
-from GenADCS import ADCSSubsystem, Magnetorquer, ReactionWheel, Satellite, SatelliteGeometry
+from GenADCS import (
+    ADCSSubsystem,
+    Magnetorquer,
+    ReactionWheel,
+    Satellite,
+    SatelliteGeometry,
+)
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
     After,
     AttitudeController,
     BDot,
+    HoganSchaubManagement,
     L2Allocator,
     Mode,
     MRPFeedbackLinearized,
+    NoDesaturation,
     OBCStateMachine,
     OBCSubsystem,
     Passthrough,
-    HoganSchaubManagement,
-    NoDesaturation,
     Transition,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import NadirGoal, NoGoal, QuaternionGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    NadirGoal,
+    NoGoal,
+    QuaternionGoal,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Gyroscope,
+    Magnetometer,
+)
 
 from ._harness import (
     COMMAND_ATOL,
@@ -111,7 +124,7 @@ def _modes(masks: bool) -> list[ADCSMode]:
 
     goal = QuaternionGoal(tuple(GOAL_Q))
     return [
-        ADCSMode("detumble", controller=BDot(gain=3e4), sensors=on(**{"all": True}),
+        ADCSMode("detumble", controller=BDot(gain=3e4), sensors=on(all=True),
                  actuators=on(reaction_wheels=False, magnetorquers=True)),
         ADCSMode("rw_only", goal=goal, controller=_pointing(), actuators=on(magnetorquers=False, reaction_wheels=True)),
         ADCSMode("rw_mtq", goal=goal, controller=_hogan_pointing(), actuators=on(actuators=True)),

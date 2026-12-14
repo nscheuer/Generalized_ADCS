@@ -1698,6 +1698,18 @@ fn eval_entry_conditions(
     }
 }
 
+/// Merge commands both within an OBC tick and between ADCS ticks.
+/// A mode replaces the whole command. A goal alone keeps the queued mode.
+pub fn merge_adcs_command(pending_mode: i64, pending_goal: i64, mode: i64, goal: i64) -> (i64, i64) {
+    if mode >= 0 {
+        (mode, goal)
+    } else if goal >= 0 {
+        (pending_mode, goal)
+    } else {
+        (pending_mode, pending_goal)
+    }
+}
+
 pub fn step_obc_core(
     y: &[f64],
     elapsed_s: f64,
@@ -1818,12 +1830,7 @@ pub fn step_obc_core(
                     state = st;
                     entered_state = st as i64;
                     fired_tc_idx = k as i64;
-                    if cm >= 0 {
-                        cmd_mode = cm;
-                    }
-                    if cg >= 0 {
-                        cmd_goal = cg;
-                    }
+                    (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                     break;
                 }
             }
@@ -1876,12 +1883,7 @@ pub fn step_obc_core(
                     refresh_next_timed(state, obc, work);
                 }
                 entered_state = st as i64;
-                if cm >= 0 {
-                    cmd_mode = cm;
-                }
-                if cg >= 0 {
-                    cmd_goal = cg;
-                }
+                (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
             }
         }
     }
@@ -1928,12 +1930,7 @@ pub fn step_obc_core(
                 let (st, cm, cg) = enter_state(fov_target, elapsed_s, obc, work, obc.fov_goal[k]);
                 state = st;
                 entered_state = st as i64;
-                if cm >= 0 {
-                    cmd_mode = cm;
-                }
-                if cg >= 0 {
-                    cmd_goal = cg;
-                }
+                (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                 eval_entry_conditions(
                     state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace, in_eclipse,
                     rate_err, sun_pos, est_valid,
@@ -1995,12 +1992,7 @@ pub fn step_obc_core(
                             work,
                         );
                         entered_state = st as i64;
-                        if cm >= 0 {
-                            cmd_mode = cm;
-                        }
-                        if cg >= 0 {
-                            cmd_goal = cg;
-                        }
+                        (cmd_mode, cmd_goal) = merge_adcs_command(cmd_mode, cmd_goal, cm, cg);
                         eval_entry_conditions(
                             state, y, elapsed_s, epoch_jd, obc, work, ace_rad, cov_trace,
                             in_eclipse, rate_err, sun_pos, est_valid,

@@ -179,8 +179,11 @@ def test_estimator_valid_is_true_at_t0(backend: str) -> None:
     assert np.all(mode == 1)
 
 
-def _run_rate_err(backend: str, steps: int) -> np.ndarray:
+def _run_rate_err(backend: str, steps: int) -> tuple[np.ndarray, np.ndarray]:
     """OBC mode of a wheel-controlled spin-up against a rate goal."""
+    # The 10 s orbit-test step spans 5 rad at the target rate and drives
+    # the closed loop unstable. Resolve the spin and sample the crossing.
+    dt = 0.5
     wheel = ReactionWheel(
         position=(0.0, 0.0, 0.0),
         orientation=(0.0, 0.0, 1.0),
@@ -236,11 +239,14 @@ def _run_rate_err(backend: str, steps: int) -> np.ndarray:
         environment,
         DynamicsConfig(forces=[], torques=[]),
         state,
-        CoupledSolver(CoupledRK4Propagator(dt=DT), tf=steps * DT),
+        CoupledSolver(CoupledRK4Propagator(dt=dt), tf=steps * dt),
         backend=backend,
-        resultsformat=ResultsFormat(N=1, obc_mode=True),
+        resultsformat=ResultsFormat(N=1, obc_mode=True, satellite_rate=True, satellite_attitude=True),
     )
-    return result.satellites["sat_000"].fields["obc_mode"][:, 0]
+    sat = result.satellites["sat_000"]
+    assert np.isfinite(sat.satellite_attitude).all()
+    assert np.isfinite(sat.satellite_rate).all()
+    return sat.fields["obc_mode"][:, 0], sat.satellite_rate
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -248,7 +254,9 @@ def test_rate_error_condition_fires_after_spin_up(backend: str) -> None:
     # The rate goal asks for 0.5 rad/s about Z while the body is coasting at
     # rest, so rate_err starts at 0.5 and the wheel controller spins the body
     # up; once the true rate is within 0.1 rad/s of the goal the OBC switches.
-    mode = _run_rate_err(backend, steps=160)
+    mode, rate = _run_rate_err(backend, steps=160)
+    error = np.linalg.norm(rate - np.array([0.0, 0.0, 0.5]), axis=1)
+    np.testing.assert_array_equal(mode, np.logical_or.accumulate(error < 0.1))
     assert mode[0] == 0, "rate error starts at 0.5 rad/s, above the 0.1 threshold"
     assert np.any(mode == 1), "spin-up never brought the rate error below threshold"
     assert mode[-1] == 1, "rate error must stay converged after the switch"

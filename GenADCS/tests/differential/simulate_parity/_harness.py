@@ -13,12 +13,16 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from importlib.machinery import EXTENSION_SUFFIXES
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+import GenADCS.backends
 from GenADCS import (
+    IGRF14,
     AttitudeSolver,
     AttitudeState,
     CoupledDOP853Propagator,
@@ -27,14 +31,11 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
-    Satellite,
-    SatelliteGeometry,
     Solver,
     State,
     simulate,
@@ -72,40 +73,21 @@ class Case:
     seed: int = 7
 
 
-_ERRORS: dict[str, str | None] = {}
-_RUNS: dict[tuple[str, str], Any] = {}
-
-
-def backend_error(backend: str) -> str | None:
-    """None when ``backend`` runs a trivial simulation, otherwise why not."""
-    if backend not in _ERRORS:
-        try:
-            geom = SatelliteGeometry(mass=1.0, inertia=np.eye(3) * 0.01)
-            env = Environment(planetary_body=Earth())
-            speed = float(np.sqrt(env.planetary_body.gravitational_parameter / RADIUS_M))
-            simulate(
-                Satellite(geom),
-                env,
-                DynamicsConfig(forces=[], torques=[]),
-                State(
-                    AttitudeState(IDENTITY, (0.0, 0.0, 0.0)),
-                    OrbitalState.from_cartesian((RADIUS_M, 0.0, 0.0), (0.0, speed, 0.0), EPOCH_JD),
-                ),
-                CoupledSolver(CoupledRK4Propagator(1.0), tf=1.0, progress=False),
-                backend=backend,
-                resultsformat=ResultsFormat(satellite_rate=True),
-            )
-            _ERRORS[backend] = None
-        except Exception as exc:  # noqa: BLE001 - an unbuilt extension raises ImportError or similar
-            _ERRORS[backend] = f"{type(exc).__name__}: {exc}"
-    return _ERRORS[backend]
+_RUNS: dict[tuple[str, str], dict[str, np.ndarray]] = {}
+_NATIVE_DIRS = {"C": "cpp", "Rust": "rust"}
 
 
 def require_backend(backend: str) -> None:
-    error = backend_error(backend)
-    if error is None:
+    """Skip only an absent local extension. Import and simulation errors must surface."""
+    if backend == "Python":
         return
-    message = f"{backend} backend is unavailable ({error}); build it first"
+    # Importing a native package runs its initializers, which can fail on an
+    # unbuilt checkout. Check for the extension before the first simulate().
+    root = Path(GenADCS.backends.__file__).parent / _NATIVE_DIRS[backend]
+    folder = root / "propagation" / "coupled_propagators"
+    if any((folder / f"_coupled{suffix}").is_file() for suffix in EXTENSION_SUFFIXES):
+        return
+    message = f"{backend} backend is missing its _coupled extension in {folder}"
     if os.environ.get("GENADCS_REQUIRE_ALL_BACKENDS") == "1":
         pytest.fail(message)
     pytest.skip(message)

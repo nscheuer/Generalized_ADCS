@@ -24,13 +24,13 @@ import numpy as np
 import pytest
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
     OrbitalState,
     ReactionWheel,
@@ -62,9 +62,18 @@ from GenADCS.backends.python.hardware import (
     Transition,
     WheelAbove,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator import AttitudeMEKF
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import CoordinateGoal, NoGoal, SunGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator import (
+    AttitudeMEKF,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
+    CoordinateGoal,
+    NoGoal,
+    SunGoal,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Gyroscope,
+    Magnetometer,
+)
 
 from ._harness import (
     IDENTITY,

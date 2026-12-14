@@ -435,8 +435,10 @@ def step_adcs_sm(
     mode = work[0]
     goal = work[1]
 
-    # 1. Apply OBC-commanded mode/goal if provided.
-    if cmd_mode >= 0 and cmd_mode != mode:
+    # 1. Apply OBC-commanded mode/goal if provided. A command is sent when an
+    # OBC mode is entered, so it also drops an override goal when it names the
+    # mode the ADCS is already in; the OBC's own goal binding comes after.
+    if cmd_mode >= 0:
         mode = cmd_mode
         goal = adcs_sm.mode_default_goal[mode]
     if cmd_goal >= 0:
