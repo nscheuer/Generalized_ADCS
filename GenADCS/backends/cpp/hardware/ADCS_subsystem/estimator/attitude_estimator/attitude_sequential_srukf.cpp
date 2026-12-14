@@ -2,6 +2,7 @@
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
+#include "reset_jacobian.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -50,12 +51,6 @@ inline Q quat(const Eigen::Vector4d &v) {
 inline Eigen::Vector4d vec(Q q) {
   q.normalize();
   return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return s;
 }
 
 inline Q expmap(const Eigen::Vector3d &v) {
@@ -452,7 +447,7 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   }
 
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   const Matrix6 s_next =
       qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
 
@@ -669,7 +664,7 @@ void correct_non_detection(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
       cholupdate<kDim>(s_mat, std::sqrt(std::abs(terms.spread)) * p_xz,
                        terms.spread > 0.0 ? 1.0 : -1.0);
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   s_mat = qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
   q = (expmap(delta.head<3>()) * q).normalized();
   w += delta.tail<3>();

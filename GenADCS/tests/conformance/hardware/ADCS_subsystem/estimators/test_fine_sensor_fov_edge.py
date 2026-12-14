@@ -80,6 +80,15 @@ def _mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     )
 
 
+def _left_jacobian(d: np.ndarray) -> np.ndarray:
+    """Left Jacobian of SO(3): I + (1 - cos t)/t^2 [d x] + (t - sin t)/t^3 [d x]^2."""
+    t = float(np.linalg.norm(d))
+    k = np.array([[0.0, -d[2], d[1]], [d[2], 0.0, -d[0]], [-d[1], d[0], 0.0]])
+    if t < 1e-8:
+        return np.eye(3) + 0.5 * k
+    return np.eye(3) + (1.0 - np.cos(t)) / t**2 * k + (t - np.sin(t)) / t**3 * k @ k
+
+
 def _wrap(x: np.ndarray) -> np.ndarray:
     return (x + np.pi) % (2.0 * np.pi) - np.pi
 
@@ -103,8 +112,8 @@ def reference_update(
 
     Error state ``[rotation vector, rate]`` with ``q_true = Exp(d) q``; sigma
     points ``+-sqrt(6) L_i`` from ``P = L L^T``; weights ``w_m = [0, 1/12...]``
-    and ``w_c = [2, 1/12...]``; ``K = P_xz P_zz^-1``; first-order reset
-    ``I + [d x] / 2`` of the attitude block after each sensor.
+    and ``w_c = [2, 1/12...]``; ``K = P_xz P_zz^-1``; exact reset
+    ``J_l(d)`` (left Jacobian of SO(3)) of the attitude block after each sensor.
     """
     n = 6
     w_m = np.full(2 * n + 1, 1.0 / (2 * n))
@@ -140,7 +149,7 @@ def reference_update(
         q = q / np.linalg.norm(q)
         w = w + delta[3:]
         reset = np.eye(n)
-        reset[:3, :3] += 0.5 * _cross_matrix(delta[:3])
+        reset[:3, :3] = _left_jacobian(delta[:3])
         p = reset @ (p - gain @ p_zz @ gain.T) @ reset.T
         p = 0.5 * (p + p.T)
     return q, w, p
