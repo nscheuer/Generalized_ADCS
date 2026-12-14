@@ -226,9 +226,11 @@ def _environment_conditions(
     field = position
     # Numba resolves this at compile time. The compact RK4 tuple omits all
     # three sets of environment tables together when no stage consumes them.
-    if not hasattr(p, "atmosphere_kind"):
-        return density, relative_velocity, sun, moon, illumination, field
     need_air, need_illumination, need_moon, need_field = environment_requirements(p)
+    if not hasattr(p, "atmosphere_kind"):
+        if need_air or need_illumination or need_moon or need_field:
+            raise ValueError("RK4 stage is missing required environment tables")
+        return density, relative_velocity, sun, moon, illumination, field
     if need_air:
         if p.atmosphere_kind == ATMOSPHERE_SMAD:
             density = smad_density(
