@@ -155,12 +155,14 @@ def _init_uncoupled_step0(
     active_adcs_goal = int(adcs_work[1])
     pending_cmd_mode = -1
     pending_cmd_goal = -1
-    entered_obc_0 = -1
-    fired_tc_0 = -1
     if obc_every > 0:
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
         pending_cmd_goal = obc_runtime.state_adcs_goal[init_state]
+        # A transition at t=0 overrides only the settings it specifies.
+        apply_hw_mask(obc_runtime.state_sensor_mask[init_state], sensor_config[8])
+        apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
+        apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
         # The t=0 conditions see the goal the ADCS tracks once it takes the
         # OBC's initial command (a dry run of the ADCS state machine); the ADCS
         # itself steps after the OBC, as on every tick.
@@ -184,8 +186,6 @@ def _init_uncoupled_step0(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
             init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
         )
-        if entered_obc_0 < 0:
-            entered_obc_0 = init_state
         # The OBC's masks go on before the ADCS state machine steps, so the
         # ADCS mode masks applied below take precedence (as in C++ and Rust).
         if entered_obc_0 >= 0:

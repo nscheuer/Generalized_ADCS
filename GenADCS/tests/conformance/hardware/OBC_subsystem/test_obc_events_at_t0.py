@@ -248,6 +248,41 @@ def test_timeline_telecommand_at_t0_binds_the_adcs_mode_and_masks_at_t0(
     assert np.all(np.isnan(field))
 
 
+@pytest.mark.parametrize("reenable", [False, True])
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_t0_transition_inherits_initial_mask_unless_overridden(
+    backend: str, path: str, reenable: bool
+) -> None:
+    adcs = ADCSSubsystem(
+        sensors=_sensors(),
+        N=1,
+        state_machine=ADCSStateMachine(initial="a", modes=[ADCSMode("a"), ADCSMode("b")]),
+    )
+    # Only an explicit setting in the destination should undo x's disable.
+    sensors = {"Magnetometer": True} if reenable else {}
+    obc = OBCSubsystem(
+        N=1,
+        state_machine=OBCStateMachine(
+            initial="x",
+            modes=[
+                Mode("x", bindings={"adcs": "a", "sensors": {"Magnetometer": False}}),
+                Mode("y", bindings={"adcs": "b", "sensors": sensors}),
+            ],
+            transitions=[Transition("x", "y", Telecommand("GO"))],
+        ),
+        timeline=[(0.0, "GO")],
+    )
+    obc_mode, adcs_mode, _, field = _run(backend, path, adcs, obc)
+
+    assert np.all(obc_mode == 1)
+    assert np.all(adcs_mode == 1)
+    if reenable:
+        assert np.all(np.isfinite(field))
+    else:
+        assert np.all(np.isnan(field))
+
+
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_switch_tick_samples_with_the_new_masks(backend: str, path: str) -> None:
