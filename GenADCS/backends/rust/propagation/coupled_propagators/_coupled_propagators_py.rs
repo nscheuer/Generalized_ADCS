@@ -9,7 +9,7 @@ use super::control_loop_py::{
 use super::dynamics_py::{numbers, py_array};
 use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
 use super::{
-    dop853_vec, integrate_dop853_native, integrate_dop853_observed, integrate_rk4_native,
+    dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
     integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
 };
 
@@ -166,6 +166,13 @@ pub(super) fn integrate_dop853(
     output(py, times, states)
 }
 
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14))]
 #[allow(clippy::too_many_arguments)]
@@ -272,8 +279,15 @@ pub(super) fn simulate_coupled(
                 }
                 Ok(mutated)
             };
+        // RK4 already observes every step. Adaptive propagation still has to
+        // stop at ADCS and OBC ticks even when no output row is due.
         let traj = if adaptive {
-            integrate_dop853_observed(
+            let stop_every = if record_every == 0 {
+                0
+            } else {
+                gcd(gcd(record_every, sensor_every), obc_every)
+            };
+            integrate_dop853_scheduled(
                 y,
                 jd,
                 dt,
@@ -285,6 +299,7 @@ pub(super) fn simulate_coupled(
                 min_step,
                 progress,
                 progress_chunk_steps,
+                stop_every,
                 record_every,
                 &mut poll,
                 &mut observe,

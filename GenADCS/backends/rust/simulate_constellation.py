@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-import math
 
 import numpy as np
 
@@ -115,7 +114,6 @@ def simulate_constellation(
         ys, sensor_everys, runtimes, sensorss, seeds, estimators, adcss, obcs = (
             [], [], [], [], [], [], [], []
         )
-        stride = resultsformat.N
         for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
             rust_st = st if isinstance(st, RustState) else RustState.from_python(st)
             rt = _prepare(sat, environment, dyn)
@@ -130,10 +128,6 @@ def simulate_constellation(
             # An OBC without a state machine has no modes and takes no part in the loop.
             has_obc = obc is not None and getattr(obc, "state_machine", None) is not None
             eff_sensor_every = sensor_n if (has_sensor or est is not None or has_ctrl or has_adcs_sm or has_obc) else 0
-            if has_sensor or est is not None or has_ctrl or has_adcs_sm:
-                stride = math.gcd(stride, sensor_n)
-            if has_obc and getattr(obc, "N", 0) > 0:
-                stride = math.gcd(stride, int(obc.N))
             sensor_everys.append(eff_sensor_every)
             runtimes.append(rt)
             sensorss.append(adcs.sensors)
@@ -147,7 +141,7 @@ def simulate_constellation(
             epoch_jd,
             dt,
             tf,
-            stride,
+            resultsformat.N,
             sensor_everys,
             runtimes,
             sensorss,
