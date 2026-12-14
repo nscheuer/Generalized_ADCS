@@ -5,12 +5,18 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from GenADCS import DynamicsConfig, Environment, Satellite, SatelliteGeometry
+from GenADCS.backends.python.helpers.math.frames.conversions import (
+    ecef_to_gcrf_matrix,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import (
     CoordinateFMCGoal,
     CoordinateGoal,
     NadirGoal,
     TwoVectorGoal,
     VectorGoal,
+)
+from GenADCS.tests.conformance.hardware.ADCS_subsystem.goals import (
+    _fmc_geometry as _fmc,
 )
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     _prepare,
@@ -87,7 +93,7 @@ def test_nonorthogonal_scaled_directions(orbit, which):
         assert (rot * want.inv()).magnitude() < 2e-14
 
 
-@pytest.mark.parametrize("level", [1, 2, 10])
+@pytest.mark.parametrize("level", [1, 2, 2.5, 10, 11])
 def test_ground_target_units_and_fmc_tilt(orbit, level):
     state, rt, _ = orbit
     target = CoordinateGoal(0.0, 90.0, alt=1.5)
@@ -99,10 +105,38 @@ def test_ground_target_units_and_fmc_tilt(orbit, level):
     )
     z_inertial = _rotation(q).inv().apply([0.0, 0.0, 1.0])
     assert np.isfinite(rate).all()
-    np.testing.assert_allclose(-z_inertial[0], 1.0 / level, rtol=0, atol=2e-14)
+    # The boresight points at the aim point of the forward-motion-compensation
+    # definition (the target carried to the slowed sub-point travel), or falls
+    # back to nadir when that aim point leaves the pass window.
+    position, velocity = state[7:10], state[10:13]
+    e0 = np.asarray(ecef_to_gcrf_matrix(JD, JD), dtype=np.float64)
+    surface = _fmc.unit(_fmc.geodetic_to_earth_fixed(0.0, 90.0))
+    target_point = (_fmc.surface_radius(surface) + 1500.0) * surface
+
+    rate_mean = np.sqrt(rt.mu / np.linalg.norm(position) ** 3)
+
+    def orbit_of(time):
+        angle = rate_mean * time
+        radius = np.linalg.norm(position)
+        return (
+            np.array([radius * np.cos(angle), radius * np.sin(angle), 0.0]),
+            np.array([-radius * rate_mean * np.sin(angle),
+                      radius * rate_mean * np.cos(angle), 0.0]),
+        )
+
+    t_closest = _fmc.closest_approach_time(target_point, e0, orbit=orbit_of)
+    aim_fixed = _fmc.aim_point(
+        0.0, float(level), target_point, t_closest, e0, orbit=orbit_of
+    )
+    z_aim = _fmc.unit(e0 @ aim_fixed - position)
+    z_nadir = -_fmc.unit(position)
+    assert (
+        np.abs(z_inertial - z_aim).max() < 1e-9
+        or np.abs(z_inertial - z_nadir).max() < 1e-12
+    )
 
 
-@pytest.mark.parametrize("bad", [0, 11, True, 2.5])
+@pytest.mark.parametrize("bad", [0, -1, True])
 def test_invalid_fmc_levels(bad):
     with pytest.raises(ValueError, match="fmc_level"):
         CoordinateFMCGoal(0.0, 0.0, fmc_level=bad)
