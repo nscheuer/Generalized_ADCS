@@ -9,6 +9,7 @@ falling back to default behaviour.
 
 from __future__ import annotations
 
+import sys
 import warnings
 from typing import Any
 
@@ -214,6 +215,19 @@ def validate_simulation_config(
         obc = getattr(satellite, "obc", None)
         for goal in _iter_goals_from_adcs(adcs, obc):
             _validate_native_goal(goal, backend)
+
+
+def is_builtin_dynamics_model(model: object, supported: frozenset[str]) -> bool:
+    """Accept an exact built-in class from any available backend.
+
+    Native dispatch uses the same names for Python, C++ and Rust. Check
+    identity against the loaded exports without importing optional backends.
+    """
+    cls = type(model)
+    return cls.__name__ in supported and any(
+        getattr(sys.modules.get(f"GenADCS.backends.{backend}.dynamics"), cls.__name__, None) is cls
+        for backend in ("python", "cpp", "rust")
+    )
 
 
 def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None) -> None:

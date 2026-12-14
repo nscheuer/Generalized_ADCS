@@ -257,6 +257,21 @@ def test_subclass_of_a_builtin_force_model_is_rejected(backend: str) -> None:
         _run(backend, DynamicsConfig(forces=[_RenamedZonal(GEOMETRY, ENVIRONMENT)]))
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", ("force", "torque"))
+def test_subclass_reusing_builtin_name_is_rejected(backend: str, kind: str) -> None:
+    # The native dispatch uses names across backends. A subclass with the same
+    # name would run built-in physics but record the overridden evaluate().
+    if kind == "force":
+        model = type("ZonalForceModel", (_RenamedZonal,), {})
+        dynamics = DynamicsConfig(forces=[model(GEOMETRY, ENVIRONMENT)])
+    else:
+        model = type("StaticGravityGradientModel", (_GravityGradientPlusConstant,), {})
+        dynamics = DynamicsConfig(torques=[model(GEOMETRY)])
+    with pytest.raises(TypeError, match="unsupported"):
+        _run(backend, dynamics, tf=1.0)
+
+
 # --- requested fields are checked before the integration ------------------------
 
 MISSING = {

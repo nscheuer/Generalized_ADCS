@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from pathlib import Path
 import numpy as np
 from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
+from GenADCS.backends.shared.validation import is_builtin_dynamics_model
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 from GenADCS.backends.shared.space_weather import space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
@@ -132,9 +133,9 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("planetary body requires positive finite mu and radius")
     forces=tuple(dynamics.forces)
     torques=tuple(dynamics.torques)
-    if any(type(model).__name__ not in _FORCE_NAMES for model in forces):
+    if any(not is_builtin_dynamics_model(model, _FORCE_NAMES) for model in forces):
         raise TypeError("dynamics.forces contains an unsupported force model")
-    if any(type(model).__name__ not in _TORQUE_NAMES for model in torques):
+    if any(not is_builtin_dynamics_model(model, _TORQUE_NAMES) for model in torques):
         raise TypeError("dynamics.torques contains an unsupported torque model")
     if sum(type(m).__name__ in _DRAG_FORCE_NAMES for m in forces)>1:
         raise ValueError("dynamics.forces may contain at most one drag force model")
