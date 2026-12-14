@@ -945,9 +945,9 @@ def simulate_uncoupled(
     progress_chunk_steps: int = 500,
     reference_mode: int = -1,
     ctrl_log_flags: int = 0,
-    output_every: int = 1,
     ignore_thruster_force: bool = False,
     sgp4_record: np.ndarray | None = None,
+    output_every: int = 1,
 ) -> tuple[np.ndarray, ...]:
     r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
 

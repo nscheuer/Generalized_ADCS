@@ -1,5 +1,8 @@
 """Fixed-step RK4 integration of the prepared coupled dynamics."""
 
+from collections import namedtuple
+from operator import attrgetter
+
 import numpy as np
 from numba import njit
 
@@ -66,6 +69,28 @@ from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
 from ._state_layout import pack_state, unpack_state
 
 # Keep the _Runtime re-export so existing Numba disk caches can be unpickled.
+
+# Numba passes each member of a namedtuple by value, including the array
+# descriptors. Keep noise generation and controller limits out of the four
+# derivative calls. The held values and commands still share their arrays
+# with the full runtime, so each update is visible to the next stage.
+_STEP_ONLY = {
+    "disturbance_torque_nominal",
+    "disturbance_force_nominal",
+    "disturbance_factors",
+    "disturbance_arms",
+    "disturbance_is_force",
+    "disturbance_streams",
+    "mtq_max_dipole",
+}
+_StageRuntime = namedtuple(
+    "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
+)
+_stage_values = attrgetter(*_StageRuntime._fields)
+
+
+def _stage_runtime(runtime: _Runtime):
+    return _StageRuntime._make(_stage_values(runtime))
 
 
 @njit(cache=True, nogil=True)
@@ -134,13 +159,21 @@ def _integrate_chunk(
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
     history_every: int = 1,
+    stages=None,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
     for row in range(start, start + count):
         elapsed_s = row * dt
         step_dt = remainder if row == full_steps else dt
-        refresh_body_disturbances(p, seed, row)
-        y = _rk4_step(y, initial_jd + elapsed_s / SECONDS_PER_DAY, step_dt, p)
+        if p.disturbance_factors.shape[0]:
+            refresh_body_disturbances(p, seed, row)
+        epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
+        # The constellation loop calls this for one step at a time. Passing a
+        # second tuple there costs more than the narrower stage calls save.
+        if stages is None:
+            y = _rk4_step(y, epoch_jd, step_dt, p)
+        else:
+            y = _rk4_step(y, epoch_jd, step_dt, stages)
         goal_y = y
         completed = row + 1
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
@@ -353,11 +386,13 @@ class CoupledRK4Propagator:
         if not np.isfinite(self.dt) or self.dt <= 0:
             raise ValueError("dt must be finite and positive seconds")
         self._runtime = None
+        self._stages = None
         self._configuration = None
 
     def reset_runtime(self) -> None:
         """Rebuild numerical parameters on the next step after configuration edits."""
         self._runtime = None
+        self._stages = None
         self._configuration = None
 
     def integrate(
@@ -637,6 +672,7 @@ class CoupledRK4Propagator:
                 last_ref_torque,
             )
 
+        stages = _stage_runtime(runtime)
         if progress and step_count:
             from tqdm import tqdm
 
@@ -690,6 +726,7 @@ class CoupledRK4Propagator:
                     sensor_errors,
                     orbit_rt,
                     history_every,
+                    stages,
                 )
                 bar.update(1)
             with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
@@ -744,6 +781,7 @@ class CoupledRK4Propagator:
                         sensor_errors,
                         orbit_rt,
                         history_every,
+                        stages,
                     )
                     bar.update(count)
         elif step_count:
@@ -796,6 +834,7 @@ class CoupledRK4Propagator:
                 sensor_errors,
                 orbit_rt,
                 history_every,
+                stages,
             )
         base_out = (
             (elapsed, output, clean, reading, estimates)
@@ -819,9 +858,10 @@ class CoupledRK4Propagator:
     ) -> State:
         if self._configuration != (id(satellite), id(environment), id(dynamics)):
             self._runtime = _prepare(satellite, environment, dynamics)
+            self._stages = _stage_runtime(self._runtime)
             self._configuration = (id(satellite), id(environment), id(dynamics))
         runtime = self._runtime
-        if runtime is None:
+        if runtime is None or self._stages is None:
             raise RuntimeError("coupled runtime was not prepared")
         y = pack_state(state, runtime.wheel_commands.size)
         if runtime.wheel_commands.size:
@@ -829,5 +869,5 @@ class CoupledRK4Propagator:
         # A single step holds the constant-torque and leak-force draw of
         # seed 0, step 0, like integrate() over one step.
         refresh_body_disturbances(runtime, 0, 0)
-        result = _rk4_step(y, state.orbit.julian_date, self.dt, runtime)
+        result = _rk4_step(y, state.orbit.julian_date, self.dt, self._stages)
         return unpack_state(result, state, self.dt)
