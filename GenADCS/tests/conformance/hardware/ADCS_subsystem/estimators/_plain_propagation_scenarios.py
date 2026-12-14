@@ -4,10 +4,9 @@
 recorded, before the dynamics model existed: this module run on a playground
 checkout, without the ``propagation`` keyword (constant rate was the
 playground's only model), on macOS arm64 (the file's ``recorded_on`` entry).
-The ``commit/<backend>`` entries name the playground commit of each
-backend's arrays: Python was recorded at 11f37d8dd; the C and Rust arrays are
-still those of 5293154c, because the native extensions were not built where
-the file was updated. The fixture is a cross-build regression check.
+The ``commit/<backend>`` entries all point to playground 11f37d8dd.
+Keep the three backends on the same revision when updating these arrays.
+The fixture is a cross-build regression check.
 """
 
 from typing import Any
