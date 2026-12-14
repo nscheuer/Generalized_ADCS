@@ -1,3 +1,8 @@
+from GenADCS.backends.shared.earth_constants import (
+    EARTH_EQUATORIAL_RADIUS_M,
+    EARTH_MU_M3_S2,
+)
+
 from .planetary_body import PlanetaryBody
 
 
@@ -8,4 +13,4 @@ class Earth(PlanetaryBody):
         # coefficients, so the central and zonal terms use one value.
         # Radius: the WGS 84 semi-major axis, for altitude, eclipse and limb
         # geometry. The zonal coefficients carry their own reference radius.
-        super().__init__("Earth", 3.986004415e14, 6378137.0)
+        super().__init__("Earth", EARTH_MU_M3_S2, EARTH_EQUATORIAL_RADIUS_M)
