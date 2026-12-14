@@ -99,14 +99,16 @@ int main() {
   // The Sun is behind the sensor, so the reading is earthshine alone.
   CHECK(std::abs(clean(0, 0) - expected) < 1e-12);
   CHECK(std::abs(reading(0, 0) - expected) < 1e-12);
-  // Without an albedo the existing C++ field-of-view gate is kept, so a
-  // sensor facing away from the Sun gives no reading (Python and Rust give 0).
-  // This pins today's C++ gate; a fix that aligns the gate across backends
-  // will change this check.
-  CHECK(std::isnan(clean(0, 1)) && std::isnan(reading(0, 1)));
-  // In eclipse there is no reading even with an albedo.
+  // Without earthshine the shaded face has zero direct signal. Only
+  // the configured sensor noise (sigma = 1e-15) remains in the reading.
+  CHECK(clean(0, 1) == 0.0);
+  CHECK(std::abs(reading(0, 1)) < 1e-12);
+  // In eclipse both sensors lose their readings, regardless of albedo.
   state.segment<3>(7) = -R_SAT * s_hat;
   auto dark = sampler.allocate(1);
   sampler.sample(state, 1.0, 1, dark, 0);
-  CHECK(std::isnan(dark["coarse_sun_sensor_clean"](0, 0)));
+  for (int i = 0; i < 2; ++i) {
+    CHECK(std::isnan(dark["coarse_sun_sensor_clean"](0, i)));
+    CHECK(std::isnan(dark["coarse_sun_sensor_reading"](0, i)));
+  }
 }
