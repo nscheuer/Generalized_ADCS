@@ -666,7 +666,7 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
       if (const auto projection = magnetic_projection(sensor, expected, observed)) {
         h = (projection->basis * h).eval();
         r_cov = projection->noise;
-        residual = (projection->transform * residual).eval();
+        residual = projection->project(residual);
       }
     }
     try {

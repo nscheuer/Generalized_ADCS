@@ -23,6 +23,18 @@ struct MagneticProjection {
   Eigen::Matrix2d noise;
   Eigen::Vector3d u;
   double variance;
+
+  Eigen::VectorXd project(const Eigen::VectorXd &residual) const {
+    // Avoid a packet copy from a two-double temporary into VectorXd. GCC
+    // can diagnose a four-double load past the end under AVX and -Werror.
+    Eigen::VectorXd result(2);
+    for (Eigen::Index i = 0; i < 2; ++i) {
+      result[i] = transform(i, 0) * residual[0] +
+                  transform(i, 1) * residual[1] +
+                  transform(i, 2) * residual[2];
+    }
+    return result;
+  }
 };
 
 // For a fixed-bias magnetometer u^T H = 0. Condition transverse noise on
@@ -251,7 +263,7 @@ inline DirectionCorrection correct_direction(const State &prior,
     gain = solved->transpose() * projection->transform;
     if (compute_nis && projection->variance > 0.0) {
       const double radial = projection->u.dot(residual);
-      nis = innovation_nis(s2, (projection->transform * residual).eval()) +
+      nis = innovation_nis(s2, projection->project(residual)) +
             radial * radial / projection->variance;
     }
   } else {
