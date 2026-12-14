@@ -144,3 +144,62 @@ def test_circular_orbit_and_spin_at_every_saved_sample() -> None:
     np.testing.assert_allclose(
         rows[:, :4] * signs[:, None], expected, atol=1e-9, rtol=0
     )
+
+
+def test_held_disturbances_reach_rk_stages_across_chunks() -> None:
+    from GenADCS.backends.python.dynamics import (
+        BodyFixedForceModel,
+        ConstantTorqueModel,
+    )
+    from GenADCS.backends.python.helpers.random.philox import standard_normals
+    from GenADCS.backends.python.noise import GaussianWhiteNoise
+
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    arm = np.array([0.0, 0.1, 0.0])
+    force = np.array([1e-4, 0.0, 0.0])
+    torque = np.array([1e-6, -2e-6, 0.0])
+    dynamics = DynamicsConfig(
+        forces=[BodyFixedForceModel(force, arm, GaussianWhiteNoise(1e-5))],
+        torques=[
+            ConstantTorqueModel(torque),
+            ConstantTorqueModel(np.zeros(3), noise=GaussianWhiteNoise(1e-6)),
+        ],
+    )
+    inertia = 0.2
+    seed = 17
+    times, rows = CoupledRK4Propagator(0.25).integrate(
+        state, Satellite(SatelliteGeometry(10.0, inertia * np.eye(3))),
+        Environment(), dynamics, tf=1.125, progress=True, progress_chunk_steps=2,
+        record_every=2, seed=seed,
+    )
+    # For spherical inertia, J dw = (T + r x F) dt over each held draw.
+    # The noiseless torque still occupies a stream between the two draws.
+    expected = [np.zeros(3)]
+    for tick, dt in enumerate([0.25, 0.25, 0.25, 0.25, 0.125]):
+        f = force + 1e-5 * standard_normals(np.uint64(seed), tick, 0x60000000, 3)
+        t = torque + 1e-6 * standard_normals(np.uint64(seed), tick, 0x60000002, 3)
+        expected.append(expected[-1] + (t + np.cross(arm, f)) * dt / inertia)
+    np.testing.assert_array_equal(times, [0.0, 0.5, 1.0, 1.125])
+    np.testing.assert_allclose(rows[:, 4:7], np.array(expected)[[0, 2, 4, 5]], atol=1e-17, rtol=0)
+
+
+def test_rk4_step_refreshes_stage_parameters_on_reset() -> None:
+    from GenADCS.backends.python.dynamics import ConstantTorqueModel
+
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    environment = Environment()
+    dynamics = DynamicsConfig()
+    solver = CoupledRK4Propagator(0.5)
+    initial = solver.step(state, satellite, environment, dynamics)
+    np.testing.assert_array_equal(initial.attitude.rates, np.zeros(3))
+    dynamics.torques.append(ConstantTorqueModel([0.0, 0.0, 2e-5]))
+    solver.reset_runtime()
+    updated = solver.step(state, satellite, environment, dynamics)
+    np.testing.assert_allclose(updated.attitude.rates, [0.0, 0.0, 1e-5], rtol=1e-14)
