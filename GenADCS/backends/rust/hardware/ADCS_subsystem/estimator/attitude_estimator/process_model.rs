@@ -38,6 +38,11 @@ const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 const ASTRONOMICAL_UNIT: f64 = 149_597_870_700.0;
 
 /// How the plain filters propagate their mean between sensor ticks.
+/// Smallest eigenvalue of a symmetric 3x3 matrix.
+fn min_eigenvalue3(a: Mat3) -> f64 {
+    super::base::min_eigenvalue(a.iter().map(|row| row.to_vec()).collect())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Propagation {
     /// Rigid-body dynamics of the estimator model (default, as v0.2.2).
@@ -87,7 +92,7 @@ impl PropagationOptions {
         if let Some(j) = inertia {
             if j.iter().flatten().any(|x| !x.is_finite())
                 || (0..3).any(|a| (0..3).any(|b| !super::base::close(j[a][b], j[b][a])))
-                || super::base::min_eigenvalue3(j) <= 0.0
+                || min_eigenvalue3(j) <= 0.0
             {
                 return Err("inertia must be a finite symmetric positive definite 3x3 matrix");
             }
@@ -184,7 +189,7 @@ impl ProcessModel {
                 }
             }
         }
-        if super::base::min_eigenvalue3(bus) <= 0.0 {
+        if min_eigenvalue3(bus) <= 0.0 {
             return Err("estimator inertia excluding wheel rotors must be positive definite");
         }
         Ok(Self {
