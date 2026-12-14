@@ -1,13 +1,13 @@
 """Prepare C backend model data for the native coupled integrators."""
 from types import SimpleNamespace
 
-from GenADCS.backends.shared.ephemeris import ephemeris_path
 from GenADCS.backends.shared.space_weather import space_weather_runtime
 import numpy as np
 from GenADCS.backends.cpp.dynamics._body_disturbances import prepare_body_disturbances
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
+from GenADCS.backends.shared.ephemeris import ephemeris_path
 
 SECONDS_PER_DAY = 86400.0
 
