@@ -46,3 +46,4 @@ from .magnetic_field_model import (
 )
 from .planetary_body import Earth as Earth
 from .planetary_body import PlanetaryBody as PlanetaryBody
+from .star_catalogue import StarCatalogue as StarCatalogue

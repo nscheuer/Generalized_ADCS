@@ -55,7 +55,7 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
-from .simulate import _record_orbit_estimates, recorded_rows
+from .simulate import _log_flags, _record_controls, _record_orbit_estimates, recorded_rows
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -210,6 +210,10 @@ def simulate_constellation(
     ``satellites`` and ``dynamics`` may each be a single instance (broadcast to
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
     ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
+
+    Requested estimates and diagnostics are sampled on each member's sensor
+    ticks and are NaN between ticks. Control commands hold their last values
+    on the output grid until the next update.
     """
     backend = normalize_backend(backend)
     if backend == "C":
@@ -292,32 +296,7 @@ def simulate_constellation(
     else:
         elapsed[-1] = tf
 
-    diagnostic_names = (
-        "estimated_attitude",
-        "estimated_rate",
-        "estimated_attitude_covariance",
-        "estimated_rate_covariance",
-        "measurement_innovation",
-        "measurement_innovation_covariance",
-        "normalized_innovation_squared",
-        "normalized_estimation_error_squared",
-        "measurement_residual",
-        "kalman_gain",
-        "estimated_covariance",
-        "expected_reading_missing",
-    )
-    estimator_flags = sum(
-        1 << i for i, name in enumerate(diagnostic_names) if getattr(resultsformat, name)
-    )
-    ctrl_log_flags = (
-        (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
-        | (2 if resultsformat.feedforward_torque else 0)
-        | (4 if resultsformat.feedforward_attitude else 0)
-        | (8 if resultsformat.feedforward_rate else 0)
-        | (16 if resultsformat.reference_torque else 0)
-        | (32 if resultsformat.commanded_wheel_torque else 0)
-        | (64 if resultsformat.commanded_magnetic_dipole else 0)
-    )
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
 
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []
@@ -357,7 +336,9 @@ def simulate_constellation(
         )
         sensor_everys[i] = s_every
         s_cfg = prepare_sensors(sat.adcs.sensors if s_every else [], environment)
-        s_err = prepare_sensor_errors(sat.adcs.sensors if s_every else [], dt * s_every)
+        s_err = prepare_sensor_errors(
+            sat.adcs.sensors if s_every else [], dt * s_every, environment
+        )
         width = max(1, int(np.sum(s_cfg[-2])))
         s_rows = full_steps // s_every + 1 if s_every else 1
         clean = np.full((s_rows, width), np.nan)
@@ -721,6 +702,10 @@ def simulate_constellation(
         member_format = with_orbit_record(resultsformat, sat)
         if getattr(sat.adcs, "orbit_estimator", None) is not None:
             _record_orbit_estimates(sensor_rows, member_format, estimates_all[i], ticks)
+        if ctrl_log_flags:
+            _record_controls(
+                sensor_rows, resultsformat, on_grid, ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i]
+            )
         single = record_samples(
             times_out,
             outputs[i][on_grid],

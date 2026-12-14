@@ -29,6 +29,74 @@ pub const SENSOR_CLASSES: [&str; 8] = [
 
 pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
 
+/// Star-field gates of one autonomous star tracker: a Moon exclusion cone
+/// and at least `min_stars` catalogue stars within `star_fov_half_angle`
+/// of +Z, outside the Earth and Moon discs.
+#[derive(Clone, Debug)]
+pub struct StarGate {
+    pub min_stars: usize,
+    pub star_fov_half_angle: f64,
+    pub moon_exclusion_half_angle: f64,
+    pub directions: std::sync::Arc<Vec<[f64; 3]>>,
+}
+
+impl StarGate {
+    /// Whether the tracker may report: `moon` points from the spacecraft
+    /// to the Moon [m].
+    pub fn open(
+        &self,
+        q: [f64; 4],
+        ori: [f64; 4],
+        mis: [f64; 4],
+        pos: [f64; 3],
+        moon: [f64; 3],
+    ) -> bool {
+        if self.moon_exclusion_half_angle > 0.0
+            && adcs_subsystem::sensors::in_forward_cone(
+                k::rotate_inertial_to_sensor(moon, q, ori, mis),
+                self.moon_exclusion_half_angle,
+            )
+        {
+            return false;
+        }
+        if self.min_stars > 0 {
+            let boresight =
+                adcs_subsystem::sensors::boresight_inertial(q, ori, mis);
+            let count = star_catalogue_native::star_catalogue::count_visible(
+                &self.directions,
+                boresight,
+                self.star_fov_half_angle,
+                pos,
+                star_catalogue_native::STAR_EARTH_RADIUS_M,
+                moon,
+                self.min_stars,
+            );
+            if count < self.min_stars {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The Moon relative to the spacecraft [m] when a gate needs it, else zero.
+pub fn gate_moon(
+    gates: &[Option<StarGate>],
+    r: &Runtime,
+    jd: f64,
+    pos: [f64; 3],
+) -> Result<[f64; 3], String> {
+    if !gates.iter().flatten().any(|g| g.min_stars > 0 || g.moon_exclusion_half_angle > 0.0) {
+        return Ok([0.0; 3]);
+    }
+    let eph = r
+        .ephemeris
+        .as_ref()
+        .ok_or_else(|| "Sun and star tracker sensors require an ephemeris".to_owned())?;
+    let tdb = magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?;
+    let mp = super::scale3(eph.position_km(2, tdb).map_err(|e| e.to_string())?, 1000.0);
+    Ok(super::sub3(mp, pos))
+}
 /// A fine Sun or Earth sensor reading is expected when the estimate puts the
 /// target inside the field of view by this many predicted standard deviations.
 pub const EXPECTED_READING_MARGIN_SIGMA: f64 = 3.0;
@@ -54,6 +122,30 @@ pub struct SensorSpec {
     pub saturation: f64,
     pub sensitivity: f64,
     pub std: f64,
+    /// Coarse Sun sensor earthshine: Bond albedo (0 turns it off) and Earth
+    /// radius in metres.
+    pub albedo: f64,
+    pub earth_radius: f64,
+}
+
+/// Earthshine seen by a coarse Sun sensor (zero without an albedo). `sun`
+/// is the satellite-to-Sun vector, so the Sun from the Earth's centre is
+/// `sun + pos`.
+pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 3]) -> f64 {
+    if s.kind != 3 || s.albedo <= 0.0 {
+        return 0.0;
+    }
+    k::earthshine_measurement(
+        [sun[0] + pos[0], sun[1] + pos[1], sun[2] + pos[2]],
+        pos,
+        q,
+        s.ori,
+        s.mis,
+        s.normal,
+        s.sensitivity,
+        s.albedo,
+        s.earth_radius,
+    )
 }
 
 impl SensorSpec {
@@ -151,7 +243,7 @@ pub(super) fn scaled_bias(
             None,
         )),
         3 => {
-            ideal[0] = k::scalar_sun_measurement(
+            ideal[0] = k::scalar_sun_measurement_with_earthshine(
                 sun_dir,
                 q,
                 ori,
@@ -164,6 +256,7 @@ pub(super) fn scaled_bias(
                 false,
                 false,
                 None,
+                earthshine(s, q, sun, pos),
             )
         }
         4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
@@ -598,6 +691,8 @@ pub struct SimulationSampler {
     pub previous_time: f64,
     bias_time: Option<f64>,
     pub sun_needed: bool,
+    /// Star-tracker gates by sensor index; missing or `None` = no gate.
+    pub star_gates: Vec<Option<StarGate>>,
     pub recorded_clean: [Vec<f64>; 8],
     pub recorded_reading: [Vec<f64>; 8],
     pub recorded_estimates: Vec<f64>,
@@ -677,6 +772,7 @@ impl SimulationSampler {
             previous_time: 0.0,
             bias_time: None,
             sun_needed,
+            star_gates: Vec::new(),
             recorded_clean: std::array::from_fn(|_| Vec::new()),
             recorded_reading: std::array::from_fn(|_| Vec::new()),
             recorded_estimates: Vec::new(),
@@ -814,6 +910,7 @@ impl SimulationSampler {
             }
             visible = sunlit(pos, sp);
         }
+        let moon = gate_moon(&self.star_gates, r, jd, pos)?;
         let need_aug_mag = self
             .estimate
             .as_ref()
@@ -872,6 +969,11 @@ impl SimulationSampler {
             if kind == 2 && !s.tracker_available(earth, sun, q) {
                 continue;
             }
+            if let Some(Some(gate)) = self.star_gates.get(index) {
+                if !gate.open(q, ori, mis, pos, moon) {
+                    continue;
+                }
+            }
             let draw = philox_native::philox::standard_normals(self.seed, tick, index as u32, 6);
             let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
             // Scale-factor error acts on the unsaturated ideal value h, so
@@ -912,7 +1014,7 @@ impl SimulationSampler {
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
                     3 => {
-                        let v = k::scalar_sun_measurement(
+                        let v = k::scalar_sun_measurement_with_earthshine(
                             sun_dir,
                             q,
                             ori,
@@ -925,6 +1027,7 @@ impl SimulationSampler {
                             noisy,
                             noisy,
                             Some(draw[0]),
+                            earthshine(s, q, sun, pos),
                         );
                         dest[s.offset] = v;
                     }

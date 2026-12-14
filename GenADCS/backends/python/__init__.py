@@ -172,6 +172,9 @@ from .hardware.ADCS_subsystem.goals import (
     CoordinateGoal as CoordinateGoal,
     SunGoal as SunGoal,
     CoordinateFMCGoal as CoordinateFMCGoal,
+    BFieldGoal as BFieldGoal,
+    AntiBFieldGoal as AntiBFieldGoal,
+    PerpBFieldGoal as PerpBFieldGoal,
 )
 from GenADCS.backends.shared.orbit_factory import (
     random_circular_orbital_state as random_circular_orbital_state,
@@ -364,6 +367,9 @@ __all__ = [
     "CoordinateGoal",
     "SunGoal",
     "CoordinateFMCGoal",
+    "BFieldGoal",
+    "AntiBFieldGoal",
+    "PerpBFieldGoal",
     "random_circular_orbital_state",
     "FixedBias",
     "FlickerNoise",

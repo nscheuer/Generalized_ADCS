@@ -18,16 +18,16 @@ use adcs_subsystem::controllers::magspin::MagSpin;
 use adcs_subsystem::controllers::runtime::{prepare_controllers, ControllerTable};
 use adcs_subsystem::controllers::wisniewski::Wisniewski;
 use adcs_subsystem::goals::{
-    AlongTrackGoal, AngularRateGoal, CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal,
-    NadirGoal, NoGoal, QuaternionGoal, SunGoal, TwoVectorGoal, VectorGoal, VelocityGoal,
-    ZenithGoal,
+    shared_field_model, AlongTrackGoal, AngularRateGoal, AntiBFieldGoal, BFieldGoal,
+    CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal, NadirGoal, NoGoal, PerpBFieldGoal,
+    QuaternionGoal, SunGoal, TwoVectorGoal, VectorGoal, VelocityGoal, ZenithGoal,
 };
 use adcs_subsystem::state_machine::{
     prepare_adcs_sm, ADCSMode, ADCSStateMachine, ADCSTimelineTarget, DeviceMaskSpec,
     GoalTable as AdcsGoalTable, ModeEstimator, GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE,
-    GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK, GOAL_NADIR, GOAL_NONE,
-    GOAL_PARAM_WIDTH, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR, GOAL_VECTOR, GOAL_VELOCITY,
-    GOAL_ZENITH,
+    GOAL_ANTI_BFIELD, GOAL_BFIELD, GOAL_COORDINATE, GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK,
+    GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH, GOAL_PERP_BFIELD, GOAL_QUATERNION, GOAL_SUN,
+    GOAL_TWO_VECTOR, GOAL_VECTOR, GOAL_VELOCITY, GOAL_ZENITH,
 };
 use numpy::IntoPyArray;
 use obc_subsystem::fdir::{
@@ -173,6 +173,23 @@ fn extract_goal(
             let g = SunGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
                 .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
+        }
+        // Field goals are bound to the simulation's field model in
+        // build_control_loop_context.
+        "BFieldGoal" => {
+            let g = BFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+                .map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_BFIELD, [0.0; 4], "BFieldGoal".to_string()))
+        }
+        "AntiBFieldGoal" => {
+            let g = AntiBFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+                .map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_ANTI_BFIELD, [0.0; 4], "AntiBFieldGoal".to_string()))
+        }
+        "PerpBFieldGoal" => {
+            let g = PerpBFieldGoal::with_options(extract_boresight(obj)?, extract_constrain_roll(obj)?)
+                .map_err(PyValueError::new_err)?;
+            Ok((Arc::new(g), GOAL_PERP_BFIELD, [0.0; 4], "PerpBFieldGoal".to_string()))
         }
         "CoordinateGoal" => {
             let lat: f64 = obj.getattr("lat_deg")?.extract()?;
@@ -382,13 +399,29 @@ fn extract_controller(obj: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
                     "NoDesaturation" => Some(Arc::new(NoDesaturation)),
                     "HoganSchaubManagement" => {
                         let gain: f64 = desat_obj.getattr("gain")?.extract()?;
-                        let target_momentum: f64 =
-                            desat_obj.getattr("target_momentum")?.extract()?;
                         let mtq_gain: f64 = desat_obj.getattr("mtq_gain")?.extract()?;
-                        Some(Arc::new(
-                            HoganSchaubManagement::new(gain, target_momentum, mtq_gain)
-                                .map_err(PyValueError::new_err)?,
-                        ))
+                        let target = desat_obj
+                            .py()
+                            .import("numpy")?
+                            .call_method1("asarray", (desat_obj.getattr("target_momentum")?, "float64"))?;
+                        let hs = match target.getattr("ndim")?.extract::<usize>()? {
+                            0 => HoganSchaubManagement::new(
+                                gain,
+                                target.call_method0("item")?.extract()?,
+                                mtq_gain,
+                            ),
+                            1 => HoganSchaubManagement::new_per_wheel(
+                                gain,
+                                target.call_method0("tolist")?.extract()?,
+                                mtq_gain,
+                            ),
+                            _ => {
+                                return Err(PyValueError::new_err(
+                                    "target_momentum must be a scalar or a 1-D per-wheel sequence",
+                                ))
+                            }
+                        };
+                        Some(Arc::new(hs.map_err(PyValueError::new_err)?))
                     }
                     other => {
                         return Err(PyValueError::new_err(format!(
@@ -941,6 +974,19 @@ pub(super) fn active_obc(obc: Option<&PyAny>) -> PyResult<Option<&PyAny>> {
     }
 }
 
+/// `(magnetic_kind, magnetic_include_static)` of a prepared Python runtime,
+/// for binding magnetic-field goals to the simulation's field model.
+pub(super) fn goal_magnetic_source(runtime_py: &PyAny) -> PyResult<(i32, bool)> {
+    let kind = if runtime_py.hasattr("magnetic_kind")? {
+        runtime_py.getattr("magnetic_kind")?.extract()?
+    } else {
+        0
+    };
+    let include_static = runtime_py.hasattr("magnetic_include_static")?
+        && runtime_py.getattr("magnetic_include_static")?.extract::<bool>()?;
+    Ok((kind, include_static))
+}
+
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &mut SimulationSampler,
@@ -952,6 +998,7 @@ pub(super) fn build_control_loop_context(
     dt_obc: f64,
     ctrl_log_flags: u32,
     mu: f64,
+    goal_magnetic: (i32, bool),
 ) -> PyResult<Option<ControlLoopContext>> {
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
@@ -1122,6 +1169,13 @@ pub(super) fn build_control_loop_context(
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
         adcs_sm_rt.goal_objects.push(obj);
     }
+    if adcs_sm_rt.goal_objects.iter().any(|g| g.requires_magnetic_field()) {
+        let field = shared_field_model(goal_magnetic.0, goal_magnetic.1)
+            .map_err(PyValueError::new_err)?;
+        for goal in &adcs_sm_rt.goal_objects {
+            goal.bind_magnetic_field(&field);
+        }
+    }
 
     let default_ctrl_idx = if has_ctrl {
         ctrl_table.register(extract_controller(ctrl_obj)?)
@@ -1160,6 +1214,11 @@ pub(super) fn build_control_loop_context(
         if rw_max_torque.is_empty() { None } else { Some(rw_max_torque) },
         Some(total_inertia),
         Some(bus_inertia),
+    )
+    .map_err(PyValueError::new_err)?;
+    adcs_subsystem::controllers::runtime::validate_desaturation_targets(
+        &ctrl_rt,
+        &runtime.wheel_max_momentum,
     )
     .map_err(PyValueError::new_err)?;
 
