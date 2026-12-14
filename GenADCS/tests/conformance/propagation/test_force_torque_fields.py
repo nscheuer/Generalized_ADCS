@@ -85,11 +85,12 @@ from GenADCS.backends.python.state import WheelMomentumState
 
 BACKENDS = ("Python", "C", "Rust")
 COUPLED = ("coupled_rk4", "coupled_dop853")
-MU = 3.986004418e14
+MU = 3.986004415e14  # IERS Conventions (2010), TT-compatible GM, also the EGM2008 GM
 RADIUS = 6_378_137.0
-J2 = 1.08262668e-3
+ZONAL_RADIUS = 6_378_136.3  # m, EGM2008 zonal reference radius
+J2 = 1.082626173852222e-3  # tide-free, EGM2008
 SUN_MU = 1.32712440018e20
-MOON_MU = 4.9048695e12
+MOON_MU = 4.902800076e12  # DE421, Folkner, Williams and Boggs (2009), Table 1
 AU = 149_597_870_700.0
 SOLAR_PRESSURE = 1361.0 / 299_792_458.0
 EARTH_RATE = 7.2921150e-5
@@ -220,7 +221,7 @@ def test_each_environment_field_matches_its_closed_form(backend: str, kind: str)
         np.testing.assert_allclose(out["gravity_force"][k], -MU * MASS * r / radius**3, rtol=1e-13)
         # J2 potential gradient about the inertial z axis (Vallado 2013, eq. 8-25).
         z2 = (r[2] / radius) ** 2
-        j2 = -1.5 * J2 * MU * RADIUS**2 / radius**5 * r * np.array([1 - 5 * z2, 1 - 5 * z2, 3 - 5 * z2])
+        j2 = -1.5 * J2 * MU * ZONAL_RADIUS**2 / radius**5 * r * np.array([1 - 5 * z2, 1 - 5 * z2, 3 - 5 * z2])
         np.testing.assert_allclose(out["J2_force"][k], MASS * j2, rtol=1e-9)
         for name in ("J3_force", "J4_force", "J5_force", "J6_force"):
             np.testing.assert_array_equal(out[name][k], 0.0)
@@ -307,7 +308,7 @@ def test_environmental_force_excludes_central_gravity(backend: str, kind: str) -
         r = out["satellite_position"][k]
         radius = np.linalg.norm(r)
         z2 = (r[2] / radius) ** 2
-        j2 = -1.5 * J2 * MU * RADIUS**2 / radius**5 * r * np.array([1 - 5 * z2, 1 - 5 * z2, 3 - 5 * z2])
+        j2 = -1.5 * J2 * MU * ZONAL_RADIUS**2 / radius**5 * r * np.array([1 - 5 * z2, 1 - 5 * z2, 3 - 5 * z2])
         sun = out["relative_sun_vector"][k] + r
         moon = 1000.0 * np.asarray(ephemeris.position(BODY_MOON, utc_jd_to_tdb_jd(EPOCH + t / 86400.0)))
         third = sum(mu * ((body - r) / np.linalg.norm(body - r) ** 3 - body / np.linalg.norm(body) ** 3)
