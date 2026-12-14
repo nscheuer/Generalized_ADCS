@@ -147,7 +147,11 @@ def prepare_control_loop(
         if satellite.obc is not None and obc_runtime.enabled
         else 0
     )
-    adcs_sm_every = int(satellite.adcs.N) if adcs_sm_runtime.enabled else 0
+    # An OBC binds goals even without an ADCS state machine, so the ADCS side
+    # steps whenever either exists (as the split solver, C++ and Rust do).
+    adcs_sm_every = (
+        int(satellite.adcs.N) if (adcs_sm_runtime.enabled or obc_every > 0) else 0
+    )
     return (
         ctrl_rt,
         adcs_sm_runtime,
