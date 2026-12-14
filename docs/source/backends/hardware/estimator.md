@@ -28,16 +28,22 @@ The reset leaves the current estimate unchanged. Later measurements, including
 a second fine sensor at the same tick, use the transported covariance and
 can produce different estimates.
 
-A large initial error can put most predicted directions behind a sensor
-despite a valid reading. Fine-sensor underweighting modifies the measurement
-uncertainty before computing the correction. It cannot repair an inconsistent
-direction prediction. The reset then changes coordinates after the correction.
-Treat acquisition and tracking separately when tuning either stage. If two
-well-separated, reliable directions are available, QUEST or TRIAD can supply
-an initial attitude. Direct initialization from a quaternion and covariance
-remains supported. Test recovery from the actual initial errors, including
-cases with only one direction, and check both attitude errors and reported
-uncertainty.
+:::{warning}
+**Check acquisition separately from tracking.** With a broad initial
+covariance, some sigma points can put the target behind the detector even
+when the mean attitude is correct. Their wrapped angles can produce a
+spurious correction from a centered reading. Fine-sensor underweighting
+can reduce the gain, but it cannot correct a biased predicted direction.
+The reset changes coordinates only after the correction. Its more accurate
+covariance can expose an acquisition problem that excess variance masked.
+
+Direct initialization from a quaternion and covariance remains supported.
+With two reliable, well-separated directions, consider QUEST or TRIAD for
+the initial attitude. Start the recursive filter on fresh readings to avoid
+counting the same observations twice. With one direction, retain uncertainty
+about rotation around it. Check recovery and reported uncertainty with the
+initial errors and sensor geometry you expect in operation.
+:::
 
 For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf{x}} \pm \gamma\,\mathbf{S}_i$ from the Cholesky factor $\mathbf{S}$ of $\mathbf{P}$, with
 
