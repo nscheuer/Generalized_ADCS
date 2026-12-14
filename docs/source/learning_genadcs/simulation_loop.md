@@ -15,6 +15,19 @@ outputs on a third clock that you choose.
 :alt: Detailed Generalized ADCS operational loop showing Environment, Sensors, Estimator, OBC and ADCS State Machines, Controller and Actuators, Coupled or Split Propagators, and SimulationResult recording.
 ```
 
+## Epoch and elapsed time
+
+Set `state.orbit.julian_date` to the starting Julian date in **UTC**.
+For example, `2451545.0` here means noon UTC on 1 January 2000. The simulation
+converts the epoch for models that need another time scale, including the
+TDB dates used to query DE421. Pass `dt` and `tf` in seconds. For a recorded
+row `i`, the UTC Julian date used by the simulation is
+`result.epoch_jd + sat.times_s[i] / 86400.0`.
+
+The returned rows start at zero and include `tf` only if it lands on a
+recording tick. See the {doc}`result field reference </backends/shared/simulationresult>`
+for array shapes, units, frames and missing samples.
+
 ## Setup before step 0
 
 The shared control-loop helpers live in
@@ -72,8 +85,8 @@ the estimator, steps the state machines and controller, and records row `0` at
    feedforward, and wheel desaturation terms, allocating torque across enabled
    reaction wheels (via pseudo-inverse / null-space projection) and
    magnetorquers into `wheel_commands` and `dipole_commands`.
-7. **SimulationResult (every `ResultsFormat.N` steps)** — On record ticks (and
-   at the final step), the propagator writes the state row and calls
+7. **SimulationResult (every `ResultsFormat.N` steps)** — On record ticks,
+   the propagator writes the state row and calls
    `record_control_row()`. When integration finishes, `simulate()` packages the
    recorded arrays into a `SimulationResult`. A row between ADCS ticks repeats
    the held commands, feedforward and reference torque and the active modes;

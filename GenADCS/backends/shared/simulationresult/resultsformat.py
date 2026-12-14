@@ -6,6 +6,14 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class ResultsFormat:
+    """Select output arrays and their common recording interval.
+
+    Each Boolean option selects the field of the same name. By default
+    the simulation records attitude, body rate and wheel momenta. The
+    positive integer ``N`` sets the spacing in full solver steps, starting
+    at zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    """
+
     satellite_attitude: bool = True
     satellite_rate: bool = True
     satellite_wheel_momenta: bool = True

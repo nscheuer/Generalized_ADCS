@@ -3,13 +3,16 @@ API Reference
 
 You always build a simulation in Python, with ``from GenADCS import ...``, and
 choose where it runs with ``simulate(..., backend="Python" | "C" | "Rust")``.
-Each component's page has a tab for each implementation. **Python** is the
-class you use; **C++** and **Rust** document the native code behind the other
-two backends. The site remembers your choice of tab, so switching to C++ on
-one page switches every page.
+Use the **Python** tab for configuration classes, arguments and units on
+all three backends. The **C++** and **Rust** tabs show selected native
+interfaces and Python bindings. Generated entries can be empty when the
+documentation build has no compiled extension to import. Switching tabs
+changes the documentation view. The simulation backend is set by
+``simulate()``.
 
 This page groups the reference by task. For a guided tour of how the pieces
-fit together, start with :doc:`/learning_genadcs/index`.
+fit together, start with :doc:`/learning_genadcs/index`. To select outputs
+or look up field units and coordinate frames, see :doc:`shared/simulationresult`.
 
 Run a simulation
 ----------------
