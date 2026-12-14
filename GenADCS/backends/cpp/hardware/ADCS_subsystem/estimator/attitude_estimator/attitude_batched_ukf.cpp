@@ -441,11 +441,9 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     Eigen::Vector2d z_mean, residual;
     Eigen::Matrix<double, kSigmaCount, 2> dz_pts;
     for (int j = 0; j < 2; ++j) {
-      double delta_mean = 0.0;
-      for (int k = 0; k < kSigmaCount; ++k) {
-        delta_mean += w_m[k] * wrap_angle(z_pts(k, j) - z_pts(0, j));
-      }
-      z_mean[j] = wrap_angle(z_pts(0, j) + delta_mean);
+      z_mean[j] = circular_mean(
+          kSigmaCount, [&](int k) { return z_pts(k, j); },
+          [&](int k) { return w_m[k]; }, z_pts(0, j));
       residual[j] = wrap_angle(observed[j] - z_mean[j]);
       for (int k = 0; k < kSigmaCount; ++k) {
         dz_pts(k, j) = wrap_angle(z_pts(k, j) - z_mean[j]);

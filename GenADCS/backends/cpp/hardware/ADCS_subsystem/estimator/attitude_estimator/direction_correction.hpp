@@ -79,6 +79,26 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
       sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
       sensor.bias[0] + reach);
 }
+// Weighted mean direction of count angles: the angle of the weighted sum of
+// unit vectors, fallback if they cancel. The mean of the sigma-point angles of
+// a fine Sun or Earth sensor. atan2 angles behind the sensor jump from +180 to
+// -180 degrees where a sigma point crosses the plane x = 0 (or y = 0), but as
+// points on a circle they are close, and the weighted sum of (cos, sin) is
+// continuous there. The mean is therefore unchanged by an arbitrarily small
+// move of a sigma point across that plane, and symmetric sigma points around a
+// target on the boresight (angles +a and -a) average to zero, whereas the mean
+// of wrapped differences from the first sigma point jumps.
+template <typename Angle, typename Weight>
+inline double circular_mean(int count, Angle angle, Weight weight,
+                            double fallback) {
+  double sine = 0.0;
+  double cosine = 0.0;
+  for (int k = 0; k < count; ++k) {
+    sine += weight(k) * std::sin(angle(k));
+    cosine += weight(k) * std::cos(angle(k));
+  }
+  return std::hypot(sine, cosine) > 1e-12 ? std::atan2(sine, cosine) : fallback;
+}
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
 // With fov_gate = false the two angles of a fine Sun or Earth sensor are

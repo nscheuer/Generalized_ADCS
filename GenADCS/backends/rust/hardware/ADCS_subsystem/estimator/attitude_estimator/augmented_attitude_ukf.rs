@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{sensor_noise_matrix, wrap_angle};
+use super::attitude_sequential_ukf::{circular_mean, sensor_noise_matrix, wrap_angle};
 use super::augmented_attitude_mekf::{
     conjugate, dcm, direction_measurement_with_bias_ungated, dot3, identity_dyn, matmul_dyn,
     matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
@@ -809,11 +809,8 @@ pub(crate) fn compute_measurement_sigma_points(
         if kind == 4 || kind == 5 {
             let mut z_mean = vec![0.0; meas_width];
             for a in 0..meas_width {
-                let mut delta_avg = 0.0;
-                for k in 0..count {
-                    delta_avg += pts.w_m[k] * wrap_angle(z_pts[k * meas_width + a] - z_pts[a]);
-                }
-                z_mean[a] = wrap_angle(z_pts[a] + delta_avg);
+                let angles: Vec<f64> = (0..count).map(|k| z_pts[k * meas_width + a]).collect();
+                z_mean[a] = circular_mean(&angles, &pts.w_m);
             }
             let mut dz = vec![0.0; count * meas_width];
             for k in 0..count {

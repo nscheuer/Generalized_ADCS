@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{chart_limited_alpha, second_order_noise};
+use super::attitude_sequential_ukf::{chart_limited_alpha, circular_mean, second_order_noise};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::innovation::sqrt_factor_singular;
 use super::direction_correction::{
@@ -1017,11 +1017,8 @@ fn step_impl(
             if kind == 4 || kind == 5 {
                 let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
-                    let mut delta_sum = 0.0;
-                    for k in 0..SIGMA_COUNT {
-                        delta_sum += w_m[k] * wrap_angle(z_pts[k][a] - z_pts[0][a]);
-                    }
-                    z_mean[a] = wrap_angle(z_pts[0][a] + delta_sum);
+                    let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+                    z_mean[a] = circular_mean(&angles, &w_m);
                     for k in 0..SIGMA_COUNT {
                         dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
                     }

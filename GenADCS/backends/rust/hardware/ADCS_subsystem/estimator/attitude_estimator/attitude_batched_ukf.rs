@@ -15,8 +15,8 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
-    cholesky6, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v, normalize,
-    quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
+    cholesky6, circular_mean, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
+    normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
     sensor_noise_matrix, sigma_points, skew, state_deviations, sym6, transpose6,
     validate_ukf_params, wrap_angle, SIGMA_COUNT,
 };
@@ -467,11 +467,8 @@ fn fine_sensor_updates(
         let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
         let mut residual = [0.0; 3];
         for a in 0..2 {
-            let mut delta_sum = 0.0;
-            for k in 0..SIGMA_COUNT {
-                delta_sum += w_m[k] * wrap_angle(z_pts[k][a] - z_pts[0][a]);
-            }
-            let z_mean_a = wrap_angle(z_pts[0][a] + delta_sum);
+            let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+            let z_mean_a = circular_mean(&angles, &w_m);
             for k in 0..SIGMA_COUNT {
                 dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean_a);
             }

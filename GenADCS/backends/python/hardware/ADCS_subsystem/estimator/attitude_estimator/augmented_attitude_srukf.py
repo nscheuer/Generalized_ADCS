@@ -19,7 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
-from .attitude_sequential_ukf import _cholesky_psd, _wrap_angles
+from .attitude_sequential_ukf import _cholesky_psd, _circular_mean, _wrap_angles
 from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
@@ -346,8 +346,7 @@ def step_augmented_srukf(
                 )
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
             else:

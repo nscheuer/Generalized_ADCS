@@ -577,16 +577,10 @@ void process_direction_sensor(
   Eigen::Matrix<double, kSigmaCount, M> dz_pts;
   Eigen::Matrix<double, M, 1> residual;
   if (sensor.code == 4 || sensor.code == 5) {
-    Eigen::Matrix<double, kSigmaCount, M> wrapped_deltas;
-    for (int k = 0; k < kSigmaCount; ++k) {
-      for (int j = 0; j < M; ++j) {
-        wrapped_deltas(k, j) = wrap_angle(z_pts(k, j) - z_pts(0, j));
-      }
-    }
-    const Eigen::Matrix<double, M, 1> delta_mean =
-        (w_m.transpose() * wrapped_deltas).transpose();
     for (int j = 0; j < M; ++j) {
-      z_mean[j] = wrap_angle(z_pts(0, j) + delta_mean[j]);
+      z_mean[j] = circular_mean(
+          kSigmaCount, [&](int k) { return z_pts(k, j); },
+          [&](int k) { return w_m[k]; }, z_pts(0, j));
       residual[j] = wrap_angle(observed[j] - z_mean[j]);
     }
     for (int k = 0; k < kSigmaCount; ++k) {

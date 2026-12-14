@@ -340,6 +340,31 @@ def _wrap_angles(values: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
+def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Weighted mean direction of the angles in each column: the angle of the weighted sum of unit vectors.
+
+    The mean of the sigma-point angles of a fine Sun or Earth sensor.
+    ``atan2`` angles behind the sensor jump from +180 to -180 degrees where a
+    sigma point crosses the plane x = 0 (or y = 0), but as points on a circle
+    they are close, and the weighted sum of ``(cos, sin)`` is continuous
+    there. The mean is therefore unchanged by an arbitrarily small move of a
+    sigma point across that plane, and symmetric sigma points around a target
+    on the boresight (angles ``+a`` and ``-a``) average to zero, whereas the
+    mean of wrapped differences from the first sigma point jumps. If the
+    weighted unit vectors cancel (no mean direction) the first angle is used.
+    """
+    mean = np.empty(angles.shape[1])
+    for j in range(angles.shape[1]):
+        sine = weights @ np.sin(angles[:, j])
+        cosine = weights @ np.cos(angles[:, j])
+        if np.hypot(sine, cosine) > 1e-12:
+            mean[j] = np.arctan2(sine, cosine)
+        else:
+            mean[j] = angles[0, j]
+    return mean
+
+
+@njit(cache=True, nogil=True)
 def _second_order_noise(
     q: np.ndarray,
     i: int,
@@ -591,8 +616,7 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
                 if fine_sensor_underweighting:

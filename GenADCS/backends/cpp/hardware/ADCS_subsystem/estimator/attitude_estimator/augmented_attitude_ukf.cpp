@@ -366,16 +366,11 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
         continue;
       }
       if (kind == 4 || kind == 5) {
-        Eigen::MatrixXd wrapped_deltas(count, meas_width);
-        for (Eigen::Index k = 0; k < count; ++k) {
-          for (int c = 0; c < meas_width; ++c) {
-            wrapped_deltas(k, c) = detail::wrap_angle(z_pts(k, c) - z_pts(0, c));
-          }
-        }
         Eigen::VectorXd z_mean(meas_width);
         for (int c = 0; c < meas_width; ++c) {
-          z_mean[c] = detail::wrap_angle(z_pts(0, c) +
-                                         w_m.dot(wrapped_deltas.col(c)));
+          z_mean[c] = circular_mean(
+              static_cast<int>(count), [&](int k) { return z_pts(k, c); },
+              [&](int k) { return w_m[k]; }, z_pts(0, c));
         }
         for (Eigen::Index k = 0; k < count; ++k) {
           for (int c = 0; c < meas_width; ++c) {

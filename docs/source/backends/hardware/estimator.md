@@ -515,13 +515,27 @@ See [Kalman filtering with censored measurements](https://arxiv.org/abs/2002.085
 and the discussion of bounded fields and negative information in
 [LeGrand and Ferrari](https://arxiv.org/abs/2207.11356).
 
-The UKF update uses finite angles and extends their prediction outside the
-field for the sigma points. It approximates the posterior and does not
-integrate the visibility indicator above. For a broad attitude prior, samples
-behind the sensor can cross an angle discontinuity and produce a spurious
-correction even for a centered target. A missing sample can also have causes
-such as eclipse or unscheduled sampling. Only use a non-detection as evidence
-about pointing when the sensor could otherwise have seen the target.
+The UKFs compare the two angles as angles on a circle. Behind the sensor
+$\operatorname{atan2}(x,z)$ jumps from $+180^\circ$ to $-180^\circ$ across the
+half plane $x=0$ (and $\operatorname{atan2}(y,z)$ across $y=0$), so a sigma point
+a hair on either side of it has a prediction a full turn apart on the real
+line, although the two are the same point on a circle. The mean of the sigma
+points' angles $a_k$ with weights $w_k$ is therefore the circular mean
+$\bar a = \operatorname{atan2}(\sum_k w_k \sin a_k, \sum_k w_k \cos a_k)$, and the
+deviations and the residual are wrapped to $(-180^\circ, 180^\circ]$ about
+it. $\bar a$ is continuous across the cut and a prior that is symmetric about
+the boresight, with a target on it, predicts $\bar a = 0$, so a correct
+estimate is not moved, whereas the mean of wrapped differences from one sigma
+point would jump with the sign of an offset of $10^{-12}$ rad. The
+deviations of the sigma points that lie exactly opposite $\bar a$ on the circle
+can still change sign across the cut; they scale the gain, not the mean, so
+the correction of a matched reading stays continuous but the covariance after it
+need not be.
+
+The update approximates the posterior and does not integrate the visibility
+indicator above. A missing sample can also have causes such as eclipse or
+unscheduled sampling. Only use a non-detection as evidence about pointing when
+the sensor could otherwise have seen the target.
 
 ## Fine sensor that returns no reading
 

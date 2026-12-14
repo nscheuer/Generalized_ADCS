@@ -11,10 +11,11 @@ Expected values do not come from any GenADCS backend:
 * the scene is built from geometry (direction cosine matrices written out in
   this file), and errors are measured against the true attitude;
 * the one-tick posterior is compared with ``reference_update`` below, a
-  textbook scaled unscented Kalman update on the plain ``atan2`` angle model,
-  one sensor at a time. It reproduces the published one-tick values of the
-  sequential UKF conformance test (``WIDE_*`` in
-  ``test_attitude_sequential_ukf.py``), which were computed the same way.
+  textbook scaled unscented Kalman update on the plain ``atan2`` angle model
+  (circular mean of the sigma-point angles), one sensor at a time. It
+  reproduces the published one-tick values of the sequential UKF conformance
+  test (``WIDE_*`` in ``test_attitude_sequential_ukf.py``), which were
+  computed the same way.
 
 The fine sensors are applied one at a time by all three filters. The batched
 UKF stacks the other sensors first; with one gyroscope that stack is the
@@ -128,7 +129,7 @@ def reference_update(
                     for o in offsets
                 ]
             )
-            mean = _wrap(z[0] + w_m @ _wrap(z - z[0]))
+            mean = np.arctan2(w_m @ np.sin(z), w_m @ np.cos(z))  # circular mean
             dz = _wrap(z - mean)
             residual = _wrap(sensor["reading"] - mean)
         p_zz = (dz.T * w_c) @ dz + sensor["noise"]

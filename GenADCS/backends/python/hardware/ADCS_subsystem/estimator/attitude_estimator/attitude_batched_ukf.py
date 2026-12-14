@@ -19,6 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .attitude_sequential_ukf import (
+    _circular_mean,
     _correct_unscented,
     _record_measurement_diagnostics,
     _sensor_noise_matrix,
@@ -383,8 +384,7 @@ def step(
                     "update skipped (predicted measurement is not finite)",
                 )
                 continue
-            wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-            z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+            z_mean = _circular_mean(z_pts, w_m)
             dz_pts = _wrap_angles(z_pts - z_mean)
             residual = _wrap_angles(observed - z_mean)
             # A known attitude gives a constant bearing even when the rate varies.

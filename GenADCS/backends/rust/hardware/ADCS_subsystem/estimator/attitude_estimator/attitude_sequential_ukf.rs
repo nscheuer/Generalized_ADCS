@@ -631,6 +631,26 @@ pub(crate) fn wrap_angle(v: f64) -> f64 {
     (v + PI).rem_euclid(2.0 * PI) - PI
 }
 
+/// Weighted mean direction of `angles`: the angle of the weighted sum of unit vectors, or
+/// `angles[0]` if they cancel.
+///
+/// The mean of the sigma-point angles of a fine Sun or Earth sensor. `atan2` angles behind the
+/// sensor jump from +180 to -180 degrees where a sigma point crosses the plane `x = 0` (or
+/// `y = 0`), but as points on a circle they are close, and the weighted sum of `(cos, sin)` is
+/// continuous there. The mean is therefore unchanged by an arbitrarily small move of a sigma
+/// point across that plane, and symmetric sigma points around a target on the boresight (angles
+/// `+a` and `-a`) average to zero, whereas the mean of wrapped differences from the first sigma
+/// point jumps.
+pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
+    let sine: f64 = angles.iter().zip(weights).map(|(a, w)| w * a.sin()).sum();
+    let cosine: f64 = angles.iter().zip(weights).map(|(a, w)| w * a.cos()).sum();
+    if sine.hypot(cosine) > 1e-12 {
+        sine.atan2(cosine)
+    } else {
+        angles[0]
+    }
+}
+
 pub(crate) fn record_measurement_diagnostics(
     out: &mut [f64; 96],
     width: usize,
@@ -865,11 +885,8 @@ fn step_impl(
             if kind == 4 || kind == 5 {
                 let mut z_mean = [0.0; 3];
                 for a in 0..meas_width {
-                    let mut delta_sum = 0.0;
-                    for k in 0..SIGMA_COUNT {
-                        delta_sum += w_m[k] * wrap_angle(z_pts[k][a] - z_pts[0][a]);
-                    }
-                    z_mean[a] = wrap_angle(z_pts[0][a] + delta_sum);
+                    let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+                    z_mean[a] = circular_mean(&angles, &w_m);
                     for k in 0..SIGMA_COUNT {
                         dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
                     }

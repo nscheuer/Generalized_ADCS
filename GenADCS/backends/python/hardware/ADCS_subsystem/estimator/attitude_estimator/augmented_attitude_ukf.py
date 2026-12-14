@@ -22,6 +22,7 @@ from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
     _CHART_LIMIT_ANGLE,
     _cholesky_psd,
+    _circular_mean,
     _sensor_noise_matrix,
     _ukf_weights,
     _wrap_angles,
@@ -726,8 +727,7 @@ def step_augmented_ukf(
                 )
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
             else:

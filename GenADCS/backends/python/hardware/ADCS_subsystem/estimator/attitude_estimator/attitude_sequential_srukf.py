@@ -24,6 +24,7 @@ from .attitude_sequential_ukf import (
     _record_measurement_diagnostics,
     _state_deviations,
     _ukf_weights,
+    _circular_mean,
     _second_order_noise,
     _wrap_angles,
 )
@@ -503,8 +504,7 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
+                z_mean = _circular_mean(z_pts, w_m)
                 dz_pts = _wrap_angles(z_pts - z_mean)
                 residual = _wrap_angles(observed - z_mean)
                 if fine_sensor_underweighting:
