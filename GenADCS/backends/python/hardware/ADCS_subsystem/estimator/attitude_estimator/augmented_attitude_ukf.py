@@ -22,7 +22,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 
 from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
-    _CHART_LIMIT_ANGLE,
+    _chart_limited_alpha,
     _cholesky_psd,
     _circular_mean,
     _sensor_noise_matrix,
@@ -102,8 +102,16 @@ class _AugmentedUKFBase(AttitudeFilter):
         beta: Prior-distribution parameter of the scaled unscented transform
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
-            Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
-            ``n`` is the size of the error state.
+            Default ``None``, which means ``3 - n`` with ``n`` the size of
+            the error state (6 plus the augmented blocks). With alpha 1,
+            the nominal spread of ``sqrt(3)`` matches the Gaussian fourth
+            moment along each standardized axis (Julier and Uhlmann, 2004).
+            If a rotation would exceed ``2 * asin(0.95)``, the filter reduces
+            the spread of the whole set and recomputes its weights.
+            ``alpha**2 * (n + kappa)`` must be positive. For
+            ``n > 9`` the default makes the centre covariance weight
+            negative; the square-root filter then applies the centre point
+            as a Cholesky downdate.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -139,7 +147,7 @@ class _AugmentedUKFBase(AttitudeFilter):
         inertia: np.ndarray | None = None,
         alpha: float = 1.0,
         beta: float = 2.0,
-        kappa: float = 0.0,
+        kappa: float | None = None,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -219,7 +227,7 @@ class _AugmentedUKFBase(AttitudeFilter):
 
         alpha_f = float(alpha)
         beta_f = float(beta)
-        kappa_f = float(kappa)
+        kappa_f = 3.0 - self.covariance.shape[0] if kappa is None else float(kappa)
         if not np.isfinite(alpha_f) or alpha_f <= 0.0:
             raise ValueError("alpha must be finite and positive")
         if not np.isfinite(beta_f):
@@ -352,8 +360,16 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
         beta: Prior-distribution parameter of the scaled unscented transform
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
-            Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
-            ``n`` is the size of the error state.
+            Default ``None``, which means ``3 - n`` with ``n`` the size of
+            the error state (6 plus the augmented blocks). With alpha 1,
+            the nominal spread of ``sqrt(3)`` matches the Gaussian fourth
+            moment along each standardized axis (Julier and Uhlmann, 2004).
+            If a rotation would exceed ``2 * asin(0.95)``, the filter reduces
+            the spread of the whole set and recomputes its weights.
+            ``alpha**2 * (n + kappa)`` must be positive. For
+            ``n > 9`` the default makes the centre covariance weight
+            negative; the square-root filter then applies the centre point
+            as a Cholesky downdate.
     """
 
 
@@ -397,13 +413,15 @@ def _sigma_points_from_factor_augmented(
     w: np.ndarray,
     aug_state: np.ndarray,
     s_mat: np.ndarray,
-    alpha: float = 1.0,
-    beta: float = 2.0,
-    kappa: float = 0.0,
+    alpha: float,
+    beta: float,
+    kappa: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     n_total = s_mat.shape[0]
     n_aug = aug_state.size
-    gamma, w_m, w_c = _ukf_weights(alpha, beta, kappa, n_total)
+    # Rescale the entire set and its weights to preserve attitude cross-covariances.
+    effective_alpha = _chart_limited_alpha(alpha, kappa, s_mat)
+    gamma, w_m, w_c = _ukf_weights(effective_alpha, beta, kappa, n_total)
     count = 2 * n_total + 1
     q_pts = np.empty((count, 4))
     w_pts = np.empty((count, 3))
@@ -415,9 +433,6 @@ def _sigma_points_from_factor_augmented(
     for i in range(n_total):
         offset = gamma * s_mat[:, i]
         d_theta = offset[:3]
-        theta_norm = np.sqrt(np.dot(d_theta, d_theta))
-        if theta_norm > _CHART_LIMIT_ANGLE:
-            d_theta = d_theta * (_CHART_LIMIT_ANGLE / theta_norm)
         dq = rotation_vector_to_quaternion(d_theta)
         q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
         w_pts[1 + i] = w + offset[3:6]
@@ -537,16 +552,20 @@ def predict_augmented_ukf(
     dt: float,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points and add process noise."""
+    if kappa is None:
+        kappa_n = 3.0 - p.shape[0]
+    else:
+        kappa_n = kappa
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
     if dt == 0.0:
         return q.copy(), w.copy(), aug_state.copy(), 0.5 * (p + p.T)
     s_mat = _cholesky_psd(p)
     q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
-        q, w, aug_state, s_mat, alpha, beta, kappa
+        q, w, aug_state, s_mat, alpha, beta, kappa_n
     )
     q_mean, w_mean, aug_mean, deviations = _propagate_sigma_points_augmented(
         q_pts,
@@ -620,9 +639,13 @@ def step_augmented_ukf(
     references=None,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF."""
+    if kappa is None:
+        kappa_n = 3.0 - p.shape[0]
+    else:
+        kappa_n = kappa
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
     q, w, aug_state, p = predict_augmented_ukf(
         q,
@@ -639,7 +662,7 @@ def step_augmented_ukf(
         dt,
         alpha,
         beta,
-        kappa,
+        kappa_n,
     )
 
     (
@@ -670,7 +693,7 @@ def step_augmented_ukf(
 
         s_mat = _cholesky_psd(p)
         q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
-            q, w, aug_state, s_mat, alpha, beta, kappa
+            q, w, aug_state, s_mat, alpha, beta, kappa_n
         )
         count = q_pts.shape[0]
         dx_pts = _state_deviations_augmented(

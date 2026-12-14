@@ -196,7 +196,8 @@ AugmentedAttitudeSRUKF::AugmentedAttitudeSRUKF(
     std::optional<Eigen::Vector3d> initial_external_torque_in,
     Eigen::Vector3d external_torque_psd_in,
     std::optional<Eigen::Matrix3d> inertia_in, double alpha_in,
-    double beta_in, double kappa_in, std::set<std::string> record_in)
+    double beta_in, std::optional<double> kappa_in,
+    std::set<std::string> record_in)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
                         std::move(acceleration_psd_in), std::move(record_in),
@@ -209,7 +210,8 @@ AugmentedAttitudeSRUKF::AugmentedAttitudeSRUKF(
       estimate_residual_dipole(estimate_residual_dipole_in),
       estimate_external_torque(estimate_external_torque_in),
       inertia(std::move(inertia_in)), alpha(alpha_in), beta(beta_in),
-      kappa(kappa_in), ukf_params(alpha_in, beta_in, kappa_in) {
+      kappa(detail::resolve_kappa(kappa_in, covariance.rows())),
+      ukf_params(alpha_in, beta_in, kappa) {
   if (sensor_bias_psd_is_scalar) {
     if (!std::isfinite(sensor_bias_psd_scalar) ||
         sensor_bias_psd_scalar < 0.0) {
@@ -320,7 +322,8 @@ AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
     const Eigen::Matrix3d &nominal_inertia,
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt, double alpha, double beta, double kappa) {
+    double dt, double alpha, double beta, std::optional<double> kappa_in) {
+  const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
       nominal_inertia, applied_torque, wheel_momentum, dt);
@@ -352,7 +355,8 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     const Eigen::Vector3d &wheel_momentum, double dt,
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
-    double kappa) {
+    std::optional<double> kappa_in) {
+  const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
       nominal_inertia, applied_torque, wheel_momentum, dt);
@@ -540,7 +544,7 @@ void AugmentedAttitudeSRUKF::update_sample(
     double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
     const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    double alpha, double beta, double kappa) {
+    double alpha, double beta, std::optional<double> kappa) {
   current = step_augmented_srukf(
       current.quaternion, current.rate, current.aug_state, current.covariance,
       acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,

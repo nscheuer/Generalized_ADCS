@@ -49,7 +49,56 @@ For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf
 
 $$\lambda = \alpha^2 (n + \kappa) - n, \quad \gamma = \sqrt{n + \lambda}, \quad w^m_0 = \frac{\lambda}{n + \lambda}, \quad w^c_0 = w^m_0 + 1 - \alpha^2 + \beta, \quad w^m_i = w^c_i = \frac{1}{2(n + \lambda)}.$$
 
-The defaults $\alpha = 1$, $\beta = 2$, $\kappa = 0$ give $\lambda = 0$, $w^m_0 = 0$, $w^c_0 = 2$ and, for the 6-state filters, $\gamma = \sqrt{6}$. The attitude part of each sigma point is applied as $\operatorname{Exp}(\gamma\,\mathbf{S}_i) \otimes \hat{\mathbf{q}}$; if the widest point would rotate more than $2\arcsin 0.95$ (about 144°), the six-state UKFs shrink $\alpha$ for that step so that every point stays on the chart, and the augmented UKFs clip that point's attitude offset. `alpha`, `beta` and `kappa` are constructor arguments.
+The defaults are $\alpha=1$ and $\beta=2$. Six-state sequential, square-root
+and batched filters default to $\kappa=0$. The augmented UKF and SRUKF use
+$3-n$ when given `kappa=None`, including when no extra blocks are enabled.
+An explicit value overrides the default.
+
+With $\alpha=1$ and $\kappa=3-n$, $\gamma=\sqrt{3}$ and every off-centre
+weight is $1/6$. In standardized coordinates the two points on each axis
+reproduce the Gaussian fourth moment $2(\sqrt{3})^4/6=3$. The same points
+give zero for mixed fourth moments $E[x_i^2 x_j^2]$ with $i\ne j$, where
+independent standard Gaussians give one. This motivates the tuning. Accuracy still depends on the nonlinear sensor model. See Julier and Uhlmann,
+[Unscented Filtering and Nonlinear Estimation, Appendix II](https://www.cs.ubc.ca/~murphyk/Papers/Julier_Uhlmann_mar04.pdf).
+
+For the augmented default, $w_0^m=1-n/3$ and $w_0^c=3-n/3$. With twelve
+states these are $-3$ and $-1$. The square-root filter handles negative
+covariance weight by a Cholesky downdate. Check the resulting covariance
+when using broad priors or custom parameters.
+
+### Tuning for acquisition
+
+The augmented default keeps the nominal distance of a sigma point independent
+of how many bias or dynamics states are added. Setting `kappa=0.0` restores
+the previous tuning. Compare the two with the same initial errors and
+measurements. In the twelve-state turning-reference test, both filters
+estimate gyroscope and magnetometer biases with a 0.4 rad prior. The field
+rotates about the inertial y axis at 0.01 rad/s. After 120 one-second samples
+the attitude errors for seed 418 were 0.74° with $\kappa=-9$ and 0.84°
+with $\kappa=0$. This example tests the state and both bias estimates
+against known truth. Different priors and viewing geometries can change
+the ranking.
+
+See `test_ukf_default_tuning.py` in the conformance estimator tests for the
+paired run, an independent single-update reference and a test of covariance
+and state agreement between both implementations during acquisition.
+
+### Limiting the rotation spread
+
+The attitude part of a sigma point uses a rotation vector. To stay in the
+local chart let $c=2\arcsin(0.95)$ and $m=\max_i\|\mathbf S_{1:3,i}\|$,
+the largest norm of the first three entries of a factor column. When
+$\alpha\sqrt{n+\kappa}\,m>c$, use
+
+$$\alpha_{\rm eff}=\frac{c}{m\sqrt{n+\kappa}}$$
+
+for this set of points and recompute **all** weights with that value.
+Otherwise use the requested $\alpha$. This does not change the stored
+tuning. For each column, the two points at offsets $\pm\gamma\mathbf S_i$
+contribute $2(1/(2\gamma^2))\gamma^2\mathbf S_i\mathbf S_i^T$ to the
+covariance. Together they reproduce $P$, including correlations with
+the other states. Shortening only individual rotations while keeping the
+original weights would shrink the prior before any observation.
 
 - The **sequential** UKF processes one sensor at a time and regenerates the sigma points from the updated covariance before each sensor. The result depends slightly on the sensor order, and the cost grows with the number of sensors.
 - The **batched** UKF stacks the valid gyroscope, magnetometer, star tracker and coarse Sun sensor readings of a sample into one measurement vector and one update, which does not depend on their order, at the cost of a larger innovation covariance. Fine Sun and fine Earth sensors are then applied one at a time, in sensor order, each with sigma points drawn again from the estimate so far, exactly as in the sequential UKF: their two angles are far from linear over a wide prior, and stacking them on the prior sigma points made the filter overconfident.
@@ -247,7 +296,7 @@ K.-L. Lai and R. R. Harman,
 For sigma-point moments see S. J. Julier and J. K. Uhlmann,
 [Unscented Filtering and Nonlinear Estimation](https://www.cs.ubc.ca/~murphyk/Papers/Julier_Uhlmann_mar04.pdf).
 
-References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
+References: S. J. Julier and J. K. Uhlmann, "Unscented Filtering and Nonlinear Estimation," *Proc. IEEE* 92(3):401–422, 2004, doi:10.1109/JPROC.2003.823141; E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
 
 ## Non-recursive determination
 

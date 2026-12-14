@@ -51,7 +51,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from importlib import import_module
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -157,7 +157,7 @@ def _rotation_mean(qs: list[np.ndarray], weights: np.ndarray) -> np.ndarray:
 
 
 def _sigma_points(q: np.ndarray, w: np.ndarray, p: np.ndarray):
-    # alpha = 1, beta = 2, kappa = 0 (the GenADCS defaults): lambda = 0.
+    # alpha = 1, beta = 2, kappa = 0: lambda = 0.
     n = 6
     w_m = np.full(2 * n + 1, 0.5 / n)
     w_m[0] = 0.0
@@ -321,7 +321,11 @@ def _package_step(backend: str, kind: str, with_gyro: bool, underweighting: bool
 
     ``underweighting`` is passed as ``fine_sensor_underweighting`` when it is on.
     """
-    extra = {"fine_sensor_underweighting": True} if underweighting else {}
+    # The numpy reference uses alpha = 1, beta = 2, kappa = 0, so the filters are run
+    # with that tuning (the default of the six-state filters; the augmented ones use 3 - n).
+    extra: dict[str, Any] = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
+    if underweighting:
+        extra["fine_sensor_underweighting"] = True
     base = f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator.attitude_estimator"
     fov = np.array([FOV, FOV])
     sensors: list[Sensor] = [
