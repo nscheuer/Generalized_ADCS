@@ -1,7 +1,8 @@
 r"""
 Precomputed atmosphere tables for the viewer, after Hillaire (2020), "A
 Scalable and Production Ready Sky and Atmosphere Rendering Technique" (CGF
-39(4); reference code: github.com/sebh/UnrealEngineSkyAtmosphere, MIT).
+39(4), pp. 13-22, doi:10.1111/cgf.14050; reference code:
+github.com/sebh/UnrealEngineSkyAtmosphere, MIT).
 
 Two small tables are computed here; the viewer ray-marches the atmosphere per
 pixel with them (the method's path for views from space):

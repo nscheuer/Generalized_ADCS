@@ -169,6 +169,7 @@ if(BUILD_TESTING)
         environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
         environment/atmosphere/NRMLSISE00/nrlmsise00_core.c
         environment/ephemeris/de421/de421.cpp
+        environment/star_catalogue/star_catalogue.cpp
         environment/ephemeris/ephemeris_model.cpp
         environment/magnetic_field_model/magnetic_field_model.cpp
         environment/magnetic_field_model/_spherical_harmonics.cpp
@@ -204,6 +205,7 @@ if(BUILD_TESTING)
         smad
         space_weather
         de421
+        star_catalogue
         j2 j3 j4 j5 j6 gravity_invalid_inputs
         igrf14 chaos8 wmm shc
     )
@@ -212,6 +214,8 @@ if(BUILD_TESTING)
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/atmosphere/test_${component}.cpp")
         elseif(component STREQUAL "de421")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/ephemeris/test_de421.cpp")
+        elseif(component STREQUAL "star_catalogue")
+            set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/star_catalogue/test_star_catalogue.cpp")
         elseif(component MATCHES "^j[2-6]$")
             set(test_source "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/environment/gravity/test_${component}.cpp")
         elseif(component STREQUAL "gravity_invalid_inputs")
@@ -304,6 +308,7 @@ if(BUILD_TESTING)
             if(component STREQUAL "autonomous_star_tracker")
                 target_sources(cpp_test_${component} PRIVATE
                     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+                    environment/star_catalogue/star_catalogue.cpp
                     helpers/random/philox.cpp
                 )
                 target_include_directories(cpp_test_${component} PRIVATE helpers/random)
@@ -538,6 +543,7 @@ set_target_properties(_helpers PROPERTIES
 add_library(goals_native_core STATIC
     hardware/ADCS_subsystem/goals/goal.cpp
     hardware/ADCS_subsystem/goals/_orbit_goal.cpp
+    hardware/ADCS_subsystem/goals/_bfield_goal.cpp
     hardware/ADCS_subsystem/goals/no_goal.cpp
     hardware/ADCS_subsystem/goals/quaternion_goal.cpp
     hardware/ADCS_subsystem/goals/angular_rate_goal.cpp
@@ -575,6 +581,16 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cpp_test_goals PRIVATE goals_native_core)
     add_test(NAME cpp_goals COMMAND cpp_test_goals)
+
+    add_executable(cpp_test_bfield_goals
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/goals/test_bfield_goals.cpp"
+        hardware/ADCS_subsystem/state_machine.cpp
+    )
+    target_include_directories(cpp_test_bfield_goals PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem"
+    )
+    target_link_libraries(cpp_test_bfield_goals PRIVATE goals_native_core controllers_native_core)
+    add_test(NAME cpp_bfield_goals COMMAND cpp_test_bfield_goals)
 endif()
 
 add_library(controllers_native_core STATIC
@@ -666,9 +682,13 @@ pybind11_add_module(_adcs_subsystem ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/accelerometer.cpp
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+    environment/star_catalogue/star_catalogue.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     bias/bias.cpp
+    environment/magnetic_field_model/igrf14/igrf14.cpp
+    environment/magnetic_field_model/chaos8/chaos8.cpp
+    environment/magnetic_field_model/wmm/wmm.cpp
     helpers/math/rotations/sensor_kernels.cpp
     helpers/math/rotations/sensor_kernels_py.cpp
     helpers/random/philox.cpp
@@ -782,6 +802,7 @@ pybind11_add_module(_environment ${GENADCS_PYBIND_OPTIONS}
     environment/atmosphere/NRMLSISE00/_nrlmsise00_core.cpp
     environment/atmosphere/NRMLSISE00/_nrlmsise00_data.cpp
     environment/ephemeris/de421/de421.cpp
+    environment/star_catalogue/star_catalogue.cpp
     environment/ephemeris/ephemeris_model.cpp
     environment/magnetic_field_model/magnetic_field_model.cpp
     environment/magnetic_field_model/_spherical_harmonics.cpp
@@ -867,6 +888,7 @@ pybind11_add_module(_coupled ${GENADCS_PYBIND_OPTIONS}
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+    environment/star_catalogue/star_catalogue.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
     bias/bias.cpp
@@ -927,6 +949,7 @@ add_library(separate_propagation_native STATIC
     hardware/ADCS_subsystem/sensors/coarse_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/fine_sun_sensor.cpp
     hardware/ADCS_subsystem/sensors/autonomous_star_tracker.cpp
+    environment/star_catalogue/star_catalogue.cpp
     hardware/ADCS_subsystem/sensors/gnss.cpp
     hardware/ADCS_subsystem/sensors/kernels.cpp
     bias/bias.cpp
@@ -1003,6 +1026,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_bias.cpp")
     target_link_libraries(cpp_test_sensor_sampling_bias PRIVATE separate_propagation_native)
     add_test(NAME cpp_sensor_sampling_bias COMMAND cpp_test_sensor_sampling_bias)
+    add_executable(cpp_test_sensor_sampling_earthshine
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_sensor_sampling_earthshine.cpp")
+    target_link_libraries(cpp_test_sensor_sampling_earthshine PRIVATE separate_propagation_native)
+    add_test(NAME cpp_sensor_sampling_earthshine COMMAND cpp_test_sensor_sampling_earthshine)
     add_executable(cpp_test_expected_reading_missing
         "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/propagation/coupled_propagators/test_expected_reading_missing.cpp")
     target_link_libraries(cpp_test_expected_reading_missing PRIVATE separate_propagation_native)

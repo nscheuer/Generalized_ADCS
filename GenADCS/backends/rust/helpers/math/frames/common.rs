@@ -44,6 +44,12 @@ pub fn r3(a: f64) -> M {
     let (c, s) = (a.cos(), a.sin());
     M::from_row_slice(&[c, -s, 0., s, c, 0., 0., 0., 1.])
 }
+// References for the Earth-orientation model below (full entries in
+// docs/source/contributing/citations.rst):
+// Precession: Lieske, Lederle, Fricke and Morando, Astron. Astrophys. 58, 1-16,
+// 1977 (IAU 1976). Nutation: leading terms of the 1980 IAU theory, Seidelmann,
+// Celest. Mech. 27, 79-106, 1982, doi:10.1007/BF01228952. GMST82: Aoki et al.,
+// Astron. Astrophys. 105, 359-361, 1982. WGS 84 ellipsoid: NIMA TR8350.2, 3rd ed.
 pub fn precession(jd: f64) -> M {
     let t = (jd - 2451545.) / 36525.;
     let zeta = (2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) * PI / (180. * 3600.);

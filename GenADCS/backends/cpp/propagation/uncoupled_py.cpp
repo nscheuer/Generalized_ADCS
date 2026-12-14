@@ -21,11 +21,14 @@
 #include "../hardware/ADCS_subsystem/controllers/allocator/qpallocator.hpp"
 #include "../hardware/ADCS_subsystem/goals/along_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/angular_rate_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/anti_bfield_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/bfield_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/coordinate_fmc_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/coordinate_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/cross_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/nadir_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/no_goal.hpp"
+#include "../hardware/ADCS_subsystem/goals/perp_bfield_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/quaternion_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/sun_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/two_vector_goal.hpp"
@@ -115,6 +118,12 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
     return std::make_shared<g::VelocityGoal>(boresight(), constrain_roll());
   if (tname == "SunGoal")
     return std::make_shared<g::SunGoal>(boresight(), constrain_roll());
+  if (tname == "BFieldGoal")
+    return std::make_shared<g::BFieldGoal>(boresight(), constrain_roll());
+  if (tname == "AntiBFieldGoal")
+    return std::make_shared<g::AntiBFieldGoal>(boresight(), constrain_roll());
+  if (tname == "PerpBFieldGoal")
+    return std::make_shared<g::PerpBFieldGoal>(boresight(), constrain_roll());
   if (tname == "QuaternionGoal") {
     return std::make_shared<g::QuaternionGoal>(
         obj.attr("quaternion").cast<Eigen::Vector4d>(),
@@ -162,6 +171,46 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
         obj.attr("max_off_nadir_deg").cast<double>());
   }
   throw py::type_error("unsupported Goal: " + tname);
+}
+
+// Field model for magnetic-field goals: the runtime's own model when the
+// dynamics built one (MTQs or a residual dipole), else a new one of the same
+// kind. Null when no such goal is compiled.
+std::shared_ptr<const omni::environment::MagneticFieldModel>
+goal_field_model(const std::vector<int> &goal_kinds,
+                 const omni::propagation::Runtime &runtime) {
+  bool needed = false;
+  for (int k : goal_kinds) {
+    if (k >= hardware::GOAL_BFIELD && k <= hardware::GOAL_PERP_BFIELD) {
+      needed = true;
+      break;
+    }
+  }
+  if (!needed) {
+    return nullptr;
+  }
+  using Model = const omni::environment::MagneticFieldModel;
+  if (runtime.igrf) {
+    return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.igrf.get());
+  }
+  if (runtime.chaos) {
+    return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.chaos.get());
+  }
+  if (runtime.wmm) {
+    return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.wmm.get());
+  }
+  if (runtime.magnetic_kind == 1) {
+    return std::make_shared<omni::environment::IGRF14>();
+  }
+  if (runtime.magnetic_kind == 2) {
+    return std::make_shared<omni::environment::CHAOS8>(
+        runtime.magnetic_include_static);
+  }
+  if (runtime.magnetic_kind == 3) {
+    return std::make_shared<omni::environment::WMM>();
+  }
+  throw py::value_error("BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
+                        "environment.magnetic_field (IGRF14, CHAOS8 or WMM)");
 }
 
 // Gain attribute of a Python controller or feedback object as a 3x3 matrix.
@@ -285,10 +334,24 @@ extract_controller(const py::handle &obj) {
     std::shared_ptr<c::Desaturation> desat;
     if (py::str(py::type::handle_of(desat_obj).attr("__name__"))
             .cast<std::string>() == "HoganSchaubManagement") {
-      desat = std::make_shared<c::HoganSchaubManagement>(
-          desat_obj.attr("gain").cast<double>(),
-          desat_obj.attr("target_momentum").cast<double>(),
-          desat_obj.attr("mtq_gain").cast<double>());
+      const double gain = desat_obj.attr("gain").cast<double>();
+      const double mtq_gain = desat_obj.attr("mtq_gain").cast<double>();
+      auto target = py::array_t<double, py::array::c_style |
+                                            py::array::forcecast>::ensure(
+          desat_obj.attr("target_momentum"));
+      if (!target || target.ndim() > 1) {
+        throw py::value_error(
+            "target_momentum must be a scalar or a 1-D per-wheel sequence");
+      }
+      if (target.ndim() == 0) {
+        desat = std::make_shared<c::HoganSchaubManagement>(
+            gain, *target.data(), mtq_gain);
+      } else {
+        desat = std::make_shared<c::HoganSchaubManagement>(
+            gain,
+            Eigen::Map<const Eigen::VectorXd>(target.data(), target.size()),
+            mtq_gain);
+      }
     } else {
       desat = std::make_shared<c::NoDesaturation>();
     }
@@ -838,6 +901,8 @@ omni::propagation::ControlLoopContext build_control_context(
       {}, sensor_names, runtime.mtq_axes, runtime.mtq_max_dipole, &ctrl_table,
       &runtime.wheel_axes, &ctx.base_wheel_max, &runtime.inertia,
       &runtime.inertia);
+  hardware::controllers::validate_desaturation_targets(
+      ctx.ctrl_rt, runtime.wheel_max_momentum);
   // Compute bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController:
   Eigen::Matrix3d bus_inertia = runtime.inertia;
   for (Eigen::Index i = 0; i < runtime.wheel_inertias.size(); ++i) {
@@ -863,6 +928,7 @@ omni::propagation::ControlLoopContext build_control_context(
       ctx.goal_runtime.ephemeris = own_eph.get();
     }
   }
+  ctx.goal_runtime.magnetic = goal_field_model(ctx.adcs_sm_rt.goal_kinds, runtime);
   return ctx;
 }
 

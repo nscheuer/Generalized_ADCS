@@ -281,6 +281,7 @@ diff/
 !GenADCS/tests/bindings/environment/
 !GenADCS/tests/bindings/environment/**
 GenADCS/tests/backends/python/environment/**/__pycache__/
+GenADCS/tests/bindings/environment/**/__pycache__/
 GenADCS/tests/backends/cpp/environment/**/__pycache__/
 GenADCS/tests/conformance/environment/**/__pycache__/
 GenADCS/tests/bindings/environment/**/__pycache__/

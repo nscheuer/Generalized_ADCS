@@ -28,6 +28,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     prepare_controllers,
     step_controller,
     sync_actuator_enable,
+    validate_desaturation_targets,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     build_estimator_table,
@@ -43,6 +44,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
+    require_goal_field_model,
     step_adcs_sm,
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
@@ -101,6 +103,7 @@ def prepare_control_loop(
         total_inertia=runtime.inertia,
         bus_inertia=bus_inertia,
     )
+    validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
     obc_runtime = prepare_obc(
         satellite.obc,
         adcs_sm_runtime,
@@ -114,6 +117,7 @@ def prepare_control_loop(
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
     )
+    require_goal_field_model(g_kinds, runtime.magnetic_kind)
     # Mirror the C++/Rust backends: an eclipse/Sun-angle OBC condition or a
     # Sun goal falls back to the bundled DE421 kernel when the environment
     # carries no ephemeris, so the Sun-dependent triggers still fire.

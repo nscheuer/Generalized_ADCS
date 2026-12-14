@@ -43,6 +43,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     prepare_controllers,
     step_controller,
     sync_actuator_enable,
+    validate_desaturation_targets,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     EXPECTED_READING_FLAG,
@@ -63,6 +64,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
+    require_goal_field_model,
     step_adcs_sm,
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
@@ -1018,7 +1020,7 @@ def simulate_uncoupled(
         satellite.adcs.sensors if sensor_every else [], environment
     )
     sensor_errors = prepare_sensor_errors(
-        satellite.adcs.sensors if sensor_every else [], dt * sensor_every
+        satellite.adcs.sensors if sensor_every else [], dt * sensor_every, environment
     )
     width = max(1, int(np.sum(sensor_config[-2])))
     sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
@@ -1083,6 +1085,7 @@ def simulate_uncoupled(
         total_inertia=runtime.inertia,
         bus_inertia=bus_inertia,
     )
+    validate_desaturation_targets(ctrl_rt, runtime.wheel_max_momentum)
     ctrl_work = init_controller_work(ctrl_rt)
     obc_runtime = prepare_obc(
         satellite.obc,
@@ -1096,6 +1099,7 @@ def simulate_uncoupled(
     adcs_sm_runtime = adcs_sm_runtime._replace(
         goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
     )
+    require_goal_field_model(g_kinds, runtime.magnetic_kind)
     # Mirror the C++/Rust backends: an eclipse/Sun-angle OBC condition or a
     # Sun goal falls back to the bundled DE421 kernel when the environment
     # carries no ephemeris, so the Sun-dependent triggers still fire.

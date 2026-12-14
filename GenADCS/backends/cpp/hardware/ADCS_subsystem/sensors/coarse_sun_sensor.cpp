@@ -9,7 +9,8 @@
 namespace omni::hardware::sensors {
 CoarseSunSensor::CoarseSunSensor(V p, Q q, Q m, V n, double sens, double sat,
                                  double var, double b, double fov,
-                                 bool est_bias)
+                                 bool est_bias, double albedo_value,
+                                 double radius)
     : position(p), normal(n), orientation(kernels::normalize(q)),
       misalignment(kernels::normalize(m)), sensitivity(sens),
       saturation_value(sat), noise_variance(var), noise_std(std::sqrt(var)),
@@ -28,7 +29,39 @@ CoarseSunSensor::CoarseSunSensor(V p, Q q, Q m, V n, double sens, double sat,
   for (double &x : normal) {
     x /= norm;
   }
+  set_earthshine(albedo_value, radius);
   bias_model = sensor_bias::constant(std::array<double, 1>{bias});
+}
+
+void CoarseSunSensor::set_earthshine(double albedo_value, double radius) {
+  if (!std::isfinite(albedo_value) || albedo_value < 0) {
+    throw std::invalid_argument("albedo must be finite and non-negative");
+  }
+  if (!std::isfinite(radius) || radius <= 0) {
+    throw std::invalid_argument("earth_radius must be finite and positive");
+  }
+  albedo = albedo_value;
+  earth_radius = radius;
+}
+
+CoarseSunSensor::V CoarseSunSensor::sun_from_earth(const V &s,
+                                                   const V &p) const {
+  if (s[0] * s[0] + s[1] * s[1] + s[2] * s[2] <=
+      p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) {
+    throw std::invalid_argument(
+        "with position, sun must be the satellite-to-Sun vector in metres");
+  }
+  return {{s[0] + p[0], s[1] + p[1], s[2] + p[2]}};
+}
+
+double CoarseSunSensor::earthshine_measurement(const V &s, const Q &q,
+                                               const V &p) const {
+  if (albedo == 0.0) {
+    return 0.0;
+  }
+  return kernels::earthshine_measurement(sun_from_earth(s, p), p, q,
+                                         orientation, misalignment, normal,
+                                         sensitivity, albedo, earth_radius);
 }
 
 void CoarseSunSensor::set_bias_model(const omni::bias::Bias &model) {
@@ -45,7 +78,7 @@ void CoarseSunSensor::advance_bias(
 }
 
 double CoarseSunSensor::measure(const V &sun, const Q &attitude, bool with_bias,
-                                bool with_noise) {
+                                bool with_noise, double earthshine) {
   double draw = 0;
   if (with_noise) {
     const auto values = omni::helpers::random::standard_normals(
@@ -58,12 +91,13 @@ double CoarseSunSensor::measure(const V &sun, const Q &attitude, bool with_bias,
         bias_model, std::array<double, 1>{bias}, [&] {
           return std::array<double, 1>{kernels::scalar_sun_measurement(
               sun, attitude, orientation, misalignment, normal, sensitivity,
-              bias, noise_std, sensor_bias::UNSATURATED, false, false, 0.0)};
+              bias, noise_std, sensor_bias::UNSATURATED, false, false, 0.0,
+              earthshine)};
         })[0];
   }
   return kernels::scalar_sun_measurement(
       sun, attitude, orientation, misalignment, normal, sensitivity, applied,
-      noise_std, saturation_value, with_bias, with_noise, draw);
+      noise_std, saturation_value, with_bias, with_noise, draw, earthshine);
 }
 
 double CoarseSunSensor::noiseless_biasfree_measurement(const V &s,
@@ -80,7 +114,60 @@ double CoarseSunSensor::noisy_biasfree_measurement(const V &s, const Q &q) {
 double CoarseSunSensor::noisy_biased_measurement(const V &s, const Q &q) {
   return measure(s, q, true, true);
 }
+double CoarseSunSensor::noiseless_biasfree_measurement(const V &s, const Q &q,
+                                                       const V &p) const {
+  return const_cast<CoarseSunSensor *>(this)->measure(
+      s, q, false, false, earthshine_measurement(s, q, p));
+}
+double CoarseSunSensor::noiseless_biased_measurement(const V &s, const Q &q,
+                                                     const V &p) const {
+  return const_cast<CoarseSunSensor *>(this)->measure(
+      s, q, true, false, earthshine_measurement(s, q, p));
+}
+double CoarseSunSensor::noisy_biasfree_measurement(const V &s, const Q &q,
+                                                   const V &p) {
+  return measure(s, q, false, true, earthshine_measurement(s, q, p));
+}
+double CoarseSunSensor::noisy_biased_measurement(const V &s, const Q &q,
+                                                 const V &p) {
+  return measure(s, q, true, true, earthshine_measurement(s, q, p));
+}
 double CoarseSunSensor::jacobian_bias() const { return 1.0; }
+
+template <typename Delta>
+CoarseSunSensor::V
+CoarseSunSensor::earthshine_jacobian(const V &s, const Q &q, const Delta &d,
+                                     int kind, const V &p) const {
+  V row = kernels::coarse_sun_attitude_jacobian(s, q, orientation, misalignment,
+                                                normal, sensitivity, d, kind);
+  if (albedo == 0.0) {
+    return row;
+  }
+  const V extra = kernels::earthshine_attitude_jacobian(
+      sun_from_earth(s, p), p, q, orientation, misalignment, normal,
+      sensitivity, albedo, earth_radius, d, kind);
+  for (std::size_t i = 0; i < 3; ++i) {
+    row[i] += extra[i];
+  }
+  return row;
+}
+CoarseSunSensor::V
+CoarseSunSensor::jacobian_relative_quaternion(const V &s, const Q &q,
+                                              const Q &d, const V &p) const {
+  return earthshine_jacobian(s, q, d, 0, p);
+}
+CoarseSunSensor::V CoarseSunSensor::jacobian_relative_mrp(const V &s,
+                                                          const Q &q,
+                                                          const V &d,
+                                                          const V &p) const {
+  return earthshine_jacobian(s, q, d, 1, p);
+}
+CoarseSunSensor::V
+CoarseSunSensor::jacobian_relative_angle_vector(const V &s, const Q &q,
+                                                const V &d,
+                                                const V &p) const {
+  return earthshine_jacobian(s, q, d, 2, p);
+}
 
 CoarseSunSensor::V
 CoarseSunSensor::jacobian_relative_quaternion(const V &s, const Q &q,

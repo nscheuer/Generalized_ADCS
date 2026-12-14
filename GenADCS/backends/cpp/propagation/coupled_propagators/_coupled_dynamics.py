@@ -163,6 +163,7 @@ def _prepare(satellite, environment, dynamics):
         **disturbances,
         disturbance_seed=0,
         mu=mu, radius=radius, mass=mass, inertia=inertia,
+        star_catalogue=getattr(environment, "star_catalogue", None),
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
         zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
         **atmosphere_fields,
