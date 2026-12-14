@@ -30,6 +30,10 @@ double nrlmsise_density_geodetic(int doy, double sec, double alt, double lat,
   for (int i = 1; i < 24; ++i) {
     flags.switches[i] = 1;
   }
+  if (ap_hist[0] >= 0.0) {
+    // Storm-time mode: read the seven-value Ap history instead of daily Ap.
+    flags.switches[9] = -1;
+  }
   nrlmsise_output output{};
   run_nrlmsise00(input, flags, output, effective);
   return output.d[5] * 1000.0; // g/cm^3 to kg/m^3
@@ -47,6 +51,15 @@ double nrlmsise_density(const Eigen::Vector3d &p, double jd, double f107,
   return nrlmsise_density_geodetic(doy, seconds, geodetic.z(), geodetic.x(),
                                    geodetic.y(), f107, f107a, ap, effective,
                                    ap_hist);
+}
+
+double Nrlmsise00::density(const Eigen::Vector3d &position,
+                           double epoch_jd) const {
+  const SpaceWeatherValues values = settings_.at(epoch_jd);
+  std::array<double, 7> history{};
+  history.fill(-1.0);
+  return nrlmsise_density(position, epoch_jd, values.f107, values.f107a,
+                          values.ap, true, history);
 }
 
 } // namespace omni::environment

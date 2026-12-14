@@ -1,10 +1,13 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_ekf::{self, AttitudeEKF, Mat7};
 use super::attitude_mekf_py::parse_sensor_config;
 use super::base::{AttitudeEstimator, Mat3};
 use super::base_py::PyAttitudeEstimator;
+use super::handoff::EstimateHandoff;
+use super::handoff_py;
 
 fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -73,6 +76,44 @@ pub struct PyAttitudeEKF {
 
 #[pymethods]
 impl PyAttitudeEKF {
+    /// Configured initial estimate as an `AttitudeEstimate`; `sensors` names
+    /// the sensor bias blocks of augmented filters.
+    #[pyo3(signature=(sensors=None))]
+    fn export_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let _ = sensors;
+        handoff_py::estimate_to_py(py, slf.inner.export_estimate())
+    }
+
+    /// `(estimator, report)`: a copy with the same settings started from
+    /// `estimate` (copied, kept and dropped blocks in the report).
+    #[pyo3(signature=(estimate, sensors=None))]
+    fn import_estimate(
+        slf: PyRef<'_, Self>,
+        py: Python<'_>,
+        estimate: &PyAny,
+        sensors: Option<&PyAny>,
+    ) -> PyResult<PyObject> {
+        let estimate = handoff_py::estimate_from_py(py, estimate)?;
+        let _ = sensors;
+        let mut inner = slf.inner.clone();
+        let report = inner.import_estimate(&estimate).map_err(PyValueError::new_err)?;
+        let base = AttitudeEstimator::new(
+            inner.quaternion,
+            inner.rate,
+            [[0.0; 6]; 6],
+            inner.acceleration_psd,
+            inner.record.clone(),
+        )
+        .map_err(PyValueError::new_err)?;
+        let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base })
+            .add_subclass(Self { inner });
+        handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
+    }
+
     #[new]
     #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None))]
     fn new(

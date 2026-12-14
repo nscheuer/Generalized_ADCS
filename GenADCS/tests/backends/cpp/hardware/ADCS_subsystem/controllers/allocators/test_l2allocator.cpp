@@ -33,5 +33,15 @@ int main() {
       Eigen::Vector3d(2.0, 0.0, 0.0), a_pinv, null_proj,
       Eigen::VectorXd::Zero(4), Eigen::VectorXd::Constant(4, 0.2));
   CHECK((u_sat.cwiseAbs().array() <= 0.2 + 1e-12).all());
+
+  // Parallel x wheels start at 0.2 each. Only half the null request fits.
+  Eigen::Matrix<double, 4, 3> split;
+  split << 0.5, 0, 0, 0.5, 0, 0, 0, 1, 0, 0, 0, 1;
+  Eigen::Matrix4d proj = Eigen::Matrix4d::Zero();
+  proj.topLeftCorner<2, 2>() << 0.5, -0.5, -0.5, 0.5;
+  const auto adjusted = allocate_l2(Eigen::Vector3d(0.4, 0, 0), split, proj,
+                                    Eigen::Vector4d(0.6, -0.6, 0, 0),
+                                    Eigen::Vector4d::Constant(0.5));
+  CHECK((adjusted - Eigen::Vector4d(0.5, -0.1, 0, 0)).norm() < 1e-14);
   return 0;
 }

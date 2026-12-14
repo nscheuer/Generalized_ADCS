@@ -2,7 +2,7 @@ import numpy as np
 from numba import njit
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def rigid_body_angular_acceleration(
     angular_velocity_b: np.ndarray, torque_b: np.ndarray, inertia_b: np.ndarray
 ) -> np.ndarray:
@@ -24,7 +24,7 @@ def rigid_body_angular_acceleration(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def wheel_coupled_angular_acceleration(
     angular_velocity_b: np.ndarray,
     wheel_momentum: np.ndarray,
@@ -56,7 +56,7 @@ def wheel_coupled_angular_acceleration(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def wheel_momentum_derivative(
     wheel_torque: np.ndarray,
     angular_acceleration_b: np.ndarray,

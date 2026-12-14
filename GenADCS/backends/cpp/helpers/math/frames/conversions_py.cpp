@@ -70,6 +70,8 @@ py::array convert_vector(py::object vector, const std::string &source,
 } // namespace
 
 void bind_conversions(py::module_ &module) {
+  module.attr("EARTH_ROTATION_RATE_RAD_S") =
+      omni::frames::kEarthRotationRateRadPerS;
   module.def(
       "gcrf_to_lvlh_matrix",
       [](py::object position, py::object velocity) {

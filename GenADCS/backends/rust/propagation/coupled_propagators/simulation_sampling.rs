@@ -1,6 +1,9 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
 use super::{sensor_kernels as k, Runtime};
+use adcs_subsystem::estimator::orbit_estimator::base::{
+    orbit_update, Mat6, OrbitEstimate, OrbitEstimator, OrbitMeasurement, ORBIT_RECORD_WIDTH,
+};
 
 pub const SENSOR_NAMES: [&str; 8] = [
     "gyroscope",
@@ -26,6 +29,74 @@ pub const SENSOR_CLASSES: [&str; 8] = [
 
 pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
 
+/// Star-field gates of one autonomous star tracker: a Moon exclusion cone
+/// and at least `min_stars` catalogue stars within `star_fov_half_angle`
+/// of +Z, outside the Earth and Moon discs.
+#[derive(Clone, Debug)]
+pub struct StarGate {
+    pub min_stars: usize,
+    pub star_fov_half_angle: f64,
+    pub moon_exclusion_half_angle: f64,
+    pub directions: std::sync::Arc<Vec<[f64; 3]>>,
+}
+
+impl StarGate {
+    /// Whether the tracker may report: `moon` points from the spacecraft
+    /// to the Moon [m].
+    pub fn open(
+        &self,
+        q: [f64; 4],
+        ori: [f64; 4],
+        mis: [f64; 4],
+        pos: [f64; 3],
+        moon: [f64; 3],
+    ) -> bool {
+        if self.moon_exclusion_half_angle > 0.0
+            && adcs_subsystem::sensors::in_forward_cone(
+                k::rotate_inertial_to_sensor(moon, q, ori, mis),
+                self.moon_exclusion_half_angle,
+            )
+        {
+            return false;
+        }
+        if self.min_stars > 0 {
+            let boresight =
+                adcs_subsystem::sensors::boresight_inertial(q, ori, mis);
+            let count = star_catalogue_native::star_catalogue::count_visible(
+                &self.directions,
+                boresight,
+                self.star_fov_half_angle,
+                pos,
+                star_catalogue_native::STAR_EARTH_RADIUS_M,
+                moon,
+                self.min_stars,
+            );
+            if count < self.min_stars {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The Moon relative to the spacecraft [m] when a gate needs it, else zero.
+pub fn gate_moon(
+    gates: &[Option<StarGate>],
+    r: &Runtime,
+    jd: f64,
+    pos: [f64; 3],
+) -> Result<[f64; 3], String> {
+    if !gates.iter().flatten().any(|g| g.min_stars > 0 || g.moon_exclusion_half_angle > 0.0) {
+        return Ok([0.0; 3]);
+    }
+    let eph = r
+        .ephemeris
+        .as_ref()
+        .ok_or_else(|| "Sun and star tracker sensors require an ephemeris".to_owned())?;
+    let tdb = magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?;
+    let mp = super::scale3(eph.position_km(2, tdb).map_err(|e| e.to_string())?, 1000.0);
+    Ok(super::sub3(mp, pos))
+}
 /// A fine Sun or Earth sensor reading is expected when the estimate puts the
 /// target inside the field of view by this many predicted standard deviations.
 pub const EXPECTED_READING_MARGIN_SIGMA: f64 = 3.0;
@@ -51,6 +122,30 @@ pub struct SensorSpec {
     pub saturation: f64,
     pub sensitivity: f64,
     pub std: f64,
+    /// Coarse Sun sensor earthshine: Bond albedo (0 turns it off) and Earth
+    /// radius in metres.
+    pub albedo: f64,
+    pub earth_radius: f64,
+}
+
+/// Earthshine seen by a coarse Sun sensor (zero without an albedo). `sun`
+/// is the satellite-to-Sun vector, so the Sun from the Earth's centre is
+/// `sun + pos`.
+pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 3]) -> f64 {
+    if s.kind != 3 || s.albedo <= 0.0 {
+        return 0.0;
+    }
+    k::earthshine_measurement(
+        [sun[0] + pos[0], sun[1] + pos[1], sun[2] + pos[2]],
+        pos,
+        q,
+        s.ori,
+        s.mis,
+        s.normal,
+        s.sensitivity,
+        s.albedo,
+        s.earth_radius,
+    )
 }
 
 impl SensorSpec {
@@ -148,7 +243,7 @@ pub(super) fn scaled_bias(
             None,
         )),
         3 => {
-            ideal[0] = k::scalar_sun_measurement(
+            ideal[0] = k::scalar_sun_measurement_with_earthshine(
                 sun_dir,
                 q,
                 ori,
@@ -161,6 +256,7 @@ pub(super) fn scaled_bias(
                 false,
                 false,
                 None,
+                earthshine(s, q, sun, pos),
             )
         }
         4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
@@ -193,6 +289,9 @@ pub enum EstimateState {
     Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
     BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
     Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
+    Quest(super::attitude_determination::AttitudeQUEST),
+    Triad(super::base::AttitudeEstimator),
+    Request(super::attitude_determination::AttitudeREQUEST),
     AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
     AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
     AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
@@ -214,6 +313,203 @@ impl EstimateState {
             EstimateState::AugmentedUkf(aug) => Some(aug.base.aug_state.len()),
             EstimateState::AugmentedSrukf(aug) => Some(aug.base.aug_state.len()),
             _ => None,
+        }
+    }
+
+    /// Rows of the covariance (6, 7 for the EKF, 6 + augmented length).
+    pub fn covariance_size(&self) -> usize {
+        match self {
+            EstimateState::Ekf(_) => 7,
+            _ => 6 + self.aug_state_len().unwrap_or(0),
+        }
+    }
+
+    /// The live state in the carrier format of the estimator switch.
+    pub fn to_carry(&self) -> super::handoff::CarryState {
+        let plain = |b: &super::base::AttitudeEstimator| super::handoff::CarryState {
+            quaternion: b.quaternion,
+            rate: b.rate,
+            aug_state: Vec::new(),
+            covariance: b.covariance.iter().flatten().copied().collect(),
+            full_quaternion: false,
+            layout: None,
+        };
+        let augmented = |a: &super::augmented_attitude_mekf::AugmentedRuntimeState| {
+            super::handoff::CarryState {
+                quaternion: a.quaternion,
+                rate: a.rate,
+                aug_state: a.aug_state.clone(),
+                covariance: a.covariance.clone(),
+                full_quaternion: false,
+                layout: Some((a.aug_meta, a.sensor_bias_map.clone())),
+            }
+        };
+        match self {
+            EstimateState::Mekf(b) | EstimateState::Triad(b) => plain(b),
+            EstimateState::Quest(q) => plain(&q.base),
+            EstimateState::Request(r) => plain(&r.base),
+            EstimateState::Ukf(u) => plain(&u.base),
+            EstimateState::BatchedUkf(u) => plain(&u.base),
+            EstimateState::Srukf(u) => plain(&u.base),
+            EstimateState::Ekf(e) => super::handoff::CarryState {
+                quaternion: e.quaternion,
+                rate: e.rate,
+                aug_state: Vec::new(),
+                covariance: e.covariance.iter().flatten().copied().collect(),
+                full_quaternion: true,
+                layout: None,
+            },
+            EstimateState::AugmentedMekf(a) => augmented(a),
+            EstimateState::AugmentedUkf(a) => augmented(&a.base),
+            EstimateState::AugmentedSrukf(a) => augmented(&a.base),
+        }
+    }
+
+    /// Overwrite the live state from the carrier format (same layout).
+    pub fn set_from_carry(&mut self, c: &super::handoff::CarryState) {
+        let set_plain = |b: &mut super::base::AttitudeEstimator| {
+            b.quaternion = c.quaternion;
+            b.rate = c.rate;
+            b.covariance =
+                std::array::from_fn(|i| std::array::from_fn(|j| c.covariance[6 * i + j]));
+        };
+        let set_augmented = |a: &mut super::augmented_attitude_mekf::AugmentedRuntimeState| {
+            a.quaternion = c.quaternion;
+            a.rate = c.rate;
+            a.aug_state = c.aug_state.clone();
+            a.covariance = c.covariance.clone();
+        };
+        match self {
+            EstimateState::Mekf(b) | EstimateState::Triad(b) => set_plain(b),
+            EstimateState::Quest(q) => set_plain(&mut q.base),
+            EstimateState::Request(r) => set_plain(&mut r.base),
+            EstimateState::Ukf(u) => set_plain(&mut u.base),
+            EstimateState::BatchedUkf(u) => set_plain(&mut u.base),
+            EstimateState::Srukf(u) => set_plain(&mut u.base),
+            EstimateState::Ekf(e) => {
+                e.quaternion = c.quaternion;
+                e.rate = c.rate;
+                e.covariance =
+                    std::array::from_fn(|i| std::array::from_fn(|j| c.covariance[7 * i + j]));
+            }
+            EstimateState::AugmentedMekf(a) => set_augmented(a),
+            EstimateState::AugmentedUkf(a) => set_augmented(&mut a.base),
+            EstimateState::AugmentedSrukf(a) => set_augmented(&mut a.base),
+        }
+    }
+
+    pub fn quaternion(&self) -> [f64; 4] {
+        match self {
+            EstimateState::Mekf(base) | EstimateState::Triad(base) => base.quaternion,
+            EstimateState::Quest(q) => q.base.quaternion,
+            EstimateState::Request(r) => r.base.quaternion,
+            EstimateState::Ekf(ekf) => ekf.quaternion,
+            EstimateState::Ukf(ukf) => ukf.base.quaternion,
+            EstimateState::Srukf(srukf) => srukf.base.quaternion,
+            EstimateState::BatchedUkf(batched) => batched.base.quaternion,
+            EstimateState::AugmentedMekf(aug) => aug.quaternion,
+            EstimateState::AugmentedUkf(aug) => aug.base.quaternion,
+            EstimateState::AugmentedSrukf(aug) => aug.base.quaternion,
+        }
+    }
+
+    pub fn rate(&self) -> [f64; 3] {
+        match self {
+            EstimateState::Mekf(base) | EstimateState::Triad(base) => base.rate,
+            EstimateState::Quest(q) => q.base.rate,
+            EstimateState::Request(r) => r.base.rate,
+            EstimateState::Ekf(ekf) => ekf.rate,
+            EstimateState::Ukf(ukf) => ukf.base.rate,
+            EstimateState::Srukf(srukf) => srukf.base.rate,
+            EstimateState::BatchedUkf(batched) => batched.base.rate,
+            EstimateState::AugmentedMekf(aug) => aug.rate,
+            EstimateState::AugmentedUkf(aug) => aug.base.rate,
+            EstimateState::AugmentedSrukf(aug) => aug.base.rate,
+        }
+    }
+
+    /// Write the seed quaternion, rate and top-left covariance block into the
+    /// flat estimate row at the standard offsets, so the OBC condition inputs
+    /// (``est_valid``, ``cov_trace``) read the initial estimate instead of NaN
+    /// before the first sensor update. The augmented filters also get their
+    /// augmented state and full covariance, which ``covariance_trace`` sums.
+    /// The diagnostic columns stay NaN.
+    pub fn seed_estimate_row(&self, row: &mut [f64]) {
+        row[0..4].copy_from_slice(&self.quaternion());
+        row[4..7].copy_from_slice(&self.rate());
+        match self {
+            EstimateState::Mekf(base) | EstimateState::Triad(base) => {
+                seed_fixed_cov::<6>(&base.covariance, row)
+            }
+            EstimateState::Quest(q) => seed_fixed_cov::<6>(&q.base.covariance, row),
+            EstimateState::Request(r) => seed_fixed_cov::<6>(&r.base.covariance, row),
+            EstimateState::Ekf(ekf) => seed_fixed_cov::<7>(&ekf.covariance, row),
+            EstimateState::Ukf(ukf) => seed_fixed_cov::<6>(&ukf.base.covariance, row),
+            EstimateState::Srukf(srukf) => seed_fixed_cov::<6>(&srukf.base.covariance, row),
+            EstimateState::BatchedUkf(batched) => {
+                seed_fixed_cov::<6>(&batched.base.covariance, row)
+            }
+            EstimateState::AugmentedMekf(aug) => {
+                seed_augmented_cov(&aug.covariance, &aug.aug_state, row)
+            }
+            EstimateState::AugmentedUkf(aug) => {
+                seed_augmented_cov(&aug.base.covariance, &aug.base.aug_state, row)
+            }
+            EstimateState::AugmentedSrukf(aug) => {
+                seed_augmented_cov(&aug.base.covariance, &aug.base.aug_state, row)
+            }
+        }
+    }
+}
+
+/// Copy an ``N x N`` covariance into the flat estimate row starting at offset 7.
+fn seed_fixed_cov<const N: usize>(cov: &[[f64; N]; N], row: &mut [f64]) {
+    for a in 0..N {
+        for b in 0..N {
+            row[7 + a * N + b] = cov[a][b];
+        }
+    }
+}
+
+/// Copy the top-left 6x6 block of a flattened ``n_total x n_total`` augmented
+/// covariance into the flat estimate row starting at offset 7, the augmented
+/// state at offset 96 and the full covariance right after it (offset
+/// ``96 + n_aug``), where the sampler writes them after an update.
+fn seed_augmented_cov(cov: &[f64], aug_state: &[f64], row: &mut [f64]) {
+    let n_aug = aug_state.len();
+    let n_total = 6 + n_aug;
+    for a in 0..6 {
+        for b in 0..6 {
+            row[7 + a * 6 + b] = cov[a * n_total + b];
+        }
+    }
+    let cov_start = 96 + n_aug;
+    if row.len() >= cov_start + n_total * n_total && cov.len() >= n_total * n_total {
+        row[96..cov_start].copy_from_slice(aug_state);
+        row[cov_start..cov_start + n_total * n_total]
+            .copy_from_slice(&cov[..n_total * n_total]);
+    }
+}
+
+impl EstimateState {
+    /// Trace of the live covariance (NaN when an entry is not finite).
+    pub fn covariance_trace(&self) -> f64 {
+        let c = self.to_carry();
+        let n = (c.covariance.len() as f64).sqrt().round() as usize;
+        (0..n).map(|i| c.covariance[i * n + i]).sum()
+    }
+
+    /// Width of the row this estimator's step writes.
+    fn natural_width(&self) -> usize {
+        match self {
+            EstimateState::Ekf(_) => 109,
+            _ => match self.aug_state_len() {
+                Some(n_aug) if self.aug_meta().is_some() => {
+                    let n = 6 + n_aug;
+                    96 + n_aug + n * n
+                }
+                _ => 96,
+            },
         }
     }
 }
@@ -271,19 +567,132 @@ fn compute_augmented_torques(
     (applied_torque, wheel_momentum)
 }
 
+/// In-loop orbit estimator: its configuration, run-time estimate and the
+/// recorded rows (position, velocity, row-major covariance).
+pub struct OrbitSampler {
+    pub estimator: OrbitEstimator,
+    pub estimate: OrbitEstimate,
+    pub use_estimated: bool,
+    previous_time: f64,
+    scratch: Vec<f64>,
+    pub recorded: Vec<f64>,
+}
+
+impl OrbitSampler {
+    pub fn new(estimator: OrbitEstimator, use_estimated: bool) -> Self {
+        let estimate = estimator.prepare();
+        Self {
+            estimator,
+            estimate,
+            use_estimated,
+            previous_time: 0.0,
+            scratch: vec![f64::NAN; ORBIT_RECORD_WIDTH],
+            recorded: Vec::new(),
+        }
+    }
+
+    /// The orbit the attitude references and the goal use.
+    pub fn reference(&self, truth_pos: [f64; 3], truth_vel: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+        if self.use_estimated && self.estimate.valid {
+            (self.estimate.position, self.estimate.velocity)
+        } else {
+            (truth_pos, truth_vel)
+        }
+    }
+}
+
+/// Columns of a recorded estimate row, shared by every estimator a run may
+/// switch to (as in the Python backend): `[q 0:4, w 4:7, 6x6 covariance
+/// 7:43, diagnostics 43:78, attitude covariance 78:87, rate covariance
+/// 87:96, augmented state 96:96+a_max, covariance]`. A run whose
+/// estimators are all six-state keeps the covariance in 7:43; otherwise it
+/// follows the augmented state with `p_max^2` columns, a smaller covariance
+/// filling the first `n^2` (row-major) and leaving NaN after them.
+#[derive(Clone, Debug, Default)]
+pub struct RecordLayout {
+    pub width: usize,
+    pub cov_start: usize,
+    pub cov_width: usize,
+    /// The shared augmented layout, when an augmented filter is in the run.
+    pub aug_meta: Option<super::augmented_attitude_mekf::AugmentedMeta>,
+}
+
+impl RecordLayout {
+    pub fn for_estimates<'a>(
+        states: impl Iterator<Item = &'a EstimateState>,
+    ) -> Result<Self, String> {
+        let mut any = false;
+        let mut p_max = 6;
+        let mut a_max = 0;
+        let mut shared: Option<(super::augmented_attitude_mekf::AugmentedMeta, Vec<[isize; 2]>)> =
+            None;
+        for state in states {
+            any = true;
+            p_max = p_max.max(state.covariance_size());
+            a_max = a_max.max(state.aug_state_len().unwrap_or(0));
+            if let Some(layout) = state.to_carry().layout {
+                if shared.as_ref().is_some_and(|s| *s != layout) {
+                    return Err("augmented estimators switched at runtime must share one augmented layout (the same estimated blocks and sensor biases)".into());
+                }
+                shared = Some(layout);
+            }
+        }
+        if !any {
+            return Ok(Self::default());
+        }
+        let cov_start = if p_max == 6 { 7 } else { 96 + a_max };
+        let cov_width = p_max * p_max;
+        Ok(Self {
+            width: 96 + a_max + if cov_start == 7 { 0 } else { cov_width },
+            cov_start,
+            cov_width,
+            aug_meta: shared.map(|(meta, _)| meta),
+        })
+    }
+
+    /// Copy an estimator's own row (`natural`) into this layout.
+    fn canonical_row(&self, state: &EstimateState, natural: &[f64], out: &mut [f64]) {
+        out.fill(f64::NAN);
+        match state {
+            EstimateState::Ekf(_) => {
+                out[..7].copy_from_slice(&natural[..7]);
+                out[self.cov_start..self.cov_start + 49].copy_from_slice(&natural[7..56]);
+                out[43..96].copy_from_slice(&natural[56..109]);
+            }
+            _ => {
+                out[..96].copy_from_slice(&natural[..96]);
+                if let Some(n_aug) = state.aug_state_len().filter(|_| state.aug_meta().is_some()) {
+                    let n = 6 + n_aug;
+                    out[96..96 + n_aug].copy_from_slice(&natural[96..96 + n_aug]);
+                    out[self.cov_start..self.cov_start + n * n]
+                        .copy_from_slice(&natural[96 + n_aug..96 + n_aug + n * n]);
+                } else if self.cov_start != 7 {
+                    out[self.cov_start..self.cov_start + 36].copy_from_slice(&natural[7..43]);
+                }
+                if self.cov_start != 7 {
+                    out[7..43].fill(f64::NAN);
+                }
+            }
+        }
+    }
+}
+
 pub struct SimulationSampler {
     pub specs: Vec<SensorSpec>,
     pub counts: [usize; 8],
     pub estimator_config: super::attitude_mekf::SensorConfig,
     pub estimate: Option<EstimateState>,
     pub is_ekf: bool,
-    pub est_width: usize,
+    /// Recorded estimate columns, for every estimator the run may switch to.
+    pub layout: RecordLayout,
     pub epoch_jd: f64,
     pub seed: u64,
     pub nees: bool,
     pub previous_time: f64,
     bias_time: Option<f64>,
     pub sun_needed: bool,
+    /// Star-tracker gates by sensor index; missing or `None` = no gate.
+    pub star_gates: Vec<Option<StarGate>>,
     pub recorded_clean: [Vec<f64>; 8],
     pub recorded_reading: [Vec<f64>; 8],
     pub recorded_estimates: Vec<f64>,
@@ -292,12 +701,16 @@ pub struct SimulationSampler {
     /// update, expected one. The estimate itself is not changed.
     pub recorded_expected_missing: Vec<f64>,
     pub expected_width: usize,
+    /// Attitude and rate held through modes without an estimator, so the
+    /// next estimator warm-starts from them.
+    held_quaternion_and_rate: Option<([f64; 4], [f64; 3])>,
     pub recorded_rows: usize,
     scratch_clean: [Vec<f64>; 8],
     scratch_reading: [Vec<f64>; 8],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
     expected_missing: Vec<f64>,
+    pub orbit: Option<OrbitSampler>,
 }
 
 impl SimulationSampler {
@@ -331,24 +744,15 @@ impl SimulationSampler {
         let sun_needed = counts[2] + counts[3] + counts[4] > 0;
         let scratch_clean = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
-        let est_width = match &estimate {
-            Some(EstimateState::Ekf(_)) => 109,
-            Some(est) => {
-                let n_aug = est.aug_state_len().unwrap_or(0);
-                if est.aug_meta().is_some() {
-                    let n_total = 6 + n_aug;
-                    96 + n_aug + n_total * n_total
-                } else {
-                    96 + n_aug
-                }
-            }
-            None => 0,
+        let layout = RecordLayout::for_estimates(estimate.iter())
+            .expect("one estimator has one augmented layout");
+        let mut scratch_estimate = match &estimate {
+            Some(est) => vec![f64::NAN; est.natural_width()],
+            None => Vec::new(),
         };
-        let scratch_estimate = if estimate.is_some() {
-            vec![f64::NAN; est_width]
-        } else {
-            Vec::new()
-        };
+        if let Some(est) = &estimate {
+            est.seed_estimate_row(&mut scratch_estimate);
+        }
         let scratch_readings_flat = vec![f64::NAN; total_width];
         let expected_width = if estimate.is_some() {
             specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
@@ -361,25 +765,99 @@ impl SimulationSampler {
             estimator_config,
             estimate,
             is_ekf,
-            est_width,
+            layout,
             epoch_jd,
             seed,
             nees,
             previous_time: 0.0,
             bias_time: None,
             sun_needed,
+            star_gates: Vec::new(),
             recorded_clean: std::array::from_fn(|_| Vec::new()),
             recorded_reading: std::array::from_fn(|_| Vec::new()),
             recorded_estimates: Vec::new(),
             recorded_expected_missing: Vec::new(),
             expected_width,
+            held_quaternion_and_rate: None,
             recorded_rows: 0,
             scratch_clean,
             scratch_reading,
             scratch_estimate,
             scratch_readings_flat,
             expected_missing: vec![0.0; expected_width],
+            orbit: None,
         }
+    }
+
+    /// Attach an orbit estimator; it runs on the GNSS readings at every
+    /// sample and, with `use_estimated`, feeds the attitude references.
+    pub fn set_orbit_estimator(&mut self, estimator: OrbitEstimator, use_estimated: bool) -> Result<(), String> {
+        if self.counts[6] == 0 {
+            return Err("an orbit estimator requires at least one GNSS sensor".to_owned());
+        }
+        self.orbit = Some(OrbitSampler::new(estimator, use_estimated));
+        Ok(())
+    }
+
+    /// `y` with [7..13] replaced by the orbit the goal should use.
+    pub fn goal_state(&self, y: &[f64]) -> Vec<f64> {
+        let mut out = y.to_vec();
+        if let Some(orbit) = self.orbit.as_ref() {
+            let (r, v) = orbit.reference(super::vec3(&y[7..]), super::vec3(&y[10..]));
+            out[7..10].copy_from_slice(&r);
+            out[10..13].copy_from_slice(&v);
+        }
+        out
+    }
+
+    /// Whether an orbit estimate currently replaces the true orbit.
+    pub fn uses_estimated_orbit(&self) -> bool {
+        self.orbit
+            .as_ref()
+            .is_some_and(|o| o.use_estimated && o.estimate.valid)
+    }
+
+    fn update_orbit(&mut self, time: f64, jd: f64) -> Result<(), String> {
+        let Some(orbit) = self.orbit.as_mut() else {
+            return Ok(());
+        };
+        let measurements: Vec<OrbitMeasurement> = self
+            .specs
+            .iter()
+            .filter(|s| s.kind == 6)
+            .map(|s| {
+                let noise: Mat6 = std::array::from_fn(|i| {
+                    std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
+                });
+                let mut value = [f64::NAN; 6];
+                if s.enabled {
+                    value.copy_from_slice(&self.scratch_reading[6][s.offset..s.offset + 6]);
+                }
+                OrbitMeasurement { value, noise }
+            })
+            .collect();
+        let dt = if orbit.estimate.predicted { time - orbit.previous_time } else { 0.0 };
+        orbit_update(
+            orbit.estimator.kind,
+            &mut orbit.estimate,
+            &orbit.estimator.process_noise,
+            orbit.estimator.gravity_degree,
+            orbit.estimator.ecef_axes(),
+            dt,
+            &measurements,
+            jd,
+        )
+        .map_err(str::to_owned)?;
+        orbit.previous_time = time;
+        orbit.scratch.fill(f64::NAN);
+        if orbit.estimate.valid {
+            orbit.scratch[..3].copy_from_slice(&orbit.estimate.position);
+            orbit.scratch[3..6].copy_from_slice(&orbit.estimate.velocity);
+            for i in 0..6 {
+                orbit.scratch[6 + 6 * i..12 + 6 * i].copy_from_slice(&orbit.estimate.covariance[i]);
+            }
+        }
+        Ok(())
     }
 
     pub fn sample(
@@ -413,6 +891,9 @@ impl SimulationSampler {
         let earth = pos.map(|x| -x);
         let mut sun = [0.0; 3];
         let mut sun_dir = [0.0; 3];
+        let sunlit = |position, sun_position| {
+            ephemeris_native::native_eclipse(position, sun_position, r.radius, ephemeris_native::SUN_RADIUS_M).0 > 0.0
+        };
         let mut visible = false;
         if self.sun_needed {
             let eph = r
@@ -427,8 +908,9 @@ impl SimulationSampler {
                 let inv = 1.0 / sun_norm;
                 sun_dir = [sun[0] * inv, sun[1] * inv, sun[2] * inv];
             }
-            visible = ephemeris_native::native_eclipse(pos, sp, r.radius, 696340000.0).0 > 0.0;
+            visible = sunlit(pos, sp);
         }
+        let moon = gate_moon(&self.star_gates, r, jd, pos)?;
         let need_aug_mag = self
             .estimate
             .as_ref()
@@ -487,6 +969,11 @@ impl SimulationSampler {
             if kind == 2 && !s.tracker_available(earth, sun, q) {
                 continue;
             }
+            if let Some(Some(gate)) = self.star_gates.get(index) {
+                if !gate.open(q, ori, mis, pos, moon) {
+                    continue;
+                }
+            }
             let draw = philox_native::philox::standard_normals(self.seed, tick, index as u32, 6);
             let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
             // Scale-factor error acts on the unsaturated ideal value h, so
@@ -527,7 +1014,7 @@ impl SimulationSampler {
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
                     3 => {
-                        let v = k::scalar_sun_measurement(
+                        let v = k::scalar_sun_measurement_with_earthshine(
                             sun_dir,
                             q,
                             ori,
@@ -540,6 +1027,7 @@ impl SimulationSampler {
                             noisy,
                             noisy,
                             Some(draw[0]),
+                            earthshine(s, q, sun, pos),
                         );
                         dest[s.offset] = v;
                     }
@@ -571,6 +1059,37 @@ impl SimulationSampler {
             }
         }
 
+        self.update_orbit(time, jd)?;
+        // The attitude references follow the orbit estimate when one exists
+        // and is selected; the sensor readings above always use the truth.
+        let (field, sun, earth) = if self.uses_estimated_orbit() {
+            let orbit = self.orbit.as_ref().expect("orbit estimate in use");
+            let ref_pos = orbit.estimate.position;
+            let ref_sun = if self.sun_needed {
+                let eph = r.ephemeris.as_ref().ok_or_else(|| {
+                    "Sun and star tracker sensors require an ephemeris".to_owned()
+                })?;
+                let tdb = magnetic_native::native_tdb_jd(jd).map_err(|e| e.to_string())?;
+                let sp = super::scale3(eph.position_km(0, tdb).map_err(|e| e.to_string())?, 1000.0);
+                // The sensor used true illumination. Missing-reading updates and
+                // counters use the illumination predicted by the selected orbit.
+                visible = sunlit(ref_pos, sp);
+                super::sub3(sp, ref_pos)
+            } else {
+                sun
+            };
+            let ref_field = if field.iter().all(|v| v.is_finite()) && field != [0.0; 3] {
+                match r.magnetic.as_ref() {
+                    Some(mag) => mag.field_inertial_tesla(ref_pos, jd).map_err(|e| e.to_string())?,
+                    None => field,
+                }
+            } else {
+                field
+            };
+            (ref_field, ref_sun, ref_pos.map(|x| -x))
+        } else {
+            (field, sun, earth)
+        };
         self.scratch_readings_flat.fill(f64::NAN);
         for (i, s) in self.specs.iter().enumerate() {
             self.estimator_config.reference[i] = match s.kind {
@@ -585,9 +1104,11 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
+        // A mode without an estimator still advances the clock, so the next
+        // estimator predicts over one sensor interval, as in Python.
+        let dt = time - self.previous_time;
+        self.previous_time = time;
         if let Some(est) = self.estimate.as_mut() {
-            let dt = time - self.previous_time;
-            self.previous_time = time;
             match est {
                 EstimateState::Mekf(mekf) => {
                     let values = super::attitude_mekf::step_diagnostics(
@@ -651,6 +1172,101 @@ impl SimulationSampler {
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
                 }
+                EstimateState::Quest(est) => {
+                    // One weight per sensor, validated in switch_estimator;
+                    // none means 1.0 for every sensor.
+                    let det_weights: &[f64] = est.weights.as_deref().unwrap_or(&[]);
+                    super::attitude_determination::step_determination(
+                        true,
+                        &mut est.base.quaternion,
+                        &mut est.base.rate,
+                        &mut est.base.covariance,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        field,
+                        sun,
+                        earth,
+                        det_weights,
+                    );
+                    self.scratch_estimate.fill(f64::NAN);
+                    self.scratch_estimate[0..4].copy_from_slice(&est.base.quaternion);
+                    self.scratch_estimate[4..7].copy_from_slice(&est.base.rate);
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            self.scratch_estimate[7 + 6 * i + j] = est.base.covariance[i][j];
+                        }
+                    }
+                    // The attitude and rate blocks, as the filters record them.
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            self.scratch_estimate[78 + 3 * i + j] = est.base.covariance[i][j];
+                            self.scratch_estimate[87 + 3 * i + j] = est.base.covariance[3 + i][3 + j];
+                        }
+                    }
+                }
+                EstimateState::Request(est) => {
+                    // One weight per sensor, validated in switch_estimator;
+                    // none means 1.0 for every sensor.
+                    let det_weights: &[f64] = est.weights.as_deref().unwrap_or(&[]);
+                    super::attitude_determination::step_request(
+                        &mut est.base.quaternion,
+                        &mut est.base.rate,
+                        &mut est.base.covariance,
+                        &mut est.memory,
+                        est.rho,
+                        dt,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        field,
+                        sun,
+                        earth,
+                        det_weights,
+                    );
+                    self.scratch_estimate.fill(f64::NAN);
+                    self.scratch_estimate[0..4].copy_from_slice(&est.base.quaternion);
+                    self.scratch_estimate[4..7].copy_from_slice(&est.base.rate);
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            self.scratch_estimate[7 + 6 * i + j] = est.base.covariance[i][j];
+                        }
+                    }
+                    // The attitude and rate blocks, as the filters record them.
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            self.scratch_estimate[78 + 3 * i + j] = est.base.covariance[i][j];
+                            self.scratch_estimate[87 + 3 * i + j] = est.base.covariance[3 + i][3 + j];
+                        }
+                    }
+                }
+                EstimateState::Triad(base) => {
+                    super::attitude_determination::step_determination(
+                        false,
+                        &mut base.quaternion,
+                        &mut base.rate,
+                        &mut base.covariance,
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                        field,
+                        sun,
+                        earth,
+                        &[],
+                    );
+                    self.scratch_estimate.fill(f64::NAN);
+                    self.scratch_estimate[0..4].copy_from_slice(&base.quaternion);
+                    self.scratch_estimate[4..7].copy_from_slice(&base.rate);
+                    for i in 0..6 {
+                        for j in 0..6 {
+                            self.scratch_estimate[7 + 6 * i + j] = base.covariance[i][j];
+                        }
+                    }
+                    // The attitude and rate blocks, as the filters record them.
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            self.scratch_estimate[78 + 3 * i + j] = base.covariance[i][j];
+                            self.scratch_estimate[87 + 3 * i + j] = base.covariance[3 + i][3 + j];
+                        }
+                    }
+                }
                 EstimateState::AugmentedMekf(aug) => {
                     let (applied_torque, wheel_momentum) =
                         compute_augmented_torques(r, y, aug.quaternion, field);
@@ -698,7 +1314,7 @@ impl SimulationSampler {
                 }
             }
         }
-        if self.expected_width > 0 {
+        if self.expected_width > 0 && self.estimate.is_some() {
             // The step above leaves the updated quaternion and its 3x3
             // rotation-error covariance in the estimate row.
             let e = &self.scratch_estimate;
@@ -750,6 +1366,112 @@ impl SimulationSampler {
         &self.scratch_readings_flat
     }
 
+    /// Check that ``next`` can run in this simulation: an ``AttitudeQUEST``
+    /// with weights has one per sensor.
+    pub fn validate_estimator(&self, next: &EstimateState) -> Result<(), String> {
+        let (name, weights) = match next {
+            EstimateState::Quest(est) => ("AttitudeQUEST", est.weights.as_ref()),
+            EstimateState::Request(est) => ("AttitudeREQUEST", est.weights.as_ref()),
+            _ => ("", None),
+        };
+        if let Some(w) = weights {
+            if w.len() != self.specs.len() {
+                return Err(format!(
+                    "{} weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                    name,
+                    self.specs.len(),
+                    w.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Size the recorded estimate columns for every estimator the run may
+    /// switch to (the current one included). Call before the first record.
+    pub fn reserve_estimators(&mut self, others: &[EstimateState]) -> Result<(), String> {
+        self.layout = RecordLayout::for_estimates(self.estimate.iter().chain(others.iter()))?;
+        self.expected_width = if self.layout.width > 0 {
+            self.specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+        } else {
+            0
+        };
+        self.expected_missing = vec![0.0; self.expected_width];
+        Ok(())
+    }
+
+    /// Make `next` the live estimator (`None` for a mode without one, which
+    /// holds the attitude and rate). With `reset`, or when no estimator ran
+    /// before, it starts from its prior. Otherwise the live estimate is
+    /// carried into the prior through named blocks
+    /// (`handoff::carry_estimate`); a block whose covariance is not finite
+    /// keeps the prior covariance, and so does the rate block when leaving
+    /// QUEST or TRIAD, which know no rate covariance. After a mode without
+    /// an estimator, and into QUEST, TRIAD or REQUEST, only the attitude and
+    /// rate carry; REQUEST counts as QUEST on leaving it, and its memory
+    /// starts empty (the slots hold empty memories).
+    pub fn switch_estimator(
+        &mut self,
+        next: Option<EstimateState>,
+        reset: bool,
+    ) -> Result<(), String> {
+        let Some(mut next_est) = next else {
+            if let Some(ref prev) = self.estimate {
+                let c = prev.to_carry();
+                self.held_quaternion_and_rate = Some((c.quaternion, c.rate));
+            }
+            self.estimate = None;
+            self.is_ekf = false;
+            return Ok(());
+        };
+        self.validate_estimator(&next_est)?;
+        if !reset {
+            let to_determination = matches!(
+                next_est,
+                EstimateState::Quest(_) | EstimateState::Triad(_) | EstimateState::Request(_)
+            );
+            match self.estimate.as_ref() {
+                Some(prev) if !to_determination => {
+                    let mut source = prev.to_carry();
+                    if matches!(
+                        prev,
+                        EstimateState::Quest(_)
+                            | EstimateState::Triad(_)
+                            | EstimateState::Request(_)
+                    ) {
+                        for i in 3..6 {
+                            for j in 0..6 {
+                                source.covariance[6 * i + j] = f64::NAN;
+                                source.covariance[6 * j + i] = f64::NAN;
+                            }
+                        }
+                    }
+                    let mut target = next_est.to_carry();
+                    super::handoff::carry_estimate(&source, &mut target)?;
+                    next_est.set_from_carry(&target);
+                }
+                prev => {
+                    let held = match prev {
+                        Some(p) => {
+                            let c = p.to_carry();
+                            Some((c.quaternion, c.rate))
+                        }
+                        None => self.held_quaternion_and_rate,
+                    };
+                    if let Some((q, w)) = held {
+                        let mut target = next_est.to_carry();
+                        target.set_held_mean(q, w)?;
+                        next_est.set_from_carry(&target);
+                    }
+                }
+            }
+        }
+        self.is_ekf = matches!(next_est, EstimateState::Ekf(_));
+        self.scratch_estimate = vec![f64::NAN; next_est.natural_width()];
+        self.estimate = Some(next_est);
+        Ok(())
+    }
+
     pub fn has_estimator(&self) -> bool {
         self.estimate.is_some()
     }
@@ -758,37 +1480,51 @@ impl SimulationSampler {
         &self.scratch_estimate
     }
 
+    /// Trace of the live covariance; NaN with no estimator or before its
+    /// first sample.
     pub fn covariance_trace(&self) -> f64 {
         let Some(ref est) = self.estimate else {
             return f64::NAN;
         };
-        if self.scratch_estimate.len() < 43 || !self.scratch_estimate[7].is_finite() {
+        if self.scratch_estimate.is_empty() || !self.scratch_estimate[0].is_finite() {
             return f64::NAN;
         }
-        let dim = match est {
-            EstimateState::Ekf(_) => 7,
-            _ => 6,
-        };
-        if self.scratch_estimate.len() < 7 + dim * dim {
-            return f64::NAN;
-        }
-        (0..dim)
-            .map(|i| self.scratch_estimate[7 + i * dim + i])
-            .sum()
+        est.covariance_trace()
     }
 
     pub fn record(&mut self, sampled_this_step: bool) {
         self.recorded_rows += 1;
+        if let Some(orbit) = self.orbit.as_mut() {
+            if sampled_this_step {
+                orbit.recorded.extend_from_slice(&orbit.scratch);
+            } else {
+                orbit.recorded.resize(orbit.recorded.len() + ORBIT_RECORD_WIDTH, f64::NAN);
+            }
+        }
+        let width = self.layout.width;
         if sampled_this_step {
             for k in 0..8 {
                 self.recorded_clean[k].extend_from_slice(&self.scratch_clean[k]);
                 self.recorded_reading[k].extend_from_slice(&self.scratch_reading[k]);
             }
-            if self.estimate.is_some() {
-                self.recorded_estimates
-                    .extend_from_slice(&self.scratch_estimate);
-                self.recorded_expected_missing
-                    .extend_from_slice(&self.expected_missing);
+            if width > 0 {
+                let start = self.recorded_estimates.len();
+                self.recorded_estimates.resize(start + width, f64::NAN);
+                // No estimator in this mode: the row stays NaN.
+                if let Some(est) = self.estimate.as_ref() {
+                    self.layout.canonical_row(
+                        est,
+                        &self.scratch_estimate,
+                        &mut self.recorded_estimates[start..],
+                    );
+                    self.recorded_expected_missing
+                        .extend_from_slice(&self.expected_missing);
+                } else {
+                    self.recorded_expected_missing.resize(
+                        self.recorded_expected_missing.len() + self.expected_width,
+                        f64::NAN,
+                    );
+                }
             }
         } else {
             for k in 0..8 {
@@ -797,10 +1533,9 @@ impl SimulationSampler {
                 self.recorded_reading[k]
                     .resize(self.recorded_reading[k].len() + self.counts[k], f64::NAN);
             }
-            if self.estimate.is_some() {
-                let w = self.est_width;
+            if width > 0 {
                 self.recorded_estimates
-                    .resize(self.recorded_estimates.len() + w, f64::NAN);
+                    .resize(self.recorded_estimates.len() + width, f64::NAN);
                 self.recorded_expected_missing.resize(
                     self.recorded_expected_missing.len() + self.expected_width,
                     f64::NAN,

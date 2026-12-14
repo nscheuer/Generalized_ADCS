@@ -25,7 +25,7 @@ from .innovation import innovation_nis, innovation_solve, null_direction_covaria
 from .censored_measurement import censored_measurement_update, non_detection_moments
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def measurement(q, i, config, references):
     (
         code,
@@ -80,7 +80,7 @@ def measurement(q, i, config, references):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def coarse_sun_latent(q, i, config, references):
     """Coarse Sun sensor ``i`` before the cosine cut-off and the output clip.
 
@@ -96,7 +96,7 @@ def coarse_sun_latent(q, i, config, references):
     return config[7][i, 1] * cosine + config[3][i, 0]
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def coarse_sun_censoring(mean, variance, reading, i, config):
     """Clipped-reading terms ``(expected, slope, noise)`` for coarse Sun sensor ``i``.
 
@@ -122,7 +122,7 @@ def coarse_sun_censoring(mean, variance, reading, i, config):
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def latent_measurement(q, i, config, references):
     """``measurement`` with the coarse Sun sensor left unclipped."""
     if config[0][i] == 3:
@@ -130,7 +130,7 @@ def latent_measurement(q, i, config, references):
     return measurement(q, i, config, references)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def outside_fov_angle(q, i, config, references):
     """Angle by which the target of fine sensor ``i`` is outside its field of view.
 
@@ -152,7 +152,7 @@ def outside_fov_angle(q, i, config, references):
     return np.arcsin(min(max(max(side_x, side_y), -1.0), 1.0))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def non_detection_valid(i, config, references, sun_lit):
     """Whether a missing reading from sensor ``i`` can only mean "target out of view".
 
@@ -176,7 +176,7 @@ def non_detection_valid(i, config, references, sun_lit):
     return True
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def non_detection_sigma_terms(q_pts, w_m, w_c, i, config, references, sun_lit):
     """Unscented terms ``(dz_pts, shift, spread)`` for a silent fine sensor ``i``.
 
@@ -213,7 +213,7 @@ def non_detection_sigma_terms(q_pts, w_m, w_c, i, config, references, sun_lit):
     return dz_pts, (expected - mean) / variance, (remaining - variance) / (variance * variance)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def ungated_measurement(q, i, config, references):
     """Like ``measurement``, but fine Sun/Earth angles carry no field-of-view test.
 
@@ -237,7 +237,7 @@ def ungated_measurement(q, i, config, references):
     return measurement(q, i, config, references)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def ungated_latent_measurement(q, i, config, references):
     """``ungated_measurement`` with the coarse Sun sensor left unclipped.
 
@@ -250,7 +250,7 @@ def ungated_latent_measurement(q, i, config, references):
     return ungated_measurement(q, i, config, references)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update(q, w, p, readings, config, references, full, flags=0, diagnostics=None):
     for i in range(config[0].size):
         kind = config[0][i]
@@ -357,7 +357,7 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
     return q, w, p
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def update_one(q, w, p, readings, config, references, full, index, flags=0, diagnostics=None):
     """Apply direction sensor ``index`` alone (if enabled, finite and a direction sensor).
 

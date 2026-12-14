@@ -57,7 +57,49 @@ def magnetic_field_inertial_tesla(
     h: np.ndarray,
     nmax: int,
 ) -> np.ndarray:
-    """Evaluate Schmidt normalized internal Gauss coefficients in GCRF [T]."""
+    """Evaluate Schmidt normalized internal Gauss coefficients in GCRF [T].
+
+    ``g`` and ``h`` are 2-D arrays indexed ``[n, m]`` with at least
+    ``nmax + 1`` rows and columns. Raises ``ValueError`` for a negative
+    ``nmax``, a position with shape other than ``(3,)``, non-finite position
+    or epoch, or coefficient arrays that are too small for ``nmax``.
+    """
+    if nmax < 0:
+        raise ValueError("nmax must be nonnegative")
+    if position_inertial_m.ndim != 1 or position_inertial_m.size != 3:
+        raise ValueError("position must have shape (3,)")
+    if not (
+        np.isfinite(position_inertial_m[0])
+        and np.isfinite(position_inertial_m[1])
+        and np.isfinite(position_inertial_m[2])
+    ):
+        raise ValueError("position must be finite")
+    if not np.isfinite(epoch_jd):
+        raise ValueError("position and epoch must be finite")
+    if (
+        g.shape[0] <= nmax
+        or g.shape[1] <= nmax
+        or h.shape[0] <= nmax
+        or h.shape[1] <= nmax
+    ):
+        raise ValueError("coefficient arrays are too small")
+    return _field_kernel(position_inertial_m, epoch_jd, g, h, nmax)
+
+
+@njit(cache=True, nogil=True)
+def _field_kernel(
+    position_inertial_m: np.ndarray,
+    epoch_jd: float,
+    g: np.ndarray,
+    h: np.ndarray,
+    nmax: int,
+) -> np.ndarray:
+    """Unchecked field evaluation for the model kernels.
+
+    The bundled models (IGRF14, WMM, CHAOS8) build coefficient arrays of the
+    right size when they are constructed, so their per-step calls skip the
+    input checks of ``magnetic_field_inertial_tesla``.
+    """
     jd_tt = utc_jd_to_tt_jd(epoch_jd) if epoch_jd >= 2441317.5 else epoch_jd
     rotation = gcrf_to_ecef_matrix(epoch_jd, jd_tt)
     fixed = rotation @ position_inertial_m

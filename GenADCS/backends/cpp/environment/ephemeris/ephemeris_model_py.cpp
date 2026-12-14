@@ -19,4 +19,5 @@ namespace env = omni::environment;
 
 void bind_ephemeris_ephemeris_model(py::module_ &module) {
   module.def("eclipse_state", &env::eclipse_state);
+  module.attr("SUN_RADIUS_M") = env::kSunRadiusM;
 }

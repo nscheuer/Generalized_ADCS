@@ -50,7 +50,7 @@ For new features or significant changes, please ensure that:
 Helpful guides:
 
 - [Sphinx Documentation](https://nscheuer.github.io/Generalized_ADCS/contributing/documentation.html)
-- [Testing Documentation](https://nscheuer.github.io/Generalized_ADCS/contributing/testing.html)
+- [Tests](https://nscheuer.github.io/Generalized_ADCS/contributing/index.html#tests)
 
 ## License Terms for Contributions
 

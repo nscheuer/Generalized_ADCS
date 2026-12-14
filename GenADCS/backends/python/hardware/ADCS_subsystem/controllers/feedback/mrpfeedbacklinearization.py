@@ -1,4 +1,9 @@
-"""Feedback-linearized MRP attitude tracking controller."""
+"""Feedback-linearized MRP attitude tracking controller.
+
+MRP kinematics and attitude feedback control: H. Schaub and J. L. Junkins,
+"Analytical Mechanics of Space Systems", 4th ed., AIAA, 2018,
+doi:10.2514/4.105210.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +21,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 from .feedback import FB_MRP_FEEDBACK_LINEARIZED, Feedback, to_gain_matrix
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _mrp_b_matrix(sigma: np.ndarray) -> np.ndarray:
     """MRP kinematic matrix B(sigma) = (1 - sigma^T sigma) I + 2 [sigma]_x + 2 sigma sigma^T."""
     s2 = np.dot(sigma, sigma)
@@ -27,7 +32,7 @@ def _mrp_b_matrix(sigma: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _mrp_b_dot_matrix(sigma: np.ndarray, sigma_dot: np.ndarray) -> np.ndarray:
     """Time derivative B_dot(sigma, sigma_dot)."""
     s_dot_s = np.dot(sigma, sigma_dot)
@@ -38,7 +43,7 @@ def _mrp_b_dot_matrix(sigma: np.ndarray, sigma_dot: np.ndarray) -> np.ndarray:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def mrp_feedback_linearized_step(
     q: np.ndarray,
     omega: np.ndarray,

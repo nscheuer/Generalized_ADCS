@@ -5,6 +5,7 @@ from .attitude_controller import AttitudeController
 from .bcross import BCross
 from .bdot import BDot
 from .controller import Controller, NoController
+from .custom import ControllerInput, CustomController
 from .desaturation import Desaturation, HoganSchaubManagement, NoDesaturation
 from .feedback import Feedback, MRPFeedbackLinearized, QuaternionPD
 from .feedforward import Feedforward, Passthrough
@@ -14,6 +15,8 @@ from .wisniewski import Wisniewski
 
 __all__ = [
     "Controller",
+    "ControllerInput",
+    "CustomController",
     "NoController",
     "BDot",
     "BCross",

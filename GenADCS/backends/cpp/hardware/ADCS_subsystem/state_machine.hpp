@@ -3,6 +3,7 @@
 
 #include "controllers/controller.hpp"
 #include "controllers/runtime.hpp"
+#include "estimator/attitude_estimator/base.hpp"
 #include "goals/goal.hpp"
 #include "goals/no_goal.hpp"
 
@@ -32,6 +33,9 @@ inline constexpr int GOAL_QUATERNION = 9;
 inline constexpr int GOAL_ANGULAR_RATE = 10;
 inline constexpr int GOAL_VECTOR = 11;
 inline constexpr int GOAL_TWO_VECTOR = 12;
+inline constexpr int GOAL_BFIELD = 13;
+inline constexpr int GOAL_ANTI_BFIELD = 14;
+inline constexpr int GOAL_PERP_BFIELD = 15;
 
 inline constexpr int GOAL_PARAM_WIDTH = 4;
 
@@ -67,11 +71,15 @@ struct ADCSMode {
            std::shared_ptr<goals::Goal> goal = std::make_shared<goals::NoGoal>(),
            std::shared_ptr<controllers::Controller> controller =
                std::make_shared<controllers::NoController>(),
-           DeviceMaskSpec sensors = {}, DeviceMaskSpec actuators = {});
+           DeviceMaskSpec sensors = {}, DeviceMaskSpec actuators = {},
+           std::shared_ptr<estimator::AttitudeEstimator> estimator = nullptr,
+           bool reset_estimator = false);
 
   std::string name;
   std::shared_ptr<goals::Goal> goal;
   std::shared_ptr<controllers::Controller> controller;
+  std::shared_ptr<estimator::AttitudeEstimator> estimator;
+  bool reset_estimator = false;
   DeviceMaskSpec sensors;
   DeviceMaskSpec actuators;
 };
@@ -93,6 +101,9 @@ struct ADCSSMRuntime {
   int initial_mode = 0;
   std::vector<int> mode_default_goal;
   std::vector<int> mode_default_controller;
+  std::vector<std::shared_ptr<estimator::AttitudeEstimator>>
+      mode_default_estimator;
+  std::vector<bool> mode_reset_estimator;
   std::vector<std::vector<std::int8_t>> mode_sensor_mask;
   std::vector<std::vector<std::int8_t>> mode_rw_mask;
   std::vector<std::vector<std::int8_t>> mode_mtq_mask;
@@ -113,7 +124,8 @@ ADCSSMRuntime prepare_adcs_sm(
     const std::vector<std::string> &sensor_names = {},
     const std::vector<std::string> &rw_names = {},
     const std::vector<std::string> &mtq_names = {},
-    const std::vector<std::string> &thruster_names = {});
+    const std::vector<std::string> &thruster_names = {},
+    std::shared_ptr<estimator::AttitudeEstimator> default_estimator = nullptr);
 
 std::array<int, 3> init_adcs_work(const ADCSSMRuntime &runtime);
 

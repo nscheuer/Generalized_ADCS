@@ -83,6 +83,41 @@ pub fn scalar_sun_measurement(
     with_noise: bool,
     draw: Option<f64>,
 ) -> f64 {
+    scalar_sun_measurement_with_earthshine(
+        sun,
+        attitude,
+        orientation,
+        misalignment,
+        normal,
+        sensitivity,
+        bias,
+        noise_std,
+        saturation,
+        with_bias,
+        with_noise,
+        draw,
+        0.,
+    )
+}
+/// Coarse Sun reading with an additive earthshine term, added before bias,
+/// noise and clamping (skipped when zero, so `scalar_sun_measurement` is
+/// unchanged).
+#[allow(clippy::too_many_arguments)]
+pub fn scalar_sun_measurement_with_earthshine(
+    sun: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    normal: Vec3,
+    sensitivity: f64,
+    bias: f64,
+    noise_std: f64,
+    saturation: f64,
+    with_bias: bool,
+    with_noise: bool,
+    draw: Option<f64>,
+    earthshine: f64,
+) -> f64 {
     let sun_norm = dot(sun, sun).sqrt();
     let projection = if sun_norm > 0. {
         let body = rotate(attitude, sun);
@@ -92,6 +127,9 @@ pub fn scalar_sun_measurement(
         0.
     };
     let mut out = sensitivity * projection;
+    if earthshine != 0. {
+        out += earthshine
+    }
     if with_bias {
         out += bias
     }
@@ -257,6 +295,59 @@ pub fn magnetometer_information(
         matmul(matmul(matmul(transpose(m), transpose(k)), inverse3(c)), k),
         m,
     )
+}
+/// Attitude-free earthshine factor a (R/|r|)^2 max(r_hat . s_hat_earth, 0):
+/// a Lambertian Earth seen as a point at the sub-satellite point (GenADCS
+/// 0.2.2; full model in Bhanderi and Bak 2005, doi:10.2514/6.2005-6465).
+/// `sun_from_earth` is the Sun from the Earth's centre, `position` the
+/// satellite, both inertial.
+pub fn earthshine_scale(
+    sun_from_earth: Vec3,
+    position: Vec3,
+    albedo: f64,
+    earth_radius: f64,
+) -> f64 {
+    let radius = dot(position, position).sqrt();
+    let sun_norm = dot(sun_from_earth, sun_from_earth).sqrt();
+    if albedo == 0. || radius <= 0. || sun_norm <= 0. {
+        return 0.;
+    }
+    let elevation = (dot(position, sun_from_earth) / (radius * sun_norm)).max(0.);
+    let ratio = earth_radius / radius;
+    albedo * ratio * ratio * elevation
+}
+/// Earthshine reading of one photodiode: the factor times its cosine to nadir.
+#[allow(clippy::too_many_arguments)]
+pub fn earthshine_measurement(
+    sun_from_earth: Vec3,
+    position: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    normal: Vec3,
+    sensitivity: f64,
+    albedo: f64,
+    earth_radius: f64,
+) -> f64 {
+    let factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius);
+    if factor == 0. {
+        return 0.;
+    }
+    factor
+        * scalar_sun_measurement(
+            position.map(|x| -x),
+            attitude,
+            orientation,
+            misalignment,
+            normal,
+            sensitivity,
+            0.,
+            0.,
+            f64::INFINITY,
+            false,
+            false,
+            None,
+        )
 }
 pub fn coarse_sun_available(
     sun: Vec3,
@@ -457,6 +548,11 @@ pub fn attitude_vector_jacobian_angle(v: Vec3, d: Vec3) -> Mat3 {
 }
 pub fn mounting(o: [f64; 4], m: [f64; 4]) -> Mat3 {
     dcm(mul(m, o))
+}
+/// Mounting times a body-frame attitude Jacobian: the Jacobian of the mounted
+/// reading `M R(delta) R(q) v` for a body-frame attitude error `delta`.
+pub fn mounted_jacobian(orientation: [f64; 4], misalignment: [f64; 4], body_jacobian: Mat3) -> Mat3 {
+    matmul(mounting(orientation, misalignment), body_jacobian)
 }
 pub fn rotate_inertial_to_sensor(
     v: Vec3,

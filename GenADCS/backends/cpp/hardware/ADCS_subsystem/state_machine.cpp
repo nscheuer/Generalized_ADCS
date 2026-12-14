@@ -2,16 +2,20 @@
 
 #include "goals/along_track_goal.hpp"
 #include "goals/angular_rate_goal.hpp"
+#include "goals/anti_bfield_goal.hpp"
+#include "goals/bfield_goal.hpp"
 #include "goals/coordinate_fmc_goal.hpp"
 #include "goals/coordinate_goal.hpp"
 #include "goals/cross_track_goal.hpp"
 #include "goals/nadir_goal.hpp"
+#include "goals/perp_bfield_goal.hpp"
 #include "goals/quaternion_goal.hpp"
 #include "goals/sun_goal.hpp"
 #include "goals/two_vector_goal.hpp"
 #include "goals/vector_goal.hpp"
 #include "goals/velocity_goal.hpp"
 #include "goals/zenith_goal.hpp"
+#include "helpers/math/time/time_grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +27,8 @@
 #include <utility>
 
 namespace omni::hardware {
+
+using omni::propagation::time_reached;
 
 GoalTable::GoalTable() {
   kinds.push_back(GOAL_NONE);
@@ -59,15 +65,27 @@ int GoalTable::register_goal(const std::shared_ptr<goals::Goal> &goal) {
   } else if (dynamic_cast<const goals::SunGoal *>(goal.get()) != nullptr) {
     kind = GOAL_SUN;
     label = "SunGoal";
+  } else if (dynamic_cast<const goals::BFieldGoal *>(goal.get()) != nullptr) {
+    kind = GOAL_BFIELD;
+    label = "BFieldGoal";
+  } else if (dynamic_cast<const goals::AntiBFieldGoal *>(goal.get()) !=
+             nullptr) {
+    kind = GOAL_ANTI_BFIELD;
+    label = "AntiBFieldGoal";
+  } else if (dynamic_cast<const goals::PerpBFieldGoal *>(goal.get()) !=
+             nullptr) {
+    kind = GOAL_PERP_BFIELD;
+    label = "PerpBFieldGoal";
   } else if (const auto *cfmc =
                  dynamic_cast<const goals::CoordinateFMCGoal *>(goal.get())) {
     kind = GOAL_COORDINATE_FMC;
     p.head<3>() = cfmc->target_ecef_m();
-    p[3] = static_cast<double>(cfmc->fmc_level());
+    p[3] = cfmc->fmc_level();
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(2) << "CoordinateFMCGoal("
-        << cfmc->lat_deg() << ", " << cfmc->lon_deg()
-        << ", fmc=" << cfmc->fmc_level() << ")";
+        << cfmc->lat_deg() << ", " << cfmc->lon_deg() << ", fmc=";
+    oss.unsetf(std::ios_base::floatfield);
+    oss << std::setprecision(6) << cfmc->fmc_level() << ")";
     label = oss.str();
   } else if (const auto *coord =
                  dynamic_cast<const goals::CoordinateGoal *>(goal.get())) {
@@ -193,12 +211,16 @@ void apply_hw_mask(const std::vector<std::int8_t> &mask,
 
 ADCSMode::ADCSMode(std::string name_val, std::shared_ptr<goals::Goal> goal_val,
                    std::shared_ptr<controllers::Controller> controller_val,
-                   DeviceMaskSpec sensors_val, DeviceMaskSpec actuators_val)
+                   DeviceMaskSpec sensors_val, DeviceMaskSpec actuators_val,
+                   std::shared_ptr<estimator::AttitudeEstimator> estimator_val,
+                   bool reset_estimator_val)
     : name(std::move(name_val)),
       goal(goal_val ? std::move(goal_val) : std::make_shared<goals::NoGoal>()),
       controller(controller_val
                      ? std::move(controller_val)
                      : std::make_shared<controllers::NoController>()),
+      estimator(std::move(estimator_val)),
+      reset_estimator(reset_estimator_val),
       sensors(std::move(sensors_val)), actuators(std::move(actuators_val)) {
   if (name.empty()) {
     throw std::invalid_argument("ADCSMode name must be nonempty");
@@ -248,7 +270,9 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
                               const std::vector<std::string> &sensor_names,
                               const std::vector<std::string> &rw_names,
                               const std::vector<std::string> &mtq_names,
-                              const std::vector<std::string> &thruster_names) {
+                              const std::vector<std::string> &thruster_names,
+                              std::shared_ptr<estimator::AttitudeEstimator>
+                                  default_estimator) {
   GoalTable local_gt;
   GoalTable &gt = (goal_table != nullptr) ? *goal_table : local_gt;
   controllers::ControllerTable local_ct;
@@ -261,6 +285,8 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
     rt.initial_mode = 0;
     rt.mode_default_goal = {0};
     rt.mode_default_controller = {0};
+    rt.mode_default_estimator = {std::move(default_estimator)};
+    rt.mode_reset_estimator = {false};
     rt.mode_sensor_mask = {std::vector<std::int8_t>(sensor_names.size(), -1)};
     rt.mode_rw_mask = {std::vector<std::int8_t>(rw_names.size(), -1)};
     rt.mode_mtq_mask = {std::vector<std::int8_t>(mtq_names.size(), -1)};
@@ -282,6 +308,8 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
   rt.mode_names.reserve(n_modes);
   rt.mode_default_goal.resize(n_modes);
   rt.mode_default_controller.resize(n_modes);
+  rt.mode_default_estimator.assign(n_modes, default_estimator);
+  rt.mode_reset_estimator.assign(n_modes, false);
   rt.mode_sensor_mask.assign(n_modes,
                              std::vector<std::int8_t>(sensor_names.size(), -1));
   rt.mode_rw_mask.assign(n_modes, std::vector<std::int8_t>(rw_names.size(), -1));
@@ -297,6 +325,10 @@ ADCSSMRuntime prepare_adcs_sm(const ADCSStateMachine *adcs_sm,
     rt.mode_default_goal[idx] = gt.register_goal(m.goal);
     rt.mode_default_controller[idx] =
         static_cast<int>(ct.register_controller(m.controller));
+    if (m.estimator) {
+      rt.mode_default_estimator[idx] = m.estimator;
+    }
+    rt.mode_reset_estimator[idx] = m.reset_estimator;
     if (!m.sensors.empty()) {
       rt.mode_sensor_mask[idx] = compile_sensor_mask(m.sensors, sensor_names);
     }
@@ -360,7 +392,7 @@ std::pair<int, int> step_adcs_sm(double elapsed_s, const ADCSSMRuntime &adcs_sm,
   }
 
   auto tl_idx = static_cast<std::size_t>(work[2]);
-  while (elapsed_s >= adcs_sm.tl_times[tl_idx]) {
+  while (time_reached(elapsed_s, adcs_sm.tl_times[tl_idx])) {
     const int next_m = adcs_sm.tl_modes[tl_idx];
     const int next_g = adcs_sm.tl_goals[tl_idx];
     if (next_m >= 0) {

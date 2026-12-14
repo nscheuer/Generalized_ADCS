@@ -53,7 +53,11 @@ def test_simulate_passes_native_integrator_samples_to_result_recorder() -> None:
         patch.object(
             cpp_separate,
             "simulate_coupled",
-            return_value=(np.array([0.0, 2.0, 2.5]), np.arange(39.0).reshape(3, 13), None),
+            return_value=(
+                np.array([0.0, 2.0, 2.5]),
+                np.arange(39.0).reshape(3, 13),
+                None,
+            ),
         ) as sim_mock,
         patch.object(cpp_simulate, "record_samples", return_value=expected) as record,
     ):
@@ -87,20 +91,20 @@ def test_to_cpp_estimator_converts_all_augmented_estimators() -> None:
     q = np.array([1.0, 0.0, 0.0, 0.0])
     w = np.array([0.01, -0.02, 0.03])
     cov = np.eye(18) * 0.1
-    kwargs: dict[str, Any] = dict(
-        sensor_bias_psd=1e-6,
-        initial_sensor_bias=np.zeros(3),
-        estimate_inertia=True,
-        initial_inertia=np.diag([1.0, 2.0, 3.0]),
-        inertia_psd=1e-5,
-        estimate_residual_dipole=True,
-        initial_residual_dipole=np.array([0.1, 0.0, -0.1]),
-        residual_dipole_psd=1e-6,
-        estimate_external_torque=True,
-        initial_external_torque=np.array([1e-5, 0.0, 0.0]),
-        external_torque_psd=1e-8,
-        inertia=np.diag([1.0, 2.0, 3.0]),
-    )
+    kwargs: dict[str, Any] = {
+        "sensor_bias_psd": 1e-6,
+        "initial_sensor_bias": np.zeros(3),
+        "estimate_inertia": True,
+        "initial_inertia": np.diag([1.0, 2.0, 3.0]),
+        "inertia_psd": 1e-5,
+        "estimate_residual_dipole": True,
+        "initial_residual_dipole": np.array([0.1, 0.0, -0.1]),
+        "residual_dipole_psd": 1e-6,
+        "estimate_external_torque": True,
+        "initial_external_torque": np.array([1e-5, 0.0, 0.0]),
+        "external_torque_psd": 1e-8,
+        "inertia": np.diag([1.0, 2.0, 3.0]),
+    }
     for cls_name in (
         "AugmentedAttitudeMEKF",
         "AugmentedAttitudeUKF",

@@ -33,9 +33,12 @@ quaternion_normalization_jacobian(const Eigen::Vector4d &quaternion);
 Eigen::Matrix<double, 3, 4>
 rotated_vector_quaternion_jacobian(const Eigen::Vector4d &q,
                                    const Eigen::Vector3d &vector);
-/// @brief Convert an attitude quaternion to ZYX (3-2-1) Euler angles.
-/// @param q Attitude quaternion [w, x, y, z].
-/// @return Euler angles [roll, pitch, yaw] in radians.
+/// @brief Convert an attitude quaternion to ZYX (3-2-1) Euler angles of the
+/// body frame relative to the inertial frame:
+/// C_body<-inertial = R1(roll) R2(pitch) R3(yaw).
+/// @param q Unit body-from-inertial attitude quaternion [w, x, y, z].
+/// @return Euler angles [roll, pitch, yaw] in radians. Pitch lies in
+/// [-pi/2, pi/2]; at pitch = +-pi/2 roll and yaw are not separately defined.
 Eigen::Vector3d quaternion_to_euler321(const Eigen::Vector4d &q);
 } // namespace omni::math
 
