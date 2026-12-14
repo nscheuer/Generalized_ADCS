@@ -401,6 +401,20 @@ def prepare_obc(
     state_mtq_mask = np.full((n_states, n_mtq), -1, dtype=np.int8)
     state_thruster_mask = np.full((n_states, n_thr), -1, dtype=np.int8)
 
+    # A parent's device masks are checked even when every submode overrides
+    # them, as on the compiled backends, which resolve each mode they read.
+    for mode in sm.modes:
+        if mode.submodes:
+            if mode.bindings.get("sensors") is not None:
+                compile_sensor_mask(cast(Mapping[object, bool], mode.bindings["sensors"]), sensors)
+            if mode.bindings.get("actuators") is not None:
+                compile_actuator_masks(
+                    cast(Mapping[object, bool], mode.bindings["actuators"]),
+                    reaction_wheels,
+                    magnetorquers,
+                    thrusters,
+                )
+
     for idx, (leaf, parent) in enumerate(zip(leaf_modes, leaf_parents)):
         if leaf.duration is not None and leaf.auto_target is not None:
             target_name = leaf.auto_target

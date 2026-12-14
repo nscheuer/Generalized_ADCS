@@ -219,6 +219,9 @@ def _as_cpp_adcs(adcs):
     return SimpleNamespace(
         N=adcs.N,
         sensors=sensors,
+        # The user's sensors: device-mask keys (objects, classes, names) are
+        # resolved against these, not against the converted copies.
+        source_sensors=tuple(getattr(adcs, "sensors", ())),
         reaction_wheels=adcs.reaction_wheels,
         magnetorquers=adcs.magnetorquers,
         thrusters=getattr(adcs, "thrusters", ()),
