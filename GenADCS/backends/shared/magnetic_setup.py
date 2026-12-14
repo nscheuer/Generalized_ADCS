@@ -7,12 +7,12 @@ from typing import Any
 def check_magnetic_model(adcs: Any, field: object | None, *, native: bool) -> None:
     """Native runtimes also accept built-in models from the Python configuration."""
     if field is None:
-        if adcs.magnetorquers or any(
-            type(sensor).__name__ == "Magnetometer" for sensor in adcs.sensors
-        ):
+        # A standalone step skips sensors. Each backend checks for a field
+        # when it prepares a magnetometer for sampling.
+        # An installed torquer can receive a command at any later step.
+        if adcs.magnetorquers:
             raise ValueError(
-                "magnetorquers and magnetometers require environment.magnetic_field "
-                "(IGRF14, CHAOS8 or WMM)"
+                "magnetorquers require environment.magnetic_field (IGRF14, CHAOS8 or WMM)"
             )
         return
 
