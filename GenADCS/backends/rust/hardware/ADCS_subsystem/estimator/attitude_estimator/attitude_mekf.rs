@@ -416,7 +416,9 @@ pub fn step_diagnostics(
                     };
                 }
             }
-            if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
+            if let Some(nis) = corr.magnetic_nis {
+                out[55] = nis;
+            } else if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
                 let mut nis = 0.0;
                 for a in 0..m {
                     for b in 0..m {

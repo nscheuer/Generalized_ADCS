@@ -290,10 +290,10 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``; the attitude block of ``AttitudeEstimate`` (estimate handoff between estimators)
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
-   * - Magnetometer null direction (the gain does not depend on the variance along the measured field)
-     - ``AttitudeEKF``, ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
-     - M\. D. Shuster and S. D. Oh, "Three-Axis Attitude Determination from Vector Observations," *Journal of Guidance and Control*, Vol. 4, No. 1, 1981, pp. 70-77 (the QUEST measurement model, whose covariance is singular along the measured direction). M. D. Shuster, "Kalman Filtering of Spacecraft Attitude and the QUEST Model," *Journal of the Astronautical Sciences*, Vol. 38, No. 3, 1990, pp. 377-393 (erratum: Vol. 51, No. 3, 2003, p. 359). F. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, 2014.
-     - `doi:10.2514/3.19717 <https://doi.org/10.2514/3.19717>`__; erratum `doi:10.1007/BF03546303 <https://doi.org/10.1007/BF03546303>`__; `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
+   * - Conditioning a raw magnetometer residual on its radial noise
+     - ``AttitudeEKF``, ``AttitudeMEKF``, ``AugmentedAttitudeMEKF`` with a known magnetic bias
+     - M\. D. Shuster, "Kalman Filtering of Spacecraft Attitude and the QUEST Model" (1990), and Y. Cheng, J. L. Crassidis and F. L. Markley, "Attitude Estimation for Large Field-of-View Sensors" (unit directions). For the raw three-axis noise model, see the conditional covariance derivation in :doc:`../backends/hardware/estimator`.
+     - `Shuster's summary <https://malcolmdshuster.com/comm_1990d_J_kfq.pdf>`__ and `NASA technical report <https://ntrs.nasa.gov/citations/20050243607>`__
    * - Residual dipole estimation
      - ``AugmentedAttitudeMEKF``
      - Related work on estimating and compensating the residual magnetic dipole: T. Inamori, N. Sako and S. Nakasuka, "Magnetic Dipole Moment Estimation and Compensation for an Accurate Attitude Control in Nano-Satellite Missions," *Acta Astronautica*, Vol. 68, No. 11-12, 2011, pp. 2038-2046.
