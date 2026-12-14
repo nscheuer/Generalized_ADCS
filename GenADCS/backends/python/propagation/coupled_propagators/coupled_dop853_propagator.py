@@ -37,7 +37,6 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
-    expected_reading_width,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     OrbitRuntime,
@@ -64,7 +63,7 @@ from ._coupled_dynamics import (
 from ._coupled_dynamics import (
     project_wheel_momentum as _project_wheel_momentum,
 )
-from ._estimator_tick import estimator_tick
+from ._estimator_tick import allocate_estimates, estimator_tick
 from ._dop853_coefficients import E3, E5, A, B, C
 from ._state_layout import pack_state, unpack_state
 
@@ -746,28 +745,15 @@ class CoupledDOP853Propagator:
                 "ADCS controller requires sensor sampling (set adcs.N >= 1)"
             )
         live = est_table.allocate_live()
-        cov_start, cov_width = est_table.record_layout()
-        cov_extra = cov_width if cov_start != 7 else 0
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),
             satellite.adcs.sensors,
         )
-        estimates = np.full(
-            (sensor_rows, 96 + est_table.max_augmented_size + cov_extra), np.nan
+        cov_start, estimates = allocate_estimates(
+            sensor_rows, est_table, sensor_config,
+            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
         )
-        if estimator_flags & EXPECTED_READING_FLAG:
-            # One more column per fine Sun or Earth sensor, after everything else.
-            expected_columns = np.full(
-                (sensor_rows, expected_reading_width(sensor_config)), np.nan
-            )
-            estimates = np.hstack((estimates, expected_columns))
-        if orbit_record_width(orbit_rt):
-            # The orbit estimate always takes the last columns.
-            orbit_columns = np.full(
-                (sensor_rows, orbit_record_width(orbit_rt)), np.nan
-            )
-            estimates = np.hstack((estimates, orbit_columns))
         init_kind = int(est_rt.kinds[est_inherit])
         init_q = est_rt.quaternions[est_inherit] if init_kind else live.q
         init_n = int(est_rt.p_dims[est_inherit])

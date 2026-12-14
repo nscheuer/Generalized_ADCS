@@ -202,20 +202,36 @@ def test_goal_table_carries_coordinate_goal_boresight() -> None:
     from typing import NamedTuple
 
     from GenADCS.backends.python.environment.ephemeris.de421 import DE421
+    from GenADCS.backends.python.environment.magnetic_field_model.igrf14.igrf14 import IGRF14
 
     class _Runtime(NamedTuple):
         mu: float
         ephemeris_segments: np.ndarray
         ephemeris_times: np.ndarray
         ephemeris_data: np.ndarray
+        magnetic_kind: int
+        magnetic_times: np.ndarray
+        magnetic_g: np.ndarray
+        magnetic_h: np.ndarray
+        magnetic_static_g: np.ndarray
+        magnetic_static_h: np.ndarray
+        magnetic_include_static: bool
 
     ephemeris = DE421()
     ephemeris.position(0, 2451545.0)
+    field = IGRF14()
     runtime = _Runtime(
         3.986004418e14,
         np.ascontiguousarray(ephemeris._segments),
         np.ascontiguousarray(ephemeris._times),
         np.ascontiguousarray(ephemeris._data),
+        1,
+        field._epochs,
+        field._g,
+        field._h,
+        np.empty((0, 0)),
+        np.empty((0, 0)),
+        False,
     )
     jd = 2_461_000.5
     y = _make_state_vec(pos=(6_878_137.0, 120_000.0, -45_000.0))

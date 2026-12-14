@@ -13,6 +13,16 @@ class StarCatalogue;
 }
 namespace omni::propagation {
 using Vector = Eigen::VectorXd;
+// A single constellation shares only the bundled kernel. Populated lazily
+// during serial setup, before the propagation loop starts.
+class DefaultEphemeris {
+public:
+  std::shared_ptr<const omni::environment::DE421> get();
+
+private:
+  std::shared_ptr<const omni::environment::DE421> model_;
+};
+
 struct Runtime {
   double mu = 0, radius = 0, mass = 1;
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity(),
@@ -51,7 +61,9 @@ struct Runtime {
   bool body_fixed_force = false;
   mutable Eigen::Vector3d disturbance_torque_b = Eigen::Vector3d::Zero(),
                           disturbance_force_b = Eigen::Vector3d::Zero();
-  std::unique_ptr<omni::environment::DE421> ephemeris;
+  std::shared_ptr<const omni::environment::DE421> ephemeris;
+  std::shared_ptr<DefaultEphemeris> constellation_ephemeris;
+  std::shared_ptr<const omni::environment::DE421> load_ephemeris() const;
   std::shared_ptr<const omni::environment::StarCatalogue> star_catalogue;
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;

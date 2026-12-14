@@ -211,10 +211,8 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
       apply_obc_tc_masks(fired_tc_idx, obc_rt, sensor_enabled, rw_enabled,
                          mtq_enabled, thruster_enabled);
     }
-    if (cm >= 0)
-      pending_cmd_mode = cm;
-    if (cg >= 0)
-      pending_cmd_goal = cg;
+    omni::hardware::obc::merge_adcs_command(pending_cmd_mode, pending_cmd_goal,
+                                            cm, cg);
     hw_dirty = true;
   }
 
@@ -378,10 +376,8 @@ bool ControlLoopContext::on_step_pre_record(
                          mtq_enabled, thruster_enabled);
       hw_dirty = true;
     }
-    if (cm >= 0)
-      pending_cmd_mode = cm;
-    if (cg >= 0)
-      pending_cmd_goal = cg;
+    omni::hardware::obc::merge_adcs_command(pending_cmd_mode, pending_cmd_goal,
+                                            cm, cg);
   }
 
   if (adcs_sm_every > 0 && completed <= full_steps &&

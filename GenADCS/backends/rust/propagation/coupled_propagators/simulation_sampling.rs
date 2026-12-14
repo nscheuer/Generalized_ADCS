@@ -691,6 +691,8 @@ pub struct SimulationSampler {
     pub previous_time: f64,
     bias_time: Option<f64>,
     pub sun_needed: bool,
+    /// Owned here only when the plant has no magnetic torque model to reuse.
+    pub(super) sampling_magnetic: Option<magnetic_native::NativeMagneticField>,
     /// Star-tracker gates by sensor index; missing or `None` = no gate.
     pub star_gates: Vec<Option<StarGate>>,
     pub recorded_clean: [Vec<f64>; 8],
@@ -772,6 +774,7 @@ impl SimulationSampler {
             previous_time: 0.0,
             bias_time: None,
             sun_needed,
+            sampling_magnetic: None,
             star_gates: Vec::new(),
             recorded_clean: std::array::from_fn(|_| Vec::new()),
             recorded_reading: std::array::from_fn(|_| Vec::new()),
@@ -860,6 +863,13 @@ impl SimulationSampler {
         Ok(())
     }
 
+    fn magnetic_model<'a>(
+        &'a self,
+        r: &'a Runtime,
+    ) -> Option<&'a magnetic_native::NativeMagneticField> {
+        r.magnetic.as_ref().or(self.sampling_magnetic.as_ref())
+    }
+
     pub fn sample(
         &mut self,
         y: &[f64],
@@ -917,13 +927,12 @@ impl SimulationSampler {
             .and_then(|e| e.aug_meta())
             .is_some_and(|m| m.estimate_residual_dipole);
         let field = if self.counts[1] > 0 {
-            r.magnetic
-                .as_ref()
+            self.magnetic_model(r)
                 .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
                 .field_inertial_tesla(pos, jd)
                 .map_err(|e| e.to_string())?
         } else if need_aug_mag {
-            if let Some(mag) = r.magnetic.as_ref() {
+            if let Some(mag) = self.magnetic_model(r) {
                 mag.field_inertial_tesla(pos, jd)
                     .map_err(|e| e.to_string())?
             } else {
@@ -1079,7 +1088,7 @@ impl SimulationSampler {
                 sun
             };
             let ref_field = if field.iter().all(|v| v.is_finite()) && field != [0.0; 3] {
-                match r.magnetic.as_ref() {
+                match self.magnetic_model(r) {
                     Some(mag) => mag.field_inertial_tesla(ref_pos, jd).map_err(|e| e.to_string())?,
                     None => field,
                 }

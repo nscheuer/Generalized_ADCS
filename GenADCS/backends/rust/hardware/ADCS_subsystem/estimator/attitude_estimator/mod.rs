@@ -23,6 +23,7 @@ mod censored_measurement_py;
 pub mod direction_correction;
 pub mod handoff;
 mod handoff_py;
+pub(crate) mod innovation;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
 pub use attitude_determination::{

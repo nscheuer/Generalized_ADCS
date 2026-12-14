@@ -1,9 +1,30 @@
+/// One cache per simulation setup. Key by the exact file name so a
+/// different kernel (including an invalid path) always gets its own load.
+#[derive(Default)]
+pub struct EphemerisCache {
+    models: std::collections::HashMap<std::ffi::OsString, NativeEphemeris>,
+}
+
+impl EphemerisCache {
+    pub fn load(&mut self, path: &Path) -> Result<NativeEphemeris, String> {
+        if let Some(model) = self.models.get(path.as_os_str()) {
+            return Ok(model.clone());
+        }
+        let model = NativeEphemeris::from_path(path)?;
+        self.models.insert(path.as_os_str().to_owned(), model.clone());
+        Ok(model)
+    }
+}
+
+#[derive(Clone)]
 pub struct NativeEphemeris {
-    kernel: Kernel,
+    kernel: std::sync::Arc<Kernel>,
 }
 impl NativeEphemeris {
     pub fn from_path(path: &Path) -> Result<Self, String> {
-        Ok(Self { kernel: Kernel::load(path)? })
+        Ok(Self {
+            kernel: std::sync::Arc::new(Kernel::load(path)?),
+        })
     }
 
     pub fn position_km(&self, body_id: i32, jd_tdb: f64) -> Result<[f64; 3], String> {

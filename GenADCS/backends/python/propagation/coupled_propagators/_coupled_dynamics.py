@@ -882,7 +882,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.shared.space_weather import space_weather_runtime
 
-    space_weather = space_weather_runtime(environment.atmosphere)
+    space_weather = space_weather_runtime(atmosphere, include_record=has_drag)
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))
