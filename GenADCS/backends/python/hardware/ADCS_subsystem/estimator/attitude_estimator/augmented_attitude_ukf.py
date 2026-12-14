@@ -627,8 +627,6 @@ def step_augmented_ukf(
         observed = readings[offsets[i] : offsets[i] + obs_width]
         if not np.all(np.isfinite(observed)):
             continue
-        if kind in (1, 3, 4, 5) and references is None:
-            continue
 
         s_mat = _cholesky_psd(p)
         q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
@@ -668,6 +666,10 @@ def step_augmented_ukf(
                 multiply(normalize_quaternion(observed), z_mean_conj)
             )
         else:
+            # Keep this guard in the direction branch so Numba can discard
+            # reference indexing when the caller omits the reference vectors.
+            if references is None:
+                continue
             b_off = sensor_bias_map[i, 0]
             use_override = b_off >= 0
             z_pts = np.empty((count, meas_width))
