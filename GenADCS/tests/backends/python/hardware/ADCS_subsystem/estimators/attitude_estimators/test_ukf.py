@@ -361,7 +361,7 @@ def test_ukf_singular_star_tracker_update_warning_names_the_sensor(
     config[4][:] = 0.0  # zero noise and zero covariance give a singular innovation
     step(IDENTITY, np.zeros(3), np.zeros((6, 6)), np.zeros((3, 3)), 0.0, IDENTITY.copy(), config)
     out = capfd.readouterr().out
-    assert "sequential UKF star tracker update failed" in out
+    assert "sequential UKF star tracker update skipped (innovation covariance is singular)" in out
     assert "gyro" not in out
 # One tick from a wide prior: sigma points reach 118 deg (Sun) and 77 deg (Earth)
 # off boresight, outside the +-60 deg fields of view. Expected values come from an
