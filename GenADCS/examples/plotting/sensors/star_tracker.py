@@ -19,6 +19,7 @@ from GenADCS import (
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
+    DE421,
     DynamicsConfig,
     Earth,
     Environment,
@@ -46,7 +47,7 @@ def main():
         AttitudeState(identity, (0., -np.pi / 40., 0.)),
         OrbitalState.from_cartesian((6_878_137., 0., 0.), (0., 7_612.6, 0.), 2_461_000.5),
     )
-    result = simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
+    result = simulate(satellite, Environment(planetary_body=Earth(), ephemeris=DE421()), DynamicsConfig(), state,
                       CoupledSolver(CoupledRK4Propagator(.25), tf=20., progress=True),
                       resultsformat=ResultsFormat(autonomous_star_tracker_clean=True,
                                                   autonomous_star_tracker_reading=True), backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])
