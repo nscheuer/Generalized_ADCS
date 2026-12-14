@@ -1,5 +1,6 @@
 #pragma once
 #include "attitude_mekf.hpp"
+#include "innovation.hpp"
 #include "censored_measurement.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -13,7 +14,57 @@ struct DirectionCorrection {
   Eigen::MatrixXd innovation_covariance;
   Eigen::MatrixXd gain;
   Eigen::VectorXd residual;
+  double nis;
 };
+
+struct MagneticProjection {
+  Eigen::Matrix<double, 2, 3> basis;
+  Eigen::Matrix<double, 2, 3> transform;
+  Eigen::Matrix2d noise;
+  Eigen::Vector3d u;
+  double variance;
+
+  Eigen::VectorXd project(const Eigen::VectorXd &residual) const {
+    // Avoid a packet copy from a two-double temporary into VectorXd. GCC
+    // can diagnose a four-double load past the end under AVX and -Werror.
+    Eigen::VectorXd result(2);
+    for (Eigen::Index i = 0; i < 2; ++i) {
+      result[i] = transform(i, 0) * residual[0] +
+                  transform(i, 1) * residual[1] +
+                  transform(i, 2) * residual[2];
+    }
+    return result;
+  }
+};
+
+// For a fixed-bias magnetometer u^T H = 0. Condition transverse noise on
+// the measured radial noise before discarding that row (see innovation.py).
+inline std::optional<MagneticProjection>
+magnetic_projection(const Sensor &sensor, const Eigen::VectorXd &expected,
+                    const Eigen::VectorXd &observed) {
+  if (sensor.code != 1 || expected.cwiseAbs().maxCoeff() >= sensor.saturation ||
+      observed.cwiseAbs().maxCoeff() >= sensor.saturation)
+    return std::nullopt;
+  const Eigen::Vector3d field = expected - sensor.bias;
+  if (!(field.norm() > 0.0))
+    return std::nullopt;
+  const Eigen::Vector3d u = field.normalized();
+  Eigen::Index axis;
+  u.cwiseAbs().minCoeff(&axis);
+  const Eigen::Vector3d tangent = u.cross(Eigen::Vector3d::Unit(axis)).normalized();
+  Eigen::Matrix<double, 2, 3> basis;
+  basis.row(0) = tangent.transpose();
+  basis.row(1) = u.cross(tangent).transpose();
+  const auto &factor = sensor.noise_cholesky;
+  const Eigen::Vector3d radial = factor.transpose() * u;
+  const double variance = radial.squaredNorm();
+  auto transform = basis;
+  if (variance > 0.0)
+    transform -= ((basis * factor * radial) / variance) * u.transpose();
+  const Eigen::Matrix<double, 2, 3> noise = transform * factor;
+  return MagneticProjection{basis, transform, noise * noise.transpose(), u, variance};
+}
+
 // Clipped-reading terms for a coarse Sun sensor whose unclipped prediction
 // sensitivity * cos(incidence) + bias has this mean and variance under the
 // state uncertainty. The sensor holds the bias below the cosine cut-off, adds
@@ -142,7 +193,8 @@ inline NonDetectionTerms non_detection_sigma_terms(Angles &dz_pts,
 }
 inline DirectionCorrection correct_direction(const State &prior,
                                              const Sensor &sensor,
-                                             const Eigen::VectorXd &observed) {
+                                             const Eigen::VectorXd &observed,
+                                             bool compute_nis = false) {
   const bool full = prior.covariance.rows() == 7;
   const int n = full ? 7 : 6;
   const Eigen::Index width = observed.size();
@@ -199,12 +251,29 @@ inline DirectionCorrection correct_direction(const State &prior,
   if (sensor.code == 3)
     r(0, 0) = coarse_sun_noise;
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
-  const auto solver = s.ldlt();
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-20).any())
-    throw std::invalid_argument("direction innovation covariance is singular");
-  const Eigen::MatrixXd gain =
-      solver.solve((h * prior.covariance).eval()).transpose();
+  Eigen::MatrixXd gain;
+  double nis = std::numeric_limits<double>::quiet_NaN();
+  if (const auto projection = magnetic_projection(sensor, expected, observed)) {
+    const Eigen::MatrixXd h2 = projection->basis * h;
+    const Eigen::MatrixXd hp = h2 * prior.covariance;
+    const Eigen::MatrixXd s2 = hp * h2.transpose() + projection->noise;
+    const auto solved = innovation_solve(s2, hp);
+    if (!solved)
+      throw std::invalid_argument("innovation covariance is singular");
+    gain = solved->transpose() * projection->transform;
+    if (compute_nis && projection->variance > 0.0) {
+      const double radial = projection->u.dot(residual);
+      nis = innovation_nis(s2, projection->project(residual)) +
+            radial * radial / projection->variance;
+    }
+  } else {
+    const auto solved = innovation_solve(s, (h * prior.covariance).eval());
+    if (!solved)
+      throw std::invalid_argument("innovation covariance is singular");
+    gain = solved->transpose();
+    if (compute_nis)
+      nis = innovation_nis(s, residual);
+  }
   const Eigen::VectorXd delta = gain * residual;
   State next = prior;
   Eigen::MatrixXd a = Eigen::MatrixXd::Identity(n, n) - gain * h;
@@ -234,6 +303,6 @@ inline DirectionCorrection correct_direction(const State &prior,
     p = reset * p * reset.transpose();
   }
   next.covariance = 0.5 * (p + p.transpose()).eval();
-  return {next, residual, s, gain, residual - h * delta};
+  return {next, residual, s, gain, residual - h * delta, nis};
 }
 } // namespace omni::hardware::estimator

@@ -20,6 +20,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     rotation_vector_to_quaternion,
 )
+from .innovation import innovation_nis, innovation_solve, magnetic_projection
 
 from .censored_measurement import censored_measurement_update, non_detection_moments
 
@@ -298,14 +299,29 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
         if kind == 4 or kind == 5:
             residual = (residual + np.pi) % (2 * np.pi) - np.pi
         innovation = h @ p @ h.T + r
-        if not np.all(np.isfinite(innovation)):
-            print("WARNING: non-finite direction innovation matrix; skipping measurement")
+        projection = None
+        if kind == 1:
+            projection = magnetic_projection(
+                expected, observed, config[3][i, :3], config[7][i, 0], config[4][i, :3, :3]
+            )
+        nis = np.nan
+        if projection is None:
+            solved, ok = innovation_solve(innovation, h @ p)
+            if diagnostics is not None and flags & 64:
+                nis = innovation_nis(innovation, residual)
+        else:
+            basis, transform, noise, u, variance = projection
+            h2 = basis @ h
+            s2 = h2 @ p @ h2.T + noise
+            x2, ok = innovation_solve(s2, h2 @ p)
+            # Return the gain in sensor coordinates for diagnostics and Joseph.
+            solved = transform.T @ x2
+            if diagnostics is not None and flags & 64 and variance > 0.0:
+                nis = innovation_nis(s2, transform @ residual) + np.dot(u, residual) ** 2 / variance
+        if not ok:
+            print("WARNING: direction update skipped (innovation covariance is singular)")
             continue
-        try:
-            gain = np.linalg.solve(innovation, h @ p).T
-        except Exception:
-            print("WARNING: singular direction innovation matrix; skipping measurement")
-            continue
+        gain = solved.T
         delta = gain @ residual
         if diagnostics is not None:
             reported_gain = gain
@@ -327,10 +343,7 @@ def update(q, w, p, readings, config, references, full, flags=0, diagnostics=Non
                 block[:width, :width] = innovation
                 diagnostics[3:12] = block.ravel()
             if flags & 64:
-                try:
-                    diagnostics[12] = residual @ np.linalg.solve(innovation, residual)
-                except Exception:
-                    diagnostics[12] = np.nan
+                diagnostics[12] = nis
             if flags & 256:
                 diagnostics[14:17] = np.nan
                 diagnostics[14 : 14 + width] = residual - h @ delta

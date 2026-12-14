@@ -13,6 +13,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
 from .process_model import discrete_noise, propagate, substeps
+from .innovation import innovation_nis, innovation_solve
 
 
 class AttitudeEKF(AttitudeFilter):
@@ -132,7 +133,10 @@ def _tangent_covariance(q, p):
 @njit(cache=True, nogil=True)
 def correct(q, w, p, residual, h, covariance):
     s = h @ p @ h.T + covariance
-    k = np.linalg.solve(s, h @ p).T
+    solved, ok = innovation_solve(s, h @ p)
+    if not ok:
+        raise ValueError("innovation covariance is singular")
+    k = solved.T
     delta = k @ residual
     qn = normalize_quaternion(q + delta[:4])
     wn = w + delta[4:]
@@ -206,19 +210,16 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
                 rm = _tracker_residual(normalize_quaternion(qm), value, mount_q)
                 h[:, j] = -(rp - rm) / (2.0 * eps)
         innovation = h @ p @ h.T + r
-        if not np.all(np.isfinite(innovation)):
-            print("WARNING: EKF innovation matrix is non-finite; skipping measurement")
+        solved, ok = innovation_solve(innovation, h @ p)
+        if not ok:
+            print("WARNING: EKF measurement update skipped (innovation covariance is singular)")
             continue
-        try:
-            gain = np.linalg.solve(innovation, h @ p).T
-        except Exception:
-            print("WARNING: EKF innovation matrix is singular; skipping measurement")
-            continue
+        gain = solved.T
         delta = gain @ residual
         try:
             q_next, w_next, p_next = correct(q, w, p, residual, h, r)
         except Exception:
-            print("WARNING: EKF correction failed (singular innovation); skipping measurement")
+            print("WARNING: EKF measurement update skipped (quaternion correction is invalid)")
             continue
         if diagnostics is not None:
             tangent_gain = _state_error_jacobian(q) @ gain
@@ -227,10 +228,7 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             if flags & 32:
                 diagnostics[3:12] = innovation.ravel()
             if flags & 64:
-                try:
-                    diagnostics[12] = np.dot(residual, np.linalg.solve(innovation, residual))
-                except Exception:
-                    diagnostics[12] = np.nan
+                diagnostics[12] = innovation_nis(innovation, residual)
             if flags & 256:
                 diagnostics[14:17] = residual - h @ delta
             if flags & 512:

@@ -7,7 +7,7 @@ use adcs_subsystem::state_machine::{
     apply_hw_mask, evaluate_goal, init_adcs_work, step_adcs_sm, ADCSSMRuntime,
     GOAL_QUATERNION,
 };
-use obc_subsystem::runtime::{init_obc_work, step_obc_core, OBCRuntime};
+use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_core, OBCRuntime};
 
 use super::process_model::ProcessModel;
 use super::simulation_sampling::{EstimateState, SimulationSampler};
@@ -25,11 +25,11 @@ fn compute_obc_cond_inputs(
     sampler: &SimulationSampler,
     eph_opt: Option<&ephemeris_native::NativeEphemeris>,
     radius: f64,
-) -> (f64, f64, bool, f64, [f64; 3], bool) {
+) -> Result<(f64, f64, bool, f64, [f64; 3], bool), String> {
     let mut ace_rad = f64::NAN;
     let mut rate_err = f64::NAN;
     if (obc_rt.has_ace_cond || obc_rt.has_rate_err_cond) && has_adcs_sm && goal_idx > 0 {
-        let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu);
+        let (gq, gw) = evaluate_goal(goal_idx as usize, adcs_sm_rt, y, jd, mu)?;
         if obc_rt.has_ace_cond && gq[0].is_finite() {
             let mut cq = [y[0], y[1], y[2], y[3]];
             if sampler.has_estimator() {
@@ -80,7 +80,7 @@ fn compute_obc_cond_inputs(
     } else {
         true
     };
-    (ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid)
+    Ok((ace_rad, cov_trace, in_eclipse, rate_err, sun_pos, est_valid))
 }
 
 fn apply_obc_state_masks(
@@ -244,6 +244,11 @@ impl ControlLoopContext {
         // An OBC without a state machine has no modes: its runtime is disabled
         // and is never stepped.
         let has_obc = has_obc && obc_rt.enabled;
+        // An OBC binds ADCS goals whether or not the ADCS has a state machine
+        // of its own, so the ADCS side steps whenever either exists (as in
+        // Python and C++). Without a state machine the runtime stays disabled:
+        // it applies no mode masks, estimator or controller of its own.
+        let has_adcs_sm = has_adcs_sm || has_obc;
         let obc_work = if has_obc {
             init_obc_work(&obc_rt)
         } else {
@@ -378,7 +383,7 @@ impl ControlLoopContext {
         if !self.initialized {
             self.initialized = true;
             hw_dirty = true;
-            if self.has_adcs_sm {
+            if self.adcs_sm_rt.enabled {
                 // Reject estimators that cannot run in this simulation up front.
                 for state in self.estimator_slots.iter().flatten() {
                     sampler.validate_estimator(state)?;
@@ -437,7 +442,7 @@ impl ControlLoopContext {
                     sampler,
                     runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
                     runtime.radius,
-                );
+                )?;
                 let (st, cm, cg, entered_state, fired_tc_idx) = step_obc_core(
                     y,
                     0.0,
@@ -473,12 +478,8 @@ impl ControlLoopContext {
                         &mut self.thruster_enabled,
                     );
                 }
-                if cm >= 0 {
-                    self.pending_cmd_mode = cm;
-                }
-                if cg >= 0 {
-                    self.pending_cmd_goal = cg;
-                }
+                (self.pending_cmd_mode, self.pending_cmd_goal) =
+                    merge_adcs_command(self.pending_cmd_mode, self.pending_cmd_goal, cm, cg);
                 hw_dirty = true;
             }
             if self.has_adcs_sm {
@@ -522,7 +523,7 @@ impl ControlLoopContext {
                     sampler,
                     runtime.ephemeris.as_ref().or(self.ephemeris.as_ref()),
                     runtime.radius,
-                );
+                )?;
                 let (st, cm, cg, entered_state, fired_tc_idx) = step_obc_core(
                     y,
                     t,
@@ -560,12 +561,8 @@ impl ControlLoopContext {
                     );
                     hw_dirty = true;
                 }
-                if cm >= 0 {
-                    self.pending_cmd_mode = cm;
-                }
-                if cg >= 0 {
-                    self.pending_cmd_goal = cg;
-                }
+                (self.pending_cmd_mode, self.pending_cmd_goal) =
+                    merge_adcs_command(self.pending_cmd_mode, self.pending_cmd_goal, cm, cg);
             }
             if self.has_adcs_sm && on_adcs {
                 let prev_mode = self.active_adcs_mode;
@@ -601,7 +598,7 @@ impl ControlLoopContext {
         // After the state machines: the estimator of the active mode. The
         // first load and a reset start from the prior; otherwise the live
         // estimate carries over (as in Python and C++).
-        if self.has_adcs_sm && self.active_adcs_mode >= 0 {
+        if self.adcs_sm_rt.enabled && self.active_adcs_mode >= 0 {
             let mode = self.active_adcs_mode;
             let idx = mode as usize;
             let slot = self.mode_slot.get(idx).copied().unwrap_or(0);
@@ -656,7 +653,7 @@ impl ControlLoopContext {
         // The controller's goal sees the orbit estimate when one replaces the
         // true orbit; the logged goal stays on the true orbit, as in Python
         // and C++.
-        let (q_log, w_log) = self.log_goal(y, jd);
+        let (q_log, w_log) = self.log_goal(y, jd)?;
         let (q_goal, w_goal) =
             if sampler.uses_estimated_orbit() && self.has_adcs_sm && self.active_adcs_goal > 0 {
                 let goal_y = sampler.goal_state(y);
@@ -666,13 +663,13 @@ impl ControlLoopContext {
                     &goal_y,
                     jd,
                     self.mu,
-                )
+                )?
             } else {
                 (q_log, w_log)
             };
 
         if self.has_ctrl {
-            let ctrl_idx = if self.has_adcs_sm && self.active_adcs_mode >= 0 {
+            let ctrl_idx = if self.adcs_sm_rt.enabled && self.active_adcs_mode >= 0 {
                 self.adcs_sm_rt
                     .mode_default_controller
                     .get(self.active_adcs_mode as usize)
@@ -748,7 +745,7 @@ impl ControlLoopContext {
 
     /// Goal of the active ADCS goal at the state `y`, written to the goal
     /// log fields. NaN without a state machine or with no goal.
-    fn log_goal(&mut self, y: &[f64], jd: f64) -> ([f64; 4], [f64; 3]) {
+    fn log_goal(&mut self, y: &[f64], jd: f64) -> Result<([f64; 4], [f64; 3]), String> {
         let (q_goal, w_goal) = if self.has_adcs_sm && self.active_adcs_goal > 0 {
             evaluate_goal(
                 self.active_adcs_goal as usize,
@@ -756,7 +753,7 @@ impl ControlLoopContext {
                 y,
                 jd,
                 self.mu,
-            )
+            )?
         } else {
             ([f64::NAN; 4], [f64::NAN; 3])
         };
@@ -766,20 +763,20 @@ impl ControlLoopContext {
         if (self.ctrl_log_flags & 2) != 0 {
             self.scratch_ctrl[4..7].copy_from_slice(&w_goal);
         }
-        (q_goal, w_goal)
+        Ok((q_goal, w_goal))
     }
 
     /// Append one recorded row at time `t` and state `y`. Rows between ADCS
     /// ticks hold the latest modes, feedforward, reference and commands
     /// (zero-order hold), and the goal is evaluated at the row's state, as in
     /// the Python and C++ backends.
-    pub fn record(&mut self, t: f64, y: &[f64]) {
+    pub fn record(&mut self, t: f64, y: &[f64]) -> Result<(), String> {
         self.recorded_rows += 1;
         if self.has_obc || self.has_adcs_sm {
             self.sm_trace.extend_from_slice(&self.scratch_sm);
         }
         if (self.ctrl_log_flags & 3) != 0 {
-            self.log_goal(y, self.epoch_jd + t / 86400.0);
+            self.log_goal(y, self.epoch_jd + t / 86400.0)?;
         }
         if (self.ctrl_log_flags & 63) != 0 {
             self.ctrl_log.extend_from_slice(&self.scratch_ctrl);
@@ -790,5 +787,6 @@ impl ControlLoopContext {
         if (self.ctrl_log_flags & 128) != 0 {
             self.cmd_mtq_log.extend_from_slice(&self.dipole_commands);
         }
+        Ok(())
     }
 }

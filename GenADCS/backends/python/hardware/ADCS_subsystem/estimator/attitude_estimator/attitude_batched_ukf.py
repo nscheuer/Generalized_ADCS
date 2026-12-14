@@ -27,6 +27,7 @@ from .attitude_sequential_ukf import (
     predict_dynamics,
 )
 from .base import AttitudeFilter
+from .innovation import innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
     latent_measurement,
@@ -112,6 +113,37 @@ class AttitudeBatchedUKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
+def _select(matrix, rows, cols):
+    out = np.empty((rows.size, cols.size))
+    for a in range(rows.size):
+        for b in range(cols.size):
+            out[a, b] = matrix[rows[a], cols[b]]
+    return out
+
+
+@njit(cache=True, nogil=True)
+def _nonsingular_rows(p_zz, block_sensor, block_start, block_width, n_blocks):
+    """Rows of the sensor blocks kept after dropping each block that makes
+    the stacked innovation covariance fail the shared singular test."""
+    rows = np.empty(p_zz.shape[0], dtype=np.int64)
+    kept = 0
+    for b in range(n_blocks):
+        for k in range(block_width[b]):
+            rows[kept + k] = block_start[b] + k
+        trial = rows[: kept + block_width[b]]
+        _, ok = innovation_solve(_select(p_zz, trial, trial), np.zeros((trial.size, 1)))
+        if ok:
+            kept += block_width[b]
+        else:
+            print(
+                "WARNING: batched UKF sensor",
+                block_sensor[b],
+                "update skipped (innovation covariance is singular)",
+            )
+    return rows[:kept].copy()
+
+
+@njit(cache=True, nogil=True)
 def step(
     q: np.ndarray,
     w: np.ndarray,
@@ -161,6 +193,10 @@ def step(
     dz_buf = np.empty((max_meas, count))
     res_buf = np.empty(max_meas)
     r_buf = np.zeros((max_meas, max_meas))
+    block_sensor = np.empty(code.size, dtype=np.int64)
+    block_start = np.empty(code.size, dtype=np.int64)
+    block_width = np.empty(code.size, dtype=np.int64)
+    n_blocks = 0
     m_total = 0
 
     for i in range(code.size):
@@ -234,6 +270,10 @@ def step(
                 res_buf[m_total : m_total + meas_width] = observed - z_mean
 
         r_buf[m_total : m_total + meas_width, m_total : m_total + meas_width] = r_i
+        block_sensor[n_blocks] = i
+        block_start[n_blocks] = m_total
+        block_width[n_blocks] = meas_width
+        n_blocks += 1
         m_total += meas_width
 
     if m_total > 0:
@@ -244,15 +284,21 @@ def step(
         p_zz = (dz_t * w_c) @ dz_t.T + r_all
         p_zz = 0.5 * (p_zz + p_zz.T)
         p_xz = (dx_pts.T * w_c) @ dz_t.T
-        update_ok = np.all(np.isfinite(p_zz))
-        if update_ok:
-            try:
-                gain = np.linalg.solve(p_zz, p_xz.T).T
-            except Exception:
-                update_ok = False
+        solved, update_ok = innovation_solve(p_zz, p_xz.T.copy())
         if not update_ok:
-            print("WARNING: batched UKF innovation matrix is singular or non-finite; skipping measurement update")
-        else:
+            # Drop only the offending sensors: keep each block, in sensor
+            # order, while the kept rows still pass the shared singular test.
+            rows = _nonsingular_rows(
+                p_zz, block_sensor, block_start, block_width, n_blocks
+            )
+            if rows.size > 0:
+                p_zz = _select(p_zz, rows, rows)
+                p_xz = _select(p_xz, np.arange(p_xz.shape[0]), rows)
+                res_all = res_all[rows]
+                m_total = rows.size
+                solved, update_ok = innovation_solve(p_zz, p_xz.T.copy())
+        if update_ok:
+            gain = solved.T
             delta = gain @ res_all
             p_prior = p
 
@@ -276,18 +322,13 @@ def step(
                     block[:diag_w, :diag_w] = p_zz[:diag_w, :diag_w]
                     diagnostics[3:12] = block.ravel()
                 if flags & 64:
-                    try:
-                        diagnostics[12] = np.dot(res_all, np.linalg.solve(p_zz, res_all))
-                    except Exception:
-                        diagnostics[12] = np.nan
+                    diagnostics[12] = innovation_nis(p_zz, res_all)
                 if flags & 256:
-                    try:
-                        h_eff = np.linalg.solve(p_prior, p_xz).T
-                        post_res = res_all - h_eff @ delta
-                        diagnostics[14:17] = np.nan
+                    h_eff_t, prior_ok = innovation_solve(p_prior, p_xz)
+                    diagnostics[14:17] = np.nan
+                    if prior_ok:
+                        post_res = res_all - h_eff_t.T @ delta
                         diagnostics[14 : 14 + diag_w] = post_res[:diag_w]
-                    except Exception:
-                        diagnostics[14:17] = np.nan
                 if flags & 512:
                     block = np.full((6, 3), np.nan)
                     block[:, :diag_w] = gain[:, :diag_w]

@@ -6,11 +6,13 @@ import pytest
 
 from GenADCS import (
     AttitudeState,
+    AugmentedAttitudeMEKF,
     CoupledRK4Propagator,
     CoupledSolver,
     DynamicsConfig,
     Environment,
     IGRF14,
+    Magnetorquer,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -150,3 +152,60 @@ def test_simulation_uses_wmm_for_magnetometer_and_dipole(backend: str) -> None:
         rtol=0.0,
         atol=5e-5 * np.abs(expected_rate).max(),
     )
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("consumer", ("magnetometer", "estimator", "residual", "magnetorquer"))
+def test_wmm_evaluated_only_when_needed(backend: str, consumer: str) -> None:
+    """Cross the end of WMM coverage between two ADCS ticks.
+
+    With a two-second sampling interval only t=0 needs a field. With a
+    one-second interval the second sample is out of range. A configured
+    torque needs the field at RK stages even when its current dipole is zero.
+    """
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    end_jd = 2462502.5  # 2030-01-01, the first day after WMM2025 coverage
+    state = State(
+        AttitudeState(q, np.zeros(3)),
+        OrbitalState.from_cartesian(
+            [7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], end_jd - 0.5 / 86400.0
+        ),
+    )
+    adcs = ADCSSubsystem(N=2)
+    if consumer == "estimator":
+        adcs.estimator = AugmentedAttitudeMEKF(
+            q,
+            np.zeros(3),
+            np.eye(9) * 1e-5,
+            1e-10,
+            estimate_residual_dipole=True,
+            initial_residual_dipole=np.array([0.5, 0.0, 0.0]),
+            residual_dipole_psd=1e-14,
+        )
+    else:
+        adcs.sensors = [Magnetometer(np.zeros(3), q, q, 1.0, np.eye(3) * 1e-18, np.zeros(3))]
+    if consumer == "magnetorquer":
+        adcs.magnetorquers = [Magnetorquer((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.1)]
+    torques = [StaticResidualDipoleModel(np.zeros(3))] if consumer == "residual" else []
+
+    def run() -> Any:
+        return simulate(
+            Satellite(SatelliteGeometry(mass=6.0, inertia=np.eye(3)), adcs),
+            Environment(magnetic_field=WMM()),
+            DynamicsConfig(forces=[], torques=torques),
+            state,
+            CoupledSolver(CoupledRK4Propagator(1.0), tf=1.0, progress=False),
+            backend=backend,
+            resultsformat=ResultsFormat(
+                magnetometer_clean=consumer != "estimator", estimated_rate=consumer == "estimator"
+            ),
+        ).satellites["sat_000"]
+
+    if consumer in ("magnetometer", "estimator"):
+        result = run()
+        rows = result.estimated_rate if consumer == "estimator" else result.magnetometer_clean
+        assert np.isfinite(rows[0]).all()
+        assert np.isnan(rows[1]).all()
+        adcs.N = 1
+    with pytest.raises(ValueError, match="2025"):
+        run()

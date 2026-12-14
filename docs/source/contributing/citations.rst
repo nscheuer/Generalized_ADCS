@@ -290,6 +290,10 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``; the attitude block of ``AttitudeEstimate`` (estimate handoff between estimators)
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
+   * - Conditioning a raw magnetometer residual on its radial noise
+     - ``AttitudeEKF``, ``AttitudeMEKF``, ``AugmentedAttitudeMEKF`` with a known magnetic bias
+     - M\. D. Shuster, "Kalman Filtering of Spacecraft Attitude and the QUEST Model" (1990), and Y. Cheng, J. L. Crassidis and F. L. Markley, "Attitude Estimation for Large Field-of-View Sensors" (unit directions). For the raw three-axis noise model, see the conditional covariance derivation in :doc:`../backends/hardware/estimator`.
+     - `Shuster's summary <https://malcolmdshuster.com/comm_1990d_J_kfq.pdf>`__ and `NASA technical report <https://ntrs.nasa.gov/citations/20050243607>`__
    * - Residual dipole estimation
      - ``AugmentedAttitudeMEKF``
      - Related work on estimating and compensating the residual magnetic dipole: T. Inamori, N. Sako and S. Nakasuka, "Magnetic Dipole Moment Estimation and Compensation for an Accurate Attitude Control in Nano-Satellite Missions," *Acta Astronautica*, Vol. 68, No. 11-12, 2011, pp. 2038-2046.

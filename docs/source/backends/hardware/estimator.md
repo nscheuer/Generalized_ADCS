@@ -41,6 +41,194 @@ The defaults $\alpha = 1$, $\beta = 2$, $\kappa = 0$ give $\lambda = 0$, $w^m_0 
 
 All filters skip readings that are unavailable: a NaN reading (for example a Sun sensor in eclipse or a direction outside a fine sensor's field of view) or a reading from a disabled sensor.
 
+## Singular innovation covariance
+
+Every filter and backend uses one test before it solves with an innovation covariance $\mathbf{S}$. $\mathbf{S}$ is first scaled to a unit diagonal, $\hat{\mathbf{S}} = \mathbf{D}\mathbf{S}\mathbf{D}$ with $\mathbf{D} = \operatorname{diag}(\mathbf{S})^{-1/2}$, so the test does not depend on the units of the readings. $\mathbf{S}$ counts as singular when it is not finite, has a non-positive diagonal entry, or has a Cholesky pivot of $\hat{\mathbf{S}}$ at or below $10^{-12}$ (about 4500 machine epsilons). A sequential filter then skips that reading, and every backend prints a warning that ends in `update skipped (innovation covariance is singular)`. The batched UKF keeps the sensor blocks in sensor order while the kept rows pass the test, and drops only the blocks that fail, with the warning `batched UKF sensor <index> update skipped (innovation covariance is singular)`. The square-root filters apply the same test to their factor: $S_{z,ii}^2 / \sum_j S_{z,ij}^2$ is the same scaled pivot.
+
+### Raw three-axis magnetometer readings
+
+A magnetometer reports a field in tesla. A tilt changes the direction of
+that field. A bias can also change its apparent strength. Keep the raw
+reading through the sensor model so the filter can distinguish these effects.
+
+| Filter | Bias of this magnetometer | Measurement update |
+|---|---|---|
+| EKF or MEKF | Configured offset | Two conditional coordinates when eligible |
+| Augmented MEKF | Fixed, even if a different sensor bias is estimated | Same two coordinates |
+| Augmented MEKF | Estimated | Three raw components with bias columns in the Jacobian |
+| UKF or square-root UKF, including batched and augmented variants | Fixed or estimated | All three components predicted at each sigma point |
+
+The two-coordinate update requires a nonzero predicted field and unsaturated
+predicted and observed components. Otherwise the filter retains the full
+sensor model. The equivalence below applies to the unsaturated linearization.
+
+#### A common measurement model
+
+Write $A$ for the body-to-sensor rotation including misalignment, $C(q)$ for
+the inertial-to-body rotation and $B$ for the inertial reference field.
+Before saturation the model and noise covariance are
+
+$$f(q)=A C(q) B,\qquad z=f(q)+b+v,\qquad E[v]=0,\quad R=E[vv^T]=LL^T.$$
+
+Here $b$ is the additive offset in sensor axes. For a predicted mean
+$\bar z$, let $e=z-\bar z$, $S=\operatorname{Cov}(e)$ and
+$X=\operatorname{Cov}(\delta x,e)$. In covariance form the common update
+before the attitude reset is
+
+$$K=XS^{-1},\qquad \widehat{\delta x}=K e,\qquad P_{\rm raw}=P-K S K^T.$$
+
+The filters solve for the gain. The Joseph and square-root forms implement
+the covariance update differently. The choice of which components to keep
+depends on how each filter predicts $X$ and $S$.
+
+#### EKF and MEKF with a fixed offset
+
+At the predicted attitude write $f=f(\hat q)$, $u=f/\|f\|$ and
+$\bar z=f+b$. Linearizing gives $e\simeq H\,\delta x+v$,
+$X=PH^T$ and $S=HPH^T+R$. For a left body-frame rotation error the attitude
+block is $H_\theta=-A[C(\hat q)B]_\times$, where $[w]_\times d=w\times d$.
+The EKF perturbs each of the four quaternion components and normalizes
+before evaluating the field.
+In either case a rotation preserves $\|f\|^2$, so $u^T H=0$.
+Use the direction of $f$, before adding the offset.
+
+Choose two orthonormal rows of $B_\perp$ perpendicular to $u$.
+The radial residual $d=u^T e$ measures noise to first order.
+Even when the sensor axes have independent noise, unequal variances can
+correlate $d$ with $B_\perp v$. Define
+
+$$a=u^TRu,\quad c=B_\perp Ru,\quad T=B_\perp-(c/a)u^T.$$
+
+For $a>0$, subtracting $(c/a)d$ removes the predictable part of the
+transverse noise. The two transformed residuals satisfy
+
+$$e_2=Te,\quad H_2=TH=B_\perp H,\quad
+R_2=(TL)(TL)^T=B_\perp R B_\perp^T-cc^T/a.$$
+
+The last expression is the Schur complement. Computing the factor product
+avoids subtracting nearly equal covariances. For $a=0$, positive semidefinite
+$R$ implies $Ru=0$, so use $T=B_\perp$ without dividing. Isotropic noise also
+gives $c=0$. The implementation never normalizes the measured vector.
+
+For prior covariance $P$, form $S_2=H_2 P H_2^T+R_2$. The usual relative
+singularity check applies to this two-dimensional solve. With
+$K_2=P H_2^T S_2^{-1}$, the correction is $K_2 e_2=K e$ where $K=K_2 T$.
+The transformation with rows $T$ and $u^T$ makes the full innovation
+covariance block diagonal with blocks $S_2$ and $a$, because $TRu=0$.
+The radial row has zero state cross-covariance. This proves equivalence
+to the full linearized Kalman update whenever the latter is nonsingular.
+The Joseph covariance can use either $(K,H,R)$ or $(K_2,H_2,R_2)$.
+
+Recorded three-channel gains and innovation covariances use sensor coordinates.
+Where available, the normalized innovation squared is
+$e_2^T S_2^{-1}e_2+d^2/a$. A noise-free radial component leaves the
+three-channel statistic undefined (NaN) even when the two-coordinate
+correction succeeds.
+
+For comparison, if $R$ is invertible, whitening by $L^{-1}$ makes the
+insensitive direction proportional to $L^T u$. Adding variance along this
+whitened direction corresponds to a direction proportional to $Ru$ in sensor
+coordinates. Adding variance along $u$ in sensor coordinates can change the
+gain unless $Ru$ is parallel to $u$.
+
+#### Estimating the magnetometer bias
+
+Group all other errors into $y$. With an estimated offset $\hat b$ the
+augmented MEKF predicts $f+\hat b$. The measurement error is now
+$e\simeq H_y\delta y+\delta b+v$. The full Jacobian $[H_y\ I_3]$ gives
+$u^T e\simeq u^T\delta b+u^T v$. The radial component can update the
+bias even though a rotation cannot change the field strength.
+
+$$
+\begin{aligned}
+S &= H_yP_{yy}H_y^T+H_yP_{yb}+P_{by}H_y^T+P_{bb}+R,\\
+K_y &= (P_{yy}H_y^T+P_{yb})S^{-1},\\
+K_b &= (P_{by}H_y^T+P_{bb})S^{-1}.
+\end{aligned}
+$$
+
+For independent prior errors, $P_{yb}=0$. In this one update the other
+states see effective noise $R+P_{bb}$. With equal isotropic sensor and
+bias variances a radial residual of 0.2 µT moves the bias by 0.1 µT along
+the field. The update generally creates attitude–bias correlations.
+Carry them forward. Adding $P_{bb}$ again to the sensor noise would count
+that uncertainty twice. Treating a persistent offset as fresh noise at
+every tick can also make repeated observations look too informative.
+
+#### Why the UKFs keep three components
+
+For sigma point $i$, predict $z_i=f(q_i)+b_i$ before saturation, taking
+$b_i$ from that point's bias state when present. Write
+$\bar z=\sum_i w_i^m z_i$ and $\Delta z_i=z_i-\bar z$. For this reading,
+
+$$X=\sum_i w_i^c\,\delta x_i\Delta z_i^T,\qquad
+S=R+\sum_i w_i^c\,\Delta z_i\Delta z_i^T.$$
+
+Although $\|f(q_i)\|$ is constant, its component along the central field
+is $\|f\|\cos\theta_i$ for angular separation $\theta_i$. Even when
+symmetric points give $Xu=0$, the nonlinear predictions can correlate
+radial and transverse errors. The EKF shortcut uses $Su=Ru$, which need
+not hold here. Applying its noise-only transform to a UKF can change the
+gain. Retaining three components also preserves the correlations with other
+observations in a batched update.
+
+More generally, for one three-component measurement with $Xu=0$ and
+$u^T S u>0$, the common reduction would be
+
+$$T_S=B_\perp-\frac{B_\perp S u}{u^T S u}u^T,\qquad
+\widehat{\delta x}=X B_\perp^T(T_S S T_S^T)^{-1}T_S e.$$
+
+Indeed $T_S S u=0$ and the discarded coordinate has zero state
+cross-covariance. For the fixed-offset linearization $T_S=T$. Using the
+noise factor directly avoids recovering a small radial variance from
+a much larger innovation covariance. The UKFs use the full solve.
+
+(magnetic-bias-uncertainty)=
+#### Choosing a credible uncertainty
+
+A filter without a state for this bias uses the configured initial offset.
+The simulator can still vary the true bias independently. To learn an
+unknown offset, set `estimate_bias=True` on the magnetometer **and** use an
+augmented filter. Supply `initial_sensor_bias` in sensor order (default
+zero), its covariance block in T² and `sensor_bias_psd` in T²/s for random
+walk. With only this extra block the covariance is 9 × 9. The bias estimate
+replaces the configured offset in the prediction.
+
+For a small tilt in one transverse direction and independent isotropic
+sensor and bias errors, the observation's approximate angular standard
+deviation is $\sqrt{\sigma_v^2+\sigma_b^2}/\|f\|$. At 20 µT, 0.1 µT sensor
+noise gives 0.29° if the offset is known, or 2.88° with 1 µT bias
+uncertainty. These are single-reading scales. A single field cannot
+distinguish every transverse bias from a tilt or observe rotation about
+itself. Other directions or a changing field help separate them.
+
+An unrealistically small bias covariance, unmodeled drift, scale-factor
+error or a wrong reference field can make the attitude estimate
+overconfident. This update treats the supplied field as given. Check the
+{ref}`simulated bias model <sensor-bias-models>` and compare errors with
+reported uncertainty across representative runs.
+
+For a reproducible check, see the conformance test
+`test_magnetic_bias_uncertainty_enters_the_joint_update`. It compares the
+three augmented filters with independent updates from an initial estimate
+that differs from the true bias. Its prior correlates the bias with both
+attitude and angular rate.
+
+#### Further reading
+
+This is Gaussian conditioning applied to the raw field model. For the
+unit-vector formulation see M. D. Shuster,
+[Kalman Filtering of Spacecraft Attitude and the QUEST Model](https://malcolmdshuster.com/comm_1990d_J_kfq.pdf)
+and Y. Cheng, J. L. Crassidis and F. L. Markley,
+[Attitude Estimation for Large Field-of-View Sensors](https://ntrs.nasa.gov/citations/20050243607).
+For orthogonal measurement compression see A. I. Mourikis and S. I. Roumeliotis,
+[A Multi-State Constraint Kalman Filter](https://intra.ece.ucr.edu/~mourikis/tech_reports/TR_MSCKF.pdf#page=9).
+For the use of magnetic magnitude in calibration see J. L. Crassidis,
+K.-L. Lai and R. R. Harman,
+[Real-Time Attitude-Independent Three-Axis Magnetometer Calibration](https://ntrs.nasa.gov/citations/20040031762).
+For sigma-point moments see S. J. Julier and J. K. Uhlmann,
+[Unscented Filtering and Nonlinear Estimation](https://www.cs.ubc.ca/~murphyk/Papers/Julier_Uhlmann_mar04.pdf).
+
 References: E. A. Wan and R. van der Merwe, "The Unscented Kalman Filter for Nonlinear Estimation," *Proc. IEEE AS-SPCC Symposium*, 2000; R. van der Merwe and E. A. Wan, "The Square-Root Unscented Kalman Filter for State and Parameter-Estimation," *Proc. ICASSP*, 2001; J. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *J. Guidance, Control, and Dynamics* 26(4):536–542, 2003.
 
 ## Non-recursive determination

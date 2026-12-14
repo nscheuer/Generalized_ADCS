@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{chart_limited_alpha, second_order_noise};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::innovation::sqrt_factor_singular;
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
     non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
@@ -689,10 +690,9 @@ fn correct_srukf_m<const M: usize>(
     }
 
     // Solve S_z * Y = P_xz^T, then S_z^T * K^T = Y.
-    for a in 0..M {
-        if s_z[a][a].abs() <= 1.0e-15 || !s_z[a][a].is_finite() {
-            return Err("innovation covariance is singular");
-        }
+    let s_z_flat: Vec<f64> = s_z.iter().flat_map(|row| row.iter().copied()).collect();
+    if sqrt_factor_singular(&s_z_flat, M) {
+        return Err("innovation covariance is singular");
     }
     let mut gain = [[0.0; 3]; 6];
     for r in 0..6 {

@@ -40,9 +40,36 @@ CoarseSunSensor nadir_sensor(const Eigen::Vector3d &nadir, double albedo) {
           false,
           albedo};
 }
+void check_constellation_ephemeris() {
+  auto shared = std::make_shared<DefaultEphemeris>();
+  Runtime dynamics, sensor, idle, custom;
+  dynamics.constellation_ephemeris = shared;
+  sensor.constellation_ephemeris = shared;
+  idle.constellation_ephemeris = shared;
+  custom.constellation_ephemeris = shared;
+  idle.initialize_models();
+  CHECK(!idle.ephemeris);
+
+  dynamics.third_body = true;
+  dynamics.initialize_models();
+  CHECK(dynamics.ephemeris);
+  const auto sun = nadir_sensor(Eigen::Vector3d::UnitX(), 0.0);
+  SensorSampler sampler(sensor, {sun}, EPOCH, 0);
+  CHECK(sensor.ephemeris == dynamics.ephemeris);
+  CHECK(!idle.ephemeris);
+
+  auto supplied = std::make_shared<const omni::environment::DE421>();
+  custom.ephemeris = supplied;
+  custom.srp_force = true;
+  custom.initialize_models();
+  CHECK(custom.ephemeris == supplied);
+  CHECK(custom.ephemeris != dynamics.ephemeris);
+  CHECK(DefaultEphemeris().get() != dynamics.ephemeris);
+}
 } // namespace
 
 int main() {
+  check_constellation_ephemeris();
   Runtime runtime;
   runtime.radius = R_EARTH;
   runtime.ephemeris = std::make_unique<omni::environment::DE421>();

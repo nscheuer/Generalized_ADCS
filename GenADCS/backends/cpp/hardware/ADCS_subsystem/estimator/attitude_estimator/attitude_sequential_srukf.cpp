@@ -1,4 +1,5 @@
 #include "attitude_sequential_srukf.hpp"
+#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
 
@@ -442,7 +443,7 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   s_z = cholupdate<M>(
       s_z, std::sqrt(std::abs(w_c[0])) * dz_pts.row(0).transpose(), sign0);
 
-  if (!s_z.allFinite() || (s_z.diagonal().array().abs() < 1e-15).any()) {
+  if (sqrt_factor_singular(s_z)) {
     throw std::invalid_argument("innovation covariance is singular");
   }
 
@@ -505,7 +506,7 @@ void record_measurement_diagnostics(
   }
   if (auto it = output.find("normalized_innovation_squared");
       it != output.end()) {
-    it->second(row, 0) = residual.dot(innovation.ldlt().solve(residual));
+    it->second(row, 0) = innovation_nis(innovation, residual);
   }
   if (auto it = output.find("measurement_residual"); it != output.end()) {
     it->second.row(row).setConstant(nan);
