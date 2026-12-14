@@ -388,11 +388,19 @@ void SimulationSampler::sample(const Vector &state, double time,
       Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
       Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
       for (Eigen::Index w_i = 0; w_i < runtime_.wheel_commands.size(); ++w_i) {
-        applied_torque += runtime_.wheel_axes.row(w_i).transpose() *
-                          runtime_.wheel_commands[w_i];
-        if (13 + w_i < state.size()) {
-          wheel_momentum +=
-              runtime_.wheel_axes.row(w_i).transpose() * state[13 + w_i];
+        const double command = runtime_.wheel_commands[w_i];
+        const bool have_momentum = 13 + w_i < state.size();
+        const double momentum = have_momentum ? state[13 + w_i] : 0.0;
+        const double limit = runtime_.wheel_max_momentum[w_i];
+        // A wheel held at its momentum limit, with its command pushing it
+        // further out, delivers no torque to the body (the plant holds it).
+        const bool held = have_momentum && ((momentum >= limit && command < 0.0) ||
+                                            (momentum <= -limit && command > 0.0));
+        if (!held) {
+          applied_torque += runtime_.wheel_axes.row(w_i).transpose() * command;
+        }
+        if (have_momentum) {
+          wheel_momentum += runtime_.wheel_axes.row(w_i).transpose() * momentum;
         }
       }
       if (runtime_.dipole_commands.size() > 0 && field.allFinite()) {

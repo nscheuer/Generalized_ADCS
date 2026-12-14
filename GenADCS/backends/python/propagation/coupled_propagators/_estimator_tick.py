@@ -34,8 +34,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     attitude_references,
     count_missing_expected_readings,
 )
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_to_rotation_vector,
 )
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
@@ -77,8 +84,16 @@ def _estimator_actuator_state(
     applied_torque = np.zeros(3)
     wheel_momentum = np.zeros(3)
     for w_i in range(p.wheel_commands.size):
-        applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
-        wheel_momentum += p.wheel_axes[w_i] * y[13 + w_i]
+        momentum = y[13 + w_i]
+        limit = p.wheel_max_momentum[w_i]
+        # A wheel held at its momentum limit, with its command pushing it
+        # further out, delivers no torque to the body (the plant holds it).
+        held = (momentum >= limit and p.wheel_commands[w_i] < 0.0) or (
+            momentum <= -limit and p.wheel_commands[w_i] > 0.0
+        )
+        if not held:
+            applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
+        wheel_momentum += p.wheel_axes[w_i] * momentum
     if p.dipole_commands.size > 0 and references is not None:
         mag_i = references[0]
         if np.all(np.isfinite(mag_i)):
@@ -87,6 +102,25 @@ def _estimator_actuator_state(
                 mtq_dipole += p.mtq_axes[m_i] * p.dipole_commands[m_i]
             applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
     return applied_torque, wheel_momentum
+
+
+@njit(cache=True, nogil=True)
+def _augmented_nees(
+    q: np.ndarray, w: np.ndarray, covariance: np.ndarray, truth: np.ndarray
+) -> float:
+    """NEES of the attitude and rate block: ``e' P6^-1 e``, NaN if ``P6`` is singular.
+
+    ``e`` is the rotation vector of ``q_true q_est^-1`` followed by
+    ``w_true - w_est``, as for the plain filters and the C++ augmented filters.
+    """
+    error = np.empty(6)
+    error[:3] = quaternion_to_rotation_vector(multiply(truth[:4], conjugate(q)))
+    error[3:] = truth[4:7] - w
+    block = np.ascontiguousarray(covariance[:6, :6])
+    try:
+        return np.dot(error, np.linalg.solve(block, error))
+    except Exception:
+        return np.nan
 
 
 @njit(cache=True, nogil=True)
@@ -150,6 +184,8 @@ def estimator_tick(
             estimator_kind=kind,
             ukf_params=est_rt.ukf_params[est_idx],
         )
+        if estimator_flags & 128:
+            estimates[index, 56] = _augmented_nees(live.q, live.w, covariance, y)
         if estimator_flags & 4:
             estimates[index, 78:87] = covariance[:3, :3].ravel()
         if estimator_flags & 8:

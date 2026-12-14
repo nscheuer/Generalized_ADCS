@@ -1,0 +1,325 @@
+"""Accelerometer gravity, saturated-wheel estimator torque, augmented NEES, field-model errors.
+
+Every expected value comes from a closed form, not from a backend:
+
+* a free-falling accelerometer senses only the non-gravitational specific
+  force, so with the Sun and Moon as the only force it reads zero, and with a
+  body-fixed force F through the center of mass it reads F / m;
+* a wheel held at its momentum limit delivers no torque, so a predict-only
+  augmented filter fed the true wheel momentum must follow the true body rate,
+  which stays at the closed-form cap ``limit / J_zz`` of a one-wheel z slew;
+* the NEES of an augmented filter is ``e' P6^-1 e`` with ``e`` the rotation
+  vector of ``q_true q_est^-1`` followed by ``w_true - w_est``, evaluated here
+  from the recorded truth, estimate and covariance;
+* a magnetic field model that is not IGRF14, CHAOS8 or WMM, or no model with a
+  device that needs one, is an error that names it, on every backend.
+"""
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    DE421,
+    ADCSSubsystem,
+    AttitudeState,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DynamicsConfig,
+    Environment,
+    IGRF14,
+    OrbitalState,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    WheelMomentumState,
+    simulate,
+)
+from GenADCS.backends.python.dynamics import (
+    BodyFixedForceModel,
+    LunisolarForceModel,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem import (
+    ADCSMode,
+    ADCSStateMachine,
+    AttitudeController,
+    L2Allocator,
+    Magnetorquer,
+    MRPFeedbackLinearized,
+    Passthrough,
+    ReactionWheel,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
+    AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
+    Accelerometer,
+    Gyroscope,
+)
+
+BACKENDS = ("Python", "C", "Rust")
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+ZERO = np.zeros(3)
+EPOCH_UTC_JD = 2_461_000.5
+
+
+def _orbit(radius: float = 7.0e6) -> OrbitalState:
+    speed = float(np.sqrt(3.986004415e14 / radius))
+    return OrbitalState.from_cartesian((radius, 0.0, 0.0), (0.0, speed, 0.0), EPOCH_UTC_JD)
+
+
+def _accelerometer_run(backend: str, extra_forces: list) -> np.ndarray:
+    environment = Environment(ephemeris=DE421())
+    geometry = SatelliteGeometry(10.0, np.eye(3) * 0.2, [])
+    forces = [LunisolarForceModel(geometry, environment.ephemeris), *extra_forces]
+    satellite = Satellite(
+        geometry,
+        ADCSSubsystem(
+            sensors=[Accelerometer(ZERO, IDENTITY, IDENTITY, 100.0, np.eye(3) * 1e-30, ZERO)],
+            N=1,
+        ),
+    )
+    state = State(AttitudeState(IDENTITY, ZERO), _orbit())
+    result = simulate(
+        satellite,
+        environment,
+        DynamicsConfig(forces=forces),
+        state,
+        CoupledSolver(CoupledRK4Propagator(1.0), tf=20.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(N=1, accelerometer_clean=True),
+    )
+    sat = next(iter(result.satellites.values()))
+    return np.asarray(sat.fields["accelerometer_clean"])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_accelerometer_does_not_sense_lunisolar_gravity(backend: str) -> None:
+    """Sun and Moon are gravity: free fall under them reads zero (not ~1e-6 m/s^2)."""
+    reading = _accelerometer_run(backend, [])
+    np.testing.assert_allclose(reading, 0.0, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_accelerometer_reads_nongravitational_force_with_lunisolar_on(backend: str) -> None:
+    """With the Sun and Moon on, a 1 mN body-fixed force on 10 kg reads 1e-4 m/s^2."""
+    reading = _accelerometer_run(backend, [BodyFixedForceModel(np.array([1e-3, 0.0, 0.0]))])
+    np.testing.assert_allclose(reading, [[1e-4, 0.0, 0.0]] * reading.shape[0], rtol=0, atol=1e-12)
+
+
+# --- Estimator torque of saturated wheels ------------------------------------
+
+WHEEL_LIMIT = 2e-4
+Z_INERTIA = 0.00667
+
+
+def _wheel_estimator_run(backend: str, estimator: Any) -> dict:
+    """The slew of the wheel-saturation conformance test with a predict-only filter."""
+    inertia = np.diag((0.0333, 0.0333, Z_INERTIA))
+    wheel = ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 5e-6, 3e-5, WHEEL_LIMIT)
+    controller = AttitudeController(
+        feedback=MRPFeedbackLinearized(kp=0.01, kd=0.2),
+        feedforward=Passthrough(),
+        allocator=L2Allocator(),
+    )
+    target = (np.cos(np.pi / 4), 0.0, 0.0, np.sin(np.pi / 4))
+    adcs = ADCSSubsystem(
+        reaction_wheels=[wheel],
+        N=1,
+        estimator=estimator,
+        state_machine=ADCSStateMachine(
+            initial="slew",
+            modes=[ADCSMode("slew", goal=QuaternionGoal(target), controller=controller)],
+        ),
+    )
+    satellite = Satellite(SatelliteGeometry(4.0, inertia), adcs=adcs)
+    state = State(
+        AttitudeState(IDENTITY, ZERO),
+        _orbit(),
+        WheelMomentumState(wheel_momentum=[0.0]),
+    )
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        CoupledSolver(CoupledRK4Propagator(0.1), tf=60.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1, commanded_wheel_torque=True, estimated_rate=True, estimated_attitude=True
+        ),
+    )
+    return dict(next(iter(result.satellites.values())).fields)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_augmented_filter_drops_the_command_of_a_held_wheel(backend: str) -> None:
+    estimator = AugmentedAttitudeMEKF(
+        IDENTITY,
+        ZERO,
+        np.eye(9) * 1e-6,
+        1e-12,
+        estimate_external_torque=True,
+        external_torque_psd=1e-30,
+        inertia=np.diag((0.0333, 0.0333, Z_INERTIA)),
+    )
+    fields = _wheel_estimator_run(backend, estimator)
+    momentum = np.asarray(fields["satellite_wheel_momenta"])[:, 0]
+    command = np.asarray(fields["commanded_wheel_torque"])[:, 0]
+    # The controller keeps pushing the wheel outward after it reaches its limit.
+    pushed = (np.abs(momentum) == WHEEL_LIMIT) & (-command * momentum > 0.0)
+    assert pushed.sum() > 100
+    true_rate_z = np.asarray(fields["satellite_rate"])[:, 2]
+    est_rate_z = np.asarray(fields["estimated_rate"])[:, 2]
+    cap = WHEEL_LIMIT / Z_INERTIA
+    assert np.abs(true_rate_z).max() <= cap * (1.0 + 1e-9)
+    # Fed the command of the held wheel, the filter's rate would run past the cap
+    # (the command acts on J_zz for the rest of the run); without it, it holds it.
+    assert np.abs(est_rate_z).max() <= cap * 1.05
+    np.testing.assert_allclose(est_rate_z[-1], true_rate_z[-1], rtol=0, atol=0.05 * cap)
+
+
+# --- NEES of the augmented filters -------------------------------------------
+
+
+def _rotation_vector(q: np.ndarray) -> np.ndarray:
+    q = q / np.linalg.norm(q)
+    vector = q[1:]
+    norm = np.linalg.norm(vector)
+    if norm == 0.0:
+        return np.zeros(3)
+    angle = 2.0 * np.arctan2(norm, q[0])
+    if angle > np.pi:
+        angle -= 2.0 * np.pi
+    return angle * vector / norm
+
+
+def _multiply(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return np.array(
+        [
+            a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+            a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+            a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+            a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+        ]
+    )
+
+
+@pytest.mark.parametrize("solver_kind", ["coupled_rk4", "split"])
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("cls", [AugmentedAttitudeMEKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF])
+def test_augmented_filters_record_nees(backend: str, cls: type, solver_kind: str) -> None:
+    from GenADCS import (
+        AttitudeSolver,
+        KeplerianOrbitalPropagator,
+        OrbitalSolver,
+        RK4AttitudePropagator,
+    )
+
+    gyro = Gyroscope(
+        ZERO, IDENTITY, IDENTITY, 10.0, np.eye(3) * 1e-8, np.array([0.002, -0.001, 0.0015]),
+        estimate_bias=True,
+    )
+    estimator = cls(
+        IDENTITY,
+        np.array([0.01, 0.0, 0.0]),
+        np.eye(9) * 0.01,
+        1e-8,
+        sensor_bias_psd=1e-12,
+        initial_sensor_bias=np.zeros(3),
+    )
+    satellite = Satellite(
+        SatelliteGeometry(10.0, np.diag([1.0, 1.2, 1.5]), []),
+        ADCSSubsystem(sensors=[gyro], estimator=estimator, N=1),
+    )
+    state = State(AttitudeState(IDENTITY, np.array([0.01, -0.02, 0.03])), _orbit())
+    if solver_kind == "split":
+        solver = Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(0.5)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(0.5)),
+            tf=10.0,
+            progress=False,
+        )
+    else:
+        solver = CoupledSolver(CoupledRK4Propagator(0.5), tf=10.0, progress=False)
+    result = simulate(
+        satellite,
+        Environment(),
+        DynamicsConfig(),
+        state,
+        solver,
+        backend=backend,
+        resultsformat=ResultsFormat(
+            N=1,
+            estimated_attitude=True,
+            estimated_rate=True,
+            estimated_covariance=True,
+            normalized_estimation_error_squared=True,
+        ),
+    )
+    fields = next(iter(result.satellites.values())).fields
+    nees = np.asarray(fields["normalized_estimation_error_squared"])[:, 0]
+    q_true = np.asarray(fields["satellite_attitude"])
+    w_true = np.asarray(fields["satellite_rate"])
+    q_est = np.asarray(fields["estimated_attitude"])
+    w_est = np.asarray(fields["estimated_rate"])
+    cov = np.asarray(fields["estimated_covariance"])
+    rows = np.arange(1, nees.size)
+    assert np.all(np.isfinite(nees[rows]))
+    for k in rows:
+        conjugate = q_est[k] * np.array([1.0, -1.0, -1.0, -1.0])
+        error = np.concatenate(
+            [_rotation_vector(_multiply(q_true[k], conjugate)), w_true[k] - w_est[k]]
+        )
+        n = int(round(np.sqrt(cov[k].size)))
+        p6 = cov[k].reshape(n, n)[:6, :6]
+        expected = error @ np.linalg.solve(p6, error)
+        np.testing.assert_allclose(nees[k], expected, rtol=1e-6, atol=1e-9)
+
+
+# --- Magnetic field model errors ----------------------------------------------
+
+
+class _CustomField:
+    """A field model that is none of IGRF14, CHAOS8 or WMM."""
+
+
+def _field_run(backend: str, environment: Environment, adcs: ADCSSubsystem) -> None:
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3) * 0.2, []), adcs)
+    state = State(AttitudeState(IDENTITY, np.array([0.0, 0.0, 0.01])), _orbit())
+    simulate(
+        satellite,
+        environment,
+        DynamicsConfig(),
+        state,
+        CoupledSolver(CoupledRK4Propagator(1.0), tf=5.0, progress=False),
+        backend=backend,
+    )
+
+
+def _mtq_adcs() -> ADCSSubsystem:
+    return ADCSSubsystem(magnetorquers=[Magnetorquer((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.2)], N=1)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unrecognised_field_model_is_an_error(backend: str) -> None:
+    environment = Environment(magnetic_field=_CustomField())  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unsupported magnetic field model _CustomField"):
+        _field_run(backend, environment, _mtq_adcs())
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_magnetorquers_without_a_field_model_are_an_error(backend: str) -> None:
+    with pytest.raises(ValueError, match="require environment.magnetic_field"):
+        _field_run(backend, Environment(), _mtq_adcs())
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_igrf14_with_magnetorquers_still_runs(backend: str) -> None:
+    _field_run(backend, Environment(magnetic_field=IGRF14()), _mtq_adcs())

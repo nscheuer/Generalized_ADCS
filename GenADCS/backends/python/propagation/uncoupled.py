@@ -25,6 +25,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     prepare_orbit_runtime,
 )
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
+from GenADCS.backends.python.propagation.coupled_propagators._estimator_tick import (
+    _augmented_nees,
+)
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
     _estimator_actuator_state,
     _estimator_references,
@@ -266,6 +269,8 @@ def _init_uncoupled_step0(
                 estimator_kind=estimator_kind,
                 ukf_params=ukf_params,
             )
+            if estimator_flags & 128:
+                estimates[0, 56] = _augmented_nees(estimate_q, estimate_w, estimate_p, y)
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
             if estimator_flags & 2:
@@ -660,6 +665,10 @@ def _simulate_uncoupled_loop(
                     estimator_kind=estimator_kind,
                     ukf_params=ukf_params,
                 )
+                if estimator_flags & 128:
+                    estimates[index, 56] = _augmented_nees(
+                        estimate_q, estimate_w, estimate_p, y
+                    )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
                 if estimator_flags & 2:

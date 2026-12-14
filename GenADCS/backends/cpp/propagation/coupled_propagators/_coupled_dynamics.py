@@ -48,6 +48,29 @@ def _atmosphere_fields(atmosphere, has_drag):
     return {"atmosphere_kind": kind, "atmosphere_altitude_km": np.empty(0), "atmosphere_density": np.empty(0)}
 
 
+
+_MAGNETIC_MODEL_NAMES = ("IGRF14", "CHAOS8", "WMM")
+
+
+def _check_magnetic_model(magnetic, needed):
+    """Raise unless the magnetic field is a supported model, present when needed.
+
+    Magnetorquers, magnetometers and a residual dipole need ``IGRF14``,
+    ``CHAOS8`` or ``WMM``; any other object is rejected even when nothing
+    uses it. Every backend raises these two errors.
+    """
+    name = type(magnetic).__name__
+    if magnetic is not None and name not in _MAGNETIC_MODEL_NAMES:
+        raise ValueError(
+            f"unsupported magnetic field model {name}: use IGRF14, CHAOS8 or WMM"
+        )
+    if needed and magnetic is None:
+        raise ValueError(
+            "magnetorquers, magnetometers and the residual dipole require "
+            "environment.magnetic_field (IGRF14, CHAOS8 or WMM)"
+        )
+
+
 def _prepare(satellite, environment, dynamics):
     forces = dynamics.forces
     torques = dynamics.torques
@@ -153,8 +176,10 @@ def _prepare(satellite, environment, dynamics):
     atmosphere_fields = _atmosphere_fields(environment.atmosphere, bool(df or dt))
     if (sf or st or tb) and environment.ephemeris is None:
         raise ValueError("SRP and third-body models require environment.ephemeris")
-    if rd and environment.magnetic_field is None:
-        raise ValueError("residual dipole requires environment.magnetic_field")
+    _check_magnetic_model(
+        environment.magnetic_field,
+        bool(rd or mtqs or any(type(x).__name__ == "Magnetometer" for x in satellite.adcs.sensors)),
+    )
     normals, arms, areas, coefficients = prepare_panels(geometry)
     if gg and not np.array_equal(gg.inertia_b, inertia):
         raise ValueError("gravity gradient inertia differs from satellite.geometry")
@@ -175,7 +200,7 @@ def _prepare(satellite, environment, dynamics):
         **_sentman_fields(df, dt),
         dipole=np.ascontiguousarray(rd.dipole_b if rd else np.zeros(3)),
         **space_weather_runtime(environment.atmosphere),
-        magnetic_kind=(2 if type(environment.magnetic_field).__name__ == "CHAOS8" else 3 if type(environment.magnetic_field).__name__ == "WMM" else 1) if environment.magnetic_field is not None else 0,
+        magnetic_kind={"IGRF14": 1, "CHAOS8": 2, "WMM": 3}.get(type(environment.magnetic_field).__name__, 0),
         magnetic_include_static=bool(getattr(environment.magnetic_field, "include_static", True)),
         wheel_axes=wheel_axes, wheel_inertias=wheel_inertias,
         wheel_commands=wheel_commands, wheel_max_momentum=wheel_max_momentum,

@@ -549,6 +549,25 @@ def _derivative(y: np.ndarray, epoch_jd: float, p: _Runtime) -> np.ndarray:
     return dy
 
 
+def _check_magnetic_model(magnetic, needed):
+    """Raise unless the magnetic field is a supported model, present when needed.
+
+    Magnetorquers, magnetometers and a residual dipole need ``IGRF14``,
+    ``CHAOS8`` or ``WMM``; any other object is rejected even when nothing
+    uses it. Every backend raises these two errors.
+    """
+    name = type(magnetic).__name__
+    if magnetic is not None and not isinstance(magnetic, (IGRF14, CHAOS8, WMM)):
+        raise ValueError(
+            f"unsupported magnetic field model {name}: use IGRF14, CHAOS8 or WMM"
+        )
+    if needed and magnetic is None:
+        raise ValueError(
+            "magnetorquers, magnetometers and the residual dipole require "
+            "environment.magnetic_field (IGRF14, CHAOS8 or WMM)"
+        )
+
+
 def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
     satellite: Satellite, environment: Environment, dynamics: DynamicsConfig
 ) -> _Runtime:
@@ -757,10 +776,12 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError(
             "compiled SRP and third-body forces require environment.ephemeris=DE421()"
         )
-    if residual_dipole and not isinstance(
-        environment.magnetic_field, (IGRF14, CHAOS8, WMM)
-    ):
-        raise ValueError("compiled residual dipole requires IGRF14, CHAOS8 or WMM")
+    _check_magnetic_model(
+        environment.magnetic_field,
+        residual_dipole
+        or bool(satellite.adcs.magnetorquers)
+        or any(type(x).__name__ == "Magnetometer" for x in satellite.adcs.sensors),
+    )
 
     normals, arms, areas, coefficients = prepare_panels(geometry)
     for flag, model in (
