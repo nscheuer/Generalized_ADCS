@@ -5,7 +5,6 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
 pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_submatrix};
-use super::innovation::add_null_direction;
 use super::censored_measurement::{
     censored_measurement_update, non_detection_moments, CensoredTerms,
 };
@@ -21,6 +20,58 @@ pub struct DirectionCorrection<const N: usize> {
     pub gain: [[f64; 3]; N],
     pub residual: [f64; 3],
     pub width: usize,
+    pub magnetic_nis: Option<f64>,
+}
+
+pub(crate) struct MagneticProjection {
+    pub basis: [[f64; 3]; 2],
+    pub transform: [[f64; 3]; 2],
+    pub noise: [[f64; 2]; 2],
+    u: [f64; 3],
+    variance: f64,
+}
+
+/// For a fixed-bias magnetometer u^T H = 0. Condition transverse noise on
+/// the measured radial noise before discarding that row (see innovation.py).
+pub(crate) fn magnetic_projection(
+    config: &SensorConfig,
+    index: usize,
+    expected: [f64; 3],
+    observed: &[f64],
+) -> Option<MagneticProjection> {
+    let saturation = config.scalars.get(index)?[0];
+    if config.code[index] != 1
+        || (0..3).any(|i| expected[i].abs() >= saturation || observed[i].abs() >= saturation)
+    {
+        return None;
+    }
+    let field = std::array::from_fn(|i| expected[i] - config.bias[index][i]);
+    if !(dot3(field, field) > 0.0) {
+        return None;
+    }
+    let u = unit3(field);
+    let mut axis = [0.0; 3];
+    axis[(0..3).min_by(|&i, &j| u[i].abs().total_cmp(&u[j].abs()))?] = 1.0;
+    let tangent = unit3(mul3v(skew(u), axis));
+    let basis = [tangent, mul3v(skew(u), tangent)];
+    let factor = &config.noise_cholesky[index];
+    let project = |v: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|j| (0..3).map(|k| v[k] * factor[k][j]).sum())
+    };
+    let radial = project(u);
+    let variance = dot3(radial, radial);
+    let mut transform = basis;
+    if variance > 0.0 {
+        for row in &mut transform {
+            let regression = dot3(project(*row), radial) / variance;
+            for j in 0..3 {
+                row[j] -= regression * u[j];
+            }
+        }
+    }
+    let w = transform.map(project);
+    let noise = std::array::from_fn(|i| std::array::from_fn(|j| dot3(w[i], w[j])));
+    Some(MagneticProjection { basis, transform, noise, u, variance })
 }
 
 /// Predict the measurement of direction sensor `index` (codes 1, 3, 4, 5) at attitude `q`.
@@ -355,22 +406,46 @@ pub fn correct_direction<const N: usize>(
         }
     }
 
-    // A magnetometer cannot see a rotation about the field: add the null-direction term
-    // (innovation.rs) to the S used for the gain.
-    let mut s_gain = s;
-    if width == 3 {
-        let h_flat: Vec<f64> = h.iter().flat_map(|row| row.iter().copied()).collect();
-        let p_flat: Vec<f64> = p.iter().flat_map(|row| row.iter().copied()).collect();
-        add_null_direction(&mut s_gain, &h_flat, &p_flat, N);
-    }
-    // Gain K = (S^-1 H P)^T (N x width), by the shared solve.
-    let s_flat: Vec<f64> = (0..width * width).map(|k| s_gain[k / width][k % width]).collect();
-    let mut hp: Vec<f64> = (0..width * N).map(|k| pht[k % N][k / N]).collect();
-    innovation_solve(&s_flat, width, &mut hp, N).ok_or("innovation covariance is singular")?;
     let mut gain = [[f64::NAN; 3]; N];
-    for i in 0..N {
-        for j in 0..width {
-            gain[i][j] = hp[j * N + i];
+    let mut magnetic_nis = None;
+    if let Some(proj) = magnetic_projection(config, index, expected, observed) {
+        let mut hp = vec![0.0; 2 * N];
+        let mut s2 = [[0.0; 3]; 3];
+        for i in 0..2 {
+            for k in 0..N {
+                hp[i * N + k] = dot3(proj.basis[i], pht[k]);
+            }
+            for j in 0..2 {
+                let mut v = proj.noise[i][j];
+                for k in 0..N {
+                    let h2 = (0..3).map(|a| proj.basis[j][a] * h[a][k]).sum::<f64>();
+                    v += hp[i * N + k] * h2;
+                }
+                s2[i][j] = v;
+            }
+        }
+        let s_flat = [s2[0][0], s2[0][1], s2[1][0], s2[1][1]];
+        innovation_solve(&s_flat, 2, &mut hp, N).ok_or("innovation covariance is singular")?;
+        for i in 0..N {
+            for j in 0..3 {
+                gain[i][j] = hp[i] * proj.transform[0][j] + hp[N + i] * proj.transform[1][j];
+            }
+        }
+        let [a, b] = proj.transform.map(|row| dot3(row, residual));
+        magnetic_nis = Some(if proj.variance > 0.0 {
+            innovation_nis(s2, 2, [a, b, 0.0]).unwrap_or(f64::NAN)
+                + dot3(proj.u, residual).powi(2) / proj.variance
+        } else {
+            f64::NAN
+        });
+    } else {
+        let s_flat: Vec<f64> = (0..width * width).map(|k| s[k / width][k % width]).collect();
+        let mut hp: Vec<f64> = (0..width * N).map(|k| pht[k % N][k / N]).collect();
+        innovation_solve(&s_flat, width, &mut hp, N).ok_or("innovation covariance is singular")?;
+        for i in 0..N {
+            for j in 0..width {
+                gain[i][j] = hp[j * N + i];
+            }
         }
     }
 
@@ -485,6 +560,7 @@ pub fn correct_direction<const N: usize>(
         innovation_covariance: s,
         gain,
         residual: post_residual,
+        magnetic_nis,
         width,
     }))
 }

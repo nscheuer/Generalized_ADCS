@@ -10,14 +10,6 @@
 // singular when it is non-finite, has a non-positive diagonal entry, or has a
 // pivot at or below kInnovationPivotTolerance (1e-12, about 4500 machine
 // epsilons).
-//
-// Null-direction term: a width-3 direction reading (a magnetometer) cannot see
-// a rotation about the measured vector, so H has a left null vector u. With a
-// precise sensor S = H P H^T + R is then numerically singular along u. The
-// gain on the observable axes does not depend on the variance along u when R
-// is isotropic (the QUEST measurement model of Shuster and Oh 1981; Shuster
-// 1990; Markley and Crassidis 2014), so the filters add 0.5 tr(H P H^T) u u^T to the S used
-// for the gain and keep the true R in the covariance update.
 #include <Eigen/Dense>
 #include <cmath>
 #include <limits>
@@ -25,7 +17,6 @@
 
 namespace omni::hardware::estimator {
 inline constexpr double kInnovationPivotTolerance = 1e-12;
-inline constexpr double kNullDirectionTolerance = 1e-6;
 
 // Solve S X = B. Returns std::nullopt when S fails the shared test.
 inline std::optional<Eigen::MatrixXd>
@@ -109,55 +100,4 @@ inline bool sqrt_factor_singular(const Eigen::Ref<const Eigen::MatrixXd> &s_z) {
   }
   return false;
 }
-
-// Unit left null vector u of the 3 x n matrix H, if it has one: the
-// normalised largest cross product of two columns of H, counted only when
-// |H^T u| <= kNullDirectionTolerance |H|_F.
-inline std::optional<Eigen::Vector3d>
-null_direction(const Eigen::Ref<const Eigen::MatrixXd> &h) {
-  const Eigen::Index n = h.cols();
-  double best = 0.0;
-  Eigen::Vector3d u = Eigen::Vector3d::Zero();
-  for (Eigen::Index j = 0; j < n; ++j) {
-    for (Eigen::Index k = j + 1; k < n; ++k) {
-      const double c0 = h(1, j) * h(2, k) - h(2, j) * h(1, k);
-      const double c1 = h(2, j) * h(0, k) - h(0, j) * h(2, k);
-      const double c2 = h(0, j) * h(1, k) - h(1, j) * h(0, k);
-      const double norm = std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
-      if (norm > best) {
-        best = norm;
-        u << c0, c1, c2;
-      }
-    }
-  }
-  if (!(best > 0.0) || !std::isfinite(best))
-    return std::nullopt;
-  u /= best;
-  double h_norm = 0.0;
-  double projection = 0.0;
-  for (Eigen::Index j = 0; j < n; ++j) {
-    const double column = u[0] * h(0, j) + u[1] * h(1, j) + u[2] * h(2, j);
-    projection += column * column;
-    h_norm += h(0, j) * h(0, j) + h(1, j) * h(1, j) + h(2, j) * h(2, j);
-  }
-  if (std::sqrt(projection) <= kNullDirectionTolerance * std::sqrt(h_norm))
-    return u;
-  return std::nullopt;
-}
-
-// S plus 0.5 tr(H P H^T) u u^T when the width-3 Jacobian H has a left null
-// vector u (see null_direction); otherwise S unchanged.
-inline Eigen::MatrixXd
-null_direction_covariance(const Eigen::Ref<const Eigen::MatrixXd> &s,
-                          const Eigen::Ref<const Eigen::MatrixXd> &h,
-                          const Eigen::Ref<const Eigen::MatrixXd> &p) {
-  if (h.rows() != 3)
-    return s;
-  const auto u = null_direction(h);
-  if (!u)
-    return s;
-  const Eigen::Matrix3d hph = h * p * h.transpose();
-  return s + 0.5 * hph.trace() * (*u) * u->transpose();
-}
-
 } // namespace omni::hardware::estimator

@@ -6,7 +6,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     INNOVATION_PIVOT_TOLERANCE,
     innovation_nis,
     innovation_solve,
-    null_direction_covariance,
+    magnetic_projection,
     sqrt_factor_singular,
 )
 
@@ -54,26 +54,45 @@ def test_sqrt_factor_test_agrees_with_solve() -> None:
         assert sqrt_factor_singular(np.linalg.cholesky(s)) is (not ok)
 
 
-def test_null_direction_term_only_for_rank_two_jacobians() -> None:
+def test_conditioned_magnetometer_gain_and_nis_match_whitened_svd() -> None:
     field = np.array([2e-5, -1e-5, 3e-5])
-    p = 1e-4 * np.eye(6)
-    h = np.zeros((3, 6))
-    h[:, :3] = _skew(field)
-    s = h @ p @ h.T + 1e-30 * np.eye(3)
-    augmented = null_direction_covariance(s, h, p)
-    unit = field / np.linalg.norm(field)
-    alpha = 0.5 * np.trace(h @ p @ h.T)
-    np.testing.assert_allclose(augmented - s, alpha * np.outer(unit, unit), rtol=1e-12, atol=0)
-    # The two observable axes keep the reduced gain; the field axis gets none.
-    gain = np.linalg.solve(augmented, h @ p).T
-    basis = np.linalg.svd(np.eye(3) - np.outer(unit, unit))[0][:, :2]
-    h2 = basis.T @ h
-    reduced = p @ h2.T @ np.linalg.inv(h2 @ p @ h2.T + 1e-30 * np.eye(2)) @ basis.T
-    np.testing.assert_allclose(gain, reduced, rtol=1e-9, atol=1e-6 * np.abs(reduced).max())
-    # A gyro or tracker Jacobian has no left null vector: nothing is added.
-    h_gyro = np.zeros((3, 6))
-    h_gyro[:, 3:] = np.eye(3)
-    np.testing.assert_array_equal(null_direction_covariance(s, h_gyro, p), s)
-    # Neither does a magnetometer whose bias is estimated (identity bias columns).
-    h_bias = np.hstack([h, np.eye(3)])
-    np.testing.assert_array_equal(null_direction_covariance(s, h_bias, 1e-4 * np.eye(9)), s)
+    p = np.diag([1e-4, 2e-4, 3e-4])
+    h = -_skew(field)
+    residual = np.array([3e-8, -7e-8, 4e-8])
+    for scale in (1e-7, 1e-15):
+        chol = scale * np.array([[0.3, 0.0, 0.0], [0.4, 1.2, 0.0], [0.7, -0.3, 1.6]])
+        # Independent reference. Whiten first, then keep the two observable
+        # left singular vectors. Even for tiny noise the reduced S is well scaled.
+        g = np.linalg.solve(chol, h)
+        z = np.linalg.solve(chol, residual)
+        axes = np.linalg.svd(g)[0]
+        a = axes[:, :2].T @ g
+        b = axes[:, :2].T @ z
+        s = a @ p @ a.T + np.eye(2)
+        reference = np.linalg.solve(chol.T, axes[:, :2] @ np.linalg.solve(s, a @ p)).T
+        reference_nis = b @ np.linalg.solve(s, b) + (axes[:, 2] @ z) ** 2
+
+        projected = magnetic_projection(field, field + residual, np.zeros(3), 1.0, chol)
+        assert projected is not None
+        basis, transform, noise, u, variance = projected
+        h2 = basis @ h
+        s2 = h2 @ p @ h2.T + noise
+        gain = np.linalg.solve(s2, h2 @ p).T @ transform
+        nis = innovation_nis(s2, transform @ residual) + (u @ residual) ** 2 / variance
+        np.testing.assert_allclose(gain, reference, rtol=1e-11, atol=1e-9)
+        np.testing.assert_allclose(nis, reference_nis, rtol=1e-11)
+
+
+def test_magnetic_projection_limits() -> None:
+    field = np.array([0.0, 0.0, 2e-5])
+    zero = np.zeros(3)
+    chol = np.diag([1e-7, 1e-7, 0.0])
+    projected = magnetic_projection(field, field, zero, 1.0, chol)
+    assert projected is not None
+    basis, transform, noise, _, variance = projected
+    assert variance == 0.0
+    np.testing.assert_array_equal(basis, transform)
+    np.testing.assert_allclose(noise, 1e-14 * np.eye(2))
+    assert magnetic_projection(zero, zero, zero, 1.0, chol) is None
+    assert magnetic_projection(field, zero, zero, 2e-5, chol) is None
+    assert magnetic_projection(zero, field, field, 2e-5, chol) is None

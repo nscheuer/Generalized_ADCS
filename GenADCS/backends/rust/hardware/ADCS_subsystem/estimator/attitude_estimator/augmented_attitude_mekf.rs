@@ -2,10 +2,10 @@
 
 use std::f64::consts::PI;
 
-use super::innovation::{add_null_direction, innovation_solve};
+use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{direction_prediction, direction_prediction_ungated};
+use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
 
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
     "estimated_sensor_biases",
@@ -766,22 +766,6 @@ pub fn correct_augmented(
         innovation[k] += r_cov[k];
     }
 
-    // Width-3 readings that cannot see one rotation (a magnetometer without an estimated bias)
-    // get the null-direction term; see innovation.rs.
-    if m == 3 {
-        let mut s3 = [[0.0; 3]; 3];
-        for a in 0..3 {
-            for b in 0..3 {
-                s3[a][b] = innovation[a * 3 + b];
-            }
-        }
-        add_null_direction(&mut s3, h, p, n_total);
-        for a in 0..3 {
-            for b in 0..3 {
-                innovation[a * 3 + b] = s3[a][b];
-            }
-        }
-    }
     // Solve innovation * X = H * P  =>  gain = X^T (n_total x m)
     let mut x = hp.clone();
     innovation_solve(&innovation, m, &mut x, n_total).ok_or("innovation covariance is singular")?;
@@ -1017,6 +1001,23 @@ pub fn step_augmented(
             residual[j] = r;
         }
 
+        // A fitted bias makes the radial observation informative about the state.
+        if !use_override {
+            if let Some(proj) = magnetic_projection(sensor_config, i, expected, observed) {
+                let e = [residual[0], residual[1], residual[2]];
+                residual = proj.transform.map(|row| dot3(row, e)).to_vec();
+                let mut h2 = vec![0.0; 2 * n_total];
+                for a in 0..2 {
+                    for j in 0..n_total {
+                        h2[a * n_total + j] = (0..3)
+                            .map(|k| proj.basis[a][k] * h[k * n_total + j])
+                            .sum();
+                    }
+                }
+                h = h2;
+                r_cov = proj.noise.into_iter().flatten().collect();
+            }
+        }
         if let Ok((qn, wn, an, pn)) =
             correct_augmented(q, w, &aug_state, &p, n_total, &residual, &h, &r_cov)
         {
