@@ -163,6 +163,39 @@ def test_constellation_samples_each_member_on_its_own_grid(progress, backend):
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_constellation_mixes_members_of_different_layouts(backend):
+    # One member runs a one-mode state machine with an estimator; the other
+    # has neither, so their runtimes differ in type. Each must match its own
+    # single-satellite run.
+    sat, states = _scenario(2)
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    plain = Satellite(
+        SatelliteGeometry(3.0, np.diag([0.05, 0.06, 0.07])),
+        adcs=ADCSSubsystem(N=3, sensors=[Gyroscope(np.zeros(3), q, q, 10.0, 4e-6 * np.eye(3), np.zeros(3))]),
+    )
+    states[1] = State(states[1].attitude, states[1].orbit)
+    satellites = [sat, plain]
+    solver = CoupledSolver(CoupledRK4Propagator(0.25), tf=2.125, progress=False)
+    fmt = ResultsFormat(satellite_attitude=True, satellite_rate=True, gyroscope_reading=True)
+    env, dyn = Environment(), DynamicsConfig()
+    pair = simulate_constellation(
+        satellites, env, dyn, states, solver, backend=backend, resultsformat=fmt, seed=5
+    )
+    for i, satellite in enumerate(satellites):
+        seed = (5 + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+        expected = simulate(
+            satellite, env, dyn, states[i], solver, backend=backend, resultsformat=fmt, seed=seed
+        ).satellites["sat_000"]
+        actual = pair.satellites[f"sat_{i:03d}"]
+        np.testing.assert_array_equal(actual.times_s, expected.times_s)
+        for name in ("satellite_attitude", "satellite_rate", "gyroscope_reading"):
+            assert np.isfinite(expected.fields[name]).any(), name
+            np.testing.assert_allclose(
+                actual.fields[name], expected.fields[name], rtol=0, atol=1e-13, err_msg=name
+            )
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_solver_dynamics_must_match_every_member(backend):
     from GenADCS import Solver
     from GenADCS.backends.python.dynamics import ConstantTorqueModel
