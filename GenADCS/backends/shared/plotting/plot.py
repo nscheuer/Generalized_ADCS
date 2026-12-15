@@ -10,6 +10,10 @@ import numpy as np
 from GenADCS.backends.shared.simulationresult import SimulationResult
 
 MODES = ("single", "spaghetti", "1sigma", "10-90")
+_DIAGNOSTICS = {
+    "measurement_innovation", "measurement_residual", "measurement_innovation_covariance",
+    "kalman_gain", "normalized_innovation_squared", "normalized_estimation_error_squared",
+}
 
 
 def _runs(sim):
@@ -39,6 +43,18 @@ class Subplot:
             raise ValueError(f"{self.field} was not recorded for {self.satellite}")
         return satellite.times_s, np.asarray(values, dtype=float)
 
+    def _line_style(self, values):
+        style = dict(self.plot_kwargs)
+        if self.field in _DIAGNOSTICS and "marker" not in style and "markevery" not in style:
+            # A sample with no finite neighbour has no line segment to draw.
+            valid = np.isfinite(values)
+            isolated = valid.copy()
+            isolated[1:] &= ~valid[:-1]
+            isolated[:-1] &= ~valid[1:]
+            if isolated.any():
+                style.update(marker=".", markevery=np.flatnonzero(isolated))
+        return style
+
     def draw(self, ax, runs, mode):
         series = [self._series(run) for run in runs]
         width = series[0][1].shape[1]
@@ -52,10 +68,12 @@ class Subplot:
         colors = self.colors or [None] * width
         if mode == "single":
             series = series[:1]
+        if getattr(self, "_auto_rank_labels", False):
+            labels = _measurement_rank_labels(series, self.field)
         if mode in ("single", "spaghetti"):
             for index, (times, values) in enumerate(series):
                 for component in range(width):
-                    style = dict(self.plot_kwargs)
+                    style = self._line_style(values[:, component])
                     if mode == "spaghetti":
                         style.setdefault("alpha", max(0.15, 1 / len(series) ** 0.5))
                     if colors[component] is not None:
@@ -75,7 +93,7 @@ class Subplot:
                 center = np.median(samples, axis=0)
                 low, high = np.percentile(samples, [10, 90], axis=0)
             for component in range(width):
-                style = dict(self.plot_kwargs)
+                style = self._line_style(center[:, component])
                 if colors[component] is not None:
                     style.setdefault("color", colors[component])
                 line, = ax.plot(times, center[:, component], label=labels[component], **style)
@@ -317,6 +335,21 @@ class EstimatedRatePlot(Subplot):
         super().__init__("estimated_rate", **kwargs)
 
 
+def _measurement_rank_labels(series, field):
+    """Order by rank when a panel mixes two- and three-axis observations."""
+    widths = set()
+    for _, values in series:
+        widths.update(np.unique(np.isfinite(values).sum(axis=1)))
+    if 3 in widths:
+        ranks = ("largest", "second largest", "third largest") if 2 in widths else ("largest", "middle", "smallest")
+    elif 2 in widths:
+        ranks = ("largest", "smallest")
+    else:
+        ranks = ("largest",)
+    suffix = " singular value" if field == "kalman_gain" else ""
+    return [rank + suffix for rank in ranks] + ["_nolegend_"] * (3 - len(ranks))
+
+
 def _measurement_summary(matrices, option, *, covariance=False):
     """Reduce only the active measurement coordinates at each tick.
 
@@ -353,6 +386,8 @@ class _EstimatedCovariancePlot(Subplot):
         if option not in ("individual", "trace", "eigenvalues"):
             raise ValueError("option must be 'individual', 'trace', or 'eigenvalues'")
         self.option = option
+        self._auto_rank_labels = (field == "measurement_innovation_covariance"
+                                  and option == "eigenvalues" and "labels" not in kwargs)
         if "labels" not in kwargs:
             kwargs["labels"] = (("trace",) if option == "trace" else
                                 ("largest", "middle", "smallest") if option == "eigenvalues" else
@@ -645,6 +680,7 @@ class KalmanGainPlot(Subplot):
         if option not in ("individual", "trace", "eigenvalues"):
             raise ValueError("option must be 'individual', 'trace', or 'eigenvalues'")
         self.option = option
+        self._auto_rank_labels = option == "eigenvalues" and "labels" not in kwargs
         kwargs.setdefault("title", "Kalman Gain")
         kwargs.setdefault("ylabel", "Gain")
         kwargs.setdefault("labels", tuple(f"K{i}" for i in range(18)) if option == "individual" else
