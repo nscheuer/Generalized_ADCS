@@ -5,6 +5,8 @@ from numba import njit
 @njit(cache=True, nogil=True)
 def axis_angle_to_dcm(axis: np.ndarray, angle: float) -> np.ndarray:
     axis_norm = np.sqrt(np.dot(axis, axis))
+    if not np.isfinite(axis_norm):
+        raise ValueError("axis must have finite norm")
     if axis_norm == 0.0:
         raise ValueError("axis must be nonzero")
     x, y, z = axis / axis_norm

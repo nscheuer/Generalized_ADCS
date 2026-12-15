@@ -21,6 +21,9 @@ pub fn qnorm(q: [f64; 4]) -> f64 {
 }
 pub fn qnormalize_native(q: [f64; 4]) -> Result<[f64; 4], &'static str> {
     let norm = qnorm(q);
+    if !norm.is_finite() {
+        return Err("quaternion must have finite norm");
+    }
     if norm == 0.0 {
         Err("quaternion must have nonzero norm")
     } else {

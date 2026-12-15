@@ -1,5 +1,8 @@
 pub fn axis_angle_to_quaternion_native(axis: [f64; 3], angle: f64) -> Result<[f64; 4], &'static str> {
     let norm = dot(&axis, &axis).sqrt();
+    if !norm.is_finite() {
+        return Err("axis must have finite norm");
+    }
     if norm == 0.0 {
         return Err("axis must be nonzero");
     }
