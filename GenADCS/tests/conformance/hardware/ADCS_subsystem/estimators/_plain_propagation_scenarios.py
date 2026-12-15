@@ -1,10 +1,12 @@
 """Shared simulate() scenarios for the plain-filter propagation tests.
 
-``regression_run`` is also how ``data/constant_rate_11f37d8d.npz`` was
-recorded, before the dynamics model existed: this module run on a playground
-checkout, without the ``propagation`` keyword (constant rate was the
-playground's only model), on macOS arm64 (the file's ``recorded_on`` entry).
-The ``commit/<backend>`` entries all point to playground 11f37d8dd.
+``regression_run`` is also how ``data/constant_rate_47d3e155.npz`` was
+recorded: this module run on a playground checkout, without the
+``propagation`` keyword (constant rate was the playground's only model
+before the dynamics model existed), on Linux x86_64 (the file's
+``recorded_on`` entry). The ``commit/<backend>`` entries all point to
+playground 47d3e155, which re-records the earlier 11f37d8dd arrays after
+the exact SO(3) reset moved the filter outputs by up to 3.6e-9.
 Keep the three backends on the same revision when updating these arrays.
 The fixture is a cross-build regression check.
 """

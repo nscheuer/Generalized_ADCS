@@ -107,6 +107,10 @@ void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
     output["commanded_wheel_torque"] = Eigen::MatrixXd::Zero(rows, n_wheels);
   if (fields.count("commanded_magnetic_dipole"))
     output["commanded_magnetic_dipole"] = Eigen::MatrixXd::Zero(rows, n_mtqs);
+  record_thruster_enabled = fields.count("thruster_enabled") > 0;
+  if (record_thruster_enabled)
+    output["thruster_enabled"] = Eigen::MatrixXd::Zero(
+        rows, static_cast<Eigen::Index>(thruster_enabled.size()));
 }
 
 void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
@@ -498,6 +502,17 @@ void ControlLoopContext::record_row(Eigen::Index row, const Vector &y,
   if ((ctrl_log_flags & 64) && runtime.dipole_commands.size() > 0)
     output.at("commanded_magnetic_dipole").row(row) =
         runtime.dipole_commands.transpose();
+  if (record_thruster_enabled) {
+    // The flags the dynamics use over the step that starts at this row.
+    Eigen::MatrixXd &log = output.at("thruster_enabled");
+    for (Eigen::Index i = 0; i < log.cols(); ++i) {
+      const auto k = static_cast<std::size_t>(i);
+      log(row, i) =
+          (k < runtime.thruster_enabled.size() && runtime.thruster_enabled[k])
+              ? 1.0
+              : 0.0;
+    }
+  }
 }
 
 } // namespace omni::propagation

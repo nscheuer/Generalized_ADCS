@@ -152,7 +152,7 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
                        std::optional<Eigen::Vector3d> initial_external_torque,
                        py::object external_torque_psd,
                        std::optional<Eigen::Matrix3d> inertia,
-                       double alpha, double beta, double kappa,
+                       double alpha, double beta, std::optional<double> kappa,
                        py::object record_obj) {
              std::set<std::string> record;
              if (!record_obj.is_none()) {
@@ -216,7 +216,7 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
            py::arg("inertia") = std::nullopt,
            py::arg("alpha") = 1.0,
            py::arg("beta") = 2.0,
-           py::arg("kappa") = 0.0,
+           py::arg("kappa") = py::none(),
            py::arg("record") = py::tuple())
       .def_property_readonly("sensor_bias_psd",
                              [](const AugmentedAttitudeUKF &self) -> py::object {
@@ -268,7 +268,8 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
            Eigen::VectorXd aug_psd, std::array<Eigen::Index, 8> aug_meta,
            Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
            Eigen::Vector3d wheel_momentum, Eigen::Vector3d mag_field_i,
-           double dt, double alpha, double beta, double kappa) {
+           double dt, double alpha, double beta,
+           std::optional<double> kappa) {
           auto s = AugmentedAttitudeUKF::predict_augmented_ukf(
               q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta,
               nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt,
@@ -279,7 +280,8 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
         py::arg("acceleration_psd"), py::arg("aug_psd"), py::arg("aug_meta"),
         py::arg("nominal_inertia"), py::arg("applied_torque"),
         py::arg("wheel_momentum"), py::arg("mag_field_i"), py::arg("dt"),
-        py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = 0.0);
+        py::arg("alpha") = 1.0, py::arg("beta") = 2.0,
+        py::arg("kappa") = py::none());
 
   m.def("step_augmented_ukf",
         [](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::VectorXd aug_state,
@@ -290,7 +292,7 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
            Eigen::Vector3d wheel_momentum, double dt, Eigen::VectorXd readings,
            std::vector<Sensor> sensors,
            std::optional<Eigen::Vector3d> mag_field_i,
-           double alpha, double beta, double kappa) {
+           double alpha, double beta, std::optional<double> kappa) {
           auto s = AugmentedAttitudeUKF::step_augmented_ukf(
               q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta,
               sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
@@ -305,7 +307,8 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
         py::arg("applied_torque"), py::arg("wheel_momentum"), py::arg("dt"),
         py::arg("readings"), py::arg("sensors"),
         py::arg("mag_field_i") = std::nullopt,
-        py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = 0.0);
+        py::arg("alpha") = 1.0, py::arg("beta") = 2.0,
+        py::arg("kappa") = py::none());
 
   m.def("sample_augmented_ukf",
         &AugmentedAttitudeUKF::sample_augmented_ukf,

@@ -4,11 +4,11 @@ use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{circular_mean, sensor_noise_matrix, wrap_angle};
+use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
 use super::augmented_attitude_mekf::{
     conjugate, dcm, direction_measurement_with_bias_ungated, dot3, identity_dyn, matmul_dyn,
     matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
-    rotation_to_q, skew, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
+    rotation_to_q, so3_left_jacobian, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
     AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
@@ -383,7 +383,21 @@ pub(crate) fn sigma_points_from_factor_augmented(
     kappa: f64,
 ) -> Result<AugmentedSigmaPoints, &'static str> {
     let n_aug = aug_state.len();
-    let (gamma, w_m, w_c) = ukf_weights_dyn(alpha, beta, kappa, n_total)?;
+    // Rescale the entire set and its weights to preserve cross-covariances.
+    let mut widest = 0.0_f64;
+    for i in 0..n_total {
+        let d = [s_mat[i], s_mat[n_total + i], s_mat[2 * n_total + i]];
+        widest = widest.max(dot3(d, d).sqrt());
+    }
+    let root = (n_total as f64 + kappa).sqrt();
+    let spread = alpha * root * widest;
+    let limit = chart_limit_angle();
+    let effective_alpha = if spread.is_finite() && spread > limit {
+        limit / (root * widest)
+    } else {
+        alpha
+    };
+    let (gamma, w_m, w_c) = ukf_weights_dyn(effective_alpha, beta, kappa, n_total)?;
     let count = 2 * n_total + 1;
     let mut q_pts = vec![[0.0; 4]; count];
     let mut w_pts = vec![[0.0; 3]; count];
@@ -393,20 +407,12 @@ pub(crate) fn sigma_points_from_factor_augmented(
     if n_aug > 0 {
         aug_pts[0].copy_from_slice(aug_state);
     }
-    let limit = chart_limit_angle();
     let mut offset = vec![0.0; n_total];
     for i in 0..n_total {
         for r in 0..n_total {
             offset[r] = gamma * s_mat[r * n_total + i];
         }
-        let mut d_theta = [offset[0], offset[1], offset[2]];
-        let theta_norm = dot3(d_theta, d_theta).sqrt();
-        if theta_norm > limit {
-            let scale = limit / theta_norm;
-            d_theta[0] *= scale;
-            d_theta[1] *= scale;
-            d_theta[2] *= scale;
-        }
+        let d_theta = [offset[0], offset[1], offset[2]];
         // Normalizing the center again can create a false measurement spread.
         if d_theta == [0.0; 3] {
             q_pts[1 + i] = q_pts[0];
@@ -582,6 +588,7 @@ pub fn predict_augmented_ukf(
         return Err("dt must be nonnegative");
     }
     if dt == 0.0 {
+        validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
     }
     let s_mat = cholesky_psd_dyn(p, n_total)?;
@@ -695,10 +702,10 @@ pub(crate) fn correct_unscented_augmented(
     }
 
     let mut reset = identity_dyn(n_total);
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i * n_total + j] += 0.5 * sk[i][j];
+            reset[i * n_total + j] = jl[i][j];
         }
     }
     let r_p = matmul_dyn(&reset, n_total, n_total, &p_raw, n_total);
@@ -714,7 +721,7 @@ pub(crate) fn compute_measurement_sigma_points(
     pts: &AugmentedSigmaPoints,
     sensor_config: &SensorConfig,
     sensor_bias_map: &[[isize; 2]],
-) -> Option<(Vec<f64>, Vec<f64>)> {
+) -> Option<(Vec<f64>, Vec<f64>, [f64; 2])> {
     let count = pts.q_pts.len();
     if kind == 0 {
         let mount_q = normalize(mul(
@@ -768,7 +775,7 @@ pub(crate) fn compute_measurement_sigma_points(
             observed[1] - z_mean[1],
             observed[2] - z_mean[2],
         ];
-        Some((dz, res))
+        Some((dz, res, [0.0; 2]))
     } else if kind == 2 {
         let mount_q = normalize(mul(
             sensor_config.misalignment[i],
@@ -789,7 +796,7 @@ pub(crate) fn compute_measurement_sigma_points(
         }
         let q_obs = normalize([observed[0], observed[1], observed[2], observed[3]]);
         let r_vec = quaternion_to_rotation_vector(mul(q_obs, z_mean_conj));
-        Some((dz, vec![r_vec[0], r_vec[1], r_vec[2]]))
+        Some((dz, vec![r_vec[0], r_vec[1], r_vec[2]], [0.0; 2]))
     } else {
         let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
         let use_override = b_off >= 0;
@@ -819,22 +826,22 @@ pub(crate) fn compute_measurement_sigma_points(
             }
         }
         if kind == 4 || kind == 5 {
-            let mut z_mean = vec![0.0; meas_width];
-            for a in 0..meas_width {
-                let angles: Vec<f64> = (0..count).map(|k| z_pts[k * meas_width + a]).collect();
-                z_mean[a] = circular_mean(&angles, &pts.w_m);
-            }
             let mut dz = vec![0.0; count * meas_width];
-            for k in 0..count {
-                for a in 0..meas_width {
-                    dz[k * meas_width + a] = wrap_angle(z_pts[k * meas_width + a] - z_mean[a]);
-                }
-            }
             let mut res = vec![0.0; meas_width];
+            let mut extra = [0.0; 2];
+            let mut angles = vec![0.0; count];
             for a in 0..meas_width {
-                res[a] = wrap_angle(observed[a] - z_mean[a]);
+                for k in 0..count {
+                    angles[k] = z_pts[k * meas_width + a];
+                }
+                let (mean, variance) = fine_deviations(&mut angles, &pts.w_m);
+                for k in 0..count {
+                    dz[k * meas_width + a] = angles[k];
+                }
+                res[a] = wrap_angle(observed[a] - mean);
+                extra[a] = variance;
             }
-            Some((dz, res))
+            Some((dz, res, extra))
         } else {
             let mut z_mean = vec![0.0; meas_width];
             for k in 0..count {
@@ -852,7 +859,7 @@ pub(crate) fn compute_measurement_sigma_points(
             for a in 0..meas_width {
                 res[a] = observed[a] - z_mean[a];
             }
-            Some((dz, res))
+            Some((dz, res, [0.0; 2]))
         }
     }
 }
@@ -914,6 +921,9 @@ pub fn step_augmented_ukf(
             continue;
         }
         let observed = &readings[off..off + obs_width];
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -946,7 +956,7 @@ pub fn step_augmented_ukf(
             }
         }
 
-        let Some((dz_pts, residual)) = compute_measurement_sigma_points(
+        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -960,6 +970,11 @@ pub fn step_augmented_ukf(
             );
             continue;
         };
+
+        if meas_width == 2 {
+            r_cov[0] += extra[0];
+            r_cov[3] += extra[1];
+        }
 
         if let Ok((qn, wn, an, pn)) = correct_unscented_augmented(
             q,

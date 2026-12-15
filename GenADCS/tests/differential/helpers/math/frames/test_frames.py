@@ -2,6 +2,7 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
+import pytest
 
 
 def test_rotation_and_covariance_outputs_agree(frame_backends: Any) -> None:
@@ -22,8 +23,8 @@ def test_rotation_and_covariance_outputs_agree(frame_backends: Any) -> None:
             np.testing.assert_allclose(actual, expected, rtol=2e-13, atol=2e-14)
 
 
-def test_frame_conversion_named_helpers_agree(frame_backends: Any) -> None:
-    jd = 2459123.25
+@pytest.mark.parametrize("jd", [2459123.25, 2461042.5])
+def test_frame_conversion_named_helpers_agree(frame_backends: Any, jd: float) -> None:
     context = {"jd_ut1": jd, "jd_tt": jd + 0.0008, "xp": 1.2e-6, "yp": -2.3e-6}
     names = (
         "gcrf_to_ecef_matrix",

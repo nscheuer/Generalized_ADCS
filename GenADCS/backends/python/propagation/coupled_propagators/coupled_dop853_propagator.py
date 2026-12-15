@@ -269,9 +269,9 @@ def _integrate_adaptive_chunk(
     states = np.empty((capacity, y.size), dtype=np.float64)
     has_sm = obc_every > 0 or adcs_sm_every > 0
     sm_trace = (
-        np.full((capacity, 3), -1, dtype=np.int64)
+        np.full((capacity, 4), -1, dtype=np.int64)
         if has_sm
-        else np.empty((0, 3), dtype=np.int64)
+        else np.empty((0, 4), dtype=np.int64)
     )
     ctrl_log = (
         np.full((capacity, 20), np.nan, dtype=np.float64)
@@ -385,7 +385,7 @@ def _integrate_adaptive_chunk(
                 times = new_times
                 states = new_states
                 if has_sm:
-                    new_sm = np.full((new_capacity, 3), -1, dtype=np.int64)
+                    new_sm = np.full((new_capacity, 4), -1, dtype=np.int64)
                     new_sm[:count, :] = sm_trace[:count, :]
                     sm_trace = new_sm
                 if ctrl_log_flags & 31:
@@ -923,9 +923,9 @@ class CoupledDOP853Propagator:
 
         has_sm = obc_every > 0 or adcs_sm_every > 0
         init_sm_trace = (
-            np.full((1, 3), -1, dtype=np.int64)
+            np.full((1, 4), -1, dtype=np.int64)
             if has_sm
-            else np.empty((0, 3), dtype=np.int64)
+            else np.empty((0, 4), dtype=np.int64)
         )
         init_ctrl_log = (
             np.full((1, 20), np.nan, dtype=np.float64)

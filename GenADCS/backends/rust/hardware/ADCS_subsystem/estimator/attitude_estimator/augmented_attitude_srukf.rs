@@ -3,7 +3,7 @@
 use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, rotation_to_q, skew, sym_dyn,
+    identity_dyn, matmul_nt_dyn, mul, normalize, rotation_to_q, so3_left_jacobian, sym_dyn,
     AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
@@ -235,6 +235,7 @@ fn predict_sqrt_augmented(
         return Err("dt must be nonnegative");
     }
     if dt == 0.0 {
+        validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), s_mat.to_vec()));
     }
     let pts = sigma_points_from_factor_augmented(
@@ -425,10 +426,10 @@ fn correct_srukf_augmented(
     }
 
     let mut reset = identity_dyn(n_total);
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i * n_total + j] += 0.5 * sk[i][j];
+            reset[i * n_total + j] = jl[i][j];
         }
     }
     let mut a_post = vec![0.0; n_total * n_total];
@@ -503,6 +504,9 @@ pub fn step_augmented_srukf(
             continue;
         }
         let observed = &readings[off..off + obs_width];
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -535,7 +539,7 @@ pub fn step_augmented_srukf(
             }
         }
 
-        let Some((dz_pts, residual)) = compute_measurement_sigma_points(
+        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -549,6 +553,15 @@ pub fn step_augmented_srukf(
             );
             continue;
         };
+
+        if extra[0] > 0.0 || extra[1] > 0.0 {
+            let noise = super::attitude_sequential_srukf::noise_sqrt_plus(
+                [[s_r[0], s_r[1]], [s_r[2], s_r[3]]],
+                [[extra[0], 0.0], [0.0, extra[1]]],
+            );
+            s_r[..2].copy_from_slice(&noise[0]);
+            s_r[2..].copy_from_slice(&noise[1]);
+        }
 
         if let Ok((qn, wn, an, sn)) = correct_srukf_augmented(
             q,

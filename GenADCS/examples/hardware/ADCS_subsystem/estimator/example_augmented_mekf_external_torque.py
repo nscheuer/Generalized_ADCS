@@ -97,7 +97,7 @@ def run_example(*, show: bool = True, backend: str = backend):
             estimated_attitude=True,
             estimated_rate=True,
             estimated_external_torque=True,
-            total_torque=True,
+            environmental_torque=True,
         ),
     )
     sat_res = result.satellites["sat_000"]

@@ -2,6 +2,7 @@
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
+#include "reset_jacobian.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -50,12 +51,6 @@ inline Q quat(const Eigen::Vector4d &v) {
 inline Eigen::Vector4d vec(Q q) {
   q.normalize();
   return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return s;
 }
 
 inline Q expmap(const Eigen::Vector3d &v) {
@@ -492,7 +487,7 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   }
 
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   const Matrix6 s_next =
       qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
 
@@ -645,20 +640,17 @@ void process_direction_sensor(
     s_r(0, 0) = std::sqrt(terms.noise);
   }
   if constexpr (M == 2) {
+    Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
     if (fine_sensor_underweighting) {
-      Eigen::Matrix2d extra;
+      Eigen::Matrix2d curvature;
       if (!second_order_noise(sensor, mount_rot, q, dx_pts, w_m,
-                              z_pts.row(0).transpose(), extra)) {
+                              z_pts.row(0).transpose(), curvature)) {
         return;
       }
-      // Lower Cholesky factor of s_r s_r^T + extra.
-      const Eigen::Matrix2d r = s_r * s_r.transpose() + extra;
-      s_r.setZero();
-      s_r(0, 0) = std::sqrt(std::max(r(0, 0), 0.0));
-      if (s_r(0, 0) > 0.0) {
-        s_r(1, 0) = 0.5 * (r(1, 0) + r(0, 1)) / s_r(0, 0);
-      }
-      s_r(1, 1) = std::sqrt(std::max(r(1, 1) - s_r(1, 0) * s_r(1, 0), 0.0));
+      extra += curvature;
+    }
+    if (extra(0, 0) > 0.0 || extra(1, 1) > 0.0) {
+      add_fine_noise(s_r, extra);
     }
   }
   Eigen::Matrix<double, M, M> innovation;
@@ -709,7 +701,7 @@ void correct_non_detection(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
       cholupdate<kDim>(s_mat, std::sqrt(std::abs(terms.spread)) * p_xz,
                        terms.spread > 0.0 ? 1.0 : -1.0);
   Matrix6 reset = Matrix6::Identity();
-  reset.topLeftCorner<3, 3>() += 0.5 * skew(delta.head<3>());
+  reset.topLeftCorner<3, 3>() = detail::so3_left_jacobian(delta.head<3>());
   s_mat = qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
   q = (expmap(delta.head<3>()) * q).normalized();
   w += delta.tail<3>();
@@ -746,6 +738,9 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
+    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+      continue;
+    }
     if (!observed_seg.allFinite()) {
       if (no_reading_update && observed_seg.array().isNaN().all() &&
           non_detection_valid(sensor, sun_lit)) {

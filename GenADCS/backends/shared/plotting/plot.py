@@ -522,8 +522,10 @@ class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
 
     def _truth_series(self, run, times, width):
         sat = run.satellites[self.satellite]
-        if sat.total_torque is not None:
-            return np.asarray(sat.total_torque, dtype=float)
+        # total_torque also holds the actuator torques, which the estimator
+        # takes from the commands and does not estimate.
+        if sat.environmental_torque is not None:
+            return np.asarray(sat.environmental_torque, dtype=float)
         torque_parts = [
             getattr(sat, name)
             for name in ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
@@ -532,6 +534,12 @@ class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
         ]
         if torque_parts:
             return sum(torque_parts)
+        # Without actuators total_torque is the environmental torque.
+        config = sat.satellite_config
+        if sat.total_torque is not None and not any(
+            config.get(name) for name in ("reaction_wheels", "magnetorquers", "thrusters")
+        ):
+            return np.asarray(sat.total_torque, dtype=float)
         return None
 
 
@@ -1346,7 +1354,7 @@ class MagneticTorquePlot(Subplot):
 
 
 class ForcePlot(Subplot):
-    """Plot the combined force acting on a satellite in inertial axes."""
+    """Plot the total force on a satellite (environment and actuators) in inertial axes."""
 
     def __init__(self, *, satellite="sat_000", title="Total Force", **kwargs):
         kwargs.setdefault("ylabel", "Force [N]")
@@ -1355,7 +1363,7 @@ class ForcePlot(Subplot):
 
 
 class TorquePlot(Subplot):
-    """Plot the combined torque acting on a satellite in body axes."""
+    """Plot the total torque on a satellite (environment and actuators) in body axes."""
 
     def __init__(self, *, satellite="sat_000", title="Total Torque", **kwargs):
         kwargs.setdefault("ylabel", "Torque [N m]")
