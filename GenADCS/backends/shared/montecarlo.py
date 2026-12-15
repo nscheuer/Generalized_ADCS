@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
@@ -220,7 +221,7 @@ def _apply_mc_config(
     dynamics: Any,
     state: Any,
     config: MonteCarloConfig | None,
-    mu: float = 3.986004415e14,
+    mu: float = EARTH_MU_M3_S2,
     environment: Any = None,
     recorded: dict[str, Any] | None = None,
 ) -> tuple[Any, Any, Any, dict[str, Any]]:
