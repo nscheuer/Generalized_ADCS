@@ -143,6 +143,20 @@ int main() {
     });
   }
 
+  // All offsets are in range, but the physical state blocks overlap.
+  const Eigen::VectorXd aug9 = Eigen::VectorXd::Zero(9);
+  const Eigen::MatrixXd p15 = Eigen::MatrixXd::Identity(15, 15);
+  for (const std::array<Eigen::Index, 8> &overlap : {
+           std::array<Eigen::Index, 8>{3, 0, 3, 0, 3, 1, 0, 9},
+           std::array<Eigen::Index, 8>{0, 1, 0, 1, 5, 0, 8, 9},
+           std::array<Eigen::Index, 8>{0, 1, 3, 0, 0, 1, 1, 9}}) {
+    expect_invalid_arg([&] {
+      (void)AugmentedAttitudeMEKF::predict_augmented(
+          q, w, aug9, p15, accel_psd, aug9, overlap, nom_j, zero3, zero3, nan3,
+          0.0);
+    });
+  }
+
   // 4. correct_augmented dimension mismatches (residual, h, r_cov, p)
   const Eigen::VectorXd res3 = Eigen::VectorXd::Zero(3);
   const Eigen::MatrixXd h36 = Eigen::MatrixXd::Identity(3, 6);

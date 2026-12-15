@@ -403,6 +403,56 @@ def _rk4_propagate_state(
 
 
 @njit(cache=True, nogil=True)
+def _check_augmented_layout(aug_state, p, aug_psd, aug_meta):
+    """Check the layout returned by build_augmented_config before indexing it."""
+    n = aug_state.size
+    if p.shape != (6 + n, 6 + n) or aug_psd.size != n:
+        raise ValueError("augmented state, covariance and PSD dimensions must agree")
+    if aug_meta.size != 8 or aug_meta[7] != n or aug_meta[0] < 0 or aug_meta[0] > n:
+        raise ValueError("invalid aug_meta dimensions")
+    for i in (1, 3, 5):
+        width = 6 if i == 1 else 3
+        if aug_meta[i] == 0:
+            continue
+        start = aug_meta[i + 1]
+        if aug_meta[i] != 1 or start < aug_meta[0] or start > n - width:
+            raise ValueError("invalid aug_meta block layout")
+        # Biases occupy the prefix. Other active blocks may occur in any order.
+        for j in range(1, i, 2):
+            if aug_meta[j] == 1:
+                other = aug_meta[j + 1]
+                if start < other + (6 if j == 1 else 3) and other < start + width:
+                    raise ValueError("overlapping aug_meta blocks")
+
+
+@njit(cache=True, nogil=True)
+def _check_bias_map(sensor_bias_map, codes, n_bias):
+    """Omitted trailing rows denote sensors with no bias estimate."""
+    rows = sensor_bias_map.shape[0]
+    if rows > codes.size or sensor_bias_map.shape[1] != 2:
+        raise ValueError("sensor_bias_map must have two columns and at most one row per sensor")
+    for i in range(rows):
+        offset, width = sensor_bias_map[i, 0], sensor_bias_map[i, 1]
+        if offset == -1 and width == -1:
+            continue
+        code = codes[i]
+        expected = 3 if code in (0, 1) else 1 if code == 3 else 2 if code in (4, 5) else 0
+        if not expected or width != expected or offset < 0 or offset > n_bias - width:
+            raise ValueError("sensor_bias_map entry outside the configured bias block")
+        # Widen narrow integer maps before adding endpoints with JIT disabled.
+        end = int(offset) + int(width)
+        for j in range(i):
+            other, size = sensor_bias_map[j, 0], sensor_bias_map[j, 1]
+            if other >= 0 and other < end and offset < int(other) + int(size):
+                raise ValueError("overlapping sensor_bias_map rows")
+    if rows < codes.size:
+        padded = np.full((codes.size, 2), -1, dtype=sensor_bias_map.dtype)
+        padded[:rows] = sensor_bias_map
+        return padded
+    return sensor_bias_map
+
+
+@njit(cache=True, nogil=True)
 def predict_augmented(
     q: np.ndarray,
     w: np.ndarray,
@@ -418,6 +468,7 @@ def predict_augmented(
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate nominal state, augmented parameters (random walk), and full covariance."""
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
     n_total = p.shape[0]
@@ -602,7 +653,12 @@ def step_augmented(
     sensor_config: tuple[np.ndarray, ...],
     references=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF."""
+    """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
+    _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
+    sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented(
         q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config,
