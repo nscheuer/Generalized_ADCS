@@ -422,6 +422,9 @@ pub fn step_process(
         let Some(value) = readings.get(offset..offset + width) else {
             return Err("sensor reading offset is out of range");
         };
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -534,6 +537,9 @@ pub fn step_diagnostics_process(
         let value = readings
             .get(offset..offset + width)
             .ok_or("invalid sensor offset")?;
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }

@@ -85,7 +85,7 @@ impl PyAugmentedAttitudeSRUKF {
         inertia=None,
         alpha=1.0,
         beta=2.0,
-        kappa=0.0,
+        kappa=None,
         record=None
     ))]
     fn new(
@@ -108,12 +108,14 @@ impl PyAugmentedAttitudeSRUKF {
         inertia: Option<&PyAny>,
         alpha: f64,
         beta: f64,
-        kappa: f64,
+        kappa: Option<f64>,
         record: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let cov = dyn_square_matrix(py, covariance, "covariance")?;
+        // kappa=None means 3 - n: sigma points at sqrt(3) standard deviations for every n.
+        let kappa = kappa.unwrap_or(3.0 - cov.len() as f64);
         let acc_psd = parse_acc_psd(py, acceleration_psd)?;
         let sb_psd = parse_psd_spec(py, sensor_bias_psd)?;
         let init_sb = match initial_sensor_bias {
@@ -379,7 +381,7 @@ impl PyAugmentedAttitudeSRUKF {
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, alpha=1.0, beta=2.0, kappa=0.0))]
+#[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, alpha=1.0, beta=2.0, kappa=None))]
 fn predict_augmented_srukf(
     py: Python<'_>,
     q: &PyAny,
@@ -396,12 +398,13 @@ fn predict_augmented_srukf(
     dt: f64,
     alpha: f64,
     beta: f64,
-    kappa: f64,
+    kappa: Option<f64>,
 ) -> PyResult<PyObject> {
     let q_v = vector::<4>(py, q, "q")?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
+    let kappa = kappa.unwrap_or(3.0 - n_total as f64);
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
     let meta = parse_meta(py, aug_meta)?;
@@ -428,7 +431,7 @@ fn predict_augmented_srukf(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-#[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0))]
+#[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None))]
 fn step_augmented_srukf(
     py: Python<'_>,
     q: &PyAny,
@@ -448,12 +451,13 @@ fn step_augmented_srukf(
     references: Option<&PyAny>,
     alpha: f64,
     beta: f64,
-    kappa: f64,
+    kappa: Option<f64>,
 ) -> PyResult<PyObject> {
     let q_v = vector::<4>(py, q, "q")?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
+    let kappa = kappa.unwrap_or(3.0 - n_total as f64);
     let acc_v = parse_acc_psd(py, acceleration_psd)?;
     let apsd_v = dyn_vector(py, aug_psd, "aug_psd")?;
     let meta = parse_meta(py, aug_meta)?;

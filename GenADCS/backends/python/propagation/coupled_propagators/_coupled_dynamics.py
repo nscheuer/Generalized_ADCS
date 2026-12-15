@@ -259,12 +259,12 @@ def _environment_conditions(
         relative_velocity = velocity - co_rotating_atmosphere_velocity(
             position, epoch_jd
         )
-    if p.srp_force or p.srp_torque or p.third_body:
+    if need_illumination or need_moon:
         tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
         sun = 1000.0 * ephemeris_position(
             BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
         )
-        if p.third_body:
+        if need_moon:
             moon = 1000.0 * ephemeris_position(
                 BODY_MOON,
                 tdb_jd,
@@ -272,9 +272,9 @@ def _environment_conditions(
                 p.ephemeris_times,
                 p.ephemeris_data,
             )
-        if p.srp_force or p.srp_torque:
+        if need_illumination:
             illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
-    if p.residual_dipole or p.dipole_commands.size > 0:
+    if need_field:
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
