@@ -108,6 +108,26 @@ class SatelliteResult:
             self.fields[name] = array
 
 
+def key_index(key: str) -> int:
+    """The number in a satellite or run key: 1000 for ``sat_1000``.
+
+    Keys are ``sat_`` or ``run_`` followed by at least three digits, so
+    ``sat_1000`` follows ``sat_999``; their text order (and HDF5's, which
+    lists groups by name) puts it before ``sat_101``. Results order their
+    satellites and runs by this number instead.
+    """
+    return int(key.rsplit("_", 1)[1])
+
+
+def _by_index(items: dict, kind: str) -> dict:
+    """``items`` ordered by key number; two keys with the same number raise ``ValueError``."""
+    ordered = dict(sorted(items.items(), key=lambda item: key_index(item[0])))
+    numbers = [key_index(key) for key in ordered]
+    if len(set(numbers)) != len(numbers):
+        raise ValueError(f"two {kind} keys have the same number: {list(items)}")
+    return ordered
+
+
 #: Name of the HDF5 groups that hold configuration instead of samples: one in
 #: each satellite group (the satellite) and one beside the satellite groups
 #: (the run). Neither a satellite key nor a result field can have this name.
@@ -145,6 +165,10 @@ def _read_satellites(group: Any) -> dict[str, SatelliteResult]:
 class SimulationResult:
     """Run metadata and samples indexed by satellite IDs such as ``sat_000``.
 
+    ``satellites`` is kept in the order of the satellite numbers
+    (``sat_999`` before ``sat_1000``), which is the order of the satellites
+    and states of the call.
+
     The epoch is a Julian date stored once for the run. Each satellite's
     sample times are elapsed seconds from that epoch. Samples are taken at
     step zero and every ``N`` full ``dt`` intervals.
@@ -177,6 +201,7 @@ class SimulationResult:
             if not isinstance(value, SatelliteResult):
                 raise TypeError("satellite values must be SatelliteResult instances")
             value._backend = self.backend
+        self.satellites = _by_index(self.satellites, "satellite")
 
     @property
     def rerunnable(self) -> bool:
@@ -272,6 +297,7 @@ class MonteCarloResult:
                 raise ValueError("run keys must have the form run_000")
             if not isinstance(value, SimulationResult):
                 raise TypeError("run values must be SimulationResult instances")
+        self.runs = _by_index(self.runs, "run")
         if not self.runs and not self.failures:
             raise ValueError("runs must be a nonempty dictionary")
         if self.seeds is not None:
@@ -413,7 +439,7 @@ class MonteCarloResult:
             runs: dict[str, SimulationResult] = {}
             seeds: dict[str, int] = {}
             parameters: dict[str, dict[str, Any]] = {}
-            for run_key in sorted(file.keys()):
+            for run_key in sorted(file.keys(), key=key_index):
                 run_group = file[run_key]
                 runs[run_key] = SimulationResult(
                     epoch_jd=float(run_group.attrs["epoch_jd"]),

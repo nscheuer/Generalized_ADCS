@@ -18,7 +18,9 @@ stored as they are. Other values are tagged: ``{"tuple": [...]}``,
 ``{"dict": [[key, value], ...]}``, ``{"set": [...]}``, ``{"numpy": <dtype>,
 "value": ...}`` for a NumPy scalar, ``{"type": <class name>}`` and
 ``{"device": [<list>, <index>]}`` for a mode table that names a sensor or
-actuator by the object itself. When several modes share an attitude estimator,
+actuator by the object itself. The same object listed twice (one gyro
+appended twice to ``adcs.sensors``) is one object again after rebuilding: its
+second place holds ``{"device": [<list>, <first index>]}``. When several modes share an attitude estimator,
 the first occurrence has an ``estimator_id`` and later ones use
 ``{"estimator_ref": <id>}``. Equal settings alone do not imply shared filter
 history. A custom controller or estimator stores its constructor settings
@@ -252,10 +254,10 @@ class _Context:
         self.encoded_estimators: list[tuple[Any, dict]] = []
         self.decoded_estimators: dict[int, tuple[dict, Any]] = {}
 
-    def add_devices(self, group: str, devices) -> None:
-        for index, device in enumerate(devices or ()):
-            self.devices[id(device)] = [group, index]
-            self.objects[(group, index)] = device
+    def add_device(self, group: str, index: int, device) -> None:
+        # A device listed twice keeps the place where it first appears.
+        self.devices.setdefault(id(device), [group, index])
+        self.objects[(group, index)] = device
 
 
 # Fields that hold an unordered set of names. Each backend keeps it in its own
@@ -594,9 +596,14 @@ def _encode_parts(satellite, backend: str, unsaved: list | None = None) -> dict:
         "geometry": _encode_geometry(satellite.geometry, ctx),
     }
     for group in _DEVICE_LISTS:
-        devices = list(getattr(adcs, group, None) or ())
-        block[group] = [part(f"adcs.{group}[{i}]", lambda d=d: encode_object(d, ctx)) for i, d in enumerate(devices)]
-        ctx.add_devices(group, devices)
+        entries = []
+        for i, device in enumerate(getattr(adcs, group, None) or ()):
+            if id(device) in ctx.devices:
+                entries.append({"device": list(ctx.devices[id(device)])})
+            else:
+                entries.append(part(f"adcs.{group}[{i}]", lambda d=device: encode_object(d, ctx)))
+            ctx.add_device(group, i, device)
+        block[group] = entries
     block["adcs_N"] = int(getattr(adcs, "N", 1))
     if hasattr(adcs, "use_estimated_orbit"):
         block["use_estimated_orbit"] = bool(adcs.use_estimated_orbit)
@@ -678,7 +685,7 @@ def encode_satellite(satellite, backend: str | None = None, check: bool = True) 
             rebuilt = decode_satellite(block, objects)
         except CodecError as exc:
             raise NotStoredError(f"the satellite cannot be rebuilt from its saved form: {exc}") from None
-        difference = _difference(satellite, rebuilt, "satellite")
+        difference = _difference(satellite, rebuilt, "satellite") or _shared_difference(satellite, rebuilt)
         if difference is not None:
             raise NotStoredError(f"{difference} does not come back equal after saving")
         again = _encode_parts(rebuilt, objects)
@@ -750,8 +757,11 @@ def decode_satellite(block: dict, backend: str | None = None, partial: bool = Fa
         entries = [entry for entry in block.get(group, ()) if entry is not None]
         if stars is not None and group == "sensors":
             entries = [_with_environment_catalogue(entry, stars) for entry in entries]
-        devices[group] = [decode_object(entry, ctx) for entry in entries]
-        ctx.add_devices(group, devices[group])
+        devices[group] = []
+        for entry in entries:
+            device = decode_value(entry, ctx) if set(entry) == {"device"} else decode_object(entry, ctx)
+            ctx.add_device(group, len(devices[group]), device)
+            devices[group].append(device)
     adcs = hardware.ADCSSubsystem(devices["reaction_wheels"], devices["magnetorquers"], devices["thrusters"])
     adcs.sensors = devices["sensors"]
     adcs.N = int(block.get("adcs_N", 1))
@@ -794,6 +804,23 @@ def _state_names(obj) -> list[str]:
     names.update(getattr(obj, "__dict__", {}) or {})
     override = _OVERRIDES.get(type(obj).__name__, {})
     return sorted(names - _SKIP_STATE - set(override.get("ignore", ())))
+
+
+def _sharing(satellite) -> list[int]:
+    """For each listed device, the place where the same object first appears."""
+    first: dict[int, int] = {}
+    pattern = []
+    for group in _DEVICE_LISTS:
+        for device in getattr(satellite.adcs, group, None) or ():
+            pattern.append(first.setdefault(id(device), len(pattern)))
+    return pattern
+
+
+def _shared_difference(satellite, rebuilt) -> str | None:
+    """Name the devices that are one object in ``satellite`` but not in ``rebuilt`` (or the reverse)."""
+    if _sharing(satellite) != _sharing(rebuilt):
+        return "satellite.adcs device sharing (an object listed twice)"
+    return None
 
 
 def _is_hardware(value) -> bool:

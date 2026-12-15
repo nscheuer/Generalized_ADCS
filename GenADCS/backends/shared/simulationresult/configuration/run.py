@@ -131,7 +131,10 @@ def inputs(result, backend: str | None = None) -> dict:
         dynamics.append(cache[key])
     solver = codecs.decode_solver(configuration["solver"], environment, target, cache)
     states = [codecs.decode_state(block, environment, target) for block in configuration["states"]]
-    blocks = [satellite.satellite_config for satellite in result.satellites.values()]
+    # By satellite number, not key text: sat_1000 is the 1001st satellite.
+    from ..simulationresult import key_index
+
+    blocks = [result.satellites[key].satellite_config for key in sorted(result.satellites, key=key_index)]
     if configuration.get("one_satellite", False):
         blocks = blocks[:1]
     satellites = [satellite_codec.decode_satellite(block, target, default_backend=target) for block in blocks]
@@ -232,7 +235,10 @@ def _attach_satellite_blocks(result, blocks) -> None:
     satellites = getattr(result, "satellites", None)
     if not blocks or not isinstance(satellites, dict):
         return
-    for index, satellite_result in enumerate(satellites.values()):
+    from ..simulationresult import key_index
+
+    for key, satellite_result in satellites.items():
+        index = key_index(key)  # sat_NNN holds satellite NNN of the call
         block = dict(blocks[index] if index < len(blocks) else blocks[0])
         recorded = getattr(satellite_result, "satellite_config", None) or {}
         if "residual_dipole" in recorded:

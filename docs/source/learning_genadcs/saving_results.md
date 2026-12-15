@@ -65,7 +65,9 @@ fmt = ResultsFormat(
 ## HDF5 file structure
 
 `SimulationResult.save()` stores run metadata as root HDF5 attributes and
-creates one HDF5 group per satellite (`sat_000`, `sat_001`, ...). Each
+creates one HDF5 group per satellite (`sat_000`, `sat_001`, ..., `sat_1000`,
+...). `load()` orders them by number, not by name, so `sat_1000` follows
+`sat_999` and the satellites stay paired with their states. Each
 satellite group holds a 1-D `times_s` dataset, one 2-D `float64` dataset per
 recorded field, and a `configuration` group with the satellite's hardware.
 A second `configuration` group beside the satellite groups holds the rest of
@@ -133,6 +135,9 @@ one and pass them to `simulate(**inputs)` to run a variation. `rerun()` on the
 same backend, GenADCS version and machine gives the saved samples bit for bit.
 `to_inputs(backend="Rust")` and `rerun(backend="Rust")` build another backend's
 objects instead. The numbers of such a run can differ in the last digits.
+A device object listed twice in a satellite (one gyro appended twice to
+`adcs.sensors`) is rebuilt as one object listed twice, so a mode, OBC mode or
+telecommand that names it switches both places, as in the original run.
 
 Some runs cannot be stored whole. `reloaded.rerunnable` is then `False`,
 `reloaded.configuration["reason"]` says why, and `rerun()` raises
