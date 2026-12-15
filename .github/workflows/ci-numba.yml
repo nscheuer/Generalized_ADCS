@@ -42,4 +42,6 @@ jobs:
       - name: Exercise all Python simulation loops in one process
         run: |
           python -c "from numba import config; assert not config.DISABLE_JIT"
-          python -m pytest -v GenADCS/tests/backends/python/propagation/test_compiled_simulate.py
+          python -m pytest -v \
+            GenADCS/tests/backends/python/propagation/test_compiled_simulate.py \
+            GenADCS/tests/backends/python/hardware/ADCS_subsystem/estimators/attitude_estimators/test_augmented_without_references.py
