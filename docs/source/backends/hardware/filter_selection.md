@@ -118,8 +118,11 @@ summed wheel torque limits, magnetorquer dipole limits times
 $10^{-4}$ T and thrusts times their distance from the body origin, divided
 by the smallest principal inertia. For this spin-up
 $\alpha = 0.2\ \text{rad/s}^2$, so the warning fires at 5 s and 10 s but
-not at 2 s or 0.5 s. It does not account for disturbance torques or for
-model errors in the dynamics mode.
+not at 2 s or 0.5 s. A satellite with a star tracker does not warn, because
+each reading bounds the attitude covariance again. Adding a tracker with
+0.1 rad noise kept the trace below 0.1 in this run, even with 20 s steps. A
+long tracker outage removes that protection. The check does not account for
+disturbance torques or for model errors in the dynamics mode.
 
 When it fires, use the dynamics propagation or a shorter estimator step. A
 UKF with `propagation="constant_rate"` keeps the covariance bounded (trace

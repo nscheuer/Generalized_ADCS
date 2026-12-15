@@ -41,7 +41,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import (
     AugmentedAttitudeMEKF,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import AutonomousStarTracker, Gyroscope
 from GenADCS.backends.shared.validation import warn_if_mekf_step_unreliable
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
@@ -172,6 +172,21 @@ def test_criterion_is_alpha_h_squared_above_one_radian(dt: float, n: int, warns:
     assert bool(messages) is warns
     if warns:
         assert f"about {ALPHA * (n * dt) ** 2:.3g} rad" in messages[0]
+
+
+def test_satellite_with_star_tracker_is_quiet() -> None:
+    # Each reading measures all three attitude axes, so the growth does not accumulate.
+    satellite = _satellite(_mekf(propagation="constant_rate"))
+    satellite.adcs.sensors.append(
+        AutonomousStarTracker(
+            np.zeros(3), IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-8, np.zeros(3)
+        )
+    )
+    solver = CoupledSolver(CoupledRK4Propagator(dt=10.0), tf=10.0, progress=False)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        warn_if_mekf_step_unreliable(satellite, solver)
+    assert not _step_warnings(record)
 
 
 def test_estimator_with_dynamics_block_is_quiet() -> None:

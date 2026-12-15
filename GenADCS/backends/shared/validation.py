@@ -480,11 +480,16 @@ def warn_if_mekf_step_unreliable(satellite: Any, solver: Any) -> None:
     then maps it to an attitude correction of up to about ``alpha h^2``.
     The MEKF resets its covariance with ``I + [delta]_x / 2``, whose norm is
     ``sqrt(1 + |delta|^2 / 4)``, so repeated corrections near or above
-    1 rad can grow the covariance without bound. The check runs once, at
-    setup, and is the same on every backend.
+    1 rad can grow the covariance without bound. A star tracker measures all
+    three attitude axes, so each update bounds the attitude covariance again
+    and the growth does not accumulate: a satellite with one does not warn.
+    The check runs once, at setup, and is the same on every backend.
     """
     adcs = getattr(satellite, "adcs", None)
     if adcs is None:
+        return
+    sensors = getattr(adcs, "sensors", ()) or ()
+    if any(type(sensor).__name__ == "AutonomousStarTracker" for sensor in sensors):
         return
     filters = _constant_rate_mekfs(adcs)
     if not filters:
