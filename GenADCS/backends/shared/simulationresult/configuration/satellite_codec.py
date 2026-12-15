@@ -580,17 +580,41 @@ def _encode_parts(satellite, backend: str, unsaved: list | None = None) -> dict:
     return block
 
 
-def snapshot(satellite, backend: str | None = None) -> dict:
-    """The satellite block, or a partial block with ``"unsaved"`` when it cannot be saved exactly."""
+ENVIRONMENT_CATALOGUE = "environment_star_catalogue"
+
+
+def snapshot(satellite, backend: str | None = None, environment=None) -> dict:
+    """The satellite block, or a partial block with ``"unsaved"`` when it cannot be saved exactly.
+
+    When a star tracker takes its sky from ``environment``, the block also
+    names that catalogue, so the satellite can be rebuilt as it ran without
+    the environment (the viewer does).
+    """
     try:
-        return encode_satellite(satellite, backend)
+        block = encode_satellite(satellite, backend)
     except NotStoredError as exc:
         unsaved: list[str] = []
         block = _encode_parts(satellite, objects_backend(satellite, backend), unsaved)
         # Name the parts that could not be written; when every part was written
         # but one does not come back exactly, the check names the attribute.
         block["unsaved"] = "; ".join(unsaved) if unsaved else str(exc)
-        return block
+    stars = getattr(environment, "star_catalogue", None)
+    if stars is not None and any(getattr(sensor, "use_environment_catalogue", False)
+                                 for sensor in getattr(satellite.adcs, "sensors", None) or ()):
+        try:
+            block[ENVIRONMENT_CATALOGUE] = codecs.encode_model(stars, "star_catalogue")
+        except (NotStoredError, CodecError):
+            pass  # the run part of the configuration reports a catalogue that cannot be stored
+    return block
+
+
+def _with_environment_catalogue(entry, catalogue):
+    """The tracker entry with the environment's catalogue in place of none."""
+    if (isinstance(entry, dict) and entry.get("name") == "AutonomousStarTracker"
+            and entry.get("config", {}).get("star_catalogue", 0) is None
+            and entry["config"].get("min_stars", 0) > 0):
+        return {**entry, "config": {**entry["config"], "star_catalogue": catalogue}}
+    return entry
 
 
 def encode_satellite(satellite, backend: str | None = None, check: bool = True) -> dict:
@@ -654,7 +678,7 @@ def check_block(block, partial: bool = False) -> dict:
 
 
 def decode_satellite(block: dict, backend: str | None = None, partial: bool = False,
-                     default_backend: str | None = None):
+                     default_backend: str | None = None, environment_catalogue: bool = False):
     r"""
     Rebuild the satellite. Reattach any custom callbacks before simulation.
 
@@ -666,6 +690,9 @@ def decode_satellite(block: dict, backend: str | None = None, partial: bool = Fa
     :type partial: bool
     :param default_backend: Backend to use if the block omits one.
     :type default_backend: str or None
+    :param environment_catalogue: Give a tracker that used the environment's star catalogue
+        that catalogue as its own, so the satellite stands without the environment.
+    :type environment_catalogue: bool
     :return: Satellite with the recorded hardware and mode assignments.
     :rtype: Satellite
 
@@ -682,8 +709,12 @@ def decode_satellite(block: dict, backend: str | None = None, partial: bool = Fa
         decode_value(geometry_data["mass"], ctx), decode_value(geometry_data["inertia"], ctx),
         panels, decode_value(geometry_data["center_of_mass"], ctx))
     devices = {}
+    stars = block.get(ENVIRONMENT_CATALOGUE) if environment_catalogue else None
     for group in _DEVICE_LISTS:
-        devices[group] = [decode_object(entry, ctx) for entry in block.get(group, ()) if entry is not None]
+        entries = [entry for entry in block.get(group, ()) if entry is not None]
+        if stars is not None and group == "sensors":
+            entries = [_with_environment_catalogue(entry, stars) for entry in entries]
+        devices[group] = [decode_object(entry, ctx) for entry in entries]
         ctx.add_devices(group, devices[group])
     adcs = hardware.ADCSSubsystem(devices["reaction_wheels"], devices["magnetorquers"], devices["thrusters"])
     adcs.sensors = devices["sensors"]

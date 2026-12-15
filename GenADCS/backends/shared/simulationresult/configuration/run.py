@@ -194,7 +194,7 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
         return None, None  # simulate() itself reports the unknown backend
     given = arguments["satellites" if constellation else "satellite"]
     try:
-        blocks = [satellite_codec.snapshot(s, backend) for s in _as_list(given)]
+        blocks = [satellite_codec.snapshot(s, backend, arguments["environment"]) for s in _as_list(given)]
     except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation
         warnings.warn(f"simulate() did not record its satellite configuration: {exc}", ConfigurationWarning,
                       stacklevel=4)

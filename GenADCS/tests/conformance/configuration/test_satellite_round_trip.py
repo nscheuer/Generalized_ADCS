@@ -237,6 +237,29 @@ def test_tracker_catalogues_round_trip(api, tmp_path) -> None:
         assert restored.star_catalogue.names == stars.names
 
 
+def test_environment_catalogue_goes_with_the_satellite_and_stays_apart_in_the_inputs(api, tmp_path) -> None:
+    """One star at the north pole: to_satellite() gives it to the tracker, to_inputs() leaves it in the environment."""
+    north = api.env.StarCatalogue(np.array([[0.0, 0.0, 1.0]]), np.array([1.0]), ids=[42])
+    tracker = api.sensors.AutonomousStarTracker(ZERO, IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-10, ZERO, min_stars=1)
+    from .conftest import cartesian_state, satellite
+
+    sat = satellite(api, sensors=False)
+    sat.adcs.sensors = [tracker]
+    env = api.env.Environment(magnetic_field=api.env.IGRF14(), ephemeris=api.env.DE421(), star_catalogue=north)
+
+    solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.5), tf=1.0, progress=False)
+    result = api.simulate(sat, env, api.config.DynamicsConfig(), cartesian_state(api), solver, backend=api.backend)
+    loaded = SimulationResult.load(result.save(tmp_path / "stars.h5"))
+    alone = loaded.satellites["sat_000"].to_satellite().adcs.sensors[0]
+    assert not alone.use_environment_catalogue
+    np.testing.assert_array_equal(alone.star_catalogue.directions, [[0.0, 0.0, 1.0]])
+    np.testing.assert_array_equal(alone.star_catalogue.ids, [42])
+    inputs = loaded.to_inputs()
+    assert inputs["satellite"].adcs.sensors[0].use_environment_catalogue
+    np.testing.assert_array_equal(inputs["environment"].star_catalogue.ids, [42])
+    assert_identical(result, loaded.rerun())
+
+
 def test_gnss_and_orbit_estimators_round_trip(api, tmp_path) -> None:
     hw = api.hardware
     receiver = api.sensors.GNSS(np.eye(6), np.zeros(6))

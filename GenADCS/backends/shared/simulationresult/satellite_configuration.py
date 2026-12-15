@@ -19,11 +19,14 @@ def from_satellite(satellite, backend=None, environment=None):
         # simulate() took the block on entry, before the run changed the
         # satellite, and puts it on the result in place of this one.
         return {}
-    return satellite_codec.snapshot(satellite, backend)
+    return satellite_codec.snapshot(satellite, backend, environment)
 
 
 def to_satellite(config, backend=None, partial=False):
-    """Rebuild the satellite saved in ``config``.
+    """Rebuild the satellite saved in ``config``, as it ran.
+
+    A star tracker that took its sky from the environment gets that catalogue
+    as its own, because a satellite rebuilt alone has no environment.
 
     The satellite is rebuilt with the classes it was built with (the backend
     recorded in the block), which reproduces the run exactly; ``backend`` is
@@ -32,7 +35,8 @@ def to_satellite(config, backend=None, partial=False):
     """
     from .configuration import satellite_codec
 
-    return satellite_codec.decode_satellite(config, None, partial=partial, default_backend=backend)
+    return satellite_codec.decode_satellite(config, None, partial=partial, default_backend=backend,
+                                            environment_catalogue=True)
 
 
 def saved_part(config, key):
@@ -42,7 +46,7 @@ def saved_part(config, key):
     """
     from .configuration import satellite_codec
 
-    satellite = satellite_codec.decode_satellite(config, "Python", partial=True)
+    satellite = satellite_codec.decode_satellite(config, "Python", partial=True, environment_catalogue=True)
     if key == "adcs_state_machine":
         return satellite.adcs.state_machine
     if key == "obc":

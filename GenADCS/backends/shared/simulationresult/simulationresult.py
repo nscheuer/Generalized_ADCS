@@ -66,7 +66,9 @@ class SatelliteResult:
         backend's classes, as they were when ``simulate()`` was entered.
         Nothing is unpickled and no class named in a file is imported. A
         custom controller or estimator comes back without its law, which is
-        Python code; attach the original before simulating.
+        Python code; attach the original before simulating. A star tracker
+        that took its sky from the environment gets that catalogue as its own
+        (:meth:`SimulationResult.to_inputs` keeps the two apart, as given).
 
         A satellite with a part that cannot be stored exactly raises
         ``NotStoredError`` naming the part. ``partial=True`` rebuilds what was
