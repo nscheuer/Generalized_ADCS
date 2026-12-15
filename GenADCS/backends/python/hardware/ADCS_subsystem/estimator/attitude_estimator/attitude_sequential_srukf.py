@@ -16,27 +16,29 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
 from .attitude_sequential_ukf import (
-    _sigma_attitudes,
     _chart_limited_alpha,
     _cholesky_psd,
+    _fine_deviations,
     _record_measurement_diagnostics,
+    _second_order_noise,
+    _sigma_attitudes,
     _state_deviations,
     _ukf_weights,
-    _circular_mean,
-    _second_order_noise,
     _wrap_angles,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_solve, sqrt_factor_singular
 from .direction_updates import (
     coarse_sun_censoring,
-    ungated_latent_measurement as latent_measurement,
-    ungated_measurement as direction_measurement,
     non_detection_sigma_terms,
 )
+from .direction_updates import ungated_latent_measurement as latent_measurement
+from .direction_updates import ungated_measurement as direction_measurement
+from .innovation import innovation_solve, sqrt_factor_singular
 
 
 class AttitudeSequentialSRUKF(AttitudeFilter):
@@ -333,8 +335,11 @@ def _correct_srukf(
     for j in range(m):
         s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
 
+    # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+    # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+    # to first order in (e - delta), for any size of delta.
     reset = np.eye(6)
-    reset[:3, :3] += 0.5 * skew(delta[:3])
+    reset[:3, :3] = so3_left_jacobian(delta[:3])
     _, r_post = np.linalg.qr((reset @ s_raw).T)
     s_next = r_post.T
     for i in range(6):
@@ -400,6 +405,8 @@ def step(
             continue
         obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
+        if kind == 2 and observed.size == 4 and not np.any(observed):
+            continue
         if not np.all(np.isfinite(observed)):
             if (
                 no_reading_update
@@ -423,7 +430,7 @@ def step(
                         s_mat, np.sqrt(abs(spread)) * p_xz, 1.0 if spread > 0.0 else -1.0
                     )
                     reset = np.eye(6)
-                    reset[:3, :3] += 0.5 * skew(delta[:3])
+                    reset[:3, :3] = so3_left_jacobian(delta[:3])
                     _, r_post = np.linalg.qr((reset @ s_raw).T)
                     s_mat = r_post.T
                     for a in range(6):
@@ -513,15 +520,14 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                z_mean = _circular_mean(z_pts, w_m)
-                dz_pts = _wrap_angles(z_pts - z_mean)
-                residual = _wrap_angles(observed - z_mean)
+                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 if fine_sensor_underweighting:
-                    extra = _second_order_noise(
+                    extra += _second_order_noise(
                         q, i, sensor_config, references, dx_pts, w_m, z_pts[0]
                     )
                     if not np.all(np.isfinite(extra)):
                         continue
+                if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
                     s_r = _noise_sqrt_plus(s_r, extra)
             else:
                 z_mean = w_m @ z_pts

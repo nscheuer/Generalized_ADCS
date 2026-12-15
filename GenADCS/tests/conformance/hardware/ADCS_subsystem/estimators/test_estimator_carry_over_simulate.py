@@ -65,10 +65,15 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
+    AttitudeBatchedUKF,
     AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
+    AttitudeSequentialSRUKF,
+    AttitudeSequentialUKF,
     AugmentedAttitudeMEKF,
+    AugmentedAttitudeSRUKF,
+    AugmentedAttitudeUKF,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     CoarseSunSensor,
@@ -354,6 +359,54 @@ def test_quest_attitude_covariance_carries_into_the_mekf(backend: str, solver: s
     assert _angle(fields["estimated_attitude"][4], Q0) < 0.05
     for tick in range(5, 9):
         assert _angle(fields["estimated_attitude"][tick], fields["estimated_attitude"][4]) < 1e-9
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    "cls",
+    (AttitudeSequentialUKF, AttitudeSequentialSRUKF, AttitudeBatchedUKF,
+     AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
+)
+@pytest.mark.parametrize("reset", (False, True), ids=("carry", "own-prior"))
+def test_quest_to_ukf_uses_disjoint_observations(backend: str, cls: Any, reset: bool) -> None:
+    # QUEST observes two directions at t=0. At t=1 the UKF sees only a fresh
+    # gyro sample. Reprocessing the acquisition vectors would shrink the
+    # attitude covariance, even if the estimated direction hardly changed.
+    prior = np.diag([1e-2] * 3 + [1e-8] * 3)
+    modes = [
+        ADCSMode(name="acquire", estimator=AttitudeQUEST(), sensors={"Gyroscope": False}),
+        ADCSMode(
+            name="track",
+            estimator=cls(IDENTITY, np.zeros(3), prior, NO_NOISE),
+            sensors={"*": False, "Gyroscope": True},
+            reset_estimator=reset,
+        ),
+    ]
+    fields = _run(
+        [_magnetometer(), *_cube(), _gyroscope(std=1e-4)], modes, [(DT, "track")],
+        _state(Q0), DT, backend, gyroscope_reading=True,
+    )
+    np.testing.assert_array_equal(fields["adcs_mode"][:, 0], [0, 1])
+    assert np.isnan(fields["gyroscope_reading"][0]).all()
+    assert np.isnan(fields["magnetometer_reading"][1]).all()
+    assert np.isnan(fields["coarse_sun_sensor_reading"][1]).all()
+    z = fields["gyroscope_reading"][1]
+    assert np.isfinite(z).all() and np.linalg.norm(z) > 1e-6
+
+    # At rest the rate variance and gyro noise are both 1e-8. Prediction
+    # introduces -dt * P_rate cross-covariance, so the gains are -dt/2 and 1/2.
+    q = fields["estimated_attitude"]
+    assert _angle(q[0], Q0) < 0.05
+    start = IDENTITY if reset else q[0]
+    np.testing.assert_allclose(_error_vector(start, q[1]), -0.5 * DT * z, atol=1e-10)
+    np.testing.assert_allclose(fields["estimated_rate"][1], 0.5 * z, atol=1e-10)
+
+    # Independent Wahba covariance from the acquisition readings. The reset
+    # through this tiny correction contributes less than 1e-9 rad^2 here.
+    attitude = prior[:3, :3] if reset else _quest_block(fields, 0)
+    posterior = _covariances(fields)[1]
+    _assert_close(posterior[:3, :3], attitude + 5e-9 * DT**2 * np.eye(3), rtol=1e-4)
+    np.testing.assert_allclose(posterior[3:, 3:], 5e-9 * np.eye(3), atol=1e-15)
 
 
 @pytest.mark.parametrize(("backend", "solver"), RUNS)

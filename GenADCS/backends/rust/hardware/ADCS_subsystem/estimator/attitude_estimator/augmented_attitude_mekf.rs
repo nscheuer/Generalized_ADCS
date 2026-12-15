@@ -1177,6 +1177,9 @@ fn step_impl(
             continue;
         }
         let value = &readings[off..off + width];
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -1433,7 +1436,11 @@ pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
+/// SO(3) left Jacobian `J_l(v) = I + a [v x] + b [v x]^2`. Also the covariance
+/// reset of the unscented filters: with `q_true = Exp(e) q_hat` and the estimate
+/// moved by `Exp(delta)`, the error about the new estimate is
+/// `J_l(delta) (e - delta)` to first order in `(e - delta)`.
+pub(crate) fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
     let theta = dot3(v, v).sqrt();
     let k = skew(v);
     let k2 = matmul3(k, k);
