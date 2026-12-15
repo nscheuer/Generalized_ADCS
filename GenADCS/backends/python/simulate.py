@@ -175,6 +175,26 @@ def simulate(
     )
     if model_satellite is satellite:
         model_satellite = None
+    if backend == "C":
+        from GenADCS.backends.cpp.simulate import (
+            _simulate_validated as cpp_simulate,  # pyright: ignore[reportPrivateUsage] -- shared dispatch path
+        )
+
+        return cpp_simulate(
+            satellite, environment, dynamics, state, solver,
+            backend=backend, resultsformat=resultsformat, seed=seed,
+            model_satellite=model_satellite, entry_models=entry_models,
+        )
+    if backend == "Rust":
+        from GenADCS.backends.rust.simulate import (
+            _simulate_validated as rust_simulate,  # pyright: ignore[reportPrivateUsage] -- shared dispatch path
+        )
+
+        return rust_simulate(
+            satellite, environment, dynamics, state, solver,
+            backend=backend, resultsformat=resultsformat, seed=seed,
+            model_satellite=model_satellite, entry_models=entry_models,
+        )
     # Forward the resolved pairs. A generator has already been exhausted
     # by validation, and a None entry must still override the default.
     has_model = model_satellite is not None or any(m is not None for _, m in entry_models)
@@ -183,22 +203,6 @@ def simulate(
         if has_model
         else {}
     )
-    if backend == "C":
-        from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
-
-        return cpp_simulate(
-            satellite, environment, dynamics, state, solver,
-            backend=backend, resultsformat=resultsformat, seed=seed,
-            **model_kwargs,
-        )
-    if backend == "Rust":
-        from GenADCS.backends.rust.simulate import simulate as rust_simulate
-
-        return rust_simulate(
-            satellite, environment, dynamics, state, solver,
-            backend=backend, resultsformat=resultsformat, seed=seed,
-            **model_kwargs,
-        )
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:
         assert isinstance(solver, Solver)

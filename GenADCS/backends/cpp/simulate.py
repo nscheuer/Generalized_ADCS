@@ -3,6 +3,7 @@
 import math
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any, SupportsIndex
 
 import numpy as np
 
@@ -337,7 +338,7 @@ def _prepare_model(satellite, model_satellite, environment):
     return hardware, _as_cpp_adcs(devices)
 
 
-def _native_models(satellite, model_satellite, estimator_models, environment, backend="C"):
+def _native_models(satellite, model_satellite, entries, environment):
     """The native ADCS and the keyword arguments that carry the models.
 
     Returns ``(native_adcs, kwargs)``. ``kwargs`` is empty without a model,
@@ -346,7 +347,6 @@ def _native_models(satellite, model_satellite, estimator_models, environment, ba
     one ``(native estimator, model hardware, model ADCS)`` triple per
     estimator with a model.
     """
-    entries = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
     if model_satellite is satellite:
         model_satellite = None
     if model_satellite is None and all(model is None for _, model in entries):
@@ -390,6 +390,26 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
     if backend != "C":
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
     validate_simulation_config(satellite, backend, solver, dynamics)
+    entry_models = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
+    return _simulate_validated(
+        satellite, environment, dynamics, state, solver, backend, resultsformat, seed,
+        model_satellite, entry_models,
+    )
+
+
+def _simulate_validated(
+    satellite: Any,
+    environment: Any,
+    dynamics: Any,
+    state: Any,
+    solver: Any,
+    backend: str,
+    resultsformat: ResultsFormat | None,
+    seed: SupportsIndex,
+    model_satellite: Any,
+    entry_models: list[tuple[Any, Any]],
+) -> SimulationResult:
+    """Run with the configuration and model overrides checked at the public entry point."""
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver
@@ -520,7 +540,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
         runtime = _prepare(satellite, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, estimator_models, environment
+            satellite, model_satellite, entry_models, environment
         )
         sgp4_tle = None
         sgp4_residual_s = 0.0
@@ -550,7 +570,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         adaptive = prop_name == "CoupledDOP853Propagator"
         runtime = _prepare(satellite, environment, dynamics)
         native_adcs, model_kwargs = _native_models(
-            satellite, model_satellite, estimator_models, environment
+            satellite, model_satellite, entry_models, environment
         )
         initial = pack_state(state, runtime.wheel_commands.size)
         atol = (np.array([propagator.atol[0]]) if propagator._scalar_atol else propagator.atol) if adaptive else np.array([1e-12])

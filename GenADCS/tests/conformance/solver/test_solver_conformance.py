@@ -1,8 +1,14 @@
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
+
+from GenADCS.backends.shared.validation import (
+    resolve_estimator_models,
+    validate_simulation_config,
+)
 
 
 def _setup(backend: SimpleNamespace):
@@ -21,6 +27,32 @@ def _setup(backend: SimpleNamespace):
     )
     dyn = backend.config.DynamicsConfig()
     return state, sat, env, dyn
+
+
+def test_validate_once_per_simulation(
+    solver_backend: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both the public dispatcher and direct calls validate exactly once."""
+    state, sat, env, dyn = _setup(solver_backend)
+    solver = solver_backend.solver.CoupledSolver(
+        solver_backend.propagation.CoupledRK4Propagator(0.25), tf=0.5
+    )
+    backend = {"python": "Python", "cpp": "C", "rust": "Rust"}[solver_backend.name]
+    check = Mock(wraps=validate_simulation_config)
+    resolve = Mock(wraps=resolve_estimator_models)
+    for name in {"python", solver_backend.name}:
+        module = import_module(f"GenADCS.backends.{name}.simulate")
+        monkeypatch.setattr(module, "validate_simulation_config", check)
+        monkeypatch.setattr(module, "resolve_estimator_models", resolve)
+
+    import_module("GenADCS").simulate(sat, env, dyn, state, solver, backend=backend)
+    check.assert_called_once_with(sat, backend, solver, dyn)
+    resolve.assert_called_once_with(sat, None, None, backend)
+    check.reset_mock()
+    resolve.reset_mock()
+    solver_backend.simulate(sat, env, dyn, state, solver)
+    check.assert_called_once_with(sat, backend, solver, dyn)
+    resolve.assert_called_once_with(sat, None, None, backend)
 
 
 def test_coupled_and_uncoupled_simulate_contract(

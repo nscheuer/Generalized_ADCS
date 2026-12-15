@@ -1,5 +1,6 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
+from typing import Any, SupportsIndex
 
 from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
@@ -36,7 +37,7 @@ def _prepare_model(satellite, model_satellite, environment):
     return hardware, model_satellite.adcs
 
 
-def _model_kwargs(satellite, model_satellite, estimator_models, environment, backend="Rust"):
+def _model_kwargs(satellite, model_satellite, entries, environment):
     """Keyword arguments that carry the models; empty without a model.
 
     Each estimator owns its model: ``estimator_models`` holds one
@@ -44,7 +45,6 @@ def _model_kwargs(satellite, model_satellite, estimator_models, environment, bac
     model, and ``model_runtime``/``model_adcs`` are what the controllers
     assume.
     """
-    entries = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
     if model_satellite is satellite:
         model_satellite = None
     if model_satellite is None and all(model is None for _, model in entries):
@@ -74,7 +74,27 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     """
     backend = normalize_backend(backend)
     validate_simulation_config(satellite, backend, solver, dynamics)
-    model_kwargs = _model_kwargs(satellite, model_satellite, estimator_models, environment, backend)
+    entry_models = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
+    return _simulate_validated(
+        satellite, environment, dynamics, state, solver, backend, resultsformat, seed,
+        model_satellite, entry_models,
+    )
+
+
+def _simulate_validated(
+    satellite: Any,
+    environment: Any,
+    dynamics: Any,
+    state: Any,
+    solver: Any,
+    backend: str,
+    resultsformat: ResultsFormat | None,
+    seed: SupportsIndex,
+    model_satellite: Any,
+    entry_models: list[tuple[Any, Any]],
+) -> SimulationResult:
+    """Run with the configuration and model overrides checked at the public entry point."""
+    model_kwargs = _model_kwargs(satellite, model_satellite, entry_models, environment)
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
