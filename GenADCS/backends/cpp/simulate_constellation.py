@@ -18,7 +18,11 @@ from GenADCS.backends.shared.simulationresult.record import (
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
+from GenADCS.backends.shared.validation import (
+    validate_simulation_config,
+    warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
+)
 
 from .simulate import _as_cpp_adcs, _check_adcs_estimators, simulate as _cpp_simulate
 
@@ -94,6 +98,7 @@ def simulate_constellation(
 
     for sat, dyn in zip(sat_list, dyn_list, strict=True):
         validate_simulation_config(sat, "C", solver, dyn)
+        warn_if_mekf_step_unreliable(sat, solver)
 
     if resultsformat is None:
         resultsformat = ResultsFormat()

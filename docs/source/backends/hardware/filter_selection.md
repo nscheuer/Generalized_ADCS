@@ -91,3 +91,33 @@ rate is 0.5 rad/s. A 10 s interval spans 5 rad at that rate. The resolved case u
 Reduce the interval and check convergence, rate errors and covariance
 together. Choose process noise consistent with the acceleration the
 predictor cannot model. A small covariance can coexist with a large rate error.
+
+### Large steps with a constant-rate MEKF
+
+The same spin-up with `AttitudeMEKF(propagation="constant_rate")` shows
+where the MEKF stops being reliable. The covariance trace at 240 s was
+$2.5\times10^{26}$ with a 10 s estimator step, 3.66 at 5 s,
+$5.5\times10^{-4}$ at 2 s and $2.5\times10^{-4}$ at 1 s, the same on all
+three backends. The prediction itself uses the finite rotation
+$\operatorname{Exp}(-\hat{\boldsymbol{\omega}}\Delta t)$ and is not the
+cause. The constant-rate predictor ignores the wheel torque, so each gyro
+innovation is about the rate change over the step. The attitude–rate cross
+covariance turns it into an attitude correction of several radians at 10 s,
+and the first-order reset $\mathbf{I} + \frac{1}{2}[\delta\boldsymbol{\theta}\times]$
+then enlarges the covariance at every update. The UKFs reset with the left
+Jacobian, whose norm does not exceed one. With the default
+`propagation="dynamics"`, which predicts the commanded wheel torque, the
+10 s run ends with a trace of 0.0067.
+
+`simulate()` warns once at setup, with the same text on every backend, when
+an `AttitudeMEKF` with `propagation="constant_rate"`, or an
+`AugmentedAttitudeMEKF` without an inertia, dipole or torque block, can make
+corrections above 1 rad. The bound is $\alpha h^2$, where $h$ is the
+estimator step `dt * adcs.N` and $\alpha$ is the actuator authority: the
+summed wheel torque limits, magnetorquer dipole limits times
+$10^{-4}$ T and thrusts times their distance from the body origin, divided
+by the smallest principal inertia. For this spin-up
+$\alpha = 0.2\ \text{rad/s}^2$, so the warning fires at 5 s and 10 s but
+not at 2 s or 0.5 s. It does not account for disturbance torques or for
+model errors in the dynamics mode. When it fires, use the dynamics
+propagation, a shorter estimator step or a UKF.
