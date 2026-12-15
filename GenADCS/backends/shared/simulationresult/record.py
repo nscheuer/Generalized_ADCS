@@ -446,6 +446,9 @@ def record_samples(
             from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
             mtq_axes = np.array([magnetorquer_axis(m.orientation) for m in mtqs])
             dipole_log = actuator_log("commanded_magnetic_dipole", len(mtqs))
+            # Keep commanded fields intact when the controller overestimates actuator authority.
+            limits = np.asarray([device.max_dipole for device in mtqs])
+            dipole_log = np.clip(dipole_log, -limits, limits)
         else:
             mtqs = []
         if wheels and "reaction_wheel_torque" in needed_torques:
@@ -454,6 +457,9 @@ def record_samples(
             wheel_inertias = np.array([w.rotational_inertia for w in wheels], dtype=np.float64)
             wheel_limits = np.array([w.max_momentum for w in wheels], dtype=np.float64)
             wheel_log = actuator_log("commanded_wheel_torque", len(wheels))
+            # Keep commanded fields intact when the controller overestimates actuator authority.
+            limits = np.asarray([device.max_torque for device in wheels])
+            wheel_log = np.clip(wheel_log, -limits, limits)
             inertia = np.asarray(satellite.geometry.inertia, dtype=np.float64)
         else:
             wheels = []
