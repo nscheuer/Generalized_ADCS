@@ -412,10 +412,17 @@ def _check_augmented_layout(aug_state, p, aug_psd, aug_meta):
         raise ValueError("invalid aug_meta dimensions")
     for i in (1, 3, 5):
         width = 6 if i == 1 else 3
-        if aug_meta[i] not in (0, 1) or (
-            aug_meta[i] == 1 and (aug_meta[i + 1] < 0 or aug_meta[i + 1] > n - width)
-        ):
+        if aug_meta[i] == 0:
+            continue
+        start = aug_meta[i + 1]
+        if aug_meta[i] != 1 or start < aug_meta[0] or start > n - width:
             raise ValueError("invalid aug_meta block layout")
+        # Biases occupy the prefix. Other active blocks may occur in any order.
+        for j in range(1, i, 2):
+            if aug_meta[j] == 1:
+                other = aug_meta[j + 1]
+                if start < other + (6 if j == 1 else 3) and other < start + width:
+                    raise ValueError("overlapping aug_meta blocks")
 
 
 @njit(cache=True, nogil=True)

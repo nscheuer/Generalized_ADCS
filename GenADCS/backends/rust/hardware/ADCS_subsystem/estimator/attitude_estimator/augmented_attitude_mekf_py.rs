@@ -537,10 +537,22 @@ pub(crate) fn parse_meta(
     }
     for i in [1, 3, 5] {
         let width = if i == 1 { 6 } else { 3 };
-        if !matches!(arr[i], 0 | 1)
-            || (arr[i] == 1 && (arr[i + 1] < 0 || arr[i + 1] > n as i64 - width))
-        {
+        if arr[i] == 0 {
+            continue;
+        }
+        let start = arr[i + 1];
+        if arr[i] != 1 || start < arr[0] || start > n as i64 - width {
             return Err(PyValueError::new_err("invalid aug_meta block layout"));
+        }
+        // Biases occupy the prefix. Other active blocks may occur in any order.
+        for j in (1..i).step_by(2) {
+            if arr[j] == 1 {
+                let other = arr[j + 1];
+                let other_width = if j == 1 { 6 } else { 3 };
+                if start < other + other_width && other < start + width {
+                    return Err(PyValueError::new_err("overlapping aug_meta blocks"));
+                }
+            }
         }
     }
     Ok(AugmentedMeta {

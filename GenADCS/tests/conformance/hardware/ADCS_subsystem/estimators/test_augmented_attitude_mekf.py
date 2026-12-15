@@ -239,6 +239,10 @@ def test_direct_augmented_input_dimensions(adcs_api: Any, suffix: str, model: st
         (2, aug[:1]),
         (3, p[:5, :5]),
         (5, psd[:1]),
+        # Each interval fits on its own. It must not overlap another state.
+        (6, np.array([3, 0, 3, 0, 3, 1, 0, 6])),  # torque aliases gyro bias
+        (6, np.array([3, 0, 3, 0, 3, 1, 2, 6])),  # one shared bias component
+        (6, np.array([3, 0, 3, 1, 3, 1, 3, 6])),  # dipole and torque coincide
         (6, np.array([3, 0, 3, 0, 3, 1, 6, 6])),
         (6, np.array([3, 0, 3, 0, 3, 1, np.iinfo(np.int64).max, 6])),
     ):
