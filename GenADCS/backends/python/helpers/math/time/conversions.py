@@ -128,7 +128,7 @@ def jd_to_calendar(jd: float) -> tuple[int, int, int, int, int, float]:
 
 @njit(cache=True)
 def _tai_minus_utc(utc_jd: float) -> float:
-    if utc_jd < _UTC_EFFECTIVE_JD[0]:
+    if not np.isfinite(utc_jd) or utc_jd < _UTC_EFFECTIVE_JD[0]:
         raise ValueError("UTC/TAI conversion is supported from 1972-01-01")
     offset = _TAI_MINUS_UTC[0]
     for i in range(1, _UTC_EFFECTIVE_JD.size):
