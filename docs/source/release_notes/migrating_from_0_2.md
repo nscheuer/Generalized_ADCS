@@ -95,6 +95,32 @@ The 3.0 filters, sensors and models are new implementations. The table gives the
 | `StarCatalog` | `StarCatalogue` (import it from `GenADCS.backends.python.environment`) |
 | `MCConfig`, `simulate_mc` | `MonteCarloConfig` (`MCConfig` is an alias), `simulate_mc` |
 
+## Comparing outputs from earlier 3.0 builds
+
+To recover the former force total, request both `gravity_force` and
+`environmental_force` and add them. Use `environmental_torque` for the former
+torque total. If you use the new totals, remove any separate addition of
+actuator effort to avoid counting it twice. Use keyword arguments for
+`ResultsFormat`, including `N` for the recording interval.
+
+Use a pair such as `("reaction_wheel", 0)` to select one actuator in a
+device mask. A bare integer can index a sensor but cannot identify which
+actuator list to use. Put a broad setting first and individual exceptions last.
+
+## Repeating a saved 3.0 run
+
+Load the file with a version that understands the HDF5 `configuration` groups.
+A file from an earlier 3.0 build can have the same schema number and contain
+only the recorded samples and hardware metadata. Check `result.rerunnable`
+before calling `result.rerun()`. When it is true, `result.to_inputs()` gives
+you the arguments to change for a new run.
+
+A saved [custom controller](../backends/hardware/controllers/custom.md) or
+[custom estimator](../backends/hardware/custom_estimator.md) keeps its settings
+but omits the callable. Reattach your original law to the inputs before
+running again. A Monte Carlo file retains satellite configurations but omits
+the run inputs for each member. See [Saving and loading results](../learning_genadcs/saving_results.md).
+
 ## Not in 3.0
 
 These 0.2.2 capabilities have no 3.0 equivalent today. Where a restore is planned or under review it is not listed as available until it is merged.

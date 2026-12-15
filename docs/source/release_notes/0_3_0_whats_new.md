@@ -9,6 +9,7 @@ GenADCS 3.0 is version 0.3.0 of the package. It is a rewrite of the 0.2.x `ADCS`
 - **Attitude determination.** QUEST and TRIAD as per-mode start-up estimators (#311, #344) and recursive QUEST, `AttitudeREQUEST` (#368).
 - **Monte Carlo.** `simulate_mc` and `MonteCarloConfig` (#313).
 - **Your own controller.** `CustomController` takes a Numba function or, with `CustomController.from_python`, an ordinary Python callable on the Python backend (#314). See [custom controllers](../backends/hardware/controllers/custom.md).
+- **Your own estimator.** Attach a [custom attitude estimator](../backends/hardware/custom_estimator.md) to the ADCS subsystem on the Python backend (#429). Use `CustomEstimator.from_python` to call ordinary Python at each sensor tick while the simulation loop stays compiled. Use `CustomEstimator` directly for a Numba kernel.
 - **Environment.** IGRF-14, WMM2025 (#288) and CHAOS-8.7 magnetic fields, NRLMSISE-00 driven by recorded space-weather indices (#333), the tabulated SMAD atmosphere (#332) and DE421.
 - **Star trackers.** Star catalogues, a Moon exclusion cone and a minimum star count (#341), and an Earth-limb clearance on every backend (#310).
 - **Sun sensor.** Earth albedo (earthshine) on the coarse Sun sensor (#338).
@@ -38,7 +39,7 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 - **Attitude quaternion.** The state stores `q_body_from_gcrf`, the rotation from inertial to body. 0.2.2 stored the body-to-inertial quaternion. Take the conjugate when you move a quaternion between them. See [Migrating](migrating_from_0_2.md).
 - **Euler angles.** `quaternion_to_euler321` returns the 3-2-1 angles of the body relative to the inertial frame, the same as `EulerAnglePlot` (#357, #270). It applied the 0.2.2 formula to the new quaternion and returned the angles of the inverse attitude before. `MRPPlot` and `RodriguezPlot` plot the parameters of the body relative to the inertial frame (#270).
 - **Epoch.** `OrbitalState.julian_date` is a UTC Julian date. Body positions from `OrbitalState.sun_position`, `moon_position` and `body_position` are in metres at the TDB epoch (#301).
-- **Result files.** `SimulationResult.save` writes HDF5 schema version 5, and `SimulationResult.load` reads only that version.
+- **Result files.** [Saved results](../learning_genadcs/saving_results.md) now include the run configuration and the initial hardware for each satellite (#467). The HDF5 schema numbers are still 5 for a single result and 6 for Monte Carlo. The new loader reads earlier files with those numbers. Older loaders cannot read the new configuration groups.
 
 ### Constants (3.0 series)
 
@@ -54,6 +55,8 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 
 - **Reaction-wheel saturation.** The momentum of a saturated wheel is conserved in the split RK4 solver and at the end-of-step wheel clip. An initial wheel momentum above its limit becomes body rate instead of being dropped (#273). `CoupledDOP853Propagator` treats saturation as an event (#286).
 - **Actuator axes.** A wheel or magnetorquer `orientation` that is not a unit vector is normalised. A zero or non-finite axis, a negative rotor inertia, a non-finite `max_torque` and an invalid `max_dipole` raise `ValueError` (#302).
+- **Force and torque totals.** `total_force` and `total_torque` now include the actuators (#480). The [recorded fields](../backends/shared/simulationresult.rst) separate central gravity, environmental disturbances and the spacecraft's own actuation. Force vectors use the inertial frame and torques use the body frame.
+- **Model selection.** Put the forces and torques in the `dynamics` argument of `simulate()`. A conflicting nonempty `Solver.dynamics` now raises `ValueError` (#450). Setup also checks that each requested controller stage has an implementation.
 - **Split solver.** `Solver(orbital=..., attitude=...)` advances a two-body Keplerian orbit. It now raises `ValueError` for orbit force models and for thrusters instead of silently dropping them. `ignore_thruster_force=True` applies the thruster torque only and warns (#300).
 - **Forward-motion compensation.** `CoordinateFMCGoal` is real forward-motion compensation. It was a fixed tilt of arccos(1/`fmc_level`). `fmc_level` is any finite number of at least 1 (#359).
 - **Drag.** `dynamics.forces` takes at most one drag force model and `dynamics.torques` at most one drag torque model. A second one raises `ValueError`; an earlier 3.0 build ignored it (#331). A Sentman force and torque pair share their parameters.
@@ -64,11 +67,12 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 
 - **UKF sigma points.** The sequential UKF, SRUKF and batched UKF shrink the sigma-point spread when the attitude sigma exceeds 58.6 degrees instead of clipping the attitude part of long sigma columns (#284). The Rust UKFs solve for the gain instead of inverting the innovation covariance (#285).
 - **Sensor order.** The Python MEKF and EKF apply sensor updates in the order of the sensor list (#308).
-- **Fine Sun and Earth sensors.** Readings that are expected but missing are recorded (#304), and the filters can apply a no-reading update (#307) and a second-order underweighting (#306). Clipped coarse Sun sensor readings are treated as censored (#305).
+- **Fine Sun and Earth sensors.** Readings that are expected but missing are recorded (#304), and the filters can apply a no-reading update (#307) and a second-order underweighting (#306). Clipped coarse Sun sensor readings are treated as censored (#305). For fine sensors, the UKFs use the actual reading to decide visibility and take the circular mean of the predicted angles (#458). A sigma point outside the field of view no longer vetoes a valid reading.
 
 ### Mission logic (3.0 series)
 
 - **t = 0.** The OBC state machine steps first at t = 0, then the ADCS state machine, then the masks and the controller, on every backend and solver (#328). The Python separate solver runs the controller at step 0 (#269).
+- **Device masks.** A key in an ADCS mode, OBC mode or telecommand now selects the same devices on each backend (#466). Later keys override earlier ones. A key that selects no device raises `ValueError` unless it is a whole-inventory wildcard.
 - **Timers.** A timed transition has its own clock, and a hold timer restarts when the state changes unless it is active in both states (#369, #328).
 
 ### Plots and viewer (3.0 series)
