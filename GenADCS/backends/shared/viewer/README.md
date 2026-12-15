@@ -1,26 +1,26 @@
 # Godot orbit viewer
 
-Run the example with the repository venv:
+With the project environment active, run the OBC example from the repository root.
 
 ```bash
-.venv/bin/python debug/debug_helpers/debug_animations/debug_orbit_godot_simulation.py
+python GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py
 ```
 
-Python callers can pass a `RunResults` or `SimulationResults` to
-`ADCS.helpers.animations.animate_orbit_godot(results=...)`, or the three
-histories accepted by the Panda3D entry point. `output=` keeps the generated
-vizlog; otherwise it is deleted after the window closes. Low graphics is the
-default. On first run with missing planet textures, the viewer asks in the
-terminal whether to download 2K maps and then optional 8K maps. The Godot
-window displays a notice to check the terminal while those prompts are active.
-Downloads use `AssetManager`; declining leaves the viewer running with built-in
+In Python, import the viewer with `from GenADCS.backends.shared.viewer import viewer`.
+Pass a `SimulationResult` to `viewer(result)` to launch it in the background.
+Use `viewer(result, block=True)` to wait until the window closes.
+The viewer removes its temporary vizlog after playback. To keep a copy, use
+`results_to_vizlog(result, "run.vizlog")` from the same module.
+In an interactive terminal the viewer asks before downloading missing 2K
+and 8K planet maps. The Python entry point checks for these maps before launch.
+If you decline, the viewer uses built-in
 colors and any maps already cached.
 
 The HUD's `model:` menu switches between the simulation model, a box, and seven
 optional spacecraft from [NASA 3D Resources](https://science.nasa.gov/3d-resources/):
 CloudSat (C), generic 1 RU and 2 RU CubeSats, ICECube, MiRaTa, ICESat-2, and MMS (B).
-NASA models download only when selected, after a terminal y/n prompt, and are
-cached under `spacecraft_models` alongside the other visualization assets.
+Selecting an uncached NASA model in the HUD can trigger a download without a terminal
+prompt. The files are cached under `spacecraft_models` with the other assets.
 Their NASA GLBs use Draco mesh compression, so the viewer creates a separate
 Godot-compatible copy after download; the original file is kept unchanged.
 NASA requests attribution; see each linked NASA 3D Resources model page for
