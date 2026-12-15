@@ -363,7 +363,7 @@ covariance over all blocks, including cross terms.
 | `rate` | 3 | Body rate [rad/s] |
 | `sensor_bias:<i>` | sensor bias width | Bias of sensor `i`, its position in `ADCSSubsystem.sensors` |
 | `inertia` | 6 | $[J_{xx}, J_{yy}, J_{zz}, J_{xy}, J_{xz}, J_{yz}]$ [kg m²] |
-| `residual_dipole` | 3 | Body residual dipole [A m²] |
+| `residual_dipole` | 3 | Body residual dipole [A m²]. Set `Environment.magnetic_field` when estimating this block, even without a magnetometer or magnetorquer. |
 | `external_torque` | 3 | Body external torque [N m] |
 
 The attitude error $\delta\boldsymbol{\theta}$ is the left (body-frame)
