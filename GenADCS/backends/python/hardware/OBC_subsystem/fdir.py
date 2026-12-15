@@ -15,7 +15,7 @@ class FDIRMonitor:
 
 @dataclass(frozen=True, slots=True)
 class AngularRateMonitor(FDIRMonitor):
-    """Trigger an FDIR fault when body angular rate magnitude exceeds ``max_rate`` (rad/s)."""
+    """Trigger an FDIR fault when the magnitude of the simulated body rate exceeds ``max_rate`` (rad/s)."""
 
     max_rate: float
     name: str = "angular_rate"
@@ -30,7 +30,7 @@ class AngularRateMonitor(FDIRMonitor):
 
 @dataclass(frozen=True, slots=True)
 class WheelSaturationMonitor(FDIRMonitor):
-    """Trigger an FDIR fault when max reaction-wheel saturation exceeds ``max_fraction``."""
+    """Trigger an FDIR fault when the magnitude of any simulated wheel momentum exceeds ``max_fraction`` of its limit."""
 
     max_fraction: float
     name: str = "wheel_saturation"

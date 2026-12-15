@@ -12,7 +12,7 @@ $$
 
 - For $r = 0$, $\mathbf{u}^* = \mathbf{u}_{\text{base}}$.
 - For $r = 1$ ($V = [\mathbf{v}]$), the exact 1D minimum is found by evaluating all pairwise equality points $z = -(u_{\text{base}, i} \mp u_{\text{base}, j}) / (v_i \mp v_j)$ with $|v_i \mp v_j| > 10^{-12}$.
-- For $r \ge 2$, a 40-iteration subgradient descent on $\|\mathbf{u}_{\text{base}} + V \mathbf{z}\|_\infty$ is run, tracking the lowest-norm iterate $\mathbf{u}^*$.
+- For $r \ge 2$, the allocator keeps the best candidate from 40 subgradient iterations. This approximation can miss the global minimum.
 
 Nullspace desaturation and per-wheel torque saturation are then applied:
 
