@@ -173,6 +173,8 @@ def estimator_tick(
             references=refs,
             estimator_kind=kind,
             ukf_params=est_rt.ukf_params[est_idx],
+            flags=estimator_flags,
+            diagnostics=estimates[index, 43:78],
         )
         if estimator_flags & 4:
             estimates[index, 78:87] = covariance[:3, :3].ravel()

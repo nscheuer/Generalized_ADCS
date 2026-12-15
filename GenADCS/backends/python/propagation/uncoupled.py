@@ -279,6 +279,8 @@ def _init_uncoupled_step0(
                 references=refs,
                 estimator_kind=estimator_kind,
                 ukf_params=ukf_params,
+                flags=estimator_flags,
+                diagnostics=estimates[0, 43:78],
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -681,6 +683,8 @@ def _simulate_uncoupled_loop(
                     references=refs,
                     estimator_kind=estimator_kind,
                     ukf_params=ukf_params,
+                    flags=estimator_flags,
+                    diagnostics=estimates[index, 43:78],
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q

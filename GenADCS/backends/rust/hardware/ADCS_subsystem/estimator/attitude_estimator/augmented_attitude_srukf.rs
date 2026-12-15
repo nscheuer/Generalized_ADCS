@@ -3,13 +3,15 @@
 use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, rotation_to_q, skew, sym_dyn,
+    identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, rotation_to_q,
+    skew, sym_dyn,
     AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, clamp_inertia_augmented,
     compute_measurement_sigma_points, propagate_sigma_points_augmented,
     sigma_points_from_factor_augmented, state_deviations_augmented, validate_ukf_params_dyn,
+    UnscentedCorrection,
 };
 use super::base::Mat3;
 
@@ -336,7 +338,7 @@ fn correct_srukf_augmented(
     s_r: &[f64],
     residual: &[f64],
     aug_meta: &AugmentedMeta,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<UnscentedCorrection, &'static str> {
     let count = w_c.len();
     let rows = (count - 1) + m;
     let mut compound = vec![0.0; rows * m];
@@ -442,7 +444,11 @@ fn correct_srukf_augmented(
         }
     }
     let s_next = qr_to_lower_dyn(&a_post, n_total, n_total);
-    Ok((q_next, w_next, aug_next, s_next))
+    Ok(UnscentedCorrection {
+        next: (q_next, w_next, aug_next, s_next),
+        gain,
+        innovation: s_z,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -466,6 +472,36 @@ pub fn step_augmented_srukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+    step_impl(
+        q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
+        nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
+        alpha, beta, kappa, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_impl(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    sensor_bias_map: &[[isize; 2]],
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    mut diagnostics: Option<&mut [f64]>,
 ) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     let s_in = cholesky_psd_dyn(p, n_total)?;
     let (mut q, mut w, mut aug_state, mut s_mat) = predict_sqrt_augmented(
@@ -550,7 +586,7 @@ pub fn step_augmented_srukf(
             continue;
         };
 
-        if let Ok((qn, wn, an, sn)) = correct_srukf_augmented(
+        if let Ok(corr) = correct_srukf_augmented(
             q,
             w,
             &aug_state,
@@ -564,10 +600,31 @@ pub fn step_augmented_srukf(
             &residual,
             aug_meta,
         ) {
-            q = qn;
-            w = wn;
-            aug_state = an;
-            s_mat = sn;
+            if let Some(out) = diagnostics.as_deref_mut() {
+                let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                // Use the accepted lower factor after the signed central update.
+                // NIS = ||Sz^-1 r||², without factoring the reconstructed Pzz.
+                let m = meas_width;
+                let sz = &corr.innovation;
+                let mut covariance = [0.0; 9];
+                let mut whitened = [0.0; 3];
+                let mut nis = 0.0;
+                for a in 0..m {
+                    let mut value = residual[a];
+                    for b in 0..a {
+                        value -= sz[a * m + b] * whitened[b];
+                    }
+                    whitened[a] = value / sz[a * m + a];
+                    nis += whitened[a] * whitened[a];
+                    for b in 0..m {
+                        covariance[a * m + b] = (0..=a.min(b))
+                            .map(|j| sz[a * m + j] * sz[b * m + j])
+                            .sum();
+                    }
+                }
+                record_augmented_measurement(out, &residual, &covariance, nis, &post, &corr.gain);
+            }
+            (q, w, aug_state, s_mat) = corr.next;
         } else {
             eprintln!("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)");
         }
@@ -587,7 +644,11 @@ pub fn step_diagnostics(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<Vec<f64>, &'static str> {
-    let (qn, wn, an, pn) = step_augmented_srukf(
+    let n_aug = state.base.aug_state.len();
+    let n_total = state.base.n_total;
+    let cov_len = n_total * n_total;
+    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
+    let (qn, wn, an, pn) = step_impl(
         state.base.quaternion,
         state.base.rate,
         &state.base.aug_state,
@@ -607,16 +668,13 @@ pub fn step_diagnostics(
         state.alpha,
         state.beta,
         state.kappa,
+        Some(&mut out),
     )?;
     state.base.quaternion = qn;
     state.base.rate = wn;
     state.base.aug_state = an;
     state.base.covariance = pn;
 
-    let n_aug = state.base.aug_state.len();
-    let n_total = state.base.n_total;
-    let cov_len = n_total * n_total;
-    let mut out = vec![f64::NAN; 96 + n_aug + cov_len];
     out[..4].copy_from_slice(&state.base.quaternion);
     out[4..7].copy_from_slice(&state.base.rate);
     for a in 0..6 {

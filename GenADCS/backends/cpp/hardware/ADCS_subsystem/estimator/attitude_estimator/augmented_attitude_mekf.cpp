@@ -1,7 +1,7 @@
 #include "augmented_attitude_mekf.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
-#include "augmented_ukf_detail.hpp"
+#include "augmented_diagnostics.hpp"
 #include "direction_correction.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -180,7 +180,7 @@ struct AugCorrection {
   Eigen::VectorXd innovation;
   Eigen::MatrixXd innovation_covariance;
   Eigen::MatrixXd gain;
-  Eigen::VectorXd residual;
+  Eigen::VectorXd delta;
 };
 
 AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
@@ -190,6 +190,8 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
                                        const Eigen::VectorXd &residual,
                                        const Eigen::MatrixXd &h,
                                        const Eigen::MatrixXd &r_cov) {
+  detail::validate_augmented_correct_inputs(q, w, aug_state, p, residual, h,
+                                            r_cov);
   const Eigen::Index n_total = p.rows();
   const Eigen::MatrixXd innovation = h * p * h.transpose() + r_cov;
   const auto solved = innovation_solve(innovation, (h * p).eval());
@@ -197,7 +199,7 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
     throw std::invalid_argument("innovation covariance is singular");
   }
   const Eigen::MatrixXd gain = solved->transpose();
-  const Eigen::VectorXd delta = gain * residual;
+  Eigen::VectorXd delta = gain * residual;
   const Eigen::Vector4d q_next =
       vec(expmap(delta.head<3>()) * quat(q));
   const Eigen::Vector3d w_next = w + delta.segment<3>(3);
@@ -211,7 +213,7 @@ AugCorrection correct_augmented_detail(const Eigen::Vector4d &q,
   updated = reset * updated * reset.transpose();
   AugmentedState next{q_next, w_next, aug_next,
                       0.5 * (updated + updated.transpose())};
-  return {std::move(next), residual, innovation, gain, residual - h * delta};
+  return {std::move(next), residual, innovation, gain, std::move(delta)};
 }
 
 int sensor_bias_width(int code) {
@@ -561,12 +563,51 @@ AugmentedState AugmentedAttitudeMEKF::correct_augmented(
     const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
     const Eigen::VectorXd &residual, const Eigen::MatrixXd &h,
     const Eigen::MatrixXd &r_cov) {
-  detail::validate_augmented_correct_inputs(q, w, aug_state, p, residual, h,
-                                            r_cov);
   return correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov).state;
 }
 
-AugmentedState AugmentedAttitudeMEKF::step_augmented(
+namespace {
+// Use the full augmented Jacobian for the post-fit residual. The projected
+// solve still reports a fixed-bias magnetometer in sensor coordinates.
+AugmentedState correct_sensor(
+    const AugmentedState &prior, const Eigen::VectorXd &r,
+    const Eigen::MatrixXd &h, const Eigen::MatrixXd &noise,
+    const detail::AugmentedDiagnostics *log,
+    const MagneticProjection *projection = nullptr) {
+  auto correction = projection
+      ? correct_augmented_detail(prior.quaternion, prior.rate, prior.aug_state,
+                                 prior.covariance, projection->project(r),
+                                 projection->basis * h, projection->noise)
+      : correct_augmented_detail(prior.quaternion, prior.rate, prior.aug_state,
+                                 prior.covariance, r, h, noise);
+  if (log) {
+    Eigen::VectorXd post;
+    if (log->residual)
+      post = r - h * correction.delta;
+    double nis = std::numeric_limits<double>::quiet_NaN();
+    if (log->nis && (!projection || projection->variance > 0.0)) {
+      nis = innovation_nis(correction.innovation_covariance,
+                           correction.innovation);
+      if (projection) {
+        double radial = 0.0;
+        for (int j = 0; j < 3; ++j)
+          radial += projection->u[j] * r[j];
+        nis += radial * radial / projection->variance;
+      }
+    }
+    if (projection) {
+      if (log->gain)
+        correction.gain = (correction.gain * projection->transform).eval();
+      if (log->covariance)
+        correction.innovation_covariance =
+            h * prior.covariance * h.transpose() + noise;
+    }
+    log->store(r, correction.innovation_covariance, correction.gain, post, nis);
+  }
+  return std::move(correction.state);
+}
+
+AugmentedState step_impl(
     const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
     const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
     const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
@@ -576,7 +617,8 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     const Eigen::Vector3d &applied_torque,
     const Eigen::Vector3d &wheel_momentum, double dt,
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
-    const Eigen::Vector3d *mag_field_i_override) {
+    const Eigen::Vector3d *mag_field_i_override,
+    const detail::AugmentedDiagnostics *log) {
   detail::validate_sensor_bias_map(sensor_bias_map, sensors, aug_in.size());
   Eigen::Vector3d mag_field_i =
       Eigen::Vector3d::Constant(std::numeric_limits<double>::quiet_NaN());
@@ -591,7 +633,7 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     }
   }
 
-  AugmentedState st = predict_augmented(
+  AugmentedState st = AugmentedAttitudeMEKF::predict_augmented(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
       nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt);
 
@@ -662,16 +704,12 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
       }
     }
     // A fitted bias makes the radial observation informative about the state.
-    if (!use_override) {
-      if (const auto projection = magnetic_projection(sensor, expected, observed)) {
-        h = (projection->basis * h).eval();
-        r_cov = projection->noise;
-        residual = projection->project(residual);
-      }
-    }
+    const auto projection = use_override
+        ? std::nullopt
+        : magnetic_projection(sensor, expected, observed);
     try {
-      st = correct_augmented(st.quaternion, st.rate, st.aug_state,
-                             st.covariance, residual, h, r_cov);
+      st = correct_sensor(st, residual, h, r_cov, log,
+                          projection ? &*projection : nullptr);
     } catch (const std::invalid_argument &e) {
       std::cerr << "WARNING: augmented MEKF measurement update skipped ("
                 << e.what() << ")\n";
@@ -723,8 +761,7 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
     }
 
     try {
-      st = correct_augmented(st.quaternion, st.rate, st.aug_state,
-                             st.covariance, residual, h, noise);
+      st = correct_sensor(st, residual, h, noise, log);
       if (aug_meta[1] == 1) {
         const Eigen::Index idx_j = aug_meta[2];
         for (Eigen::Index k = 0; k < 3; ++k) {
@@ -740,6 +777,25 @@ AugmentedState AugmentedAttitudeMEKF::step_augmented(
   }
 
   return st;
+}
+
+} // namespace
+
+AugmentedState AugmentedAttitudeMEKF::step_augmented(
+    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
+    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
+    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+    const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
+    const Eigen::Matrix3d &nominal_inertia,
+    const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, double dt,
+    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+    const Eigen::Vector3d *mag_field_i_override) {
+  return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd,
+                   aug_meta, sensor_bias_map, nominal_inertia, applied_torque,
+                   wheel_momentum, dt, readings, sensors, mag_field_i_override,
+                   nullptr);
 }
 
 std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeMEKF::allocate_samples(
@@ -781,11 +837,12 @@ void AugmentedAttitudeMEKF::update_sample(
     double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
     const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row) {
-  current = step_augmented(
+  const detail::AugmentedDiagnostics log(output, row);
+  current = step_impl(
       current.quaternion, current.rate, current.aug_state, current.covariance,
       acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
       config.nominal_inertia, applied_torque, wheel_momentum, dt, readings,
-      sensors, &mag_field_i);
+      sensors, &mag_field_i, log.requested() ? &log : nullptr);
 
   auto store = [&](const std::string &name, const auto &value) {
     auto found = output.find(name);
