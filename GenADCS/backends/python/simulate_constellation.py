@@ -252,6 +252,7 @@ def simulate_constellation(
             resultsformat=resultsformat,
             seed=seed,
         )
+    configured_solver = solver
     if isinstance(solver, Solver):
         if solver.coupled is None:
             raise TypeError("simulate_constellation requires a CoupledSolver with CoupledRK4Propagator")
@@ -269,8 +270,8 @@ def simulate_constellation(
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat in sat_list:
-        validate_simulation_config(sat, "Python")
+    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+        validate_simulation_config(sat, "Python", configured_solver, dyn)
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
 
