@@ -38,7 +38,7 @@ def schmidt_table(nmax: int) -> np.ndarray:
     return S
 
 
-@njit(cache=True, fastmath=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def eval_one(
     ri: float,
     th_deg: float,

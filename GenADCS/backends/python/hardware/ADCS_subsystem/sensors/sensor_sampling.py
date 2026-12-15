@@ -208,6 +208,7 @@ SensorErrors = tuple[
     np.ndarray,
     np.ndarray,
     np.ndarray,
+    np.ndarray,
 ]
 
 
