@@ -117,7 +117,9 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &obj) {
   if (tname == "VelocityGoal")
     return std::make_shared<g::VelocityGoal>(boresight(), constrain_roll());
   if (tname == "SunGoal")
-    return std::make_shared<g::SunGoal>(boresight(), constrain_roll());
+    return std::make_shared<g::SunGoal>(
+        boresight(), constrain_roll(),
+        py::getattr(obj, "roll_reference", py::str("along_track")).cast<std::string>());
   if (tname == "BFieldGoal")
     return std::make_shared<g::BFieldGoal>(boresight(), constrain_roll());
   if (tname == "AntiBFieldGoal")
