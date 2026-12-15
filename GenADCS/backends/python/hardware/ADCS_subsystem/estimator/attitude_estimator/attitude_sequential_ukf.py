@@ -352,15 +352,26 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
     on the boresight (angles ``+a`` and ``-a``) average to zero, whereas the
     mean of wrapped differences from the first sigma point jumps. If the
     weighted unit vectors cancel (no mean direction) the first angle is used.
+
+    The sum is taken of the angles relative to the first one, which is added
+    back afterwards: equal angles then give exactly that angle on every
+    platform, so sigma points without attitude spread have deviations of
+    exactly zero and the update is recognised as singular.
     """
     mean = np.empty(angles.shape[1])
     for j in range(angles.shape[1]):
-        sine = weights @ np.sin(angles[:, j])
-        cosine = weights @ np.cos(angles[:, j])
+        first = angles[0, j]
+        sine = weights @ np.sin(angles[:, j] - first)
+        cosine = weights @ np.cos(angles[:, j] - first)
         if np.hypot(sine, cosine) > 1e-12:
-            mean[j] = np.arctan2(sine, cosine)
+            value = first + np.arctan2(sine, cosine)
+            if value > np.pi:
+                value -= 2.0 * np.pi
+            elif value < -np.pi:
+                value += 2.0 * np.pi
+            mean[j] = value
         else:
-            mean[j] = angles[0, j]
+            mean[j] = first
     return mean
 
 
