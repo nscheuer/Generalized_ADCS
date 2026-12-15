@@ -1,5 +1,13 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
-from ._simulate import simulate as _rust_simulate
+
+try:
+    from ._simulate import simulate as _rust_simulate
+except ModuleNotFoundError as exc:
+    if exc.name != "GenADCS.backends.rust._simulate":
+        raise
+    hint = "From the GenADCS source root, run 'just -f build.rust.just build' in this environment."
+    raise ModuleNotFoundError(f"{exc}. {hint}", name=exc.name, path=exc.path) from exc
+
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult

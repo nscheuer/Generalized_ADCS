@@ -7,7 +7,16 @@ Control*, Springer, 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
 
 import numpy as np
 
-from GenADCS.backends.cpp.dynamics._dynamics import DISTURBANCE_STREAM, body_fixed_force
+try:
+    from GenADCS.backends.cpp.dynamics._dynamics import (
+        DISTURBANCE_STREAM,
+        body_fixed_force,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name != "GenADCS.backends.cpp.dynamics._dynamics":
+        raise
+    hint = "From the GenADCS source root, run 'just -f build.cpp.just build' in this environment."
+    raise ModuleNotFoundError(f"{exc}. {hint}", name=exc.name, path=exc.path) from exc
 
 from .._body_disturbances import finite_vector, noise_factor
 
