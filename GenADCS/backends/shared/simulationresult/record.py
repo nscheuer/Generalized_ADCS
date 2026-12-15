@@ -353,6 +353,17 @@ def record_samples(
                     fields[name] = static_thruster_enabled(satellite, len(times))
                     requested.remove(name)
                     continue
+                # Passive satellites have no native controller trace. The
+                # references are undefined and no wheel or dipole is driven.
+                if name not in ("obc_mode", "adcs_mode", "adcs_goal") and not _commands_can_change(satellite):
+                    if name == "commanded_wheel_torque":
+                        fields[name] = np.zeros((len(times), len(satellite.adcs.reaction_wheels or ())))
+                    elif name == "commanded_magnetic_dipole":
+                        fields[name] = np.zeros((len(times), len(satellite.adcs.magnetorquers or ())))
+                    else:
+                        fields[name] = np.full((len(times), 4 if name.endswith("_attitude") else 3), np.nan)
+                    requested.remove(name)
+                    continue
                 raise ValueError(f"{name} was requested but not recorded by the backend")
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
             requested.remove(name)
