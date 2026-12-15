@@ -522,17 +522,17 @@ fn test_state_machine_binding() {
     assert_eq!(m, 0);
     assert_eq!(rt.goal_kinds[g], GOAL_ANTI_BFIELD);
 
-    // Unbound: evaluate_goal returns NaN (the propagator refuses to start).
+    // Unbound: evaluate_goal is an error, not a NaN goal (the propagator also
+    // refuses to start).
     let state = equatorial_state();
-    let (q, _) = evaluate_goal(g, &rt, &state, JD, MU);
-    assert!(q.iter().all(|v| v.is_nan()));
+    assert!(evaluate_goal(g, &rt, &state, JD, MU).is_err());
 
     // Bound through the trait, as build_control_loop_context does.
     let field: Arc<dyn GoalFieldModel> = Arc::new(LinearField::new());
     for goal in &rt.goal_objects {
         goal.bind_magnetic_field(&field);
     }
-    let (q, w) = evaluate_goal(g, &rt, &state, JD, MU);
+    let (q, w) = evaluate_goal(g, &rt, &state, JD, MU).unwrap();
     let b = field
         .field_inertial_tesla([state[7], state[8], state[9]], JD)
         .unwrap();

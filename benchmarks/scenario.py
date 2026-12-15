@@ -7,9 +7,8 @@ physics and the same fixed time step:
   (torque-free rigid-body rotation), no wheels.
 * 500 km circular orbit (r = 6,878,137 m) inclined 51.6 deg, central gravity
   plus J2 about the inertial z axis.
-* Earth constants from GenADCS 3.0 (mu = 3.986004418e14 m^3/s^2,
-  R = 6,378,137 m, J2 = 1.08262668e-3); each runner sets these where the tool
-  allows it.
+* EGM2008 gravity (TT-compatible GM, tide-free J2 and its scaling radius).
+  The initial altitude is measured from the WGS 84 semi-major axis.
 * Fixed-step classic RK4 with dt = 0.25 s, the state recorded at every step.
 
 This module only needs the Python standard library, so the orchestrator can
@@ -20,9 +19,12 @@ from __future__ import annotations
 
 import math
 
-MU = 3.986004418e14  # m^3/s^2
-R_EARTH = 6378137.0  # m
-J2 = 1.08262668e-3
+# Independent reference pins. IERS Conventions (2010) sec. 6.1 and the
+# tide-free EGM2008 C20. All runners use R_EARTH for the J2 term.
+MU = 3.986004415e14  # m^3/s^2
+R_EARTH = 6_378_136.3  # m, gravity scaling radius
+J2 = -math.sqrt(5.0) * (-0.484165143790815e-3)
+R_GEOMETRY = 6_378_137.0  # m, WGS 84 semi-major axis
 
 MASS = 12.0  # kg
 INERTIA_DIAG = (0.13, 0.10, 0.05)  # kg m^2
@@ -32,7 +34,7 @@ DT = 0.25  # s
 ALTITUDE = 500_000.0  # m
 INCLINATION_DEG = 51.6
 
-R0 = (R_EARTH + ALTITUDE, 0.0, 0.0)  # m, inertial
+R0 = (R_GEOMETRY + ALTITUDE, 0.0, 0.0)  # m, inertial
 _V_CIRC = math.sqrt(MU / R0[0])
 V0 = (0.0, _V_CIRC * math.cos(math.radians(INCLINATION_DEG)),
       _V_CIRC * math.sin(math.radians(INCLINATION_DEG)))  # m/s, inertial
@@ -215,3 +217,13 @@ def reference_solutions(times):
                 },
             }
         return out
+
+
+def check_gravity(model):
+    """Check the field before timing, including any equivalent radius scaling."""
+    gm = model.gravitational_parameter
+    strength = model.zonal_coefficients[0] * model.reference_radius**2
+    if (not math.isclose(gm, MU, rel_tol=1e-14)
+            or not math.isclose(strength, J2 * R_EARTH**2, rel_tol=1e-14)
+            or any(model.zonal_coefficients[1:])):
+        raise ValueError("GenADCS gravity differs from the benchmark reference")

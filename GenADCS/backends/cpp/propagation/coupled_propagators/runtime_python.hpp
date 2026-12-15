@@ -10,7 +10,9 @@
 #include <utility>
 #include <vector>
 namespace omni::propagation {
-inline Runtime runtime_from_python(const pybind11::object &p) {
+inline Runtime runtime_from_python(
+    const pybind11::object &p,
+    std::shared_ptr<DefaultEphemeris> constellation_ephemeris = {}) {
   Runtime r;
   r.mu = p.attr("mu").cast<double>();
   r.radius = p.attr("radius").cast<double>();
@@ -126,6 +128,7 @@ inline Runtime runtime_from_python(const pybind11::object &p) {
   if (pybind11::hasattr(p, "disturbance_seed")) {
     r.disturbance_seed = p.attr("disturbance_seed").cast<std::uint64_t>();
   }
+  r.constellation_ephemeris = std::move(constellation_ephemeris);
   r.initialize_models();
   return r;
 }
