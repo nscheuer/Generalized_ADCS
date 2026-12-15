@@ -16,7 +16,9 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
 from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve
@@ -26,6 +28,7 @@ from .direction_updates import (
     ungated_measurement as direction_measurement,
     non_detection_sigma_terms,
 )
+from .process_model import discrete_noise, propagate
 
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
@@ -84,6 +87,10 @@ class AttitudeSequentialUKF(AttitudeFilter):
             to the noise of fine Sun/Earth updates (see above). Default False.
         fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
             as a non-detection update (see above). Default False.
+        propagation, inertia, disturbance_torques, control_noise: The
+            process model, as in ``AttitudeEstimator``. Default
+            ``"dynamics"`` (sigma points follow the rigid-body model);
+            ``"constant_rate"`` keeps the constant-rate model.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -101,6 +108,10 @@ class AttitudeSequentialUKF(AttitudeFilter):
         fine_sensor_underweighting: bool = False,
         fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
+        propagation: str = "dynamics",
+        inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -108,6 +119,10 @@ class AttitudeSequentialUKF(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -129,9 +144,7 @@ class AttitudeSequentialUKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
-def _ukf_weights(
-    alpha: float, beta: float, kappa: float, dimension: int = 6
-) -> tuple[float, np.ndarray, np.ndarray]:
+def _ukf_scale(alpha: float, beta: float, kappa: float, dimension: int) -> float:
     if not np.isfinite(alpha) or alpha <= 0.0:
         raise ValueError("alpha must be finite and positive")
     if not np.isfinite(beta):
@@ -141,6 +154,14 @@ def _ukf_weights(
     scale = alpha * alpha * (dimension + kappa)
     if scale <= 0.0:
         raise ValueError("alpha and kappa must give a positive UKF scale")
+    return scale
+
+
+@njit(cache=True, nogil=True)
+def _ukf_weights(
+    alpha: float, beta: float, kappa: float, dimension: int = 6
+) -> tuple[float, np.ndarray, np.ndarray]:
+    scale = _ukf_scale(alpha, beta, kappa, dimension)
     lam = scale - dimension
     gamma = np.sqrt(scale)
     count = 2 * dimension + 1
@@ -176,8 +197,7 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
     p_sym = 0.5 * (p + p.T)
     n = p_sym.shape[0]
     if not np.all(np.isfinite(p_sym)):
-        print("WARNING: non-finite covariance in Cholesky; using diagonal fallback")
-        return 1.0e-7 * np.eye(n)
+        raise ValueError("UKF covariance must be finite")
     d = np.zeros(n)
     has_positive = False
     for i in range(n):
@@ -320,6 +340,42 @@ def predict(
 
 
 @njit(cache=True, nogil=True)
+def predict_dynamics(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    model,
+    inputs,
+    alpha: float = 1.0,
+    beta: float = 2.0,
+    kappa: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Propagate sigma points through the rigid-body process model.
+
+    The additive noise is the Van Loan ``Qd`` of the error-state Jacobian at
+    the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``.
+    """
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    if dt == 0.0:
+        return predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
+    q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
+    count = q_pts.shape[0]
+    q_prop = np.empty((count, 4))
+    w_prop = np.empty((count, 3))
+    for k in range(count):
+        q_prop[k], w_prop[k] = propagate(q_pts[k], w_pts[k], model, inputs, dt)
+    q_mean = quaternion_mean(q_prop, w_m)
+    w_mean = w_m @ w_prop
+    deviations = _state_deviations(q_prop, w_prop, q_mean, w_mean)
+    _, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    p_pred = (deviations.T * w_c) @ deviations + noise
+    return q_mean, w_mean, 0.5 * (p_pred + p_pred.T)
+
+
+@njit(cache=True, nogil=True)
 def _correct_unscented(
     q: np.ndarray,
     w: np.ndarray,
@@ -343,8 +399,11 @@ def _correct_unscented(
     )
     w_next = w + delta[3:]
     p_raw = p - gain @ p_zz @ gain.T
+    # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+    # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+    # to first order in (e - delta), for any size of delta.
     reset = np.eye(6)
-    reset[:3, :3] += 0.5 * skew(delta[:3])
+    reset[:3, :3] = so3_left_jacobian(delta[:3])
     p_next = reset @ p_raw @ reset.T
     return q_next, w_next, 0.5 * (p_next + p_next.T), gain, p_zz, delta
 
@@ -371,30 +430,29 @@ def _wrap_angles(values: np.ndarray) -> np.ndarray:
 
 @njit(cache=True, nogil=True)
 def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Weighted mean direction of the angles in each column: the angle of the weighted sum of unit vectors.
+    """Local circular prediction for each fine Sun or Earth sensor angle.
 
-    The mean of the sigma-point angles of a fine Sun or Earth sensor.
-    ``atan2`` angles behind the sensor jump from +180 to -180 degrees where a
-    sigma point crosses the plane x = 0 (or y = 0), but as points on a circle
-    they are close, and the weighted sum of ``(cos, sin)`` is continuous
-    there. The mean is therefore unchanged by an arbitrarily small move of a
-    sigma point across that plane, and symmetric sigma points around a target
-    on the boresight (angles ``+a`` and ``-a``) average to zero, whereas the
-    mean of wrapped differences from the first sigma point jumps. If the
-    weighted unit vectors cancel (no mean direction) the first angle is used.
-
-    The sum is taken of the angles relative to the first one, which is added
-    back afterwards: equal angles then give exactly that angle on every
-    platform, so sigma points without attitude spread have deviations of
-    exactly zero and the update is recognised as singular.
+    Work relative to the centre so identical predictions stay exact. A
+    signed sum can point backwards even on the boresight. Limit the local
+    shift by the forward projection of the sum and by each opposing pair's
+    distance from a right angle. At a pole the other angle can be undefined.
+    See the estimator guide for the bounds and limitations.
     """
     mean = np.empty(angles.shape[1])
     for j in range(angles.shape[1]):
         first = angles[0, j]
-        sine = weights @ np.sin(angles[:, j] - first)
-        cosine = weights @ np.cos(angles[:, j] - first)
-        if np.hypot(sine, cosine) > 1e-12:
-            value = first + np.arctan2(sine, cosine)
+        relative = angles[:, j] - first
+        sine = weights @ np.sin(relative)
+        projections = np.cos(relative)
+        cosine = weights @ projections
+        if cosine > 1e-12:
+            shift = np.arctan2(sine, cosine)
+            # Each opposing pair contributes its two absolute projections.
+            n = len(weights) // 2
+            bound = min(1.0, cosine)
+            for i in range(1, n + 1):
+                bound = min(bound, abs(projections[i]) + abs(projections[n + i]))
+            value = first + min(bound, max(-bound, shift))
             if value > np.pi:
                 value -= 2.0 * np.pi
             elif value < -np.pi:
@@ -403,6 +461,36 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
         else:
             mean[j] = first
     return mean
+
+
+@njit(cache=True, nogil=True)
+def _fine_deviations(
+    z_pts: np.ndarray, w_m: np.ndarray, observed: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Average the two possible deviations near the antipode of the prediction.
+
+    Their squared lengths differ by 4*pi*gap. Blend only when that difference
+    is below the off-centre second moment. Off-centre weights are positive
+    and identical for the mean and covariance. The central point stays within
+    a radian of the mean by construction. See the estimator guide.
+    """
+    mean = _circular_mean(z_pts, w_m)
+    dz = _wrap_angles(z_pts - mean)
+    extra = np.zeros((2, 2))
+    for a in range(2):
+        spread = 0.0
+        for k in range(1, len(w_m)):
+            spread += w_m[k] * dz[k, a] ** 2
+        width = min(0.5 * np.pi, spread / (4.0 * np.pi))
+        for k in range(1, len(w_m)):
+            angle = dz[k, a]
+            gap = np.pi - abs(angle)
+            if gap < width:
+                x = gap / width
+                sign_mean = 0.5 * x * (3.0 - x * x)
+                dz[k, a] = np.copysign(np.pi * sign_mean - gap, angle)
+                extra[a, a] += w_m[k] * np.pi**2 * (1.0 - sign_mean**2)
+    return dz, _wrap_angles(observed - mean), extra
 
 
 @njit(cache=True, nogil=True)
@@ -522,6 +610,8 @@ def step(
     fine_sensor_underweighting: bool = False,
     no_reading_update: bool = False,
     sun_lit: bool = False,
+    model=None,
+    inputs=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings at one sensor tick.
 
@@ -532,7 +622,12 @@ def step(
     sensor only (the conservative direction); the fine Earth sensor still gets
     it.
     """
-    q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
+    if model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(
+            q, w, p, acceleration_psd, dt, model, inputs, alpha, beta, kappa
+        )
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     (
         code,
         orientation,
@@ -554,6 +649,8 @@ def step(
             continue
         obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
+        if kind == 2 and observed.size == 4 and not np.any(observed):
+            continue
         if not np.all(np.isfinite(observed)):
             if (
                 no_reading_update
@@ -572,7 +669,7 @@ def step(
                     p_xz = (dx_pts.T * w_c) @ dz_pts
                     delta = p_xz * shift
                     reset = np.eye(6)
-                    reset[:3, :3] += 0.5 * skew(delta[:3])
+                    reset[:3, :3] = so3_left_jacobian(delta[:3])
                     p = reset @ (p + spread * np.outer(p_xz, p_xz)) @ reset.T
                     p = 0.5 * (p + p.T)
                     q = normalize_quaternion(
@@ -657,9 +754,8 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                z_mean = _circular_mean(z_pts, w_m)
-                dz_pts = _wrap_angles(z_pts - z_mean)
-                residual = _wrap_angles(observed - z_mean)
+                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                r += extra
                 if fine_sensor_underweighting:
                     extra = _second_order_noise(
                         q, i, sensor_config, references, dx_pts, w_m, z_pts[0]

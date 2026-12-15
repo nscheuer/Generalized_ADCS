@@ -2,6 +2,7 @@
 
 #include "augmented_attitude_mekf.hpp"
 #include "direction_correction.hpp"
+#include "reset_jacobian.hpp"
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -27,12 +28,6 @@ inline Q quat(const Eigen::Vector4d &v) { return Q(v[0], v[1], v[2], v[3]); }
 inline Eigen::Vector4d vec(Q q) {
   q.normalize();
   return {q.w(), q.x(), q.y(), q.z()};
-}
-
-inline Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d s;
-  s << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return s;
 }
 
 inline Q expmap(const Eigen::Vector3d &v) {
@@ -76,6 +71,13 @@ inline Eigen::Vector4d normalize_q(const Eigen::Vector4d &q) {
   return q / n;
 }
 
+/// kappa of an augmented filter: the given value, or 3 - n (sigma points at
+/// sqrt(3) standard deviations for every state dimension n) when none is given.
+inline double resolve_kappa(const std::optional<double> &kappa,
+                            Eigen::Index dim) {
+  return kappa.has_value() ? *kappa : 3.0 - static_cast<double>(dim);
+}
+
 inline void validate_aug_ukf_params(double alpha, double beta, double kappa,
                                     Eigen::Index dim) {
   if (!std::isfinite(alpha) || alpha <= 0.0) {
@@ -116,8 +118,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
   }
   const Eigen::MatrixXd p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    std::cerr << "WARNING: non-finite covariance in Cholesky; using diagonal fallback\n";
-    return 1.0e-7 * Eigen::MatrixXd::Identity(n, n);
+    throw std::invalid_argument("UKF covariance must be finite");
   }
   Eigen::VectorXd d = Eigen::VectorXd::Zero(n);
   bool has_positive = false;
@@ -325,7 +326,17 @@ inline void sigma_points_from_factor_augmented(
   const Eigen::Index n_total = s_mat.rows();
   const Eigen::Index n_aug = aug_state.size();
   double gamma = 0.0;
-  ukf_weights_dyn(alpha, beta, kappa, n_total, gamma, w_m, w_c);
+  // Rescale the entire set and its weights to preserve cross-covariances.
+  double widest = 0.0;
+  for (Eigen::Index i = 0; i < n_total; ++i) {
+    widest = std::max(widest, s_mat.col(i).head<3>().norm());
+  }
+  const double root = std::sqrt(static_cast<double>(n_total) + kappa);
+  const double spread = alpha * root * widest;
+  const double effective_alpha = std::isfinite(spread) && spread > kChartLimitAngle
+                                     ? kChartLimitAngle / (root * widest)
+                                     : alpha;
+  ukf_weights_dyn(effective_alpha, beta, kappa, n_total, gamma, w_m, w_c);
   const Eigen::Index count = 2 * n_total + 1;
   q_pts.resize(static_cast<std::size_t>(count));
   w_pts.resize(count, 3);
@@ -338,11 +349,7 @@ inline void sigma_points_from_factor_augmented(
   }
   for (Eigen::Index i = 0; i < n_total; ++i) {
     const Eigen::VectorXd offset = gamma * s_mat.col(i);
-    Eigen::Vector3d d_theta = offset.head<3>();
-    const double theta_norm = d_theta.norm();
-    if (theta_norm > kChartLimitAngle) {
-      d_theta *= (kChartLimitAngle / theta_norm);
-    }
+    const Eigen::Vector3d d_theta = offset.head<3>();
     const std::size_t idx_p = static_cast<std::size_t>(1 + i);
     const std::size_t idx_m = static_cast<std::size_t>(1 + n_total + i);
     // Copy only the attitude. Rate and bias offsets still carry information.

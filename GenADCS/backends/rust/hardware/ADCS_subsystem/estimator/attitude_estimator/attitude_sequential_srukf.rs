@@ -3,13 +3,15 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{chart_limited_alpha, circular_mean, second_order_noise};
+use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, second_order_noise};
+use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
     non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
+use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 
 pub const COVARIANCE_SIZE: usize = 6;
 const SIGMA_COUNT: usize = 2 * COVARIANCE_SIZE + 1;
@@ -180,6 +182,9 @@ fn cholesky_n<const N: usize>(a: [[f64; N]; N]) -> Result<[[f64; N]; N], &'stati
 }
 
 fn cholesky_psd_n<const N: usize>(p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'static str> {
+    if p.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("UKF covariance must be finite");
+    }
     if N == 1 {
         let mut out = [[0.0; N]; N];
         out[0][0] = if p[0][0] > 0.0 { p[0][0].sqrt() } else { 0.0 };
@@ -506,9 +511,6 @@ fn predict_sqrt(
         w_mean[1] += w_m[k] * w_pts[k][1];
         w_mean[2] += w_m[k] * w_pts[k][2];
     }
-    let q_mean = quaternion_mean(&q_prop, &w_m);
-    let deviations = state_deviations(&q_prop, &w_pts, q_mean, w_mean);
-
     let dt2 = dt * dt * 0.5;
     let dt3 = dt * dt * dt / 3.0;
     let mut noise = [[0.0; 6]; 6];
@@ -525,6 +527,23 @@ fn predict_sqrt(
             max_noise = max_noise.max(n_qq.abs()).max(n_qw.abs()).max(n_ww.abs());
         }
     }
+    square_root_prediction(&q_prop, &w_pts, w_mean, &w_m, &w_c, noise, max_noise, dt)
+}
+
+/// Mean and QR/cholupdate square root of propagated sigma points plus `noise`.
+#[allow(clippy::too_many_arguments)]
+fn square_root_prediction(
+    q_prop: &[[f64; 4]; SIGMA_COUNT],
+    w_prop: &[[f64; 3]; SIGMA_COUNT],
+    w_mean: [f64; 3],
+    w_m: &[f64; SIGMA_COUNT],
+    w_c: &[f64; SIGMA_COUNT],
+    noise: Mat6,
+    max_noise: f64,
+    dt: f64,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    let q_mean = quaternion_mean(q_prop, w_m);
+    let deviations = state_deviations(q_prop, w_prop, q_mean, w_mean);
 
     let has_noise = dt > 0.0 && max_noise > 0.0;
     let mut compound = [[0.0; 6]; 18];
@@ -554,6 +573,67 @@ fn predict_sqrt(
     Ok((q_mean, w_mean, s_pred))
 }
 
+/// Square-root prediction through the rigid-body process model.
+///
+/// The additive noise is the Van Loan `Qd` at the prior mean plus the held
+/// actuator-noise term, folded in through the same QR as the constant-rate
+/// noise.
+#[allow(clippy::too_many_arguments)]
+fn predict_sqrt_dynamics(
+    q: [f64; 4],
+    w: [f64; 3],
+    s_in: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    if dt < 0.0 {
+        return Err("dt must be nonnegative");
+    }
+    if dt == 0.0 {
+        return predict_sqrt(q, w, s_in, acceleration_psd, dt, alpha, beta, kappa);
+    }
+    let (q_pts, w_pts, w_m, w_c) = sigma_points_from_sqrt(q, w, s_in, alpha, beta, kappa)?;
+    let mut q_prop = [[0.0; 4]; SIGMA_COUNT];
+    let mut w_prop = [[0.0; 3]; SIGMA_COUNT];
+    let mut w_mean = [0.0; 3];
+    for k in 0..SIGMA_COUNT {
+        let (qk, wk) = process_model::propagate(q_pts[k], w_pts[k], model, inputs, dt);
+        q_prop[k] = qk;
+        w_prop[k] = wk;
+        for i in 0..3 {
+            w_mean[i] += w_m[k] * wk[i];
+        }
+    }
+    let (_, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    let max_noise = noise.iter().flatten().fold(0.0_f64, |a, x| a.max(x.abs()));
+    square_root_prediction(&q_prop, &w_prop, w_mean, &w_m, &w_c, noise, max_noise, dt)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn predict_sqrt_with(
+    q: [f64; 4],
+    w: [f64; 3],
+    s_in: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    process: Process,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    match process {
+        Some((model, inputs)) => predict_sqrt_dynamics(
+            q, w, s_in, acceleration_psd, dt, alpha, beta, kappa, model, inputs,
+        ),
+        None => predict_sqrt(q, w, s_in, acceleration_psd, dt, alpha, beta, kappa),
+    }
+}
+
 /// Propagate sigma points in square-root form and return covariance `P = S * S^T`.
 #[allow(clippy::too_many_arguments)]
 pub fn predict(
@@ -568,6 +648,27 @@ pub fn predict(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let s_in = cholesky_psd_n(p)?;
     let (q_mean, w_mean, s_pred) = predict_sqrt(q, w, s_in, acceleration_psd, dt, alpha, beta, kappa)?;
+    Ok((q_mean, w_mean, s_times_s_t(s_pred)))
+}
+
+/// Dynamics-model prediction in square-root form; returns `P = S * S^T`.
+#[allow(clippy::too_many_arguments)]
+pub fn predict_dynamics(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    let s_in = cholesky_psd_n(p)?;
+    let (q_mean, w_mean, s_pred) = predict_sqrt_dynamics(
+        q, w, s_in, acceleration_psd, dt, alpha, beta, kappa, model, inputs,
+    )?;
     Ok((q_mean, w_mean, s_times_s_t(s_pred)))
 }
 
@@ -674,10 +775,10 @@ fn correct_srukf_m<const M: usize>(
     }
 
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let mut a_post = [[0.0; 6]; 6];
@@ -713,6 +814,16 @@ fn correct_srukf_m<const M: usize>(
     })
 }
 
+/// Lower Cholesky factor of s_r s_r^T + extra.
+pub(crate) fn noise_sqrt_plus(s_r: [[f64; 2]; 2], extra: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    let r00 = s_r[0][0] * s_r[0][0] + s_r[0][1] * s_r[0][1] + extra[0][0];
+    let r10 = s_r[1][0] * s_r[0][0] + s_r[1][1] * s_r[0][1] + 0.5 * (extra[1][0] + extra[0][1]);
+    let r11 = s_r[1][0] * s_r[1][0] + s_r[1][1] * s_r[1][1] + extra[1][1];
+    let l00 = r00.max(0.0).sqrt();
+    let l10 = if l00 > 0.0 { r10 / l00 } else { 0.0 };
+    [[l00, 0.0], [l10, (r11 - l10 * l10).max(0.0).sqrt()]]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn correct_srukf(
     q: [f64; 4],
@@ -740,13 +851,7 @@ fn correct_srukf(
         2 => {
             let mut s_r = [[chol_i[0][0], chol_i[0][1]], [chol_i[1][0], chol_i[1][1]]];
             if let Some(extra) = extra_noise {
-                // Lower Cholesky factor of s_r s_r^T + extra.
-                let r00 = s_r[0][0] * s_r[0][0] + s_r[0][1] * s_r[0][1] + extra[0][0];
-                let r10 = s_r[1][0] * s_r[0][0] + s_r[1][1] * s_r[0][1] + 0.5 * (extra[1][0] + extra[0][1]);
-                let r11 = s_r[1][0] * s_r[1][0] + s_r[1][1] * s_r[1][1] + extra[1][1];
-                let l00 = r00.max(0.0).sqrt();
-                let l10 = if l00 > 0.0 { r10 / l00 } else { 0.0 };
-                s_r = [[l00, 0.0], [l10, (r11 - l10 * l10).max(0.0).sqrt()]];
+                s_r = noise_sqrt_plus(s_r, extra);
             }
             correct_srukf_m::<2>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
         }
@@ -825,10 +930,10 @@ fn correct_non_detection(
     }
     let delta = p_xz.map(|x| x * terms.shift);
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let scale = terms.spread.abs().sqrt();
@@ -872,10 +977,12 @@ fn step_impl(
     no_reading_update: bool,
     sun_lit: bool,
     mut diagnostics: Option<&mut [f64; 96]>,
+    process: Process,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let s_init = cholesky_psd_n(p_init)?;
-    let (mut q, mut w, mut s_mat) =
-        predict_sqrt(q_init, w_init, s_init, acceleration_psd, dt, alpha, beta, kappa)?;
+    let (mut q, mut w, mut s_mat) = predict_sqrt_with(
+        q_init, w_init, s_init, acceleration_psd, dt, alpha, beta, kappa, process,
+    )?;
 
     for i in 0..config.code.len() {
         let kind = config.code[i];
@@ -892,6 +999,9 @@ fn step_impl(
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
         };
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             if no_reading_update
                 && observed.iter().all(|x| x.is_nan())
@@ -1041,20 +1151,25 @@ fn step_impl(
             let mut residual = [0.0; 3];
             let mut extra_noise = None;
             if kind == 4 || kind == 5 {
-                let mut z_mean = [0.0; 3];
-                for a in 0..meas_width {
-                    let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-                    z_mean[a] = circular_mean(&angles, &w_m);
-                    for k in 0..SIGMA_COUNT {
-                        dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
-                    }
-                    residual[a] = wrap_angle(observed[a] - z_mean[a]);
-                }
-                if fine_sensor_underweighting {
-                    extra_noise = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])?;
-                    if extra_noise.is_none() {
+                let mut extra = if fine_sensor_underweighting {
+                    let Some(noise) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {
                         continue;
+                    };
+                    noise
+                } else {
+                    [[0.0; 2]; 2]
+                };
+                for a in 0..meas_width {
+                    let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
+                    for k in 0..SIGMA_COUNT {
+                        dz_pts[k][a] = angles[k];
                     }
+                    residual[a] = wrap_angle(observed[a] - mean);
+                    extra[a][a] += variance;
+                }
+                if extra[0][0] > 0.0 || extra[1][1] > 0.0 {
+                    extra_noise = Some(extra);
                 }
             } else {
                 let mut z_mean = [0.0; 3];
@@ -1199,6 +1314,7 @@ pub fn step_with_underweighting(
         false,
         false,
         None,
+        None,
     )
 }
 
@@ -1234,6 +1350,7 @@ pub fn step_no_reading(
         false,
         true,
         sun_lit,
+        None,
         None,
     )
 }
@@ -1272,6 +1389,7 @@ pub fn step_with_switches(
         no_reading_update,
         sun_lit,
         None,
+        None,
     )
 }
 
@@ -1300,6 +1418,21 @@ pub fn step_diagnostics_sun(
     nees: bool,
     sun_lit: bool,
 ) -> Result<[f64; 96], &'static str> {
+    step_diagnostics_process(state, dt, readings, config, truth, nees, sun_lit, None)
+}
+
+/// [`step_diagnostics_sun`] with an optional dynamics process model.
+#[allow(clippy::too_many_arguments)]
+pub fn step_diagnostics_process(
+    state: &mut AttitudeSequentialSRUKF,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    sun_lit: bool,
+    process: Process,
+) -> Result<[f64; 96], &'static str> {
     let mut out = [f64::NAN; 96];
     let (q, w, p) = step_impl(
         state.base.quaternion,
@@ -1316,6 +1449,7 @@ pub fn step_diagnostics_sun(
         state.fine_sensor_no_reading_update,
         sun_lit,
         Some(&mut out),
+        process,
     )?;
 
     out[..4].copy_from_slice(&q);
@@ -1457,10 +1591,6 @@ fn dcm(q: [f64; 4]) -> Mat3 {
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
 fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {

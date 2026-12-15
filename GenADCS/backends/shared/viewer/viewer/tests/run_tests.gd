@@ -3,7 +3,7 @@ extends SceneTree
 ##
 ##   godot --headless --path viewer --script res://tests/run_tests.gd -- [--fixture DIR]
 ##
-## --fixture: an adcs-vizlog written by testing/test_viz/test_viewer_godot.py
+## --fixture: an adcs-vizlog written by GenADCS/tests/backends/shared/viewer/test_viewer_godot.py
 ## (a 7000 km circular orbit with known values). Prints "ALL PASSED" and exits 0
 ## on success.
 
@@ -265,7 +265,7 @@ func test_protocol_frames() -> void:
 	buf.append_array(_frame(Protocol.Msg.END, JSON.stringify({}).to_utf8_buffer(), 3))
 	# Deliver everything in one read, half of the last frame first (partial frame handling).
 	c._buf = buf.slice(0, buf.size() - 3)
-	var msgs := c.poll_messages()
+	var msgs := c._parse_buffer()
 	expect(msgs.size() == 3, "partial final frame waits (got %d)" % msgs.size())
 	expect(c.names == PackedStringArray(["t_s", "r"]), "HELLO sets the channel layout")
 	var decoded: Array = c.decode_row(msgs[1][2])
@@ -273,7 +273,7 @@ func test_protocol_frames() -> void:
 	expect(c.assets.has("a.glb") and (c.assets["a.glb"]["data"] as PackedByteArray) == PackedByteArray([1, 2, 3]),
 		"ASSET stored")
 	c._buf.append_array(buf.slice(buf.size() - 3))
-	c.poll_messages()
+	c._parse_buffer()
 	expect(c.session_ended, "END {} ends the session")
 
 
@@ -327,7 +327,7 @@ func test_tracks() -> void:
 		expect(strip.size() == tr.SUBSEGS + 1, "%s track: strip has SUBSEGS+1 vertices" % kind)
 		var xf: Transform3D = tr.mesh_node.transform
 		var anchor_v := Vector3(tr._anchor[0], tr._anchor[1], tr._anchor[2]) if kind == "ground" else Vector3.ZERO
-		for seg in tr.multimesh.instance_count:
+		for seg: int in tr.multimesh.instance_count:
 			var sx := (seg & 1023) * 4
 			var sy := seg >> 10
 			var d0: Color = tr.seg_image.get_pixel(sx, sy)
@@ -562,3 +562,11 @@ func test_file_source(path: String) -> void:
 		near(D.norm(f["r_sc"]), 7.0e6, 0.05, "Hermite radius at t=%s" % ts)
 	var q: PackedFloat64Array = fs.store.sample(60.0)["q_itrs_gcrs"]
 	near(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3], 1.0, 1e-12, "unit Earth orientation")
+
+	# The exported attitude rotates body +X into GCRS +Y. A missing conjugation
+	# in the exporter would point it at -Y instead.
+	var frame := fs.store.sample(60.0)
+	var body_x := D.mat_vec(D.rot_mat(frame["q_gcrs_body"]), D.v3(1, 0, 0))
+	near(body_x[0], 0.0, 1e-12, "body X has no inertial X component")
+	near(body_x[1], 1.0, 1e-12, "body X points along inertial +Y")
+	near(body_x[2], 0.0, 1e-12, "body X has no inertial Z component")

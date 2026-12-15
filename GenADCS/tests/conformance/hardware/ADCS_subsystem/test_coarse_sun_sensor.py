@@ -154,6 +154,34 @@ def test_simulate_readings_follow_the_sun_direction(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_simulate_dark_face_has_a_reading(backend: str) -> None:
+    # At this epoch the Sun is below body +Z. Its direct signal clips to
+    # zero, but the electronics still contribute bias and noise in sunlight.
+    sensors = [
+        PythonCoarseSunSensor(
+            np.zeros(3), IDENTITY, IDENTITY, face, 1.0, 1.5, 1e-16, 0.125, np.pi / 2.0
+        )
+        for face in (FACES[2], -FACES[2])
+    ]
+    sensors[1].enabled = False
+    fmt = GenADCS.ResultsFormat(
+        eclipse_state=True,
+        relative_sun_vector=True,
+        coarse_sun_sensor_clean=True,
+        coarse_sun_sensor_reading=True,
+    )
+    fields = _simulate(backend, RADIUS * SUN_DIRECTION_APPROX, sensors, IDENTITY, fmt)
+    assert np.all(np.asarray(fields["eclipse_state"]) > 0.0)
+    assert np.all(np.asarray(fields["relative_sun_vector"])[:, 2] < 0.0)
+    clean = np.asarray(fields["coarse_sun_sensor_clean"])
+    reading = np.asarray(fields["coarse_sun_sensor_reading"])
+    np.testing.assert_array_equal(clean[:, 0], 0.0)
+    np.testing.assert_allclose(reading[:, 0], 0.125, rtol=0.0, atol=1e-7)
+    assert np.isnan(clean[:, 1]).all()
+    assert np.isnan(reading[:, 1]).all()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_simulate_readings_are_missing_in_eclipse(backend: str) -> None:
     fields = _simulate_css(backend, -RADIUS * SUN_DIRECTION_APPROX)
     assert np.all(np.asarray(fields["eclipse_state"]) == 0.0)

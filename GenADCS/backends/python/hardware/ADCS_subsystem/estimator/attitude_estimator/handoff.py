@@ -539,10 +539,17 @@ def import_estimate(
         np.ascontiguousarray(estimate.covariance),
     )
     result = copy.copy(estimator)
+    options = {
+        name: getattr(estimator, name)
+        for name in ("propagation", "inertia", "disturbance_torques", "control_noise")
+    }
     # Re-run the shared validation on the new initial state.
     AttitudeEstimator.__init__(
         result, q, w, p, estimator.acceleration_psd, record=tuple(estimator.record)
     )
+    # The copy keeps the process model options of the source.
+    for name, value in options.items():
+        setattr(result, name, value)
     if hasattr(estimator, "build_augmented_config"):
         n_bias = int(aug_meta[0])
         if n_bias > 0:

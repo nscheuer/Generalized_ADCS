@@ -332,7 +332,11 @@ def test_gyro_estimate_drives_the_next_wheel_impulse(backend, kind):
                 np.zeros(3), IDENTITY, IDENTITY, 10.0, noise * np.eye(3), np.zeros(3)
             )
         ],
-        estimator=AttitudeMEKF(IDENTITY, prior * z, np.eye(6) * variance, 0.0),
+        # Constant-rate prediction: the closed form below holds the rate fixed
+        # between readings, whereas the dynamics model would follow the wheel.
+        estimator=AttitudeMEKF(
+            IDENTITY, prior * z, np.eye(6) * variance, 0.0, propagation="constant_rate"
+        ),
         state_machine=ADCSStateMachine(initial="track", modes=[mode]),
     )
     sat = Satellite(SatelliteGeometry(4.0, np.diag([0.08, 0.09, j])), adcs=adcs)

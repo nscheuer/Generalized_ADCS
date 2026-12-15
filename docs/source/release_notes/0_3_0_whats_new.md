@@ -7,7 +7,7 @@ GenADCS 3.0 is version 0.3.0 of the package. It is a rewrite of the 0.2.x `ADCS`
 - **One configuration, three backends.** `simulate(satellite, environment, dynamics, state, solver, backend="Python" | "C" | "Rust")` runs the same configuration on each backend. See {doc}`Learning GenADCS <../learning_genadcs/index>`.
 - **Mission logic.** OBC and ADCS state machines with transition conditions (conditions on the estimate, the covariance, eclipse, Sun angle, timers and hold-for-duration) and FDIR monitors (#312, #328, #369). A mode can switch the estimator, and the estimate and covariance carry across the switch (#371).
 - **Attitude determination.** QUEST and TRIAD as per-mode start-up estimators (#311, #344) and recursive QUEST, `AttitudeREQUEST` (#368).
-- **Monte Carlo.** `simulate_mc` and `MonteCarloConfig` (#313).
+- **Monte Carlo.** `simulate_mc` and `MonteCarloConfig` (#313). Concurrent runs now keep their own inputs and recording intervals (#406).
 - **Your own controller.** `CustomController` takes a Numba function or, with `CustomController.from_python`, an ordinary Python callable on the Python backend (#314). See [custom controllers](../backends/hardware/controllers/custom.md).
 - **Your own estimator.** Attach a [custom attitude estimator](../backends/hardware/custom_estimator.md) to the ADCS subsystem on the Python backend (#429). Use `CustomEstimator.from_python` to call ordinary Python at each sensor tick while the simulation loop stays compiled. Use `CustomEstimator` directly for a Numba kernel.
 - **Environment.** IGRF-14, WMM2025 (#288) and CHAOS-8.7 magnetic fields, NRLMSISE-00 driven by recorded space-weather indices (#333), the tabulated SMAD atmosphere (#332) and DE421.
@@ -51,6 +51,8 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 | Lunar GM in `LunisolarForceModel` | 4.902800076e12 m³/s², the DE421 value (4.9048695e12 before) | #362 |
 | TDB - TT series | 0.001657 sin g + 0.000014 sin 2g seconds; the second coefficient was 0.000022 | #360 |
 
+The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (#419). The circular orbit factory uses the simulation's Earth GM by default (#420). The benchmark checks GM and the product $J_2 R^2$ before timing (#421). Archived runs used an earlier reference field.
+
 ### Dynamics and actuators (3.0 series)
 
 - **Reaction-wheel saturation.** The momentum of a saturated wheel is conserved in the split RK4 solver and at the end-of-step wheel clip. An initial wheel momentum above its limit becomes body rate instead of being dropped (#273). `CoupledDOP853Propagator` treats saturation as an event (#286).
@@ -61,27 +63,30 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 - **Forward-motion compensation.** `CoordinateFMCGoal` is real forward-motion compensation. It was a fixed tilt of arccos(1/`fmc_level`). `fmc_level` is any finite number of at least 1 (#359).
 - **Drag.** `dynamics.forces` takes at most one drag force model and `dynamics.torques` at most one drag torque model. A second one raises `ValueError`; an earlier 3.0 build ignored it (#331). A Sentman force and torque pair share their parameters.
 - **SGP4.** SGP4 and SDP4 run on all three backends on the split solver. Orbit forces raise `ValueError` with it instead of being ignored, and an SGP4 error code (for example a decayed satellite) raises instead of returning NaN, which differs from 0.2.2 (#334).
-- **Desaturation targets.** A target above a wheel's `max_momentum` raises `ValueError` at setup. 0.2.2 projected it with a warning (#343).
+- **Desaturation targets.** 3.0 checks each wheel's target at setup and raises `ValueError` if its absolute value exceeds `max_momentum` (#343). In 0.2.2, `MTQ_w_RW` already rejected a positive target component above the corresponding wheel limit. The `MTQ_w_RW_LP` warning concerned direction. If a body-frame target lay outside the span of the wheel axes, the controller projected it onto that span.
 
 ### Estimation (3.0 series)
 
+- **Attitude prediction.** The five non-augmented attitude filters now use rigid-body dynamics between measurements by default (#425). Set `propagation="constant_rate"` on the estimator to keep the earlier 3.0 prediction model. See [Attitude estimation](../backends/hardware/estimator.md).
 - **UKF tuning.** The augmented UKF and SRUKF now interpret `kappa=None` as `3 - n`, where `n` is the error-state dimension (#483). The six-state sequential, square-root and batched filters still default to zero.
 - **UKF covariance reset.** After an attitude correction, the unscented filters use the exact SO(3) left Jacobian to transform the covariance, including cross-covariances with rate and any additional states (#482). A later correction can therefore give a different estimate, even at the same tick.
 - **Star tracker dropouts.** The recursive attitude filters skip a tracker quaternion of four zeros and still use other readings at that tick (#515). A zero scalar component alone can represent a valid half turn.
 - **Earth rotation.** C++ rounds the linear term in GMST82 before adding the offset, matching Python and Rust on platforms that fuse a multiply and an addition (#536).
+- **Singular measurements.** The filters scale the innovation covariance to unit diagonal before testing the Cholesky pivots. A sequential filter skips a singular reading and warns. The batched UKF drops the failing sensor block and retains the usable blocks (#415).
+- **Magnetometer bias.** For an unsaturated magnetometer with a fixed bias and a nonzero predicted field, the EKF and MEKF condition the two direction components on the radial reading. When the augmented MEKF estimates that bias it uses all three components. UKFs predict all three at each sigma point (#415). See [Attitude estimator](../backends/hardware/estimator.md).
 - **UKF sigma points.** The sequential UKF, SRUKF and batched UKF shrink the sigma-point spread when the attitude sigma exceeds 58.6 degrees instead of clipping the attitude part of long sigma columns (#284). The Rust UKFs solve for the gain instead of inverting the innovation covariance (#285).
 - **Sensor order.** The Python MEKF and EKF apply sensor updates in the order of the sensor list (#308).
 - **Fine Sun and Earth sensors.** Readings that are expected but missing are recorded (#304), and the filters can apply a no-reading update (#307) and a second-order underweighting (#306). Clipped coarse Sun sensor readings are treated as censored (#305). For fine sensors, the UKFs use the actual reading to decide visibility and take the circular mean of the predicted angles (#458). A sigma point outside the field of view no longer vetoes a valid reading.
 
 ### Mission logic (3.0 series)
 
-- **t = 0.** The OBC state machine steps first at t = 0, then the ADCS state machine, then the masks and the controller, on every backend and solver (#328). The Python separate solver runs the controller at step 0 (#269).
 - **Device masks.** A key in an ADCS mode, OBC mode or telecommand now selects the same devices on each backend (#466). Later keys override earlier ones. A key that selects no device raises `ValueError` unless it is a whole-inventory wildcard.
+- **t = 0.** The OBC state machine steps first at t = 0, then the ADCS state machine, then the masks and the controller, on every backend and solver (#328). The Python separate solver runs the controller at step 0 (#269). An OBC event can change the ADCS mode and the sensors sampled on that same tick. If both machines switch a device, the entering ADCS mode applies its mask last (#426).
 - **Timers.** A timed transition has its own clock, and a hold timer restarts when the state changes unless it is active in both states (#369, #328).
 
 ### Plots and viewer (3.0 series)
 
-Body-frame error plots, the vector option, eigenvalue plots and the Close All window were fixed (#347). Viewer frames, UTC timestamps, vizlog channels and timeline boresights were fixed (#348).
+Body-frame error plots, the vector option, eigenvalue plots and the Close All window were fixed (#347). Viewer frames, UTC timestamps, vizlog channels and timeline boresights were fixed (#348). Viewer exports preserve the recorded eclipse fraction when available (#422).
 
 ## Not in 3.0
 

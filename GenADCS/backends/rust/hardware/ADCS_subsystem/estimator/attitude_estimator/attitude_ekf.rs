@@ -1,8 +1,9 @@
 //! Seven-state quaternion EKF prediction and measurement corrections.
 
 use super::attitude_mekf::SensorConfig;
-use super::base::{is_psd, Mat3, DIAGNOSTIC_FIELDS};
+use super::base::{is_psd, Mat3, Mat6, DIAGNOSTIC_FIELDS};
 use super::direction_correction::{correct_direction, inverse_submatrix};
+use super::process_model::{self, ProcessInputs, ProcessModel, PropagationOptions};
 
 pub type Mat7 = [[f64; 7]; 7];
 
@@ -13,6 +14,8 @@ pub struct AttitudeEKF {
     pub covariance: Mat7,
     pub acceleration_psd: Mat3,
     pub record: Vec<String>,
+    /// Mean propagation (default: rigid-body dynamics).
+    pub options: PropagationOptions,
 }
 
 impl AttitudeEKF {
@@ -51,7 +54,14 @@ impl AttitudeEKF {
             covariance,
             acceleration_psd,
             record,
+            options: PropagationOptions::default(),
         })
+    }
+
+    /// Set the propagation options.
+    pub fn with_options(mut self, options: PropagationOptions) -> Self {
+        self.options = options;
+        self
     }
 
     pub fn prepare(&self) -> ([f64; 4], [f64; 3], Mat7, Mat3) {
@@ -74,11 +84,84 @@ pub fn predict(
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
+    let mut q6 = [[0.0; 6]; 6];
+    let dt2 = dt * dt;
+    let dt3 = dt2 * dt;
+    for i in 0..3 {
+        for j in 0..3 {
+            q6[i][j] = acceleration_psd[i][j] * (dt3 / 3.0);
+            q6[i][j + 3] = -acceleration_psd[i][j] * (dt2 / 2.0);
+            q6[i + 3][j] = q6[i][j + 3];
+            q6[i + 3][j + 3] = acceleration_psd[i][j] * dt;
+        }
+    }
+    predict_general(q, w, p, |x| transition(x, dt), q6)
+}
+
+/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+///
+/// The transition is the central difference of the RK4 step in the full
+/// seven-state, as in [`predict`]; the noise is the Van Loan error-state `Qd`
+/// plus the held actuator-noise term, lifted to the quaternion tangent space.
+pub fn predict_dynamics(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat7,
+    acceleration_psd: Mat3,
+    dt: f64,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<([f64; 4], [f64; 3], Mat7), &'static str> {
+    if !dt.is_finite() || dt < 0.0 {
+        return Err("dt must be finite and nonnegative");
+    }
+    let (_, q6) =
+        process_model::discrete_noise(normalize(q), w, acceleration_psd, model, inputs, dt)?;
+    // Fixed substep count so the central differences see one smooth map.
+    let steps = process_model::substeps(w, dt);
+    let step = |x: [f64; 7]| -> [f64; 7] {
+        let (qn, wn) = process_model::propagate_steps(
+            normalize([x[0], x[1], x[2], x[3]]),
+            [x[4], x[5], x[6]],
+            model,
+            inputs,
+            dt,
+            steps,
+        );
+        [qn[0], qn[1], qn[2], qn[3], wn[0], wn[1], wn[2]]
+    };
+    predict_general(q, w, p, step, q6)
+}
+
+/// Dynamics prediction when a process model is given, constant rate otherwise.
+pub fn predict_with(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat7,
+    acceleration_psd: Mat3,
+    dt: f64,
+    process: process_model::Process,
+) -> Result<([f64; 4], [f64; 3], Mat7), &'static str> {
+    match process {
+        Some((model, inputs)) => predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs),
+        None => predict(q, w, p, acceleration_psd, dt),
+    }
+}
+
+/// Shared seven-state prediction: central-difference transition of `step`
+/// and the lifted error-state noise `q6`.
+fn predict_general(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat7,
+    step: impl Fn([f64; 7]) -> [f64; 7],
+    q6: Mat6,
+) -> Result<([f64; 4], [f64; 3], Mat7), &'static str> {
     let mut x = [0.0; 7];
     x[..4].copy_from_slice(&q);
     x[4..].copy_from_slice(&w);
 
-    let mut xp = transition(x, dt);
+    let mut xp = step(x);
     if dot4([xp[0], xp[1], xp[2], xp[3]], q) < 0.0 {
         for i in 0..4 {
             xp[i] = -xp[i];
@@ -94,8 +177,8 @@ pub fn predict(
         let mut minus = x;
         plus[col] += eps;
         minus[col] -= eps;
-        let mut yp = transition(plus, dt);
-        let mut ym = transition(minus, dt);
+        let mut yp = step(plus);
+        let mut ym = step(minus);
         if dot4([yp[0], yp[1], yp[2], yp[3]], q_next) < 0.0 {
             for i in 0..4 {
                 yp[i] = -yp[i];
@@ -108,18 +191,6 @@ pub fn predict(
         }
         for row in 0..7 {
             f[row][col] = (yp[row] - ym[row]) / (2.0 * eps);
-        }
-    }
-
-    let mut q6 = [[0.0; 6]; 6];
-    let dt2 = dt * dt;
-    let dt3 = dt2 * dt;
-    for i in 0..3 {
-        for j in 0..3 {
-            q6[i][j] = acceleration_psd[i][j] * (dt3 / 3.0);
-            q6[i][j + 3] = -acceleration_psd[i][j] * (dt2 / 2.0);
-            q6[i + 3][j] = q6[i][j + 3];
-            q6[i + 3][j + 3] = acceleration_psd[i][j] * dt;
         }
     }
 
@@ -320,7 +391,22 @@ pub fn step(
     readings: &[f64],
     config: &SensorConfig,
 ) -> Result<([f64; 4], [f64; 3], Mat7), &'static str> {
-    let (mut q, mut w, mut p) = predict(q, w, p, acceleration_psd, dt)?;
+    step_process(q, w, p, acceleration_psd, dt, readings, config, None)
+}
+
+/// [`step`] with an optional dynamics process model for the prediction.
+#[allow(clippy::too_many_arguments)]
+pub fn step_process(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat7,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    process: process_model::Process,
+) -> Result<([f64; 4], [f64; 3], Mat7), &'static str> {
+    let (mut q, mut w, mut p) = predict_with(q, w, p, acceleration_psd, dt, process)?;
     for i in 0..config.code.len() {
         let kind = config.code[i];
         if !config.enabled[i] || !(0..=5).contains(&kind) {
@@ -336,6 +422,9 @@ pub fn step(
         let Some(value) = readings.get(offset..offset + width) else {
             return Err("sensor reading offset is out of range");
         };
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -411,12 +500,26 @@ pub fn step_diagnostics(
     truth: &[f64],
     nees: bool,
 ) -> Result<[f64; 109], &'static str> {
-    let (mut q, mut w, mut p) = predict(
+    step_diagnostics_process(state, dt, readings, config, truth, nees, None)
+}
+
+/// [`step_diagnostics`] with an optional dynamics process model.
+pub fn step_diagnostics_process(
+    state: &mut AttitudeEKF,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    process: process_model::Process,
+) -> Result<[f64; 109], &'static str> {
+    let (mut q, mut w, mut p) = predict_with(
         state.quaternion,
         state.rate,
         state.covariance,
         state.acceleration_psd,
         dt,
+        process,
     )?;
     let mut out = [f64::NAN; 109];
     for i in 0..config.code.len() {
@@ -434,6 +537,9 @@ pub fn step_diagnostics(
         let value = readings
             .get(offset..offset + width)
             .ok_or("invalid sensor offset")?;
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }

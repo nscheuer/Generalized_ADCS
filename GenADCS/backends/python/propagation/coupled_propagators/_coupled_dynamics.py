@@ -253,12 +253,12 @@ def _environment_conditions(
         relative_velocity = velocity - co_rotating_atmosphere_velocity(
             position, epoch_jd
         )
-    if p.srp_force or p.srp_torque or p.third_body:
+    if need_illumination or need_moon:
         tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
         sun = 1000.0 * ephemeris_position(
             BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
         )
-        if p.third_body:
+        if need_moon:
             moon = 1000.0 * ephemeris_position(
                 BODY_MOON,
                 tdb_jd,
@@ -266,9 +266,9 @@ def _environment_conditions(
                 p.ephemeris_times,
                 p.ephemeris_data,
             )
-        if p.srp_force or p.srp_torque:
+        if need_illumination:
             illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
-    if p.residual_dipole or p.dipole_commands.size > 0:
+    if need_field:
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
@@ -277,7 +277,7 @@ def _environment_conditions(
             field = wmm_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        else:
+        elif p.magnetic_kind == 2:
             field = chaos8_field_inertial_tesla(
                 position,
                 epoch_jd,
@@ -288,6 +288,8 @@ def _environment_conditions(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
+        else:
+            raise ValueError("magnetic torque requires environment.magnetic_field")
     return density, relative_velocity, sun, moon, illumination, field
 
 
@@ -594,6 +596,9 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
     force_models = dynamics.forces
     torque_models = dynamics.torques
     all_models = force_models + torque_models

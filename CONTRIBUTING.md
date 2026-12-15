@@ -30,7 +30,7 @@ If you are new to the project, these are good first contributions:
 - Review and improve documentation for clarity, setup, and examples
 - Triage open issues (reproduce, label, and suggest scope)
 - Review open pull requests for test coverage and code clarity
-- Run and improve existing example scenarios in [examples](https://github.com/nscheuer/Generalized_ADCS/tree/main/examples)
+- Run and improve existing example scenarios in [examples](GenADCS/examples/)
 
 ## Development Setup
 
