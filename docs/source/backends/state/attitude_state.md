@@ -1,6 +1,6 @@
 # Attitude State
 
-`AttitudeState` represents the rotational state of the spacecraft using a Hamilton unit quaternion and body-frame angular velocity:
+`AttitudeState` stores a scalar-first Hamilton unit quaternion and the body angular velocity in rad/s. The quaternion maps inertial coordinates into body coordinates.
 
 $$\mathbf{q} = \begin{bmatrix} q_w & q_x & q_y & q_z \end{bmatrix}^T, \quad \|\mathbf{q}\|_2 = 1$$
 
