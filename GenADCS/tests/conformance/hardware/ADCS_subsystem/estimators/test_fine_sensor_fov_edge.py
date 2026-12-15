@@ -287,19 +287,15 @@ def _make_step(adcs_api: Any, filter_name: str, noiseless_fine: bool = False) ->
     """``step(q, w, p, dt, readings) -> (q, w, p)`` for one filter on one backend."""
     name = _backend_name(adcs_api)
     config_sensors, step_sensors, kwargs = _sensors(adcs_api, noiseless_fine)
-    if filter_name == "batched_ukf":
+    if filter_name in ("batched_ukf", "ukf", "srukf"):
         if name == "python":
+            module_name = "batched_ukf" if filter_name == "batched_ukf" else f"sequential_{filter_name}"
             kernel = import_module(
-                "GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_batched_ukf"
+                f"GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_{module_name}"
             ).step
-        elif name == "cpp":
-            kernel = import_module(
-                "GenADCS.backends.cpp.hardware.ADCS_subsystem.estimator.attitude_estimator._attitude_estimator"
-            ).batched_ukf_step
         else:
-            kernel = import_module(
-                "GenADCS.backends.rust.hardware.ADCS_subsystem.estimator.attitude_estimator"
-            ).batched_ukf_step
+            module = import_module(f"{adcs_api.__name__}.estimator.attitude_estimator")
+            kernel = getattr(module, f"{filter_name}_step")
 
         def step(q: Any, w: Any, p: Any, dt: float, readings: Any) -> Any:
             return kernel(q, w, p, PSD, dt, readings, step_sensors, **kwargs, **REFERENCE_TUNING)
@@ -541,8 +537,34 @@ def test_zero_time_batched_prediction_preserves_a_known_attitude(adcs_api: Any) 
         np.testing.assert_array_equal(p1, p0)
 
 
-@pytest.mark.parametrize("filter_name", FILTERS)
-def test_skipped_fine_sensor_is_reported(adcs_api: Any, filter_name: str, capfd: Any) -> None:
+def test_zero_time_sequential_step_rejects_nonfinite_covariance(adcs_api: Any) -> None:
+    """Skipping propagation must still validate the prior when all sensors are absent."""
+    step = _make_step(adcs_api, "ukf")
+    p0 = np.eye(6)
+    p0[1, 0] = p0[0, 1] = np.nan
+    with pytest.raises(ValueError, match="covariance must be finite"):
+        step(PRIOR_Q, PRIOR_RATE, p0, 0.0, np.full_like(READINGS, np.nan))
+
+
+# At this nearby unit quaternion a circular mean of identical angles can
+# differ by one rounding step. The innovation must still be singular.
+ROUNDOFF_Q = np.array([0.9159709167621041, 0.22585898054452858, -0.29036722251219554, 0.16022445707172883])
+
+
+@pytest.mark.parametrize("filter_name", (*FILTERS, "ukf", "srukf"))
+@pytest.mark.parametrize(
+    "prior",
+    [
+        PRIOR_Q,
+        ROUNDOFF_Q,
+        np.array([-0.5231262652061762, 0.4446644088808595, 0.6269200440601327, 0.3682169638700999]),
+        np.array([0.7239520361425937, 0.2905813539820898, -0.6250977100620507, -0.026622902886582086]),
+    ],
+    ids=["original", "roundoff", "zero-time", "cross-covariance"],
+)
+def test_skipped_fine_sensor_is_reported(
+    adcs_api: Any, filter_name: str, capfd: Any, prior: np.ndarray,
+) -> None:
     """A fine sensor with a valid reading that cannot be used is skipped with a warning.
 
     With no attitude uncertainty and noiseless fine sensors the innovation
@@ -553,16 +575,41 @@ def test_skipped_fine_sensor_is_reported(adcs_api: Any, filter_name: str, capfd:
     step = _make_step(adcs_api, filter_name, noiseless_fine=True)
     p0 = np.diag([0.0, 0.0, 0.0, 1e-4, 1e-4, 1e-4])
     capfd.readouterr()
-    q1, w1, p1 = step(PRIOR_Q, PRIOR_RATE, p0, 0.0, READINGS)
+    q1, w1, p1 = step(prior, PRIOR_RATE, p0, 0.0, READINGS)
     captured = capfd.readouterr()
     text = captured.out + captured.err
     assert text.count("update skipped (innovation covariance is singular)") == 2, text
-    _same_rotation(np.asarray(q1), PRIOR_Q, 1e-12)
+    _same_rotation(np.asarray(q1), prior, 1e-12)
     np.testing.assert_allclose(np.asarray(p1)[:3, :3], 0.0, atol=1e-18)
     # Closed form for the gyroscope alone: gain P / (P + R) on each axis.
     gain = 1e-4 / (1e-4 + 1e-8)
     np.testing.assert_allclose(w1, PRIOR_RATE + gain * (READINGS[:3] - PRIOR_RATE), atol=1e-12)
 
+
+
+@pytest.mark.parametrize("filter_name", ("augmented_ukf", "augmented_srukf"))
+def test_known_attitude_still_allows_a_fine_sensor_bias_update(adcs_api: Any, filter_name: str) -> None:
+    """A known attitude leaves a linear two-channel measurement of sensor bias."""
+    config, sensors, kwargs = _sensors(adcs_api)
+    config[1].estimate_bias = True
+    cls = adcs_api.AugmentedAttitudeUKF if filter_name == "augmented_ukf" else adcs_api.AugmentedAttitudeSRUKF
+    step = getattr(import_module(f"{adcs_api.__name__}.estimator.attitude_estimator"), f"step_{filter_name}")
+    variance = 1e-4
+    p = np.diag([0.0] * 6 + [variance] * 2)
+    estimator = cls(PRIOR_Q, PRIOR_RATE, p, 1e-8, sensor_bias_psd=0.0)
+    bias, psd, meta, bias_map, inertia = estimator.build_augmented_config(sensors=config)
+    readings = np.full_like(READINGS, np.nan)
+    readings[3:5] = READINGS[3:5]
+    q, w, fitted, posterior = step(
+        PRIOR_Q, PRIOR_RATE, bias, p, PSD, psd, meta, bias_map, inertia,
+        np.zeros(3), np.zeros(3), 0.0, readings, sensors, **kwargs,
+    )
+    innovation = _wrap(readings[3:5] - _angles(PRIOR_Q, IDENTITY, SUN) - bias)
+    gain = variance / (variance + FSS_NOISE[0, 0])
+    _same_rotation(np.asarray(q), PRIOR_Q, 1e-12)
+    np.testing.assert_allclose(w, PRIOR_RATE, atol=1e-14, rtol=0)
+    np.testing.assert_allclose(fitted, bias + gain * innovation, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(np.asarray(posterior)[6:, 6:], gain * FSS_NOISE, atol=1e-14, rtol=0)
 
 
 @pytest.mark.parametrize("filter_name", FILTERS)

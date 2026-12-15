@@ -53,7 +53,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from importlib import import_module
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 import pytest
@@ -159,7 +159,7 @@ def _rotation_mean(qs: list[np.ndarray], weights: np.ndarray) -> np.ndarray:
 
 
 def _sigma_points(q: np.ndarray, w: np.ndarray, p: np.ndarray):
-    # alpha = 1, beta = 2, kappa = 0: lambda = 0.
+    # alpha = 1, beta = 2, kappa = 0 (the GenADCS defaults): lambda = 0.
     n = 6
     w_m = np.full(2 * n + 1, 0.5 / n)
     w_m[0] = 0.0
@@ -330,11 +330,7 @@ def _package_step(backend: str, kind: str, with_gyro: bool, underweighting: bool
 
     ``underweighting`` is passed as ``fine_sensor_underweighting`` when it is on.
     """
-    # The numpy reference uses alpha = 1, beta = 2, kappa = 0, so the filters are run
-    # with that tuning (the default of the six-state filters; the augmented ones use 3 - n).
-    extra: dict[str, Any] = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
-    if underweighting:
-        extra["fine_sensor_underweighting"] = True
+    extra = {"fine_sensor_underweighting": True} if underweighting else {}
     base = f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator.attitude_estimator"
     fov = np.array([FOV, FOV])
     sensors: list[Sensor] = [
@@ -638,6 +634,11 @@ def test_run_that_starts_160_deg_off_acquires_quickly_with_underweighting(
     plain = _package_step(backend, kind, with_gyro=True)
     history, _ = _run(plain, scenario, 150)
     assert _first_tick_below(history, 0, 1.0) <= 130
+    # Bound the transient as well as eventual recovery. Faster acquisition
+    # or a less overconfident update should still pass.
+    assert history[29, 0] < 41.0
+    assert 0.0 <= history[29, 1] < 6.5e6
+    assert np.max(history[129:, 0]) < 1.0
     assert history[-1, 0] < 0.5
 
 

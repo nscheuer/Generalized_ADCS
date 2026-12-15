@@ -200,7 +200,7 @@ def _correct_srukf_augmented(
             s_z[:, i] = -s_z[:, i]
 
     sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
-    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
+    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
 
     p_xz = (dx_pts.T * w_c) @ dz_pts
     if sqrt_factor_singular(s_z):

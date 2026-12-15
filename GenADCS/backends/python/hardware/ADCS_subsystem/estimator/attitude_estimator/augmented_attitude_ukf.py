@@ -23,6 +23,8 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
     _chart_limited_alpha,
+    _identical_attitudes,
+    _sigma_attitudes,
     _cholesky_psd,
     _circular_mean,
     _sensor_noise_matrix,
@@ -433,10 +435,8 @@ def _sigma_points_from_factor_augmented(
     for i in range(n_total):
         offset = gamma * s_mat[:, i]
         d_theta = offset[:3]
-        dq = rotation_vector_to_quaternion(d_theta)
-        q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
+        q_pts[1 + i], q_pts[1 + n_total + i] = _sigma_attitudes(q_pts[0], d_theta)
         w_pts[1 + i] = w + offset[3:6]
-        q_pts[1 + n_total + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
         w_pts[1 + n_total + i] = w - offset[3:6]
         if n_aug > 0:
             aug_pts[1 + i] = aug_state + offset[6:]
@@ -456,11 +456,15 @@ def _state_deviations_augmented(
     count = q_pts.shape[0]
     n_aug = aug_ref.size
     deviations = np.empty((count, 6 + n_aug))
+    fixed_attitude = _identical_attitudes(q_pts)
     q_ref_conj = conjugate(q_ref)
     for k in range(count):
-        deviations[k, :3] = quaternion_to_rotation_vector(
-            multiply(q_pts[k], q_ref_conj)
-        )
+        if fixed_attitude:
+            deviations[k, :3] = 0.0
+        else:
+            deviations[k, :3] = quaternion_to_rotation_vector(
+                multiply(q_pts[k], q_ref_conj)
+            )
         deviations[k, 3:6] = w_pts[k] - w_ref
         if n_aug > 0:
             deviations[k, 6:] = aug_pts[k] - aug_ref

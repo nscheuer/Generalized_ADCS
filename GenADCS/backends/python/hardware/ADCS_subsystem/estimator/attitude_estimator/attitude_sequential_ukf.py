@@ -215,6 +215,16 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
+def _sigma_attitudes(q: np.ndarray, delta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    # A second normalization can move a component by one rounding step.
+    # Zero attitude offsets must preserve the central prediction exactly.
+    if delta[0] == 0.0 and delta[1] == 0.0 and delta[2] == 0.0:
+        return q, q
+    dq = rotation_vector_to_quaternion(delta)
+    return normalize_quaternion(multiply(dq, q)), normalize_quaternion(multiply(conjugate(dq), q))
+
+
+@njit(cache=True, nogil=True)
 def _sigma_points(
     q: np.ndarray,
     w: np.ndarray,
@@ -234,12 +244,21 @@ def _sigma_points(
     w_pts[0] = w
     for i in range(n):
         offset = gamma * chol[:, i]
-        dq = rotation_vector_to_quaternion(offset[:3])
-        q_pts[1 + i] = normalize_quaternion(multiply(dq, q_pts[0]))
+        q_pts[1 + i], q_pts[1 + n + i] = _sigma_attitudes(q_pts[0], offset[:3])
         w_pts[1 + i] = w + offset[3:]
-        q_pts[1 + n + i] = normalize_quaternion(multiply(conjugate(dq), q_pts[0]))
         w_pts[1 + n + i] = w - offset[3:]
     return q_pts, w_pts, w_m, w_c
+
+
+@njit(cache=True, nogil=True)
+def _identical_attitudes(q_pts: np.ndarray) -> bool:
+    # A zero attitude error must give zero cross-covariance even if other
+    # state components vary. A quaternion product can introduce roundoff.
+    for i in range(1, q_pts.shape[0]):
+        for j in range(4):
+            if q_pts[i, j] != q_pts[0, j]:
+                return False
+    return True
 
 
 @njit(cache=True, nogil=True)
@@ -248,11 +267,15 @@ def _state_deviations(
 ) -> np.ndarray:
     count = q_pts.shape[0]
     deviations = np.empty((count, 6))
+    fixed_attitude = _identical_attitudes(q_pts)
     q_ref_conj = conjugate(q_ref)
     for k in range(count):
-        deviations[k, :3] = quaternion_to_rotation_vector(
-            multiply(q_pts[k], q_ref_conj)
-        )
+        if fixed_attitude:
+            deviations[k, :3] = 0.0
+        else:
+            deviations[k, :3] = quaternion_to_rotation_vector(
+                multiply(q_pts[k], q_ref_conj)
+            )
         deviations[k, 3:] = w_pts[k] - w_ref
     return deviations
 
@@ -271,6 +294,13 @@ def predict(
     """Propagate sigma points and add continuous white angular-acceleration noise."""
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
+    if dt == 0.0:
+        # No elapsed time. Avoid inventing spread by recombining sigma points.
+        _ukf_weights(alpha, beta, kappa)
+        if not np.all(np.isfinite(p)):
+            raise ValueError("UKF covariance must be finite")
+        # Match the float64 arrays returned by the propagated sigma points.
+        return normalize_quaternion(q.astype(np.float64)), w.astype(np.float64), p.astype(np.float64)
     q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
     count = q_pts.shape[0]
     q_prop = np.empty((count, 4))

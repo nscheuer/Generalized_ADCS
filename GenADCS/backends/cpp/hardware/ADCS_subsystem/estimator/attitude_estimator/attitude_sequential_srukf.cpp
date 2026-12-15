@@ -177,19 +177,26 @@ cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
 template <int N>
 inline Eigen::Matrix<double, N, N>
 cholupdate(const Eigen::Matrix<double, N, N> &s_mat,
-           const Eigen::Matrix<double, N, 1> &vec, double sign) {
+           const Eigen::Matrix<double, N, 1> &vec, double sign,
+           bool innovation = false) {
+  const auto fallback = [&]() {
+    const Eigen::Matrix<double, N, N> raw =
+        s_mat * s_mat.transpose() + sign * (vec * vec.transpose());
+    if (innovation && innovation_singular(raw)) {
+      throw std::invalid_argument("innovation covariance is singular");
+    }
+    return cholesky_psd<N>(raw);
+  };
   Eigen::Matrix<double, N, N> out = s_mat;
   Eigen::Matrix<double, N, 1> x = vec;
   for (int k = 0; k < N; ++k) {
     const double diag = out(k, k);
     if (std::abs(diag) < 1.0e-15) {
-      return cholesky_psd<N>(s_mat * s_mat.transpose() +
-                             sign * (vec * vec.transpose()));
+      return fallback();
     }
     const double r2 = diag * diag + sign * x[k] * x[k];
     if (r2 <= 1.0e-30) {
-      return cholesky_psd<N>(s_mat * s_mat.transpose() +
-                             sign * (vec * vec.transpose()));
+      return fallback();
     }
     const double r = std::sqrt(r2);
     const double c = r / diag;
@@ -278,10 +285,15 @@ void sigma_points_from_sqrt(const Q &q, const Eigen::Vector3d &w,
   w_pts.row(0) = w.transpose();
   for (int i = 0; i < kDim; ++i) {
     const Vector6 offset = gamma * s_mat.col(i);
-    const Q dq = expmap(offset.head<3>());
-    q_pts[1 + i] = (dq * q_pts[0]).normalized();
+    // Re-normalizing a zero rotation can create spurious measurement spread.
+    if (offset.head<3>() == Eigen::Vector3d::Zero()) {
+      q_pts[1 + i] = q_pts[1 + kDim + i] = q_pts[0];
+    } else {
+      const Q dq = expmap(offset.head<3>());
+      q_pts[1 + i] = (dq * q_pts[0]).normalized();
+      q_pts[1 + kDim + i] = (dq.conjugate() * q_pts[0]).normalized();
+    }
     w_pts.row(1 + i) = (w + offset.tail<3>()).transpose();
-    q_pts[1 + kDim + i] = (dq.conjugate() * q_pts[0]).normalized();
     w_pts.row(1 + kDim + i) = (w - offset.tail<3>()).transpose();
   }
 }
@@ -289,9 +301,14 @@ void sigma_points_from_sqrt(const Q &q, const Eigen::Vector3d &w,
 void state_deviations(const SigmaQuats &q_pts, const SigmaRates &w_pts,
                       const Q &q_ref, const Eigen::Vector3d &w_ref,
                       SigmaDeviations &deviations) {
+  const bool fixed_attitude = identical_attitudes(q_pts);
   const Q q_ref_conj = q_ref.conjugate();
   for (int k = 0; k < kSigmaCount; ++k) {
-    deviations.row(k).head<3>() = logmap(q_pts[k] * q_ref_conj).transpose();
+    if (fixed_attitude) {
+      deviations.row(k).head<3>().setZero();
+    } else {
+      deviations.row(k).head<3>() = logmap(q_pts[k] * q_ref_conj).transpose();
+    }
     deviations.row(k).tail<3>() = w_pts.row(k) - w_ref.transpose();
   }
 }
@@ -301,6 +318,13 @@ void predict_sqrt(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
                   double alpha, double beta, double kappa) {
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  // No propagation at the initial measurement. Recombining an identical
+  // attitude cloud can manufacture spread in a known direction.
+  if (dt == 0.0) {
+    validate_ukf_params(alpha, beta, kappa);
+    q.normalize();
+    return;
   }
   SigmaQuats q_pts;
   SigmaRates w_pts;
@@ -421,7 +445,8 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
 
   const double sign0 = w_c[0] >= 0.0 ? 1.0 : -1.0;
   s_z = cholupdate<M>(
-      s_z, std::sqrt(std::abs(w_c[0])) * dz_pts.row(0).transpose(), sign0);
+      s_z, std::sqrt(std::abs(w_c[0])) * dz_pts.row(0).transpose(), sign0,
+      /*innovation=*/true);
 
   if (sqrt_factor_singular(s_z)) {
     throw std::invalid_argument("innovation covariance is singular");

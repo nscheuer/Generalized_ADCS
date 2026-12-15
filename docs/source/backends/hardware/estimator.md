@@ -35,16 +35,20 @@ sigma points do not describe the two angles over that range, and the
 covariance after such an update is too small before any reset is applied.
 The reset changes coordinates only after the correction. The first-order
 form enlarged the covariance after a large correction and so hid part of
-this; the exact form does not. `fine_sensor_underweighting=True` reduces the
+this. The exact reset removes that inflation. `fine_sensor_underweighting=True` reduces the
 gain of those updates.
 
-The tests keep a regression set for this: 20 runs from a 1 rad prior with
+The regression tests include 20 runs from a 1 rad prior with
 gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. By
 default 17 runs are below 1° within 5 ticks and the others after 57, 88 and
 254 ticks. With underweighting it is 17 within 6 ticks, then 16, 49 and 214.
-A run that starts 160° off needs 105 ticks by default and 4 with
-underweighting. Every run recovers. These are stress cases, not rates to
-expect in operation.
+In a separate run that starts 160° off (seed 58), the sequential UKF and
+SRUKF first get below 1° at tick 105 by default and tick 4 with
+underweighting. At tick 30 the default attitude error is 39.7° and the
+six-state normalized estimation error squared (NEES) is about 6.2 million.
+With underweighting those values are 0.096° and 12.2. The default error
+falls to 0.13° by tick 150. These measurements apply to this sensor
+geometry, noise sequence and initial covariance.
 
 Direct initialization from a quaternion and covariance remains supported.
 With two reliable, well-separated directions, consider QUEST or TRIAD for
