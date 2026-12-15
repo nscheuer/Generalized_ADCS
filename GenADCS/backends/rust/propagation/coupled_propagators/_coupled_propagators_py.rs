@@ -9,7 +9,7 @@ use super::control_loop_py::{
 use super::dynamics_py::{numbers, py_array};
 use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
 use super::{
-    dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
+    check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
     integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
 };
 
@@ -412,6 +412,7 @@ pub(super) fn simulate_constellation_coupled(
                 "coupled state must contain {expected} values"
             )));
         }
+        check_integration_state(&y, runtime.radius, 0.0).map_err(PyValueError::new_err)?;
         let sensor_interval = dt * sensor_everys[i] as f64;
         let obc_every: usize = active_obc(obc_list[i])?
             .and_then(|o| o.getattr("N").ok())
@@ -491,6 +492,8 @@ pub(super) fn simulate_constellation_coupled(
             for s in 0..n_sats {
                 rt_vec[s].body_disturbances.refresh(step as u64);
                 state_vecs[s] = rk4_vec(&state_vecs[s], jd_step, h, &rt_vec[s])
+                    .map_err(IntegrationError::Native)?;
+                check_integration_state(&state_vecs[s], rt_vec[s].radius, t)
                     .map_err(IntegrationError::Native)?;
                 let on_obc = tick_index(completed, obc_everys[s]).is_some();
                 let sensor_tick = tick_index(completed, sensor_everys[s]);

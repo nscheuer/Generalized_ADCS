@@ -46,6 +46,10 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import split_duration
 from .helpers.random.philox import validate_seed
+from .propagation.coupled_propagators._coupled_dynamics import (
+    SIGNAL_CHUNK_STEPS,
+    check_integration_state,
+)
 from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
@@ -330,11 +334,17 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
-    for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+    # Check the entire fleet before sampling or controlling its first member.
+    for sat, dyn, st in zip(sat_list, dyn_list, state_list):
         rt = _prepare(sat, environment, dyn)
         y = pack_state(st, rt.wheel_commands.size)
         if rt.wheel_commands.size:
             _project_wheel_momentum(y, rt)
+        check_integration_state(y, rt.radius)
+        ys.append(y)
+        runtimes.append(rt)
+
+    for i, (sat, y, rt) in enumerate(zip(sat_list, ys, runtimes)):
         out = np.empty((len(elapsed), y.size), dtype=np.float64)
         out[0, :] = y
 
@@ -511,8 +521,7 @@ def simulate_constellation(
                 last_ff_t, last_ff_q, last_ff_w, last_ref_t,
             )
 
-        ys.append(y)
-        runtimes.append(rt)
+        runtimes[i] = rt
         outputs.append(out)
         sensor_configs.append(s_cfg)
         cleans.append(clean)
@@ -575,7 +584,10 @@ def simulate_constellation(
                 _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
                 bar.update(count)
     else:
-        _integrate_constellation_chunk(*chunk_args, 0, step_count, *tail_args)
+        # Return from Numba periodically so Python can deliver pending Ctrl-C.
+        for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
+            count = min(SIGNAL_CHUNK_STEPS, step_count - start)
+            _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
 
     sat_results: dict[str, SatelliteResult] = {}
     on_grid = recorded_rows(elapsed, dt, resultsformat.N)

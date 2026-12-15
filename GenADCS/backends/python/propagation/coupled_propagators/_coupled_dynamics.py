@@ -1036,6 +1036,31 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
 
 
+#: Fixed steps (or accepted adaptive steps) a compiled loop runs before control
+#: returns to Python, so Ctrl-C raises ``KeyboardInterrupt`` promptly.
+SIGNAL_CHUNK_STEPS = 2000
+
+
+@njit(cache=True, nogil=True)
+def check_integration_state(y: np.ndarray, radius: float) -> None:
+    """Raise unless ``y`` is finite and its position is outside the body.
+
+    The coupled layout holds the inertial position at ``y[7:10]``. Both
+    failures stop the run instead of returning a meaningless trajectory.
+    """
+    for k in range(y.size):
+        if not np.isfinite(y[k]):
+            raise ValueError(
+                "non-finite state: the integration diverged "
+                "(a state component is NaN or infinite)"
+            )
+    if y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius:
+        raise ValueError(
+            "orbit is inside the central body: "
+            "the position magnitude is below the body radius"
+        )
+
+
 # Public exports used by the coupled propagators.
 RuntimeParameters = _Runtime
 derivative = _derivative
