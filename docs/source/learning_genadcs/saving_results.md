@@ -148,6 +148,12 @@ pairs even when you supplied a mapping or a generator. Unchanged calls without
 model inputs keep version 1. Both versions use file schema 5. A version 1 reader
 can inspect the recorded fields but cannot replay a version 2 configuration.
 
+When a version 2 fleet uses the same satellite object more than once, the
+optional `configuration/models/plant_indices` list points to each object's
+first occurrence. A change to a rebuilt plant also affects every model
+that refers to it. To vary the spacecraft independently, pass separate
+satellite objects even if their settings are identical.
+
 Some runs cannot be stored whole. `reloaded.rerunnable` is then `False`,
 `reloaded.configuration["reason"]` says why, and `rerun()` raises
 `NotStoredError` with that reason. Nothing is dropped silently:

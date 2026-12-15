@@ -141,3 +141,36 @@ def test_overrides_attach_to_rebuilt_backend_estimators(api, target):
     assert type(assumed) is type(inputs["satellite"])
     np.testing.assert_array_equal(assumed.geometry.inertia, np.diag([0.04, 0.03, 0.02]))
     assert result.rerun(backend=target).backend == target
+
+
+def test_repeated_plant_and_equal_copy_keep_distinct_model_references(api, tmp_path):
+    plant, _, env, dynamics, first, _, fmt = _case(api)
+    twin = satellite(api)
+    states = [first, cartesian_state(api, offset=1000.), cartesian_state(api, offset=2000.)]
+    solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.5), tf=1., progress=False)
+    result = api.simulate_constellation(
+        [plant, plant, twin], env, dynamics, states, solver, backend=api.backend, resultsformat=fmt,
+        model_satellites=[plant, plant, twin],
+    )
+    loaded = SimulationResult.load(result.save(tmp_path / "aliases.h5"))
+    assert_identical(result, loaded.rerun())
+    inputs = loaded.to_inputs()
+    a, b, c = inputs["satellites"]
+    first_model, second_model, third_model = inputs["model_satellites"]
+    assert first_model is a is b is second_model
+    assert third_model is c and c is not a
+    # Changing one rebuilt Python instrument updates its own assumed model only.
+    if api.name == "python":
+        a.adcs.sensors[0].bias[0] += 0.005
+        assert first_model.adcs.sensors[0].bias[0] == pytest.approx(0.0051)
+        assert third_model.adcs.sensors[0].bias[0] == pytest.approx(0.0001)
+        assert loaded.to_inputs()["satellites"][0].adcs.sensors[0].bias[0] == pytest.approx(0.0001)
+    models = loaded.configuration["models"]
+    for invalid in ([0, False, 2], [0, 0], [0, 0, 1], [0, 2, 2], [0, -1, 2]):
+        models["plant_indices"] = invalid
+        with pytest.raises(ValueError, match="plant"):
+            loaded.to_inputs()
+    models["plant_indices"] = [0, 0, 2]
+    loaded.satellites["sat_001"].satellite_config["geometry"]["mass"] = 123.
+    with pytest.raises(ValueError, match="inconsistent hardware"):
+        loaded.to_inputs()

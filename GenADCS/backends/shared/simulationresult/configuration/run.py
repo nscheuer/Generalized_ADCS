@@ -145,6 +145,8 @@ def inputs(result, backend: str | None = None) -> dict:
               "resultsformat": codecs.decode_resultsformat(configuration["resultsformat"]),
               "seed": int(configuration["seed"])}
     if configuration["version"] == MODEL_VERSION:
+        if configuration["constellation"]:
+            model_inputs.restore_shared_plants(configuration["models"], blocks, satellites)
         common.update(model_inputs.decode(configuration["models"], satellites, target,
                                           configuration["constellation"], len(states)))
     if not configuration["constellation"]:

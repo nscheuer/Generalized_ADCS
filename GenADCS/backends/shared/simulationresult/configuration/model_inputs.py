@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from GenADCS.backends.shared.validation import run_estimators
 
-from . import satellite_codec
+from . import satellite_codec, tree
 from .codecs import CodecError, NotStoredError
 
 
@@ -35,7 +35,9 @@ def encode(arguments: dict, plants: list, backend: str) -> dict | None:
     if default is None and overrides is None and fleet is None:
         return None
     hardware = []
-    indices = {id(plant): index for index, plant in enumerate(plants)}
+    indices: dict[int, int] = {}
+    # Equal but distinct hardware must remain independently editable.
+    plant_indices = [indices.setdefault(id(plant), i) for i, plant in enumerate(plants)]
 
     def reference(model):
         if model is None:
@@ -50,6 +52,8 @@ def encode(arguments: dict, plants: list, backend: str) -> dict | None:
 
     block = {"hardware": hardware}
     if fleet is not None:
+        if len(indices) != len(plants):
+            block["plant_indices"] = plant_indices
         block["model_satellites"] = [reference(m) for m in fleet] if isinstance(fleet, list) else reference(fleet)
         return block
 
@@ -68,9 +72,32 @@ def encode(arguments: dict, plants: list, backend: str) -> dict | None:
     return block
 
 
+def restore_shared_plants(block: dict, configs: list, plants: list) -> None:
+    """Restore repeated fleet objects before resolving indices into the plant list."""
+    if not isinstance(block, dict) or "plant_indices" not in block:
+        return
+    refs = block["plant_indices"]
+    if not isinstance(refs, list) or len(refs) != len(plants):
+        raise CodecError("invalid plant reference count")
+    for i, ref in enumerate(refs):
+        if type(ref) is not int or not 0 <= ref <= i or refs[ref] != ref:
+            raise CodecError("invalid plant reference")
+        if ref != i:
+            # The extra residual_dipole record is sampled per spacecraft.
+            if _initial_hardware(configs[i]) != _initial_hardware(configs[ref]):
+                raise CodecError("shared plant reference has inconsistent hardware")
+            plants[i] = plants[ref]
+
+
+def _initial_hardware(config: dict) -> str:
+    return tree.canonical({k: v for k, v in config.items() if k != "residual_dipole"})
+
+
 def decode(block: dict, plants: list, backend: str, constellation: bool, n_states: int) -> dict:
     """Rebind each estimator slot to the actual object on the rebuilt satellite."""
     keys = {"model_satellites"} if constellation else {"model_satellite", "estimator_models"}
+    if constellation and isinstance(block, dict) and "plant_indices" in block:
+        keys.add("plant_indices")
     if not isinstance(block, dict) or set(block) != keys | {"hardware"} or not isinstance(block["hardware"], list):
         raise CodecError("invalid model satellite configuration")
     models = plants + [satellite_codec.decode_satellite(item, backend) for item in block["hardware"]]

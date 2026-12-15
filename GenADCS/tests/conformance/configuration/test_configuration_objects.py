@@ -105,6 +105,8 @@ def test_storm_indices_are_not_replaced_by_the_defaults(api, tmp_path) -> None:
     assert tuple(rebuilt.indices(STORM_START + 1.0)) == (223.4, 177.1, 271.0)
     assert tuple(rebuilt.indices(STORM_START + 0.5)) == (233.2, 176.2, 105.0)
     np.testing.assert_array_equal(rebuilt.space_weather.estimated, [True, False])
+    rebuilt.space_weather.estimated[0] = False
+    np.testing.assert_array_equal(record["estimated"], [True, False])
 
 
 def test_whole_environment_round_trips(api, tmp_path) -> None:
