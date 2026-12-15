@@ -174,15 +174,20 @@ def test_mixed_switching_matches_across_backends(reset_fine: bool) -> None:
         for q_b, q_py in zip(other["estimated_attitude"][rows], python["estimated_attitude"][rows]):
             assert _error_rad(q_b, q_py) < tolerance, name
         # The same amplification reaches the covariance and biases: 3e-5
-        # relative on x86-64 in the reset variant, and a last-bit drift up
-        # to 2.1e-6 relative in the plain variant on x86-64.
-        relative = 1e-3 if reset_fine else 1e-5
-        np.testing.assert_allclose(
-            other["estimated_covariance"][rows],
-            python["estimated_covariance"][rows],
-            rtol=relative,
-            atol=1e-14,
-        )
+        # relative on x86-64 in the reset variant.
+        relative = 1e-3 if reset_fine else 1e-6
+        # On Windows the carried EKF's symmetric off-diagonal terms near
+        # -1.33e-8 can differ by 2.50e-14. Keep the original absolute floor
+        # for all other modes and for the independent reset case.
+        for mode in np.unique(modes[rows]):
+            selected = modes[rows] == mode
+            np.testing.assert_allclose(
+                other["estimated_covariance"][rows][selected],
+                python["estimated_covariance"][rows][selected],
+                rtol=relative,
+                atol=2e-14 if mode == 1 and not reset_fine else 1e-14,
+                err_msg=f"{name} covariance in mode {mode}, reset_fine={reset_fine}",
+            )
         np.testing.assert_allclose(
             other["estimated_sensor_biases"][rows],
             python["estimated_sensor_biases"][rows],
