@@ -118,6 +118,53 @@ def test_estimator_drag_keeps_the_default_density_when_atmosphere_is_absent(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("where", ("subsystem", "mode", "fleet"))
+@pytest.mark.parametrize(
+    "day, estimated, expected",
+    [
+        (2460442.5, True, "interpolated or predicted"),
+        (2460439.5, True, "space-weather record covers"),
+        (2460442.5, False, None),
+    ],
+)
+def test_estimator_only_drag_warns_once_for_weather(
+    backend: str, where: str, day: float, estimated: bool, expected: str | None
+) -> None:
+    # The initial state is at JD 2460442.75. A one-day record either covers
+    # every sample or has already expired. No plant uses drag.
+    weather = g.SpaceWeather.from_arrays(day, [240.0], [230.0], [180.0], estimated=[estimated])
+    environment = g.Environment(atmosphere=g.NRLMSISE00(space_weather=weather))
+    solver = g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=1.5, progress=False)
+    active = _satellite("drag", mode=where == "mode")
+    passive = g.Satellite(active.geometry)
+
+    def weather_warnings(satellite: g.Satellite) -> list[str]:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            if where == "fleet":
+                # Only later members need the record, and two consumers must
+                # not issue the same warning twice.
+                g.simulate_constellation(
+                    [passive, satellite, satellite],
+                    environment,
+                    g.DynamicsConfig(),
+                    [_state(), _state(), _state()],
+                    solver,
+                    backend=backend,
+                )
+            else:
+                g.simulate(satellite, environment, g.DynamicsConfig(), _state(), solver, backend=backend)
+        return [str(w.message) for w in caught if "NRLMSISE00:" in str(w.message)]
+
+    assert not weather_warnings(passive)
+    messages = weather_warnings(active)
+    if expected is None:
+        assert not messages
+    else:
+        assert len(messages) == 1 and expected in messages[0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_unused_zonals_do_not_disable_other_forces(backend: str) -> None:
     """Omitting the zonal model need not make an orbit two-body."""
     force = np.array([1.0, 2.0, 0.0])

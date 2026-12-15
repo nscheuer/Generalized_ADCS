@@ -73,7 +73,9 @@ def simulate_constellation(
     for idx, st in enumerate(state_list):
         if abs(float(st.orbit.julian_date) - epoch_jd) > 1e-12:
             raise ValueError(f"all states must share the same julian_date (sat {idx} differs)")
-    warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
+    warn_if_constellation_leaves_space_weather(
+        environment, dyn_list, epoch_jd, solver, satellites=sat_list
+    )
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     for sat, dyn in zip(sat_list, dyn_list, strict=True):

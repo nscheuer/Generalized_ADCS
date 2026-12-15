@@ -194,7 +194,9 @@ def simulate(
             solver = solver.coupled
         dt = solver.propagator.dt
         tf = solver.tf
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
