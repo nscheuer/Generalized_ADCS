@@ -86,7 +86,7 @@ What you can do with Generalized ADCS
       Rust backend by changing one argument to ``simulate()``.
 
       :doc:`Learning GenADCS <learning_genadcs/index>` ·
-      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/benchmarks/single_import_backend_switch.py>`__
+      `Example <https://github.com/nscheuer/Generalized_ADCS/blob/debe8a3c1f8681ad023950d1a59e8203b8986baa/GenADCS/examples/benchmarks/single_import_backend_switch.py>`__
 
    .. grid-item-card:: Model sensors and actuators
 
