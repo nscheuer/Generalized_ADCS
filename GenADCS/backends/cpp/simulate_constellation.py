@@ -20,7 +20,7 @@ from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
-from .simulate import _as_cpp_adcs, simulate as _cpp_simulate
+from .simulate import _as_cpp_adcs, _check_adcs_estimators, simulate as _cpp_simulate
 
 __all__ = ["simulate_constellation"]
 
@@ -131,6 +131,7 @@ def simulate_constellation(
             rt = _prepare(sat, environment, dyn)
             initials.append(pack_state(st, rt.wheel_commands.size))
             runtimes.append(rt)
+            _check_adcs_estimators(sat.adcs, environment)
             adcss.append(_as_cpp_adcs(sat.adcs))
             seeds.append((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
             obcs.append(getattr(sat, "obc", None))

@@ -32,7 +32,8 @@ class AttitudeMEKF : public AttitudeEstimator {
 public:
   AttitudeMEKF(Eigen::Vector4d quaternion, Eigen::Vector3d rate,
                Eigen::MatrixXd covariance, Eigen::Matrix3d acceleration_psd,
-               std::set<std::string> record = {});
+               std::set<std::string> record = {},
+              PropagationOptions options = {});
   static std::map<std::string, Eigen::MatrixXd>
   sample(const AttitudeMEKF &estimator, const Eigen::VectorXd &times,
          const Eigen::MatrixXd &truth, const Eigen::MatrixXd &readings,
@@ -47,9 +48,17 @@ public:
                             const Eigen::VectorXd &readings,
                             const std::vector<Sensor> &sensors,
                             std::map<std::string, Eigen::MatrixXd> &output,
-                            Eigen::Index row);
+                            Eigen::Index row,
+                            const ProcessModel *model = nullptr,
+                            const ProcessInputs *inputs = nullptr);
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt);
+  /// Propagate with the rigid-body process model (v0.2.2 behaviour): RK4 mean,
+  /// Van Loan Phi and Qd at the prior mean plus the held actuator noise.
+  static State predict_dynamics(const State &state,
+                                const Eigen::Matrix3d &acceleration_psd,
+                                double dt, const ProcessModel &model,
+                                const ProcessInputs &inputs);
   static Correction correct(const State &state, const Eigen::Vector3d &residual,
                             const Eigen::Matrix<double, 3, 6> &h,
                             const Eigen::Matrix3d &covariance);

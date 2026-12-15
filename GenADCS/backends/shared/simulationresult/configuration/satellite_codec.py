@@ -500,6 +500,12 @@ def decode_object(entry: dict, ctx: _Context):
         raise CodecError(f"unknown {name} fields {unknown}")
     if name in _CALLBACKS and entry.get("requires_reattachment") is not True:
         raise CodecError(f"{name} must be marked for reattachment")
+    # The first version 1 files predate dynamics propagation. Their plain
+    # filters always assumed constant rate, even for asymmetric satellites.
+    if (name in {"AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF",
+                 "AttitudeSequentialSRUKF", "AttitudeBatchedUKF"}
+            and not {"propagation", "inertia", "disturbance_torques", "control_noise"}.intersection(config)):
+        config = {**config, "propagation": "constant_rate"}
     inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
     kwargs = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
               for key, _ in fields if key in config}

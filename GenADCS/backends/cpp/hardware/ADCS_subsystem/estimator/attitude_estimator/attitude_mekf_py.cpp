@@ -25,18 +25,27 @@ void bind_estimator_mekf(py::module_ &m) {
       .def_readwrite("noise_std", &Sensor::noise_std);
   py::class_<AttitudeMEKF, AttitudeEstimator>(m, "AttitudeMEKF")
       .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
-                       py::object a, std::set<std::string> record) {
+                       py::object a, std::set<std::string> record, std::string propagation,
+                       std::optional<Eigen::Matrix3d> inertia,
+                       std::vector<std::string> disturbance_torques,
+                       std::optional<Eigen::VectorXd> control_noise) {
              Eigen::Matrix3d psd;
              if (py::isinstance<py::float_>(a) || py::isinstance<py::int_>(a)) {
                psd = Eigen::Matrix3d::Identity() * a.cast<double>();
              } else {
                psd = a.cast<Eigen::Matrix3d>();
              }
-             return AttitudeMEKF(q, w, p, psd, record);
+             return AttitudeMEKF(q, w, p, psd, record,
+                 PropagationOptions::make(propagation, inertia,
+                                          disturbance_torques, control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
            py::arg("acceleration_psd"), py::kw_only(),
-           py::arg("record") = std::set<std::string>{});
+           py::arg("record") = std::set<std::string>{},
+           py::arg("propagation") = "dynamics",
+           py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
+           py::arg("disturbance_torques") = std::vector<std::string>{},
+           py::arg("control_noise") = std::optional<Eigen::VectorXd>{});
   m.def("predict", [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p,
                       Eigen::Matrix3d a, double dt) {
     auto s = AttitudeMEKF::predict({q, w, p}, a, dt);
