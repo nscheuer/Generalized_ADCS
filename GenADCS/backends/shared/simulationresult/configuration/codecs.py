@@ -111,8 +111,33 @@ def _attributes(obj) -> set[str]:
         return set()
 
 
+#: Attributes that are not configuration, per class: tables that the constructor loads, values it
+#: derives from the saved fields, and caches that a run fills. They are not saved and do not stop a
+#: result from being rerunnable; the constructor and the next run make them again. Every other
+#: attribute must have a save entry: one that is neither saved nor listed here makes the run not
+#: rerunnable (and fails the guard tests), so a new setting cannot be dropped silently and a new
+#: cache has to be named here.
+RUNTIME_STATE: dict[str, frozenset[str]] = {name: frozenset(names) for name, names in {
+    "CoupledRK4Propagator": {"_configuration", "_runtime", "_stages"},
+    # ``_native`` is the handle of the compiled propagator that the C++ and Rust wrappers hold.
+    "KeplerianOrbitalPropagator": {"_native"},
+    "ReferenceAttitudePropagator": {"_native"},
+    "SGP4OrbitalPropagator": {"fit_residual_m", "fit_passes", "_record", "_native"},
+    "IGRF14": {"_epochs", "_g", "_h"},
+    "WMM": {"_epochs", "_g", "_h"},
+    "CHAOS8": {"_g", "_h", "_static_g", "_static_h", "_times"},
+    "SMADAtmosphere": {"_log_rho"},
+    "DE421": {"_data", "_segments", "_times"},
+    **{name: {"gravitational_parameter_m3_s2", "reference_radius_m"}
+       for name in ("J2", "J3", "J4", "J5", "J6", "JGravityModel")},
+    "ConstantTorqueModel": {"noise_factor"},
+    "BodyFixedForceModel": {"noise_factor"},
+    "LunisolarForceModel": {"segments", "times", "data"},
+}.items()}
+
+
 def _check_known(obj, known: set[str]) -> None:
-    unknown = sorted(_attributes(obj) - known)
+    unknown = sorted(_attributes(obj) - set(known) - RUNTIME_STATE.get(type(obj).__name__, frozenset()))
     if unknown:
         raise NotStoredError(
             f"{type(obj).__name__} has attributes {unknown} that the configuration codec does not save; "
@@ -281,18 +306,15 @@ _ENV_MODELS: dict[str, tuple[str, Any, Any]] = {
        for name in ("J2", "J3", "J4", "J5", "J6", "JGravityModel")},
 }
 
-# Instance attributes of the Python models: what the entry saves, plus tables and caches that the
-# constructor loads again. An attribute that is not listed is a setting without a save entry.
-_FIELD_TABLES = {"_epochs", "_g", "_h"}
-_ZONAL = {"_uses_default_coefficients", "degrees", "gravitational_parameter_m3_s2", "reference_radius_m",
-          "zonal_coefficients"}
+# Instance attributes of the Python environment models that their entries save.
+_ZONAL = {"_uses_default_coefficients", "degrees", "zonal_coefficients"}
 _ENV_KNOWN: dict[str, set[str]] = {
-    "IGRF14": _FIELD_TABLES,
-    "WMM": _FIELD_TABLES,
-    "CHAOS8": {"_g", "_h", "_static_g", "_static_h", "_times", "include_static"},
+    "IGRF14": set(),
+    "WMM": set(),
+    "CHAOS8": {"include_static"},
     "NRLMSISE00": {"ap", "f107", "f107a", "space_weather"},
-    "SMADAtmosphere": {"_log_rho", "altitude_range", "rho_range"},
-    "DE421": {"_data", "_path", "_segments", "_times"},
+    "SMADAtmosphere": {"altitude_range", "rho_range"},
+    "DE421": {"_path"},
     **{name: _ZONAL for name in ("J2", "J3", "J4", "J5", "J6", "JGravityModel")},
 }
 
@@ -381,8 +403,8 @@ _DYNAMICS_FIELDS: dict[str, dict] = {
     "ConstantTorqueModel": {"torque_b": "a", "noise": "o"},
     "BodyFixedForceModel": {"force_b": "a", "point_b": "oa", "noise": "o"},
 }
-# Models rebuilt through their constructor, which derives the attributes named here.
-_DYNAMICS_DERIVED = {"ConstantTorqueModel": {"noise_factor"}, "BodyFixedForceModel": {"noise_factor"}}
+# Models rebuilt through their constructor, which derives ``noise_factor`` (see RUNTIME_STATE).
+_DYNAMICS_DERIVED = frozenset({"ConstantTorqueModel", "BodyFixedForceModel"})
 _EPHEMERIS_ARRAYS = ("segments", "times", "data")
 
 
@@ -440,13 +462,13 @@ def encode_dynamics_model(model, environment) -> dict:
     if fields is None or not _own(model):
         return _custom_entry(model, "dynamics")
     config = {key: _encode_field(getattr(model, key), kind) for key, kind in fields.items()}
-    known = set(fields) | _DYNAMICS_DERIVED.get(name, set())
+    known = set(fields)
     if name == "LunisolarForceModel":
         if hasattr(model, "ephemeris"):
             config["ephemeris"] = _ephemeris_reference(model.ephemeris, environment)
         else:
             config["ephemeris"] = _lunisolar_arrays_reference(model, environment)
-        known.update(("ephemeris", *_EPHEMERIS_ARRAYS))
+        known.add("ephemeris")
     _check_known(model, known)
     return _entry(name, config)
 
@@ -537,28 +559,27 @@ def _decode_sgp4(cls, config):
     return cls(config["dt"], None if tle is None else tuple(tle), **options)
 
 
-# name -> (encode, decode, attributes that are caches or derived)
+# name -> (encode, decode, attributes that the entry saves); caches are in RUNTIME_STATE
 _PROPAGATORS: dict[str, tuple[Any, Any, set[str]]] = {
     "CoupledRK4Propagator": (lambda p: {"dt": _float(p.dt)}, lambda cls, c: cls(c["dt"]),
-                             {"dt", "_configuration", "_runtime"}),
+                             {"dt"}),
     "CoupledDOP853Propagator": (
         _encode_dop853,
         lambda cls, c: cls(c["dt"], c["rtol"], c["atol"] if isinstance(c["atol"], float) else _array(c["atol"]),
                            float(c["max_step"]), c["min_step"]),
-        {"dt", "rtol", "atol", "max_step", "min_step", "_scalar_atol", "_configuration", "_runtime"},
+        {"dt", "rtol", "atol", "max_step", "min_step", "_scalar_atol"},
     ),
-    "KeplerianOrbitalPropagator": (lambda p: {"dt": _float(p.dt)}, lambda cls, c: cls(c["dt"]), {"dt", "_native"}),
+    "KeplerianOrbitalPropagator": (lambda p: {"dt": _float(p.dt)}, lambda cls, c: cls(c["dt"]), {"dt"}),
     "RK4AttitudePropagator": (lambda p: {"dt": _float(p.dt)}, lambda cls, c: cls(c["dt"]), {"dt", "mode"}),
     "ReferenceAttitudePropagator": (_encode_reference, lambda cls, c: cls(c["dt"], c["mode"]),
-                                    {"dt", "mode", "_native"}),
+                                    {"dt", "mode"}),
     "AdaptiveRK45AttitudePropagator": (
         lambda p: {"dt": _float(p.dt), "rtol": _float(p.rtol), "atol": _float(p.atol)},
         lambda cls, c: cls(c["dt"], c["rtol"], c["atol"]), {"dt", "rtol", "atol"},
     ),
     "SGP4OrbitalPropagator": (
         _encode_sgp4, _decode_sgp4,
-        {"dt", "tle", "bstar", "fit_iterations", "fit_tol_m", "fit_residual_m", "fit_passes",
-         "_bstar_argument", "_fitted", "_record", "_native"},
+        {"dt", "tle", "bstar", "fit_iterations", "fit_tol_m", "_bstar_argument", "_fitted"},
     ),
 }
 

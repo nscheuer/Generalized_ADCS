@@ -329,6 +329,81 @@ def test_a_new_attribute_without_a_save_entry_is_reported(api) -> None:
             codecs.encode_model(model, role)
 
 
+def _entry_names(entry) -> set[str]:
+    """Every key used anywhere in an entry."""
+    if isinstance(entry, dict):
+        return set(entry) | {name for value in entry.values() for name in _entry_names(value)}
+    if isinstance(entry, list):
+        return {name for value in entry for name in _entry_names(value)}
+    return set()
+
+
+@pytest.mark.parametrize("case", ("coupled_rk4_sensors", "coupled_dop853_disturbances", "split_keplerian"))
+def test_caches_filled_by_a_run_are_not_saved_and_do_not_stop_a_rerun(api, case) -> None:
+    """A run fills caches on the propagator (``_runtime``, ``_stages``, ...). They are named in RUNTIME_STATE:
+    the second run of the same objects is recorded like the first and reruns bit for bit."""
+    from .conftest import RUNS, assert_identical
+
+    sat, env, dynamics, state, solver, results = RUNS[case](api)
+    before = codecs.canonical(codecs.encode_solver(solver, env))
+    first = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=results, seed=2)
+    assert codecs.canonical(codecs.encode_solver(solver, env)) == before
+    fresh = RUNS[case](api)
+    second = api.simulate(fresh[0], env, dynamics, fresh[3], solver, backend=api.backend, resultsformat=results,
+                          seed=2)
+    assert first.rerunnable and second.rerunnable, second.configuration.get("reason")
+    assert codecs.canonical(second.configuration) == codecs.canonical(first.configuration)
+    runtime_names = set().union(*codecs.RUNTIME_STATE.values()) - {"times", "data", "segments"}
+    assert not runtime_names & _entry_names(second.configuration)
+    assert_identical(first, second)
+    assert_identical(first, second.rerun())
+
+
+def test_every_attribute_after_a_run_is_saved_or_named_runtime_state() -> None:
+    """After a run, each Python object holds only attributes its entry saves or RUNTIME_STATE names.
+
+    This is where a new cache or a new setting shows up: the attribute must be given a save entry or be
+    added to RUNTIME_STATE, and the reruns above then check that it is made again."""
+    from .conftest import RUNS
+
+    api = load_backend("python")
+    seen = set()
+    for case in RUNS:
+        sat, env, dynamics, state, solver, results = RUNS[case](api)
+        api.simulate(sat, env, dynamics, state, solver, backend="Python", resultsformat=results)
+        coupled = getattr(solver, "coupled", solver)
+        propagators = ([coupled.propagator] if coupled is not None
+                       else [solver.orbital.propagator, solver.attitude.propagator])
+        models = [getattr(env, role) for role in codecs.ENVIRONMENT_ROLES[1:5] if getattr(env, role) is not None]
+        for obj in (*propagators, *models, *dynamics.forces, *dynamics.torques):
+            name = type(obj).__name__
+            saved = (codecs._PROPAGATORS[name][2] if name in codecs._PROPAGATORS
+                     else codecs._ENV_KNOWN[name] if name in codecs._ENV_KNOWN
+                     else set(codecs._DYNAMICS_FIELDS[name]) | {"ephemeris"})
+            unknown = set(vars(obj)) - set(saved) - codecs.RUNTIME_STATE.get(name, frozenset())
+            assert not unknown, f"{name} holds {sorted(unknown)}: save them or name them in RUNTIME_STATE"
+            # Nothing is listed that the class does not have (a stale entry would hide a later attribute).
+            stale = codecs.RUNTIME_STATE.get(name, frozenset()) - set(vars(obj))
+            assert not stale - {"_native"}, (name, stale)  # _native exists on the C++ and Rust wrappers only
+            seen.add(name)
+    assert {"CoupledRK4Propagator", "CoupledDOP853Propagator", "KeplerianOrbitalPropagator", "IGRF14", "DE421",
+            "NRLMSISE00", "LunisolarForceModel", "ZonalForceModel"} <= seen
+
+
+def test_an_unlisted_private_attribute_is_not_taken_for_a_cache() -> None:
+    """Runtime state is named class by class; a leading underscore alone does not exempt an attribute."""
+    api = load_backend("python")
+    propagator = api.propagation.CoupledRK4Propagator(0.5)
+    codecs.encode_propagator(propagator)
+    propagator._step_limit = 3
+    with pytest.raises(NotStoredError, match="_step_limit"):
+        codecs.encode_propagator(propagator)
+    solver = api.solver.CoupledSolver(propagator, tf=1.0, progress=False)
+    sat, env = satellite(api, sensors=False), api.env.Environment(magnetic_field=api.env.IGRF14())
+    result = api.simulate(sat, env, api.config.DynamicsConfig(), cartesian_state(api), solver, backend="Python")
+    assert not result.rerunnable and "_step_limit" in result.configuration["reason"]
+
+
 def test_every_environment_model_lists_its_attributes() -> None:
     assert {name for name, spec in codecs._ENV_MODELS.items()
             if name not in ("Earth", "PlanetaryBody", "AtmosphericModel")} == set(codecs._ENV_KNOWN)
