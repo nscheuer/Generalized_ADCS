@@ -383,7 +383,9 @@ std::pair<int, int> step_adcs_sm(double elapsed_s, const ADCSSMRuntime &adcs_sm,
   int mode = work[0];
   int goal = work[1];
 
-  if (cmd_mode >= 0 && cmd_mode != mode) {
+  // An OBC command names the mode on entry, so it drops an override goal also
+  // when the ADCS is already in that mode; the OBC's goal comes next.
+  if (cmd_mode >= 0) {
     mode = cmd_mode;
     goal = adcs_sm.mode_default_goal[static_cast<std::size_t>(mode)];
   }

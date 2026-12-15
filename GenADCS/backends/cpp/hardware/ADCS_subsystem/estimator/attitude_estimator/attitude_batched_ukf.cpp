@@ -1,7 +1,9 @@
 #include "attitude_batched_ukf.hpp"
+#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
 
+#include <vector>
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -425,18 +427,21 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       Eigen::Matrix<double, Eigen::Dynamic, 1, Eigen::ColMajor, MaxMeas, 1>;
   using MeasMat = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic,
                                 Eigen::ColMajor, MaxMeas, MaxMeas>;
-  using CrossMat = Eigen::Matrix<double, kDim, Eigen::Dynamic, Eigen::ColMajor,
-                                 kDim, MaxMeas>;
 
   DzBuf dz_buf(max_meas, kSigmaCount);
   ResBuf res_buf(max_meas);
   MeasMat r_buf = MeasMat::Zero(max_meas, max_meas);
   Eigen::Index m_total = 0;
+  // (sensor index, first row, width) of each stacked measurement block.
+  std::vector<std::array<Eigen::Index, 3>> blocks;
 
-  for (const Sensor &sensor : sensors) {
+  for (std::size_t sensor_index = 0; sensor_index < sensors.size();
+       ++sensor_index) {
+    const Sensor &sensor = sensors[sensor_index];
     if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
       continue;
     }
+    const Eigen::Index block_start = m_total;
     const Eigen::Index obs_width =
         sensor.code == 2                         ? 4
         : (sensor.code == 0 || sensor.code == 1) ? 3
@@ -501,24 +506,66 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       append_direction_sensor<2>(sensor, observed, q_pts, w_m, w_c, dz_buf,
                                  res_buf, r_buf, m_total);
     }
+    if (m_total > block_start) {
+      blocks.push_back({static_cast<Eigen::Index>(sensor_index), block_start,
+                        m_total - block_start});
+    }
   }
 
   if (m_total > 0) {
     const auto dz_t = dz_buf.topRows(m_total);
-    const auto res_all = res_buf.head(m_total);
     const auto r_all = r_buf.topLeftCorner(m_total, m_total);
 
-    MeasMat p_zz = dz_t * w_c.asDiagonal() * dz_t.transpose() + r_all;
-    p_zz = 0.5 * (p_zz + p_zz.transpose());
-    const CrossMat p_xz = dx_pts.transpose() * w_c.asDiagonal() * dz_t.transpose();
+    Eigen::MatrixXd p_zz = dz_t * w_c.asDiagonal() * dz_t.transpose() + r_all;
+    p_zz = (0.5 * (p_zz + p_zz.transpose())).eval();
+    Eigen::MatrixXd p_xz =
+        dx_pts.transpose() * w_c.asDiagonal() * dz_t.transpose();
+    Eigen::VectorXd res_all = res_buf.head(m_total);
 
-    const auto solver = p_zz.ldlt();
-    if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array().abs() < 1e-20).any()) {
-      std::cerr << "WARNING: batched UKF innovation covariance is singular; skipping measurement update\n";
-      return;
+    auto solved = innovation_solve(p_zz, p_xz.transpose());
+    if (!solved) {
+      // Drop only the offending sensors: keep each block, in sensor order,
+      // while the kept rows still pass the shared singular test.
+      std::vector<Eigen::Index> rows;
+      for (const auto &block : blocks) {
+        std::vector<Eigen::Index> trial = rows;
+        for (Eigen::Index k = 0; k < block[2]; ++k)
+          trial.push_back(block[1] + k);
+        const Eigen::Index n = static_cast<Eigen::Index>(trial.size());
+        Eigen::MatrixXd sub(n, n);
+        for (Eigen::Index a = 0; a < n; ++a)
+          for (Eigen::Index b = 0; b < n; ++b)
+            sub(a, b) = p_zz(trial[a], trial[b]);
+        if (innovation_solve(sub, Eigen::MatrixXd::Zero(n, 1))) {
+          rows = std::move(trial);
+        } else {
+          std::cerr << "WARNING: batched UKF sensor " << block[0]
+                    << " update skipped (innovation covariance is singular)\n";
+        }
+      }
+      if (rows.empty()) {
+        return;
+      }
+      const Eigen::Index n = static_cast<Eigen::Index>(rows.size());
+      Eigen::MatrixXd kept_zz(n, n);
+      Eigen::MatrixXd kept_xz(kDim, n);
+      Eigen::VectorXd kept_res(n);
+      for (Eigen::Index a = 0; a < n; ++a) {
+        kept_res[a] = res_all[rows[a]];
+        kept_xz.col(a) = p_xz.col(rows[a]);
+        for (Eigen::Index b = 0; b < n; ++b)
+          kept_zz(a, b) = p_zz(rows[a], rows[b]);
+      }
+      p_zz = std::move(kept_zz);
+      p_xz = std::move(kept_xz);
+      res_all = std::move(kept_res);
+      m_total = n;
+      solved = innovation_solve(p_zz, p_xz.transpose());
+      if (!solved) {
+        return;
+      }
     }
-    const CrossMat gain = solver.solve(p_xz.transpose()).transpose();
+    const Eigen::MatrixXd gain = solved->transpose();
     const Vector6 delta = gain * res_all;
     const Matrix6 p_prior = p;
 
@@ -553,17 +600,16 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       }
       if (auto it = output->find("normalized_innovation_squared");
           it != output->end()) {
-        it->second(row, 0) = res_all.dot(solver.solve(res_all));
+        it->second(row, 0) = innovation_nis(p_zz, res_all);
       }
       if (auto it = output->find("measurement_residual"); it != output->end()) {
-        const auto prior_solver = p_prior.ldlt();
-        if (prior_solver.info() != Eigen::Success ||
-            (prior_solver.vectorD().array().abs() < 1e-20).any()) {
+        const auto p_inv_xz = innovation_solve(p_prior, p_xz);
+        if (!p_inv_xz) {
           std::cerr << "WARNING: batched UKF prior covariance is singular; skipping post-residual diagnostic\n";
           it->second.row(row).setConstant(nan);
         } else {
-          const auto h_eff = prior_solver.solve(p_xz).transpose();
-          const ResBuf post_res = res_all - h_eff * delta;
+          const Eigen::VectorXd post_res =
+              res_all - p_inv_xz->transpose() * delta;
           it->second.row(row).setConstant(nan);
           it->second.row(row).head(diag_w) = post_res.head(diag_w).transpose();
         }

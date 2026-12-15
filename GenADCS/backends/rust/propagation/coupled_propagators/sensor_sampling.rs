@@ -398,6 +398,34 @@ pub(super) fn estimate_state_from_py(
     })
 }
 
+/// Only load a separate model when sampling needs one and the dynamics
+/// have no magnetic torque. Installing it in Runtime would also evaluate
+/// the field at every integration stage, including between sensor ticks.
+fn sampling_magnetic_model(
+    runtime_py: &PyAny,
+    runtime: &Runtime,
+    has_magnetometer: bool,
+    need_aug_mag: bool,
+) -> PyResult<Option<magnetic_native::NativeMagneticField>> {
+    use magnetic_native::NativeMagneticField;
+
+    if runtime.magnetic.is_some() || !(has_magnetometer || need_aug_mag) {
+        return Ok(None);
+    }
+    let model = match runtime_py.getattr("magnetic_kind")?.extract::<i32>()? {
+        1 => NativeMagneticField::igrf14(),
+        2 => NativeMagneticField::chaos8(runtime_py.getattr("magnetic_include_static")?.extract()?),
+        3 => NativeMagneticField::wmm(),
+        _ if has_magnetometer => {
+            return Err(PyValueError::new_err(
+                "magnetometer requires a magnetic model",
+            ));
+        }
+        _ => return Ok(None),
+    };
+    model.map(Some).map_err(PyValueError::new_err)
+}
+
 pub(super) fn build_sampler_and_runtime(
     py: Python<'_>,
     epoch: f64,
@@ -454,30 +482,9 @@ pub(super) fn build_sampler_and_runtime(
         .as_ref()
         .and_then(|e| e.aug_meta())
         .is_some_and(|m| m.estimate_residual_dipole);
-    if (counts[1] > 0 || need_aug_mag) && r.magnetic.is_none() {
-        let mag_kind = runtime_py.getattr("magnetic_kind")?.extract::<i32>()?;
-        if mag_kind == 1 {
-            r.magnetic = Some(
-                magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?,
-            );
-        } else if mag_kind == 2 {
-            r.magnetic = Some(
-                magnetic_native::NativeMagneticField::chaos8(
-                    runtime_py.getattr("magnetic_include_static")?.extract()?,
-                )
-                .map_err(PyValueError::new_err)?,
-            );
-        } else if mag_kind == 3 {
-            r.magnetic = Some(
-                magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
-            );
-        } else if counts[1] > 0 {
-            return Err(PyValueError::new_err(
-                "magnetometer requires a magnetic model",
-            ));
-        }
-    }
     let mut sampler = SimulationSampler::new(specs, counts, estimate, epoch, seed, nees);
+    sampler.sampling_magnetic =
+        sampling_magnetic_model(runtime_py, &r, counts[1] > 0, need_aug_mag)?;
     sampler.star_gates = star_gates;
     Ok((sampler, r))
 }
@@ -974,23 +981,10 @@ pub fn sample_sensors(
             );
         }
     }
-    if counts[1] > 0 && r.magnetic.is_none() {
-        r.magnetic = Some(match runtime.getattr("magnetic_kind")?.extract::<i32>()? {
-            1 => magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?,
-            2 => magnetic_native::NativeMagneticField::chaos8(
-                runtime.getattr("magnetic_include_static")?.extract()?,
-            )
-            .map_err(PyValueError::new_err)?,
-            3 => magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "magnetometer requires a magnetic model",
-                ))
-            }
-        });
-    }
+    let sampling_magnetic = sampling_magnetic_model(runtime, &r, counts[1] > 0, false)?;
     let (output, estimates) = py
         .allow_threads(move || -> Result<_, String> {
+            let magnetic = r.magnetic.as_ref().or(sampling_magnetic.as_ref());
             let mut output: Vec<_> = counts
                 .iter()
                 .map(|&n| {
@@ -1048,9 +1042,8 @@ pub fn sample_sensors(
                 }
                 let moon = super::simulation_sampling::gate_moon(&star_gates, &r, jd, pos)?;
                 let field = if counts[1] > 0 {
-                    r.magnetic
-                        .as_ref()
-                        .unwrap()
+                    magnetic
+                        .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
                         .field_inertial_tesla(pos, jd)
                         .map_err(|e| e.to_string())?
                 } else {

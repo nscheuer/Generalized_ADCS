@@ -1,5 +1,6 @@
 //! Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
+use super::innovation::sqrt_factor_singular;
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
     identity_dyn, matmul_nt_dyn, mul, normalize, rotation_to_q, skew, sym_dyn,
@@ -349,10 +350,8 @@ fn correct_srukf_augmented(
     let v0: Vec<f64> = (0..m).map(|a| scale0 * dz_pts[a]).collect();
     let s_z = cholupdate_dyn(&s_z, &v0, m, sign0)?;
 
-    for a in 0..m {
-        if !s_z[a * m + a].is_finite() || s_z[a * m + a].abs() <= 1.0e-15 {
-            return Err("innovation covariance is singular");
-        }
+    if sqrt_factor_singular(&s_z, m) {
+        return Err("innovation covariance is singular");
     }
 
     let mut p_xz = vec![0.0; n_total * m];
@@ -559,6 +558,8 @@ pub fn step_augmented_srukf(
             w = wn;
             aug_state = an;
             s_mat = sn;
+        } else {
+            eprintln!("WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)");
         }
     }
 

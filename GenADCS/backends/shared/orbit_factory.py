@@ -24,10 +24,10 @@ from typing import Any
 import numpy as np
 
 from .backend_names import normalize_backend
+from .earth_constants import EARTH_MU_M3_S2
 
 __all__ = ["random_circular_orbital_state"]
 
-EARTH_MU_M3_S2 = 3.986004418e14
 # ADCS 0.2.2 defaulted to J2000 = 0.22 Julian centuries: 2451545.0 + 0.22 * 36525.
 DEFAULT_JULIAN_DATE = 2459580.5
 
@@ -57,7 +57,7 @@ def random_circular_orbital_state(
     :type rng: int | numpy.random.Generator | None
     :param backend: ``"Python"``, ``"C"`` (or ``"cpp"``) or ``"Rust"`` (or ``"rust"``).
     :type backend: str
-    :param mu: Gravitational parameter in m^3/s^2 (Earth by default).
+    :param mu: Gravitational parameter in m^3/s^2 (TT-compatible Earth by default).
     :type mu: float
     :param ephemeris: Optional ephemeris passed to ``OrbitalState.from_cartesian``.
     :return: The backend's ``OrbitalState`` with ``|r| = radius`` and ``|v| = sqrt(mu / radius)``.

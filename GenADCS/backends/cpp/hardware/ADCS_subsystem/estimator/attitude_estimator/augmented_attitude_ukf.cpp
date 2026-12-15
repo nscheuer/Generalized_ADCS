@@ -1,4 +1,5 @@
 #include "augmented_attitude_ukf.hpp"
+#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "augmented_ukf_detail.hpp"
 #include <cmath>
@@ -23,12 +24,11 @@ AugmentedState correct_unscented_augmented(
   p_zz = 0.5 * (p_zz + p_zz.transpose());
   const Eigen::MatrixXd p_xz = dx_pts.transpose() * w_c.asDiagonal() * dz_pts;
 
-  const auto solver = p_zz.ldlt();
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-20).any()) {
+  const auto solved = innovation_solve(p_zz, p_xz.transpose());
+  if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
-  const Eigen::MatrixXd gain = solver.solve(p_xz.transpose()).transpose();
+  const Eigen::MatrixXd gain = solved->transpose();
   const Eigen::VectorXd delta = gain * residual;
   const Eigen::Vector4d q_next =
       detail::vec(detail::expmap(delta.head<3>()) * detail::quat(q));
@@ -392,7 +392,9 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
       st = correct_unscented_augmented(
           st.quaternion, st.rate, st.aug_state, st.covariance, dx_pts, dz_pts,
           w_c, r, residual, aug_meta);
-    } catch (const std::exception &) {
+    } catch (const std::exception &e) {
+      std::cerr << "WARNING: augmented UKF measurement update skipped (" << e.what()
+                << ")\n";
     }
   }
 

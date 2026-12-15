@@ -2,12 +2,13 @@
 
 use std::f64::consts::PI;
 
+use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{sensor_noise_matrix, wrap_angle};
 use super::augmented_attitude_mekf::{
     conjugate, dcm, direction_measurement_with_bias, dot3, identity_dyn, matmul_dyn,
     matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
-    rotation_to_q, skew, solve_linear_multi, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
+    rotation_to_q, skew, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
     AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
@@ -652,8 +653,8 @@ pub(crate) fn correct_unscented_augmented(
             p_xz_t[j * n_total + i] = p_xz[i * m + j];
         }
     }
-    let x = solve_linear_multi(&p_zz, m, &p_xz_t, n_total)
-        .ok_or("innovation covariance is singular")?;
+    let mut x = p_xz_t;
+    innovation_solve(&p_zz, m, &mut x, n_total).ok_or("innovation covariance is singular")?;
     let mut gain = vec![0.0; n_total * m];
     for i in 0..m {
         for j in 0..n_total {
@@ -961,6 +962,8 @@ pub fn step_augmented_ukf(
             w = wn;
             aug_state = an;
             p = pn;
+        } else {
+            eprintln!("WARNING: augmented UKF measurement update skipped (innovation covariance is singular)");
         }
     }
 

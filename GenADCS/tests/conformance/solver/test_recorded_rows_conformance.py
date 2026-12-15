@@ -159,3 +159,36 @@ def test_dop853_final_sensor_tick_at_recording_stride(
     samples = result.satellites["sat_000"]
     np.testing.assert_allclose(samples.times_s, np.arange(0, steps + 1, 3) * dt, rtol=1e-14)
     np.testing.assert_allclose(samples.fields["gyroscope_clean"][-1], [0, 0, 0.1], atol=1e-12)
+
+
+def test_constellation_sparse_sensor_fields(solver_backend: SimpleNamespace) -> None:
+    simulate_constellation = import_module(
+        f"GenADCS.backends.{solver_backend.name}.simulate_constellation"
+    ).simulate_constellation
+    active, environment, state = _satellite_and_state(solver_backend, 0.1, 2)
+    silent, _, other = _satellite_and_state(solver_backend, 0.2, 3)
+    silent.adcs.sensors[0].enabled = False
+    result = simulate_constellation(
+        [active, silent],
+        environment,
+        solver_backend.config.DynamicsConfig(),
+        [state, other],
+        _solver(solver_backend, "rk4", 0.25, 3.125),
+        resultsformat=solver_backend.ResultsFormat(
+            N=3, gyroscope_clean=True, gyroscope_reading=True, gnss_reading=True
+        ),
+    )
+    # Record steps 0, 3, 6, 9, 12. Only 0, 6 and 12 are active gyro ticks.
+    enabled = result.satellites["sat_000"].fields
+    disabled = result.satellites["sat_001"].fields
+    np.testing.assert_allclose(
+        enabled["gyroscope_clean"][::2], np.tile([0.0, 0.0, 0.1], (3, 1)), atol=1e-12
+    )
+    assert np.isfinite(enabled["gyroscope_reading"][::2]).all()
+    for name in ("gyroscope_clean", "gyroscope_reading"):
+        assert np.isnan(enabled[name][1::2]).all()
+        assert disabled[name].shape == (5, 3)
+        assert np.isnan(disabled[name]).all()
+    for fields in (enabled, disabled):
+        assert fields["gnss_reading"].shape == (5, 0)
+        assert "gnss_clean" not in fields
