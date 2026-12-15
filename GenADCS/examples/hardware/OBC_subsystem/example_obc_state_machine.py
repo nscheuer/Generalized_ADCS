@@ -339,13 +339,11 @@ def main(show: bool = True) -> None:
     adcs_mode_names = [m.name for m in adcs.state_machine.modes]
     obc_mode_names: list[str] = []
 
-    def _collect_obc_modes(modes) -> None:
-        for m in modes:
-            obc_mode_names.append(m.name)
-            if getattr(m, "submodes", None):
-                _collect_obc_modes(m.submodes)
-
-    _collect_obc_modes(obc.state_machine.modes)
+    for mode in obc.state_machine.modes:
+        if mode.submodes:
+            obc_mode_names.extend(f"{mode.name}.{sub.name}" for sub in mode.submodes)
+        else:
+            obc_mode_names.append(mode.name)
 
     goal_names = ["NoGoal"]
 
