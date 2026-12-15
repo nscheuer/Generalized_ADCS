@@ -82,6 +82,7 @@ fn _helpers(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
         quaternion_to_euler321,
         rigid_body_angular_acceleration,
         wheel_coupled_angular_acceleration,
+        relative_wheel_momentum_derivative,
         wheel_momentum_derivative,
         calendar_to_jd,
         jd_to_calendar,
