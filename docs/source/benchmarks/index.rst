@@ -64,4 +64,4 @@ Method
   Generalized ADCS 2.x integrates attitude with SciPy's adaptive RK45.
 
 The scripts, per-tool settings and instructions for reproducing these numbers
-are in `benchmarks/ <https://github.com/nscheuer/Generalized_ADCS/tree/3_0/playground/benchmarks>`__.
+are in `benchmarks/ <https://github.com/nscheuer/Generalized_ADCS/tree/debe8a3c1f8681ad023950d1a59e8203b8986baa/benchmarks>`__.
