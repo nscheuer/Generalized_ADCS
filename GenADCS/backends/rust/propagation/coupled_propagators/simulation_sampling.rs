@@ -601,65 +601,67 @@ impl EstimateState {
     }
 }
 
-/// Predicted torque from the requests and wheel momentum, through the actuator
-/// axes the estimator assumes (its `model`, else the plant's).
-fn compute_augmented_torques(
-    r: &Runtime,
-    (wheel_commands, dipole_commands): (&[f64], &[f64]),
-    model: Option<&ModelSatellite>,
-    y: &[f64],
-    q_est: [f64; 4],
-    field: [f64; 3],
-) -> ([f64; 3], [f64; 3]) {
-    let (wheel_axes, mtq_axes) = match model {
-        Some(m) => (&m.wheel_axes, &m.mtq_axes),
-        None => (&r.wheel_axes, &r.mtq_axes),
-    };
-    let mut applied_torque = [0.0; 3];
-    let mut wheel_momentum = [0.0; 3];
-    for (w_i, &cmd) in wheel_commands.iter().enumerate() {
-        let ax = wheel_axes[w_i];
-        for k_i in 0..3 {
-            applied_torque[k_i] += ax[k_i] * cmd;
-            wheel_momentum[k_i] += ax[k_i] * y[13 + w_i];
-        }
-    }
-    if !dipole_commands.is_empty() && field.iter().all(|x| x.is_finite()) {
-        let mut mtq_dipole = [0.0; 3];
-        for (m_i, &cmd) in dipole_commands.iter().enumerate() {
-            let ax = mtq_axes[m_i];
-            for k_i in 0..3 {
-                mtq_dipole[k_i] += ax[k_i] * cmd;
+/// NEES of the attitude and rate block of an augmented estimate row,
+/// ``e' P6^-1 e`` with ``e`` the rotation vector of ``q_true q_est^-1`` and
+/// ``w_true - w_est``; NaN when ``P6`` is not positive definite. The row holds
+/// the estimate in `[0:7]` and the 6x6 block in `[7:43]`.
+fn augmented_nees(row: &[f64], truth: &[f64]) -> f64 {
+    use super::augmented_attitude_mekf::{conjugate, mul, quaternion_to_rotation_vector};
+    let q = [row[0], row[1], row[2], row[3]];
+    let rotation = quaternion_to_rotation_vector(mul(
+        [truth[0], truth[1], truth[2], truth[3]],
+        conjugate(q),
+    ));
+    let error = [
+        rotation[0],
+        rotation[1],
+        rotation[2],
+        truth[4] - row[4],
+        truth[5] - row[5],
+        truth[6] - row[6],
+    ];
+    let mut l = [[0.; 6]; 6];
+    let mut z = [0.; 6];
+    for a in 0..6 {
+        for b in 0..=a {
+            let v = row[7 + 6 * a + b] - (0..b).map(|k| l[a][k] * l[b][k]).sum::<f64>();
+            if a == b {
+                if v <= 0. || !v.is_finite() {
+                    return f64::NAN;
+                }
+                l[a][b] = v.sqrt();
+            } else {
+                l[a][b] = v / l[b][b];
             }
         }
-        let (qw, qx, qy, qz) = (q_est[0], q_est[1], q_est[2], q_est[3]);
-        let r_bi = [
-            [
-                1.0 - 2.0 * (qy * qy + qz * qz),
-                2.0 * (qx * qy - qw * qz),
-                2.0 * (qx * qz + qw * qy),
-            ],
-            [
-                2.0 * (qx * qy + qw * qz),
-                1.0 - 2.0 * (qx * qx + qz * qz),
-                2.0 * (qy * qz - qw * qx),
-            ],
-            [
-                2.0 * (qx * qz - qw * qy),
-                2.0 * (qy * qz + qw * qx),
-                1.0 - 2.0 * (qx * qx + qy * qy),
-            ],
-        ];
-        let b_body = [
-            r_bi[0][0] * field[0] + r_bi[0][1] * field[1] + r_bi[0][2] * field[2],
-            r_bi[1][0] * field[0] + r_bi[1][1] * field[1] + r_bi[1][2] * field[2],
-            r_bi[2][0] * field[0] + r_bi[2][1] * field[1] + r_bi[2][2] * field[2],
-        ];
-        applied_torque[0] += mtq_dipole[1] * b_body[2] - mtq_dipole[2] * b_body[1];
-        applied_torque[1] += mtq_dipole[2] * b_body[0] - mtq_dipole[0] * b_body[2];
-        applied_torque[2] += mtq_dipole[0] * b_body[1] - mtq_dipole[1] * b_body[0];
+        z[a] = (error[a] - (0..a).map(|b| l[a][b] * z[b]).sum::<f64>()) / l[a][a];
     }
-    (applied_torque, wheel_momentum)
+    z.iter().map(|x| x * x).sum()
+}
+
+/// Project the relative wheel momenta and their loss per second through
+/// the active estimator's axes. With full inertia the body receives -delta h,
+/// including the part delivered before a wheel reaches its momentum limit.
+fn augmented_wheel_inputs(
+    axes: &[[f64; 3]],
+    momenta: &[f64],
+    previous: &mut Vec<f64>,
+    dt: f64,
+) -> ([f64; 3], [f64; 3]) {
+    let mut torque = [0.0; 3];
+    let mut momentum = [0.0; 3];
+    for (i, &axis) in axes.iter().enumerate() {
+        momentum = super::add3(momentum, super::scale3(axis, momenta[i]));
+        if dt > 0.0 && !previous.is_empty() {
+            let rate = (previous[i] - momenta[i]) / dt;
+            torque = super::add3(torque, super::scale3(axis, rate));
+        }
+    }
+    // Keep per-wheel values so an estimator switch projects both endpoints
+    // through the new axes. The first sample only seeds the interval.
+    previous.clear();
+    previous.extend_from_slice(momenta);
+    (torque, momentum)
 }
 
 /// In-loop orbit estimator: its configuration, run-time estimate and the
@@ -895,6 +897,7 @@ pub struct SimulationSampler {
     pub seed: u64,
     pub nees: bool,
     pub previous_time: f64,
+    previous_wheel_momenta: Vec<f64>,
     bias_time: Option<f64>,
     pub sun_needed: bool,
     /// Owned here only when the plant has no magnetic torque model to reuse.
@@ -985,6 +988,7 @@ impl SimulationSampler {
             seed,
             nees,
             previous_time: 0.0,
+            previous_wheel_momenta: Vec::new(),
             bias_time: None,
             sun_needed,
             sampling_magnetic: None,
@@ -1114,7 +1118,8 @@ impl SimulationSampler {
         self.sample_with_requests(y, time, tick, r, None)
     }
 
-    /// Predict from the controller's requests even when the plant clips them.
+    /// Plain filters use requests even when the plant clips them. Augmented
+    /// filters use relative wheel momentum changes and requested dipoles.
     pub(super) fn sample_with_requests(
         &mut self,
         y: &[f64],
@@ -1168,11 +1173,11 @@ impl SimulationSampler {
             visible = sunlit(pos, sp);
         }
         let moon = gate_moon(&self.star_gates, r, jd, pos)?;
-        let need_aug_mag = self
-            .estimate
-            .as_ref()
-            .and_then(|e| e.aug_meta())
-            .is_some_and(|m| m.estimate_residual_dipole);
+        let augmented = self.estimate.as_ref().and_then(|e| e.aug_meta());
+        // An MTQ request needs a body field even without a magnetometer.
+        let need_aug_mag = augmented.is_some_and(|m| {
+            m.estimate_residual_dipole || requests.1.iter().any(|&cmd| cmd != 0.0)
+        });
         let field = if self.counts[1] > 0 {
             self.magnetic_model(r)
                 .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
@@ -1185,7 +1190,7 @@ impl SimulationSampler {
             } else {
                 [f64::NAN; 3]
             }
-        } else if self.estimate.as_ref().and_then(|e| e.aug_meta()).is_some() {
+        } else if augmented.is_some() {
             [f64::NAN; 3]
         } else {
             [0.0; 3]
@@ -1194,7 +1199,10 @@ impl SimulationSampler {
             let d = super::derivative_vec(y, jd, r)?;
             let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
                 .map_err(|e| e.to_string())?;
-            super::sub3(super::vec3(&d[10..]), g)
+            super::sub3(
+                super::vec3(&d[10..]),
+                super::add3(g, super::third_body_acceleration(pos, jd, r)?),
+            )
         } else {
             [0.0; 3]
         };
@@ -1364,6 +1372,25 @@ impl SimulationSampler {
         // estimator predicts over one sensor interval, as in Python.
         let mut start = self.previous_time;
         self.previous_time = time;
+        // Sample even in other modes so a switch uses just the last interval.
+        let (mut applied_torque, wheel_momentum) =
+            if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
+                let axes = self
+                    .estimator_model
+                    .as_ref()
+                    .map_or(&r.wheel_axes, |m| &m.wheel_axes);
+                let momenta = y
+                    .get(13..13 + axes.len())
+                    .ok_or("missing wheel momenta in estimator state")?;
+                augmented_wheel_inputs(
+                    axes,
+                    momenta,
+                    &mut self.previous_wheel_momenta,
+                    time - start,
+                )
+            } else {
+                ([0.0; 3], [0.0; 3])
+            };
         // Replay after mode selection, so intermediate OBC monitors saw
         // the last sampled estimate and the selected filter owns the prior.
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
@@ -1394,6 +1421,21 @@ impl SimulationSampler {
         let dt = time - start;
         let process = self.process.as_ref().zip(inputs.as_ref());
         if let Some(est) = self.estimate.as_mut() {
+            if est.aug_meta().is_some()
+                && !requests.1.is_empty()
+                && field.iter().all(|x| x.is_finite())
+            {
+                let axes = self
+                    .estimator_model
+                    .as_ref()
+                    .map_or(&r.mtq_axes, |m| &m.mtq_axes);
+                let mut dipole = [0.0; 3];
+                for (&axis, &cmd) in axes.iter().zip(requests.1) {
+                    dipole = super::add3(dipole, super::scale3(axis, cmd));
+                }
+                let body_field = k::rotate(est.quaternion(), field);
+                applied_torque = super::add3(applied_torque, super::cross3(dipole, body_field));
+            }
             match est {
                 EstimateState::Mekf(mekf) => {
                     let values = super::attitude_mekf::step_diagnostics_process(
@@ -1558,15 +1600,6 @@ impl SimulationSampler {
                     }
                 }
                 EstimateState::AugmentedMekf(aug) => {
-                    let (applied_torque, wheel_momentum) =
-                        compute_augmented_torques(
-                            r,
-                            requests,
-                            self.estimator_model.as_ref(),
-                            y,
-                            aug.quaternion,
-                            field,
-                        );
                     let values = super::augmented_attitude_mekf::step_diagnostics(
                         aug,
                         dt,
@@ -1578,17 +1611,11 @@ impl SimulationSampler {
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
+                    if self.nees {
+                        self.scratch_estimate[56] = augmented_nees(&values, y);
+                    }
                 }
                 EstimateState::AugmentedUkf(aug) => {
-                    let (applied_torque, wheel_momentum) =
-                        compute_augmented_torques(
-                            r,
-                            requests,
-                            self.estimator_model.as_ref(),
-                            y,
-                            aug.base.quaternion,
-                            field,
-                        );
                     let values = super::augmented_attitude_ukf::step_diagnostics(
                         aug,
                         dt,
@@ -1600,17 +1627,11 @@ impl SimulationSampler {
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
+                    if self.nees {
+                        self.scratch_estimate[56] = augmented_nees(&values, y);
+                    }
                 }
                 EstimateState::AugmentedSrukf(aug) => {
-                    let (applied_torque, wheel_momentum) =
-                        compute_augmented_torques(
-                            r,
-                            requests,
-                            self.estimator_model.as_ref(),
-                            y,
-                            aug.base.quaternion,
-                            field,
-                        );
                     let values = super::augmented_attitude_srukf::step_diagnostics(
                         aug,
                         dt,
@@ -1622,6 +1643,9 @@ impl SimulationSampler {
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
+                    if self.nees {
+                        self.scratch_estimate[56] = augmented_nees(&values, y);
+                    }
                 }
             }
         }
@@ -1704,9 +1728,8 @@ impl SimulationSampler {
         config
     }
 
-    /// Give the live estimator its own model satellite: it measures through
-    /// `model.specs` and maps commands through the model's actuator axes,
-    /// while the plant sensors keep sampling the truth. `None` is the plant.
+    /// Give the live estimator its own sensor models and actuator axes.
+    /// The plant sensors keep sampling the truth. `None` is the plant.
     /// Call it with the estimator's model whenever the estimator changes.
     pub fn set_estimator_model(&mut self, model: Option<ModelSatellite>) {
         self.estimator_config = self.sensor_config_of(model.as_ref());

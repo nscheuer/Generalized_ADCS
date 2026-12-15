@@ -37,8 +37,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     count_missing_expected_readings,
     expected_reading_width,
 )
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_to_rotation_vector,
 )
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
@@ -69,7 +76,8 @@ def allocate_estimates(
 @njit(cache=True, nogil=True)
 def _estimator_references(pos: np.ndarray, jd: float, p: _Runtime, config: SensorConfig, aug_meta: np.ndarray) -> np.ndarray:
     refs = attitude_references(pos, jd, p, config)
-    if aug_meta[3] == 1 and p.magnetic_kind != 0 and not np.any(config[0] == 1):
+    need_field = aug_meta[3] == 1 or np.any(p.requested_dipole)
+    if need_field and p.magnetic_kind != 0 and not np.any(config[0] == 1):
         if p.magnetic_kind == 1:
             refs[0] = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
@@ -100,18 +108,24 @@ def _estimator_actuator_state(
     references,
     wheel_axes: np.ndarray,
     mtq_axes: np.ndarray,
+    previous_wheel_momenta: np.ndarray,
+    dt: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Predicted torque and wheel momentum in the body frame.
+    """Project wheel impulse and requested dipoles onto the estimator's axes.
 
-    Project the requested commands and simulated wheel momenta through
-    the actuator axes the estimator assumes. Plant limits can change
-    the delivered torque without changing those requests.
+    With full inertia, the average wheel reaction torque follows from the
+    change in relative wheel momentum, including any impulse before saturation.
+    At the initial sample we only store the starting momenta.
     """
     applied_torque = np.zeros(3)
     wheel_momentum = np.zeros(3)
-    for w_i in range(p.requested_wheel.size):
-        applied_torque += wheel_axes[w_i] * p.requested_wheel[w_i]
-        wheel_momentum += wheel_axes[w_i] * y[13 + w_i]
+    for w_i in range(p.wheel_commands.size):
+        momentum = y[13 + w_i]
+        if dt > 0.0:
+            torque = (previous_wheel_momenta[w_i] - momentum) / dt
+            applied_torque += wheel_axes[w_i] * torque
+        previous_wheel_momenta[w_i] = momentum
+        wheel_momentum += wheel_axes[w_i] * momentum
     if p.requested_dipole.size > 0 and references is not None:
         mag_i = references[0]
         if np.all(np.isfinite(mag_i)):
@@ -120,6 +134,25 @@ def _estimator_actuator_state(
                 mtq_dipole += mtq_axes[m_i] * p.requested_dipole[m_i]
             applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
     return applied_torque, wheel_momentum
+
+
+@njit(cache=True, nogil=True)
+def _augmented_nees(
+    q: np.ndarray, w: np.ndarray, covariance: np.ndarray, truth: np.ndarray
+) -> float:
+    """NEES of the attitude and rate block: ``e' P6^-1 e``, NaN if ``P6`` is singular.
+
+    ``e`` is the rotation vector of ``q_true q_est^-1`` followed by
+    ``w_true - w_est``, as for the plain filters and the C++ augmented filters.
+    """
+    error = np.empty(6)
+    error[:3] = quaternion_to_rotation_vector(multiply(truth[:4], conjugate(q)))
+    error[3:] = truth[4:7] - w
+    block = np.ascontiguousarray(covariance[:6, :6])
+    try:
+        return np.dot(error, np.linalg.solve(block, error))
+    except Exception:
+        return np.nan
 
 
 @njit(cache=True, nogil=True)
@@ -158,11 +191,15 @@ def estimator_tick(
     ``sensor_config`` is the truth configuration that sampled
     ``reading_row``. The estimator predicts its readings with its own row's
     ``est_rt.sensor_models[est_idx]`` (mounting, misalignment, known bias,
-    noise and limits of its model satellite) and maps the commands through
-    its own row's actuator axes.
+    noise and limits of its model satellite). The selected row supplies
+    actuator axes for both wheel momenta and command inputs.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     changes = est_rt.thruster_changes
+    augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
+    if not augmented and live.previous_wheel_momenta.size:
+        # A later switch to an augmented filter predicts over just one tick.
+        live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
     if kind == EST_NONE:
         if changes.size:
             changes[0, 0] = 0
@@ -171,13 +208,14 @@ def estimator_tick(
     # same sensor kinds, offsets and enable flags as the truth configuration.
     sensor_config = est_rt.sensor_models[est_idx]
     covariance = live_covariance(est_rt, live, est_idx)
-    if kind == EST_AUGMENTED_MEKF or kind == EST_AUGMENTED_UKF or kind == EST_AUGMENTED_SRUKF:
+    if augmented:
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
         refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
         applied_t, wheel_h = _estimator_actuator_state(
-            y, live.q, p, refs, est_rt.wheel_axes[est_idx], est_rt.mtq_axes[est_idx]
+            y, live.q, p, refs, est_rt.wheel_axes[est_idx], est_rt.mtq_axes[est_idx],
+            live.previous_wheel_momenta, dt,
         )
         update_augmented_estimator(
             live.q,
@@ -198,6 +236,8 @@ def estimator_tick(
             estimator_kind=kind,
             ukf_params=est_rt.ukf_params[est_idx],
         )
+        if estimator_flags & 128:
+            estimates[index, 56] = _augmented_nees(live.q, live.w, covariance, y)
         if estimator_flags & 4:
             estimates[index, 78:87] = covariance[:3, :3].ravel()
         if estimator_flags & 8:

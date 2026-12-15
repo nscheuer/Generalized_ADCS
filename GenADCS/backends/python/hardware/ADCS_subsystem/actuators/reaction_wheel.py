@@ -15,6 +15,19 @@ def reaction_wheel_axis(orientation: tuple[float, float, float]) -> np.ndarray:
 
 @dataclass(slots=True)
 class ReactionWheel:
+    """Reaction wheel mounted at body-frame ``position`` in metres.
+
+    ``orientation`` is a finite, nonzero spin direction in body axes.
+    Simulation setup normalizes it. ``rotational_inertia`` is the rotor
+    inertia about that axis in kg m². ``max_torque`` limits the commanded
+    body torque in N m, and ``max_momentum`` limits the magnitude of the
+    stored rotor momentum in N m s.
+
+    The configuration stores ``misalignment``, but propagation uses only
+    ``orientation``. To simulate a tilted wheel, set its actual spin axis
+    in ``orientation``.
+    """
+
     position: tuple[float, float, float]
     orientation: tuple[float, float, float]
     rotational_inertia: float

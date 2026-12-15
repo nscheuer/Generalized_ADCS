@@ -275,6 +275,9 @@ pub(crate) fn cholesky6(a: Mat6) -> Result<Mat6, &'static str> {
 }
 
 fn cholesky_psd(p: Mat6) -> Result<Mat6, &'static str> {
+    if p.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("UKF covariance must be finite");
+    }
     let p_sym = sym6(p);
     let mut d = [0.0; 6];
     let mut has_positive = false;

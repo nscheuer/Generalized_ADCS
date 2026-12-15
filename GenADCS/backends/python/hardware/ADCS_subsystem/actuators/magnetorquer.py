@@ -15,6 +15,14 @@ def magnetorquer_axis(orientation: tuple[float, float, float]) -> np.ndarray:
 
 @dataclass(slots=True)
 class Magnetorquer:
+    """Magnetic dipole actuator at body-frame ``position`` in metres.
+
+    ``orientation`` gives the positive dipole direction in body axes.
+    Simulation setup normalizes this finite, nonzero vector. The positive
+    ``max_dipole`` bounds the command magnitude in A m². Leave ``bias``,
+    ``noise`` and ``misalignment`` at zero for simulation.
+    """
+
     position: tuple[float, float, float]
     orientation: tuple[float, float, float]
     max_dipole: float
