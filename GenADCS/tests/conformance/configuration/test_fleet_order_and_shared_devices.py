@@ -61,15 +61,18 @@ def _one_step_fleet(api):
 
 def test_fleet_past_sat_999_takes_a_step(api):
     # A torque-free spin about a principal axis keeps its rate and turns the
-    # attitude by w t about that axis.
+    # attitude by w t about that axis: q = [cos(w t / 2), 0, 0, -sin(w t / 2)]
+    # in the frame convention of test_analytical_simulations (rotvec -w t).
+    # One RK4 step of the linear quaternion equation is the fourth-order
+    # Taylor polynomial of that rotation: it is off by about (w t / 2)^5 / 120.
     result = _one_step_fleet(api)
     assert list(result.satellites) == [f"sat_{i:03d}" for i in range(FLEET)]
     for i, sat in enumerate(result.satellites.values()):
         rate = 1e-3 * (i + 1)
         np.testing.assert_array_equal(sat.fields["satellite_rate"], [[0.0, 0.0, rate]] * 2)
         angle = 0.5 * rate * STEP
-        np.testing.assert_allclose(sat.fields["satellite_attitude"][1], [np.cos(angle), 0.0, 0.0, np.sin(angle)],
-                                   rtol=0, atol=1e-15)
+        np.testing.assert_allclose(sat.fields["satellite_attitude"][1], [np.cos(angle), 0.0, 0.0, -np.sin(angle)],
+                                   rtol=0, atol=angle**5 / 60.0 + 1e-15)
         assert sat.fields["satellite_position"][0, 0] == 6_878_137.0 + i
 
 
