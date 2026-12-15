@@ -541,7 +541,7 @@ inline void validate_aug_meta(const std::array<Eigen::Index, 8> &aug_meta,
     throw std::invalid_argument(
         "aug_meta[1] (estimate_inertia flag) must be 0 or 1");
   }
-  if (aug_meta[1] == 1 && (aug_meta[2] < 0 || aug_meta[2] + 6 > n_aug)) {
+  if (aug_meta[1] == 1 && (aug_meta[2] < 0 || aug_meta[2] > n_aug - 6)) {
     throw std::invalid_argument(
         "aug_meta[2] (inertia index) is out of bounds for aug_state");
   }
@@ -549,7 +549,7 @@ inline void validate_aug_meta(const std::array<Eigen::Index, 8> &aug_meta,
     throw std::invalid_argument(
         "aug_meta[3] (estimate_residual_dipole flag) must be 0 or 1");
   }
-  if (aug_meta[3] == 1 && (aug_meta[4] < 0 || aug_meta[4] + 3 > n_aug)) {
+  if (aug_meta[3] == 1 && (aug_meta[4] < 0 || aug_meta[4] > n_aug - 3)) {
     throw std::invalid_argument(
         "aug_meta[4] (dipole index) is out of bounds for aug_state");
   }
@@ -557,7 +557,7 @@ inline void validate_aug_meta(const std::array<Eigen::Index, 8> &aug_meta,
     throw std::invalid_argument(
         "aug_meta[5] (estimate_external_torque flag) must be 0 or 1");
   }
-  if (aug_meta[5] == 1 && (aug_meta[6] < 0 || aug_meta[6] + 3 > n_aug)) {
+  if (aug_meta[5] == 1 && (aug_meta[6] < 0 || aug_meta[6] > n_aug - 3)) {
     throw std::invalid_argument(
         "aug_meta[6] (external torque index) is out of bounds for aug_state");
   }

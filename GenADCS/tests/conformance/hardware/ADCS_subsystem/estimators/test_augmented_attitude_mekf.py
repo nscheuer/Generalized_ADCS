@@ -205,3 +205,60 @@ def test_augmented_estimators_reject_star_tracker_bias(adcs_api: Any, estimator_
     est = getattr(adcs_api, estimator_name)(IDENTITY, np.zeros(3), np.eye(6) * 0.1, 1e-5)
     with pytest.raises(ValueError, match="AutonomousStarTracker has no bias states"):
         est.build_augmented_config(sensors=[tracker])
+
+
+@pytest.mark.parametrize(
+    ("suffix", "model"),
+    [
+        ("", "AugmentedAttitudeMEKF"),
+        ("_ukf", "AugmentedAttitudeUKF"),
+        ("_srukf", "AugmentedAttitudeSRUKF"),
+    ],
+)
+def test_direct_augmented_input_dimensions(adcs_api: Any, suffix: str, model: str) -> None:
+    module = _estimator_module(adcs_api)
+    sensors, config = _build_sensors(adcs_api)
+    estimator = getattr(adcs_api, model)(
+        IDENTITY,
+        np.zeros(3),
+        np.eye(12) * 0.05,
+        1e-5,
+        sensor_bias_psd=1e-7,
+        estimate_external_torque=True,
+        external_torque_psd=1e-9,
+        inertia=np.diag([0.2, 0.15, 0.1]),
+    )
+    aug, psd, meta, bias, inertia = estimator.build_augmented_config(sensors)
+    q, w, p, acc = estimator.prepare()
+    state = [q, w, aug, p, acc, psd, meta]
+    control = [inertia, np.zeros(3), np.zeros(3)]
+    obs = [0.1, np.array([0.1, -0.05, 0.02, 1.0, 0.0, 0.0, 0.0]), config]
+    step = getattr(module, "step_augmented" + suffix)
+    predict = getattr(module, "predict_augmented" + suffix)
+    for index, invalid in (
+        (2, aug[:1]),
+        (3, p[:5, :5]),
+        (5, psd[:1]),
+        (6, np.array([3, 0, 3, 0, 3, 1, 6, 6])),
+        (6, np.array([3, 0, 3, 0, 3, 1, np.iinfo(np.int64).max, 6])),
+    ):
+        args = state.copy()
+        args[index] = invalid
+        with pytest.raises(ValueError, match="augmented|aug_meta|covariance|aug_psd|aug_state"):
+            predict(*args, *control, np.zeros(3), 0.1)
+        with pytest.raises(ValueError, match="augmented|aug_meta|covariance|aug_psd|aug_state"):
+            step(*args, bias, *control, *obs)
+    # A missing trailing row and the explicit no-bias sentinel are equivalent.
+    full = step(*state, bias, *control, *obs)
+    partial = step(*state, bias[:1], *control, *obs)
+    for actual, expected in zip(partial, full, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    for invalid_map in (
+        bias[:, :1],
+        np.vstack((bias, [-1, -1])),
+        np.array([[100, 3], [-1, -1]]),
+        np.array([[3, 3], [-1, -1]]),  # torque states cannot be gyro biases
+        np.array([[0, 1], [-1, -1]]),  # a gyro needs three bias states
+    ):
+        with pytest.raises(ValueError, match="sensor_bias_map"):
+            step(*state, invalid_map, *control, *obs)
