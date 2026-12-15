@@ -34,7 +34,7 @@ class Subplot:
 
     def _series(self, run):
         satellite = run.satellites[self.satellite]
-        values = getattr(satellite, self.field)
+        values = getattr(satellite, self.field, None)
         if values is None:
             raise ValueError(f"{self.field} was not recorded for {self.satellite}")
         return satellite.times_s, np.asarray(values, dtype=float)
@@ -1785,8 +1785,10 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
     without blocking, next to a small "Close All" control window.
 
     ``sim`` accepts one SimulationResult or several runs for ensemble modes.
-    Matplotlib figure options go in ``figure_kwargs``; subplot options go in
-    ``subplot_kwargs``. Each panel also accepts Matplotlib line and axes options.
+    Pass figure options in ``figure_kwargs`` and per-axes options such as
+    ``facecolor`` or ``projection`` in ``subplot_kwargs``. Grid options such
+    as ``sharey``, ``squeeze`` and ``gridspec_kw`` still apply to the grid.
+    Each panel also accepts Matplotlib line and axes options.
     """
     import matplotlib.pyplot as plt
 
@@ -1800,8 +1802,17 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
     rows, columns = layout or (len(subplots), 1)
     if rows * columns < len(subplots):
         raise ValueError("layout is too small for the panels")
-    fig, axes = plt.subplots(rows, columns, sharex=sharex,
-                             **(figure_kwargs or {}), **(subplot_kwargs or {}))
+    options = dict(figure_kwargs or {})
+    panel_options = dict(subplot_kwargs or {})
+    # Preserve existing grid arguments and explicit Matplotlib subplot_kw.
+    for key in ("sharey", "squeeze", "gridspec_kw", "width_ratios", "height_ratios",
+                "figsize", "dpi", "num", "clear", "layout", "tight_layout", "constrained_layout"):
+        if key in panel_options:
+            options[key] = panel_options.pop(key)
+    axes_options = dict(options.pop("subplot_kw", None) or {})
+    axes_options.update(panel_options.pop("subplot_kw", None) or {})
+    axes_options.update(panel_options)
+    fig, axes = plt.subplots(rows, columns, sharex=sharex, subplot_kw=axes_options, **options)
     # The "Close All" control window is only for figures shown in a GUI.
     # Without show=True, or on a backend with no windows (Agg, inline), plot()
     # creates the returned figure and nothing else.
@@ -1814,17 +1825,35 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
         try:
             panel.draw(ax, runs, mode)
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            ax.clear()
+            # Clearing the axes or changing its tick locators also resets
+            # siblings that share an axis. Discard only this panel's artists.
+            for artist in (*ax.lines, *ax.collections, *ax.texts, *ax.patches, *ax.images):
+                artist.remove()
+            if ax.get_legend() is not None:
+                ax.get_legend().remove()
+            ax.set_axis_off()
             ax.set_title(panel.title or panel.field.replace("_", " ").title())
             ax.text(0.5, 0.5, f"Unable to plot data:\n{exc}",
                     ha="center", va="center", wrap=True,
                     transform=ax.transAxes, color="crimson")
-            ax.set_xticks([])
-            ax.set_yticks([])
-            for spine in ax.spines.values():
-                spine.set_visible(False)
     for ax in flat[len(subplots):]:
         ax.set_visible(False)
+    # Matplotlib gives shared tick labels to the bottom row and left column.
+    # A failed edge panel must not be the only one with labels on that axis.
+    def restore_labels(groups, **kwargs):
+        for group in groups:
+            if group[0].axison and group[0].get_visible():
+                continue
+            for ax in group[1:]:
+                if ax.axison and ax.get_visible():
+                    ax.tick_params(**kwargs)
+                    break
+
+    grid = flat.reshape(rows, columns)
+    if sharex in (True, "all", "col"):
+        restore_labels(grid[::-1].T, labelbottom=True)
+    if options.get("sharey") in (True, "all", "row"):
+        restore_labels(grid, labelleft=True)
     if title:
         fig.suptitle(title)
     fig.tight_layout()

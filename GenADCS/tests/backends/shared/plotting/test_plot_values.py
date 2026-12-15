@@ -300,3 +300,55 @@ def test_plot_with_show_on_a_gui_backend_adds_the_control_figure_once(monkeypatc
     second, _ = plot(_attitude_result(), AttitudePlot(), show=True)
     assert close_all_module._control_figure is control
     assert len(plt.get_fignums()) == 4 and plt.gcf() is second
+
+
+def test_subplot_options_are_separate_from_the_figure():
+    settings = {"facecolor": "red", "sharey": True, "squeeze": False,
+                "subplot_kw": {"frameon": True}, "gridspec_kw": {"height_ratios": [1, 2]}}
+    fig, axes = plot(_attitude_result(), AttitudePlot(), AttitudePlot(),
+                     figure_kwargs={"facecolor": "blue"}, subplot_kwargs=settings)
+    assert axes.shape == (2, 1)
+    first, second = axes[:, 0]
+    assert first.get_shared_y_axes().joined(first, second)
+    assert first.get_gridspec().get_height_ratios() == [1, 2]
+    assert first.get_facecolor() == second.get_facecolor() == (1.0, 0.0, 0.0, 1.0)
+    assert fig.get_facecolor() == (0.0, 0.0, 1.0, 1.0)
+    assert settings["sharey"] and settings["subplot_kw"] == {"frameon": True}
+
+
+@pytest.mark.parametrize("sharey", [False, True])
+def test_unrecognized_field_does_not_hide_other_panels(sharey):
+    from GenADCS.backends.shared.plotting.plot import Subplot
+
+    _, axes = plot(_attitude_result(), Subplot("satellite_attitdue"), AttitudePlot(),
+                   subplot_kwargs={"sharey": sharey})
+    assert "satellite_attitdue" in axes[0].texts[0].get_text()
+    assert not axes[0].lines
+    assert axes[1].lines and not axes[1].texts
+    assert len(axes[1].get_xticks()) and len(axes[1].get_yticks())
+
+
+def test_failed_panel_leaves_shared_tick_positions_intact():
+    from GenADCS.backends.shared.plotting.plot import Subplot
+
+    ticks = {"xticks": [0.5, 2.5], "yticks": [0.25, 0.75]}
+    panel = AttitudePlot(axes_kwargs=ticks)
+    _, axes = plot(_attitude_result(), panel, Subplot("missing"), subplot_kwargs={"sharey": True})
+    np.testing.assert_array_equal(axes[0].get_xticks(), ticks["xticks"])
+    np.testing.assert_array_equal(axes[0].get_yticks(), ticks["yticks"])
+    assert len(axes[0].get_xticklabels()) == len(ticks["xticks"])
+
+
+def test_failed_left_panel_leaves_shared_y_labels_visible():
+    from GenADCS.backends.shared.plotting.plot import Subplot
+
+    _, axes = plot(_attitude_result(), Subplot("missing"), AttitudePlot(),
+                   layout=(1, 2), subplot_kwargs={"sharey": True})
+    assert len(axes[1].get_yticklabels()) > 0
+
+
+def test_unused_bottom_panel_keeps_labels_on_last_visible_panel():
+    from GenADCS.backends.shared.plotting.plot import Subplot
+
+    _, axes = plot(_attitude_result(), AttitudePlot(), Subplot("missing"), layout=(3, 1))
+    assert len(axes[0].get_xticklabels()) > 0
