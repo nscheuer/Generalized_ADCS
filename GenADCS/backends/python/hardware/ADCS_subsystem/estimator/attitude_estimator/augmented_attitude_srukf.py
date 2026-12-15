@@ -16,12 +16,17 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
-from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
-from .attitude_sequential_ukf import _cholesky_psd, _wrap_angles
+from .attitude_sequential_srukf import _cholupdate, _noise_sqrt_plus, _sensor_noise_sqrt
+from .attitude_sequential_ukf import (
+    _cholesky_psd,
+    _fine_deviations,
+    _ukf_scale,
+)
 from .augmented_attitude_mekf import _direction_measurement
-from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _build_process_noise_augmented,
@@ -29,7 +34,9 @@ from .augmented_attitude_ukf import (
     _propagate_sigma_points_augmented,
     _sigma_points_from_factor_augmented,
     _state_deviations_augmented,
+    _ungated_direction_measurement,
 )
+from .innovation import sqrt_factor_singular
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -42,14 +49,26 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
     The constructor takes the same arguments as ``AugmentedAttitudeMEKF``
     (see its Args), plus the sigma-point parameters below.
 
+    As in ``AugmentedAttitudeUKF``, a fine Sun or Earth sensor reading is
+    fused whenever it is finite; sigma points are not tested against the
+    sensor's field of view.
+
     Args:
         alpha: Spread of the sigma points in the scaled unscented
             transform; must be positive. Default 1.0.
         beta: Prior-distribution parameter of the scaled unscented transform
             (2 is optimal for a Gaussian prior). Default 2.0.
         kappa: Secondary scaling parameter of the scaled unscented transform.
-            Default 0.0. ``alpha**2 * (n + kappa)`` must be positive, where
-            ``n`` is the size of the error state.
+            Default ``None``, which means ``3 - n`` with ``n`` the size of
+            the error state (6 plus the augmented blocks). With alpha 1,
+            the nominal spread of ``sqrt(3)`` matches the Gaussian fourth
+            moment along each standardized axis (Julier and Uhlmann, 2004).
+            If a rotation would exceed ``2 * asin(0.95)``, the filter reduces
+            the spread of the whole set and recomputes its weights.
+            ``alpha**2 * (n + kappa)`` must be positive. For
+            ``n > 9`` the default makes the centre covariance weight
+            negative; the square-root filter then applies the centre point
+            as a Cholesky downdate.
     """
 
 
@@ -67,13 +86,14 @@ def _predict_sqrt_augmented(
     wheel_momentum: np.ndarray,
     mag_field_i: np.ndarray,
     dt: float,
-    alpha: float = 1.0,
-    beta: float = 2.0,
-    kappa: float = 0.0,
+    alpha: float,
+    beta: float,
+    kappa: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
     if dt == 0.0:
+        _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
     n_total = s_mat.shape[0]
     q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
@@ -129,9 +149,13 @@ def predict_augmented_srukf(
     dt: float,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Propagate augmented sigma points in square-root form and return covariance P = S @ S.T."""
+    if kappa is None:
+        kappa_n = 3.0 - p.shape[0]
+    else:
+        kappa_n = kappa
     s_in = _cholesky_psd(p)
     q_mean, w_mean, aug_mean, s_pred = _predict_sqrt_augmented(
         q,
@@ -148,7 +172,7 @@ def predict_augmented_srukf(
         dt,
         alpha,
         beta,
-        kappa,
+        kappa_n,
     )
     p_pred = s_pred @ s_pred.T
     return q_mean, w_mean, aug_mean, 0.5 * (p_pred + p_pred.T)
@@ -181,7 +205,7 @@ def _correct_srukf_augmented(
             s_z[:, i] = -s_z[:, i]
 
     sign0 = 1.0 if w_c[0] >= 0.0 else -1.0
-    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0)
+    s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
 
     p_xz = (dx_pts.T * w_c) @ dz_pts
     if sqrt_factor_singular(s_z):
@@ -200,8 +224,11 @@ def _correct_srukf_augmented(
     for j in range(m):
         s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
 
+    # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+    # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+    # to first order in (e - delta), for any size of delta.
     reset = np.eye(n_total)
-    reset[:3, :3] += 0.5 * skew(delta[:3])
+    reset[:3, :3] = so3_left_jacobian(delta[:3])
     _, r_post = np.linalg.qr((reset @ s_raw).T)
     s_next = r_post.T
     for i in range(n_total):
@@ -230,9 +257,13 @@ def step_augmented_srukf(
     references=None,
     alpha: float = 1.0,
     beta: float = 2.0,
-    kappa: float = 0.0,
+    kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF."""
+    if kappa is None:
+        kappa_n = 3.0 - p.shape[0]
+    else:
+        kappa_n = kappa
     mag_field_i = references[0] if references is not None else np.full(3, np.nan)
     s_mat = _cholesky_psd(p)
     q, w, aug_state, s_mat = _predict_sqrt_augmented(
@@ -250,7 +281,7 @@ def step_augmented_srukf(
         dt,
         alpha,
         beta,
-        kappa,
+        kappa_n,
     )
 
     (
@@ -280,7 +311,7 @@ def step_augmented_srukf(
             continue
 
         q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(
-            q, w, aug_state, s_mat, alpha, beta, kappa
+            q, w, aug_state, s_mat, alpha, beta, kappa_n
         )
         count = q_pts.shape[0]
         dx_pts = _state_deviations_augmented(
@@ -326,7 +357,8 @@ def step_augmented_srukf(
                     if use_override
                     else np.zeros(meas_width)
                 )
-                z_k = _direction_measurement(
+                # No field-of-view test on sigma points: the finite reading is the gate.
+                z_k = _ungated_direction_measurement(
                     q_pts[k], i, sensor_config, references, b_k, use_override
                 )
                 if not np.all(np.isfinite(z_k)):
@@ -334,12 +366,16 @@ def step_augmented_srukf(
                     break
                 z_pts[k] = z_k
             if not all_finite:
+                print(
+                    "WARNING: augmented SRUKF sensor",
+                    i,
+                    "update skipped (predicted measurement is not finite)",
+                )
                 continue
             if kind == 4 or kind == 5:
-                wrapped_deltas = _wrap_angles(z_pts - z_pts[0])
-                z_mean = _wrap_angles(z_pts[0] + w_m @ wrapped_deltas)
-                dz_pts = _wrap_angles(z_pts - z_mean)
-                residual = _wrap_angles(observed - z_mean)
+                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
+                    s_r = _noise_sqrt_plus(s_r, extra)
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean

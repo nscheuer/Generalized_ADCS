@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{direction_prediction, magnetic_projection};
+use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
 
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
     "estimated_sensor_biases",
@@ -831,6 +831,28 @@ pub(crate) fn direction_measurement_with_bias(
     direction_prediction(&cfg_copy, index, q)
 }
 
+/// [`direction_measurement_with_bias`] with no field-of-view test on fine Sun/Earth angles.
+///
+/// The augmented UKF and SRUKF use this for sigma points: a sigma point is a hypothesis about
+/// the attitude, not a statement that the sensor saw the target. They gate on the reading
+/// instead, like the sequential UKF.
+pub(crate) fn direction_measurement_with_bias_ungated(
+    q: [f64; 4],
+    index: usize,
+    config: &SensorConfig,
+    bias_override: &[f64],
+    use_override: bool,
+) -> Result<(usize, [f64; 3]), &'static str> {
+    if !use_override {
+        return direction_prediction_ungated(config, index, q);
+    }
+    let mut cfg_copy = config.clone();
+    for j in 0..bias_override.len().min(6) {
+        cfg_copy.bias[index][j] = bias_override[j];
+    }
+    direction_prediction_ungated(&cfg_copy, index, q)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn step_augmented(
     q: [f64; 4],
@@ -1276,7 +1298,11 @@ pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
+/// SO(3) left Jacobian `J_l(v) = I + a [v x] + b [v x]^2`. Also the covariance
+/// reset of the unscented filters: with `q_true = Exp(e) q_hat` and the estimate
+/// moved by `Exp(delta)`, the error about the new estimate is
+/// `J_l(delta) (e - delta)` to first order in `(e - delta)`.
+pub(crate) fn so3_left_jacobian(v: [f64; 3]) -> Mat3 {
     let theta = dot3(v, v).sqrt();
     let k = skew(v);
     let k2 = matmul3(k, k);

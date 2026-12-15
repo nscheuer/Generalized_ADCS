@@ -3,9 +3,10 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{chart_limited_alpha, second_order_noise};
+use super::attitude_sequential_ukf::{chart_limited_alpha, fine_deviations, second_order_noise};
+use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::innovation::sqrt_factor_singular;
+use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
     non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
@@ -246,19 +247,27 @@ fn cholupdate<const N: usize>(
     s_mat: [[f64; N]; N],
     vec: [f64; N],
     sign: f64,
+    innovation: bool,
 ) -> Result<[[f64; N]; N], &'static str> {
+    let fallback = || {
+        let raw = rank1_fallback(s_mat, vec, sign);
+        // Test the raw innovation before the state covariance repair adds jitter.
+        if innovation {
+            innovation_solve(raw.as_flattened(), N, &mut [], 0)
+                .ok_or("innovation covariance is singular")?;
+        }
+        cholesky_psd_n(raw)
+    };
     let mut out = s_mat;
     let mut x = vec;
     for k in 0..N {
         let diag = out[k][k];
         if diag.abs() < 1.0e-15 {
-            let p_fallback = rank1_fallback(s_mat, vec, sign);
-            return cholesky_psd_n(p_fallback);
+            return fallback();
         }
         let r2 = diag * diag + sign * x[k] * x[k];
         if r2 <= 1.0e-30 {
-            let p_fallback = rank1_fallback(s_mat, vec, sign);
-            return cholesky_psd_n(p_fallback);
+            return fallback();
         }
         let r = r2.sqrt();
         let c = r / diag;
@@ -430,10 +439,16 @@ fn sigma_points_from_sqrt(
     for i in 0..COVARIANCE_SIZE {
         let d_theta = [gamma * s_mat[0][i], gamma * s_mat[1][i], gamma * s_mat[2][i]];
         let d_omega = [gamma * s_mat[3][i], gamma * s_mat[4][i], gamma * s_mat[5][i]];
-        let dq = rotation_to_q(d_theta);
-        q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+        // Normalizing the center again can create a false measurement spread.
+        if d_theta == [0.0; 3] {
+            q_pts[1 + i] = q_pts[0];
+            q_pts[1 + COVARIANCE_SIZE + i] = q_pts[0];
+        } else {
+            let dq = rotation_to_q(d_theta);
+            q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+            q_pts[1 + COVARIANCE_SIZE + i] = normalize(mul(conjugate(dq), q_pts[0]));
+        }
         w_pts[1 + i] = [w[0] + d_omega[0], w[1] + d_omega[1], w[2] + d_omega[2]];
-        q_pts[1 + COVARIANCE_SIZE + i] = normalize(mul(conjugate(dq), q_pts[0]));
         w_pts[1 + COVARIANCE_SIZE + i] = [w[0] - d_omega[0], w[1] - d_omega[1], w[2] - d_omega[2]];
     }
     Ok((q_pts, w_pts, w_m, w_c))
@@ -446,9 +461,15 @@ fn state_deviations(
     w_ref: [f64; 3],
 ) -> [[f64; 6]; SIGMA_COUNT] {
     let mut deviations = [[0.0; 6]; SIGMA_COUNT];
+    // For identical attitudes, q * conjugate(q) can invent a small rotation.
+    let fixed_attitude = q_pts.iter().all(|q| *q == q_pts[0]);
     let q_ref_conj = conjugate(q_ref);
     for k in 0..SIGMA_COUNT {
-        let d_theta = quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj));
+        let d_theta = if fixed_attitude {
+            [0.0; 3]
+        } else {
+            quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj))
+        };
         deviations[k][0] = d_theta[0];
         deviations[k][1] = d_theta[1];
         deviations[k][2] = d_theta[2];
@@ -471,6 +492,11 @@ fn predict_sqrt(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     if dt < 0.0 {
         return Err("dt must be nonnegative");
+    }
+    // Recombining identical sigma points can invent uncertainty at zero dt.
+    if dt == 0.0 {
+        validate_ukf_params(alpha, beta, kappa)?;
+        return Ok((normalize(q), w, s_in));
     }
     let (q_pts, w_pts, w_m, w_c) = sigma_points_from_sqrt(q, w, s_in, alpha, beta, kappa)?;
     let mut q_prop = [[0.0; 4]; SIGMA_COUNT];
@@ -540,7 +566,7 @@ fn square_root_prediction(
     let sign0 = if w_c[0] >= 0.0 { 1.0 } else { -1.0 };
     let scale0 = w_c[0].abs().sqrt();
     let v0 = std::array::from_fn(|a| scale0 * deviations[0][a]);
-    let s_pred = cholupdate(s_pred, v0, sign0)?;
+    let s_pred = cholupdate(s_pred, v0, sign0, false)?;
     Ok((q_mean, w_mean, s_pred))
 }
 
@@ -564,6 +590,9 @@ fn predict_sqrt_dynamics(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     if dt < 0.0 {
         return Err("dt must be nonnegative");
+    }
+    if dt == 0.0 {
+        return predict_sqrt(q, w, s_in, acceleration_psd, dt, alpha, beta, kappa);
     }
     let (q_pts, w_pts, w_m, w_c) = sigma_points_from_sqrt(q, w, s_in, alpha, beta, kappa)?;
     let mut q_prop = [[0.0; 4]; SIGMA_COUNT];
@@ -676,7 +705,7 @@ fn correct_srukf_m<const M: usize>(
     let sign0 = if w_c[0] >= 0.0 { 1.0 } else { -1.0 };
     let scale0 = w_c[0].abs().sqrt();
     let v0 = std::array::from_fn(|a| scale0 * dz_pts[0][a]);
-    let s_z = cholupdate(s_z, v0, sign0)?;
+    let s_z = cholupdate(s_z, v0, sign0, true)?;
 
     let mut p_xz = [[0.0; M]; 6];
     for a in 0..6 {
@@ -739,14 +768,14 @@ fn correct_srukf_m<const M: usize>(
             }
             u_col[a] = sum;
         }
-        s_raw = cholupdate(s_raw, u_col, -1.0)?;
+        s_raw = cholupdate(s_raw, u_col, -1.0, false)?;
     }
 
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let mut a_post = [[0.0; 6]; 6];
@@ -782,6 +811,16 @@ fn correct_srukf_m<const M: usize>(
     })
 }
 
+/// Lower Cholesky factor of s_r s_r^T + extra.
+pub(crate) fn noise_sqrt_plus(s_r: [[f64; 2]; 2], extra: [[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    let r00 = s_r[0][0] * s_r[0][0] + s_r[0][1] * s_r[0][1] + extra[0][0];
+    let r10 = s_r[1][0] * s_r[0][0] + s_r[1][1] * s_r[0][1] + 0.5 * (extra[1][0] + extra[0][1]);
+    let r11 = s_r[1][0] * s_r[1][0] + s_r[1][1] * s_r[1][1] + extra[1][1];
+    let l00 = r00.max(0.0).sqrt();
+    let l10 = if l00 > 0.0 { r10 / l00 } else { 0.0 };
+    [[l00, 0.0], [l10, (r11 - l10 * l10).max(0.0).sqrt()]]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn correct_srukf(
     q: [f64; 4],
@@ -809,13 +848,7 @@ fn correct_srukf(
         2 => {
             let mut s_r = [[chol_i[0][0], chol_i[0][1]], [chol_i[1][0], chol_i[1][1]]];
             if let Some(extra) = extra_noise {
-                // Lower Cholesky factor of s_r s_r^T + extra.
-                let r00 = s_r[0][0] * s_r[0][0] + s_r[0][1] * s_r[0][1] + extra[0][0];
-                let r10 = s_r[1][0] * s_r[0][0] + s_r[1][1] * s_r[0][1] + 0.5 * (extra[1][0] + extra[0][1]);
-                let r11 = s_r[1][0] * s_r[1][0] + s_r[1][1] * s_r[1][1] + extra[1][1];
-                let l00 = r00.max(0.0).sqrt();
-                let l10 = if l00 > 0.0 { r10 / l00 } else { 0.0 };
-                s_r = [[l00, 0.0], [l10, (r11 - l10 * l10).max(0.0).sqrt()]];
+                s_r = noise_sqrt_plus(s_r, extra);
             }
             correct_srukf_m::<2>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
         }
@@ -894,10 +927,10 @@ fn correct_non_detection(
     }
     let delta = p_xz.map(|x| x * terms.shift);
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let scale = terms.spread.abs().sqrt();
@@ -905,6 +938,7 @@ fn correct_non_detection(
         s_mat,
         p_xz.map(|x| scale * x),
         if terms.spread > 0.0 { 1.0 } else { -1.0 },
+        false,
     )?;
     let mut a_post = [[0.0; 6]; 6];
     for i in 0..6 {
@@ -1111,23 +1145,25 @@ fn step_impl(
             let mut residual = [0.0; 3];
             let mut extra_noise = None;
             if kind == 4 || kind == 5 {
-                let mut z_mean = [0.0; 3];
-                for a in 0..meas_width {
-                    let mut delta_sum = 0.0;
-                    for k in 0..SIGMA_COUNT {
-                        delta_sum += w_m[k] * wrap_angle(z_pts[k][a] - z_pts[0][a]);
-                    }
-                    z_mean[a] = wrap_angle(z_pts[0][a] + delta_sum);
-                    for k in 0..SIGMA_COUNT {
-                        dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean[a]);
-                    }
-                    residual[a] = wrap_angle(observed[a] - z_mean[a]);
-                }
-                if fine_sensor_underweighting {
-                    extra_noise = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])?;
-                    if extra_noise.is_none() {
+                let mut extra = if fine_sensor_underweighting {
+                    let Some(noise) = second_order_noise(config, i, q, &dx_pts, &w_m, z_pts[0])? else {
                         continue;
+                    };
+                    noise
+                } else {
+                    [[0.0; 2]; 2]
+                };
+                for a in 0..meas_width {
+                    let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
+                    for k in 0..SIGMA_COUNT {
+                        dz_pts[k][a] = angles[k];
                     }
+                    residual[a] = wrap_angle(observed[a] - mean);
+                    extra[a][a] += variance;
+                }
+                if extra[0][0] > 0.0 || extra[1][1] > 0.0 {
+                    extra_noise = Some(extra);
                 }
             } else {
                 let mut z_mean = [0.0; 3];
@@ -1549,10 +1585,6 @@ fn dcm(q: [f64; 4]) -> Mat3 {
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
 fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {
