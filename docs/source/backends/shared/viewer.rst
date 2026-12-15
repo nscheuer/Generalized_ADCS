@@ -2,12 +2,12 @@ Viewer
 ======
 
 ``GenADCS.backends.shared.viewer`` converts ``SimulationResult`` objects into
-``.vizlog`` files, launches the 3-D viewer, and renders offline videos.
+``.vizlog`` directories, launches the 3-D viewer, and renders offline videos.
 
 Install the optional asset, mesh and video tools from the repository
 root with ``python -m pip install ".[viewer]"``. For the Godot binary and
 interactive controls, see :doc:`/learning_genadcs/viewer`. You can export
-and read a log without launching Godot.
+and read a log without launching Godot. The HUD reports spherical altitude (distance from Earth’s center minus 6,378,137 m). ``AltitudePlot`` reports height above the WGS 84 ellipsoid.
 
 .. toctree::
    :maxdepth: 1
