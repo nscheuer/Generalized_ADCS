@@ -1,18 +1,35 @@
 # Orbital Solver
 
-The orbital solver wraps an orbital propagator (Keplerian or SGP4) for split-mode simulation with a positive finite time step $\Delta t > 0$. SGP4 carries its own WGS-72 gravity and B\* drag, so with it the split solver rejects zonal, SRP, third-body and thrust forces and uses a drag force or torque model only as the B\* source (see [Orbital Propagators](../propagation/orbital_propagators.md)).
+The orbital solver wraps a Keplerian or SGP4 propagator for split simulation
+with a finite time step $\Delta t > 0$. The choice determines how the orbit
+responds to drag.
 
 ## Mathematical Model
 
-The split-mode orbit is unperturbed two-body motion in inertial coordinates. The spacecraft position $\mathbf{r} \in \mathbb{R}^3$ and velocity $\mathbf{v} = \dot{\mathbf{r}} \in \mathbb{R}^3$ obey central-body gravity only (with gravitational parameter $\mu$ and radius $r = \|\mathbf{r}\|_2$):
+### Keplerian orbit
+
+The Keplerian propagator describes unperturbed two-body motion in inertial coordinates. The spacecraft position $\mathbf{r} \in \mathbb{R}^3$ and velocity $\mathbf{v} = \dot{\mathbf{r}} \in \mathbb{R}^3$ obey central-body gravity only (with gravitational parameter $\mu$ and radius $r = \|\mathbf{r}\|_2$):
 
 $$
 \ddot{\mathbf{r}} = -\frac{\mu}{r^3}\mathbf{r}
 $$
 
-Each step of size $\Delta t$ is the analytic universal-variable solution of this equation (see {doc}`/backends/propagation/orbital_propagators`), not a numerical integration, so its error does not depend on $\Delta t$.
+Each step evaluates the universal-variable solution of this equation.
+A Keplerian orbit rejects a drag force model.
 
-There is no perturbing acceleration in split mode. `simulate()` raises a `ValueError` on every backend when a split `Solver` is given zonal gravity terms, a drag, SRP, or third-body force model, or a thruster with non-zero thrust. Force models are rejected whenever they are configured: whether they act depends on the run, so nothing confirms in advance that they stay zero, and their attitude effects come from the separate torque models, which are accepted. Thrusters can be accepted with `Solver(..., ignore_thruster_force=True)`: their torque acts on the attitude, their net force is not applied to the orbit, and `simulate()` warns once (see {doc}`/backends/solver/solver`). Use a `CoupledSolver` to apply forces to the orbit.
+### SGP4 orbit
+
+SGP4 uses its own WGS-72 gravity and drag model. When fitting a two-line
+element set, a projected-area drag force or torque model can supply B\*.
+See [orbital propagators](../propagation/orbital_propagators.md) for the
+fit and the use of a supplied element set.
+
+## Forces in split mode
+
+Both paths reject additional nonzero zonal gravity terms, solar radiation
+pressure forces and third-body forces. Use a `CoupledSolver` to integrate
+these forces or a separate drag force. The [thruster opt-in](solver.md)
+allows attitude control while leaving the orbit unaffected by thrust.
 
 ## API Reference
 
