@@ -1,5 +1,6 @@
 #include "philox.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -22,6 +23,18 @@ void test_philox4x32_10_reference_vector() {
   CHECK(words[1] == 0xE169C58DU);
   CHECK(words[2] == 0xBC57AC4CU);
   CHECK(words[3] == 0x9B00DBD8U);
+
+  // https://github.com/DEShawResearch/random123/blob/main/tests/kat_vectors#L27-L28
+  const auto full = random_helper::philox4x32(
+      0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFU, 0xFFFFFFFFU);
+  const auto mixed = random_helper::philox4x32(
+      0x299F31D0A4093822ULL, 0x85A308D3243F6A88ULL, 0x13198A2EU, 0x03707344U);
+  const std::array<std::uint32_t, 4> full_expected = {
+      0x408F276DU, 0x41C83B0EU, 0xA20BC7C6U, 0x6D5451FDU};
+  const std::array<std::uint32_t, 4> mixed_expected = {
+      0xD16CFE09U, 0x94FDCCEBU, 0x5001E420U, 0x24126EA1U};
+  CHECK(full == full_expected);
+  CHECK(mixed == mixed_expected);
 }
 
 void test_normals_are_repeatable_and_counter_separated() {
