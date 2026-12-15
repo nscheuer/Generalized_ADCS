@@ -133,6 +133,7 @@ pub(super) fn simulate_uncoupled(
         None => None,
     };
     let y = numbers(py, y)?;
+    let mut ephemerides = ephemeris_native::EphemerisCache::default();
     let goal_magnetic = goal_magnetic_source(runtime)?;
     let (mut sampler, mut runtime) = build_sampler_and_runtime(
         py,
@@ -148,6 +149,7 @@ pub(super) fn simulate_uncoupled(
         model_runtime,
         model_adcs,
         estimator_models,
+        &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
     let sensor_interval = dt * sensor_every as f64;
@@ -169,6 +171,7 @@ pub(super) fn simulate_uncoupled(
         mu,
         goal_magnetic,
         estimator_models,
+        &mut ephemerides,
     )?;
     let (result, signal_error) = py.allow_threads(move || {
         let mut signal_error = None;
@@ -198,7 +201,7 @@ pub(super) fn simulate_uncoupled(
                 if recorded {
                     sampler.record(on_sensor);
                     if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.record(t, state);
+                        ctx.record(t, state)?;
                     }
                 }
                 Ok(())

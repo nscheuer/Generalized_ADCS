@@ -22,7 +22,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_SRUKF,
     EST_AUGMENTED_UKF,
     EST_NONE,
-    estimator_inputs,
+    prediction_interval,
+    EstimatorTable,
     live_augmented,
     live_covariance,
     switch_estimator,
@@ -34,12 +35,35 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     SensorConfig,
     attitude_references,
     count_missing_expected_readings,
+    expected_reading_width,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
+
+
+def allocate_estimates(
+    rows: int,
+    table: EstimatorTable,
+    config: SensorConfig,
+    record_missing: bool,
+    orbit_width: int,
+) -> tuple[int, np.ndarray]:
+    """Return the covariance offset and the final estimate history in one allocation."""
+    cov_start, cov_width = table.record_layout()
+    # Include inactive modes. Both tick functions return before writing when
+    # there is no estimator, but orbit_tick still receives a row at every tick.
+    width = 0
+    if any(table.kinds) or orbit_width:
+        width = 96 + table.max_augmented_size
+        if cov_start != 7:
+            width += cov_width
+        if record_missing:
+            width += expected_reading_width(config)
+        width += orbit_width  # Orbit data always occupies the last columns.
+    return cov_start, np.full((rows, width), np.nan)
 
 
 @njit(cache=True, nogil=True)
@@ -138,7 +162,10 @@ def estimator_tick(
     its own row's actuator axes.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
+    changes = est_rt.thruster_changes
     if kind == EST_NONE:
+        if changes.size:
+            changes[0, 0] = 0
         return kind
     # From here on the row's own measurement models; the model lists the
     # same sensor kinds, offsets and enable flags as the truth configuration.
@@ -182,6 +209,10 @@ def estimator_tick(
         # The row's own process model: its propagation mode, inertia,
         # disturbance torques and control noise.
         model = est_rt.models[est_idx]
+        dt, inputs = prediction_interval(
+            changes, kind, live.q, live.w, covariance, live.psd,
+            est_rt.ukf_params[est_idx], model, y, index * dt, jd, dt, p,
+        )
         update_estimator(
             kind,
             live.q,
@@ -200,8 +231,10 @@ def estimator_tick(
             weights=est_rt.weights[est_idx],
             memory=live.mem,
             model=model,
-            inputs=estimator_inputs(model, y, jd, p),
+            inputs=inputs,
         )
+    if changes.size:
+        changes[0, 0] = 0
     # The update worked on contiguous copies; store the covariance back.
     n = covariance.shape[0]
     live.p[: n * n] = covariance.ravel()

@@ -5,8 +5,8 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
-    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
-    ldlt_solve, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
+    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, innovation_solve,
+    latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 
@@ -613,11 +613,11 @@ fn correct_unscented(
     }
 
     // Solve P_zz K^T = P_xz^T rather than forming inv(P_zz).
-    let mut a_zz: Vec<f64> = (0..width * width)
+    let a_zz: Vec<f64> = (0..width * width)
         .map(|k| p_zz[k / width][k % width])
         .collect();
     let mut gain_t: Vec<f64> = (0..width * 6).map(|k| p_xz[k % 6][k / 6]).collect();
-    ldlt_solve(&mut a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
+    innovation_solve(&a_zz, width, &mut gain_t, 6).ok_or("innovation covariance is singular")?;
     let mut gain = [[0.0; 3]; 6];
     for a in 0..6 {
         for b in 0..width {

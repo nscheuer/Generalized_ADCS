@@ -1002,6 +1002,7 @@ pub(super) fn build_control_loop_context(
     mu: f64,
     goal_magnetic: (i32, bool),
     estimator_models: Option<&PyAny>,
+    ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<Option<ControlLoopContext>> {
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
@@ -1351,10 +1352,7 @@ pub(super) fn build_control_loop_context(
             .parent()
             .ok_or_else(|| PyValueError::new_err("cannot locate GenADCS package directory"))?
             .join("kernels/environment/ephemeris/de421/de421.bsp");
-        ctx.ephemeris = Some(
-            ephemeris_native::NativeEphemeris::from_path(&path)
-                .map_err(PyValueError::new_err)?,
-        );
+        ctx.ephemeris = Some(ephemerides.load(&path).map_err(PyValueError::new_err)?);
     }
     Ok(Some(ctx))
 }

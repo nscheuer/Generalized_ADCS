@@ -852,9 +852,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris_data = (
         _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
     )
-    from GenADCS.backends.shared.space_weather import space_weather_runtime
+    from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 
-    space_weather = space_weather_runtime(environment.atmosphere)
+    space_weather = space_weather_runtime(
+        atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+    )
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))

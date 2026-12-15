@@ -34,6 +34,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     build_estimator_table,
+    end_thruster_interval,
+    snapshot_thrusters,
+    thruster_history,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
@@ -52,6 +55,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
+    _merge_adcs_command,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
@@ -226,7 +230,11 @@ def prepare_control_loop(
         if satellite.obc is not None and obc_runtime.enabled
         else 0
     )
-    adcs_sm_every = int(satellite.adcs.N) if adcs_sm_runtime.enabled else 0
+    # An OBC binds goals even without an ADCS state machine, so the ADCS side
+    # steps whenever either exists (as the split solver, C++ and Rust do).
+    adcs_sm_every = (
+        int(satellite.adcs.N) if (adcs_sm_runtime.enabled or obc_every > 0) else 0
+    )
     return (
         ctrl_rt,
         adcs_sm_runtime,
@@ -238,14 +246,14 @@ def prepare_control_loop(
         mtq_enabled,
         base_wheel_max,
         base_mtq_max,
-        _estimator_runtime(est_table, satellite, runtime, sensor_config, environment),
+        _estimator_runtime(est_table, satellite, runtime, sensor_config, environment, obc_every),
         est_inherit,
         est_table,
         runtime,
     )
 
 
-def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment):
+def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment, obc_every):
     """Flatten the estimator table with each row's own model satellite.
 
     A row without a model holds the truth runtime's actuator axes and the
@@ -265,8 +273,10 @@ def _estimator_runtime(est_table, satellite, runtime, sensor_config, environment
             )
         model_runtimes.append(views[id(model)][0])
         sensor_models.append(views[id(model)][1])
+    models = est_table.build_models(satellite, runtime, model_runtimes)
     return est_table.to_runtime(
-        est_table.build_models(satellite, runtime, model_runtimes),
+        models,
+        thruster_changes=thruster_history(models, runtime, satellite.adcs.N, obc_every),
         sensor_models=None if sensor_config is None else tuple(sensor_models),
         wheel_axes=np.stack(
             [(runtime if m is None else m).wheel_axes for m in model_runtimes]
@@ -417,10 +427,9 @@ def init_control_loop_state(
             apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
             apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
             apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
-        if cmd_m_0 >= 0:
-            pending_cmd_mode = cmd_m_0
-        if cmd_g_0 >= 0:
-            pending_cmd_goal = cmd_g_0
+        pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+            pending_cmd_mode, pending_cmd_goal, cmd_m_0, cmd_g_0
+        )
     if adcs_sm_every > 0:
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
             0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
@@ -478,6 +487,7 @@ def step_obc_and_sm(
     base_wheel_max: np.ndarray,
     base_mtq_max: np.ndarray,
     ctrl_rt: ControllerRuntime,
+    thruster_changes: np.ndarray,
     cov_trace: float = -1.0,
 ):
     """Step the OBC clock, the ADCS state machine, and the hardware masks.
@@ -489,6 +499,7 @@ def step_obc_and_sm(
     """
     if cov_trace < 0.0:
         cov_trace = np.nan
+    old_torque = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
     if on_obc:
         ace_rad, _cov_ignored, in_eclipse, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
@@ -518,10 +529,9 @@ def step_obc_and_sm(
             apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
             apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc], runtime.thruster_enabled)
             hw_dirty = True
-        if cmd_m >= 0:
-            pending_cmd_mode = cmd_m
-        if cmd_g >= 0:
-            pending_cmd_goal = cmd_g
+        pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+            pending_cmd_mode, pending_cmd_goal, cmd_m, cmd_g
+        )
 
     if on_adcs_sm:
         prev_am = active_adcs_mode
@@ -540,6 +550,7 @@ def step_obc_and_sm(
             hw_dirty = True
 
     if hw_dirty:
+        end_thruster_interval(thruster_changes, old_torque, elapsed_s, y, runtime)
         sync_actuator_enable(
             rw_enabled,
             mtq_enabled,

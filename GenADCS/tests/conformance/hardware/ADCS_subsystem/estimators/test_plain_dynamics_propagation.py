@@ -7,16 +7,12 @@ Expected values are analytic, not another backend's output:
   nutation of the body rate and keep the inertial angular momentum of the
   estimate constant; ``propagation="constant_rate"`` must keep the rate fixed
   and rotate the attitude by ``Exp(-w0 t)``.
-* ``propagation="constant_rate"`` reproduces, bit for bit, the arrays each
-  backend produced on the 3_0 playground before the dynamics model existed
-  (``data/constant_rate_11f37d8d.npz``; see ``_plain_propagation_scenarios``).
-  Bit identity only holds on the platform the file was recorded on
-  (``recorded_on``): libm, BLAS and SIMD code paths differ between platforms,
-  and on Linux x86-64 the same run differs from the macOS arm64 recording by
-  up to ~1e-12. Elsewhere the arrays must agree to ``CROSS_PLATFORM_ATOL``.
+* The saved constant-rate runs check continuity with the 3_0 playground
+  before the dynamics model existed (see ``_plain_propagation_scenarios``).
+  Even on the same OS and architecture, compiler, BLAS and NumPy versions
+  can change the last few digits. Use the same tolerance across builds.
 """
 
-import platform
 from pathlib import Path
 
 import numpy as np
@@ -50,8 +46,8 @@ IT, I3 = 0.10, 0.05
 W0 = np.array([0.03, -0.01, 0.04])
 DT, EVERY, TF = 0.25, 4, 200.0
 FIXTURE = Path(__file__).parent / "data" / "constant_rate_11f37d8d.npz"
-# Floating-point noise between platforms stays near 1e-12 over this 100 s run
-# (largest seen: 1.0e-12, EKF attitude, Linux x86-64 vs macOS arm64). The
+# Floating-point noise between builds stays near 1e-12 over this 100 s run
+# (up to 1.4e-12 between macOS arm64 builds alone). The
 # dynamics model moves the same arrays by 2.9e-5 (attitude) and 7.6e-5 rad/s
 # (rate) in every backend and filter, so 1e-9 still tells the models apart.
 CROSS_PLATFORM_ATOL = 1e-9
@@ -134,13 +130,9 @@ def test_constant_rate_prediction_keeps_the_rate(backend: str, kind: str) -> Non
 
 @pytest.mark.parametrize("kind", KIND_NAMES)
 @pytest.mark.parametrize("backend", BACKENDS, ids=("python", "cpp", "rust"))
-def test_constant_rate_option_is_bit_identical_to_the_playground(backend: str, kind: str) -> None:
+def test_constant_rate_option_matches_the_playground(backend: str, kind: str) -> None:
     stored = np.load(FIXTURE)
     out = regression_run(backend, kind, propagation="constant_rate")
-    same_platform = str(stored["recorded_on"]) == f"{platform.system()}-{platform.machine()}"
     for name in ("attitude", "rate"):
         expected = stored[f"{backend}/{kind}/{name}"]
-        if same_platform:
-            np.testing.assert_array_equal(out[name], expected)
-        else:
-            np.testing.assert_allclose(out[name], expected, rtol=0, atol=CROSS_PLATFORM_ATOL)
+        np.testing.assert_allclose(out[name], expected, rtol=0, atol=CROSS_PLATFORM_ATOL)

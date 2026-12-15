@@ -502,7 +502,7 @@ omni::propagation::ControlLoopContext build_control_context(
     const py::object &adcs, const py::object &obc_obj, double mu,
     const omni::propagation::Runtime &runtime,
     const std::vector<hardware::Sensor> &sensors,
-    std::unique_ptr<omni::environment::DE421> &own_eph,
+    std::shared_ptr<const omni::environment::DE421> &own_eph,
     const omni::propagation::ModelSatellite *model = nullptr) {
   if (model && model->sensors.size() != sensors.size())
     throw py::value_error(
@@ -994,7 +994,7 @@ omni::propagation::ControlLoopContext build_control_context(
       }
     }
     if (need_eph) {
-      own_eph = std::make_unique<omni::environment::DE421>();
+      own_eph = runtime.load_ephemeris();
       ctx.goal_runtime.ephemeris = own_eph.get();
     }
   }
@@ -1056,7 +1056,7 @@ void bind_uncoupled(py::module_ &module) {
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
-        std::unique_ptr<omni::environment::DE421> own_eph;
+        std::shared_ptr<const omni::environment::DE421> own_eph;
         const auto model = model_from_python(model_runtime, model_adcs);
         auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime,
                                               sensors, own_eph,
@@ -1096,7 +1096,7 @@ void bind_uncoupled(py::module_ &module) {
         const py::object estimator_object = adcs.attr("estimator");
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
-        std::unique_ptr<omni::environment::DE421> own_eph;
+        std::shared_ptr<const omni::environment::DE421> own_eph;
         const auto model = model_from_python(model_runtime, model_adcs);
         auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu,
                                               native_runtime, sensors, own_eph,
@@ -1138,12 +1138,13 @@ void bind_uncoupled(py::module_ &module) {
           throw py::value_error("constellation argument lengths must match");
         std::vector<omni::propagation::ConstellationMember> members;
         members.reserve(n_sats);
-        std::vector<std::unique_ptr<omni::environment::DE421>> own_ephs(n_sats);
+        auto ephemeris = std::make_shared<omni::propagation::DefaultEphemeris>();
+        std::vector<std::shared_ptr<const omni::environment::DE421>> own_ephs(n_sats);
         std::vector<std::unique_ptr<omni::propagation::ControlLoopContext>> ctrl_ctxs(n_sats);
         for (std::size_t i = 0; i < n_sats; ++i) {
           omni::propagation::ConstellationMember m;
           m.initial = std::move(initials[i]);
-          m.runtime = omni::propagation::runtime_from_python(runtimes[i]);
+          m.runtime = omni::propagation::runtime_from_python(runtimes[i], ephemeris);
           m.runtime.disturbance_seed = seeds[i];
           py::object adcs = py::reinterpret_borrow<py::object>(adcss[i]);
           py::object obc = py::reinterpret_borrow<py::object>(obcs[i]);

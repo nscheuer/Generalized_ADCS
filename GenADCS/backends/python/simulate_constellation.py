@@ -35,7 +35,6 @@ from .hardware.ADCS_subsystem.estimator.runtime import (
 )
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     EXPECTED_READING_FLAG,
-    SENSOR_NAMES,
     expected_reading_width,
     prepare_sensor_errors,
     prepare_sensors,
@@ -51,6 +50,7 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import split_duration
 from .helpers.random.philox import validate_seed
+from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
     _integrate_chunk,
@@ -59,7 +59,13 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     _project_wheel_momentum,
     pack_state,
 )
-from .simulate import _log_flags, _record_controls, _record_orbit_estimates, recorded_rows
+from .simulate import (
+    _log_flags,
+    _record_controls,
+    _record_orbit_estimates,
+    _record_sensors,
+    recorded_rows,
+)
 from .solver import CoupledSolver, Solver
 from .state import State
 
@@ -408,31 +414,16 @@ def simulate_constellation(
         est_rts.append(est_rt)
         est_inherits[i] = est_inherit
         live = est_table.allocate_live()
-        cov_start, cov_width = est_table.record_layout()
-        cov_starts[i] = cov_start
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),
             sat.adcs.sensors,
         )
-        estimates = np.full(
-            (s_rows, 96 + est_table.max_augmented_size + (cov_width if cov_start != 7 else 0)),
-            np.nan,
+        cov_start, estimates = allocate_estimates(
+            s_rows, est_table, s_cfg,
+            bool(estimator_flags & EXPECTED_READING_FLAG), orbit_record_width(orbit_rt),
         )
-        if estimator_flags & EXPECTED_READING_FLAG:
-            # One more column per fine Sun or Earth sensor, after everything
-            # else, matching the single-satellite propagators.
-            estimates = np.hstack(
-                (
-                    estimates,
-                    np.full((s_rows, expected_reading_width(s_cfg)), np.nan),
-                )
-            )
-        if orbit_record_width(orbit_rt):
-            # The orbit estimate always takes the last columns.
-            estimates = np.hstack(
-                (estimates, np.full((s_rows, orbit_record_width(orbit_rt)), np.nan))
-            )
+        cov_starts[i] = cov_start
         # [loaded table row, ADCS mode of the last switch].
         est_work = new_estimator_work()
         est_works.append(est_work)
@@ -615,21 +606,14 @@ def simulate_constellation(
 
     for i, (sat, dyn) in enumerate(zip(sat_list, dyn_list)):
         s_every = int(sensor_everys[i])
-        counts, starts = sensor_configs[i][-2:]
-        sensor_rows: dict[str, np.ndarray] = {}
         ticks = sensor_ticks(times_out, dt, s_every)
-        for kind, name in enumerate(SENSOR_NAMES):
-            width = counts[kind]
-            for suffix, source in (
-                ("_clean", cleans[i] if s_every else None),
-                ("_reading", readings[i] if s_every else None),
-            ):
-                values = np.full((len(times_out), width), np.nan)
-                if source is not None:
-                    for row_idx, tick in enumerate(ticks):
-                        if 0 <= tick < source.shape[0]:
-                            values[row_idx] = source[tick, starts[kind] : starts[kind] + width]
-                sensor_rows[name + suffix] = values
+        sensor_rows = _record_sensors(
+            resultsformat,
+            sensor_configs[i],
+            ticks,
+            cleans[i] if s_every else None,
+            readings[i] if s_every else None,
+        )
 
         # Estimate diagnostics, sliced like the single-satellite Python, C++
         # and Rust backends record them.
