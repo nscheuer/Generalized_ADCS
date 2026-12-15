@@ -302,7 +302,7 @@ def simulate_constellation(
     else:
         elapsed[-1] = tf
 
-    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
 
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []

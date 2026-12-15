@@ -1,5 +1,9 @@
 # Attitude Estimator
 
+To supply your own update function, see the [custom estimator guide](custom_estimator.md).
+Use `CustomEstimator.from_python` for ordinary Python or `CustomEstimator` for
+a Numba-compatible update. The filters below are the built-in implementations.
+
 Attitude estimators fuse gyroscope, magnetometer, Sun sensor, star tracker, and Earth sensor measurements to estimate the attitude quaternion $\hat{\mathbf{q}}$ (scalar first, Hamilton product, mapping inertial vectors into the body frame) and the body rate $\hat{\boldsymbol{\omega}}$. The kinematics are
 
 $$\dot{\mathbf{q}} = -\frac{1}{2} \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{bmatrix} \otimes \mathbf{q}.$$

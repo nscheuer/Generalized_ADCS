@@ -9,6 +9,10 @@ from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_determination_weights,
@@ -119,6 +123,7 @@ def _init_uncoupled_step0(
     estimate_q: np.ndarray,
     estimate_w: np.ndarray,
     estimate_p: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
@@ -302,6 +307,8 @@ def _init_uncoupled_step0(
                 y[4:7],
                 estimates[0, 43:],
                 references=attitude_references(orbit[0:3], initial_jd, runtime, sensor_config),
+                custom=custom_estimator,
+                time_s=0.0,
                 ukf_params=ukf_params,
                 weights=weights,
             )
@@ -459,6 +466,7 @@ def _simulate_uncoupled_loop(
     estimate_q: np.ndarray,
     estimate_w: np.ndarray,
     estimate_p: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
@@ -700,6 +708,8 @@ def _simulate_uncoupled_loop(
                     y[4:7],
                     estimates[index, 43:],
                     references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
+                    custom=custom_estimator,
+                    time_s=completed * dt,
                     ukf_params=ukf_params,
                     weights=weights,
                 )
@@ -1049,6 +1059,7 @@ def simulate_uncoupled(
     determination_weights = prepare_determination_weights(
         satellite.adcs.estimator, len(satellite.adcs.sensors)
     )
+    custom_estimator = prepare_custom_estimator(satellite.adcs.estimator)
     cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
     orbit_rt = prepare_orbit_runtime(
         getattr(satellite.adcs, "orbit_estimator", None),
@@ -1180,6 +1191,7 @@ def simulate_uncoupled(
             estimate_q,
             estimate_w,
             estimate_p,
+            custom_estimator,
             acceleration_psd,
             estimates,
             estimator_flags,
@@ -1238,6 +1250,7 @@ def simulate_uncoupled(
             estimate_q,
             estimate_w,
             estimate_p,
+            custom_estimator,
             acceleration_psd,
             estimates,
             estimator_flags,
