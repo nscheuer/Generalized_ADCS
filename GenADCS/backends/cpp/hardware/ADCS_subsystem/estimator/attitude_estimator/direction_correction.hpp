@@ -8,6 +8,16 @@
 #include <limits>
 
 namespace omni::hardware::estimator {
+// All attitude sigma points can coincide even while rates or biases vary.
+// In this case the attitude error is exactly zero. Multiplying the common
+// quaternion by its conjugate can otherwise create a false cross-covariance.
+template <typename Quaternions>
+inline bool identical_attitudes(const Quaternions &points) {
+  return std::all_of(points.begin(), points.end(), [&](const auto &q) {
+    return q.coeffs() == points.front().coeffs();
+  });
+}
+
 struct DirectionCorrection {
   State state;
   Eigen::VectorXd innovation;
