@@ -13,7 +13,7 @@ public:
                           Eigen::Matrix3d acceleration_psd, double alpha = 1.0,
                           double beta = 2.0, double kappa = 0.0,
                           std::set<std::string> record = {},
-                          bool fine_sensor_underweighting = false,
+                          bool fine_sensor_underweighting = true,
                           bool fine_sensor_no_reading_update = false,
                           PropagationOptions options = {});
 
@@ -21,7 +21,7 @@ public:
   const double beta;
   const double kappa;
   const Eigen::Vector3d ukf_params;
-  // true: a fine Sun/Earth update adds to its noise covariance R the
+  // On by default. true: a fine Sun/Earth update adds to its noise covariance R the
   // covariance of the angle curvature the sigma points miss, computed from
   // the prior (second_order_noise in the .cpp). No tuning parameter.
   const bool fine_sensor_underweighting;
@@ -41,7 +41,7 @@ public:
                             std::map<std::string, Eigen::MatrixXd> &output,
                             Eigen::Index row, double alpha = 1.0,
                             double beta = 2.0, double kappa = 0.0,
-                            bool fine_sensor_underweighting = false,
+                            bool fine_sensor_underweighting = true,
                             bool no_reading_update = false,
                             bool sun_lit = false,
                             const ProcessModel *model = nullptr,
@@ -68,7 +68,7 @@ public:
                     double dt, const Eigen::VectorXd &readings,
                     const std::vector<Sensor> &sensors, double alpha = 1.0,
                     double beta = 2.0, double kappa = 0.0,
-                    bool fine_sensor_underweighting = false,
+                    bool fine_sensor_underweighting = true,
                     bool no_reading_update = false, bool sun_lit = false);
 
   static std::map<std::string, Eigen::MatrixXd>

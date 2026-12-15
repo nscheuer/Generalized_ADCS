@@ -84,7 +84,7 @@ together when comparing versions.
     </td>
     <td width="50%" valign="top">
       <b>Model sensors and actuators</b><br>
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; zero-mean Gaussian noise set by a covariance matrix on each sensor, and bias models on every sensor but the star tracker.<br>
+      Model gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors, GNSS, reaction wheels and magnetorquers. Set Gaussian sensor noise with a covariance matrix or, for <code>CoarseSunSensor</code>, a scalar <code>noise_variance</code>. Augmented attitude filters can estimate biases for gyroscopes, magnetometers, coarse and fine Sun sensors and fine Earth sensors with <code>estimate_bias=True</code>.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/index.html">Hardware API</a> · <a href="GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py">Example</a>
     </td>
   </tr>
@@ -124,7 +124,7 @@ together when comparing versions.
       Use <code>CustomController.from_python(fn)</code> to call regular Python on active ADCS ticks while the simulator and built-in controllers stay compiled. Use <code>CustomController(fn)</code> to compile the law too.<br>
       <a href="docs/source/backends/hardware/controllers/custom.md">Quick start and timings</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a><br>
       <b>Add your own models</b><br>
-      Contribute a model by adding it to the Python backend and, to run it on C++ and Rust, to each native backend. <code>simulate()</code> runs only the built-in classes: the Python backend rejects a goal, sensor or estimator of your own with a <code>TypeError</code>, and a controller of your own goes through <code>CustomController</code>. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
+      On the Python backend, use <a href="docs/source/backends/hardware/custom_estimator.md"><code>CustomEstimator.from_python(update, quaternion, rate, covariance)</code></a> for a regular Python attitude update. Propagation stays compiled with Numba enabled. To add a goal or sensor, implement it in each backend that will run it.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
     </td>
   </tr>

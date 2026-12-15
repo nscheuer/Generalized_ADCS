@@ -13,7 +13,7 @@ pub(super) enum OrbitMode {
     AlongTrack,
     CrossTrack,
     Velocity,
-    Sun,
+    Sun { orbit_normal_roll: bool },
 }
 
 #[inline]
@@ -250,17 +250,22 @@ pub(super) fn orbit_reference(
             let (z, z_dot) = unit_rate(velocity, acceleration)?;
             (z, z_dot, radial, radial_dot)
         }
-        OrbitMode::Sun => {
+        OrbitMode::Sun { orbit_normal_roll } => {
             let eph = ephemeris.ok_or_else(|| "sun goal requires ephemeris".to_string())?;
             let tdb_jd = utc_jd_to_tdb_jd_native(epoch_jd).map_err(|e| e.to_string())?;
             let sun = vec_scale(eph.position_km(0, tdb_jd)?, 1000.0);
             let sun_velocity = vec_scale(eph.velocity_km_s(0, tdb_jd)?, 1000.0);
             let (z, z_dot) = unit_rate(vec_sub(sun, position), vec_sub(sun_velocity, velocity))?;
-            let projected = vec_sub(tangent, vec_scale(z, vec_dot(tangent, z)));
+            let (axis, axis_dot) = if orbit_normal_roll {
+                (orbit_normal, orbit_normal_dot)
+            } else {
+                (tangent, tangent_dot)
+            };
+            let projected = vec_sub(axis, vec_scale(z, vec_dot(axis, z)));
             let (xr, xdr) = if vec_norm(projected) < 1e-10 {
                 (radial, radial_dot)
             } else {
-                (tangent, tangent_dot)
+                (axis, axis_dot)
             };
             (z, z_dot, xr, xdr)
         }

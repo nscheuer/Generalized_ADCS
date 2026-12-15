@@ -220,21 +220,40 @@ The C++ and Rust backends print the same mode changes.
 
 - **ADCS only.** A satellite without an OBC can still switch ADCS modes:
   give `ADCSStateMachine` a `timeline=[(t, "mode_name"), ...]`.
-- **Hardware switches stack, and the last one wins.** On the coupled path, the
-  OBC mode's switches apply first, then the telecommand's. When the ADCS mode
-  changes, its switches apply last. The C++ and Rust split paths use the same
-  order. Only the Python split path differs: it applies the ADCS mode's
-  switches first, then the OBC mode's, then the telecommand's.
+- **Hardware switches persist until changed.** Both coupled and split solvers
+  apply the OBC mode's settings first, then the telecommand's. On entry to an
+  ADCS mode, its settings apply last. A device omitted from a mask keeps its
+  current setting. At startup the initial OBC settings apply even if a
+  transition fires immediately.
 - **Priorities** order transitions within one trigger type only. `After`,
   `Completion` and `auto_target` count as one type.
-- **Device keys** in `sensors={...}` and `actuators={...}` should be strings on
-  every backend: a class name (`"Magnetometer"`), a group (`"sensors"`,
-  `"reaction_wheels"`, `"thrusters"`, `"*"`) or a device's `name`. The Python
-  backend also accepts a device class, an integer index for sensors, a
-  `("reaction_wheel", i)`, `("magnetorquer", i)` or `("thruster", i)` tuple for
-  actuators, and a sensor object. An actuator object cannot be a key, because
-  reaction wheels, magnetorquers and thrusters are not hashable. The C++ and
-  Rust backends take string keys only.
+- **Device keys.** On all three backends, `simulate()` resolves keys in
+  dictionary order. A later key overrides an earlier one for every device
+  they both select. For example, suppose the first two sensors are
+  gyroscopes and the spacecraft has three reaction wheels.
+
+  ```python
+  from GenADCS.backends.python.hardware import ADCSMode
+
+  mode = ADCSMode(
+      "checkout",
+      sensors={"Gyroscope": False, 0: True},
+      actuators={"reaction_wheels": False, ("reaction_wheel", 0): True},
+  )
+  ```
+
+  This disables all gyroscopes and reaction wheels, then enables the first
+  of each. Other devices keep their settings. A sensor index counts from
+  zero in `ADCSSubsystem.sensors`, across all sensor types. For an actuator,
+  pair its index with `"reaction_wheel"`, `"magnetorquer"` or `"thruster"`
+  to select the list.
+
+  You can also use a device name, a class or class name, a sensor object,
+  or an actuator group (`"reaction_wheels"`, `"magnetorquers"`,
+  `"thrusters"`). Use `"*"` or `"all"` in either mask, `"sensors"` in
+  a sensor mask or `"actuators"` in an actuator mask to select the entire
+  list. These wildcards work on an empty list. Any other key that matches
+  no device raises `ValueError` at setup.
 
 The full example with imaging, star-tracker switching and FDIR is
 `GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py`.

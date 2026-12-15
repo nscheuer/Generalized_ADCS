@@ -1,3 +1,4 @@
+#include "../../environment/kernel_directory_py.hpp"
 #include <pybind11/pybind11.h>
 namespace py = pybind11;
 void bind_reaction_wheel(py::module_ &module);
@@ -18,6 +19,7 @@ void bind_controllers(py::module_ &module);
 void bind_adcs_state_machine(py::module_ &module);
 
 PYBIND11_MODULE(_adcs_subsystem, module) {
+  omni::environment::python::use_package_kernels();
   bind_reaction_wheel(module);
   bind_magnetorquer(module);
   bind_thruster(module);

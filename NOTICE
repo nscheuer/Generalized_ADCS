@@ -115,8 +115,12 @@ Sections 5 and 6 cover code and constants from other projects.
 
 6. Dormand-Prince 8(5,3) coefficients
 
-   File:     GenADCS/backends/python/propagation/coupled_propagators/
+   Files:    GenADCS/backends/python/propagation/coupled_propagators/
              _dop853_coefficients.py
+             GenADCS/backends/cpp/propagation/coupled_propagators/
+             _dop853_coefficients.hpp
+             GenADCS/backends/rust/propagation/coupled_propagators/
+             _dop853_coefficients.rs
    Source:   SciPy, scipy/integrate/_ivp/dop853_coefficients.py
              (https://github.com/scipy/scipy), BSD-3-Clause.
    Content:  the numerical constants of the method only.
