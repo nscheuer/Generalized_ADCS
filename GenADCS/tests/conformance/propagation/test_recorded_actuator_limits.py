@@ -77,3 +77,15 @@ def test_record_plant_limit_keeps_unclipped_commands():
     np.testing.assert_allclose(
         fields["total_torque"][0], wheel + magnetic, atol=1e-18, rtol=0
     )
+
+
+def test_actuator_fields_preserve_existing_format_positions():
+    """The 28th option selects total force and the 29th selects total torque."""
+    force = ResultsFormat(*([False] * 27), True)
+    torque = ResultsFormat(*([False] * 28), True)
+    assert force.total_force and not force.thruster_force
+    assert torque.total_torque and not torque.thruster_torque
+    # N was argument 46 and commanded_magnetic_dipole was argument 76.
+    fmt = ResultsFormat(*([False] * 45), 7, *([False] * 29), True)
+    assert fmt.N == 7 and fmt.commanded_magnetic_dipole
+    assert not fmt.thruster_enabled
