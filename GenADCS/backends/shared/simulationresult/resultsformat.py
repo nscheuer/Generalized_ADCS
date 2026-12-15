@@ -109,6 +109,8 @@ class ResultsFormat:
     measurement_residual: bool = False
     kalman_gain: bool = False
     expected_reading_missing: bool = False
+    # Each member must have the requested mode source, even in a fleet.
+    # obc_mode needs an OBC machine. ADCS indices can also come from it.
     obc_mode: bool = False
     adcs_mode: bool = False
     adcs_goal: bool = False

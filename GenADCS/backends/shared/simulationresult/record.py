@@ -250,9 +250,9 @@ def check_requested_fields(
     ``format`` may be ``None`` (the default fields). Fields listed in an
     estimator's ``record`` count as requested.
 
-    ``hardware=False`` skips checks on which hardware can record each field.
-    Fleets share one format, but every member still needs the environment
-    models used by its estimators.
+    ``hardware=False`` skips checks on estimator output fields in a fleet.
+    Every member still needs the state machines for its requested mode
+    traces and the environment models used by its estimators.
     """
     requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
     adcs = getattr(satellite, "adcs", None)
@@ -284,13 +284,13 @@ def check_requested_fields(
                 raise _estimator_error(name)
             if name == "estimated_sensor_biases" and not _has_bias_sensor(satellite):
                 raise _estimator_error(name)
-        obc = getattr(satellite, "obc", None)
-        obc_machine = getattr(obc, "state_machine", None)
-        if "obc_mode" in requested and obc_machine is None:
-            raise ValueError("obc_mode requires an OBCSubsystem with a state_machine")
-        for name in ("adcs_mode", "adcs_goal"):
-            if name in requested and obc_machine is None and getattr(adcs, "state_machine", None) is None:
-                raise ValueError(f"{name} requires an ADCS or OBC state_machine")
+    obc = getattr(satellite, "obc", None)
+    obc_machine = getattr(obc, "state_machine", None)
+    if "obc_mode" in requested and obc_machine is None:
+        raise ValueError("obc_mode requires an OBCSubsystem with a state_machine")
+    for name in ("adcs_mode", "adcs_goal"):
+        if name in requested and obc_machine is None and getattr(adcs, "state_machine", None) is None:
+            raise ValueError(f"{name} requires an ADCS or OBC state_machine")
     if requested & _SUN_FIELDS and getattr(environment, "ephemeris", None) is None:
         raise ValueError("Sun diagnostics require an ephemeris")
     if requested & _ATMOSPHERE_FIELDS and getattr(environment, "atmosphere", None) is None:
