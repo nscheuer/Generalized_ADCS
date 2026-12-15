@@ -175,7 +175,10 @@ def test_batched_ukf_step_consumes_all_sensors_and_is_order_invariant() -> None:
     assert np.isfinite(diagnostics[13])
     assert np.all(np.isfinite(diagnostics[35:53]))
 
-    # Batched update is invariant to sensor ordering.
+    # The stacked update does not depend on the sensor order. The fine Sun and
+    # Earth sensors are applied one at a time afterwards; here the star tracker
+    # has already tightened the estimate, and their order changes nothing at
+    # this tolerance.
     np.testing.assert_allclose(q_a, q_b, atol=1e-11)
     np.testing.assert_allclose(w_a, w_b, atol=1e-11)
     np.testing.assert_allclose(p_a, p_b, atol=1e-11)
