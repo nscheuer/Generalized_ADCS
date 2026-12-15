@@ -642,13 +642,25 @@ pub(crate) fn wrap_angle(v: f64) -> f64 {
 /// point across that plane, and symmetric sigma points around a target on the boresight (angles
 /// `+a` and `-a`) average to zero, whereas the mean of wrapped differences from the first sigma
 /// point jumps.
+///
+/// The sum is taken of the angles relative to the first one, which is added back afterwards:
+/// equal angles then give exactly that angle on every platform, so sigma points without attitude
+/// spread have deviations of exactly zero and the update is recognised as singular.
 pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
-    let sine: f64 = angles.iter().zip(weights).map(|(a, w)| w * a.sin()).sum();
-    let cosine: f64 = angles.iter().zip(weights).map(|(a, w)| w * a.cos()).sum();
+    let first = angles[0];
+    let sine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).sin()).sum();
+    let cosine: f64 = angles.iter().zip(weights).map(|(a, w)| w * (a - first).cos()).sum();
     if sine.hypot(cosine) > 1e-12 {
-        sine.atan2(cosine)
+        let value = first + sine.atan2(cosine);
+        if value > std::f64::consts::PI {
+            value - 2.0 * std::f64::consts::PI
+        } else if value < -std::f64::consts::PI {
+            value + 2.0 * std::f64::consts::PI
+        } else {
+            value
+        }
     } else {
-        angles[0]
+        first
     }
 }
 
