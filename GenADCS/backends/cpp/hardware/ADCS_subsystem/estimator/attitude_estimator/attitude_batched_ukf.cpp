@@ -455,12 +455,13 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       }
     }
 
+    const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
     // A known attitude gives a constant bearing even when the rate varies.
     if (p.topLeftCorner<3, 3>().isZero(0.0)) {
       dz_pts.setZero();
     }
     Eigen::Matrix2d p_zz = dz_pts.transpose() * w_c.asDiagonal() * dz_pts +
-                           sensor_noise_matrix<2>(sensor);
+                           (sensor_noise_matrix<2>(sensor) + extra);
     p_zz = (0.5 * (p_zz + p_zz.transpose())).eval();
     const Eigen::Matrix<double, kDim, 2> p_xz =
         dx_pts.transpose() * w_c.asDiagonal() * dz_pts;

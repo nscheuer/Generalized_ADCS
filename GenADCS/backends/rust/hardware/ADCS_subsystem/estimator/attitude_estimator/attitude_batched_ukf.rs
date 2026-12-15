@@ -15,7 +15,7 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::attitude_sequential_ukf::{
-    cholesky6, circular_mean, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
+    cholesky6, fine_deviations, conjugate, correct_unscented, dcm, identity6, matmul6, mul, mul3v,
     normalize, quaternion_to_rotation_vector, record_measurement_diagnostics, rotation_to_q,
     sensor_noise_matrix, sigma_points, state_deviations, sym6, transpose6, validate_ukf_params,
     wrap_angle, SIGMA_COUNT,
@@ -470,21 +470,22 @@ fn fine_sensor_updates(
 
         let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
         let mut residual = [0.0; 3];
+        let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
+        let mut r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
         for a in 0..2 {
-            let angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-            let z_mean_a = circular_mean(&angles, &w_m);
+            let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
+            let (mean, variance) = fine_deviations(&mut angles, &w_m);
             for k in 0..SIGMA_COUNT {
-                dz_pts[k][a] = wrap_angle(z_pts[k][a] - z_mean_a);
+                dz_pts[k][a] = angles[k];
             }
-            residual[a] = wrap_angle(observed[a] - z_mean_a);
+            residual[a] = wrap_angle(observed[a] - mean);
+            r[a][a] += variance;
         }
 
         // A known attitude gives a constant bearing even when the rate varies.
         if p[..3].iter().all(|row| row[..3] == [0.0; 3]) {
             dz_pts.fill([0.0; 3]);
         }
-        let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
-        let r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
         let corr = match correct_unscented(q, w, p, &dx_pts, &dz_pts, &w_c, r, residual, 2) {
             Ok(corr) => corr,
             Err(msg) => {

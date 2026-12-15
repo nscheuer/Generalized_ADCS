@@ -21,8 +21,8 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .attitude_sequential_ukf import (
-    _circular_mean,
     _correct_unscented,
+    _fine_deviations,
     _record_measurement_diagnostics,
     _sensor_noise_matrix,
     _sigma_points,
@@ -31,12 +31,12 @@ from .attitude_sequential_ukf import (
     predict,
 )
 from .base import AttitudeFilter
-from .innovation import innovation_nis, innovation_solve
 from .direction_updates import (
     coarse_sun_censoring,
     latent_measurement,
     ungated_measurement,
 )
+from .innovation import innovation_nis, innovation_solve
 
 
 class AttitudeBatchedUKF(AttitudeFilter):
@@ -391,13 +391,11 @@ def step(
                     "update skipped (predicted measurement is not finite)",
                 )
                 continue
-            z_mean = _circular_mean(z_pts, w_m)
-            dz_pts = _wrap_angles(z_pts - z_mean)
-            residual = _wrap_angles(observed - z_mean)
+            dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
             # A known attitude gives a constant bearing even when the rate varies.
             if np.all(p[:3, :3] == 0.0):
                 dz_pts[:] = 0.0
-            r_i = _sensor_noise_matrix(code[i], 2, chol[i], scalars[i])
+            r_i = _sensor_noise_matrix(code[i], 2, chol[i], scalars[i]) + extra
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r_i, residual

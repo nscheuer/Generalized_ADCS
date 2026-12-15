@@ -371,7 +371,12 @@ def test_srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     refs = np.array([np.zeros(3), WIDE_SUN, WIDE_NADIR])
     psd = np.eye(3) * 1e-8
 
-    q1, w1, p1 = step(WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs)
+    # The pinned values below are for alpha = 1, beta = 2, kappa = 0 (the weights of
+    # the numpy filter that produced them), so the tuning is passed explicitly.
+    tuning = {"alpha": 1.0, "beta": 2.0, "kappa": 0.0}
+    q1, w1, p1 = step(
+        WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs, **tuning
+    )
     np.testing.assert_allclose(q1, WIDE_Q_REF, atol=1e-9)
     np.testing.assert_allclose(w1, WIDE_W_REF, atol=1e-9)
     np.testing.assert_allclose(p1, WIDE_P_REF, atol=1e-9)
@@ -379,7 +384,7 @@ def test_srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     # Underweighting on: the computed second-order covariance is added to R.
     q2, w2, p2 = step(
         WIDE_Q0, WIDE_W0, WIDE_P0, psd, 1.0, WIDE_READINGS, config, references=refs,
-        fine_sensor_underweighting=True,
+        fine_sensor_underweighting=True, **tuning,
     )
     np.testing.assert_allclose(q2, WIDE_UNDERWEIGHTED_Q_REF, atol=1e-9)
     np.testing.assert_allclose(w2, WIDE_UNDERWEIGHTED_W_REF, atol=1e-9)
@@ -388,7 +393,7 @@ def test_srukf_fuses_fine_sensor_readings_when_sigma_points_leave_fov() -> None:
     # Small prior: the added term equals the Hessian form of the second-order covariance.
     q3, w3, p3 = step(
         WIDE_Q0, WIDE_W0, SMALL_P0, psd, 1.0, WIDE_READINGS, config, references=refs,
-        fine_sensor_underweighting=True,
+        fine_sensor_underweighting=True, **tuning,
     )
     np.testing.assert_allclose(q3, SMALL_UNDERWEIGHTED_Q_REF, atol=2e-8)
     np.testing.assert_allclose(w3, SMALL_UNDERWEIGHTED_W_REF, atol=2e-8)

@@ -29,18 +29,17 @@ How the cases are judged:
   that direction error in the plane perpendicular to the target (2 degrees of
   freedom).
 
-What the kernels give on these seeds with the switch on (the limits asserted
-below hold on all six):
+Measurements from the Python sequential UKF with underweighting enabled
 
 * targets 35 to 58 deg off boresight, 1 rad prior: 17 runs are below 1 deg
-  within 6 ticks, the others after 16, 49 and 214 ticks; two runs are above
+  within 6 ticks, the others after 16, 46 and 214 ticks; two runs are above
   the 99% NEES bound at tick 30. With the switch off (the default) it is 17
   runs within 5 ticks and the others after 57, 88 and 254 ticks, four above
   the bound;
-* targets near boresight, 1 rad prior: slowest run 7 ticks, median 4; no run
+* targets near boresight, 1 rad prior: slowest run 5 ticks, median 3; no run
   above the bound at tick 30;
 * one fine Sun sensor, 1 rad prior: the Sun direction error is below 0.1 deg
-  after at most 11 ticks (median 10) and ends below 0.05 deg; no run is above
+  after at most 11 ticks (median 9) and ends below 0.05 deg; no run is above
   the 2-dof bound at tick 10 or 60;
 * tracking from a 0.02 rad prior: the estimates differ by 2e-7 rad after 40
   ticks.
@@ -570,7 +569,7 @@ def test_two_sensor_acquisition_from_one_radian_is_quick_and_consistent(
         nees.append(history[check - 1, 1])
     above = int(np.sum(np.array(nees) > CHI2_6_99))
     if off_boresight:
-        # Measured: 17 runs below 1 deg within 6 ticks, and three after 16, 49 and
+        # Measured: 17 runs below 1 deg within 6 ticks, and three after 16, 46 and
         # 214 ticks; two of those are above the 99% bound at tick 30. A first update
         # of 90 deg or more from a 1 rad prior leaves the covariance too small
         # whichever reset is used (see the seed 58 tests below); the three slow runs

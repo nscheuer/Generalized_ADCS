@@ -153,7 +153,8 @@ def test_simulate_converter_keeps_defaults_for_unused_blocks(cls: Any, is_ukf: b
     np.testing.assert_array_equal(est.initial_residual_dipole, DIPOLE0)
     np.testing.assert_array_equal(est.residual_dipole_psd, [2e-8, 2e-8, 2e-8])
     if is_ukf:
-        assert (est.alpha, est.beta, est.kappa) == (1.0, 2.0, 0.0)
+        # Default kappa = 3 - n, and n = 9 here (six states and the dipole).
+        assert (est.alpha, est.beta, est.kappa) == (1.0, 2.0, -6.0)
 
     satellite_inertia = np.diag([0.5, 0.6, 0.7])
     aug_state, aug_psd, aug_meta, _, nominal = est.build_augmented_config([], satellite_inertia)
