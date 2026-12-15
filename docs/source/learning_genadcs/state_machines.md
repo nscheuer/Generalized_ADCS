@@ -79,8 +79,8 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `Completion()` | the source mode's own `duration` has run out. The source mode needs a `duration`. |
 | `MissionTimeAfter(time_s)` | mission elapsed time reaches `time_s` seconds. |
 | `HoldFor(trigger, duration)` | a condition trigger stays continuously true for `duration` seconds. |
-| `InFOV(lat, lon, max_off_nadir_deg)` | a ground point comes into view. `~InFOV(...)` fires when it leaves. |
-| `GroundStationElevationAbove(lat, lon, min_el_deg)` | a ground station climbs to at least `min_el_deg` elevation. `~(...)` fires when it sinks back below. |
+| `InFOV(lat, lon, max_off_nadir_deg=45)` | a ground point comes into view. `~InFOV(...)` fires when it leaves. |
+| `GroundStationElevationAbove(lat, lon, min_el_deg=5)` | a ground station climbs to at least `min_el_deg` elevation. `~(...)` fires when it sinks back below. |
 | `InEclipse()` | the spacecraft enters Earth's shadow (umbra or penumbra). `~InEclipse()` fires in full sunlight. |
 | `SunAngleBelow(boresight, max_deg)` | the angle between the body `boresight` and the Sun drops below `max_deg`. |
 | `SunAngleAbove(boresight, min_deg)` | the angle between the body `boresight` and the Sun climbs above `min_deg`. |
@@ -96,7 +96,28 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `FDIRTriggered(monitor)` | never on its own. It chooses where FDIR sends the satellite when a monitor trips in the source mode. |
 | `And(...)` / `Or(...)` / `Not(...)` | combine condition triggers with a logical AND, OR, or NOT. |
 
-A few geometry notes:
+### Which pointing goal wins?
+
+A positive `InFOV` used directly as the transition trigger sends its
+`goal=` to the ADCS. Without one it constructs a `CoordinateGoal` for the
+ground point. Either takes priority over a goal bound to the destination
+mode. The third positional argument is altitude in metres. Pass
+`max_off_nadir_deg` by name to set the cone angle.
+
+For example, let `visible = InFOV(0, -61, max_off_nadir_deg=70)`. Compare
+these triggers on a transition to a mode bound to a nadir goal.
+
+| Trigger | Goal sent when it fires |
+|---|---|
+| `visible` | Point at the coordinate. |
+| `~visible` | Use the destination's nadir goal. Negating an `InFOV` clears its goal. |
+| `visible & MissionTimeAfter(10)` | Use the destination's nadir goal. |
+
+Inside `And`, `Or`, `Not` or `HoldFor`, the visibility test only contributes
+a Boolean. Even a `goal=` on that nested condition has no effect. Bind the
+desired goal to the destination mode for a compound condition.
+
+### Geometry notes
 
 - Altitude is **spherical** (‖r‖ − R⊕), not geodetic: a 500 km spherical
   altitude reads about 521 km geodetic at the pole.
