@@ -81,40 +81,11 @@ unless stated otherwise.
 Forces and torques
 ------------------
 
-Forces are inertial vectors in newtons. Torques are body-frame vectors
-in N m. The diagnostics evaluate the selected models at each recorded
-state. A missing force or torque model contributes zero.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 38 62
-
-   * - Field
-     - Contribution
-   * - ``gravity_force``
-     - Central, two-body gravity.
-   * - ``J2_force``, ``J3_force``, ``J4_force``, ``J5_force``, ``J6_force``
-     - Separate zonal gravity contributions for each degree.
-   * - ``lunisolar_force``
-     - Third-body perturbation from the Moon and Sun.
-   * - ``aerodynamic_force``, ``aerodynamic_torque``
-     - Drag and its moment about the centre of mass.
-   * - ``solar_radiation_force``, ``solar_radiation_torque``
-     - Solar radiation pressure and its moment about the centre of mass.
-   * - ``gravity_gradient_torque``, ``magnetic_torque``
-     - Gravity-gradient torque and the torque of the residual magnetic dipole.
-   * - ``body_fixed_force``, ``body_fixed_torque``
-     - Sum of body-fixed forces rotated to inertial axes, and their
-       moment about the centre of mass in body axes.
-   * - ``disturbance_torque``
-     - Sum of constant torque models, including their sampled noise.
-   * - ``total_force``, ``total_torque``
-     - Sums of the force and torque contributions in this table, including
-       central gravity in the force sum. Both exclude actuators.
-
-For example, a firing thruster can change the propagated velocity without
-appearing in ``total_force``. In that case dividing this field by mass
-omits the thruster acceleration. The controller fields below report commands.
+Both totals include actuator contributions. When a thruster accelerates
+the spacecraft, its force contributes to ``total_force`` and its moment
+about the centre of mass contributes to ``total_torque``. Central gravity
+contributes only to ``total_force``. See `Force and torque fields`_ for the
+individual terms, units and solver exceptions.
 
 Sensor readings
 ---------------
@@ -274,9 +245,8 @@ Force and torque fields
 
 Every force field is in newtons in the inertial (GCRS) frame. Every torque
 field is in newton metres in the body frame, about the centre of mass. Each
-field has three columns and one row per recorded sample. A model that is not
-in ``DynamicsConfig``, or an actuator the satellite does not carry, gives a
-field of zeros.
+vector has three columns and one row per recorded sample. A missing force
+or torque model or an actuator the satellite does not carry contributes zero.
 
 .. list-table::
    :header-rows: 1
@@ -290,7 +260,7 @@ field of zeros.
      - Two-body central gravity, :math:`-\mu m \mathbf r / r^3`. Always acts, with or without a force model. Part of ``total_force``, not of ``environmental_force``.
      - Inertial
      - N
-   * - ``J2_force`` ... ``J6_force``
+   * - ``J2_force``, ``J3_force``, ``J4_force``, ``J5_force``, ``J6_force``
      - One zonal term of ``ZonalForceModel`` each, without the central term.
      - Inertial
      - N
@@ -307,7 +277,7 @@ field of zeros.
      - Inertial
      - N
    * - ``body_fixed_force``
-     - Sum of the ``BodyFixedForceModel`` (leak) forces.
+     - Sum of the ``BodyFixedForceModel`` (leak) forces, rotated to inertial axes.
      - Inertial
      - N
    * - ``environmental_force``
@@ -343,7 +313,7 @@ field of zeros.
      - Body
      - N m
    * - ``disturbance_torque``
-     - Sum of the ``ConstantTorqueModel`` torques.
+     - Sum of the ``ConstantTorqueModel`` torques, including their sampled noise.
      - Body
      - N m
    * - ``body_fixed_torque``
@@ -381,11 +351,9 @@ Notes:
   fields were split they held the environment only: the old ``total_force``
   is now ``gravity_force + environmental_force``, and the old
   ``total_torque`` is ``environmental_torque``.
-* Two-body central gravity is not part of ``environmental_force``. In low
-  Earth orbit it is about four orders of magnitude larger than every other
-  force, so a sum that included it would be gravity to four digits and would
-  say nothing about the disturbances, or how they compare with what the
-  actuators can deliver. It has its own field, ``gravity_force``.
+* Central gravity usually dominates in low Earth orbit. Recording it
+  separately as ``gravity_force`` makes it easier to compare the smaller
+  perturbations in ``environmental_force`` with ``AOCS_force``.
 * When the solver integrates the orbit from the recorded forces,
   ``total_force / mass`` gives the acceleration of the centre of mass.
   SGP4 prescribes the trajectory independently. In an SGP4 run the force
@@ -408,7 +376,8 @@ Notes:
   wheel can deliver only 10 µN m, a 20 µN m request contributes at most
   10 µN m to ``reaction_wheel_torque``, ``AOCS_torque`` and ``total_torque``.
 * ``thruster_enabled`` records the flags held over the same step, one
-  column per thruster (1 firing, 0 off).
+  column per thruster (1 enabled, 0 disabled). An enabled thruster produces
+  zero thrust when ``thrust + bias`` is zero or negative.
 * With the split solver and ``ignore_thruster_force=True`` the thruster force
   does not act on the orbit, and ``thruster_force`` is zero. ``thruster_torque``
   still acts.

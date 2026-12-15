@@ -21,8 +21,7 @@ class ResultsFormat:
     * ``environmental_force`` = the perturbing forces only: ``J2_force`` ...
       ``J6_force`` + ``lunisolar_force`` + ``aerodynamic_force``
       + ``solar_radiation_force`` + ``body_fixed_force``. Central gravity is
-      left out: in low Earth orbit it is about four orders of magnitude
-      larger than the rest, so a sum that included it would show gravity alone;
+      recorded separately in ``gravity_force``.
     * ``AOCS_force`` = ``thruster_force``;
     * ``total_force`` = ``gravity_force`` + ``environmental_force``
       + ``AOCS_force``. When the solver integrates the orbit from these forces,
@@ -38,7 +37,9 @@ class ResultsFormat:
     * ``total_torque`` = ``environmental_torque`` + ``AOCS_torque``. Central
       gravity exerts no torque, so the torque sums have no such split.
 
-    ``thruster_enabled`` has one column per thruster (1 firing, 0 off).
+    ``thruster_enabled`` has one column per thruster (1 enabled, 0 disabled).
+    An enabled thruster can produce zero thrust if its bias cancels the
+    nominal thrust.
     """
 
     satellite_attitude: bool = True
