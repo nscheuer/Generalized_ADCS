@@ -16,6 +16,7 @@ The simulator reads three case-sensitive keys in `Mode.bindings`.
 - `sensors` and `actuators` each take a device mask, for example `{"actuators": {"main": False}}`.
 
 A submode inherits each omitted key separately from its parent.
+A malformed `adcs` value raises `ValueError` before propagation begins.
 The simulator warns about `sensor`, `actuator`, `goal` and capitalization mistakes.
 It ignores these keys during simulation and leaves other metadata alone.
 For example, `{"actuator": {"main": False}}` leaves the thruster enabled if it was already on.

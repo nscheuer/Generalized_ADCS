@@ -117,6 +117,35 @@ def _warn_ignored_obc_bindings(obc: Any) -> None:
                 )
 
 
+def _validate_obc_bindings(obc: Any, backend: str) -> None:
+    """Validate ADCS commands without restricting application metadata."""
+    mission = getattr(obc, "state_machine", None)
+    if mission is None:
+        return
+
+    from GenADCS.backends.python.hardware.ADCS_subsystem.goals import Goal
+
+    for mode in _obc_modes(mission):
+        bindings = getattr(mode, "bindings", None) or {}
+        value = bindings.get("adcs")
+        if value is None or isinstance(value, str):
+            continue
+        message = f"OBC mode {mode.name!r} needs a mode name, goal or (name, goal) for 'adcs'"
+        if isinstance(value, tuple):
+            if len(value) != 2 or not isinstance(value[0], str):
+                raise ValueError(message)
+            value = value[1]
+            if value is None:
+                continue
+        # Native goal objects need not derive from Python Goal. The native
+        # preflight checks their exact exported types along with all other goals.
+        if isinstance(value, Goal) or (
+            backend in ("C", "Rust") and _type_name(value) in _NATIVE_GOALS
+        ):
+            continue
+        raise ValueError(message)
+
+
 def _iter_goals_from_adcs(adcs: Any, obc: Any) -> list[Any]:
     """Visit goals that the ADCS and OBC runtimes register before integration."""
     goals: list[Any] = []
@@ -362,6 +391,7 @@ def validate_simulation_config(
 
     _validate_magnetorquers(adcs, backend)
     _warn_ignored_obc_bindings(getattr(satellite, "obc", None))
+    _validate_obc_bindings(getattr(satellite, "obc", None), backend)
 
     if backend == "Python":
         for ctrl in _iter_controllers_from_adcs(adcs):

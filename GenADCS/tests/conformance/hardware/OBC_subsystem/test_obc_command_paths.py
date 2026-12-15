@@ -330,6 +330,15 @@ def test_misspelled_actuator_binding_warns_and_leaves_thruster_on(backend: str) 
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_malformed_adcs_binding_fails_in_simulate(backend: str) -> None:
+    mode = Mode("coast", bindings={"adcs": 123})
+    mission = OBCStateMachine(initial="coast", modes=[mode], transitions=[])
+    obc = OBCSubsystem(N=1, state_machine=mission)
+    with pytest.raises(ValueError, match="coast.*adcs"):
+        _run(backend, "coupled_rk4", ADCSSubsystem(N=1), obc)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_submode_inherits_parent_mask_while_setting_goal(backend: str) -> None:
     child = Mode("point", bindings={"adcs": QuaternionGoal(tuple(GOAL_A))})
     parent = Mode(
