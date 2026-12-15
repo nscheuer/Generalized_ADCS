@@ -15,7 +15,9 @@ class Solver:
     Supports either a coupled propagator or a split orbital + attitude
     propagator pair with matching time steps.
 
-    :param dynamics: Dynamics configuration for the simulation.
+    :param dynamics: Not used for the force and torque models: ``simulate()``
+        takes them from its own ``dynamics`` argument. ``simulate()`` raises
+        ``ValueError`` when this holds a model that differs from that argument.
     :type dynamics: DynamicsConfig
     :param orbital: Optional orbital solver for split propagation.
     :type orbital: OrbitalSolver | None
@@ -23,7 +25,9 @@ class Solver:
     :type attitude: AttitudeSolver | None
     :param coupled: Optional coupled solver for joint orbit-attitude propagation.
     :type coupled: CoupledSolver | None
-    :param tf: Final simulation time in seconds (required for split mode).
+    :param tf: Final simulation time in seconds (required for split mode). With
+        ``coupled`` the ``CoupledSolver``'s own ``tf``, ``progress`` and
+        ``progress_chunk_steps`` are used.
     :type tf: float | None
     :param progress: Whether to display progress updates.
     :type progress: bool

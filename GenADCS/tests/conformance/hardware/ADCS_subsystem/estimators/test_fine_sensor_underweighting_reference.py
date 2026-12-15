@@ -1,4 +1,4 @@
-"""Independent V&V of ``fine_sensor_underweighting`` in the sequential UKF and SRUKF.
+"""Independent numpy reference for ``fine_sensor_underweighting`` in the sequential UKF and SRUKF.
 
 With the switch on, a fine Sun/Earth sensor update adds to its noise covariance
 ``R`` the covariance of the angle curvature that the sigma points cannot see:
@@ -8,9 +8,10 @@ no tuning parameter and the switch is off by default.
 
 The oracle is the small numpy filter in this file (no GenADCS estimator
 code): a textbook scaled unscented transform on the 6-state error
-``[delta_theta, delta_omega]`` with the plain ``atan2`` angle model, sensors
-fused one at a time in list order, and the first-order covariance reset
-``I + 0.5 [delta_theta x]`` after each update. It computes the same term from
+``[delta_theta, delta_omega]`` with the plain ``atan2`` angle model (circular mean
+of the sigma-point angles), sensors fused one at a time in list order, and the
+exact covariance reset ``J_l(delta_theta)`` (left Jacobian of SO(3)) after each
+update. It computes the same term from
 its own Cholesky factor. Truth and readings come from a numpy scenario here as
 well (20 fixed seeds); a fine sensor returns a reading only when the true
 direction is inside its field of view.
@@ -28,26 +29,23 @@ How the cases are judged:
   that direction error in the plane perpendicular to the target (2 degrees of
   freedom).
 
-What all six kernels give on these seeds, switch off -> on:
+Measurements from the Python sequential UKF with underweighting enabled
 
-* targets 35 to 58 deg off boresight, 1 rad prior: the slowest run is below
-  1 deg after 70 -> 30 ticks (it starts 169 deg off), the second slowest after
-  43 -> 5; runs above the 99% NEES bound at tick 30: 3 -> 1;
-* targets near boresight, 1 rad prior: slowest run 4 -> 5 ticks, median 3 -> 3;
-  runs above the bound at tick 10: 1 -> 0;
+* targets 35 to 58 deg off boresight, 1 rad prior: 17 runs are below 1 deg
+  within 6 ticks, the others after 16, 46 and 214 ticks; two runs are above
+  the 99% NEES bound at tick 30. With the switch off (the default) it is 17
+  runs within 5 ticks and the others after 57, 88 and 254 ticks, four above
+  the bound;
+* targets near boresight, 1 rad prior: slowest run 5 ticks, median 3; no run
+  above the bound at tick 30;
 * one fine Sun sensor, 1 rad prior: the Sun direction error is below 0.1 deg
-  after at most 9 -> 14 ticks (median 8 -> 10) and ends the same (0.05 deg at
-  most); no run is above the 2-dof bound at tick 10 or 60 either way;
+  after at most 11 ticks (median 9) and ends below 0.05 deg; no run is above
+  the 2-dof bound at tick 10 or 60;
 * tracking from a 0.02 rad prior: the estimates differ by 2e-7 rad after 40
   ticks.
 
 These 20 seeds are a regression set, not a measure of how often the switch
-helps. On 200 other seeds (same counts on all six kernels), 1 rad prior and
-targets 35 to 58 deg off boresight, switch off -> on: runs above the 99% NEES
-bound at tick 60: 21 -> 7; runs that need more than 20 ticks to get below
-1 deg: 17 -> 6; runs still above 1 deg after 150 ticks: 2 -> 1. Three runs
-became more than 10 ticks slower. So the switch reduces the bad cases about
-threefold but does not remove them.
+helps or of how often a 1 rad prior acquires.
 """
 
 from __future__ import annotations
@@ -115,6 +113,15 @@ def _qlog(q: np.ndarray) -> np.ndarray:
     if norm < 1e-300:
         return np.zeros(3)
     return 2.0 * np.arctan2(norm, q[0]) / norm * q[1:]
+
+
+def _left_jacobian(d: np.ndarray) -> np.ndarray:
+    """Left Jacobian of SO(3): I + (1 - cos t)/t^2 [d x] + (t - sin t)/t^3 [d x]^2."""
+    t = float(np.linalg.norm(d))
+    k = np.array([[0.0, -d[2], d[1]], [d[2], 0.0, -d[0]], [-d[1], d[0], 0.0]])
+    if t < 1e-8:
+        return np.eye(3) + 0.5 * k
+    return np.eye(3) + (1.0 - np.cos(t)) / t**2 * k + (t - np.sin(t)) / t**3 * k @ k
 
 
 def _rotm(q: np.ndarray) -> np.ndarray:
@@ -193,11 +200,15 @@ def _second_order_noise(q, p, mount, direction) -> np.ndarray:
     return extra
 
 
-def _reference_step(q, w, p, sensors, readings, sun, nadir, underweighting=False, added=None):
+def _reference_step(
+    q, w, p, sensors, readings, sun, nadir, underweighting=False, added=None, raw=None
+):
     """Predict, then fuse every finite reading in list order. Returns (q, w, P).
 
     ``underweighting`` adds ``_second_order_noise`` to each fine sensor's noise;
-    ``tr(R + B) / tr(R)`` is appended to ``added`` when a list is given.
+    ``tr(R + B) / tr(R)`` is appended to ``added`` when a list is given. ``raw``
+    collects, per fused sensor, the state before the update, the correction and
+    the updated covariance before the reset: ``(name, q, w, P, delta, P_raw)``.
     """
     qs, ws, w_m, w_c = _sigma_points(q, w, p)
     q_prop = [_qmul(_qexp(-wk * DT), qk) for qk, wk in zip(qs, ws)]
@@ -223,7 +234,7 @@ def _reference_step(q, w, p, sensors, readings, sun, nadir, underweighting=False
         else:
             mount, direction = (IDENTITY, sun) if name == "fss" else (FES_MOUNT, nadir)
             z_pts = np.array([_angles(qk, mount, direction) for qk in qs])
-            z_mean = _wrap(z_pts[0] + w_m @ _wrap(z_pts - z_pts[0]))
+            z_mean = np.arctan2(w_m @ np.sin(z_pts), w_m @ np.cos(z_pts))  # circular mean
             dz, residual = _wrap(z_pts - z_mean), _wrap(z - z_mean)
         noise = np.eye(len(z)) * STD[name] ** 2
         if underweighting and name != "gyro":
@@ -234,15 +245,16 @@ def _reference_step(q, w, p, sensors, readings, sun, nadir, underweighting=False
         s = (dz.T * w_c) @ dz + noise
         gain = np.linalg.solve(s, ((dx.T * w_c) @ dz).T).T
         delta = gain @ residual
+        p_raw = p - gain @ s @ gain.T
+        if raw is not None:
+            raw.append((name, q.copy(), w.copy(), p.copy(), delta.copy(), p_raw.copy()))
         q = _qmul(_qexp(delta[:3]), q)
         q /= np.sqrt(q @ q)
         w = w + delta[3:]
         d = delta[:3]
         reset = np.eye(6)
-        reset[:3, :3] += 0.5 * np.array(
-            [[0.0, -d[2], d[1]], [d[2], 0.0, -d[0]], [-d[1], d[0], 0.0]]
-        )
-        p = reset @ (p - gain @ s @ gain.T) @ reset.T
+        reset[:3, :3] = _left_jacobian(d)
+        p = reset @ p_raw @ reset.T
         p = 0.5 * (p + p.T)
     return q, w, p
 
@@ -542,11 +554,12 @@ def test_tight_prior_tracking_changes_little(backend: str, kind: str) -> None:
 def test_two_sensor_acquisition_from_one_radian_is_quick_and_consistent(
     backend: str, kind: str, off_boresight: bool
 ) -> None:
-    """20 seeds, gyro + fine Sun + fine Earth, prior sigma 1 rad, 60 ticks.
+    """20 seeds, gyro + fine Sun + fine Earth, prior sigma 1 rad, 60 ticks (300 off boresight).
 
     Fully observable, so the total attitude error and the 6-state NEES apply.
     """
-    sigma, ticks, check = 1.0, 60, 30
+    sigma, check = 1.0, 30
+    ticks = 300 if off_boresight else 60
     on = _package_step(backend, kind, with_gyro=True, underweighting=True)
     acquired, nees = [], []
     for seed in range(SEEDS):
@@ -556,17 +569,110 @@ def test_two_sensor_acquisition_from_one_radian_is_quick_and_consistent(
         nees.append(history[check - 1, 1])
     above = int(np.sum(np.array(nees) > CHI2_6_99))
     if off_boresight:
-        # Measured: 19 runs below 1 deg within 5 ticks and one, which starts 169 deg
-        # off, after 30. That run is also the only one above the 99% bound at tick 30.
-        # With the switch off: 70 and 43 ticks, 3 runs above the bound (not asserted).
-        assert sorted(acquired)[-2] <= 8
-        assert max(acquired) <= 40
-        assert above <= 1
+        # Measured: 17 runs below 1 deg within 6 ticks, and three after 16, 46 and
+        # 214 ticks; two of those are above the 99% bound at tick 30. A first update
+        # of 90 deg or more from a 1 rad prior leaves the covariance too small
+        # whichever reset is used (see the seed 58 tests below); the three slow runs
+        # are that tail, and each of them does recover.
+        assert sorted(acquired)[-4] <= 8
+        assert sorted(acquired)[-2] <= 60
+        assert max(acquired) <= 260
+        assert above <= 2
     else:
         # Measured: every run below 1 deg within 5 ticks, none above the bound.
         assert max(acquired) <= 8
         assert above == 0
     assert 2.0 < np.median(nees) < 9.0  # 5.3 is nominal
+
+
+@pytest.mark.parametrize("kind", FILTERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_default_setting_acquisition_from_one_radian_off_boresight(backend: str, kind: str) -> None:
+    """The same 20 off-boresight runs with every setting at its default (switch off).
+
+    Measured: 17 runs below 1 deg within 5 ticks, the others after 57, 88 and 254
+    ticks; four runs above the 99% bound at tick 30. This is the tail a 1 rad
+    prior has without underweighting: it is asserted so that it cannot grow
+    unnoticed, not because it is good.
+    """
+    plain = _package_step(backend, kind, with_gyro=True)
+    acquired, nees = [], []
+    for seed in range(SEEDS):
+        history, _ = _run(plain, _scenario(seed, 1.0, 300, True), 300)
+        acquired.append(_first_tick_below(history, 0, 1.0))
+        nees.append(history[29, 1])
+    assert sorted(acquired)[-4] <= 8
+    assert sorted(acquired)[-2] <= 100
+    assert max(acquired) <= 300  # every run recovers within the 300 ticks
+    assert int(np.sum(np.array(nees) > CHI2_6_99)) <= 4
+    assert 2.0 < np.median(nees) < 9.0
+
+
+@pytest.mark.parametrize("kind", FILTERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_run_that_starts_160_deg_off_acquires_quickly_with_underweighting(
+    backend: str, kind: str
+) -> None:
+    """Seed 58 off boresight: the initial error is 160 deg under a 1 rad prior.
+
+    The numpy test below shows where the overconfidence of this run comes from.
+
+    With the switch on the run is below 1 deg after 4 ticks, with 0.096 deg and a
+    NEES of 12.2 at tick 30. With the default setting it needs 105 ticks (39.7 deg
+    and a NEES of 6e6 at tick 30) and is at 0.13 deg after 150: slow, but it
+    recovers. Underweighting, or an initial attitude from QUEST or TRIAD, is the
+    supported way to start from a prior this wide.
+    """
+    scenario = _scenario(58, 1.0, 300, True)
+    on = _package_step(backend, kind, with_gyro=True, underweighting=True)
+    history, _ = _run(on, scenario, 150)
+    assert _first_tick_below(history, 0, 1.0) <= 20
+    assert history[29, 0] < 1.0
+    assert history[29, 1] < CHI2_6_99
+
+    plain = _package_step(backend, kind, with_gyro=True)
+    history, _ = _run(plain, scenario, 150)
+    assert _first_tick_below(history, 0, 1.0) <= 130
+    # Bound the transient as well as eventual recovery. Faster acquisition
+    # or a less overconfident update should still pass.
+    assert history[29, 0] < 41.0
+    assert 0.0 <= history[29, 1] < 6.5e6
+    assert np.max(history[129:, 0]) < 1.0
+    assert history[-1, 0] < 0.5
+
+
+def test_wide_prior_update_is_overconfident_before_any_reset() -> None:
+    """Numpy only, seed 58 off boresight, first tick, fine Sun sensor.
+
+    The correction is 87 deg. The squared Mahalanobis distance of the true
+    error is 12.4 in the prior and 35.7 in the updated covariance *before* a
+    reset is applied: the measurement update of a prior this wide is already
+    overconfident, whichever reset follows. The first-order reset
+    ``I + [d x] / 2`` then enlarges the covariance (distance 14.5), which hid
+    part of it; the exact reset gives 21.1.
+    """
+    q, w, p, truth, w_true, readings, sun, nadir = _scenario(58, 1.0, 300, True)
+    raw: list[tuple] = []
+    q1, w1, p1 = _reference_step(
+        q, w, p, ("gyro", "fss"), [readings[0, 0:3], readings[0, 3:5]], sun, nadir, raw=raw
+    )
+    name, q_before, w_before, p_before, delta, p_raw = raw[-1]
+    assert name == "fss"
+    error = np.concatenate((_qlog(_qmul(truth[0], _qinv(q_before))), w_true - w_before))
+    np.testing.assert_allclose(np.degrees(np.linalg.norm(delta[:3])), 87.41, atol=0.01)
+    np.testing.assert_allclose(error @ np.linalg.solve(p_before, error), 12.44, atol=0.01)
+    left = error - delta
+    np.testing.assert_allclose(left @ np.linalg.solve(p_raw, left), 35.66, atol=0.01)
+
+    after = np.concatenate((_qlog(_qmul(truth[0], _qinv(q1))), w_true - w1))
+    np.testing.assert_allclose(after @ np.linalg.solve(p1, after), 21.11, atol=0.01)
+    d = delta[:3]
+    first_order = np.eye(6)
+    first_order[:3, :3] += 0.5 * np.array(
+        [[0.0, -d[2], d[1]], [d[2], 0.0, -d[0]], [-d[1], d[0], 0.0]]
+    )
+    p_first = first_order @ p_raw @ first_order.T
+    np.testing.assert_allclose(after @ np.linalg.solve(p_first, after), 14.51, atol=0.01)
 
 
 @pytest.mark.parametrize("kind", FILTERS)

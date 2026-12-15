@@ -1,6 +1,7 @@
 #include "attitude_ekf.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
+#include "innovation.hpp"
 
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
@@ -106,38 +107,31 @@ Eigen::Vector3d tracker_residual(const Eigen::Vector4d &q,
 
 AttitudeEKF::AttitudeEKF(Eigen::Vector4d q, Eigen::Vector3d w,
                          Eigen::MatrixXd p, Eigen::Matrix3d a,
-                         std::set<std::string> record)
+                         std::set<std::string> record,
+                         PropagationOptions options)
     : AttitudeEstimator(std::move(q), std::move(w), std::move(p), std::move(a),
-                        std::move(record)) {
+                        std::move(record), std::move(options)) {
   if (covariance.rows() != 7) {
     throw std::invalid_argument("EKF covariance must be 7x7");
   }
 }
 
-State AttitudeEKF::predict(const State &state,
-                           const Eigen::Matrix3d &acceleration_psd, double dt) {
-  require_seven_state(state);
-  if (!std::isfinite(dt) || dt < 0.0) {
-    throw std::invalid_argument("dt must be finite and nonnegative");
-  }
+namespace {
+/// Seven-state prediction shared by the constant-rate and dynamics models:
+/// central-difference transition of `step` and the lifted error noise `q6`.
+template <typename Step>
+State predict_general(const State &state, Step step, const Matrix6d &q6) {
   Vector7d x;
   x << state.quaternion, state.rate;
-  const Vector7d xp = transition(x, dt);
+  const Vector7d xp = step(x);
   Eigen::Matrix<double, 7, 7> f;
   constexpr double epsilon = 1e-7;
   for (Eigen::Index column = 0; column < 7; ++column) {
     Vector7d plus = x, minus = x;
     plus[column] += epsilon;
     minus[column] -= epsilon;
-    f.col(column) =
-        (transition(plus, dt) - transition(minus, dt)) / (2.0 * epsilon);
+    f.col(column) = (step(plus) - step(minus)) / (2.0 * epsilon);
   }
-
-  Matrix6d q6 = Matrix6d::Zero();
-  q6.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
-  q6.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
-  q6.bottomLeftCorner<3, 3>() = q6.topRightCorner<3, 3>();
-  q6.bottomRightCorner<3, 3>() = acceleration_psd * dt;
   Matrix7x6 lift = Matrix7x6::Zero();
   lift.topLeftCorner<1, 3>() = -0.5 * xp.segment<3>(1).transpose();
   lift.block<3, 3>(1, 0) =
@@ -148,6 +142,50 @@ State AttitudeEKF::predict(const State &state,
   p = tangent_covariance(xp.head<4>(), p);
   return {xp.head<4>(), xp.tail<3>(), p};
 }
+} // namespace
+
+State AttitudeEKF::predict(const State &state,
+                           const Eigen::Matrix3d &acceleration_psd, double dt) {
+  require_seven_state(state);
+  if (!std::isfinite(dt) || dt < 0.0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  Matrix6d q6 = Matrix6d::Zero();
+  q6.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
+  q6.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
+  q6.bottomLeftCorner<3, 3>() = q6.topRightCorner<3, 3>();
+  q6.bottomRightCorner<3, 3>() = acceleration_psd * dt;
+  return predict_general(
+      state, [dt](const Vector7d &x) { return transition(x, dt); }, q6);
+}
+
+State AttitudeEKF::predict_dynamics(const State &state,
+                                    const Eigen::Matrix3d &acceleration_psd,
+                                    double dt, const ProcessModel &model,
+                                    const ProcessInputs &inputs) {
+  require_seven_state(state);
+  if (!std::isfinite(dt) || dt < 0.0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  const Matrix6d q6 = discrete_noise(state.quaternion.normalized(), state.rate,
+                                     acceleration_psd, model, inputs, dt)
+                          .second;
+  // Fixed substep count so the central differences see one smooth map.
+  const int steps = substeps(state.rate, dt);
+  return predict_general(
+      state,
+      [&](const Vector7d &x) {
+        const auto [q, w] = propagate(Eigen::Vector4d(x.head<4>()).normalized(),
+                                      x.tail<3>(), model, inputs, dt, steps);
+        Vector7d out;
+        out << q, w;
+        if (out.head<4>().dot(x.head<4>()) < 0.0) {
+          out.head<4>() *= -1.0;
+        }
+        return out;
+      },
+      q6);
+}
 
 EKFCorrection AttitudeEKF::correct(const State &state,
                                    const Eigen::Vector3d &residual,
@@ -155,13 +193,11 @@ EKFCorrection AttitudeEKF::correct(const State &state,
                                    const Eigen::Matrix3d &r) {
   require_seven_state(state);
   const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const Eigen::LDLT<Eigen::Matrix3d> solver(s);
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-15).any()) {
+  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
-  const Matrix7x3 gain =
-      solver.solve((h * state.covariance).eval()).transpose();
+  const Matrix7x3 gain = solved->transpose();
   const Vector7d delta = gain * residual;
   Eigen::Vector4d q = state.quaternion + delta.head<4>();
   if (!q.allFinite() || q.norm() == 0.0) {
@@ -229,6 +265,9 @@ State AttitudeEKF::step(const State &state,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }
@@ -324,8 +363,11 @@ void AttitudeEKF::update_sample(State &current,
                                 const Eigen::VectorXd &readings,
                                 const std::vector<Sensor> &sensors,
                                 std::map<std::string, Eigen::MatrixXd> &output,
-                                Eigen::Index row) {
-  current = predict(current, acceleration_psd, dt);
+                                Eigen::Index row, const ProcessModel *model,
+                                const ProcessInputs *inputs) {
+  current = model != nullptr ? predict_dynamics(current, acceleration_psd, dt,
+                                                *model, *inputs)
+                             : predict(current, acceleration_psd, dt);
   auto store = [&](const std::string &name, const auto &value) {
     const auto found = output.find(name);
     if (found == output.end()) {
@@ -356,6 +398,9 @@ void AttitudeEKF::update_sample(State &current,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }
@@ -365,7 +410,8 @@ void AttitudeEKF::update_sample(State &current,
         if (!direction_prediction(sensor, current.quaternion).allFinite())
           continue;
         const DirectionCorrection correction =
-            correct_direction(current, sensor, value);
+            correct_direction(current, sensor, value,
+                              output.count("normalized_innovation_squared") != 0);
         const auto nan = std::numeric_limits<double>::quiet_NaN();
         Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
         Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
@@ -385,10 +431,7 @@ void AttitudeEKF::update_sample(State &current,
         store("measurement_residual", residual);
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
-          scalar("normalized_innovation_squared",
-                 correction.innovation.dot(
-                     correction.innovation_covariance.ldlt().solve(
-                         correction.innovation)));
+          scalar("normalized_innovation_squared", correction.nis);
         current = correction.state;
         continue;
       }
@@ -409,9 +452,8 @@ void AttitudeEKF::update_sample(State &current,
       store("kalman_gain", tangent * correction.gain);
       if (output.count("normalized_innovation_squared")) {
         scalar("normalized_innovation_squared",
-               correction.innovation.dot(
-                   correction.innovation_covariance.ldlt().solve(
-                       correction.innovation)));
+               innovation_nis(correction.innovation_covariance,
+                              correction.innovation));
       }
       current = correction.state;
     } catch (const std::invalid_argument &e) {
@@ -434,9 +476,10 @@ void AttitudeEKF::update_sample(State &current,
     error.head<3>() =
         logmap(quat(truth.head<4>()) * quat(current.quaternion).conjugate());
     error.tail<3>() = truth.segment<3>(4) - current.rate;
+    // Same rule as the Rust and Python NEES: any non-positive pivot.
     const Eigen::LDLT<Matrix6d> solver(error_covariance);
     if (solver.info() != Eigen::Success ||
-        (solver.vectorD().array().abs() < 1e-15).any()) {
+        (solver.vectorD().array() <= 0.0).any()) {
       std::cerr << "WARNING: EKF NEES skipped (EKF tangent covariance is singular)\n";
     } else {
       scalar("normalized_estimation_error_squared",

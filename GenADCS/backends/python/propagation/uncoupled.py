@@ -9,11 +9,21 @@ from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_determination_weights,
     prepare_estimator,
+    prepare_estimator_model,
     prepare_ukf_params,
+    estimator_inputs,
+    end_thruster_interval,
+    prediction_interval,
+    snapshot_thrusters,
+    thruster_history,
     update_augmented_estimator,
     update_estimator,
 )
@@ -61,6 +71,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
+    enabled_bitmask,
     evaluate_goal,
     init_adcs_work,
     prepare_adcs_sm,
@@ -69,6 +80,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
+    _merge_adcs_command,
     _step_obc_core,
     init_obc_work,
     prepare_obc,
@@ -83,7 +95,9 @@ from GenADCS.backends.python.propagation.attitude_propagators.rk4_attitude_propa
 )
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     SECONDS_PER_DAY,
+    SIGNAL_CHUNK_STEPS,
     RuntimeParameters,
+    check_integration_state,
     prepare_runtime,
     project_wheel_momentum,
     refresh_body_disturbances,
@@ -118,6 +132,7 @@ def _init_uncoupled_step0(
     estimate_q: np.ndarray,
     estimate_w: np.ndarray,
     estimate_p: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
@@ -151,6 +166,7 @@ def _init_uncoupled_step0(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     weights: np.ndarray,
+    est_model,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
 ) -> None:
@@ -166,6 +182,11 @@ def _init_uncoupled_step0(
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
         pending_cmd_goal = obc_runtime.state_adcs_goal[init_state]
+        # Initial settings survive a t=0 transition unless explicitly overridden.
+        apply_hw_mask(obc_runtime.state_sensor_mask[init_state], sensor_config[8])
+        apply_hw_mask(obc_runtime.state_rw_mask[init_state], rw_enabled)
+        apply_hw_mask(obc_runtime.state_mtq_mask[init_state], mtq_enabled)
+        apply_hw_mask(obc_runtime.state_thruster_mask[init_state], runtime.thruster_enabled)
         # The t=0 conditions see the goal the ADCS tracks once it takes the
         # OBC's initial command (a dry run of the ADCS state machine); the ADCS
         # itself steps after the OBC, as on every tick.
@@ -189,12 +210,21 @@ def _init_uncoupled_step0(
             y, 0.0, initial_jd, dt * obc_every, obc_runtime, obc_work,
             init_ace, init_cov, init_ecl, init_rerr, init_sx, init_sy, init_sz, init_ev,
         )
-        if entered_obc_0 < 0:
-            entered_obc_0 = init_state
-        if cm >= 0:
-            pending_cmd_mode = cm
-        if cg >= 0:
-            pending_cmd_goal = cg
+        # The OBC's masks go on before the ADCS state machine steps, so the
+        # ADCS mode masks applied below take precedence (as in C++ and Rust).
+        if entered_obc_0 >= 0:
+            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
+            apply_hw_mask(obc_runtime.state_thruster_mask[entered_obc_0], runtime.thruster_enabled)
+        if fired_tc_0 >= 0:
+            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
+            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
+            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
+        pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+            pending_cmd_mode, pending_cmd_goal, cm, cg
+        )
         sm_trace[0, 0] = active_obc_mode
     if adcs_sm_every > 0:
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
@@ -208,15 +238,9 @@ def _init_uncoupled_step0(
             apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
-    if obc_every > 0:
-        if entered_obc_0 >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
-        if fired_tc_0 >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
+            apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
+    if obc_every > 0 or adcs_sm_every > 0:
+        sm_trace[0, 3] = enabled_bitmask(runtime.thruster_enabled)
     sync_actuator_enable(
         rw_enabled,
         mtq_enabled,
@@ -295,8 +319,12 @@ def _init_uncoupled_step0(
                 y[4:7],
                 estimates[0, 43:],
                 references=attitude_references(orbit[0:3], initial_jd, runtime, sensor_config),
+                custom=custom_estimator,
+                time_s=0.0,
                 ukf_params=ukf_params,
                 weights=weights,
+                model=est_model,
+                inputs=estimator_inputs(est_model, y, initial_jd, runtime),
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -452,6 +480,7 @@ def _simulate_uncoupled_loop(
     estimate_q: np.ndarray,
     estimate_w: np.ndarray,
     estimate_p: np.ndarray,
+    custom_estimator: CustomEstimatorRuntime,
     acceleration_psd: np.ndarray,
     estimates: np.ndarray,
     estimator_flags: int,
@@ -486,6 +515,8 @@ def _simulate_uncoupled_loop(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     weights: np.ndarray,
+    est_model,
+    changes: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
     sgp4_record: np.ndarray,
@@ -530,13 +561,19 @@ def _simulate_uncoupled_loop(
             )
         y[7:10] = position
         y[10:13] = velocity
+        check_integration_state(y, runtime.radius)
         if reference_mode >= 0:
             set_reference_attitude(y, epoch_jd + step_dt / SECONDS_PER_DAY, reference_mode, runtime)
         completed = row + 1
         entered_obc = -1
         fired_tc = -1
         hw_changed = False
-        if obc_every > 0 and completed <= full_steps and completed % obc_every == 0:
+        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+        on_adcs = adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+        old_torque = runtime.thruster_thrust[:0]
+        if on_obc or on_adcs:
+            old_torque = snapshot_thrusters(changes, runtime)
+        if on_obc:
             elapsed_now = completed * dt
             cur_jd_obc = initial_jd + elapsed_now / SECONDS_PER_DAY
             ace_rad, cov_tr, in_ecl, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
@@ -566,11 +603,24 @@ def _simulate_uncoupled_loop(
                 sun_z,
                 est_valid,
             )
-            if cm >= 0:
-                pending_cmd_mode = cm
-            if cg >= 0:
-                pending_cmd_goal = cg
-        if adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0:
+            # OBC masks before the ADCS state machine steps, so the ADCS mode
+            # masks take precedence (as in C++ and Rust).
+            if entered_obc >= 0:
+                apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
+                apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
+                apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
+                apply_hw_mask(obc_runtime.state_thruster_mask[entered_obc], runtime.thruster_enabled)
+                hw_changed = True
+            if fired_tc >= 0:
+                apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
+                apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
+                apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
+                apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc], runtime.thruster_enabled)
+                hw_changed = True
+            pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+                pending_cmd_mode, pending_cmd_goal, cm, cg
+            )
+        if on_adcs:
             prev_adcs_mode = active_adcs_mode
             active_adcs_mode, active_adcs_goal = step_adcs_sm(
                 completed * dt,
@@ -585,18 +635,10 @@ def _simulate_uncoupled_loop(
                 apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
                 apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
                 apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+                apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
                 hw_changed = True
-        if entered_obc >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc], mtq_enabled)
-            hw_changed = True
-        if fired_tc >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc], mtq_enabled)
-            hw_changed = True
         if hw_changed:
+            end_thruster_interval(changes, old_torque, completed * dt, y, runtime)
             sync_actuator_enable(
                 rw_enabled,
                 mtq_enabled,
@@ -675,13 +717,20 @@ def _simulate_uncoupled_loop(
                 if aug_state.size > 0:
                     estimates[index, 96 : 96 + aug_state.size] = aug_state
             elif estimator_kind:
+                span, inputs = prediction_interval(
+                    changes, estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd,
+                    ukf_params, est_model, y, completed * dt, initial_jd + completed * dt / SECONDS_PER_DAY,
+                    dt * sensor_every, runtime,
+                )
+                if changes.size:
+                    changes[0, 0] = 0
                 update_estimator(
                     estimator_kind,
                     estimate_q,
                     estimate_w,
                     estimate_p,
                     acceleration_psd,
-                    dt * sensor_every,
+                    span,
                     reading[index],
                     sensor_config,
                     estimator_flags,
@@ -689,8 +738,12 @@ def _simulate_uncoupled_loop(
                     y[4:7],
                     estimates[index, 43:],
                     references=attitude_references(orbit[0:3], initial_jd + completed * dt / SECONDS_PER_DAY, runtime, sensor_config),
+                    custom=custom_estimator,
+                    time_s=completed * dt,
                     ukf_params=ukf_params,
                     weights=weights,
+                    model=est_model,
+                    inputs=inputs,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -774,6 +827,8 @@ def _simulate_uncoupled_loop(
             if adcs_sm_every > 0:
                 sm_trace[rec_idx, 1] = active_adcs_mode
                 sm_trace[rec_idx, 2] = active_adcs_goal
+            if obc_every > 0 or adcs_sm_every > 0:
+                sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
                 if ctrl_log_flags & 1:
                     cur_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
@@ -806,6 +861,8 @@ def _simulate_uncoupled_loop(
             if adcs_sm_every > 0:
                 sm_trace[-1, 1] = active_adcs_mode
                 sm_trace[-1, 2] = active_adcs_goal
+            if obc_every > 0 or adcs_sm_every > 0:
+                sm_trace[-1, 3] = enabled_bitmask(runtime.thruster_enabled)
             if ctrl_log_flags:
                 if ctrl_log_flags & 1:
                     cur_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
@@ -983,6 +1040,7 @@ def simulate_uncoupled(
         raise ValueError("progress_chunk_steps must be a positive integer")
     runtime = prepare_runtime(satellite, environment, dynamics)
     y = pack_state(state, runtime.wheel_commands.size)
+    check_integration_state(y, runtime.radius)
     sgp4_residual_s = 0.0
     if sgp4_record is None:
         require_two_body_orbit(runtime, ignore_thruster_force)
@@ -1035,9 +1093,11 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+    est_model = prepare_estimator_model(satellite.adcs.estimator, satellite, runtime)
     determination_weights = prepare_determination_weights(
         satellite.adcs.estimator, len(satellite.adcs.sensors)
     )
+    custom_estimator = prepare_custom_estimator(satellite.adcs.estimator)
     cov_extra = estimate_p.size if estimator_kind in (2, 6, 7, 8) else 0
     orbit_rt = prepare_orbit_runtime(
         getattr(satellite.adcs, "orbit_estimator", None),
@@ -1051,14 +1111,15 @@ def simulate_uncoupled(
         if estimator_flags & EXPECTED_READING_FLAG
         else 0
     )
-    estimates = np.full(
-        (
-            sensor_rows,
-            96 + aug_state.size + cov_extra + expected_width + orbit_record_width(orbit_rt),
-        ),
-        np.nan,
-    )
     has_estimates = bool(estimator_kind or orbit_rt.kind)
+    # Keep a valid row for each orbit_tick call without reserving payload
+    # columns when neither estimator is present.
+    estimate_width = (
+        96 + aug_state.size + cov_extra + expected_width + orbit_record_width(orbit_rt)
+        if has_estimates
+        else 0
+    )
+    estimates = np.full((sensor_rows, estimate_width), np.nan)
     goal_table = GoalTable()
     ctrl_table = ControllerTable()
     default_ctrl_idx = ctrl_table.register(satellite.adcs.controller)
@@ -1069,6 +1130,7 @@ def simulate_uncoupled(
         sensors=satellite.adcs.sensors,
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
+        thrusters=satellite.adcs.thrusters,
     )
     wheel_torque_limits = np.asarray(
         [w.max_torque for w in satellite.adcs.reaction_wheels], dtype=np.float64
@@ -1094,6 +1156,7 @@ def simulate_uncoupled(
         sensors=satellite.adcs.sensors,
         reaction_wheels=satellite.adcs.reaction_wheels,
         magnetorquers=satellite.adcs.magnetorquers,
+        thrusters=satellite.adcs.thrusters,
     )
     g_kinds, g_params, g_names = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
@@ -1126,7 +1189,7 @@ def simulate_uncoupled(
     adcs_sm_every = satellite.adcs.N if (adcs_sm_runtime.enabled or obc_every > 0) else 0
     obc_work = init_obc_work(obc_runtime)
     adcs_work = init_adcs_work(adcs_sm_runtime)
-    sm_trace = np.full((elapsed.size, 3), -1, dtype=np.int64)
+    sm_trace = np.full((elapsed.size, 4), -1, dtype=np.int64)
     ctrl_log = (
         np.full((elapsed.size, 20), np.nan, dtype=np.float64)
         if (ctrl_log_flags & 31)
@@ -1142,6 +1205,7 @@ def simulate_uncoupled(
         if (ctrl_log_flags & 64)
         else np.empty((0, 0), dtype=np.float64)
     )
+    changes = thruster_history((est_model,), runtime, sensor_every, obc_every)
     has_sm = obc_every > 0 or adcs_sm_every > 0
     base_wheel_max = ctrl_rt.wheel_max_torque.copy()
     base_mtq_max = ctrl_rt.mtq_max_dipole.copy()
@@ -1166,6 +1230,7 @@ def simulate_uncoupled(
             estimate_q,
             estimate_w,
             estimate_p,
+            custom_estimator,
             acceleration_psd,
             estimates,
             estimator_flags,
@@ -1199,6 +1264,7 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             determination_weights,
+            est_model,
             sensor_errors,
             orbit_rt,
         )
@@ -1224,6 +1290,7 @@ def simulate_uncoupled(
             estimate_q,
             estimate_w,
             estimate_p,
+            custom_estimator,
             acceleration_psd,
             estimates,
             estimator_flags,
@@ -1258,6 +1325,8 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             determination_weights,
+            est_model,
+            changes,
             sensor_errors,
             orbit_rt,
             sgp4_record,
@@ -1283,8 +1352,9 @@ def simulate_uncoupled(
                 bar.update(count)
     else:
         _init_step0()
-        if total_steps:
-            _run_chunk(0, total_steps)
+        # Short chunks let Ctrl-C raise KeyboardInterrupt between them.
+        for start in range(0, total_steps, SIGNAL_CHUNK_STEPS):
+            y = _run_chunk(start, min(SIGNAL_CHUNK_STEPS, total_steps - start))
     if ctrl_log_flags > 0:
         return (
             (elapsed, output, clean, reading, estimates, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)

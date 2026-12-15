@@ -8,6 +8,11 @@ accepted for API compatibility and is not needed by this time-independent model.
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared.earth_constants import (
+    EARTH_GRAVITY_RADIUS_M,
+    EARTH_MU_M3_S2,
+)
+
 # Earth gravity field constants, all from one model: EGM2008 (Pavlis, Holmes,
 # Kenyon and Factor, J. Geophys. Res. 117, B04406, 2012), tide-free
 # coefficient file as distributed by ICGEM. The zonals are
@@ -26,8 +31,7 @@ EARTH_ZONAL_COEFFICIENTS = np.array(
     ),
     dtype=np.float64,
 )
-EARTH_MU_M3_S2 = 3.986004415e14
-EARTH_REFERENCE_RADIUS_M = 6378136.3
+EARTH_REFERENCE_RADIUS_M = EARTH_GRAVITY_RADIUS_M
 
 
 @njit(cache=True, nogil=True)

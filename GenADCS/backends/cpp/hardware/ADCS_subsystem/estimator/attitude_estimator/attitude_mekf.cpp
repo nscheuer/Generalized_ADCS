@@ -1,6 +1,7 @@
 #include "attitude_mekf.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
+#include "innovation.hpp"
 #include <Eigen/Geometry>
 #include <cmath>
 #include <iostream>
@@ -10,9 +11,10 @@
 namespace omni::hardware::estimator {
 AttitudeMEKF::AttitudeMEKF(Eigen::Vector4d q, Eigen::Vector3d w,
                            Eigen::MatrixXd p, Eigen::Matrix3d a,
-                           std::set<std::string> record)
+                           std::set<std::string> record,
+                         PropagationOptions options)
     : AttitudeEstimator(std::move(q), std::move(w), std::move(p), std::move(a),
-                        std::move(record)) {
+                        std::move(record), std::move(options)) {
   if (covariance.rows() != 6) {
     throw std::invalid_argument("MEKF covariance must be 6x6");
   }
@@ -82,13 +84,11 @@ Correction AttitudeMEKF::correct(const State &state,
                                  const Eigen::Matrix<double, 3, 6> &h,
                                  const Eigen::Matrix3d &r) {
   const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const auto solver = s.ldlt();
-  if (solver.info() != Eigen::Success ||
-      (solver.vectorD().array().abs() < 1e-15).any()) {
+  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
-  const Eigen::Matrix<double, 6, 3> gain =
-      solver.solve((h * state.covariance).eval()).transpose();
+  const Eigen::Matrix<double, 6, 3> gain = solved->transpose();
   const Vector6 delta = gain * residual;
   const Matrix6 remainder = Matrix6::Identity() - gain * h;
   Matrix6 p = remainder * state.covariance * remainder.transpose() +
@@ -121,6 +121,20 @@ AttitudeMEKF::correct_star_tracker(const State &state,
                  logmap(quat(measured_quaternion) * predicted.conjugate()), h,
                  covariance);
 }
+State AttitudeMEKF::predict_dynamics(const State &state,
+                                     const Eigen::Matrix3d &a, double dt,
+                                     const ProcessModel &model,
+                                     const ProcessInputs &inputs) {
+  if (!std::isfinite(dt) || dt < 0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  const auto [phi, noise] =
+      discrete_noise(state.quaternion, state.rate, a, model, inputs, dt);
+  const auto [q_next, w_next] =
+      propagate(state.quaternion, state.rate, model, inputs, dt);
+  const Matrix6 p = phi * state.covariance * phi.transpose() + noise;
+  return {q_next, w_next, 0.5 * (p + p.transpose())};
+}
 State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
                          double dt, const Eigen::VectorXd &readings,
                          const std::vector<Sensor> &sensors) {
@@ -137,6 +151,9 @@ State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }
@@ -234,8 +251,11 @@ void AttitudeMEKF::update_sample(State &current,
                                  const Eigen::VectorXd &readings,
                                  const std::vector<Sensor> &sensors,
                                  std::map<std::string, Eigen::MatrixXd> &output,
-                                 Eigen::Index row) {
-  current = predict(current, acceleration_psd, dt);
+                                 Eigen::Index row, const ProcessModel *model,
+                                 const ProcessInputs *inputs) {
+  current = model != nullptr ? predict_dynamics(current, acceleration_psd, dt,
+                                                *model, *inputs)
+                             : predict(current, acceleration_psd, dt);
   auto store = [&](const std::string &name, const auto &value) {
     auto found = output.find(name);
     if (found == output.end()) {
@@ -266,6 +286,9 @@ void AttitudeMEKF::update_sample(State &current,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }
@@ -275,7 +298,8 @@ void AttitudeMEKF::update_sample(State &current,
         if (!direction_prediction(sensor, current.quaternion).allFinite())
           continue;
         const DirectionCorrection correction =
-            correct_direction(current, sensor, value);
+            correct_direction(current, sensor, value,
+                              output.count("normalized_innovation_squared") != 0);
         const auto nan = std::numeric_limits<double>::quiet_NaN();
         Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
         Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
@@ -294,10 +318,7 @@ void AttitudeMEKF::update_sample(State &current,
         store("measurement_residual", residual);
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
-          scalar("normalized_innovation_squared",
-                 correction.innovation.dot(
-                     correction.innovation_covariance.ldlt().solve(
-                         correction.innovation)));
+          scalar("normalized_innovation_squared", correction.nis);
         current = correction.state;
         continue;
       }
@@ -317,9 +338,8 @@ void AttitudeMEKF::update_sample(State &current,
       store("kalman_gain", correction.gain);
       if (output.count("normalized_innovation_squared")) {
         scalar("normalized_innovation_squared",
-               correction.innovation.dot(
-                   correction.innovation_covariance.ldlt().solve(
-                       correction.innovation)));
+               innovation_nis(correction.innovation_covariance,
+                              correction.innovation));
       }
       current = correction.state;
     } catch (const std::invalid_argument &e) {

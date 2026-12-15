@@ -2,6 +2,7 @@
 
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{correct_direction, inverse_submatrix};
+use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeMEKF {
@@ -68,6 +69,44 @@ pub fn predict(
     Ok((q_next, w, sym6(result)))
 }
 
+/// Propagate with the rigid-body process model (v0.2.2 behaviour).
+///
+/// The mean follows normalized RK4 of the estimator dynamics; `Phi` and `Qd`
+/// come from Van Loan on the left-error Jacobian at the prior mean, plus the
+/// held actuator-noise term.
+pub fn predict_dynamics(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    if dt < 0.0 {
+        return Err("dt must be nonnegative");
+    }
+    let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt);
+    let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
+    Ok((q_next, w_next, sym6(result)))
+}
+
+/// Dynamics prediction when a process model is given, constant rate otherwise.
+pub fn predict_with(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    process: Process,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    match process {
+        Some((model, inputs)) => predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs),
+        None => predict(q, w, p, acceleration_psd, dt),
+    }
+}
+
 pub fn correct(
     q: [f64; 4],
     w: [f64; 3],
@@ -78,7 +117,7 @@ pub fn correct(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let pht = matmul6x3x6(p, h);
     let s = add3m(matmul3x6x6x3(h, pht), r);
-    let sinv = inverse3(s).ok_or("measurement innovation covariance is singular")?;
+    let sinv = inverse_submatrix(s, 3).ok_or("innovation covariance is singular")?;
     let k = matmul6x3(pht, sinv);
     let delta = mul6x3v(k, residual);
     let dq = rotation_to_q([delta[0], delta[1], delta[2]]);
@@ -160,7 +199,22 @@ pub fn step(
     readings: &[f64],
     config: &SensorConfig,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let (mut q, mut w, mut p) = predict(q, w, p, acceleration_psd, dt)?;
+    step_process(q, w, p, acceleration_psd, dt, readings, config, None)
+}
+
+/// [`step`] with an optional dynamics process model for the prediction.
+#[allow(clippy::too_many_arguments)]
+pub fn step_process(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    acceleration_psd: Mat3,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    process: Process,
+) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
+    let (mut q, mut w, mut p) = predict_with(q, w, p, acceleration_psd, dt, process)?;
     for i in 0..config.code.len() {
         let kind = config.code[i];
         if !config.enabled[i] || !(0..=5).contains(&kind) {
@@ -176,6 +230,9 @@ pub fn step(
         let Some(value) = readings.get(offset..offset + width) else {
             continue;
         };
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -358,34 +415,6 @@ fn matmul6x3x3x6_cov(k: [[f64; 3]; 6], r: Mat3) -> Mat6 {
 fn transpose6x3(a: [[f64; 3]; 6]) -> [[f64; 6]; 3] {
     std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
 }
-fn inverse3(a: Mat3) -> Option<Mat3> {
-    let d = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    if d.abs() < 1e-30 {
-        return None;
-    }
-    Some(
-        [
-            [
-                a[1][1] * a[2][2] - a[1][2] * a[2][1],
-                a[0][2] * a[2][1] - a[0][1] * a[2][2],
-                a[0][1] * a[1][2] - a[0][2] * a[1][1],
-            ],
-            [
-                a[1][2] * a[2][0] - a[1][0] * a[2][2],
-                a[0][0] * a[2][2] - a[0][2] * a[2][0],
-                a[0][2] * a[1][0] - a[0][0] * a[1][2],
-            ],
-            [
-                a[1][0] * a[2][1] - a[1][1] * a[2][0],
-                a[0][1] * a[2][0] - a[0][0] * a[2][1],
-                a[0][0] * a[1][1] - a[0][1] * a[1][0],
-            ],
-        ]
-        .map(|row| row.map(|x| x / d)),
-    )
-}
 
 /// One subsystem tick, including the diagnostics of the last valid correction.
 /// Diagnostic layout matches the shared simulation result fields.
@@ -397,12 +426,26 @@ pub fn step_diagnostics(
     truth: &[f64],
     nees: bool,
 ) -> Result<[f64; 96], &'static str> {
-    let (mut q, mut w, mut p) = predict(
+    step_diagnostics_process(state, dt, readings, config, truth, nees, None)
+}
+
+/// [`step_diagnostics`] with an optional dynamics process model.
+pub fn step_diagnostics_process(
+    state: &mut AttitudeEstimator,
+    dt: f64,
+    readings: &[f64],
+    config: &SensorConfig,
+    truth: &[f64],
+    nees: bool,
+    process: Process,
+) -> Result<[f64; 96], &'static str> {
+    let (mut q, mut w, mut p) = predict_with(
         state.quaternion,
         state.rate,
         state.covariance,
         state.acceleration_psd,
         dt,
+        process,
     )?;
     let mut out = [f64::NAN; 96];
     for i in 0..config.code.len() {
@@ -420,6 +463,9 @@ pub fn step_diagnostics(
         let value = readings
             .get(offset..offset + width)
             .ok_or("invalid sensor offset")?;
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -444,7 +490,9 @@ pub fn step_diagnostics(
                     };
                 }
             }
-            if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
+            if let Some(nis) = corr.magnetic_nis {
+                out[55] = nis;
+            } else if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
                 let mut nis = 0.0;
                 for a in 0..m {
                     for b in 0..m {
@@ -489,8 +537,8 @@ pub fn step_diagnostics(
         };
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
-        let Some(inv) = inverse3(s) else {
-            eprintln!("WARNING: MEKF measurement innovation covariance is singular; skipping measurement update");
+        let Some(inv) = inverse_submatrix(s, 3) else {
+            eprintln!("WARNING: MEKF measurement update skipped (innovation covariance is singular)");
             continue;
         };
         let gain = matmul6x3(pht, inv);

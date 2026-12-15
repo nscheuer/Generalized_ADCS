@@ -1,4 +1,5 @@
 #pragma once
+#include "process_model.hpp"
 #include <Eigen/Dense>
 #include <set>
 #include <string>
@@ -18,7 +19,8 @@ public:
   AttitudeEstimator(Eigen::Vector4d quaternion, Eigen::Vector3d rate,
                     Eigen::MatrixXd covariance,
                     Eigen::Matrix3d acceleration_psd,
-                    std::set<std::string> record = {});
+                    std::set<std::string> record = {},
+                    PropagationOptions options = {});
   virtual ~AttitudeEstimator() = default;
   State prepare() const;
   const Eigen::Vector4d quaternion;
@@ -26,12 +28,15 @@ public:
   const Eigen::MatrixXd covariance;
   const Eigen::Matrix3d acceleration_psd;
   const std::set<std::string> record;
+  /// Mean propagation of the plain filters (default: rigid-body dynamics).
+  const PropagationOptions options;
 
 protected:
   AttitudeEstimator(Eigen::Vector4d quaternion, Eigen::Vector3d rate,
                     Eigen::MatrixXd covariance,
                     Eigen::Matrix3d acceleration_psd,
                     std::set<std::string> record,
-                    bool allow_variable_covariance);
+                    bool allow_variable_covariance,
+                    PropagationOptions options = {});
 };
 } // namespace omni::hardware::estimator

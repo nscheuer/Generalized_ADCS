@@ -290,6 +290,10 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``; the attitude block of ``AttitudeEstimate`` (estimate handoff between estimators)
      - F\. L. Markley, "Attitude Error Representations for Kalman Filtering," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 2, 2003, pp. 311-317.
      - `doi:10.2514/2.5048 <https://doi.org/10.2514/2.5048>`__
+   * - Conditioning a raw magnetometer residual on its radial noise
+     - ``AttitudeEKF``, ``AttitudeMEKF``, ``AugmentedAttitudeMEKF`` with a known magnetic bias
+     - M\. D. Shuster, "Kalman Filtering of Spacecraft Attitude and the QUEST Model" (1990), and Y. Cheng, J. L. Crassidis and F. L. Markley, "Attitude Estimation for Large Field-of-View Sensors" (unit directions). For the raw three-axis noise model, see the conditional covariance derivation in :doc:`../backends/hardware/estimator`.
+     - `Shuster's summary <https://malcolmdshuster.com/comm_1990d_J_kfq.pdf>`__ and `NASA technical report <https://ntrs.nasa.gov/citations/20050243607>`__
    * - Residual dipole estimation
      - ``AugmentedAttitudeMEKF``
      - Related work on estimating and compensating the residual magnetic dipole: T. Inamori, N. Sako and S. Nakasuka, "Magnetic Dipole Moment Estimation and Compensation for an Accurate Attitude Control in Nano-Satellite Missions," *Acta Astronautica*, Vol. 68, No. 11-12, 2011, pp. 2038-2046.
@@ -306,6 +310,18 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - All UKF and SRUKF classes
      - J\. L. Crassidis and F. L. Markley, "Unscented Filtering for Spacecraft Attitude Estimation," *Journal of Guidance, Control, and Dynamics*, Vol. 26, No. 4, 2003, pp. 536-542.
      - `doi:10.2514/2.5102 <https://doi.org/10.2514/2.5102>`__
+   * - Rigid-body process model and left-error state transition of the plain filters (``propagation="dynamics"``)
+     - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AttitudeSequentialSRUKF``
+     - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014.
+     - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
+   * - Van Loan discretization of the process noise and of the held actuator noise
+     - The plain filters with ``propagation="dynamics"`` (``process_model``, ``van_loan_discretize``, ``zero_order_hold_noise``)
+     - C\. F. Van Loan, "Computing Integrals Involving the Matrix Exponential," *IEEE Transactions on Automatic Control*, Vol. 23, No. 3, 1978, pp. 395-404.
+     - `doi:10.1109/TAC.1978.1101743 <https://doi.org/10.1109/TAC.1978.1101743>`__
+   * - Scaling-and-squaring Pade(13) matrix exponential
+     - ``matrix_exponential`` (all three backends)
+     - N\. J. Higham, "The Scaling and Squaring Method for the Matrix Exponential Revisited," *SIAM Journal on Matrix Analysis and Applications*, Vol. 26, No. 4, 2005, pp. 1179-1193.
+     - `doi:10.1137/04061101X <https://doi.org/10.1137/04061101X>`__
    * - Censored (clipped) coarse Sun sensor update
      - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeSequentialSRUKF``, ``AttitudeBatchedUKF``
      - B\. Allik, C. Miller, M. J. Piovoso and R. Zurakowski, "The Tobit Kalman Filter: An Estimator for Censored Measurements," *IEEE Transactions on Control Systems Technology*, Vol. 24, No. 1, 2016, pp. 365-371. GenADCS clips the noise-free reading and adds the noise afterwards, as its sensor does, and bounds the step for wide priors; see the estimator page.

@@ -83,6 +83,10 @@ from .hardware import (
     CustomController as CustomController,
 )
 from .hardware import (
+    CustomEstimator as CustomEstimator,
+    EstimatorInput as EstimatorInput,
+)
+from .hardware import (
     Magnetorquer as Magnetorquer,
 )
 from .hardware import (
@@ -300,10 +304,12 @@ __all__ = [
     "CoupledDOP853Propagator",
     "CoupledRK4Propagator",
     "CoupledSolver",
+    "CustomEstimator",
     "DynamicsConfig",
     "Earth",
     "Environment",
     "EphemerisModel",
+    "EstimatorInput",
     # ADCS controllers, estimators, sensors and goals (top-level re-exports).
     "Controller",
     "NoController",

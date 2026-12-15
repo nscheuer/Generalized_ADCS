@@ -94,6 +94,14 @@ fn space_weather_from_py(
 
 impl Runtime {
     pub(super) fn from_py(py: Python<'_>, value: &PyAny) -> PyResult<Self> {
+        Self::from_py_with_ephemerides(py, value, &mut Default::default())
+    }
+
+    pub(super) fn from_py_with_ephemerides(
+        py: Python<'_>,
+        value: &PyAny,
+        ephemerides: &mut ephemeris_native::EphemerisCache,
+    ) -> PyResult<Self> {
         let normals = rows3(py, value.getattr("normals")?)?;
         let arms = rows3(py, value.getattr("arms")?)?;
         let areas = numbers(py, value.getattr("areas")?)?;
@@ -138,7 +146,8 @@ impl Runtime {
                 }
             };
             Some(
-                ephemeris_native::NativeEphemeris::from_path(std::path::Path::new(&path))
+                ephemerides
+                    .load(std::path::Path::new(&path))
                     .map_err(PyValueError::new_err)?,
             )
         } else {

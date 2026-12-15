@@ -410,11 +410,15 @@ extract_obc_timeline(const py::handle &obj) {
   return out;
 }
 
-hardware::obc::Mode extract_obc_mode(const py::handle &obj) {
+// `masks` is the shared GenADCS.backends.shared.device_masks.DeviceMaskResolver:
+// it resolves every kind of device key and returns the mask keyed by one
+// canonical name per device, which the native state machines match exactly.
+hardware::obc::Mode extract_obc_mode(const py::handle &obj,
+                                     const py::object &masks) {
   const std::string name = obj.attr("name").cast<std::string>();
   std::vector<hardware::obc::Mode> submodes;
   for (py::handle sub : obj.attr("submodes")) {
-    submodes.push_back(extract_obc_mode(sub));
+    submodes.push_back(extract_obc_mode(sub, masks));
   }
   std::optional<std::string> initial_submode;
   if (!obj.attr("initial_submode").is_none())
@@ -442,9 +446,11 @@ hardware::obc::Mode extract_obc_mode(const py::handle &obj) {
       }
     }
     if (d.contains("sensors") && !d["sensors"].is_none())
-      bindings.sensors = extract_device_mask(d["sensors"]);
+      bindings.sensors =
+          extract_device_mask(masks.attr("sensors")(d["sensors"]));
     if (d.contains("actuators") && !d["actuators"].is_none())
-      bindings.actuators = extract_device_mask(d["actuators"]);
+      bindings.actuators =
+          extract_device_mask(masks.attr("actuators")(d["actuators"]));
   }
   return hardware::obc::Mode(name, std::move(submodes), initial_submode,
                              duration, auto_target, std::move(bindings));
@@ -452,9 +458,8 @@ hardware::obc::Mode extract_obc_mode(const py::handle &obj) {
 
 omni::propagation::ControlLoopContext build_control_context(
     const py::object &adcs, const py::object &obc_obj, double mu,
-    const omni::propagation::Runtime &runtime,
-    const std::vector<hardware::Sensor> &sensors,
-    std::unique_ptr<omni::environment::DE421> &own_eph) {
+    omni::propagation::Runtime &runtime,
+    const std::vector<hardware::Sensor> &sensors) {
   omni::propagation::ControlLoopContext ctx;
   const py::object adcs_sm_obj = adcs.attr("state_machine");
   const py::object adcs_ctrl_obj = adcs.attr("controller");
@@ -552,15 +557,9 @@ omni::propagation::ControlLoopContext build_control_context(
         s);
   }
 
-  std::vector<std::string> rw_names;
   std::vector<double> rw_max_momentum;
   std::vector<double> rw_max_t;
   for (py::handle rw : adcs.attr("reaction_wheels")) {
-    std::string nm = "ReactionWheel";
-    if (py::hasattr(rw, "name") && !rw.attr("name").is_none()) {
-      nm = rw.attr("name").cast<std::string>();
-    }
-    rw_names.push_back(nm);
     rw_max_momentum.push_back(py::hasattr(rw, "max_momentum")
                                   ? rw.attr("max_momentum").cast<double>()
                                   : 0.0);
@@ -571,30 +570,33 @@ omni::propagation::ControlLoopContext build_control_context(
   ctx.base_wheel_max = Eigen::Map<const Eigen::VectorXd>(
       rw_max_t.data(), static_cast<Eigen::Index>(rw_max_t.size()));
 
-  std::vector<std::string> mtq_names;
   for (py::handle mtq : adcs.attr("magnetorquers")) {
-    std::string nm = "Magnetorquer";
-    if (py::hasattr(mtq, "name") && !mtq.attr("name").is_none()) {
-      nm = mtq.attr("name").cast<std::string>();
-    }
-    mtq_names.push_back(nm);
     ctx.mtq_enabled.push_back(
         py::hasattr(mtq, "enabled") ? mtq.attr("enabled").cast<bool>() : true);
   }
   ctx.base_mtq_max = runtime.mtq_max_dipole;
 
-  std::vector<std::string> thruster_names;
   if (py::hasattr(adcs, "thrusters")) {
     for (py::handle thr : adcs.attr("thrusters")) {
-      std::string nm = "Thruster";
-      if (py::hasattr(thr, "name") && !thr.attr("name").is_none()) {
-        nm = thr.attr("name").cast<std::string>();
-      }
-      thruster_names.push_back(nm);
       ctx.thruster_enabled.push_back(
           py::hasattr(thr, "enabled") ? thr.attr("enabled").cast<bool>() : true);
     }
   }
+
+  // Device keys in ADCS modes, OBC bindings and telecommands are resolved by
+  // the shared Python layer, the same for every backend. An unknown key raises
+  // there, before anything is integrated.
+  const py::object masks =
+      py::module_::import("GenADCS.backends.shared.device_masks")
+          .attr("DeviceMaskResolver")(adcs);
+  const auto mask_sensor_names =
+      masks.attr("sensor_names").cast<std::vector<std::string>>();
+  const auto rw_names =
+      masks.attr("reaction_wheel_names").cast<std::vector<std::string>>();
+  const auto mtq_names =
+      masks.attr("magnetorquer_names").cast<std::vector<std::string>>();
+  const auto thruster_names =
+      masks.attr("thruster_names").cast<std::vector<std::string>>();
 
   hardware::GoalTable goal_table;
   hardware::controllers::ControllerTable ctrl_table;
@@ -621,8 +623,9 @@ omni::propagation::ControlLoopContext build_control_context(
       modes.emplace_back(
           m.attr("name").cast<std::string>(), extract_goal(m.attr("goal")),
           extract_controller(m.attr("controller")),
-          extract_device_mask(m.attr("sensors")),
-          extract_device_mask(m.attr("actuators")), std::move(mode_est),
+          extract_device_mask(masks.attr("sensors")(m.attr("sensors"))),
+          extract_device_mask(masks.attr("actuators")(m.attr("actuators"))),
+          std::move(mode_est),
           reset_est);
     }
     native_adcs_sm = std::make_shared<hardware::ADCSStateMachine>(
@@ -639,8 +642,8 @@ omni::propagation::ControlLoopContext build_control_context(
     }
   }
   ctx.adcs_sm_rt = hardware::prepare_adcs_sm(
-      native_adcs_sm.get(), &goal_table, &ctrl_table, sensor_names, rw_names,
-      mtq_names, thruster_names, std::move(default_est));
+      native_adcs_sm.get(), &goal_table, &ctrl_table, mask_sensor_names,
+      rw_names, mtq_names, thruster_names, std::move(default_est));
   ctx.adcs_work = hardware::init_adcs_work(ctx.adcs_sm_rt);
   ctx.adcs_sm_every = (has_sm || has_obc) ? adcs.attr("N").cast<int>() : 0;
 
@@ -648,7 +651,7 @@ omni::propagation::ControlLoopContext build_control_context(
     const py::object obc_sm_obj = obc_obj.attr("state_machine");
     std::vector<hardware::obc::Mode> obc_modes;
     for (py::handle m : obc_sm_obj.attr("modes")) {
-      obc_modes.push_back(extract_obc_mode(m));
+      obc_modes.push_back(extract_obc_mode(m, masks));
     }
     std::vector<hardware::obc::Transition> obc_trans;
     for (py::handle tr : obc_sm_obj.attr("transitions")) {
@@ -669,11 +672,13 @@ omni::propagation::ControlLoopContext build_control_context(
               obj.attr("sensors").is_none()
                   ? std::nullopt
                   : std::make_optional(
-                        extract_device_mask(obj.attr("sensors"))),
+                        extract_device_mask(
+                            masks.attr("sensors")(obj.attr("sensors")))),
               obj.attr("actuators").is_none()
                   ? std::nullopt
                   : std::make_optional(
-                        extract_device_mask(obj.attr("actuators"))));
+                        extract_device_mask(
+                            masks.attr("actuators")(obj.attr("actuators")))));
         }
         if (tname == "InFOV") {
           return std::make_shared<hardware::obc::InFOV>(
@@ -866,8 +871,8 @@ omni::propagation::ControlLoopContext build_control_context(
     // Map OBC goals through ADCS GoalTable so ADCSSMRuntime can evaluate them!
     hardware::obc::GoalTable obc_gt;
     ctx.obc_rt = hardware::obc::prepare_obc(
-        native_obc.get(), adcs_mode_to_id, &obc_gt, sensor_names, rw_names,
-        mtq_names, thruster_names, rw_max_momentum);
+        native_obc.get(), adcs_mode_to_id, &obc_gt, mask_sensor_names,
+        rw_names, mtq_names, thruster_names, rw_max_momentum);
     if (obc_gt.objects.size() > 1) {
       std::vector<int> remap(obc_gt.objects.size(), 0);
       for (std::size_t i = 1; i < obc_gt.objects.size(); ++i) {
@@ -924,8 +929,8 @@ omni::propagation::ControlLoopContext build_control_context(
       }
     }
     if (need_eph) {
-      own_eph = std::make_unique<omni::environment::DE421>();
-      ctx.goal_runtime.ephemeris = own_eph.get();
+      runtime.ephemeris = runtime.load_ephemeris();
+      ctx.goal_runtime.ephemeris = runtime.ephemeris.get();
     }
   }
   ctx.goal_runtime.magnetic = goal_field_model(ctx.adcs_sm_rt.goal_kinds, runtime);
@@ -950,13 +955,7 @@ orbit_option(const py::object &adcs) {
 } // namespace
 
 void bind_uncoupled(py::module_ &module) {
-  auto check_interrupted = [] {
-    if (omni::propagation::interrupted()) {
-      py::gil_scoped_acquire acquire;
-      PyErr_SetString(PyExc_KeyboardInterrupt, "simulation interrupted");
-      throw py::error_already_set();
-    }
-  };
+  const auto check_interrupted = omni::propagation::python_signal_check();
   module.def("set_interrupted", &omni::propagation::set_interrupted,
              py::arg("value"));
   module.def("simulate_uncoupled",
@@ -984,9 +983,8 @@ void bind_uncoupled(py::module_ &module) {
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
-        std::unique_ptr<omni::environment::DE421> own_eph;
         auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime,
-                                              sensors, own_eph);
+                                              sensors);
         py::gil_scoped_release release;
         return omni::propagation::simulate_uncoupled(initial, mu, epoch,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
@@ -1017,9 +1015,8 @@ void bind_uncoupled(py::module_ &module) {
         const py::object estimator_object = adcs.attr("estimator");
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
-        std::unique_ptr<omni::environment::DE421> own_eph;
         auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu,
-                                              native_runtime, sensors, own_eph);
+                                              native_runtime, sensors);
         const int sensor_every =
             (sensors.empty() && estimator == nullptr && !ctrl_ctx.active)
                 ? 0
@@ -1050,12 +1047,12 @@ void bind_uncoupled(py::module_ &module) {
           throw py::value_error("constellation argument lengths must match");
         std::vector<omni::propagation::ConstellationMember> members;
         members.reserve(n_sats);
-        std::vector<std::unique_ptr<omni::environment::DE421>> own_ephs(n_sats);
+        auto ephemeris = std::make_shared<omni::propagation::EphemerisCache>();
         std::vector<std::unique_ptr<omni::propagation::ControlLoopContext>> ctrl_ctxs(n_sats);
         for (std::size_t i = 0; i < n_sats; ++i) {
           omni::propagation::ConstellationMember m;
           m.initial = std::move(initials[i]);
-          m.runtime = omni::propagation::runtime_from_python(runtimes[i]);
+          m.runtime = omni::propagation::runtime_from_python(runtimes[i], ephemeris);
           m.runtime.disturbance_seed = seeds[i];
           py::object adcs = py::reinterpret_borrow<py::object>(adcss[i]);
           py::object obc = py::reinterpret_borrow<py::object>(obcs[i]);
@@ -1065,7 +1062,7 @@ void bind_uncoupled(py::module_ &module) {
           m.estimator = estimator_object.is_none() ? nullptr :
               estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
           ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
-              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors, own_ephs[i]));
+              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors));
           m.ctrl_ctx = ctrl_ctxs[i].get();
           m.sensor_every =
               (m.sensors.empty() && m.estimator == nullptr && !m.ctrl_ctx->active)

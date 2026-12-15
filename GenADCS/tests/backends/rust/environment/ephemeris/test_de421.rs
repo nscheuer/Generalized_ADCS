@@ -10,6 +10,22 @@ fn bundled_kernel_path() -> PathBuf {
 }
 
 #[test]
+fn a_run_shares_one_kernel_per_path_and_does_not_keep_failed_loads() {
+    let path = bundled_kernel_path();
+    let mut run = EphemerisCache::default();
+    let first = run.load(&path).unwrap();
+    let invalid = path.with_file_name("absent-de421.bsp");
+    assert!(run.load(&invalid).is_err());
+    assert_eq!(run.models.len(), 1);
+    let second = run.load(&path).unwrap();
+    assert!(Arc::ptr_eq(&first.kernel, &second.kernel));
+    drop(run);
+    assert_eq!(Arc::strong_count(&first.kernel), 2);
+    let later = EphemerisCache::default().load(&path).unwrap();
+    assert!(!Arc::ptr_eq(&first.kernel, &later.kernel));
+}
+
+#[test]
 fn packaged_de421_kernel_loads_and_returns_plausible_sun_state() {
     let kernel = Kernel::load(&bundled_kernel_path()).unwrap();
     let state = kernel

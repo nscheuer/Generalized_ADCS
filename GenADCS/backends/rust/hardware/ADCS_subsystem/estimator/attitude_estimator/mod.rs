@@ -23,6 +23,8 @@ mod censored_measurement_py;
 pub mod direction_correction;
 pub mod handoff;
 mod handoff_py;
+pub mod process_model;
+pub(crate) mod innovation;
 
 pub use attitude_batched_ukf::AttitudeBatchedUKF as NativeAttitudeBatchedUKF;
 pub use attitude_determination::{
@@ -65,6 +67,9 @@ mod test_augmented_attitude_mekf;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_base.rs"]
 mod test_base;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_process_model.rs"]
+mod test_process_model;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_censored_measurement.rs"]
 mod test_censored_measurement;

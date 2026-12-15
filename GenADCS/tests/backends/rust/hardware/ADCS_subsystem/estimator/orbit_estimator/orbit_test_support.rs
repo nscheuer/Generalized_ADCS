@@ -6,7 +6,7 @@
 use super::base::{Mat6, Vec6};
 
 pub const MU: f64 = 3.986004415e14;
-pub const RE: f64 = 6_378_137.0;
+pub const RE: f64 = 6_378_136.3;
 pub const J2: f64 = 1.082626173852222e-3;
 
 pub fn accel(r: [f64; 3], j2: bool) -> [f64; 3] {
