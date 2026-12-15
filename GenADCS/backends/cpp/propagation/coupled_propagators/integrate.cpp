@@ -46,7 +46,7 @@ Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,
     if (observe)
       observe(std::min((i + 1) * dt, tf), y, recorded,
               i < full ? static_cast<long long>(i + 1) : -1);
-    if ((i + 1) % record_every == 0 || i + 1 == full + (remainder > 0)) {
+    if (recorded) {
       times.push_back(std::min((i + 1) * dt, tf));
       states.push_back(y);
     }
@@ -63,7 +63,11 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
                             double max_step, double min_step,
                             const Progress &progress,
                             std::size_t record_every, const Observer &observe,
-                            const SignalCheck &check_signal) {
+                            const SignalCheck &check_signal,
+                            std::size_t stop_every) {
+  if (stop_every == 0) stop_every = record_every;
+  if (stop_every && (!record_every || record_every % stop_every != 0))
+    throw std::invalid_argument("stop_every must divide record_every");
   if (!std::isfinite(dt) || dt <= 0) {
     throw std::invalid_argument("dt must be finite and positive");
   }
@@ -86,7 +90,7 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
   }
   std::size_t completed_main = 0;
   double t = 0, h = std::min(dt, max_step);
-  const double interval = record_every ? dt * record_every : 0.;
+  const double interval = stop_every ? dt * stop_every : 0.;
   std::size_t sample_idx = 1;
   double next_sample = interval;
   // Noisy constant torques and leak forces are held over each plant step dt,
@@ -145,21 +149,22 @@ Trajectory integrate_dop853(Vector y, double jd, double dt, double tf,
         t += step;
       y = candidate;
       f = next_f;
-      const bool recorded = interval == 0 || hit_sample;
-      // Stop sample_idx ends whole step sample_idx * record_every; t / dt is
-      // that count only to within an ulp, which exceeds 1e-9 past 2^23 steps.
-      const long long stop_step =
-          hit_sample ? static_cast<long long>(sample_idx * record_every) : -1;
+      // Keep the exact integer stop index even at unrecorded ADCS ticks.
+      // A terminal stop is always returned by the native integrator.
+      const auto stop = sample_idx * stop_every;
+      const long long stop_step = hit_sample ? static_cast<long long>(stop) : -1;
+      const bool recorded = interval == 0 ||
+          (hit_sample && (stop % record_every == 0 || t == tf));
       if (observe && observe(t, y, recorded, stop_step) && t < tf) {
         f = derivative(y, jd + t / 86400., p);
       }
       if (recorded) {
         times.push_back(t);
         states.push_back(y);
-        if (interval > 0) {
-          ++sample_idx;
-          next_sample = static_cast<double>(sample_idx * record_every) * dt;
-        }
+      }
+      if (hit_sample) {
+        ++sample_idx;
+        next_sample = static_cast<double>(sample_idx * stop_every) * dt;
       }
       if (hit_hold) {
         ++hold_tick;
