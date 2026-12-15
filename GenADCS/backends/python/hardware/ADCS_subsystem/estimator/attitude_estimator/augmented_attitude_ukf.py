@@ -19,6 +19,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     so3_left_jacobian,
 )
+from GenADCS.backends.shared._sensor_bias import sensor_bias_width
 
 from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
@@ -249,13 +250,6 @@ class _AugmentedUKFBase(AttitudeFilter):
         satellite_inertia: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Build numeric augmented state, PSDs, metadata, sensor bias map, and nominal inertia."""
-        bias_widths = {
-            "Gyroscope": 3,
-            "Magnetometer": 3,
-            "CoarseSunSensor": 1,
-            "FineSunSensor": 2,
-            "FineEarthSensor": 2,
-        }
         sensor_list = list(sensors) if sensors is not None else []
         sensor_bias_map = np.full((len(sensor_list), 2), -1, dtype=np.int64)
         n_bias = 0
@@ -263,7 +257,7 @@ class _AugmentedUKFBase(AttitudeFilter):
             if getattr(sensor, "estimate_bias", False):
                 if type(sensor).__name__ == "AutonomousStarTracker":
                     raise ValueError("AutonomousStarTracker has no bias states; set estimate_bias=False")
-                w = bias_widths.get(type(sensor).__name__, 0)
+                w = sensor_bias_width(sensor)
                 if w > 0:
                     sensor_bias_map[idx, 0] = n_bias
                     sensor_bias_map[idx, 1] = w

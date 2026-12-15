@@ -1,10 +1,12 @@
 """Evaluate requested diagnostics only at recorded trajectory samples."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 import numpy as np
 from typing import Any
 
+from .._sensor_bias import sensor_bias_width
 from .satellite_configuration import from_satellite
 from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
 
@@ -160,7 +162,7 @@ _ESTIMATE_FIELDS = frozenset({
     "normalized_innovation_squared", "normalized_estimation_error_squared",
     "measurement_residual", "kalman_gain",
 })
-_AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor",
+_AUGMENTED_BLOCKS = {"estimated_sensor_biases": "estimate_bias=True on a sensor that supplies bias states",
                      "estimated_inertia": "estimate_inertia=True",
                      "estimated_residual_dipole": "estimate_residual_dipole=True",
                      "estimated_external_torque": "estimate_external_torque=True"}
@@ -197,6 +199,15 @@ def _records_augmented_block(estimator: Any, name: str) -> bool:
     return flag is None or bool(getattr(estimator, flag, True))
 
 
+def _has_bias_sensor(satellite: Any) -> bool:
+    """Use the same per-sensor dimensions as the augmented filter setup."""
+    sensors = getattr(getattr(satellite, "adcs", None), "sensors", None) or ()
+    return any(
+        getattr(sensor, "estimate_bias", False) and sensor_bias_width(sensor) > 0
+        for sensor in sensors
+    )
+
+
 def _estimators_of(satellite: Any, attribute: str) -> list:
     """The subsystem estimator and every state-machine mode estimator, ``attribute`` being
     ``"estimator"`` or ``"orbit_estimator"``."""
@@ -214,6 +225,18 @@ def _estimator_error(name: str) -> ValueError:
     if name in _AUGMENTED_BLOCKS:
         return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
     return ValueError(f"{name} requires an estimator")
+
+
+def check_constellation_bias_request(format: Any, satellites: Sequence[Any]) -> None:
+    """The shared format may legitimately give some members zero bias columns."""
+    if not getattr(format, "estimated_sensor_biases", False):
+        return
+    name = "estimated_sensor_biases"
+    for index, sat in enumerate(satellites):
+        if not any(_records_augmented_block(e, name) for e in _estimators_of(sat, "estimator")):
+            raise ValueError(f"{name} requires an augmented estimator on sat_{index:03d}")
+    if not any(_has_bias_sensor(sat) for sat in satellites):
+        raise _estimator_error(name)
 
 
 def check_requested_fields(
@@ -258,6 +281,8 @@ def check_requested_fields(
                     continue
                 raise _estimator_error(name)
             if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
+                raise _estimator_error(name)
+            if name == "estimated_sensor_biases" and not _has_bias_sensor(satellite):
                 raise _estimator_error(name)
         obc = getattr(satellite, "obc", None)
         obc_machine = getattr(obc, "state_machine", None)

@@ -13,6 +13,7 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
+    check_constellation_bias_request,
     check_requested_fields,
     drop_unrequested_fields,
     record_samples,
@@ -300,7 +301,7 @@ def simulate_constellation(
         resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
     # Before integrating: a field that cannot be recorded must not cost a run.
-    # The format is shared, so only the environment and model checks apply.
+    check_constellation_bias_request(resultsformat, sat_list)
     for sat, dyn in zip(sat_list, dyn_list):
         check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(validate_seed(seed))

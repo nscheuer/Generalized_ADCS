@@ -43,6 +43,7 @@ from GenADCS import (
     Solver,
     State,
     simulate,
+    simulate_constellation,
 )
 from GenADCS.backends.python.dynamics import (
     ConstantTorqueModel,
@@ -57,7 +58,8 @@ from GenADCS.backends.python.dynamics import (
     StaticResidualDipoleModel,
     ZonalForceModel,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF, AugmentedAttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Accelerometer, Gyroscope
 from GenADCS.backends.python.hardware.satellite_geometry import SatellitePanel
 from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 
@@ -339,3 +341,45 @@ def test_duplicate_models_raise_before_integrating(backend: str) -> None:
         _run(backend, DynamicsConfig(torques=dipoles), tf=LONG_TF_S,
              resultsformat=ResultsFormat(N=1_000_000, magnetic_torque=True))
     assert time.perf_counter() - start < FAIL_FAST_S
+
+
+def _bias_satellite(sensor_type: Any, estimate_bias: bool, record: bool = False) -> Satellite:
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    sensor = sensor_type(np.zeros(3), q, q, 10.0, np.eye(3) * 1e-6, np.zeros(3), estimate_bias=estimate_bias)
+    width = 9 if sensor_type is Gyroscope and estimate_bias else 6
+    estimator = AugmentedAttitudeMEKF(q, np.zeros(3), np.eye(width) * 1e-4, 1e-8,
+                                      record=("estimated_sensor_biases",) if record else ())
+    return Satellite(GEOMETRY, adcs=ADCSSubsystem(sensors=[sensor], estimator=estimator))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("sensor_type,record", [(Gyroscope, False), (Accelerometer, True)])
+def test_augmented_estimator_requires_a_bias_state(backend: str, sensor_type: Any, record: bool) -> None:
+    # Accelerometer accepts estimate_bias, but adds no attitude filter states.
+    sat = _bias_satellite(sensor_type, sensor_type is Accelerometer, record)
+    with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
+        simulate(sat, ENVIRONMENT, DynamicsConfig(), _state(), _solver("rk4", 1.0), backend=backend,
+                 resultsformat=ResultsFormat(estimated_sensor_biases=not record))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_biases_require_at_least_one_state_across_members(backend: str) -> None:
+    fmt = ResultsFormat(estimated_sensor_biases=True)
+    sats = [_bias_satellite(Gyroscope, False), _bias_satellite(Gyroscope, False)]
+    with pytest.raises(ValueError, match="estimated_sensor_biases.*estimate_bias=True"):
+        simulate_constellation(sats, ENVIRONMENT, DynamicsConfig(), [_state(), _state()], _solver("rk4", 1.0),
+                               backend=backend, resultsformat=fmt)
+    sats[1] = _bias_satellite(Gyroscope, True)
+    result = simulate_constellation(sats, ENVIRONMENT, DynamicsConfig(), [_state(), _state()], _solver("rk4", 1.0),
+                                    backend=backend, resultsformat=fmt)
+    assert result.satellites["sat_000"].fields["estimated_sensor_biases"].shape == (2, 0)
+    assert result.satellites["sat_001"].fields["estimated_sensor_biases"].shape == (2, 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_biases_identify_an_incompatible_member(backend: str) -> None:
+    plain = AttitudeMEKF(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6) * 1e-4, 1e-8)
+    sats = [_bias_satellite(Gyroscope, True, record=True), Satellite(GEOMETRY, adcs=ADCSSubsystem(estimator=plain))]
+    with pytest.raises(ValueError, match="estimated_sensor_biases.*sat_001"):
+        simulate_constellation(sats, ENVIRONMENT, DynamicsConfig(), [_state(), _state()], _solver("rk4", 1.0),
+                               backend=backend)
