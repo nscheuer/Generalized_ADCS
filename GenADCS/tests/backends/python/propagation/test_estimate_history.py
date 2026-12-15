@@ -85,3 +85,63 @@ def test_gyro_without_estimator_keeps_its_sample_clock(solver_kind: str) -> None
             samples[::2], np.tile([0.0, 0.0, 0.03], (5, 1)), atol=1e-13
         )
         assert np.isnan(samples[1::2]).all()
+
+
+@pytest.mark.parametrize("kind", ["rk4", "dop853", "split"])
+def test_sparse_simulation_bounds_sensor_and_estimate_histories(monkeypatch, kind):
+    """Inspect allocations before simulate() strips hidden rows from the result."""
+    from importlib import import_module
+
+    sim = import_module("GenADCS.backends.python.simulate")
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    gyro = g.Gyroscope(np.zeros(3), q, q, 1.0, 1e-8 * np.eye(3), np.zeros(3))
+    estimator = AttitudeMEKF(q, np.zeros(3), 1e-6 * np.eye(6), 0.0)
+    sat = g.Satellite(
+        g.SatelliteGeometry(4.0, np.eye(3)),
+        adcs=g.ADCSSubsystem(N=2, sensors=[gyro], estimator=estimator),
+    )
+    state = g.State(
+        g.AttitudeState(q, np.array([0.0, 0.0, 0.03])),
+        g.OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2460000.5),
+    )
+    # 100 steps and 51 ADCS ticks. Save every 25 steps, intersecting
+    # sensor ticks only at steps 0, 50 and 100.
+    if kind == "split":
+        solver = g.Solver(
+            orbital=g.OrbitalSolver(g.KeplerianOrbitalPropagator(0.25)),
+            attitude=g.AttitudeSolver(g.RK4AttitudePropagator(0.25)),
+            tf=25.0,
+            progress=False,
+        )
+        owner, name = sim, "simulate_uncoupled"
+    else:
+        step = g.CoupledDOP853Propagator if kind == "dop853" else g.CoupledRK4Propagator
+        solver = g.CoupledSolver(
+            step(0.25), tf=25.0, progress=True, progress_chunk_steps=3
+        )
+        owner, name = step, "integrate"
+    integrate = getattr(owner, name)
+    shapes = []
+
+    def capture(*args, **kwargs):
+        values = integrate(*args, **kwargs)
+        shapes.extend(value.shape[0] for value in values[:5])
+        return values
+
+    monkeypatch.setattr(owner, name, capture)
+    rows = g.simulate(
+        sat,
+        g.Environment(),
+        g.DynamicsConfig(),
+        state,
+        solver,
+        resultsformat=g.ResultsFormat(N=25, gyroscope_clean=True, estimated_rate=True),
+    ).satellites["sat_000"]
+    np.testing.assert_array_equal(rows.times_s, np.arange(5) * 6.25)
+    # Five result rows, three retained readings and at most two scratch rows.
+    assert shapes[:2] == [5, 5]
+    assert len(shapes) == 5 and max(shapes[2:]) <= 5
+    for field in ("gyroscope_clean", "estimated_rate"):
+        values = rows.fields[field]
+        assert np.isfinite(values[::2]).all()
+        assert np.isnan(values[1::2]).all()

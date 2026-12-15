@@ -17,6 +17,9 @@ from .derivatives import (
     rotated_vector_quaternion_jacobian as rotated_vector_quaternion_jacobian,
 )
 from .dynamics import (
+    relative_wheel_momentum_derivative as relative_wheel_momentum_derivative,
+)
+from .dynamics import (
     rigid_body_angular_acceleration as rigid_body_angular_acceleration,
 )
 from .dynamics import (
@@ -42,6 +45,15 @@ from .frames import (
 )
 from .frames import (
     transform_vector as transform_vector,
+)
+from .matrix_exponential import (
+    matrix_exponential as matrix_exponential,
+)
+from .matrix_exponential import (
+    van_loan_discretize as van_loan_discretize,
+)
+from .matrix_exponential import (
+    zero_order_hold_noise as zero_order_hold_noise,
 )
 from .rotations import (
     Modified_Rodrigues_Parameters as Modified_Rodrigues_Parameters,
@@ -105,4 +117,4 @@ from .vector import (
     unit as unit,
 )
 
-__all__ = ['DCM', 'ModifiedRodriguesParameters', 'Modified_Rodrigues_Parameters', 'Modified_Rodriguez_Parameters', 'Quaternion', 'RodriguesParameters', 'Rodrigues_Parameters', 'Rodriguez_Parameters', 'angular_velocity_from_quaternion_derivative', 'body_to_inertial', 'body_to_inertial_matrix', 'cross', 'inertial_to_body', 'inertial_to_body_matrix', 'mrp_shadow_set', 'mrp_to_quaternion', 'norm', 'normalize', 'quaternion_derivative', 'quaternion_normalization_jacobian', 'quaternion_rate_matrix', 'quaternion_to_euler321', 'quaternion_to_mrp', 'quaternion_to_rodrigues', 'quaternion_to_rotation_vector', 'rigid_body_angular_acceleration', 'rodrigues_to_quaternion', 'rotated_vector_quaternion_jacobian', 'rotation_vector_to_quaternion', 'skew', 'slerp', 'transform_covariance', 'transform_vector', 'unit', 'wheel_coupled_angular_acceleration', 'wheel_momentum_derivative']
+__all__ = ['DCM', 'ModifiedRodriguesParameters', 'Modified_Rodrigues_Parameters', 'Modified_Rodriguez_Parameters', 'Quaternion', 'RodriguesParameters', 'Rodrigues_Parameters', 'Rodriguez_Parameters', 'angular_velocity_from_quaternion_derivative', 'body_to_inertial', 'body_to_inertial_matrix', 'cross', 'inertial_to_body', 'inertial_to_body_matrix', 'matrix_exponential', 'mrp_shadow_set', 'mrp_to_quaternion', 'norm', 'normalize', 'quaternion_derivative', 'quaternion_normalization_jacobian', 'quaternion_rate_matrix', 'quaternion_to_euler321', 'quaternion_to_mrp', 'quaternion_to_rodrigues', 'quaternion_to_rotation_vector', 'relative_wheel_momentum_derivative', 'rigid_body_angular_acceleration', 'rodrigues_to_quaternion', 'rotated_vector_quaternion_jacobian', 'rotation_vector_to_quaternion', 'skew', 'slerp', 'transform_covariance', 'transform_vector', 'unit', 'van_loan_discretize', 'wheel_coupled_angular_acceleration', 'wheel_momentum_derivative', 'zero_order_hold_noise']

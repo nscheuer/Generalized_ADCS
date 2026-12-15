@@ -92,6 +92,10 @@ def test_body_transform_and_covariance_contract(frames: Any) -> None:
 def test_vector_argument_validation(frames: Any, bad: Any) -> None:
     with pytest.raises(ValueError):
         frames.convert_vector(bad, "GCRF", "GCRF")
+    with pytest.raises(ValueError):
+        frames.ecef_to_geodetic(bad)
+    with pytest.raises(ValueError):
+        frames.gcrf_position_to_geodetic(bad, 2451545.0, 2451545.0)
 
 
 def test_frame_rotation_context_and_inverse_contract(frames: Any) -> None:
@@ -155,6 +159,14 @@ def test_polar_motion_matches_skyfield(frames: Any) -> None:
         _rotation_angle_arcsec(teme_to_ecef, gcrf_to_itrs @ np.asarray(gcrf_to_teme).T)
         < 0.5
     )
+
+
+def test_lvlh_excludes_radial_velocity_from_along_track(frames: Any) -> None:
+    # R is +Y, transverse velocity is +Z, and angular momentum is +X.
+    matrix = frames.gcrf_to_lvlh_matrix(
+        np.array([0.0, 7e6, 0.0]), np.array([0.0, 1000.0, 7500.0])
+    )
+    np.testing.assert_allclose(matrix, [[0, 1, 0], [0, 0, 1], [1, 0, 0]], atol=1e-14)
 
 
 def test_lvlh_and_geodetic_public_contract(frames: Any) -> None:

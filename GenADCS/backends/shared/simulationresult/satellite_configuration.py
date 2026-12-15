@@ -22,7 +22,6 @@ def _to_py_goal(goal):
         "AlongTrackGoal",
         "CrossTrackGoal",
         "VelocityGoal",
-        "SunGoal",
         "BFieldGoal",
         "AntiBFieldGoal",
         "PerpBFieldGoal",
@@ -30,6 +29,12 @@ def _to_py_goal(goal):
         return getattr(py_goals, name)(
             boresight=getattr(goal, "_boresight", None),
             constrain_roll=getattr(goal, "constrain_roll", False),
+        )
+    if name == "SunGoal":
+        return py_goals.SunGoal(
+            boresight=getattr(goal, "_boresight", None),
+            constrain_roll=getattr(goal, "constrain_roll", False),
+            roll_reference=getattr(goal, "roll_reference", "along_track"),
         )
     if name == "NoGoal":
         return py_goals.NoGoal()
@@ -329,6 +334,30 @@ def _cpp_sensor_config(sensor):
     return config
 
 
+def _estimator_snapshot(estimator, backend):
+    if estimator is None:
+        return None
+    if backend == "Rust":
+        return {"type": type(estimator).__name__, "args": [_values(getattr(estimator, name))
+                for name in ("quaternion", "rate", "covariance", "acceleration_psd")],
+                "record": list(estimator.record)}
+    from GenADCS.backends.python.hardware import CustomEstimator
+
+    if isinstance(estimator, CustomEstimator):
+        # Do not pickle the user's function, its closures or external resources.
+        return {
+            "type": "CustomEstimator",
+            "quaternion": _values(estimator.quaternion),
+            "rate": _values(estimator.rate),
+            "covariance": _values(estimator.covariance),
+            "params": _values(estimator.params),
+            "state_size": estimator.state_size,
+            "validate_covariance": estimator.validate_covariance,
+            "record": sorted(estimator.record),
+        }
+    return _packed(estimator)
+
+
 def from_satellite(satellite, backend=None, environment=None):
     """Capture hardware data once, independently of sampled state vectors."""
     geometry = satellite.geometry
@@ -368,10 +397,7 @@ def from_satellite(satellite, backend=None, environment=None):
         "sensors": ([_cpp_sensor_config(sensor) for sensor in adcs.sensors]
                     if backend in ("C", "Rust") or type(satellite).__module__.startswith("GenADCS.backends.cpp")
                     else _packed(adcs.sensors) if getattr(adcs, "sensors", None) else None),
-        "estimator": ({"type": type(adcs.estimator).__name__, "args": [_values(getattr(adcs.estimator, name))
-                       for name in ("quaternion", "rate", "covariance", "acceleration_psd")],
-                       "record": list(adcs.estimator.record)} if backend == "Rust"
-                       else _packed(adcs.estimator)) if getattr(adcs, "estimator", None) is not None else None,
+        "estimator": _estimator_snapshot(getattr(adcs, "estimator", None), backend),
         "state_machine": _packed(satellite.state_machine) if satellite.state_machine is not None else None,
         "adcs_state_machine": (
             _packed(_adcs_mode_metadata(adcs.state_machine, backend))
@@ -455,7 +481,18 @@ def to_satellite(config, backend):
             for sensor in adcs.sensors:
                 if getattr(sensor, "use_environment_catalogue", False):
                     sensor.star_catalogue = catalogue
-        adcs.estimator = _unpacked(config["estimator"]) if config.get("estimator") else None
+        entry = config.get("estimator")
+        if isinstance(entry, dict) and entry.get("type") == "CustomEstimator":
+            from GenADCS.backends.python.hardware import CustomEstimator
+
+            # A missing estimator would silently switch controller feedback to truth.
+            adcs.estimator = CustomEstimator(
+                CustomEstimator._detached_kernel, entry["quaternion"], entry["rate"], entry["covariance"],
+                params=entry["params"], state_size=entry["state_size"], record=entry["record"],
+                validate_covariance=entry.get("validate_covariance", True),
+            )
+        else:
+            adcs.estimator = _unpacked(entry) if entry else None
     state_machine = (_unpacked(config["state_machine"])
                      if config["state_machine"] is not None else None)
     kwargs = {}

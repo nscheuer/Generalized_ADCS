@@ -1,6 +1,6 @@
 # Attitude Solver
 
-The attitude solver wraps an attitude propagator (e.g., RK4, adaptive RK45, or reference attitude) for split-mode simulation with a positive finite time step $\Delta t > 0$.
+For split simulation, `simulate()` accepts `RK4AttitudePropagator` or `ReferenceAttitudePropagator` with a finite step $\Delta t > 0$. The adaptive RK45 attitude propagator is a placeholder.
 
 ## Mathematical Model
 

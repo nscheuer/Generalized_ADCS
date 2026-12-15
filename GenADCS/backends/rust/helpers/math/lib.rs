@@ -5,6 +5,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 pub type M = Matrix3<f64>;
 
+pub mod matrix_exponential;
+
 include!("common.rs");
 include!("common_py.rs");
 include!("rotations/quaternion/quaternion.rs");
@@ -80,6 +82,7 @@ fn _helpers(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
         quaternion_to_euler321,
         rigid_body_angular_acceleration,
         wheel_coupled_angular_acceleration,
+        relative_wheel_momentum_derivative,
         wheel_momentum_derivative,
         calendar_to_jd,
         jd_to_calendar,
@@ -149,3 +152,6 @@ mod test_time_conversions;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/helpers/math/test_vector.rs"]
 mod test_vector;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/helpers/math/test_matrix_exponential.rs"]
+mod test_matrix_exponential;

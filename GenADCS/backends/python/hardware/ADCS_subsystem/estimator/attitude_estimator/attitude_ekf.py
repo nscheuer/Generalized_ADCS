@@ -12,11 +12,16 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
+from .process_model import discrete_noise, propagate, substeps
 from .innovation import innovation_nis, innovation_solve
 
 
 class AttitudeEKF(AttitudeFilter):
-    """Full quaternion state ``[q (scalar first), body rate]`` with 7x7 covariance."""
+    """Full quaternion state ``[q (scalar first), body rate]`` with 7x7 covariance.
+
+    The mean is propagated with the rigid-body dynamics model by default
+    (``propagation="dynamics"``) or at constant rate (``"constant_rate"``).
+    """
 
     COVARIANCE_SIZE = 7
 
@@ -59,6 +64,50 @@ def predict(q, w, p, acceleration_psd, dt):
     q6[:3, 3:] = -acceleration_psd * (dt**2 / 2.0)
     q6[3:, :3] = q6[:3, 3:]
     q6[3:, 3:] = acceleration_psd * dt
+    lift = np.zeros((7, 6))
+    lift[0, :3] = -0.5 * xp[1:4]
+    lift[1:4, :3] = 0.5 * (xp[0] * np.eye(3) - _skew(xp[1:4]))
+    lift[4:, 3:] = np.eye(3)
+    result = f @ p @ f.T + lift @ q6 @ lift.T
+    result = _tangent_covariance(xp[:4], result)
+    return xp[:4], xp[4:], 0.5 * (result + result.T)
+
+
+@njit(cache=True, nogil=True)
+def predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs):
+    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+
+    The transition is the central difference of the RK4 step in the full
+    seven-state, as in the constant-rate :func:`predict`. The process noise is
+    the Van Loan error-state ``Qd`` plus the held actuator-noise term, lifted
+    to the quaternion tangent space.
+    """
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    x = np.empty(7)
+    x[:4], x[4:] = q, w
+    # Fixed substep count so the central differences see one smooth map.
+    steps = substeps(w, dt)
+    q_next, w_next = propagate(normalize_quaternion(q), w, model, inputs, dt, steps)
+    xp = np.empty(7)
+    xp[:4], xp[4:] = q_next, w_next
+    f = np.empty((7, 7))
+    eps = 1e-7
+    for j in range(7):
+        plus, minus = x.copy(), x.copy()
+        plus[j] += eps
+        minus[j] -= eps
+        qp, wp = propagate(normalize_quaternion(plus[:4]), plus[4:], model, inputs, dt, steps)
+        qm, wm = propagate(normalize_quaternion(minus[:4]), minus[4:], model, inputs, dt, steps)
+        if np.dot(qp, xp[:4]) < 0.0:
+            qp = -qp
+        if np.dot(qm, xp[:4]) < 0.0:
+            qm = -qm
+        yp, ym = np.empty(7), np.empty(7)
+        yp[:4], yp[4:] = qp, wp
+        ym[:4], ym[4:] = qm, wm
+        f[:, j] = (yp - ym) / (2.0 * eps)
+    _, q6 = discrete_noise(normalize_quaternion(q), w, acceleration_psd, model, inputs, dt)
     lift = np.zeros((7, 6))
     lift[0, :3] = -0.5 * xp[1:4]
     lift[1:4, :3] = 0.5 * (xp[0] * np.eye(3) - _skew(xp[1:4]))
@@ -117,9 +166,13 @@ def _state_error_jacobian(q):
 
 @njit(cache=True, nogil=True)
 def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
-         flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None):
+         flags=0, truth_q=None, truth_w=None, diagnostics=None, references=None,
+         model=None, inputs=None):
     """Predict, then apply valid sensor readings one at a time in sensor-list order."""
-    q, w, p = predict(q, w, p, acceleration_psd, dt)
+    if model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt)
     (code, orientation, misalignment, bias, chol, _normal, _fov, _scalars,
      enabled, offsets, _counts, _starts) = sensor_config
     for i in range(code.size):

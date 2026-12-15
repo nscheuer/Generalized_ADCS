@@ -9,17 +9,44 @@
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/augmented_attitude_ukf.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/orbit_estimator/base.hpp"
 #include "../coupled_propagators/sensor_sampling.hpp"
+#include <map>
+#include <optional>
 
 namespace omni::propagation {
 // A fine Sun or Earth sensor reading is expected when the estimate puts the
 // target inside the field of view by this many predicted standard deviations.
 inline constexpr double EXPECTED_READING_MARGIN_SIGMA = 3.0;
+/// Hardware the flight software assumes when it differs from the plant (a
+/// "model satellite"). It lists the same devices as the plant, in the same
+/// order; only their parameters and the inertia may differ.
+struct ModelSatellite {
+  /// One per plant sensor: mounting, misalignment, bias, noise and limits.
+  std::vector<omni::hardware::Sensor> sensors;
+  /// Total inertia, rotors included (kg m^2).
+  Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity();
+  /// Wheel spin axes (one row each), rotor inertias and torque limits.
+  Eigen::MatrixXd wheel_axes;
+  Eigen::VectorXd wheel_inertias, wheel_max_torque;
+  /// Magnetorquer axes (one row each) and dipole limits.
+  Eigen::MatrixXd mtq_axes;
+  Eigen::VectorXd mtq_max_dipole;
+  /// Inertia without the wheel rotors' spin-axis inertia.
+  Eigen::Matrix3d bus_inertia() const;
+};
+/// The model satellite each estimator of a run assumes, by estimator object.
+/// Every estimator owns its model; one without an entry assumes the plant.
+using EstimatorModels =
+    std::map<const omni::hardware::estimator::AttitudeEstimator *,
+             ModelSatellite>;
+
 // Owned by one simulation. No Python objects or callbacks enter this runtime.
 /// Per-simulation sensor sampler and attitude estimator runner.
 class SimulationSampler {
 public:
   // `mode_estimators` are the other estimators the run may switch to (the
-  // ADCS modes'); the recorded columns fit all of them.
+  // ADCS modes'); the recorded columns fit all of them. `models` (optional)
+  // gives estimators their own model satellite: its sensor models, nominal
+  // inertia and actuator axes. The plant sensors always sample the truth.
   SimulationSampler(
       Runtime &runtime, std::vector<omni::hardware::Sensor> sensors,
       const omni::hardware::estimator::AttitudeEstimator *estimator,
@@ -28,11 +55,15 @@ public:
           mode_estimators = {},
       const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator =
           nullptr,
-      bool use_estimated_orbit = true);
+      bool use_estimated_orbit = true,
+      const EstimatorModels *models = nullptr);
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick);
   void record(Eigen::Index row);
   void set_sensor_enabled(const std::vector<bool> &enabled);
+  // Close a held-torque interval before an actuator mask takes effect.
+  void remember_thruster_switch(const Vector &state, double time,
+                                const std::vector<bool> &next_enabled);
   const Eigen::VectorXd &readings() const { return readings_; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
@@ -75,10 +106,49 @@ private:
   Eigen::VectorXd request_memory_ = Eigen::VectorXd::Zero(
       omni::hardware::estimator::REQUEST_MEMORY_SIZE);
   omni::hardware::estimator::State estimate_;
+  /// Dynamics model of the live plain filter, built from that estimator's own
+  /// options when it is loaded; empty keeps constant-rate prediction.
+  std::optional<omni::hardware::estimator::ProcessModel> process_;
+  struct ThrusterBoundary {
+    double time;
+    Vector state;
+    Vector commands;
+    Eigen::Vector3d torque;
+  };
+  // Only changes since the last estimator tick. The filter selected at the
+  // next tick decides whether to replay these prediction intervals.
+  bool tracks_thrusters_ = false;
+  std::vector<ThrusterBoundary> thruster_boundaries_;
+  void predict_interval(double dt,
+                        const omni::hardware::estimator::ProcessInputs &inputs);
+  void ensure_process_environment(
+      const omni::hardware::estimator::AttitudeEstimator *candidate);
+  void load_process_model(
+      const omni::hardware::estimator::AttitudeEstimator *candidate);
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;
   double previous_time_ = 0.0;
+  Eigen::VectorXd previous_wheel_momenta_;
+  // Measurement models of the live estimator: its own model satellite's
+  // sensors, or the plant's. Enable flags always follow the plant.
   std::vector<omni::hardware::estimator::Sensor> devices_;
+  // The plant's sensors as an estimator without a model sees them, and each
+  // model's (same order, offsets and sensor indices).
+  std::vector<omni::hardware::estimator::Sensor> plant_devices_;
+  std::map<const omni::hardware::estimator::AttitudeEstimator *,
+           std::vector<omni::hardware::estimator::Sensor>>
+      model_devices_;
+  EstimatorModels models_;
+  // Sensor models, nominal inertia and actuator axes `candidate` assumes.
+  const ModelSatellite *model_of(
+      const omni::hardware::estimator::AttitudeEstimator *candidate) const;
+  const std::vector<omni::hardware::estimator::Sensor> &devices_of(
+      const omni::hardware::estimator::AttitudeEstimator *candidate) const;
+  const Eigen::Matrix3d &inertia_of(
+      const omni::hardware::estimator::AttitudeEstimator *candidate) const;
+  // Load `candidate`'s measurement models, keeping the live enable flags.
+  void load_devices(
+      const omni::hardware::estimator::AttitudeEstimator *candidate);
   struct Reading {
     std::string field;
     int offset;

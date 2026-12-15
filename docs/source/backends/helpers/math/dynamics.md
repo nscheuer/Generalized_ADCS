@@ -16,7 +16,38 @@ $$
 \left(J - A^T D A\right)\dot{\boldsymbol{\omega}} = \boldsymbol{\tau}_{\text{ext}} + A^T\mathbf{u}_w - \boldsymbol{\omega} \times \left(J\boldsymbol{\omega} + A^T \mathbf{h}_w\right), \qquad \dot{\mathbf{h}}_w = -\mathbf{u}_w - D A\dot{\boldsymbol{\omega}},
 $$
 
-where $J$ is the total spacecraft inertia including the rotors, $J - A^T D A$ is the effective inertia used in the angular-acceleration solve (the same matrix as $\mathbf{J}_{\text{bus}}$ in [Attitude Propagators](../../propagation/attitude_propagators.md)), and $\boldsymbol{\tau}_{\text{ext}}$ is the net external torque. Wheel torques follow the sign convention in [Actuators](../../hardware/actuators.md). The simulator integrates this law; the `wheel_momentum_derivative` helper below returns $\boldsymbol{\tau}_w - A\dot{\boldsymbol{\omega}}$ (with $\boldsymbol{\tau}_w$ its `wheel_torque` argument) and omits the rotor inertia.
+where $J$ is the total spacecraft inertia including the rotors, $J - A^T D A$ is the effective inertia used in the angular-acceleration solve (the same matrix as $\mathbf{J}_{\text{bus}}$ in [Attitude Propagators](../../propagation/attitude_propagators.md)), and $\boldsymbol{\tau}_{\text{ext}}$ is the net external torque. Wheel torques follow the sign convention in [Actuators](../../hardware/actuators.md).
+
+## Using the standalone helpers
+
+The simulator integrates the coupled equations above. To reproduce the angular acceleration with `wheel_coupled_angular_acceleration`, pass the effective bus inertia $J_b=J-A^T D A$, **absolute** rotor momenta $\mathbf h_{\rm abs}=\mathbf h_w+D A\boldsymbol\omega$, and combined torque $\boldsymbol\tau_{\rm ext}+A^T\mathbf u_w$. The helper uses the same inertia for the solve and the momentum calculation. With these inputs $J_b\boldsymbol\omega+A^T\mathbf h_{\rm abs}=J\boldsymbol\omega+A^T\mathbf h_w$.
+
+For the simulator's relative momentum, `relative_wheel_momentum_derivative`
+takes the motor torque **on each rotor** in N m. Its sign is opposite to
+`wheel_commands`, the torque each wheel applies to the body. Supply one
+positive spin-axis inertia in kg m² per wheel. Use the actual applied torques
+for freely spinning wheels, before any momentum limit becomes active.
+
+```python
+from GenADCS.backends.python.helpers.math import (
+    relative_wheel_momentum_derivative,
+    wheel_coupled_angular_acceleration,
+)
+
+bus = total_inertia - axes.T @ (rotor_inertias[:, None] * axes)
+absolute = relative + rotor_inertias * (axes @ omega)
+alpha = wheel_coupled_angular_acceleration(
+    omega, absolute, axes, external_torque + axes.T @ wheel_commands, bus
+)
+h_dot = relative_wheel_momentum_derivative(
+    -wheel_commands, alpha, axes, rotor_inertias
+)
+```
+
+The three-argument `wheel_momentum_derivative` is deprecated. It implicitly
+assumes all spin inertias are 1 kg m² and can violate momentum conservation
+for other values. Existing compiled calls retain their numerical behavior.
+The simulator already includes rotor inertia in its propagation equations.
 
 ## API Reference
 
@@ -50,7 +81,11 @@ where $J$ is the total spacecraft inertia including the rotors, $J - A^T D A$ is
 
 .. cpp:function:: Eigen::VectorXd wheel_momentum_derivative(const Eigen::VectorXd &wheel_torque, const Eigen::Vector3d &angular_acceleration, const Eigen::Matrix<double, Eigen::Dynamic, 3> &wheel_axes)
 
-   Compute the time derivative of reaction wheel angular momenta.
+   Deprecated. Assumes unit spin inertias.
+
+.. cpp:function:: Eigen::VectorXd relative_wheel_momentum_derivative(const Eigen::VectorXd &motor_torque, const Eigen::Vector3d &angular_acceleration, const Eigen::Matrix<double, Eigen::Dynamic, 3> &wheel_axes, const Eigen::VectorXd &wheel_inertias)
+
+   Compute relative momentum rates using motor torques on the rotors.
 ```
 
 :::
@@ -69,7 +104,11 @@ where $J$ is the total spacecraft inertia including the rotors, $J - A^T D A$ is
 
 .. describe:: wheel_momentum_derivative_native(torque: &[f64], alpha: [f64; 3], axes: &[[f64; 3]]) -> Result<Vec<f64>, &'static str>
 
-   Compute the time derivative of reaction wheel angular momenta.
+   Deprecated. Assumes unit spin inertias.
+
+.. describe:: relative_wheel_momentum_derivative_native(motor_torque: &[f64], alpha: [f64; 3], axes: &[[f64; 3]], wheel_inertias: &[f64]) -> Result<Vec<f64>, &'static str>
+
+   Compute relative momentum rates using motor torques on the rotors.
 ```
 
 :::

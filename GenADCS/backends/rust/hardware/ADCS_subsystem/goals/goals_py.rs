@@ -487,11 +487,12 @@ pub struct PySunGoal {
 #[pymethods]
 impl PySunGoal {
     #[new]
-    #[pyo3(signature = (boresight=None, constrain_roll=false))]
+    #[pyo3(signature = (boresight=None, constrain_roll=false, *, roll_reference="along_track"))]
     fn new(
         py: Python<'_>,
         boresight: Option<&PyAny>,
         constrain_roll: bool,
+        roll_reference: &str,
     ) -> PyResult<(Self, PyGoal)> {
         let b = match boresight {
             Some(val) => Some(extract_vec::<3>(
@@ -503,8 +504,14 @@ impl PySunGoal {
         };
         let eph = default_ephemeris(py)?;
         let inner = NativeSunGoal::from_ephemeris_with_options(eph, b, constrain_roll)
+            .and_then(|goal| goal.with_roll_reference(roll_reference))
             .map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
+    }
+
+    #[getter]
+    fn roll_reference(&self) -> &'static str {
+        self.inner.roll_reference()
     }
 
     #[getter]

@@ -63,6 +63,18 @@ void apply_adcs_mode_masks(
 
 } // namespace
 
+void ControlLoopContext::apply_plant_limits(Runtime &runtime) const {
+  // Keep the request for telemetry and the next estimator prediction.
+  const auto deliver = [](const Vector &request, const Vector &limits,
+                          Vector &applied) {
+    applied.resize(limits.size());
+    for (Eigen::Index i = 0; i < limits.size(); ++i)
+      applied[i] = std::clamp(request[i], -limits[i], limits[i]);
+  };
+  deliver(runtime.wheel_commands, plant_wheel_max, runtime.applied_wheel);
+  deliver(runtime.dipole_commands, plant_mtq_max, runtime.applied_dipole);
+}
+
 void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
                                   Eigen::Index n_mtqs,
                                   const std::set<std::string> &fields) {
@@ -107,6 +119,10 @@ void ControlLoopContext::allocate(Eigen::Index rows, Eigen::Index n_wheels,
     output["commanded_wheel_torque"] = Eigen::MatrixXd::Zero(rows, n_wheels);
   if (fields.count("commanded_magnetic_dipole"))
     output["commanded_magnetic_dipole"] = Eigen::MatrixXd::Zero(rows, n_mtqs);
+  record_thruster_enabled = fields.count("thruster_enabled") > 0;
+  if (record_thruster_enabled)
+    output["thruster_enabled"] = Eigen::MatrixXd::Zero(
+        rows, static_cast<Eigen::Index>(thruster_enabled.size()));
 }
 
 void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
@@ -232,6 +248,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     omni::hardware::controllers::sync_actuator_enable(
         rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max, ctrl_rt,
         runtime.wheel_commands, runtime.dipole_commands);
+    apply_plant_limits(runtime);
     runtime.thruster_enabled = thruster_enabled;
   }
 
@@ -289,6 +306,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
               ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels,
               sampler.readings(), ctrl_sensor_config, ctrl_rt, ctrl_work,
               runtime.wheel_commands, runtime.dipole_commands);
+      apply_plant_limits(runtime);
     }
   }
 }
@@ -393,6 +411,10 @@ bool ControlLoopContext::on_step_pre_record(
   }
 
   if (hw_dirty) {
+    // The plant has already integrated up to elapsed_now with the old mask.
+    // Snapshot commands before sync_actuator_enable can zero them.
+    if (sensor_every > 0 && runtime.thruster_enabled != thruster_enabled)
+      sampler.remember_thruster_switch(y, elapsed_now, thruster_enabled);
     sampler.set_sensor_enabled(sensor_enabled);
     for (std::size_t i = 0; i < ctrl_sensor_config.size() && i < sensor_enabled.size(); ++i) {
       ctrl_sensor_config[i].enabled = sensor_enabled[i];
@@ -400,6 +422,7 @@ bool ControlLoopContext::on_step_pre_record(
     omni::hardware::controllers::sync_actuator_enable(
         rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max, ctrl_rt,
         runtime.wheel_commands, runtime.dipole_commands);
+    apply_plant_limits(runtime);
     runtime.thruster_enabled = thruster_enabled;
   }
 
@@ -458,6 +481,7 @@ bool ControlLoopContext::on_step_pre_record(
               ctrl_idx, dt * sensor_every, q_est, w_est, gq, gw, h_wheels,
               sampler.readings(), ctrl_sensor_config, ctrl_rt, ctrl_work,
               runtime.wheel_commands, runtime.dipole_commands);
+      apply_plant_limits(runtime);
     }
   }
   return hw_dirty || (sensor_tick && ctrl_rt.enabled);
@@ -494,6 +518,17 @@ void ControlLoopContext::record_row(Eigen::Index row, const Vector &y,
   if ((ctrl_log_flags & 64) && runtime.dipole_commands.size() > 0)
     output.at("commanded_magnetic_dipole").row(row) =
         runtime.dipole_commands.transpose();
+  if (record_thruster_enabled) {
+    // The flags the dynamics use over the step that starts at this row.
+    Eigen::MatrixXd &log = output.at("thruster_enabled");
+    for (Eigen::Index i = 0; i < log.cols(); ++i) {
+      const auto k = static_cast<std::size_t>(i);
+      log(row, i) =
+          (k < runtime.thruster_enabled.size() && runtime.thruster_enabled[k])
+              ? 1.0
+              : 0.0;
+    }
+  }
 }
 
 } // namespace omni::propagation

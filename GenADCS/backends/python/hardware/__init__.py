@@ -15,6 +15,8 @@ from .ADCS_subsystem import (
     HoganSchaubManagement as HoganSchaubManagement,
     L2Allocator as L2Allocator,
     LInfinityAllocator as LInfinityAllocator,
+    LPAllocator as LPAllocator,
+    QPAllocator as QPAllocator,
     Lovera as Lovera,
     MagSpin as MagSpin,
     MRPFeedbackLinearized as MRPFeedbackLinearized,
@@ -23,6 +25,10 @@ from .ADCS_subsystem import (
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
     Wisniewski as Wisniewski,
+)
+from .ADCS_subsystem import (
+    CustomEstimator as CustomEstimator,
+    EstimatorInput as EstimatorInput,
 )
 from .ADCS_subsystem import (
     Magnetorquer as Magnetorquer,

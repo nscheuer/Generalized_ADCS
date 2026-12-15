@@ -1,6 +1,6 @@
 # State Machine
 
-The top-level `StateMachine` base class tracks the active operational mode of the spacecraft and advances mode logic at each simulation step.
+The base `StateMachine` stores an initial mode. Its Python `update()` raises `NotImplementedError`. Use the OBC or ADCS state machine for mode transitions in `simulate()`.
 
 ## API Reference
 

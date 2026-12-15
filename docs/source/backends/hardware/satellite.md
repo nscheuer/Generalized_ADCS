@@ -4,7 +4,7 @@ The top-level `Satellite` container binds together the spacecraft structural geo
 
 ## Mathematical Model
 
-The `Satellite` mass properties are encapsulated in its `geometry` (`SatelliteGeometry`), which defines the composite mass $m$, center of mass $\mathbf{r}_{\text{cm}}$, and body-frame inertia tensor $\mathbf{J} \in \mathbb{R}^{3 \times 3}$ assembled from rigid subcomponents $k$ with masses $m_k$, component centers of mass $\mathbf{c}_k$, and local CoM inertia tensors $\mathbf{J}_{\text{cm}, k}$:
+Pass the total mass $m$, center of mass $\mathbf{r}_{\text{cm}}$, and body-frame inertia $\mathbf{J}$ about that center to `SatelliteGeometry`. When starting from individual components $k$, compute these inputs before constructing the geometry. For component masses $m_k$, centers $\mathbf{c}_k$ and inertias $\mathbf{J}_{\text{cm}, k}$ about those centers in body axes, the parallel-axis theorem gives
 
 $$
 m = \sum_k m_k, \qquad \mathbf{r}_{\text{cm}} = \frac{1}{m} \sum_k m_k \mathbf{c}_k, \qquad \mathbf{J} = \sum_k \left[ \mathbf{J}_{\text{cm}, k} + m_k \left( \|\mathbf{d}_k\|_2^2 \mathbf{I}_3 - \mathbf{d}_k \mathbf{d}_k^T \right) \right]
@@ -15,6 +15,40 @@ where $\mathbf{d}_k = \mathbf{c}_k - \mathbf{r}_{\text{cm}}$. When the ADCS subs
 $$
 \mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \, \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T
 $$
+
+(model-satellite)=
+## Model satellite and truth satellite
+
+`simulate(..., model_satellite=...)` (and `simulate_constellation(..., model_satellites=...)`) gives the flight software its own description of the hardware, as the estimated satellite did in GenADCS 0.2.2. It is an ordinary `Satellite` of the same backend. The plant always integrates the truth `satellite`, and its sensors sample the truth. Each attitude estimator can use a different model.
+
+- **Hardware assumptions** include total inertia, wheel axes and rotor inertias, wheel torque and magnetorquer dipole limits, and magnetorquer axes. Magnetic control laws use the model's mounting to interpret raw gyro and magnetometer readings.
+- **Actuator limits** apply twice. The controller allocates using its model and the active hardware masks. The `commanded_wheel_torque` and `commanded_magnetic_dipole` records and the attitude estimator's prediction use those requests. The plant then limits each wheel torque and each magnetic dipole to the actual device rating. For example, if the controller requests 20 µN·m from a 10 µN·m wheel, the command record shows 20 µN·m and the motor delivers at most 10 µN·m. Wheel momentum limits still apply.
+- **Attitude filters** take their sensor mounting, misalignment, known bias, measurement noise $\mathbf{R}$, field of view, limits and `estimate_bias` flags from their model where applicable. An explicit estimator `inertia` or `control_noise` overrides the model defaults. The orbit estimator still uses the plant GNSS configuration.
+- **Device order** must agree. Count, class and `name` must match for sensors, reaction wheels, magnetorquers and thrusters. Readings, commands and hardware masks address devices by position and name. A mismatch raises `ValueError`.
+- **Flight software** always comes from the plant. This includes the controller, estimators, state machine, update period and OBC. The model's versions are ignored. Goals keep their own boresights.
+- **Disturbance torques** for plain filters are selected by each estimator's `disturbance_torques` option. The model can change the inertia and actuator geometry used during prediction. The environment, panel data, residual dipole, thruster geometry, enable masks and simulated wheel momenta still come from the plant.
+
+`model_satellite` sets the default for controllers and attitude estimators. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
+
+```python
+result = simulate(
+    satellite, environment, dynamics, state, solver,
+    model_satellite=model,  # the controllers and every other estimator
+    estimator_models={safe_mode.estimator: coarse_model, fine_mode.estimator: None},
+)
+```
+
+`simulate_constellation` accepts one shared model or one per spacecraft through `model_satellites`. Each model applies to all attitude estimators on that spacecraft. Python constellation runs support a single subsystem estimator per spacecraft.
+
+Without either argument, flight software uses the plant parameters. To study a 10% total inertia error in the Python backend, copy the plant and change only its inertia. The feedback-linearised controller uses the resulting bus inertia $\mathbf{J}_{\text{bus}}$ from the equation above. With fixed rotor inertias, the bus inertia need not scale by exactly 1.1.
+
+```python
+import copy
+
+model = copy.deepcopy(satellite)
+model.geometry.inertia = 1.1 * satellite.geometry.inertia
+result = simulate(satellite, environment, dynamics, state, solver, model_satellite=model)
+```
 
 ## API Reference
 

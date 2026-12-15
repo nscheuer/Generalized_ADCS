@@ -1,6 +1,6 @@
 # Time-Scale Conversions (`helpers.math.time`)
 
-Julian Date and astronomical time-scale conversions (`UTC`, `TAI`, `TT`, `UT1`, `TDB`) and proleptic Gregorian calendar utilities.
+Julian Date and astronomical time-scale conversions (`UTC`, `TAI`, `TT`, `UT1`, `TDB`) and proleptic Gregorian calendar utilities. The UTC–TAI table starts on 1972-01-01. From its last entry on 2017-01-01 onward, the conversion holds TAI − UTC at 37 seconds.
 
 ## Mathematical Model
 
@@ -13,7 +13,7 @@ $$
 and the periodic relativistic offset between Barycentric Dynamical Time ($\text{TDB}$) and Terrestrial Time ($\text{TT}$) is:
 
 $$
-\text{TDB} - \text{TT} \approx 0.001657\,\sin g + 0.000022\,\sin(2g)\text{ s}, \qquad g = 357.53^\circ + 0.9856003^\circ\,(\text{JD}_{\text{TT}} - 2451545.0).
+\text{TDB} - \text{TT} \approx 0.001657\,\sin g + 0.000014\,\sin(2g)\text{ s}, \qquad g = 357.53^\circ + 0.9856003^\circ\,(\text{JD}_{\text{TT}} - 2451545.0).
 $$
 
 ## API Reference

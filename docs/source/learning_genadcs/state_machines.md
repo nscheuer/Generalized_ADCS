@@ -28,8 +28,9 @@ propagator's base step `dt`:
 | Recording | `ResultsFormat(N=...)` | `N_save` steps | Saves a state and telemetry row to `SimulationResult` |
 
 Between ADCS ticks, actuator commands (wheel torques and magnetorquer dipoles)
-are held constant. With `CoupledDOP853Propagator`, adaptive internal substeps
-still stop cleanly on every `adcs.N`, `obc.N`, and `ResultsFormat.N` boundary.
+are held constant. In `simulate()`, `CoupledDOP853Propagator` stops at
+scheduled ADCS updates and result rows. The `obc.N` clock adds stops when
+the OBC has a state machine.
 
 ```{image} /_static/diagrams/every_n_steps-light.svg
 :class: only-light
@@ -79,8 +80,8 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `Completion()` | the source mode's own `duration` has run out. The source mode needs a `duration`. |
 | `MissionTimeAfter(time_s)` | mission elapsed time reaches `time_s` seconds. |
 | `HoldFor(trigger, duration)` | a condition trigger stays continuously true for `duration` seconds. |
-| `InFOV(lat, lon, max_off_nadir_deg)` | a ground point comes into view. `~InFOV(...)` fires when it leaves. |
-| `GroundStationElevationAbove(lat, lon, min_el_deg)` | a ground station climbs to at least `min_el_deg` elevation. `~(...)` fires when it sinks back below. |
+| `InFOV(lat, lon, max_off_nadir_deg=45)` | a ground point comes into view. `~InFOV(...)` fires when it leaves. |
+| `GroundStationElevationAbove(lat, lon, min_el_deg=5)` | a ground station climbs to at least `min_el_deg` elevation. `~(...)` fires when it sinks back below. |
 | `InEclipse()` | the spacecraft enters Earth's shadow (umbra or penumbra). `~InEclipse()` fires in full sunlight. |
 | `SunAngleBelow(boresight, max_deg)` | the angle between the body `boresight` and the Sun drops below `max_deg`. |
 | `SunAngleAbove(boresight, min_deg)` | the angle between the body `boresight` and the Sun climbs above `min_deg`. |
@@ -96,7 +97,28 @@ A `Transition(source, target, trigger)` fires when its trigger does.
 | `FDIRTriggered(monitor)` | never on its own. It chooses where FDIR sends the satellite when a monitor trips in the source mode. |
 | `And(...)` / `Or(...)` / `Not(...)` | combine condition triggers with a logical AND, OR, or NOT. |
 
-A few geometry notes:
+### Which pointing goal wins?
+
+A positive `InFOV` used directly as the transition trigger sends its
+`goal=` to the ADCS. Without one it constructs a `CoordinateGoal` for the
+ground point. Either takes priority over a goal bound to the destination
+mode. The third positional argument is altitude in metres. Pass
+`max_off_nadir_deg` by name to set the cone angle.
+
+For example, let `visible = InFOV(0, -61, max_off_nadir_deg=70)`. Compare
+these triggers on a transition to a mode bound to a nadir goal.
+
+| Trigger | Goal sent when it fires |
+|---|---|
+| `visible` | Point at the coordinate. |
+| `~visible` | Use the destination's nadir goal. Negating an `InFOV` clears its goal. |
+| `visible & MissionTimeAfter(10)` | Use the destination's nadir goal. |
+
+Inside `And`, `Or`, `Not` or `HoldFor`, the visibility test only contributes
+a Boolean. Even a `goal=` on that nested condition has no effect. Bind the
+desired goal to the destination mode for a compound condition.
+
+### Geometry notes
 
 - Altitude is **spherical** (‖r‖ − R⊕), not geodetic: a 500 km spherical
   altitude reads about 521 km geodetic at the pole.
@@ -198,16 +220,29 @@ The C++ and Rust backends print the same mode changes.
 
 - **ADCS only.** A satellite without an OBC can still switch ADCS modes:
   give `ADCSStateMachine` a `timeline=[(t, "mode_name"), ...]`.
-- **Hardware switches stack, and the last one wins.** On the coupled path, the
-  OBC mode's switches apply first, then the telecommand's. When the ADCS mode
-  changes, its switches apply last. The C++ and Rust split paths use the same
-  order. Only the Python split path differs: it applies the ADCS mode's
-  switches first, then the OBC mode's, then the telecommand's.
+- **Hardware switches persist until changed.** Both coupled and split solvers
+  apply the OBC mode's settings first, then the telecommand's. On entry to an
+  ADCS mode, its settings apply last. A device omitted from a mask keeps its
+  current setting. At startup the initial OBC settings apply even if a
+  transition fires immediately.
 - **Priorities** order transitions within one trigger type only. `After`,
   `Completion` and `auto_target` count as one type.
-- **Device keys** in `sensors={...}` and `actuators={...}` can be a class name
-  (`"Magnetometer"`), a group (`"reaction_wheels"`, `"thrusters"`, `"*"`), a
-  device's `name`, or the device object itself.
+- **Device keys.** For portable masks, use group strings such as
+  `sensors={"sensors": False}` or `actuators={"reaction_wheels": True}`.
+  The groups `"magnetorquers"` and `"thrusters"` also work. Use `"*"` for all
+  devices in the corresponding mask. Class names work for unnamed sensors.
+  With two gyroscopes, the first named `"A"` and the second unnamed, the
+  following settings give different results.
+
+  | Sensor mask | Python | C++ | Rust |
+  | --- | --- | --- | --- |
+  | `{"sensors": False}` | Both off | Both off | Both off |
+  | `{"Gyroscope": False}` | Both off | Both off | Only the second off |
+  | `{"A": False}` | Only the first off | `ValueError` | Only the first off |
+
+  Python also accepts a device class, a sensor object, a zero-based sensor
+  index or an actuator key such as `("reaction_wheel", i)`,
+  `("magnetorquer", i)` or `("thruster", i)`. Use strings for C++ and Rust.
 
 The full example with imaging, star-tracker switching and FDIR is
 `GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py`.

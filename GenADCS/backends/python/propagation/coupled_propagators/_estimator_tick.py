@@ -22,6 +22,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_SRUKF,
     EST_AUGMENTED_UKF,
     EST_NONE,
+    prediction_interval,
     EstimatorTable,
     live_augmented,
     live_covariance,
@@ -36,9 +37,18 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     count_missing_expected_readings,
     expected_reading_width,
 )
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_to_rotation_vector,
+)
+
+from GenADCS.backends.python.propagation._sensor_history import history_index
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
 
@@ -97,20 +107,54 @@ def _estimator_actuator_state(
     q_est: np.ndarray,
     p: _Runtime,
     references,
+    wheel_axes: np.ndarray,
+    mtq_axes: np.ndarray,
+    previous_wheel_momenta: np.ndarray,
+    dt: float,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Use the interval-average wheel torque in the full-inertia rate equation.
+
+    The body receives the opposite change in wheel momentum, including the
+    part before a wheel fills. A wheel held for the whole interval contributes
+    zero. Use the active estimator model for the axis projection. The
+    initial sample only seeds the next interval.
+    """
     applied_torque = np.zeros(3)
     wheel_momentum = np.zeros(3)
     for w_i in range(p.wheel_commands.size):
-        applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
-        wheel_momentum += p.wheel_axes[w_i] * y[13 + w_i]
-    if p.dipole_commands.size > 0 and references is not None:
+        momentum = y[13 + w_i]
+        if dt > 0.0:
+            torque = (previous_wheel_momenta[w_i] - momentum) / dt
+            applied_torque += wheel_axes[w_i] * torque
+        previous_wheel_momenta[w_i] = momentum
+        wheel_momentum += wheel_axes[w_i] * momentum
+    if p.requested_dipole.size > 0 and references is not None:
         mag_i = references[0]
         if np.all(np.isfinite(mag_i)):
             mtq_dipole = np.zeros(3)
-            for m_i in range(p.dipole_commands.size):
-                mtq_dipole += p.mtq_axes[m_i] * p.dipole_commands[m_i]
+            for m_i in range(p.requested_dipole.size):
+                mtq_dipole += mtq_axes[m_i] * p.requested_dipole[m_i]
             applied_torque += np.cross(mtq_dipole, quaternion_to_dcm(q_est) @ mag_i)
     return applied_torque, wheel_momentum
+
+
+@njit(cache=True, nogil=True)
+def _augmented_nees(
+    q: np.ndarray, w: np.ndarray, covariance: np.ndarray, truth: np.ndarray
+) -> float:
+    """NEES of the attitude and rate block: ``e' P6^-1 e``, NaN if ``P6`` is singular.
+
+    ``e`` is the rotation vector of ``q_true q_est^-1`` followed by
+    ``w_true - w_est``, as for the plain filters and the C++ augmented filters.
+    """
+    error = np.empty(6)
+    error[:3] = quaternion_to_rotation_vector(multiply(truth[:4], conjugate(q)))
+    error[3:] = truth[4:7] - w
+    block = np.ascontiguousarray(covariance[:6, :6])
+    try:
+        return np.dot(error, np.linalg.solve(block, error))
+    except Exception:
+        return np.nan
 
 
 @njit(cache=True, nogil=True)
@@ -133,6 +177,7 @@ def estimator_tick(
     cov_start: int,
     orbit_pos: np.ndarray,
     orbit_width: int,
+    history_every: int = 1,
 ) -> int:
     """Switch to table row ``est_idx``, update it with ``reading_row`` and record.
 
@@ -143,18 +188,40 @@ def estimator_tick(
     filter runs. Measurement references and missing-reading counters use
     ``orbit_pos``, the estimated position when available and selected, or
     the true ``y[7:10]`` otherwise. The last ``orbit_width`` columns hold
-    the orbit estimate and stay untouched.
+    the orbit estimate and stay untouched. A plain filter predicts with the
+    process model of its own row, ``est_rt.models[est_idx]``.
+
+    ``sensor_config`` is the truth configuration that sampled
+    ``reading_row``. The estimator predicts its readings with its own row's
+    ``est_rt.sensor_models[est_idx]`` (mounting, misalignment, known bias,
+    noise and limits of its model satellite) and maps the commands through
+    its own row's actuator axes.
     """
+    # Keep index on the physical sensor clock for callback timestamps.
+    row = history_index(index, history_every, estimates.shape[0])
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
+    augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
+    if not augmented and live.previous_wheel_momenta.size:
+        # A later switch to an augmented filter predicts over just one tick.
+        live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
+    changes = est_rt.thruster_changes
     if kind == EST_NONE:
+        if changes.size:
+            changes[0, 0] = 0
         return kind
+    # From here on the row's own measurement models; the model lists the
+    # same sensor kinds, offsets and enable flags as the truth configuration.
+    sensor_config = est_rt.sensor_models[est_idx]
     covariance = live_covariance(est_rt, live, est_idx)
-    if kind == EST_AUGMENTED_MEKF or kind == EST_AUGMENTED_UKF or kind == EST_AUGMENTED_SRUKF:
+    if augmented:
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
         refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
-        applied_t, wheel_h = _estimator_actuator_state(y, live.q, p, refs)
+        applied_t, wheel_h = _estimator_actuator_state(
+            y, live.q, p, refs, est_rt.wheel_axes[est_idx], est_rt.mtq_axes[est_idx],
+            live.previous_wheel_momenta, dt,
+        )
         update_augmented_estimator(
             live.q,
             live.w,
@@ -174,14 +241,24 @@ def estimator_tick(
             estimator_kind=kind,
             ukf_params=est_rt.ukf_params[est_idx],
         )
+        if estimator_flags & 128:
+            estimates[row, 56] = _augmented_nees(live.q, live.w, covariance, y)
         if estimator_flags & 4:
-            estimates[index, 78:87] = covariance[:3, :3].ravel()
+            estimates[row, 78:87] = covariance[:3, :3].ravel()
         if estimator_flags & 8:
-            estimates[index, 87:96] = np.ascontiguousarray(covariance[3:6, 3:6]).ravel()
+            estimates[row, 87:96] = np.ascontiguousarray(covariance[3:6, 3:6]).ravel()
         if aug_len > 0:
-            estimates[index, 96 : 96 + aug_len] = aug_state
+            estimates[row, 96 : 96 + aug_len] = aug_state
         live.aug[:aug_len] = aug_state
     else:
+        # The row's own process model: its propagation mode, inertia,
+        # disturbance torques and control noise.
+        model = est_rt.models[est_idx]
+        time_s = index * dt
+        dt, inputs = prediction_interval(
+            changes, kind, live.q, live.w, covariance, live.psd,
+            est_rt.ukf_params[est_idx], model, y, time_s, jd, dt, p,
+        )
         update_estimator(
             kind,
             live.q,
@@ -194,21 +271,28 @@ def estimator_tick(
             estimator_flags,
             y[:4],
             y[4:7],
-            estimates[index, 43:],
+            estimates[row, 43:],
             references=attitude_references(orbit_pos, jd, p, sensor_config),
+            custom=live.custom,
+            # Sensor samples lie on a uniform grid, including DOP853 stops.
+            time_s=time_s,
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
             memory=live.mem,
+            model=model,
+            inputs=inputs,
         )
+    if changes.size:
+        changes[0, 0] = 0
     # The update worked on contiguous copies; store the covariance back.
     n = covariance.shape[0]
     live.p[: n * n] = covariance.ravel()
     if estimator_flags & 1:
-        estimates[index, :4] = live.q
+        estimates[row, :4] = live.q
     if estimator_flags & 2:
-        estimates[index, 4:7] = live.w
+        estimates[row, 4:7] = live.w
     if estimator_flags & 1024:
-        estimates[index, cov_start : cov_start + n * n] = covariance.ravel()
+        estimates[row, cov_start : cov_start + n * n] = covariance.ravel()
     if estimator_flags & EXPECTED_READING_FLAG:
         count_missing_expected_readings(
             kind,
@@ -221,6 +305,7 @@ def estimator_tick(
             sensor_config,
             # The orbit estimate keeps the last columns.
             estimates[:, : estimates.shape[1] - orbit_width],
-            index,
+            row,
+            history_index(index - 1, history_every, estimates.shape[0]) if index else -1,
         )
     return kind

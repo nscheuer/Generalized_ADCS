@@ -318,8 +318,8 @@ func _status_lines() -> PackedStringArray:
 	var synth: Variant = source.manifest.get("synthesized_channels", [])
 	var r_omitted: bool = synth is Array and (synth as Array).has("r_sc")
 	var v_omitted: bool = synth is Array and (synth as Array).has("v_sc")
-	var alt_str := "Altitude — (omitted)" if (r_omitted or not D.is_finite_vec(f["r_sc"])) else \
-		"Altitude %.1f km" % ((D.norm(f["r_sc"]) - World.R_EARTH) / 1000.0)
+	var alt_str := "Spherical altitude — (omitted)" if (r_omitted or not D.is_finite_vec(f["r_sc"])) else \
+		"Spherical altitude %.1f km" % ((D.norm(f["r_sc"]) - World.R_EARTH) / 1000.0)
 	var speed_str := "speed — (omitted)" if (v_omitted or not D.is_finite_vec(f["v_sc"])) else \
 		"speed %.3f km/s" % (D.norm(f["v_sc"]) / 1000.0)
 	lines.append("%s   %s" % [alt_str, speed_str])

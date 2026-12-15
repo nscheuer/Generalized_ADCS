@@ -90,10 +90,11 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Model sensors and actuators
 
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and
-      fine Sun sensors, Earth sensors and GNSS; reaction wheels and
-      magnetorquers; noise for each sensor and bias models for every sensor
-      but the star tracker.
+      Model gyroscopes, magnetometers, accelerometers, star trackers, coarse
+      and fine Sun sensors, Earth sensors, GNSS, reaction wheels and
+      magnetorquers. Set Gaussian sensor noise with a covariance matrix or,
+      for ``CoarseSunSensor``, a scalar ``noise_variance``. All sensors except
+      the star tracker accept bias models.
 
       :doc:`Hardware API <backends/hardware/index>` ·
       `Example <https://github.com/nscheuer/Generalized_ADCS/blob/main/GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>`__ ·
@@ -153,9 +154,12 @@ What you can do with Generalized ADCS
 
    .. grid-item-card:: Add your own models
 
-      Subclass the controller, goal, sensor or estimator base classes to try
-      your own methods. Conformance and differential tests check that the
-      C++ and Rust backends match Python.
+      Use :doc:`CustomController <backends/hardware/controllers/custom>` for a
+      Python control law. A new goal or sensor needs an
+      implementation in each backend that runs it. Python can treat a
+      subclass of ``QuaternionGoal`` as the built-in goal and ignore an
+      overridden ``reference()``. Conformance and differential tests compare
+      the backends on the cases they cover.
 
       :doc:`Contributing <contributing/index>` ·
       `Tests <https://github.com/nscheuer/Generalized_ADCS/tree/main/GenADCS/tests>`__
@@ -213,6 +217,7 @@ and models.
    :maxdepth: 1
    :caption: Project
 
+   release_notes/index
    papers/index
    contributing/index
    contributing/about

@@ -8,6 +8,16 @@
 #include <limits>
 
 namespace omni::hardware::estimator {
+// All attitude sigma points can coincide even while rates or biases vary.
+// In this case the attitude error is exactly zero. Multiplying the common
+// quaternion by its conjugate can otherwise create a false cross-covariance.
+template <typename Quaternions>
+inline bool identical_attitudes(const Quaternions &points) {
+  return std::all_of(points.begin(), points.end(), [&](const auto &q) {
+    return q.coeffs() == points.front().coeffs();
+  });
+}
+
 struct DirectionCorrection {
   State state;
   Eigen::VectorXd innovation;
@@ -79,11 +89,92 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
       sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
       sensor.bias[0] + reach);
 }
+// Local circular prediction for a fine Sun or Earth sensor. Limit the
+// angular shift by forward support and the paired projections at a pole.
+// See the estimator guide. Relative angles keep equal predictions exact.
+template <typename Angle, typename Weight>
+inline double circular_mean(int count, Angle angle, Weight weight,
+                            double fallback) {
+  const double pi = 3.14159265358979323846;
+  double sine = 0.0;
+  double cosine = 0.0;
+  const int n = count / 2;
+  double bound = 1.0;
+  for (int k = 0; k < count; ++k) {
+    const double relative = angle(k) - fallback;
+    sine += weight(k) * std::sin(relative);
+    cosine += weight(k) * std::cos(relative);
+    if (k > 0 && k <= n) {
+      const double pair = std::abs(std::cos(relative)) +
+                          std::abs(std::cos(angle(k + n) - fallback));
+      bound = std::min(bound, pair);
+    }
+  }
+  if (!(cosine > 1e-12)) {
+    return fallback;
+  }
+  bound = std::min(bound, cosine);
+  double value = fallback + std::clamp(std::atan2(sine, cosine), -bound, bound);
+  if (value > pi) {
+    value -= 2.0 * pi;
+  } else if (value < -pi) {
+    value += 2.0 * pi;
+  }
+  return value;
+}
+
+// An off-centre sigma point near the opposite bearing can represent either
+// side of the angle cut. Smooth its signed deviation there, retaining the
+// variance of the two possible branches as independent measurement noise.
+// Only the centre can have a negative weight, so leave it untouched.
+template <typename Deviations, typename Weights>
+inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz,
+                                              const Weights &w_m) {
+  constexpr double pi = 3.14159265358979323846;
+  Eigen::Matrix2d extra = Eigen::Matrix2d::Zero();
+  for (int j = 0; j < 2; ++j) {
+    double spread = 0.0;
+    for (Eigen::Index k = 1; k < dz.rows(); ++k) {
+      const double angle = dz(k, j);
+      spread += w_m[k] * (angle * angle);
+    }
+    const double width = std::min(0.5 * pi, spread / (4.0 * pi));
+    for (Eigen::Index k = 1; k < dz.rows(); ++k) {
+      const double angle = dz(k, j);
+      const double gap = pi - std::abs(angle);
+      if (gap < width) {
+        const double x = gap / width;
+        const double sign_mean = 0.5 * x * (3.0 - x * x);
+        dz(k, j) = std::copysign(pi * sign_mean - gap, angle);
+        extra(j, j) += w_m[k] * (pi * pi) * (1.0 - sign_mean * sign_mean);
+      }
+    }
+  }
+  return extra;
+}
+
+// Lower Cholesky factor of s_r s_r^T + extra for a two-angle measurement.
+template <typename Factor>
+inline void add_fine_noise(Factor &s_r, const Eigen::Matrix2d &extra) {
+  const Eigen::Matrix2d factor = s_r;
+  const Eigen::Matrix2d r = factor * factor.transpose() + extra;
+  s_r.setZero();
+  s_r(0, 0) = std::sqrt(std::max(r(0, 0), 0.0));
+  if (s_r(0, 0) > 0.0) {
+    s_r(1, 0) = 0.5 * (r(1, 0) + r(0, 1)) / s_r(0, 0);
+  }
+  s_r(1, 1) = std::sqrt(std::max(r(1, 1) - s_r(1, 0) * s_r(1, 0), 0.0));
+}
+
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
+// With fov_gate = false the two angles of a fine Sun or Earth sensor are
+// returned for any attitude: the augmented UKF and SRUKF use this for sigma
+// points, which are hypotheses about the attitude, and gate on the reading.
 inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
                                             const Eigen::Vector4d &q,
-                                            bool clipped = true) {
+                                            bool clipped = true,
+                                            bool fov_gate = true) {
   const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
   const auto mount =
       (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
@@ -118,8 +209,8 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   const double angle_y = std::atan2(direction[1], direction[2]);
   // Match fine_direction_available(): unavailable directions produce no
   // predicted measurement, so the caller skips this correction.
-  if (std::abs(angle_x) > sensor.fov[0] ||
-      std::abs(angle_y) > sensor.fov[1]) {
+  if (fov_gate && (std::abs(angle_x) > sensor.fov[0] ||
+                   std::abs(angle_y) > sensor.fov[1])) {
     return Eigen::Vector2d::Constant(
         std::numeric_limits<double>::quiet_NaN());
   }

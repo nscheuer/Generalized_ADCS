@@ -59,13 +59,7 @@ struct ProgressBar {
 };
 } // namespace
 void bind_integrate(py::module_ &m) {
-  auto check_interrupted = [] {
-    if (omni::propagation::interrupted()) {
-      py::gil_scoped_acquire acquire;
-      PyErr_SetString(PyExc_KeyboardInterrupt, "simulation interrupted");
-      throw py::error_already_set();
-    }
-  };
+  const auto check_interrupted = omni::propagation::python_signal_check();
   m.def("set_interrupted", &omni::propagation::set_interrupted,
         py::arg("value"));
   m.def("sample_sensors",

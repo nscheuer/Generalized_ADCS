@@ -40,6 +40,8 @@ mod censored_measurement;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.rs"]
 mod direction_correction;
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/process_model.rs"]
+mod process_model;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/innovation.rs"]
 mod innovation;
 #[allow(dead_code)]
@@ -155,6 +157,9 @@ mod test_sensor_sampling_earthshine;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_expected_reading_missing.rs"]
 mod test_expected_reading_missing;
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_simulation_sampling_model.rs"]
+mod test_simulation_sampling_model;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_control_loop.rs"]
 mod test_control_loop;

@@ -139,11 +139,11 @@ def _gyro(variance: float) -> Gyroscope:
     return Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, np.eye(3) * variance, np.zeros(3))
 
 
-def _singular_gyro() -> Gyroscope:
+def _singular_gyro(variance: float = 1e-6) -> Gyroscope:
     # Two axes of the noise are correlated to 1 - 1e-14: positive definite
     # (so the sensor accepts it) but singular to 14 digits after scaling.
     c = 1.0 - 1e-14
-    noise = 1e-6 * np.array([[1.0, c, 0.0], [c, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    noise = variance * np.array([[1.0, c, 0.0], [c, 1.0, 0.0], [0.0, 0.0, 1.0]])
     return Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, noise, np.zeros(3))
 
 
@@ -179,6 +179,28 @@ def test_singular_innovation_is_skipped_with_one_warning(
     np.testing.assert_array_equal(fields["estimated_rate"], 0.0)
     captured = capfd.readouterr()
     assert SINGULAR_WARNING in captured.out + captured.err
+
+
+@pytest.mark.parametrize("cls", [AttitudeSequentialSRUKF, AugmentedAttitudeSRUKF])
+@pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
+def test_srukf_fallback_preserves_relative_singularity_rule(
+    backend: str, cls: Any, capfd: Any,
+) -> None:
+    # Both measurements have a Cholesky diagonal below 1e-15, forcing
+    # refactorization. Test the unmodified covariance before any repair.
+    w = np.array([1e-12, -2e-12, 3e-12])
+    capfd.readouterr()
+    _run(cls, backend, [_singular_gyro(1e-20)], IDENTITY, w, 1e-4, 0.0, tf=0.0)
+    captured = capfd.readouterr()
+    assert (captured.out + captured.err).count(SINGULAR_WARNING) == 1
+
+    # A smaller but well-conditioned innovation must still give gain 1/2.
+    fields = _run(cls, backend, [_gyro(1e-32)], IDENTITY, w, 1e-4, 1e-32, tf=0.0)
+    captured = capfd.readouterr()
+    assert SINGULAR_WARNING not in captured.out + captured.err
+    np.testing.assert_allclose(
+        fields["estimated_rate"][0], 0.5 * fields["gyroscope_reading"][0], rtol=1e-6, atol=0,
+    )
 
 
 def _left_error(q_after: np.ndarray, q_before: np.ndarray) -> np.ndarray:

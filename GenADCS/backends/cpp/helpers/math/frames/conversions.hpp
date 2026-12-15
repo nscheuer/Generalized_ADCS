@@ -51,9 +51,9 @@ Matrix3 frame_rotation(Frame source, Frame target,
 /// @brief Convert a 3D vector from @p source frame to @p target frame.
 Vector3 convert_vector(const Vector3 &vector, Frame source, Frame target,
                        const FrameContext &context = {});
-/// @brief Convert ECEF Cartesian coordinates (m) to WGS-84 geodetic (lat, lon, alt).
+/// @brief Convert ECEF Cartesian coordinates (m) to WGS-84 geodetic latitude (degrees), longitude (degrees) and altitude (km).
 Vector3 ecef_to_geodetic(const Vector3 &position_ecef_m);
-/// @brief Convert GCRF position (m) to WGS-84 geodetic (lat, lon, alt).
+/// @brief Convert GCRF position (m) to WGS-84 geodetic latitude (degrees), longitude (degrees) and altitude (km).
 Vector3 gcrf_position_to_geodetic(const Vector3 &position_gcrf_m, double jd_ut1,
                                   double jd_tt, double xp = 0.0,
                                   double yp = 0.0);

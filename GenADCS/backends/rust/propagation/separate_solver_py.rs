@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use std::sync::atomic::Ordering;
 
 use super::control_loop_py::{
-    active_obc, attach_control_logs_to_pydict, build_control_loop_context, goal_magnetic_source,
+    active_obc, attach_control_logs_to_pydict, build_control_loop_context,
 };
 use super::dynamics_py::numbers;
 use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
@@ -87,7 +87,8 @@ pub(super) fn integrate_uncoupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None,sgp4_residual_s=0.0))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,ignore_thruster_force=false,sgp4_tle=None,sgp4_residual_s=0.0,model_runtime=None,model_adcs=None,estimator_models=None))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
     y: &PyAny,
@@ -112,6 +113,9 @@ pub(super) fn simulate_uncoupled(
     ignore_thruster_force: bool,
     sgp4_tle: Option<(String, String)>,
     sgp4_residual_s: f64,
+    model_runtime: Option<&PyAny>,
+    model_adcs: Option<&PyAny>,
+    estimator_models: Option<&PyAny>,
 ) -> PyResult<PyObject> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
@@ -130,7 +134,7 @@ pub(super) fn simulate_uncoupled(
     };
     let y = numbers(py, y)?;
     let mut ephemerides = ephemeris_native::EphemerisCache::default();
-    let goal_magnetic = goal_magnetic_source(runtime)?;
+    let runtime_py = runtime;
     let (mut sampler, mut runtime) = build_sampler_and_runtime(
         py,
         jd,
@@ -141,6 +145,10 @@ pub(super) fn simulate_uncoupled(
         estimator,
         nees,
         reference_mode == 2,
+        adcs,
+        model_runtime,
+        model_adcs,
+        estimator_models,
         &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
@@ -161,7 +169,8 @@ pub(super) fn simulate_uncoupled(
         obc_interval,
         ctrl_log_flags,
         mu,
-        goal_magnetic,
+        runtime_py,
+        estimator_models,
         &mut ephemerides,
     )?;
     let (result, signal_error) = py.allow_threads(move || {
@@ -184,7 +193,8 @@ pub(super) fn simulate_uncoupled(
                     }
                 }
                 if let Some(tick) = sensor_tick {
-                    sampler.sample(state, t, tick, rt)?;
+                    let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
+                    sampler.sample_with_requests(state, t, tick, rt, requests)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
                     }

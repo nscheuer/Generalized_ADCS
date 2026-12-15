@@ -1,4 +1,4 @@
-"""C++ translation of ADCS_Python.hardware.ADCS_subsystem."""
+"""C++ translation of GenADCS.backends.python.hardware.ADCS_subsystem."""
 from ._adcs_subsystem import ADCSMode, ADCSStateMachine, ADCSSubsystem
 from .actuators import Magnetorquer, ReactionWheel, Thruster
 from .sensors.gyroscope import Gyroscope

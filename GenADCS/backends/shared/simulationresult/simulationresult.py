@@ -31,7 +31,10 @@ RESULT_FIELDS = (
     "J5_force", "J6_force", "lunisolar_force",
     "gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque",
     "magnetic_torque", "disturbance_torque", "body_fixed_force",
-    "body_fixed_torque", "total_force", "total_torque",
+    "body_fixed_torque", "thruster_force", "thruster_torque",
+    "magnetorquer_torque", "reaction_wheel_torque",
+    "environmental_force", "environmental_torque", "AOCS_force", "AOCS_torque",
+    "total_force", "total_torque",
     "gyroscope_clean", "gyroscope_reading", "magnetometer_clean", "magnetometer_reading",
     "autonomous_star_tracker_clean", "autonomous_star_tracker_reading",
     "coarse_sun_sensor_clean", "coarse_sun_sensor_reading",
@@ -42,6 +45,7 @@ RESULT_FIELDS = (
     "goal_attitude", "goal_rate",
     "feedforward_torque", "feedforward_attitude", "feedforward_rate",
     "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
+    "thruster_enabled",
 )
 
 SENSOR_FIELDS = frozenset(name for name in RESULT_FIELDS if name.endswith(("_clean", "_reading")))
@@ -49,7 +53,13 @@ SENSOR_FIELDS = frozenset(name for name in RESULT_FIELDS if name.endswith(("_cle
 
 @dataclass(slots=True)
 class SatelliteResult:
-    """Samples for one satellite at elapsed times in seconds."""
+    """Samples for one satellite at elapsed times in seconds.
+
+    ``times_s`` is a one-dimensional array. Each array in ``fields`` has
+    one row per time, including scalar fields with a single column.
+    ``sat.satellite_position`` returns ``sat.fields["satellite_position"]``
+    when recorded and ``None`` otherwise.
+    """
 
     times_s: np.ndarray
     fields: dict[str, np.ndarray]
@@ -75,7 +85,7 @@ class SatelliteResult:
             if name not in RESULT_FIELDS:
                 raise ValueError(f"unknown result field: {name}")
             width = (None if name in SENSOR_FIELDS else 1 if name in ("atmospheric_density", "eclipse_state", "normalized_innovation_squared", "normalized_estimation_error_squared", "obc_mode", "adcs_mode", "adcs_goal")
-                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "estimated_sensor_biases", "expected_reading_missing")
+                     else None if name in ("satellite_wheel_momenta", "commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled", "estimated_sensor_biases", "expected_reading_missing")
                      else 6 if name == "estimated_inertia"
                      else 36 if name == "estimated_orbit_covariance"
                      else 4 if name in ("satellite_attitude", "estimated_attitude", "goal_attitude", "feedforward_attitude")
@@ -119,7 +129,7 @@ def _read_satellites(group: Any) -> dict[str, SatelliteResult]:
 class SimulationResult:
     """Run metadata and samples indexed by satellite IDs such as ``sat_000``.
 
-    The epoch is a Julian date stored once for the run. Each satellite's
+    The epoch is a UTC Julian date stored once for the run. Each satellite's
     sample times are elapsed seconds from that epoch. Samples are taken at
     step zero and every ``N`` full ``dt`` intervals.
     """

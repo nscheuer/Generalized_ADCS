@@ -65,3 +65,55 @@ jobs:
     uses: ./.github/workflows/ci-integration.yml
     with:
       runner: ${{ matrix.os }}
+
+  compiled-rehearsal:
+    name: Freeze rehearsal / compiled Python and native bindings
+    needs: [cpp, rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      NUMBA_DISABLE_JIT: '0'
+      NUMBA_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      GENADCS_REQUIRE_ALL_BACKENDS: '1'
+      NUMBA_CACHE_DIR: ${{ github.workspace }}/.compiled-rehearsal-cache
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e '.[dev]'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cpp-extensions-ubuntu-latest
+          path: GenADCS/backends/cpp
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-extensions-ubuntu-latest
+          path: GenADCS/backends/rust
+      - name: Use the same headless viewer as the shared tests
+        run: |
+          python - <<'PY'
+          import os
+          from GenADCS.backends.shared.viewer.binary_manager import install_viewer
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"ADCS_VIEWER_BIN={install_viewer(allow_download=True)}", file=env)
+          PY
+      - name: Run the default test selection in one process with a clean compiler cache
+        run: |
+          python -c 'from numba import config; assert not config.DISABLE_JIT'
+          python -m pytest GenADCS/tests -q --junitxml=compiled.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compiled-rehearsal
+          path: compiled.xml
+          if-no-files-found: warn
+          retention-days: 4

@@ -32,7 +32,7 @@ impl Sensor {
         if noise.len() != 3 || noise.iter().any(|row| row.len() != 3) || bias.len() != 3 {
             return Err("noise must be a 3x3 covariance and bias a 3-vector");
         }
-        if saturation_value <= 0.0 {
+        if saturation_value.is_nan() || saturation_value <= 0.0 {
             return Err("saturation_value must be positive");
         }
         let position = [position[0], position[1], position[2]];

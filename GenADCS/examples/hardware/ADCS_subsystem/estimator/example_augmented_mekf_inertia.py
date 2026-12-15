@@ -62,7 +62,7 @@ def run_example(*, show: bool = True, backend: str = backend):
     initial_inertia = np.diag([0.11, 0.09, 0.08])
 
     wheels = [
-        ReactionWheel(np.zeros(3), axis, 1e-4, 0.01, 0.5, identity)
+        ReactionWheel(np.zeros(3), axis, 1e-4, 0.01, 0.5)
         for axis in np.eye(3)
     ]
     gyro = Gyroscope(np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-10, np.zeros(3))

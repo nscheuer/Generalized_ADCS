@@ -34,7 +34,7 @@ class Subplot:
 
     def _series(self, run):
         satellite = run.satellites[self.satellite]
-        values = getattr(satellite, self.field)
+        values = getattr(satellite, self.field, None)
         if values is None:
             raise ValueError(f"{self.field} was not recorded for {self.satellite}")
         return satellite.times_s, np.asarray(values, dtype=float)
@@ -520,8 +520,10 @@ class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
 
     def _truth_series(self, run, times, width):
         sat = run.satellites[self.satellite]
-        if sat.total_torque is not None:
-            return np.asarray(sat.total_torque, dtype=float)
+        # total_torque also holds the actuator torques, which the estimator
+        # takes from the commands and does not estimate.
+        if sat.environmental_torque is not None:
+            return np.asarray(sat.environmental_torque, dtype=float)
         torque_parts = [
             getattr(sat, name)
             for name in ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
@@ -530,6 +532,12 @@ class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
         ]
         if torque_parts:
             return sum(torque_parts)
+        # Without actuators total_torque is the environmental torque.
+        config = sat.satellite_config
+        if sat.total_torque is not None and not any(
+            config.get(name) for name in ("reaction_wheels", "magnetorquers", "thrusters")
+        ):
+            return np.asarray(sat.total_torque, dtype=float)
         return None
 
 
@@ -1344,7 +1352,7 @@ class MagneticTorquePlot(Subplot):
 
 
 class ForcePlot(Subplot):
-    """Plot the combined force acting on a satellite in inertial axes."""
+    """Plot the total force on a satellite (environment and actuators) in inertial axes."""
 
     def __init__(self, *, satellite="sat_000", title="Total Force", **kwargs):
         kwargs.setdefault("ylabel", "Force [N]")
@@ -1353,7 +1361,7 @@ class ForcePlot(Subplot):
 
 
 class TorquePlot(Subplot):
-    """Plot the combined torque acting on a satellite in body axes."""
+    """Plot the total torque on a satellite (environment and actuators) in body axes."""
 
     def __init__(self, *, satellite="sat_000", title="Total Torque", **kwargs):
         kwargs.setdefault("ylabel", "Torque [N m]")
@@ -1775,8 +1783,10 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
     without blocking, next to a small "Close All" control window.
 
     ``sim`` accepts one SimulationResult or several runs for ensemble modes.
-    Matplotlib figure options go in ``figure_kwargs``; subplot options go in
-    ``subplot_kwargs``. Each panel also accepts Matplotlib line and axes options.
+    Pass figure options in ``figure_kwargs`` and per-axes options such as
+    ``facecolor`` or ``projection`` in ``subplot_kwargs``. Grid options such
+    as ``sharey``, ``squeeze`` and ``gridspec_kw`` still apply to the grid.
+    Each panel also accepts Matplotlib line and axes options.
     """
     import matplotlib.pyplot as plt
 
@@ -1790,8 +1800,17 @@ def plot(sim, *subplots: Subplot, mode="single", layout=None, title=None,
     rows, columns = layout or (len(subplots), 1)
     if rows * columns < len(subplots):
         raise ValueError("layout is too small for the panels")
-    fig, axes = plt.subplots(rows, columns, sharex=sharex,
-                             **(figure_kwargs or {}), **(subplot_kwargs or {}))
+    options = dict(figure_kwargs or {})
+    panel_options = dict(subplot_kwargs or {})
+    # Preserve existing grid arguments and explicit Matplotlib subplot_kw.
+    for key in ("sharey", "squeeze", "gridspec_kw", "width_ratios", "height_ratios",
+                "figsize", "dpi", "num", "clear", "layout", "tight_layout", "constrained_layout"):
+        if key in panel_options:
+            options[key] = panel_options.pop(key)
+    axes_options = dict(options.pop("subplot_kw", None) or {})
+    axes_options.update(panel_options.pop("subplot_kw", None) or {})
+    axes_options.update(panel_options)
+    fig, axes = plt.subplots(rows, columns, sharex=sharex, subplot_kw=axes_options, **options)
     # The "Close All" control window is only for figures shown in a GUI.
     # Without show=True, or on a backend with no windows (Agg, inline), plot()
     # creates the returned figure and nothing else.

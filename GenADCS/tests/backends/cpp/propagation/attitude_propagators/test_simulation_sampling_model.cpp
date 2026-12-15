@@ -1,0 +1,235 @@
+// Each estimator measures through its own model satellite's sensors, not the
+// plant's.
+//
+// A star tracker mounted without misalignment reads the true attitude. A
+// filter that believes it is misaligned by M solves C(M) C(q_est) = C(q), so
+// one confident update leaves C(q_est) = C(M)^T C(q). C(q) is the
+// inertial-to-body DCM of a scalar-first quaternion, coded here by hand.
+#include "propagation/attitude_propagators/simulation_sampling.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace omni::propagation;
+namespace sensors = omni::hardware::sensors;
+namespace est = omni::hardware::estimator;
+
+void check(bool condition, const std::string &message) {
+  if (!condition)
+    throw std::runtime_error(message);
+}
+
+Eigen::Matrix3d dcm(const Eigen::Vector4d &q_in) {
+  const Eigen::Vector4d q = q_in.normalized();
+  const double w = q[0];
+  const Eigen::Vector3d v = q.tail<3>();
+  Eigen::Matrix3d skew;
+  skew << 0.0, -v[2], v[1], v[2], 0.0, -v[0], -v[1], v[0], 0.0;
+  return (w * w - v.dot(v)) * Eigen::Matrix3d::Identity() +
+         2.0 * v * v.transpose() + 2.0 * w * skew;
+}
+
+double angle(const Eigen::Matrix3d &c) {
+  return std::acos(std::clamp(0.5 * (c.trace() - 1.0), -1.0, 1.0));
+}
+
+sensors::AutonomousStarTracker tracker(const std::array<double, 4> &mis) {
+  return sensors::AutonomousStarTracker(
+      {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0}, mis, 10.0,
+      {{{1e-14, 0.0, 0.0}, {0.0, 1e-14, 0.0}, {0.0, 0.0, 1e-14}}},
+      {0.0, 0.0, 0.0}, 0.1);  // 0.1 rad Sun and Earth exclusion cone
+}
+
+Runtime runtime() {
+  Runtime r;
+  r.mu = 3.986004418e14;
+  r.radius = 6378137.0;
+  r.inertia = Eigen::Vector3d(0.03, 0.04, 0.05).asDiagonal();
+  r.inverse_inertia = r.inertia.inverse();
+  r.wheel_axes = Eigen::Matrix3d::Identity();
+  r.wheel_inertias = Eigen::Vector3d::Constant(1e-5);
+  r.wheel_commands = Eigen::Vector3d::Zero();
+  r.wheel_max_momentum = Eigen::Vector3d::Constant(0.05);
+  r.mtq_axes.resize(0, 3);
+  r.mtq_max_dipole.resize(0);
+  r.dipole_commands.resize(0);
+  r.inverse_bus_inertia =
+      (r.inertia - 1e-5 * Eigen::Matrix3d::Identity()).inverse();
+  return r;
+}
+
+Eigen::Vector4d estimate_after_one_update(const ModelSatellite *model,
+                                          const Eigen::Vector4d &q_true) {
+  Runtime r = runtime();
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
+  state.head<4>() = q_true;
+  state[7] = 7e6;
+  state[11] = 7.5e3;
+  Eigen::VectorXd p0(6);
+  p0 << 1e-2, 1e-2, 1e-2, 1e-4, 1e-4, 1e-4;
+  const est::AttitudeMEKF mekf(q_true, Eigen::Vector3d::Zero(),
+                               Eigen::MatrixXd(p0.asDiagonal()),
+                               1e-8 * Eigen::Matrix3d::Identity());
+  EstimatorModels models;
+  if (model)
+    models[&mekf] = *model;
+  SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &mekf,
+                            2461000.5, 7, {}, {}, nullptr, true, &models);
+  sampler.sample(state, 0.0, 0);
+  return sampler.estimate().quaternion;
+}
+
+ModelSatellite tilted_model(const std::array<double, 4> &mis) {
+  ModelSatellite model;
+  model.sensors = {tracker(mis)};
+  model.inertia = runtime().inertia;
+  model.wheel_axes = Eigen::Matrix3d::Identity();
+  model.wheel_inertias = Eigen::Vector3d::Constant(1e-5);
+  model.wheel_max_torque = Eigen::Vector3d::Constant(5e-3);
+  model.mtq_axes.resize(0, 3);
+  model.mtq_max_dipole.resize(0);
+  return model;
+}
+
+// Two estimators of one run, each with its own model: a switch changes the
+// measurement model with the estimator. After a reset and one confident
+// update, estimator k reports C(M_k)^T C(q).
+void each_estimator_keeps_its_own_model() {
+  const double tilt_a = 1e-3, tilt_b = 3e-3;
+  const std::array<double, 4> mis_a{std::cos(tilt_a / 2.0), 0.0, 0.0,
+                                    std::sin(tilt_a / 2.0)};
+  const std::array<double, 4> mis_b{std::cos(tilt_b / 2.0),
+                                    std::sin(tilt_b / 2.0), 0.0, 0.0};
+  Eigen::Vector4d q_true(0.9, 0.1, -0.3, 0.2);
+  q_true.normalize();
+  Runtime r = runtime();
+  Eigen::VectorXd state = Eigen::VectorXd::Zero(16);
+  state.head<4>() = q_true;
+  state[7] = 7e6;
+  state[11] = 7.5e3;
+  Eigen::VectorXd p0(6);
+  p0 << 1e-2, 1e-2, 1e-2, 1e-4, 1e-4, 1e-4;
+  const est::AttitudeMEKF first(q_true, Eigen::Vector3d::Zero(),
+                                Eigen::MatrixXd(p0.asDiagonal()),
+                                1e-8 * Eigen::Matrix3d::Identity());
+  const est::AttitudeMEKF second(q_true, Eigen::Vector3d::Zero(),
+                                 Eigen::MatrixXd(p0.asDiagonal()),
+                                 1e-8 * Eigen::Matrix3d::Identity());
+  const est::AttitudeMEKF plain(q_true, Eigen::Vector3d::Zero(),
+                                Eigen::MatrixXd(p0.asDiagonal()),
+                                1e-8 * Eigen::Matrix3d::Identity());
+  EstimatorModels models;
+  models[&first] = tilted_model(mis_a);
+  models[&second] = tilted_model(mis_b);
+  SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &first,
+                            2461000.5, 7, {}, {&second, &plain}, nullptr, true,
+                            &models);
+  const auto expected = [&](const std::array<double, 4> &mis) {
+    const Eigen::Vector4d m(mis[0], mis[1], mis[2], mis[3]);
+    return Eigen::Matrix3d(dcm(m).transpose() * dcm(q_true));
+  };
+  sampler.sample(state, 0.0, 0);
+  check(angle(dcm(sampler.estimate().quaternion) *
+              expected(mis_a).transpose()) < 1e-6,
+        "the first estimator must follow its own model");
+  sampler.switch_estimator(&second, true);
+  sampler.sample(state, 1.0, 1);
+  check(angle(dcm(sampler.estimate().quaternion) *
+              expected(mis_b).transpose()) < 1e-6,
+        "the second estimator must follow its own model");
+  sampler.switch_estimator(&plain, true);
+  sampler.sample(state, 2.0, 2);
+  check(angle(dcm(sampler.estimate().quaternion) * dcm(q_true).transpose()) <
+            1e-6,
+        "an estimator without a model must measure through the plant");
+  sampler.switch_estimator(&first, true);
+  sampler.sample(state, 3.0, 3);
+  check(angle(dcm(sampler.estimate().quaternion) *
+              expected(mis_a).transpose()) < 1e-6,
+        "switching back must restore the first estimator's model");
+}
+
+void estimator_uses_model_misalignment() {
+  const double tilt = 1e-3;
+  const std::array<double, 4> mis{std::cos(tilt / 2.0), 0.0, 0.0,
+                                  std::sin(tilt / 2.0)};
+  Eigen::Vector4d q_true(0.9, 0.1, -0.3, 0.2);
+  q_true.normalize();
+  const ModelSatellite model = tilted_model(mis);
+
+  const Eigen::Vector4d own = estimate_after_one_update(nullptr, q_true);
+  check(angle(dcm(own) * dcm(q_true).transpose()) < 1e-6,
+        "without a model the estimate must stay on the truth");
+
+  const Eigen::Vector4d believed = estimate_after_one_update(&model, q_true);
+  const Eigen::Vector4d m(mis[0], mis[1], mis[2], mis[3]);
+  const Eigen::Matrix3d expected = dcm(m).transpose() * dcm(q_true);
+  check(angle(dcm(believed) * expected.transpose()) < 1e-6,
+        "the estimate must follow the model's misalignment");
+  check(std::abs(angle(dcm(believed) * dcm(q_true).transpose()) - tilt) < 1e-6,
+        "the estimate must be the model misalignment away from the truth");
+}
+
+void model_must_list_the_same_devices() {
+  Runtime r = runtime();
+  Eigen::VectorXd p0(6);
+  p0 << 1e-2, 1e-2, 1e-2, 1e-4, 1e-4, 1e-4;
+  const est::AttitudeMEKF mekf(Eigen::Vector4d(1.0, 0.0, 0.0, 0.0),
+                               Eigen::Vector3d::Zero(),
+                               Eigen::MatrixXd(p0.asDiagonal()),
+                               1e-8 * Eigen::Matrix3d::Identity());
+  ModelSatellite model;
+  model.wheel_axes = Eigen::Matrix3d::Identity();
+  model.wheel_inertias = Eigen::Vector3d::Constant(1e-5);
+  model.mtq_axes.resize(0, 3);
+  EstimatorModels models;
+  models[&mekf] = model;
+  bool threw = false;
+  try {
+    SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &mekf,
+                              2461000.5, 7, {}, {}, nullptr, true, &models);
+  } catch (const std::invalid_argument &) {
+    threw = true;
+  }
+  check(threw, "a model without the plant's sensors must be rejected");
+  model.sensors = {tracker({1.0, 0.0, 0.0, 0.0})};
+  model.wheel_axes = Eigen::MatrixXd::Identity(2, 3);
+  model.wheel_inertias = Eigen::Vector2d::Constant(1e-5);
+  models[&mekf] = model;
+  threw = false;
+  try {
+    SimulationSampler sampler(r, {tracker({1.0, 0.0, 0.0, 0.0})}, &mekf,
+                              2461000.5, 7, {}, {}, nullptr, true, &models);
+  } catch (const std::invalid_argument &) {
+    threw = true;
+  }
+  check(threw, "a model without the plant's wheels must be rejected");
+}
+
+void bus_inertia_removes_rotor_spin_inertia() {
+  ModelSatellite model;
+  model.inertia << 0.03, 0.001, 0.0, 0.001, 0.04, 0.0, 0.0, 0.0, 0.05;
+  model.wheel_axes.resize(2, 3);
+  model.wheel_axes << 0.6, 0.0, 0.8, 0.0, 1.0, 0.0;
+  model.wheel_inertias = Eigen::Vector2d(2e-4, 1e-4);
+  // J - 2e-4 [0.36 0 0.48; 0 0 0; 0.48 0 0.64] - 1e-4 e_y e_y^T.
+  Eigen::Matrix3d expected;
+  expected << 0.03 - 0.72e-4, 0.001, -0.96e-4, 0.001, 0.04 - 1e-4, 0.0,
+      -0.96e-4, 0.0, 0.05 - 1.28e-4;
+  check((model.bus_inertia() - expected).cwiseAbs().maxCoeff() < 1e-18,
+        "bus inertia must subtract J_w a a^T of every wheel");
+}
+} // namespace
+
+int main() {
+  estimator_uses_model_misalignment();
+  each_estimator_keeps_its_own_model();
+  model_must_list_the_same_devices();
+  bus_inertia_removes_rotor_spin_inertia();
+  std::cout << "simulation sampling model tests passed\n";
+  return 0;
+}

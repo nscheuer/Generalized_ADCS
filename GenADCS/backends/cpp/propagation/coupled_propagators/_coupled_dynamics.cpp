@@ -18,17 +18,22 @@ namespace omni::propagation {
 using V = Eigen::Vector3d;
 using Q = Eigen::Vector4d;
 using M = Eigen::Matrix3d;
-std::shared_ptr<const omni::environment::DE421> DefaultEphemeris::get() {
-  if (!model_)
-    model_ = std::make_shared<const omni::environment::DE421>();
-  return model_;
+std::shared_ptr<const omni::environment::DE421>
+EphemerisCache::get(const std::filesystem::path &path) {
+  const auto found = models_.find(path);
+  if (found != models_.end())
+    return found->second;
+  auto model = std::make_shared<const omni::environment::DE421>(path);
+  models_.emplace(path, model);
+  return model;
 }
 
 std::shared_ptr<const omni::environment::DE421> Runtime::load_ephemeris() const {
   if (ephemeris)
     return ephemeris;
-  return constellation_ephemeris ? constellation_ephemeris->get()
-                                 : std::make_shared<const omni::environment::DE421>();
+  if (constellation_ephemeris)
+    return constellation_ephemeris->get(ephemeris_path);
+  return std::make_shared<const omni::environment::DE421>(ephemeris_path);
 }
 
 void Runtime::initialize_models() {
@@ -159,15 +164,19 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   if (r.residual_dipole) {
     torque += omni::dynamics::residual_dipole(r.dipole, field, q);
   }
-  if (r.dipole_commands.size() > 0) {
+  const auto &wheel_input =
+      r.applied_wheel.size() ? r.applied_wheel : r.wheel_commands;
+  const auto &dipole_input =
+      r.applied_dipole.size() ? r.applied_dipole : r.dipole_commands;
+  if (dipole_input.size() > 0) {
     V mtq_dipole_body = V::Zero();
-    for (Eigen::Index i = 0; i < r.dipole_commands.size(); ++i) {
-      mtq_dipole_body += r.mtq_axes.row(i).transpose() * r.dipole_commands[i];
+    for (Eigen::Index i = 0; i < dipole_input.size(); ++i) {
+      mtq_dipole_body += r.mtq_axes.row(i).transpose() * dipole_input[i];
     }
     torque += omni::dynamics::residual_dipole(mtq_dipole_body, field, q);
   }
-  for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
-    torque += r.wheel_axes.row(i).transpose() * r.wheel_commands[i];
+  for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
+    torque += r.wheel_axes.row(i).transpose() * wheel_input[i];
   }
   torque += r.disturbance_torque_b;
   if (r.body_fixed_force) {
@@ -197,11 +206,11 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
     }
   }
   V h = r.inertia * omega;
-  for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
+  for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
     h += r.wheel_axes.row(i).transpose() * y[13 + i];
   }
   V omegadot =
-      (r.wheel_commands.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
+      (wheel_input.size() ? r.inverse_bus_inertia : r.inverse_inertia) *
       (torque - omega.cross(h));
   Vector dy = Vector::Zero(y.size());
   dy[0] = 0.5 * q.tail<3>().dot(omega);
@@ -212,20 +221,20 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   dy.segment<3>(7) = vel;
   dy.segment<3>(10) = accel + force / r.mass;
   bool any_at_limit = false;
-  for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
+  for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
     if (std::abs(y[13 + i]) >= r.wheel_max_momentum[i]) {
       any_at_limit = true;
       break;
     }
   }
   if (!any_at_limit) {
-    for (Eigen::Index i = 0; i < r.wheel_commands.size(); ++i) {
-      dy[13 + i] = -r.wheel_commands[i] -
+    for (Eigen::Index i = 0; i < wheel_input.size(); ++i) {
+      dy[13 + i] = -wheel_input[i] -
                    r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
     }
     return dy;
   }
-  const Eigen::Index n_wheels = r.wheel_commands.size();
+  const Eigen::Index n_wheels = wheel_input.size();
   std::vector<bool> active(static_cast<std::size_t>(n_wheels), true);
   V eff_torque = torque;
   const V gyro = omega.cross(h);
@@ -236,12 +245,12 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
         continue;
       }
       const double rate =
-          -r.wheel_commands[i] -
+          -wheel_input[i] -
           r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot);
       if ((y[13 + i] >= r.wheel_max_momentum[i] && rate > 0.0) ||
           (y[13 + i] <= -r.wheel_max_momentum[i] && rate < 0.0)) {
         active[static_cast<std::size_t>(i)] = false;
-        eff_torque -= r.wheel_axes.row(i).transpose() * r.wheel_commands[i];
+        eff_torque -= r.wheel_axes.row(i).transpose() * wheel_input[i];
         changed = true;
       }
     }
@@ -260,7 +269,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   dy.segment<3>(4) = omegadot;
   for (Eigen::Index i = 0; i < n_wheels; ++i) {
     dy[13 + i] = active[static_cast<std::size_t>(i)]
-                     ? (-r.wheel_commands[i] -
+                     ? (-wheel_input[i] -
                         r.wheel_inertias[i] * r.wheel_axes.row(i).dot(omegadot))
                      : 0.0;
   }

@@ -317,9 +317,11 @@ void bind_goals(py::module_ &module) {
 
   py::class_<goals::SunGoal, goals::OrbitGoal,
              std::shared_ptr<goals::SunGoal>>(module, "SunGoal")
-      .def(py::init<std::optional<Eigen::Vector3d>, bool>(),
+      .def(py::init<std::optional<Eigen::Vector3d>, bool, std::string_view>(),
            py::arg("boresight") = std::nullopt,
-           py::arg("constrain_roll") = false);
+           py::arg("constrain_roll") = false, py::kw_only(),
+           py::arg("roll_reference") = "along_track")
+      .def_property_readonly("roll_reference", &goals::SunGoal::roll_reference);
 
   py::class_<goals::MagneticFieldGoal, goals::Goal,
              std::shared_ptr<goals::MagneticFieldGoal>>(module,

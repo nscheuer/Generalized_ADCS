@@ -53,7 +53,7 @@ class Sensor:
             raise ValueError("position must have 3 components and quaternions 4")
         if noise.shape != (3, 3) or (not isinstance(bias, Bias) and bias.shape != (3,)):
             raise ValueError("noise must be a 3x3 covariance and bias a 3-vector")
-        if saturation_value <= 0.0:
+        if np.isnan(saturation_value) or saturation_value <= 0.0:
             raise ValueError("saturation_value must be positive")
         self.position = position
         self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))

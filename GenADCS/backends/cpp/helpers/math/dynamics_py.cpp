@@ -28,5 +28,19 @@ void bind_dynamics(py::module_ &module) {
              &math::rigid_body_angular_acceleration);
   module.def("wheel_coupled_angular_acceleration",
              &math::wheel_coupled_angular_acceleration);
-  module.def("wheel_momentum_derivative", &math::wheel_momentum_derivative);
+  module.def("relative_wheel_momentum_derivative",
+             &math::relative_wheel_momentum_derivative, py::arg("motor_torque"),
+             py::arg("angular_acceleration_b"), py::arg("wheel_axes_b"),
+             py::arg("wheel_inertias"));
+  module.def(
+      "wheel_momentum_derivative",
+      [](const Eigen::VectorXd &torque, const Eigen::Vector3d &alpha,
+         const Eigen::Matrix<double, Eigen::Dynamic, 3> &axes) {
+        if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                         "wheel_momentum_derivative assumes unit rotor inertia. "
+                         "Use relative_wheel_momentum_derivative with wheel_inertias.",
+                         1) < 0)
+          throw py::error_already_set();
+        return math::wheel_momentum_derivative(torque, alpha, axes);
+      });
 }

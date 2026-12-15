@@ -7,6 +7,11 @@ import numpy as np
 from numba import njit
 
 from GenADCS.backends.python.bias.bias import advance_bias
+from GenADCS.backends.python.dynamics.third_body_model.lunisolar import (
+    MOON_MU_M3_S2,
+    SUN_MU_M3_S2,
+    lunisolar_acceleration,
+)
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_MOON,
@@ -424,6 +429,19 @@ def sample_sensors(
     if np.any(code == 7):
         gravity = gravity_acceleration_inertial_m_s2(pos, jd, p.mu, p.radius, p.zonals)
         specific = _derivative(y, jd, p)[10:13] - gravity
+        if p.third_body:
+            # Lunisolar attraction is gravitational: a free-falling
+            # accelerometer does not sense it.
+            tdb_jd = utc_jd_to_tdb_jd(jd)
+            sun_body = 1000.0 * ephemeris_position(
+                BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
+            )
+            moon_body = 1000.0 * ephemeris_position(
+                BODY_MOON, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
+            )
+            specific -= lunisolar_acceleration(
+                pos, sun_body, moon_body, SUN_MU_M3_S2, MOON_MU_M3_S2
+            )
     for i in range(code.size):
         kind = code[i]
         offset = offsets[i]
@@ -636,6 +654,7 @@ def count_missing_expected_readings(
     config: SensorConfig,
     estimates: np.ndarray,
     index: int,
+    previous_index: int = -1,
 ) -> None:
     """Count consecutive ticks on which an expected fine-sensor reading is missing.
 
@@ -693,7 +712,8 @@ def count_missing_expected_readings(
             illumination > 0 if kind == 4 else True,
         )
         arrived = np.all(np.isfinite(reading[offsets[i] : offsets[i] + 2]))
-        previous = estimates[index - 1, column] if index > 0 else 0.0
+        prior = index - 1 if previous_index < 0 else previous_index
+        previous = estimates[prior, column] if prior >= 0 else 0.0
         if not np.isfinite(previous):
             previous = 0.0
         estimates[index, column] = previous + 1.0 if expected and not arrived else 0.0

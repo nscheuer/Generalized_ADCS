@@ -4,7 +4,7 @@ Attitude-only propagators advance the body-from-inertial quaternion $\mathbf{q} 
 
 ## Mathematical Model
 
-### Rigid-Body + Reaction Wheel Dynamics (RK4 / Adaptive RK45)
+### Rigid-Body + Reaction Wheel Dynamics (RK4)
 
 Quaternion kinematics and Euler's rotational equations:
 

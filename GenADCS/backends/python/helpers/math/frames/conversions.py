@@ -299,7 +299,11 @@ def ecef_to_teme_matrix(
 @njit(cache=True, nogil=True)
 def ecef_to_geodetic(position_ecef_m: np.ndarray) -> tuple[float, float, float]:
     """Convert ECEF metres to WGS84 geodetic latitude/longitude [deg], altitude [km]."""
+    if len(position_ecef_m) != 3:
+        raise ValueError("position_ecef_m must have three components")
     x, y, z = position_ecef_m[0], position_ecef_m[1], position_ecef_m[2]
+    if not (np.isfinite(x) and np.isfinite(y) and np.isfinite(z)):
+        raise ValueError("position_ecef_m must contain only finite values")
     a = 6378137.0
     e2 = 6.6943799901413165e-3
     p = np.hypot(x, y)

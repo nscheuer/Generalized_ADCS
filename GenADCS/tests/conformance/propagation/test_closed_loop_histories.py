@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from scipy.linalg import expm
 from scipy.spatial.transform import Rotation
 
 from GenADCS import (
@@ -47,6 +48,8 @@ from GenADCS.tests.conformance.hardware.ADCS_subsystem.test_mekf_ekf_first_tick 
     mekf_gyro,
     mekf_predict,
     mekf_tracker,
+    qmul,
+    skew,
 )
 from GenADCS.tests.conformance.propagation.test_analytical_simulations import (
     BACKENDS,
@@ -149,19 +152,53 @@ def _tracker(mount, noise):
     )
 
 
+def _spherical_predict(q, rate, p, psd, dt):
+    """Independent dynamics prediction for the torque-free sphere below."""
+    # Euler's equations give constant rate here. With left attitude error
+    # the linearized system is de/dt = -rate x e - dw, d(dw)/dt = noise.
+    f = np.zeros((6, 6))
+    f[:3, :3] = -skew(rate)
+    f[:3, 3:] = -np.eye(3)
+    phi = expm(f * dt)
+    predicted = phi @ p @ phi.T
+    # Integrate exp(F t) G Q G.T exp(F.T t) directly, independently of
+    # the filter's Van Loan discretization. G selects the rate columns.
+    nodes, weights = np.polynomial.legendre.leggauss(9)
+    for node, weight in zip(nodes, weights):
+        response = expm(f * (0.5 * dt * (node + 1)))[:, 3:]
+        predicted += 0.5 * dt * weight * (response @ psd @ response.T)
+
+    # The 0.15 rad turn takes two normalized RK4 substeps (0.1 rad cap).
+    # Fixed-axis spin is scalar complex rotation at half the body rate.
+    speed = np.linalg.norm(rate)
+    assert 0.1 < speed * dt < 0.2
+    z = -0.5j * speed * (dt / 2)
+    b = 1 + z / 2
+    c = 1 + z * (b / abs(b)) / 2
+    d = 1 + z * (c / abs(c))
+    half = 1 + z * (1 + 2 * b / abs(b) + 2 * c / abs(c) + d / abs(d)) / 6
+    spin = (half / abs(half)) ** 2
+    inc = np.array([spin.real, *(spin.imag * rate / speed)])
+    return qmul(inc, q), rate, predicted
+
+
+@pytest.mark.parametrize("propagation", ["constant_rate", "default"])
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("kind", SOLVERS)
-def test_tracker_occultation_covariance_and_reacquisition(backend, kind):
+def test_tracker_occultation_covariance_and_reacquisition(backend, kind, propagation):
     """Spin the tracker across Earth's disk. The gyro keeps reporting throughout."""
     dt = 0.5
     w = np.array([0.0, -0.3, 0.0])
     gyro_r, tracker_r = 4e-6 * np.eye(3), 2.5e-7 * np.eye(3)
     p0, psd = 1e-6 * np.eye(6), 1e-6 * np.eye(3)
     prior = w + np.array([0.001, -0.002, 0.001])
+    # Pin the legacy model and exercise the actual default independently.
+    options = {} if propagation == "default" else {"propagation": propagation}
+    predict = _spherical_predict if propagation == "default" else mekf_predict
     adcs = ADCSSubsystem(
         N=1,
         sensors=[_gyro(IDENTITY, gyro_r), _tracker(IDENTITY, tracker_r)],
-        estimator=AttitudeMEKF(IDENTITY, prior, p0, psd),
+        estimator=AttitudeMEKF(IDENTITY, prior, p0, psd, **options),
     )
     high, low = 1.5e-5, 6e-6
     obc = OBCSubsystem(
@@ -232,7 +269,7 @@ def test_tracker_occultation_covariance_and_reacquisition(backend, kind):
             mode = 2
         modes.append(mode)
         if k:
-            q, rate, p = mekf_predict(q, rate, p, psd, dt)
+            q, rate, p = predict(q, rate, p, psd, dt)
         q, rate, p = mekf_gyro(q, rate, p, gyro[k], np.eye(3), np.zeros(3), gyro_r)
         if not occulted[k]:
             q, rate, p = mekf_tracker(q, rate, p, tracker[k], IDENTITY, tracker_r)

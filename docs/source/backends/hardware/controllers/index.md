@@ -6,6 +6,8 @@ ADCS controllers compute actuator commands (reaction wheel torques and/or magnet
 - **Modular attitude controller** (`AttitudeController`): combines a `Feedforward` trajectory generator, `Feedback` law, `Allocator`, and optional `Desaturation` momentum management.
 - **[Custom controllers](custom.md)** run either an ordinary Python callback (`CustomController.from_python(fn)`) or a Numba-compiled law (`CustomController(fn)`). Both use the Python backend's compiled simulation loop.
 
+The controllers take the inertia, actuator axes and limits, and magnetometer mounting from the {ref}`model satellite <model-satellite>` when `simulate` is given one, and from the satellite itself otherwise.
+
 ```{toctree}
 :maxdepth: 1
 
