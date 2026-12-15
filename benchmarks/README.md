@@ -28,10 +28,16 @@ and leaves the previous results intact. Run the regression checks with
 | Spacecraft | 12 kg rigid body, inertia diag(0.13, 0.10, 0.05) kg m², no torques, no wheels |
 | Initial attitude | identity, body rates (0.01, −0.015, 0.02) rad/s |
 | Orbit | 500 km circular (r = 6,878,137 m), inclined 51.6° |
-| Gravity | central + J2 about the inertial z axis; μ = 3.986004418e14 m³/s², R = 6,378,137 m, J2 = 1.08262668e-3 (GenADCS 3.0's values, set in every tool) |
+| Gravity | central + J2 about the inertial z axis; EGM2008 TT-compatible μ = 3.986004415e14 m³/s², R = 6,378,136.3 m, J2 ≈ 1.082626173852222e-3 |
 | Integrator | fixed-step classic RK4, dt = 0.25 s |
 | Output | full state recorded at every step, by each tool's own mechanism |
 | Durations | 1/8, 1/4, 1/2 and 1 orbit (one orbit = 22,708 steps) |
+
+The initial altitude uses 6,378,137 m for the WGS 84 semi-major axis.
+The J2 term uses the EGM2008 reference radius. Each new result records
+both radii and the gravity model. The GenADCS runner checks GM and the
+product J2 × R² before timing. Archived results with μ = 3.986004418e14
+used the earlier reference field. Rerun all tools together for a new table.
 
 Two scenarios:
 
