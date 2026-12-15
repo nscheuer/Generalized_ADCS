@@ -8,6 +8,17 @@ Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$
 
+## Mode bindings
+
+The simulator reads three case-sensitive keys in `Mode.bindings`.
+
+- `adcs` selects a mode by name, a goal object, or a pair `(mode_name, goal)`.
+- `sensors` and `actuators` each take a device mask, for example `{"actuators": {"main": False}}`.
+
+A submode inherits each omitted key separately from its parent.
+The simulator warns about `sensor`, `actuator`, `goal` and capitalization mistakes. It leaves other metadata alone. A misspelling such as `actuator` leaves the thruster unchanged.
+The diagram can display `goal`, but only `adcs` commands that goal.
+
 ## Timed transitions
 
 `After`, `Completion` and a `Mode` with `duration` and `auto_target` each keep

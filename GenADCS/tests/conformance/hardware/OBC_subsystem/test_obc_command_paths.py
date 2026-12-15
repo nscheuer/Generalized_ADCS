@@ -313,6 +313,20 @@ def test_obc_mode_thruster_switch_at_t0_keeps_the_thruster_off(
     np.testing.assert_allclose(_rate_z(_run(backend, path, adcs, obc)), 0.0, atol=1e-12)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_submode_inherits_parent_mask_while_setting_goal(backend: str) -> None:
+    child = Mode("point", bindings={"adcs": QuaternionGoal(tuple(GOAL_A))})
+    parent = Mode(
+        "coast", submodes=[child], initial_submode="point",
+        bindings={"actuators": {"main": False}},
+    )
+    mission = OBCStateMachine(initial="coast", modes=[parent], transitions=[])
+    adcs = ADCSSubsystem(thrusters=[_thruster()], N=1, controller=_controller())
+    sat = _run(backend, "coupled_rk4", adcs, OBCSubsystem(N=1, state_machine=mission))
+    np.testing.assert_allclose(_rate_z(sat), 0.0, atol=1e-12)
+    np.testing.assert_allclose(_goal_rows(sat)[0], GOAL_A, atol=1e-12)
+
+
 @pytest.mark.parametrize("enable", [False, True], ids=["inherit-off", "explicit-on"])
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("backend", BACKENDS)
