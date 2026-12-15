@@ -30,6 +30,14 @@ def write_module_page(source: Path) -> None:
     title = title_for(source)
     text = f"# {title}\n\n`{module}`\n\n"
     text += "The API below is generated from the module and function docstrings, including any equations they contain.\n\n"
+    if module == "GenADCS.backends.python.simulate":
+        text += ("`model_satellite` describes the hardware assumed by the controller and estimators. "
+                 "Use `estimator_models` to override it for individual estimators. "
+                 "See {ref}`the model satellite <model-satellite>`.\n\n")
+    elif module == "GenADCS.backends.python.simulate_constellation":
+        text += ("Pass one shared model to `model_satellites` or one model per state. "
+                 "A `None` entry uses that satellite's actual hardware. "
+                 "See {ref}`the model satellite <model-satellite>`.\n\n")
     text += "## API\n\n::::{tab-set}\n\n"
     relative = source.relative_to(SOURCE)
     for backend in BACKENDS:
