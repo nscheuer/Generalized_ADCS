@@ -16,6 +16,7 @@ def test_cpp_kernel_directory_follows_imported_package(tmp_path: Path) -> None:
     source = Path(__file__).resolve().parents[3]
     init.write_text(f"__path__.append({str(source)!r})\n", encoding="utf-8")
     script = """
+import os
 from pathlib import Path
 
 import GenADCS
@@ -32,7 +33,8 @@ for make, filename in (
     try:
         make()
     except RuntimeError as exc:
-        assert str(root / filename) in str(exc), exc
+        # Native Windows paths may contain both directory separators.
+        assert (root / filename).as_posix() in str(exc).replace(os.sep, "/"), exc
     else:
         raise AssertionError(f"{filename} loaded from the build tree")
 """
