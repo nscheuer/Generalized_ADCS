@@ -28,9 +28,28 @@ your model there.
 Development setup
 -----------------
 
-Follow the :doc:`installation guide <../installation/index>` to set up a
-source checkout. Build the C++ and Rust backends as well if your change touches
-them.
+Follow the :doc:`installation guide <../installation/index>` to create a
+source checkout and activate a virtual environment. Choose Python 3.12 for
+the pinned dependencies and Rust bindings.
+
+From the repository root, use Bash and `just <https://github.com/casey/just>`__
+to install the pinned environment, including pytest and pytest-xdist, and
+build both native backends. Install Ninja, sccache, Eigen, a C++17 compiler
+and Cargo first.
+
+.. code-block:: bash
+
+   just -f build.python.just build
+   just -f build.cpp.just build
+   just -f build.rust.just build
+
+For a Python-only check, install the development extras and run the Python
+backend tests.
+
+.. code-block:: bash
+
+   python -m pip install -e '.[dev]'
+   NUMBA_DISABLE_JIT=1 python -m pytest GenADCS/tests/backends/python
 
 Tests
 -----
