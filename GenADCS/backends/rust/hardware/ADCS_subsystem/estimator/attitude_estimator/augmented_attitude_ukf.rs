@@ -407,10 +407,16 @@ pub(crate) fn sigma_points_from_factor_augmented(
             d_theta[1] *= scale;
             d_theta[2] *= scale;
         }
-        let dq = rotation_to_q(d_theta);
-        q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+        // Normalizing the center again can create a false measurement spread.
+        if d_theta == [0.0; 3] {
+            q_pts[1 + i] = q_pts[0];
+            q_pts[1 + n_total + i] = q_pts[0];
+        } else {
+            let dq = rotation_to_q(d_theta);
+            q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
+            q_pts[1 + n_total + i] = normalize(mul(conjugate(dq), q_pts[0]));
+        }
         w_pts[1 + i] = [w[0] + offset[3], w[1] + offset[4], w[2] + offset[5]];
-        q_pts[1 + n_total + i] = normalize(mul(conjugate(dq), q_pts[0]));
         w_pts[1 + n_total + i] = [w[0] - offset[3], w[1] - offset[4], w[2] - offset[5]];
         if n_aug > 0 {
             for j in 0..n_aug {
@@ -440,9 +446,15 @@ pub(crate) fn state_deviations_augmented(
     let n_aug = aug_ref.len();
     let n_total = 6 + n_aug;
     let mut deviations = vec![0.0; count * n_total];
+    // For identical attitudes, q * conjugate(q) can invent a small rotation.
+    let fixed_attitude = q_pts.iter().all(|q| *q == q_pts[0]);
     let q_ref_conj = conjugate(q_ref);
     for k in 0..count {
-        let d_theta = quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj));
+        let d_theta = if fixed_attitude {
+            [0.0; 3]
+        } else {
+            quaternion_to_rotation_vector(mul(q_pts[k], q_ref_conj))
+        };
         deviations[k * n_total] = d_theta[0];
         deviations[k * n_total + 1] = d_theta[1];
         deviations[k * n_total + 2] = d_theta[2];

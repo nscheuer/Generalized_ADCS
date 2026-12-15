@@ -125,6 +125,22 @@ def test_ukf_prediction_propagates_quaternion_and_covariance() -> None:
         predict(IDENTITY, w, p0, psd, -0.1)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.int64])
+def test_sequential_prediction_accepts_mixed_rate_types(dtype: type) -> None:
+    # Numba must unify the zero-time and propagation branches of each predictor.
+    rate = np.array([0, 0, 1], dtype=dtype)
+    real = np.float32 if dtype is np.float32 else np.float64
+    q0 = IDENTITY.astype(real)
+    p0 = np.zeros((6, 6), dtype=real)
+    for predictor in (predict, srukf_predict):
+        for dt in (0.0, 0.25):
+            q, w, p = predictor(q0, rate, p0, np.eye(3), dt)
+            assert q.dtype == w.dtype == p.dtype == np.float64
+            np.testing.assert_allclose(w, rate, rtol=0, atol=1e-14)
+            expected = [np.cos(dt / 2), 0.0, 0.0, -np.sin(dt / 2)]
+            np.testing.assert_allclose(q, expected, rtol=0, atol=1e-12)
+
+
 def _wide_attitude_prior(variance: float) -> np.ndarray:
     # Attitude sigma above 58.6 deg (the sigma-spread limit at alpha = 1),
     # correlated 0.5 with the x rate.
