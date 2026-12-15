@@ -218,8 +218,23 @@ def _validate_attitude_controller_stages(ctrl: Any, backend: str) -> None:
 
 
 def _validate_native_goal(goal: Any, backend: str) -> None:
-    """Validate that a goal is supported on C/Rust."""
+    """Allow only exported goal types without importing optional native modules."""
+    import sys
+
     gname = _type_name(goal)
+    # Native conversion uses the class name, which a different goal can share.
+    if gname in _NATIVE_GOALS and not any(
+        getattr(sys.modules.get(module), gname, None) is type(goal)
+        for module in (
+            "GenADCS.backends.python.hardware.ADCS_subsystem.goals",
+            "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",
+            "GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem",
+        )
+    ):
+        raise NotImplementedError(
+            f"Goal {gname!r} on the {backend} backend requires the built-in "
+            f"{gname} class. A custom class with the same name cannot be converted."
+        )
     if gname not in _NATIVE_GOALS:
         raise NotImplementedError(
             f"Goal {gname!r} is not supported on the {backend} backend "
