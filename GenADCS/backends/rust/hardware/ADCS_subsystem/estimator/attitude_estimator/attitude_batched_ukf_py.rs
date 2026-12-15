@@ -113,7 +113,7 @@ impl PyAttitudeBatchedUKF {
     const COVARIANCE_SIZE: usize = AttitudeBatchedUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -125,7 +125,18 @@ impl PyAttitudeBatchedUKF {
         beta: f64,
         kappa: f64,
         record: Option<&PyAny>,
+        propagation: &str,
+        inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
+        let options = super::base_py::propagation_options(
+            py,
+            propagation,
+            inertia,
+            disturbance_torques,
+            control_noise,
+        )?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
@@ -134,7 +145,9 @@ impl PyAttitudeBatchedUKF {
             Some(value) => value.extract::<Vec<String>>()?,
             None => Vec::new(),
         };
-        let base = AttitudeEstimator::new(q, w, p, a, record).map_err(PyValueError::new_err)?;
+        let base = AttitudeEstimator::new(q, w, p, a, record)
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         let inner =
             AttitudeBatchedUKF::new(base.clone(), alpha, beta, kappa).map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyAttitudeEstimator { inner: base }))

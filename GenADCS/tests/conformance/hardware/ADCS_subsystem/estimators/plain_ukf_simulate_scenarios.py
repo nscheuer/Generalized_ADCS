@@ -119,7 +119,10 @@ def run_gyro_only(filter_name: str, solver_name: str, backend: str) -> dict[str,
     prior[:3, :3] = 1e-2 * np.eye(3)
     prior[3:, 3:] = PRIOR_RATE_COVARIANCE
     gyro = Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, GYRO_COVARIANCE, np.zeros(3))
-    estimator = FILTERS[filter_name](IDENTITY, PRIOR_RATE, prior, ACCELERATION_PSD)
+    # The constant-rate model is what makes every update linear in the rate.
+    estimator = FILTERS[filter_name](
+        IDENTITY, PRIOR_RATE, prior, ACCELERATION_PSD, propagation="constant_rate"
+    )
     satellite = Satellite(
         SatelliteGeometry(4.0, np.diag([0.03, 0.04, 0.05]), []),
         ADCSSubsystem(sensors=[gyro], estimator=estimator, N=GYRO_EVERY),

@@ -220,6 +220,7 @@ pub(super) fn simulate_coupled(
         estimator,
         nees,
         false,
+        adcs,
         &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
@@ -402,6 +403,7 @@ pub(super) fn simulate_constellation_coupled(
             estimators[i],
             nees,
             false,
+            adcs_list[i],
             &mut ephemerides,
         )?;
         attach_orbit_estimator(py, &mut sampler, adcs_list[i])?;
