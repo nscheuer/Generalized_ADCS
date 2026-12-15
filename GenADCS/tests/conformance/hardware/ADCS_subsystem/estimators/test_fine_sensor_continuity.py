@@ -5,9 +5,9 @@
 Rust. The prior is wide (variance 1 or 0.16 rad^2 per axis), so sigma points
 turn the target behind the sensor, where the two angles ``atan2(x, z)`` and
 ``atan2(y, z)`` jump by 360 degrees across the plane x = 0 (or y = 0). The
-filters average the sigma-point angles as a circular mean (the angle of the
-weighted sum of ``(cos, sin)``), which is continuous across that plane, and
-wrap the deviations and the residual about it.
+filters take a circular mean in a local chart about the central prediction.
+At a cancellation or a sensor pole they limit its shift towards the centre.
+They wrap the deviations and the residual about the resulting prediction.
 
 Expected values come from closed forms written out here, never from a
 GenADCS filter:
@@ -15,7 +15,8 @@ GenADCS filter:
 * the estimate is exactly right and the reference direction is on the
   boresight: the prior is symmetric about it, so the sigma points come in
   pairs ``+-c e`` whose angles are opposite, the weighted sum of their sines
-  is zero, the circular mean is the reading and the correction is zero.
+  is zero. A negative weighted cosine would select the antipode. The local
+  prediction stays at the reading for either sign, so the correction is zero.
 * the reference direction is a few nanoradians off the boresight and the
   reading matches it: the circular mean of the sigma-point angles is within a
   few offsets of the reading, so the correction must go to zero with the
@@ -235,6 +236,42 @@ def test_matched_reading_with_a_fixed_bias_is_still_a_zero_correction(
     p = np.diag([1.0] * 3 + [1e-4] * 3)
     q, _, _ = step(IDENTITY.copy(), np.zeros(3), p, 0.0, _reading(direction, bias))
     assert _rotation_angle(np.asarray(q)) < 300.0 * 1.5e-10
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
+@pytest.mark.parametrize("offset", (0.0, 1e-9, -1e-9, 1e-3))
+def test_fine_sensor_at_a_pole_or_cancellation(
+    adcs_api: Any, filter_name: str, offset: float
+) -> None:
+    """Approach both sides of a singular projection and of a signed mean.
+
+    For a diagonal prior the rotation is gamma * sigma. At pi/2 the
+    projection of the target onto one of the angle planes vanishes.
+    Past pi/2 the on-axis cosine sum is 1 - (3 - cos(c)) / gamma**2.
+    For the plain filters the chart cap fixes c and gamma = c / sigma.
+    For the augmented default gamma**2 = 3 and the sum changes sign at
+    the pole. Test both filters with their own defaults.
+    """
+    direction = _unit(offset, -offset)
+    step = _step(adcs_api, filter_name, direction, NOISE_VARIANCE, (0.0, 0.0))
+    if filter_name.startswith("augmented"):
+        widths = (np.pi / (2.0 * np.sqrt(3.0)),)
+    else:
+        cap = 2.0 * np.arcsin(0.95)
+        widths = (np.pi / (2.0 * np.sqrt(6.0)), cap / np.sqrt(3.0 - np.cos(cap)))
+    for width in widths:
+        for side in (-1e-9, 0.0, 1e-9):
+            p = np.diag([(width + side) ** 2] * 3 + [1e-4] * 3)
+            z = _reading(direction)
+            q, _, p1 = step(IDENTITY.copy(), np.zeros(3), p.copy(), 0.0, z)
+            assert _rotation_angle(np.asarray(q)) < 1e-7 + 1e-3 * abs(offset)
+            assert np.all(np.isfinite(p1))
+            # A real offset must still drive a correction on the observed
+            # axis. Returning the prior for every wide reading would fail.
+            q2, _, _ = step(
+                IDENTITY.copy(), np.zeros(3), p.copy(), 0.0, z + np.array([1e-5, 0.0])
+            )
+            assert 1e-8 < _rotation_angle(np.asarray(q2)) < 3e-5
 
 
 @pytest.mark.parametrize("filter_name", FILTERS)

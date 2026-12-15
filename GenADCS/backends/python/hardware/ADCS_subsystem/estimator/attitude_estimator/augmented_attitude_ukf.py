@@ -28,6 +28,7 @@ from .attitude_sequential_ukf import (
     _cholesky_psd,
     _circular_mean,
     _sensor_noise_matrix,
+    _ukf_scale,
     _ukf_weights,
     _wrap_angles,
 )
@@ -566,6 +567,7 @@ def predict_augmented_ukf(
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
     if dt == 0.0:
+        _ukf_scale(alpha, beta, kappa_n, p.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), 0.5 * (p + p.T)
     s_mat = _cholesky_psd(p)
     q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(

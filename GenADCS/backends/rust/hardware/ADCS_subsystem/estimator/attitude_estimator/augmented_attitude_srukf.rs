@@ -235,6 +235,7 @@ fn predict_sqrt_augmented(
         return Err("dt must be nonnegative");
     }
     if dt == 0.0 {
+        validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), s_mat.to_vec()));
     }
     let pts = sigma_points_from_factor_augmented(

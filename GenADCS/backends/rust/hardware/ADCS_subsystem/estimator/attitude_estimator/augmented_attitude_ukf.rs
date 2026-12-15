@@ -588,6 +588,7 @@ pub fn predict_augmented_ukf(
         return Err("dt must be nonnegative");
     }
     if dt == 0.0 {
+        validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
     }
     let s_mat = cholesky_psd_dyn(p, n_total)?;

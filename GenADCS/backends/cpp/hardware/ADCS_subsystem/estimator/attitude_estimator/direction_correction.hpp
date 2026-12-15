@@ -89,33 +89,32 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
       sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
       sensor.bias[0] + reach);
 }
-// Weighted mean direction of count angles: the angle of the weighted sum of
-// unit vectors, fallback if they cancel. The mean of the sigma-point angles of
-// a fine Sun or Earth sensor. atan2 angles behind the sensor jump from +180 to
-// -180 degrees where a sigma point crosses the plane x = 0 (or y = 0), but as
-// points on a circle they are close, and the weighted sum of (cos, sin) is
-// continuous there. The mean is therefore unchanged by an arbitrarily small
-// move of a sigma point across that plane, and symmetric sigma points around a
-// target on the boresight (angles +a and -a) average to zero, whereas the mean
-// of wrapped differences from the first sigma point jumps. The sum is taken of
-// the angles relative to the first one (the fallback), which is added back
-// afterwards: equal angles then give exactly that angle on every platform, so
-// sigma points without attitude spread have deviations of exactly zero and the
-// update is recognised as singular.
+// Local circular prediction for a fine Sun or Earth sensor. Limit the
+// angular shift by forward support and the paired projections at a pole.
+// See the estimator guide. Relative angles keep equal predictions exact.
 template <typename Angle, typename Weight>
 inline double circular_mean(int count, Angle angle, Weight weight,
                             double fallback) {
   const double pi = 3.14159265358979323846;
   double sine = 0.0;
   double cosine = 0.0;
+  const int n = count / 2;
+  double bound = 1.0;
   for (int k = 0; k < count; ++k) {
-    sine += weight(k) * std::sin(angle(k) - fallback);
-    cosine += weight(k) * std::cos(angle(k) - fallback);
+    const double relative = angle(k) - fallback;
+    sine += weight(k) * std::sin(relative);
+    cosine += weight(k) * std::cos(relative);
+    if (k > 0 && k <= n) {
+      const double pair = std::abs(std::cos(relative)) +
+                          std::abs(std::cos(angle(k + n) - fallback));
+      bound = std::min(bound, pair);
+    }
   }
-  if (!(std::hypot(sine, cosine) > 1e-12)) {
+  if (!(cosine > 1e-12)) {
     return fallback;
   }
-  double value = fallback + std::atan2(sine, cosine);
+  bound = std::min(bound, cosine);
+  double value = fallback + std::clamp(std::atan2(sine, cosine), -bound, bound);
   if (value > pi) {
     value -= 2.0 * pi;
   } else if (value < -pi) {

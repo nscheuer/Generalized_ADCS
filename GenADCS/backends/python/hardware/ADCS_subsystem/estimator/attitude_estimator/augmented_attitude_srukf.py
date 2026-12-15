@@ -21,7 +21,12 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
-from .attitude_sequential_ukf import _cholesky_psd, _circular_mean, _wrap_angles
+from .attitude_sequential_ukf import (
+    _cholesky_psd,
+    _circular_mean,
+    _ukf_scale,
+    _wrap_angles,
+)
 from .augmented_attitude_mekf import _direction_measurement
 from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
@@ -89,6 +94,7 @@ def _predict_sqrt_augmented(
     if dt < 0.0:
         raise ValueError("dt must be nonnegative")
     if dt == 0.0:
+        _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
     n_total = s_mat.shape[0]
     q_pts, w_pts, aug_pts, w_m, w_c = _sigma_points_from_factor_augmented(

@@ -608,22 +608,41 @@ See [Kalman filtering with censored measurements](https://arxiv.org/abs/2002.085
 and the discussion of bounded fields and negative information in
 [LeGrand and Ferrari](https://arxiv.org/abs/2207.11356).
 
-The UKFs compare the two angles as angles on a circle. Behind the sensor
-$\operatorname{atan2}(x,z)$ jumps from $+180^\circ$ to $-180^\circ$ across the
-half plane $x=0$ (and $\operatorname{atan2}(y,z)$ across $y=0$), so a sigma point
-a hair on either side of it has a prediction a full turn apart on the real
-line, although the two are the same point on a circle. The mean of the sigma
-points' angles $a_k$ with weights $w_k$ is therefore the circular mean
-$\bar a = \operatorname{atan2}(\sum_k w_k \sin a_k, \sum_k w_k \cos a_k)$, and the
-deviations and the residual are wrapped to $(-180^\circ, 180^\circ]$ about
-it. $\bar a$ is continuous across the cut and a prior that is symmetric about
-the boresight, with a target on it, predicts $\bar a = 0$, so a correct
-estimate is not moved, whereas the mean of wrapped differences from one sigma
-point would jump with the sign of an offset of $10^{-12}$ rad. The
-deviations of the sigma points that lie exactly opposite $\bar a$ on the circle
-can still change sign across the cut; they scale the gain, not the mean, so
-the correction of a matched reading stays continuous but the covariance after it
-need not be.
+### Fine-sensor angle prediction for broad priors
+
+All five UKFs use the same local circular prediction for each fine Sun
+or Earth angle. Behind the sensor, directions immediately to either side of
+the cut at $180^\circ$ have nearly equal sines and cosines. Averaging
+angles directly can put their mean on the opposite side of the circle.
+
+Let $a_0$ be the predicted angle of the central sigma point, including its
+assumed bias. With $d_k=a_k-a_0$ and the mean weights, compute
+
+$$C=\sum_k w^m_k\cos d_k,\qquad S=\sum_k w^m_k\sin d_k.$$
+
+For a tight cloud the prediction is $a_0+\operatorname{atan2}(S,C)$,
+wrapped to the principal interval. The relative angles preserve identical
+predictions exactly. With negative weights a symmetric cloud can have
+$S=0$ and $C<0$, which would move the prediction by half a turn. There
+is another ambiguity when a pair of rotations takes the target to the
+sensor horizon. At the pole one of the two angle projections can vanish.
+
+The implementation uses a **local approximation** in these cases. If
+$C\le 10^{-12}$ it keeps $a_0$. Otherwise it limits the circular shift
+in radians to $[-b,b]$, with $n$ the dimension of the error state and
+
+$$b=\min\left(1,C,\min_{1\le i\le n}
+\left(|\cos d_i|+|\cos d_{i+n}|\right)\right).$$
+
+The bound shrinks continuously as forward support disappears or as both
+members of a plus/minus pair approach a right angle from the centre.
+This is a numerical safeguard for the predicted angle. It is heuristic
+and can affect a broad, asymmetric prior. The filter still uses the
+measured reading, wraps residuals and sigma deviations about that prediction,
+and keeps the configured transform weights. Deviations at an antipode can
+still change sign, affecting the gain and covariance. Check acquisition
+separately from tracking. The optional underweighting setting changes the
+measurement uncertainty independently.
 
 The update approximates the posterior and does not integrate the visibility
 indicator above. A missing sample can also have causes such as eclipse or

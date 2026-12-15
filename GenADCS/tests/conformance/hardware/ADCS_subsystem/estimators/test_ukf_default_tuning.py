@@ -368,6 +368,21 @@ def test_six_state_kernel_default_is_kappa_zero(adcs_api: Any, filter_name: str)
 
 
 @pytest.mark.parametrize("filter_name", ("augmented_ukf", "augmented_srukf"))
+@pytest.mark.parametrize("kappa", (-12.0, np.nan))
+def test_zero_time_without_readings_still_validates_tuning(
+    adcs_api: Any, filter_name: str, kappa: float
+) -> None:
+    # No sensor correction will generate sigma points. The twelve-state
+    # transform still requires a finite, positive alpha**2 * (12 + kappa).
+    step = _twelve_state_step(adcs_api, filter_name)
+    with pytest.raises(ValueError, match="kappa"):
+        step(
+            PRIOR_Q, PRIOR_RATE, np.zeros(6), np.diag(PRIOR_VARIANCES),
+            0.0, np.full(6, np.nan), kappa=kappa,
+        )
+
+
+@pytest.mark.parametrize("filter_name", ("augmented_ukf", "augmented_srukf"))
 def test_twelve_state_default_has_a_negative_centre_weight_and_matches_numpy(
     adcs_api: Any, filter_name: str
 ) -> None:
