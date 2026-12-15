@@ -31,6 +31,8 @@ just -f build.cpp.just build    # needs a C++17 compiler, Ninja, sccache and Eig
 just -f build.rust.just build   # needs Cargo (rustup) and sccache
 ```
 
+The C++ Python extensions locate the default ephemeris, magnetic coefficients and star catalogue under the imported `GenADCS/kernels/environment` directory. Keep these data files with the package when moving a build. Standalone C++ programs still use the source tree by default. An explicit ephemeris or catalogue path takes precedence.
+
 ## Choosing a backend
 
 Build the simulation with `from GenADCS import ...`, then pass `backend="Python"`, `backend="C"` or `backend="Rust"` to `simulate()`. The C++ and Rust backends must be built first (see above).
