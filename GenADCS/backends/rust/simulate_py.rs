@@ -149,6 +149,7 @@ pub fn simulate(
         ("commanded_wheel_torque", 64u32),
         ("commanded_magnetic_dipole", 128u32),
         ("mode_transitions", 256u32),
+        ("thruster_enabled", 512u32),
     ] {
         if fmt_ref.hasattr(attr)? && fmt_ref.getattr(attr)?.extract::<bool>().unwrap_or(false) {
             ctrl_log_flags |= bit;
@@ -161,6 +162,13 @@ pub fn simulate(
         0
     };
 
+    // The split solver with ignore_thruster_force applies no thruster force.
+    let thruster_force_applied: bool = mode == "coupled"
+        || !(solver_ref.hasattr("ignore_thruster_force")?
+            && solver_ref
+                .getattr("ignore_thruster_force")?
+                .extract::<bool>()
+                .unwrap_or(false));
     let (dt, result): (f64, &PyAny) = if mode == "coupled" {
         let propagator = solver_ref.getattr("propagator")?;
         let prop_name = propagator.get_type().name()?;
@@ -455,6 +463,7 @@ pub fn simulate(
     let record_kwargs = PyDict::new(py);
     record_kwargs.set_item("seed", seed)?;
     record_kwargs.set_item("dt", dt)?;
+    record_kwargs.set_item("thruster_force_applied", thruster_force_applied)?;
     let result = py
         .import("GenADCS.backends.shared.simulationresult.record")?
         .getattr("record_samples")?

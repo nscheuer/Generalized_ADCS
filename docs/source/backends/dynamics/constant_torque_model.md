@@ -23,7 +23,7 @@ and enters Euler's equation $J\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \b
 - **Per step.** Every Runge-Kutta stage of a step sees the same draw. `CoupledDOP853Propagator` stops at every multiple of `dt` when a model has noise, so its draws match the fixed-step solvers. Without noise it steps as before.
 - **Scaling.** The covariance is per plant step, so the attitude effect of the noise depends on `dt`.
 - **Seeding.** $\mathbf{z}_n$ is the Philox draw for `simulate(seed=...)`, tick $n$ and stream `0x60000000 + k`. Here $k$ counts the `BodyFixedForceModel` entries in `dynamics.forces` and then the `ConstantTorqueModel` entries in `dynamics.torques`. The draws do not depend on the sensors, and the three backends draw the same values.
-- **Results.** `ResultsFormat(disturbance_torque=True)` records the sum of these torques, in the body frame. The sample at time $t_n$ reports $\boldsymbol{\tau}_n$, the value held over the following step. It is included in `total_torque`.
+- **Results.** `ResultsFormat(disturbance_torque=True)` records the sum of these torques, in the body frame. The sample at time $t_n$ reports $\boldsymbol{\tau}_n$, the value held over the following step. It is included in `environmental_torque`, and so in `total_torque`.
 - **Solvers.** All coupled and split solvers accept the model. A single `step()` call holds the draw of seed 0, tick 0.
 
 ## API Reference
