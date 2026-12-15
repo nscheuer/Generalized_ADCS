@@ -23,7 +23,7 @@ from GenADCS import (
 )
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import SunGoal
-from GenADCS.backends.shared.simulationresult.satellite_configuration import _to_py_goal
+from GenADCS.backends.shared.viewer.from_results import _extract_mode_names
 
 JD = 2461000.5
 # Geocentric DE421 state [m, m/s] via jplephem 2.24 (0->10 minus 0->3 and
@@ -68,12 +68,14 @@ def _frame(sun, r, axis):
 
 def test_roll_reference_validation_and_metadata(goals_api):
     assert not goals_api.SunGoal().constrain_roll
+    assert goals_api.SunGoal(constrain_roll=True).roll_reference == "along_track"
     with pytest.raises(ValueError, match="roll_reference"):
         goals_api.SunGoal(constrain_roll=True, roll_reference="unknown")
     with pytest.raises(ValueError, match="constrain_roll"):
         goals_api.SunGoal(roll_reference="orbit_normal")
     goal = goals_api.SunGoal(constrain_roll=True, roll_reference="orbit_normal")
-    assert _to_py_goal(goal).roll_reference == "orbit_normal"
+    assert goal.constrain_roll
+    assert goal.roll_reference == "orbit_normal"
 
 
 def test_sun_roll_and_rate(goals_api, runtime):
@@ -136,6 +138,15 @@ def test_low_beta_crossing(backend):
         resultsformat=ResultsFormat(goal_attitude=True, goal_rate=True),
     )
     rows = result.satellites["sat_000"]
+    # Exercise the viewer's metadata path using the actual simulation result.
+    # This also covers conversion of the native mode tables.
+    goals = []
+    names = _extract_mode_names(rows, goals)
+    assert names["adcs"] == ["sun"]
+    assert len(goals) == 1
+    assert goals[0].constrain_roll
+    assert goals[0].roll_reference == "orbit_normal"
+
     normal = _unit(np.cross(r, v))
     for q in rows.goal_attitude:
         np.testing.assert_allclose(_matrix(q)[0], normal, atol=3e-7)
