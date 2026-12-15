@@ -152,8 +152,33 @@ def autodoc_skip_reexports(app, what, name, obj, skip, options):
     return skip
 
 
+def index_generated_classes(app, doctree):
+    """Provide link targets for classes without a dedicated API entry."""
+    from sphinx import addnodes
+    from sphinx.util.nodes import make_id
+
+    if not app.env.docname.startswith("backends/python_reference/"):
+        return
+    domain = app.env.get_domain("py")
+    for desc in doctree.findall(addnodes.desc):
+        if desc.get("domain") != "py" or desc.get("objtype") != "class":
+            continue
+        signature = desc[0]
+        module = signature.get("module") or ""
+        if not module.startswith("GenADCS.backends.python.") or signature["ids"]:
+            continue
+        # The module tabs use :no-index: to avoid duplicating the topic pages.
+        # Sphinx lets a regular entry supersede an alias in either read order.
+        name = f"{module}.{signature['fullname']}"
+        anchor = make_id(app.env, doctree, "", name)
+        signature["ids"].append(anchor)
+        doctree.note_explicit_target(signature)
+        domain.note_object(name, "class", anchor, aliased=True, location=signature)
+
+
 def setup(app):
     # Discover backend modules before Sphinx scans the source tree.
     generator = Path(__file__).resolve().parents[1] / "generate_python_api.py"
     runpy.run_path(str(generator))["main"]()
     app.connect("autodoc-skip-member", autodoc_skip_reexports)
+    app.connect("doctree-read", index_generated_classes)
