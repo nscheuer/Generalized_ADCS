@@ -211,8 +211,13 @@ def test_initial_states_round_trip(api, target, tmp_path) -> None:
         rebuilt = codecs.decode_state(block, other_env, other.backend)
         assert rebuilt.orbit.julian_date == EPOCH_JD
         for name in ("position", "velocity"):
-            assert (np.asarray(getattr(rebuilt.orbit, name), dtype=float).tobytes()
-                    == np.asarray(getattr(state.orbit, name), dtype=float).tobytes()), name
+            ours = np.asarray(getattr(state.orbit, name), dtype=float)
+            theirs = np.asarray(getattr(rebuilt.orbit, name), dtype=float)
+            if target == api.name or block["orbit"]["keplerian_elements"] is None:
+                assert theirs.tobytes() == ours.tobytes(), name
+            else:
+                # The elements are stored as given; each backend converts them with its own arithmetic.
+                np.testing.assert_allclose(theirs, ours, rtol=1e-14, atol=0.0, err_msg=name)
         assert np.asarray(rebuilt.attitude.rates).tobytes() == np.asarray(state.attitude.rates).tobytes()
         assert (np.asarray(rebuilt.internal.wheel_momentum).tobytes()
                 == np.asarray(state.internal.wheel_momentum).tobytes())
