@@ -625,20 +625,17 @@ void process_direction_sensor(
     s_r(0, 0) = std::sqrt(terms.noise);
   }
   if constexpr (M == 2) {
+    Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
     if (fine_sensor_underweighting) {
-      Eigen::Matrix2d extra;
+      Eigen::Matrix2d curvature;
       if (!second_order_noise(sensor, mount_rot, q, dx_pts, w_m,
-                              z_pts.row(0).transpose(), extra)) {
+                              z_pts.row(0).transpose(), curvature)) {
         return;
       }
-      // Lower Cholesky factor of s_r s_r^T + extra.
-      const Eigen::Matrix2d r = s_r * s_r.transpose() + extra;
-      s_r.setZero();
-      s_r(0, 0) = std::sqrt(std::max(r(0, 0), 0.0));
-      if (s_r(0, 0) > 0.0) {
-        s_r(1, 0) = 0.5 * (r(1, 0) + r(0, 1)) / s_r(0, 0);
-      }
-      s_r(1, 1) = std::sqrt(std::max(r(1, 1) - s_r(1, 0) * s_r(1, 0), 0.0));
+      extra += curvature;
+    }
+    if (extra(0, 0) > 0.0 || extra(1, 1) > 0.0) {
+      add_fine_noise(s_r, extra);
     }
   }
   Eigen::Matrix<double, M, M> innovation;

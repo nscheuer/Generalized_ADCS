@@ -432,7 +432,7 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
 
     const int meas_width =
         (kind == 0 || kind == 1 || kind == 2) ? 3 : obs_width;
-    const Eigen::MatrixXd s_r = sensor_noise_sqrt_dyn(sensor, meas_width);
+    Eigen::MatrixXd s_r = sensor_noise_sqrt_dyn(sensor, meas_width);
 
     Eigen::MatrixXd dz_pts(count, meas_width);
     Eigen::VectorXd residual(meas_width);
@@ -517,6 +517,10 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
         }
         for (int c = 0; c < meas_width; ++c) {
           residual[c] = detail::wrap_angle(observed[c] - z_mean[c]);
+        }
+        const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
+        if (extra(0, 0) > 0.0 || extra(1, 1) > 0.0) {
+          add_fine_noise(s_r, extra);
         }
       } else {
         const Eigen::VectorXd z_mean = (w_m.transpose() * z_pts).transpose();

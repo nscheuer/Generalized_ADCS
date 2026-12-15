@@ -20,15 +20,13 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     so3_left_jacobian,
 )
 
-from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
+from .attitude_sequential_srukf import _cholupdate, _noise_sqrt_plus, _sensor_noise_sqrt
 from .attitude_sequential_ukf import (
     _cholesky_psd,
-    _circular_mean,
+    _fine_deviations,
     _ukf_scale,
-    _wrap_angles,
 )
 from .augmented_attitude_mekf import _direction_measurement
-from .innovation import sqrt_factor_singular
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _build_process_noise_augmented,
@@ -38,6 +36,7 @@ from .augmented_attitude_ukf import (
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
+from .innovation import sqrt_factor_singular
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -374,9 +373,9 @@ def step_augmented_srukf(
                 )
                 continue
             if kind == 4 or kind == 5:
-                z_mean = _circular_mean(z_pts, w_m)
-                dz_pts = _wrap_angles(z_pts - z_mean)
-                residual = _wrap_angles(observed - z_mean)
+                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
+                    s_r = _noise_sqrt_plus(s_r, extra)
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean

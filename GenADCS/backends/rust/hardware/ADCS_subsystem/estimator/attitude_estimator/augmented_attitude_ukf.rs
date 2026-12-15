@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{circular_mean, sensor_noise_matrix, wrap_angle};
+use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
 use super::augmented_attitude_mekf::{
     conjugate, dcm, direction_measurement_with_bias_ungated, dot3, identity_dyn, matmul_dyn,
     matmul_nt_dyn, mul, normalize, quaternion_to_rotation_vector, rk4_propagate_state,
@@ -721,7 +721,7 @@ pub(crate) fn compute_measurement_sigma_points(
     pts: &AugmentedSigmaPoints,
     sensor_config: &SensorConfig,
     sensor_bias_map: &[[isize; 2]],
-) -> Option<(Vec<f64>, Vec<f64>)> {
+) -> Option<(Vec<f64>, Vec<f64>, [f64; 2])> {
     let count = pts.q_pts.len();
     if kind == 0 {
         let mount_q = normalize(mul(
@@ -775,7 +775,7 @@ pub(crate) fn compute_measurement_sigma_points(
             observed[1] - z_mean[1],
             observed[2] - z_mean[2],
         ];
-        Some((dz, res))
+        Some((dz, res, [0.0; 2]))
     } else if kind == 2 {
         let mount_q = normalize(mul(
             sensor_config.misalignment[i],
@@ -796,7 +796,7 @@ pub(crate) fn compute_measurement_sigma_points(
         }
         let q_obs = normalize([observed[0], observed[1], observed[2], observed[3]]);
         let r_vec = quaternion_to_rotation_vector(mul(q_obs, z_mean_conj));
-        Some((dz, vec![r_vec[0], r_vec[1], r_vec[2]]))
+        Some((dz, vec![r_vec[0], r_vec[1], r_vec[2]], [0.0; 2]))
     } else {
         let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
         let use_override = b_off >= 0;
@@ -826,22 +826,22 @@ pub(crate) fn compute_measurement_sigma_points(
             }
         }
         if kind == 4 || kind == 5 {
-            let mut z_mean = vec![0.0; meas_width];
-            for a in 0..meas_width {
-                let angles: Vec<f64> = (0..count).map(|k| z_pts[k * meas_width + a]).collect();
-                z_mean[a] = circular_mean(&angles, &pts.w_m);
-            }
             let mut dz = vec![0.0; count * meas_width];
-            for k in 0..count {
-                for a in 0..meas_width {
-                    dz[k * meas_width + a] = wrap_angle(z_pts[k * meas_width + a] - z_mean[a]);
-                }
-            }
             let mut res = vec![0.0; meas_width];
+            let mut extra = [0.0; 2];
+            let mut angles = vec![0.0; count];
             for a in 0..meas_width {
-                res[a] = wrap_angle(observed[a] - z_mean[a]);
+                for k in 0..count {
+                    angles[k] = z_pts[k * meas_width + a];
+                }
+                let (mean, variance) = fine_deviations(&mut angles, &pts.w_m);
+                for k in 0..count {
+                    dz[k * meas_width + a] = angles[k];
+                }
+                res[a] = wrap_angle(observed[a] - mean);
+                extra[a] = variance;
             }
-            Some((dz, res))
+            Some((dz, res, extra))
         } else {
             let mut z_mean = vec![0.0; meas_width];
             for k in 0..count {
@@ -859,7 +859,7 @@ pub(crate) fn compute_measurement_sigma_points(
             for a in 0..meas_width {
                 res[a] = observed[a] - z_mean[a];
             }
-            Some((dz, res))
+            Some((dz, res, [0.0; 2]))
         }
     }
 }
@@ -953,7 +953,7 @@ pub fn step_augmented_ukf(
             }
         }
 
-        let Some((dz_pts, residual)) = compute_measurement_sigma_points(
+        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -967,6 +967,11 @@ pub fn step_augmented_ukf(
             );
             continue;
         };
+
+        if meas_width == 2 {
+            r_cov[0] += extra[0];
+            r_cov[3] += extra[1];
+        }
 
         if let Ok((qn, wn, an, pn)) = correct_unscented_augmented(
             q,

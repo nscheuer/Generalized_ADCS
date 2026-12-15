@@ -416,6 +416,36 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
+def _fine_deviations(
+    z_pts: np.ndarray, w_m: np.ndarray, observed: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Average the two possible deviations near the antipode of the prediction.
+
+    Their squared lengths differ by 4*pi*gap. Blend only when that difference
+    is below the off-centre second moment. Off-centre weights are positive
+    and identical for the mean and covariance. The central point stays within
+    a radian of the mean by construction. See the estimator guide.
+    """
+    mean = _circular_mean(z_pts, w_m)
+    dz = _wrap_angles(z_pts - mean)
+    extra = np.zeros((2, 2))
+    for a in range(2):
+        spread = 0.0
+        for k in range(1, len(w_m)):
+            spread += w_m[k] * dz[k, a] ** 2
+        width = min(0.5 * np.pi, spread / (4.0 * np.pi))
+        for k in range(1, len(w_m)):
+            angle = dz[k, a]
+            gap = np.pi - abs(angle)
+            if gap < width:
+                x = gap / width
+                sign_mean = 0.5 * x * (3.0 - x * x)
+                dz[k, a] = np.copysign(np.pi * sign_mean - gap, angle)
+                extra[a, a] += w_m[k] * np.pi**2 * (1.0 - sign_mean**2)
+    return dz, _wrap_angles(observed - mean), extra
+
+
+@njit(cache=True, nogil=True)
 def _second_order_noise(
     q: np.ndarray,
     i: int,
@@ -667,9 +697,8 @@ def step(
             if not all_finite:
                 continue
             if kind == 4 or kind == 5:
-                z_mean = _circular_mean(z_pts, w_m)
-                dz_pts = _wrap_angles(z_pts - z_mean)
-                residual = _wrap_angles(observed - z_mean)
+                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                r += extra
                 if fine_sensor_underweighting:
                     extra = _second_order_noise(
                         q, i, sensor_config, references, dx_pts, w_m, z_pts[0]

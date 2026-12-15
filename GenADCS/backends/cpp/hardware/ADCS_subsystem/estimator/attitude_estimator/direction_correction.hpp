@@ -122,6 +122,50 @@ inline double circular_mean(int count, Angle angle, Weight weight,
   }
   return value;
 }
+
+// An off-centre sigma point near the opposite bearing can represent either
+// side of the angle cut. Smooth its signed deviation there, retaining the
+// variance of the two possible branches as independent measurement noise.
+// Only the centre can have a negative weight, so leave it untouched.
+template <typename Deviations, typename Weights>
+inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz,
+                                              const Weights &w_m) {
+  constexpr double pi = 3.14159265358979323846;
+  Eigen::Matrix2d extra = Eigen::Matrix2d::Zero();
+  for (int j = 0; j < 2; ++j) {
+    double spread = 0.0;
+    for (Eigen::Index k = 1; k < dz.rows(); ++k) {
+      const double angle = dz(k, j);
+      spread += w_m[k] * (angle * angle);
+    }
+    const double width = std::min(0.5 * pi, spread / (4.0 * pi));
+    for (Eigen::Index k = 1; k < dz.rows(); ++k) {
+      const double angle = dz(k, j);
+      const double gap = pi - std::abs(angle);
+      if (gap < width) {
+        const double x = gap / width;
+        const double sign_mean = 0.5 * x * (3.0 - x * x);
+        dz(k, j) = std::copysign(pi * sign_mean - gap, angle);
+        extra(j, j) += w_m[k] * (pi * pi) * (1.0 - sign_mean * sign_mean);
+      }
+    }
+  }
+  return extra;
+}
+
+// Lower Cholesky factor of s_r s_r^T + extra for a two-angle measurement.
+template <typename Factor>
+inline void add_fine_noise(Factor &s_r, const Eigen::Matrix2d &extra) {
+  const Eigen::Matrix2d factor = s_r;
+  const Eigen::Matrix2d r = factor * factor.transpose() + extra;
+  s_r.setZero();
+  s_r(0, 0) = std::sqrt(std::max(r(0, 0), 0.0));
+  if (s_r(0, 0) > 0.0) {
+    s_r(1, 0) = 0.5 * (r(1, 0) + r(0, 1)) / s_r(0, 0);
+  }
+  s_r(1, 1) = std::sqrt(std::max(r(1, 1) - s_r(1, 0) * s_r(1, 0), 0.0));
+}
+
 // With clipped = false the coarse Sun sensor prediction is left before the
 // cosine cut-off and the output clip (negative with the Sun behind the sensor).
 // With fov_gate = false the two angles of a fine Sun or Earth sensor are

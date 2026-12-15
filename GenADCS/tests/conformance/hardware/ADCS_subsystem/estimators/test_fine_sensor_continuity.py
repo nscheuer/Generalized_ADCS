@@ -7,7 +7,9 @@ turn the target behind the sensor, where the two angles ``atan2(x, z)`` and
 ``atan2(y, z)`` jump by 360 degrees across the plane x = 0 (or y = 0). The
 filters take a circular mean in a local chart about the central prediction.
 At a cancellation or a sensor pole they limit its shift towards the centre.
-They wrap the deviations and the residual about the resulting prediction.
+They keep the measured residual wrapped about the prediction. At an
+antipodal sigma angle they average the two branches of its deviation
+and retain their second moment.
 
 Expected values come from closed forms written out here, never from a
 GenADCS filter:
@@ -223,6 +225,66 @@ def test_matched_reference_and_reading_do_not_jump_with_the_sign_of_the_offset(
     bound = 300.0 * abs(offset) * np.hypot(*axes)
     assert _rotation_angle(np.asarray(q)) < bound
     np.testing.assert_allclose(w, 0.0, atol=bound)
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
+@pytest.mark.parametrize("axis", (0, 1))
+def test_off_axis_posterior_is_continuous_across_the_rear_cut(
+    adcs_api: Any, filter_name: str, axis: int
+) -> None:
+    """One channel stays at atan(0.45) while the other crosses zero.
+
+    The direction and the two readings vary smoothly. Compare rotations
+    directly, because reflected errors can have exactly equal magnitudes.
+    The rate correlation also probes the state/measurement cross-covariance.
+    """
+    prior = np.diag([1.0] * 3 + [1e-4] * 3)
+    prior[axis, 3 + axis] = prior[3 + axis, axis] = 0.002
+
+    def posterior(offset: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        direction = _unit(0.45, offset) if axis == 0 else _unit(offset, 0.45)
+        step = _step(adcs_api, filter_name, direction, NOISE_VARIANCE, (0.0, 0.0))
+        q, w, p = step(IDENTITY.copy(), np.zeros(3), prior.copy(), 0.0, _reading(direction))
+        q = np.asarray(q)
+        return (q if q[0] >= 0.0 else -q), np.asarray(w), np.asarray(p)
+
+    centre = posterior(0.0)
+    for epsilon in (1e-9, 1e-12):
+        left, right = posterior(-epsilon), posterior(epsilon)
+        for a, b in ((left, right), (left, centre), (centre, right)):
+            # At small angles the quaternion chord length is half the rotation.
+            assert 2.0 * np.linalg.norm(a[0] - b[0]) < 10 * epsilon
+            np.testing.assert_allclose(a[1], b[1], rtol=0, atol=epsilon)
+            np.testing.assert_allclose(a[2], b[2], rtol=0, atol=50 * epsilon)
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
+def test_ambiguous_sigma_angle_keeps_its_variance(adcs_api: Any, filter_name: str) -> None:
+    """Closed-form gain for a displaced y reading and a correlated x rate.
+
+    At (0.45, 0, 1), x rotations give y angles -/+a, z rotations give
+    +/-atan(0.45 sin a) and each rear-facing y rotation gives +/-pi with
+    equal probability. The latter contribute variance but no signed cross
+    moment. The two angle channels are uncorrelated by reflection symmetry.
+    Each off-centre point has weight 1/(2 a^2). The x rate couples only
+    to the x rotation. Its covariance is unaffected by the attitude reset.
+    """
+    direction = _unit(0.45, 0.0)
+    step = _step(adcs_api, filter_name, direction, NOISE_VARIANCE, (0.0, 0.0))
+    prior = np.diag([1.0] * 3 + [1e-4] * 3)
+    cross = 0.002
+    prior[0, 3] = prior[3, 0] = cross
+    angle = np.sqrt(3.0 if filter_name.startswith("augmented") else 6.0)
+    rear = sum(np.cos(angle) + sign * 0.45 * np.sin(angle) < 0 for sign in (-1, 1))
+    variance = 1.0 + (np.arctan(0.45 * np.sin(angle)) / angle) ** 2
+    variance += rear * np.pi**2 / (2.0 * angle**2) + NOISE_VARIANCE
+    observed = _reading(direction) + np.array([0.0, 0.01])
+    _, w, p = step(IDENTITY.copy(), np.zeros(3), prior.copy(), 0.0, observed)
+    np.testing.assert_allclose(w[0], -cross * 0.01 / variance, rtol=1e-9, atol=1e-15)
+    np.testing.assert_allclose(
+        np.asarray(p)[3, 3], prior[3, 3] - cross**2 / variance, rtol=1e-9, atol=1e-15
+    )
+    assert np.linalg.eigvalsh(p).min() > 0.0
 
 
 @pytest.mark.parametrize("filter_name", FILTERS)

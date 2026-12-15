@@ -23,14 +23,13 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 from ...sensors.kernels import fine_direction_measurement
 from .attitude_sequential_ukf import (
     _chart_limited_alpha,
-    _identical_attitudes,
-    _sigma_attitudes,
     _cholesky_psd,
-    _circular_mean,
+    _fine_deviations,
+    _identical_attitudes,
     _sensor_noise_matrix,
+    _sigma_attitudes,
     _ukf_scale,
     _ukf_weights,
-    _wrap_angles,
 )
 from .augmented_attitude_mekf import (
     _direction_measurement,
@@ -761,9 +760,8 @@ def step_augmented_ukf(
                 )
                 continue
             if kind == 4 or kind == 5:
-                z_mean = _circular_mean(z_pts, w_m)
-                dz_pts = _wrap_angles(z_pts - z_mean)
-                residual = _wrap_angles(observed - z_mean)
+                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                r += extra
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean

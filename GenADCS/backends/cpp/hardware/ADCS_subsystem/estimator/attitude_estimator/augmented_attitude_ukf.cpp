@@ -298,7 +298,7 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
 
     const int meas_width =
         (kind == 0 || kind == 1 || kind == 2) ? 3 : obs_width;
-    const Eigen::MatrixXd r = detail::sensor_noise_matrix_dyn(sensor, meas_width);
+    Eigen::MatrixXd r = detail::sensor_noise_matrix_dyn(sensor, meas_width);
 
     Eigen::MatrixXd dz_pts(count, meas_width);
     Eigen::VectorXd residual(meas_width);
@@ -384,6 +384,7 @@ AugmentedState AugmentedAttitudeUKF::step_augmented_ukf(
         for (int c = 0; c < meas_width; ++c) {
           residual[c] = detail::wrap_angle(observed[c] - z_mean[c]);
         }
+        r += smooth_fine_deviations(dz_pts, w_m);
       } else {
         const Eigen::VectorXd z_mean = (w_m.transpose() * z_pts).transpose();
         dz_pts = z_pts.rowwise() - z_mean.transpose();

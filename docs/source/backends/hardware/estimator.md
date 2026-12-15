@@ -38,10 +38,10 @@ form enlarged the covariance after a large correction and so hid part of
 this. The exact reset removes that inflation. `fine_sensor_underweighting=True` reduces the
 gain of those updates.
 
-The regression tests include 20 runs from a 1 rad prior with
+The Python sequential UKF regression test covers 20 runs from a 1 rad prior with
 gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. By
 default 17 runs are below 1° within 5 ticks and the others after 57, 88 and
-254 ticks. With underweighting it is 17 within 6 ticks, then 16, 49 and 214.
+254 ticks. With underweighting it is 17 within 6 ticks, then 16, 46 and 214.
 In a separate run that starts 160° off (seed 58), the sequential UKF and
 SRUKF first get below 1° at tick 105 by default and tick 4 with
 underweighting. At tick 30 the default attitude error is 39.7° and the
@@ -637,12 +637,42 @@ $$b=\min\left(1,C,\min_{1\le i\le n}
 The bound shrinks continuously as forward support disappears or as both
 members of a plus/minus pair approach a right angle from the centre.
 This is a numerical safeguard for the predicted angle. It is heuristic
-and can affect a broad, asymmetric prior. The filter still uses the
-measured reading, wraps residuals and sigma deviations about that prediction,
-and keeps the configured transform weights. Deviations at an antipode can
-still change sign, affecting the gain and covariance. Check acquisition
-separately from tracking. The optional underweighting setting changes the
-measurement uncertainty independently.
+and can affect a broad, asymmetric prior. The innovation remains the
+wrapped difference between the actual reading and the prediction.
+
+A circular prediction alone still leaves a sign ambiguity in the gain.
+A sigma point directly opposite the predicted angle $\hat a$ can have a
+deviation of either $+\pi$ or $-\pi$. Picking one makes the cross-covariance
+jump when a target passes behind the sensor. Dropping the point would
+discard its uncertainty.
+
+For each angle separately, let $u_k=\operatorname{wrap}(a_k-\hat a)$ and
+$g_k=\pi-|u_k|$. The two nearest representations of the deviation have
+lengths $\pi-g_k$ and $\pi+g_k$. Their squared lengths differ by $4\pi g_k$.
+The filters treat them as ambiguous when that difference is smaller than
+the second moment of the off-centre points, while keeping deviations
+within $\pm\pi/2$ unchanged. Specifically, the blending width in radians is
+
+$$B=\min\left(\frac{\pi}{2},
+\frac{1}{4\pi}\sum_{k=1}^{2n} w_k^m u_k^2\right).$$
+
+The off-centre weights are positive and equal for the mean and covariance.
+The central point stays within one radian of the prediction. For $g_k\ge B$
+the filter uses $u_k$ unchanged. For $g_k<B$, set $x=g_k/B$ and
+$m=x(3-x^2)/2$. Give the shorter and longer representations weights
+$(1+m)/2$ and $(1-m)/2$. Use their mean
+$\operatorname{sign}(u_k)(\pi m-g_k)$ for the cross-covariance and the
+innovation covariance. Add the remaining variance $w_k^c\pi^2(1-m^2)$ to
+that angle's innovation variance. At the antipode the signed contribution
+vanishes and the full variance remains. At the other end the interpolation
+matches the ordinary deviation and its first derivative.
+
+This is a local approximation that treats the two sign choices independently.
+The optional underweighting adds its own covariance term. Check acquisition
+separately from tracking. An angle at a projection pole, with both arguments
+of its $\operatorname{atan2}$ zero, is undefined. A broad prior can put a
+sigma point there even for a valid reading. The interpolation does not
+guarantee continuity at such a pole.
 
 The update approximates the posterior and does not integrate the visibility
 indicator above. A missing sample can also have causes such as eclipse or
