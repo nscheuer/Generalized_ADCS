@@ -7,16 +7,17 @@ log and a live stream carry the same set.
 
 .. code-block:: python
 
-   from GenADCS.backends.shared.viewer import timeline as tl
-   GenADCS.backends.shared.viewer.results_to_vizlog(results, "run.vizlog",
-       bookmarks=[tl.Bookmark(t_s=840.0, label="detumble done"),
-                  tl.Bookmark(utc="2026-03-14T12:41:07Z", label="first contact")],
+   from GenADCS.backends.shared.viewer import results_to_vizlog, timeline as tl
+   results_to_vizlog(results, "run.vizlog",
+       bookmarks=[tl.Bookmark(t_s=0.0, label="start"),
+                  tl.Bookmark(t_s=60.0, label="one minute")],
        sites=[tl.GroundSite("Boston", 42.36, -71.06, min_elev_deg=10.0)])
 
-:func:`~ADCS.simulate` adds a site for every
-:class:`~ADCS.CONOPS.goals.vector_goals.coordinate_goal.Coordinate_Goal` it
-was given. :func:`ground_passes` computes the passes in Python (the viewer
-computes the same spans itself, so they also work live).
+Use a log at least one minute long for this example. The exporter takes
+elapsed seconds. UTC bookmarks require a ``utc_to_t_s`` converter in
+``validate_timeline``. Pass sites explicitly or use ``sites_from_goals``.
+For the first satellite in an exported log, compute pass spans with
+``ground_passes(log, site, run_id=log.run_ids[0])``.
 
 A pass is the time the spacecraft spends above the site's ``min_elev_deg``
 (geodetic elevation, WGS84, no refraction or terrain).
