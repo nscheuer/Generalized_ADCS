@@ -16,7 +16,9 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
 from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve
@@ -343,8 +345,11 @@ def _correct_unscented(
     )
     w_next = w + delta[3:]
     p_raw = p - gain @ p_zz @ gain.T
+    # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+    # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+    # to first order in (e - delta), for any size of delta.
     reset = np.eye(6)
-    reset[:3, :3] += 0.5 * skew(delta[:3])
+    reset[:3, :3] = so3_left_jacobian(delta[:3])
     p_next = reset @ p_raw @ reset.T
     return q_next, w_next, 0.5 * (p_next + p_next.T), gain, p_zz, delta
 
@@ -572,7 +577,7 @@ def step(
                     p_xz = (dx_pts.T * w_c) @ dz_pts
                     delta = p_xz * shift
                     reset = np.eye(6)
-                    reset[:3, :3] += 0.5 * skew(delta[:3])
+                    reset[:3, :3] = so3_left_jacobian(delta[:3])
                     p = reset @ (p + spread * np.outer(p_xz, p_xz)) @ reset.T
                     p = 0.5 * (p + p.T)
                     q = normalize_quaternion(

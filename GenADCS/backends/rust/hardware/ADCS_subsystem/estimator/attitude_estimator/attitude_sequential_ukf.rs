@@ -3,6 +3,7 @@
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
+use super::augmented_attitude_mekf::so3_left_jacobian;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
     coarse_sun_censoring, direction_prediction_ungated, innovation_nis, innovation_solve,
@@ -611,10 +612,10 @@ pub(crate) fn correct_unscented(
     }
 
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let p_next = sym6(matmul6(matmul6(reset, p_raw), transpose6(reset)));
@@ -740,10 +741,10 @@ fn correct_non_detection(
     }
     let delta = p_xz.map(|x| x * terms.shift);
     let mut reset = identity6();
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i][j] += 0.5 * sk[i][j];
+            reset[i][j] = jl[i][j];
         }
     }
     let mut p_raw = p;
@@ -1301,10 +1302,6 @@ pub(crate) fn dcm(q: [f64; 4]) -> Mat3 {
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn skew(v: [f64; 3]) -> Mat3 {
-    [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]]
 }
 
 pub(crate) fn mul3v(a: Mat3, v: [f64; 3]) -> [f64; 3] {

@@ -18,7 +18,51 @@ The position and velocity used by the reference models (magnetic field, Sun and 
 
 ## Unscented filters
 
-`AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and the augmented UKFs use the same left-multiplicative rotation-vector error and the same reset $\boldsymbol{\Gamma}$ as the MEKF. For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf{x}} \pm \gamma\,\mathbf{S}_i$ from the Cholesky factor $\mathbf{S}$ of $\mathbf{P}$, with
+`AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and the augmented UKFs use the same left-multiplicative rotation-vector error as the MEKF. They use the exact derivative of the reset map for corrections of any size. The attitude block is transported with the left Jacobian of SO(3),
+
+$$\boldsymbol{\Gamma} = \mathbf{J}_l(\delta\boldsymbol{\theta}) = \mathbf{I} + \frac{1 - \cos\theta}{\theta^2}[\delta\boldsymbol{\theta}\times] + \frac{\theta - \sin\theta}{\theta^3}[\delta\boldsymbol{\theta}\times]^2, \quad \theta = \lVert\delta\boldsymbol{\theta}\rVert,$$
+
+because with $\mathbf{q} = \operatorname{Exp}(\mathbf{e}) \otimes \hat{\mathbf{q}}$ and the estimate moved by $\operatorname{Exp}(\delta\boldsymbol{\theta})$, the error about the new estimate is $\mathbf{J}_l(\delta\boldsymbol{\theta})(\mathbf{e} - \delta\boldsymbol{\theta})$ to first order in $\mathbf{e} - \delta\boldsymbol{\theta}$. The MEKF's $\mathbf{I} + \frac{1}{2}[\delta\boldsymbol{\theta}\times]$ is the first-order form of this; on an isotropic covariance it scales the variance across the update by $1 + \theta^2/4$, where the exact factor is $\sin^2(\theta/2) / (\theta/2)^2$ (1.06 against 0.98 at 0.5 rad, 1.36 against 0.89 at 1.2 rad).
+
+The Jacobian is exact as a derivative at the applied correction. Transporting
+a covariance with it is still a local approximation for a distribution of
+finite width. For a joint state use $G=\operatorname{diag}(J_l,I)$ and
+$P^+=G P_{\rm raw} G^T$ so that correlations with rate and biases move too.
+The reset leaves the current estimate unchanged. Later measurements, including
+a second fine sensor at the same tick, use the transported covariance and
+can produce different estimates.
+
+:::{warning}
+**Check acquisition separately from tracking.** With a broad initial
+covariance a fine-sensor update can turn the estimate by 90° or more. The
+sigma points do not describe the two angles over that range, and the
+covariance after such an update is too small before any reset is applied.
+The reset changes coordinates only after the correction. The first-order
+form enlarged the covariance after a large correction and so hid part of
+this. The exact reset removes that inflation. `fine_sensor_underweighting=True` reduces the
+gain of those updates.
+
+The regression tests include 20 runs from a 1 rad prior with
+gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. By
+default 17 runs are below 1° within 5 ticks and the others after 57, 88 and
+254 ticks. With underweighting it is 17 within 6 ticks, then 16, 49 and 214.
+In a separate run that starts 160° off (seed 58), the sequential UKF and
+SRUKF first get below 1° at tick 105 by default and tick 4 with
+underweighting. At tick 30 the default attitude error is 39.7° and the
+six-state normalized estimation error squared (NEES) is about 6.2 million.
+With underweighting those values are 0.096° and 12.2. The default error
+falls to 0.13° by tick 150. These measurements apply to this sensor
+geometry, noise sequence and initial covariance.
+
+Direct initialization from a quaternion and covariance remains supported.
+With two reliable, well-separated directions, consider QUEST or TRIAD for
+the initial attitude. Start the recursive filter on fresh readings to avoid
+counting the same observations twice. With one direction, retain uncertainty
+about rotation around it. Check recovery and reported uncertainty with the
+initial errors and sensor geometry you expect in operation.
+:::
+
+For an $n$-dimensional error state they draw $2n + 1$ sigma points $\hat{\mathbf{x}} \pm \gamma\,\mathbf{S}_i$ from the Cholesky factor $\mathbf{S}$ of $\mathbf{P}$, with
 
 $$\lambda = \alpha^2 (n + \kappa) - n, \quad \gamma = \sqrt{n + \lambda}, \quad w^m_0 = \frac{\lambda}{n + \lambda}, \quad w^c_0 = w^m_0 + 1 - \alpha^2 + \beta, \quad w^m_i = w^c_i = \frac{1}{2(n + \lambda)}.$$
 

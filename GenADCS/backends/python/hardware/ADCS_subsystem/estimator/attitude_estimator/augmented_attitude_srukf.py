@@ -16,7 +16,9 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
     rotation_vector_to_quaternion,
 )
-from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    so3_left_jacobian,
+)
 
 from .attitude_sequential_srukf import _cholupdate, _sensor_noise_sqrt
 from .attitude_sequential_ukf import _cholesky_psd, _circular_mean, _wrap_angles
@@ -205,8 +207,11 @@ def _correct_srukf_augmented(
     for j in range(m):
         s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
 
+    # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
+    # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
+    # to first order in (e - delta), for any size of delta.
     reset = np.eye(n_total)
-    reset[:3, :3] += 0.5 * skew(delta[:3])
+    reset[:3, :3] = so3_left_jacobian(delta[:3])
     _, r_post = np.linalg.qr((reset @ s_raw).T)
     s_next = r_post.T
     for i in range(n_total):
