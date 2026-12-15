@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/nscheuer/Generalized_ADCS/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/nscheuer/Generalized_ADCS/ci.yml?branch=main&style=flat-square&label=tests&color=0066cc" alt="Tests on the Python, C++ and Rust backends"></a>
-  <a href="https://github.com/nscheuer/Generalized_ADCS/actions/workflows/coverage.yml"><img src="https://raw.githubusercontent.com/nscheuer/Generalized_ADCS/badges/coverage.svg" alt="Test coverage of the Python code"></a>
+  <a href="https://github.com/nscheuer/Generalized_ADCS/actions/workflows/coverage.yml"><img src="https://raw.githubusercontent.com/nscheuer/Generalized_ADCS/badges/coverage.svg" alt="Python coverage excluding Numba kernels and native wrappers" title="Coverage from the Python backend tests excludes Numba kernels and native wrappers"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0066cc?style=flat-square" alt="MIT license"></a>
 </p>
 
@@ -77,7 +77,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     </td>
     <td width="50%" valign="top">
       <b>Model sensors and actuators</b><br>
-      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; noise for each sensor and bias models for every sensor but the star tracker.<br>
+      Gyroscopes, magnetometers, accelerometers, star trackers, coarse and fine Sun sensors, Earth sensors and GNSS; reaction wheels and magnetorquers; zero-mean Gaussian noise set by a covariance matrix on each sensor, and bias models on every sensor but the star tracker.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/index.html">Hardware API</a> · <a href="GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py">Example</a>
     </td>
   </tr>
@@ -97,7 +97,8 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
     <td valign="top">
       <b>Estimate attitude</b><br>
       EKF, MEKF, sequential UKF, sequential square-root UKF and batched UKF, with augmented variants that also estimate sensor bias, residual dipole, external torque or inertia.<br>
-      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py">Example</a>
+      Bring a regular Python estimator with <code>CustomEstimator.from_python(fn, ...)</code> or compile your update with <code>CustomEstimator(fn, ...)</code>.<br>
+      <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/estimator.html">Estimator API</a> · <a href="docs/source/backends/hardware/custom_estimator.md">Custom estimator guide</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/estimator/example_custom_estimator.py">Gyro example</a>
     </td>
     <td valign="top">
       <b>Run a mission</b><br>
@@ -116,7 +117,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
       Use <code>CustomController.from_python(fn)</code> to call regular Python on active ADCS ticks while the simulator and built-in controllers stay compiled. Use <code>CustomController(fn)</code> to compile the law too.<br>
       <a href="docs/source/backends/hardware/controllers/custom.md">Quick start and timings</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py">Rate damping example</a><br>
       <b>Add your own models</b><br>
-      Subclass the controller, goal, sensor or estimator base classes to try your own methods. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
+      Contribute a model by adding it to the Python backend and, to run it on C++ and Rust, to each native backend. <code>simulate()</code> runs only the built-in classes: the Python backend rejects a goal, sensor or estimator of your own with a <code>TypeError</code>, and a controller of your own goes through <code>CustomController</code>. Conformance and differential tests compare the C++ and Rust backends with Python for the models and cases they cover.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/contributing/index.html">Contributing</a> · <a href="GenADCS/tests">Tests</a>
     </td>
   </tr>
@@ -130,6 +131,7 @@ Every tool runs the same scenario on the same machine. The scenario, method and 
 | **Sensors** | gyroscope, magnetometer, accelerometer, star tracker, coarse and fine sun sensors, fine Earth sensor, GNSS | ✅ |
 | **Actuators** | reaction wheels, magnetorquers | ✅ |
 | **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF | ✅ |
+| **Custom estimators** | User-defined Numba updates and ordinary Python callbacks | Python backend only |
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
 | **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian orbit | ✅ |

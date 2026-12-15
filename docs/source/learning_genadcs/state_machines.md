@@ -226,9 +226,14 @@ The C++ and Rust backends print the same mode changes.
   switches first, then the OBC mode's, then the telecommand's.
 - **Priorities** order transitions within one trigger type only. `After`,
   `Completion` and `auto_target` count as one type.
-- **Device keys** in `sensors={...}` and `actuators={...}` can be a class name
-  (`"Magnetometer"`), a group (`"reaction_wheels"`, `"thrusters"`, `"*"`), a
-  device's `name`, or the device object itself.
+- **Device keys** in `sensors={...}` and `actuators={...}` should be strings on
+  every backend: a class name (`"Magnetometer"`), a group (`"sensors"`,
+  `"reaction_wheels"`, `"thrusters"`, `"*"`) or a device's `name`. The Python
+  backend also accepts a device class, an integer index for sensors, a
+  `("reaction_wheel", i)`, `("magnetorquer", i)` or `("thruster", i)` tuple for
+  actuators, and a sensor object. An actuator object cannot be a key, because
+  reaction wheels, magnetorquers and thrusters are not hashable. The C++ and
+  Rust backends take string keys only.
 
 The full example with imaging, star-tracker switching and FDIR is
 `GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py`.

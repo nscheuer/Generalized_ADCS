@@ -110,3 +110,19 @@ def test_invalid_inputs_rejected(adcs_api: Any) -> None:
     h[:, :3] = np.eye(3)
     with pytest.raises((ValueError, np.linalg.LinAlgError)):
         mod.correct(IDENTITY, np.zeros(3), np.zeros((6, 6)), np.zeros(3), h, np.zeros((3, 3)))
+
+
+def test_non_finite_covariance_is_refused_not_propagated(adcs_api: Any) -> None:
+    """A correction from a NaN covariance raises, so the caller keeps its estimate.
+
+    The simulation loops skip a measurement whose correction raises. If a
+    backend instead returned NaN, the estimate, the wheel command and the
+    state would all become NaN.
+    """
+    mod = _estimator_module(adcs_api)
+    p = np.eye(6) * 1e-6
+    p[0, 0] = np.nan
+    with pytest.raises((ValueError, np.linalg.LinAlgError)):
+        mod.correct_gyro(
+            IDENTITY, np.zeros(3), p, np.array([0.0, 0.0, 0.1]), np.eye(3), np.eye(3) * 1e-6
+        )

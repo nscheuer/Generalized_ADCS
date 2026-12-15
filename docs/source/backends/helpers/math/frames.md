@@ -2,6 +2,10 @@
 
 Direction cosine matrices, vector/covariance transformations, and celestial/terrestrial/orbital frame conversions (`GCRF`, `ECEF`, `TEME`, `LVLH`, `Body`, and WGS-84 geodetic).
 
+## LVLH axes
+
+`gcrf_to_lvlh_matrix(position, velocity)` returns the rotation from GCRF to the local-vertical local-horizontal frame whose axes are $\hat{\mathbf{x}} = \mathbf{r}/\|\mathbf{r}\|$ (radial, outward), $\hat{\mathbf{z}} = (\mathbf{r}\times\mathbf{v})/\|\mathbf{r}\times\mathbf{v}\|$ (orbit normal) and $\hat{\mathbf{y}} = \hat{\mathbf{z}}\times\hat{\mathbf{x}}$ (along-track, in the orbital plane). This is the radial, along-track, cross-track triad. Other sources use the name LVLH for a frame with $z$ toward the Earth; check which one an external tool means before you compare angles.
+
 ## Mathematical Model
 
 Given a direction cosine matrix $R_{B\leftarrow A} \in SO(3)$ mapping vectors from frame $A$ to frame $B$, vectors and $3\times 3$ covariance matrices transform as:
@@ -15,6 +19,14 @@ The GCRF-to-ECEF transformation follows the IAU-76/FK5 reduction:
 $$
 R_{\text{ECEF}\leftarrow\text{GCRF}} = W(x_p, y_p)\,R_z(\text{GAST})\,N(\text{JD}_{\text{TT}})\,P(\text{JD}_{\text{TT}}).
 $$
+
+## Comparing LVLH vectors with the viewer
+
+For a vector transformed by `gcrf_to_lvlh_matrix`, label the components
+radial outward (R), transverse along track (S) and orbit normal (W).
+The [viewer](../../../learning_genadcs/viewer.md) uses a nadir-pointing LVLH
+frame, so those same components appear as `(S, -W, -R)`. On an eccentric
+orbit the along-track axis follows the transverse part of velocity alone.
 
 ## API Reference
 

@@ -217,6 +217,16 @@ def apply_hw_mask(mask: np.ndarray, enabled: np.ndarray) -> None:
             enabled[i] = True
 
 
+@njit(cache=True, inline="always")
+def enabled_bitmask(enabled: np.ndarray) -> int:
+    """Pack up to 62 enable flags into an integer, bit ``i`` for item ``i``."""
+    mask = 0
+    for i in range(min(enabled.size, 62)):
+        if enabled[i]:
+            mask |= 1 << i
+    return mask
+
+
 @dataclass(slots=True)
 class ADCSMode:
     """One ADCS operating mode (e.g. ``detumble``, ``nominal``, ``safe``)."""

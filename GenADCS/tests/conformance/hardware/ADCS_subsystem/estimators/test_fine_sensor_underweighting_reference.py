@@ -1,4 +1,4 @@
-"""Independent V&V of ``fine_sensor_underweighting`` in the sequential UKF and SRUKF.
+"""Independent numpy reference for ``fine_sensor_underweighting`` in the sequential UKF and SRUKF.
 
 With the switch on, a fine Sun/Earth sensor update adds to its noise covariance
 ``R`` the covariance of the angle curvature that the sigma points cannot see:
@@ -8,7 +8,8 @@ no tuning parameter and the switch is off by default.
 
 The oracle is the small numpy filter in this file (no GenADCS estimator
 code): a textbook scaled unscented transform on the 6-state error
-``[delta_theta, delta_omega]`` with the plain ``atan2`` angle model, sensors
+``[delta_theta, delta_omega]`` with the plain ``atan2`` angle model (circular mean
+of the sigma-point angles), sensors
 fused one at a time in list order, and the first-order covariance reset
 ``I + 0.5 [delta_theta x]`` after each update. It computes the same term from
 its own Cholesky factor. Truth and readings come from a numpy scenario here as
@@ -28,26 +29,22 @@ How the cases are judged:
   that direction error in the plane perpendicular to the target (2 degrees of
   freedom).
 
-What all six kernels give on these seeds, switch off -> on:
+What the kernels give on these seeds with the switch on (the limits asserted
+below hold on all six):
 
 * targets 35 to 58 deg off boresight, 1 rad prior: the slowest run is below
-  1 deg after 70 -> 30 ticks (it starts 169 deg off), the second slowest after
-  43 -> 5; runs above the 99% NEES bound at tick 30: 3 -> 1;
-* targets near boresight, 1 rad prior: slowest run 4 -> 5 ticks, median 3 -> 3;
-  runs above the bound at tick 10: 1 -> 0;
+  1 deg after 35 ticks (it starts 169 deg off), the second slowest after 6;
+  one run is above the 99% NEES bound at tick 30;
+* targets near boresight, 1 rad prior: slowest run 7 ticks, median 4; no run
+  above the bound at tick 30;
 * one fine Sun sensor, 1 rad prior: the Sun direction error is below 0.1 deg
-  after at most 9 -> 14 ticks (median 8 -> 10) and ends the same (0.05 deg at
-  most); no run is above the 2-dof bound at tick 10 or 60 either way;
+  after at most 11 ticks (median 10) and ends below 0.05 deg; no run is above
+  the 2-dof bound at tick 10 or 60;
 * tracking from a 0.02 rad prior: the estimates differ by 2e-7 rad after 40
   ticks.
 
 These 20 seeds are a regression set, not a measure of how often the switch
-helps. On 200 other seeds (same counts on all six kernels), 1 rad prior and
-targets 35 to 58 deg off boresight, switch off -> on: runs above the 99% NEES
-bound at tick 60: 21 -> 7; runs that need more than 20 ticks to get below
-1 deg: 17 -> 6; runs still above 1 deg after 150 ticks: 2 -> 1. Three runs
-became more than 10 ticks slower. So the switch reduces the bad cases about
-threefold but does not remove them.
+helps or of how often a 1 rad prior acquires.
 """
 
 from __future__ import annotations
@@ -223,7 +220,7 @@ def _reference_step(q, w, p, sensors, readings, sun, nadir, underweighting=False
         else:
             mount, direction = (IDENTITY, sun) if name == "fss" else (FES_MOUNT, nadir)
             z_pts = np.array([_angles(qk, mount, direction) for qk in qs])
-            z_mean = _wrap(z_pts[0] + w_m @ _wrap(z_pts - z_pts[0]))
+            z_mean = np.arctan2(w_m @ np.sin(z_pts), w_m @ np.cos(z_pts))  # circular mean
             dz, residual = _wrap(z_pts - z_mean), _wrap(z - z_mean)
         noise = np.eye(len(z)) * STD[name] ** 2
         if underweighting and name != "gyro":

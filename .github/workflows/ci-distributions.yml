@@ -1,0 +1,83 @@
+name: Test source and wheel distributions
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distributions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build twine
+      - run: python .github/scripts/rewrite_readme_links.py --repo "${{ github.repository }}" --ref main
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  install:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        package: [whl, tar.gz]
+    steps:
+      # No checkout. The source directory cannot shadow the installed package.
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the built distribution and exercise its packaged data
+        shell: bash
+        env:
+          NUMBA_DISABLE_JIT: '1'
+        run: |
+          python -m pip install dist/*.${{ matrix.package }}
+          python -m pip check
+          python - <<'PY'
+          from importlib.metadata import distribution
+          from pathlib import Path
+          import GenADCS as g
+          import numpy as np
+
+          installed = distribution("GenADCS")
+          assert Path(g.__file__).resolve() == Path(installed.locate_file("GenADCS/__init__.py")).resolve()
+          print(installed.version, g.__file__)
+          g.DE421()
+          g.IGRF14()
+          g.WMM()
+          result = g.simulate(
+              g.Satellite(g.SatelliteGeometry(12.0, np.diag([0.11, 0.10, 0.08]))),
+              g.Environment(),
+              g.DynamicsConfig(forces=[], torques=[]),
+              g.State(
+                  g.AttitudeState([1, 0, 0, 0], [0, 0, 0]),
+                  g.OrbitalState.from_cartesian([6878137, 0, 0], [0, 7500, 0], 2461192.5),
+              ),
+              g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=0.5, progress=False),
+              backend="Python",
+              resultsformat=g.ResultsFormat(N=1, satellite_rate=True),
+          )
+          np.testing.assert_array_equal(result.satellites["sat_000"].satellite_rate, np.zeros((3, 3)))
+          PY

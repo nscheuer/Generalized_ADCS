@@ -7,12 +7,33 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import run_all as runner
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_gravity_guard_checks_physical_strength(self):
+        s = runner.S
+        model = SimpleNamespace(gravitational_parameter=s.MU, reference_radius=s.R_GEOMETRY,
+                                zonal_coefficients=[s.J2 * (s.R_EARTH / s.R_GEOMETRY)**2, 0.0])
+        s.check_gravity(model)
+        for key, value in (("gravitational_parameter", 3.986004418e14),
+                           ("zonal_coefficients", [s.J2, 0.0]),
+                           ("zonal_coefficients", [model.zonal_coefficients[0], -2.5e-6])):
+            with self.subTest(key=key, value=value), patch.object(model, key, value):
+                with self.assertRaisesRegex(ValueError, "gravity"):
+                    s.check_gravity(model)
+
+    def test_gravity_and_initial_orbit(self):
+        s = runner.S
+        self.assertEqual(s.R0[0], 6_878_137.0)
+        self.assertEqual(s.MU, 398600441500000.0)
+        self.assertAlmostEqual(math.hypot(*s.V0), math.sqrt(s.MU / s.R0[0]), delta=1e-10)
+        strength = 1.082626173852222e-3 * 6_378_136.3**2
+        self.assertTrue(math.isclose(s.J2 * s.R_EARTH**2, strength, rel_tol=1e-14))
+
     def test_nanosecond_epoch_offset(self):
         t = 1.0
         later = t + 29e-9

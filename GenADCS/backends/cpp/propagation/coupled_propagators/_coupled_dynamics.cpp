@@ -18,9 +18,27 @@ namespace omni::propagation {
 using V = Eigen::Vector3d;
 using Q = Eigen::Vector4d;
 using M = Eigen::Matrix3d;
+std::shared_ptr<const omni::environment::DE421>
+EphemerisCache::get(const std::filesystem::path &path) {
+  const auto found = models_.find(path);
+  if (found != models_.end())
+    return found->second;
+  auto model = std::make_shared<const omni::environment::DE421>(path);
+  models_.emplace(path, model);
+  return model;
+}
+
+std::shared_ptr<const omni::environment::DE421> Runtime::load_ephemeris() const {
+  if (ephemeris)
+    return ephemeris;
+  if (constellation_ephemeris)
+    return constellation_ephemeris->get(ephemeris_path);
+  return std::make_shared<const omni::environment::DE421>(ephemeris_path);
+}
+
 void Runtime::initialize_models() {
   if (srp_force || srp_torque || third_body) {
-    ephemeris = std::make_unique<omni::environment::DE421>();
+    ephemeris = load_ephemeris();
   }
   if (residual_dipole || dipole_commands.size() > 0) {
     if (magnetic_kind == 1) {

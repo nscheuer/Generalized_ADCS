@@ -22,6 +22,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_AUGMENTED_SRUKF,
     EST_AUGMENTED_UKF,
     EST_NONE,
+    EstimatorTable,
     live_augmented,
     live_covariance,
     switch_estimator,
@@ -33,12 +34,35 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     SensorConfig,
     attitude_references,
     count_missing_expected_readings,
+    expected_reading_width,
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
+
+
+def allocate_estimates(
+    rows: int,
+    table: EstimatorTable,
+    config: SensorConfig,
+    record_missing: bool,
+    orbit_width: int,
+) -> tuple[int, np.ndarray]:
+    """Return the covariance offset and the final estimate history in one allocation."""
+    cov_start, cov_width = table.record_layout()
+    # Include inactive modes. Both tick functions return before writing when
+    # there is no estimator, but orbit_tick still receives a row at every tick.
+    width = 0
+    if any(table.kinds) or orbit_width:
+        width = 96 + table.max_augmented_size
+        if cov_start != 7:
+            width += cov_width
+        if record_missing:
+            width += expected_reading_width(config)
+        width += orbit_width  # Orbit data always occupies the last columns.
+    return cov_start, np.full((rows, width), np.nan)
 
 
 @njit(cache=True, nogil=True)
@@ -172,6 +196,9 @@ def estimator_tick(
             y[4:7],
             estimates[index, 43:],
             references=attitude_references(orbit_pos, jd, p, sensor_config),
+            custom=live.custom,
+            # Sensor samples lie on a uniform grid, including DOP853 stops.
+            time_s=index * dt,
             ukf_params=est_rt.ukf_params[est_idx],
             weights=est_rt.weights[est_idx],
             memory=live.mem,

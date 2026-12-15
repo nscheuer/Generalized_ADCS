@@ -343,12 +343,17 @@ inline void sigma_points_from_factor_augmented(
     if (theta_norm > kChartLimitAngle) {
       d_theta *= (kChartLimitAngle / theta_norm);
     }
-    const Q dq = expmap(d_theta);
     const std::size_t idx_p = static_cast<std::size_t>(1 + i);
     const std::size_t idx_m = static_cast<std::size_t>(1 + n_total + i);
-    q_pts[idx_p] = (dq * q_pts[0]).normalized();
+    // Copy only the attitude. Rate and bias offsets still carry information.
+    if (d_theta == Eigen::Vector3d::Zero()) {
+      q_pts[idx_p] = q_pts[idx_m] = q_pts[0];
+    } else {
+      const Q dq = expmap(d_theta);
+      q_pts[idx_p] = (dq * q_pts[0]).normalized();
+      q_pts[idx_m] = (dq.conjugate() * q_pts[0]).normalized();
+    }
     w_pts.row(1 + i) = (w + offset.segment<3>(3)).transpose();
-    q_pts[idx_m] = (dq.conjugate() * q_pts[0]).normalized();
     w_pts.row(1 + n_total + i) = (w - offset.segment<3>(3)).transpose();
     if (n_aug > 0) {
       aug_pts.row(1 + i) = (aug_state + offset.tail(n_aug)).transpose();
@@ -364,10 +369,15 @@ inline Eigen::MatrixXd state_deviations_augmented(
   const Eigen::Index count = static_cast<Eigen::Index>(q_pts.size());
   const Eigen::Index n_aug = aug_ref.size();
   Eigen::MatrixXd deviations(count, 6 + n_aug);
+  const bool fixed_attitude = identical_attitudes(q_pts);
   const Q q_ref_conj = q_ref.conjugate();
   for (Eigen::Index k = 0; k < count; ++k) {
-    deviations.row(k).head<3>() =
-        logmap(q_pts[static_cast<std::size_t>(k)] * q_ref_conj).transpose();
+    if (fixed_attitude) {
+      deviations.row(k).head<3>().setZero();
+    } else {
+      deviations.row(k).head<3>() =
+          logmap(q_pts[static_cast<std::size_t>(k)] * q_ref_conj).transpose();
+    }
     deviations.row(k).segment<3>(3) = w_pts.row(k) - w_ref.transpose();
     if (n_aug > 0) {
       deviations.row(k).tail(n_aug) = aug_pts.row(k) - aug_ref.transpose();
@@ -446,6 +456,9 @@ inline Eigen::MatrixXd build_process_noise_augmented(
   return noise;
 }
 
+// Sigma-point prediction for the augmented UKF and SRUKF: no field-of-view
+// test on fine Sun/Earth angles (the finite reading is the gate, as in the
+// sequential UKF).
 inline Eigen::VectorXd direction_prediction_aug(
     const Sensor &sensor, const Eigen::Vector4d &q,
     const Eigen::VectorXd &bias_override, bool use_override) {
@@ -460,7 +473,7 @@ inline Eigen::VectorXd direction_prediction_aug(
       s.bias[1] = bias_override[1];
     }
   }
-  return direction_prediction(s, q);
+  return direction_prediction(s, q, true, false);
 }
 
 inline int sensor_bias_width(int code) {
