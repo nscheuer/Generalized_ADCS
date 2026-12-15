@@ -114,10 +114,11 @@ SeparateTrajectory integrate_uncoupled(
       ? ReferenceAttitudeMode::Nadir
       : ReferenceAttitudePropagator::parse_mode(mode);
   const ReferenceAttitudePropagator reference(dt, reference_mode);
-  const std::unique_ptr<omni::environment::DE421> ephemeris =
-      !rk4 && reference_mode == ReferenceAttitudeMode::Sun
-          ? std::make_unique<omni::environment::DE421>()
-          : nullptr;
+  std::shared_ptr<const omni::environment::DE421> ephemeris;
+  if (!rk4 && reference_mode == ReferenceAttitudeMode::Sun) {
+    ephemeris = runtime ? runtime->load_ephemeris()
+                        : std::make_shared<const omni::environment::DE421>();
+  }
   auto apply_reference = [&](Eigen::VectorXd &state, double elapsed) {
     Eigen::Vector3d sun_position = Eigen::Vector3d::Zero();
     Eigen::Vector3d sun_velocity = Eigen::Vector3d::Zero();

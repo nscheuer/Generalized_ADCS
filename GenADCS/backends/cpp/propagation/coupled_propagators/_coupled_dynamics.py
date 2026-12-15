@@ -7,6 +7,7 @@ from GenADCS.backends.cpp.dynamics._body_disturbances import prepare_body_distur
 from GenADCS.backends.cpp.dynamics._geometry import prepare_panels
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.cpp.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
+from GenADCS.backends.shared.ephemeris import ephemeris_path
 
 SECONDS_PER_DAY = 86400.0
 
@@ -164,6 +165,7 @@ def _prepare(satellite, environment, dynamics):
         **disturbances,
         disturbance_seed=0,
         mu=mu, radius=radius, mass=mass, inertia=inertia,
+        ephemeris_path=ephemeris_path(environment.ephemeris, tb, mass),
         star_catalogue=getattr(environment, "star_catalogue", None),
         inverse_inertia=np.linalg.inv(inertia), inverse_bus_inertia=inverse_bus_inertia,
         zonals=np.ascontiguousarray(zm.coefficients_for_radius(radius) if zm else np.zeros(5)),
