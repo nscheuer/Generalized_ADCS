@@ -116,7 +116,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m GenADCS.backends.shared.viewer", description="ADCS visualization tools")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("convert", help="convert a saved .sim results file to an adcs-vizlog directory")
+    p = sub.add_parser("convert", help="convert a saved HDF5 SimulationResult to an adcs-vizlog directory")
     p.add_argument("input", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--ephem", default="de421", choices=["de421"],

@@ -65,6 +65,20 @@ Compare settings using the same initial covariance and measurements.
 Report both time to acquire and consistency after acquisition. A smaller
 reported covariance alone does not establish better accuracy.
 
+Check how far a sigma point can rotate between updates due to **rate
+uncertainty**. At zero nominal rate, an independent rate error with
+standard deviation $\sigma_\omega$ displaces a constant-rate sigma point
+by $\alpha\sqrt{n+\kappa}\,\sigma_\omega\Delta t$ radians over one filter
+interval $\Delta t$. Use the effective spread if the filter reduces
+$\alpha$ to limit the initial attitude offsets.
+
+Beyond $\pi$, the shorter rotation back to the mean can point the other way.
+At $2\pi$ the point returns to the same attitude. With six-state defaults,
+zero initial attitude uncertainty and $\sigma_\omega=1$ rad/s on one axis,
+one such turn takes $2\pi/\sqrt{6}\approx 2.57$ s. The predicted attitude
+covariance can then miss the effect of that rate uncertainty. Try a shorter
+filter interval with the same prior and process noise model.
+
 For a nonsingular Gaussian innovation $r$ with covariance $S$, normalized
 innovation squared (NIS) is $r^T S^{-1}r$. Compare against a chi-square
 distribution with as many degrees of freedom as independent residual
