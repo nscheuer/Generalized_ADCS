@@ -82,14 +82,69 @@ def _to_cpp_sensor(sensor, sensors_mod):
     return converted
 
 
-def _to_cpp_estimator(estimator, est_mod):
+_PLAIN_ESTIMATORS = (
+    "AttitudeMEKF",
+    "AttitudeEKF",
+    "AttitudeSequentialUKF",
+    "AttitudeBatchedUKF",
+    "AttitudeSequentialSRUKF",
+)
+
+
+def _propagation_kwargs(estimator, adcs):
+    """Plain-filter propagation options; ``control_noise=None`` means each
+    actuator's ``noise``, resolved here because the native runtime has no
+    actuator noise."""
+    noise = estimator.control_noise
+    if noise is None and adcs is not None:
+        noise = [float(w.noise) for w in getattr(adcs, "reaction_wheels", ())] + [
+            float(m.noise) for m in getattr(adcs, "magnetorquers", ())
+        ]
+    return dict(
+        propagation=estimator.propagation,
+        inertia=estimator.inertia,
+        disturbance_torques=list(estimator.disturbance_torques),
+        control_noise=None if noise is None else np.asarray(noise, dtype=np.float64),
+    )
+
+
+def _check_estimator_environment(estimator, environment):
+    """Reject dynamics-model disturbance torques the environment cannot supply."""
+    if type(estimator).__name__ not in _PLAIN_ESTIMATORS:
+        return
+    if estimator.propagation != "dynamics":
+        return
+    names = tuple(estimator.disturbance_torques)
+    if "srp" in names and getattr(environment, "ephemeris", None) is None:
+        raise ValueError("the srp disturbance torque requires environment.ephemeris=DE421()")
+    if "residual_dipole" in names and getattr(environment, "magnetic_field", None) is None:
+        raise ValueError(
+            "the residual_dipole disturbance torque requires a magnetic field model"
+        )
+
+
+def _check_adcs_estimators(adcs, environment):
+    """Check the subsystem estimator and every mode estimator against the environment.
+
+    Each estimator carries its own disturbance-torque model, so each is
+    checked on its own.
+    """
+    _check_estimator_environment(getattr(adcs, "estimator", None), environment)
+    machine = getattr(adcs, "state_machine", None)
+    for mode in getattr(machine, "modes", ()):
+        _check_estimator_environment(getattr(mode, "estimator", None), environment)
+
+
+def _to_cpp_estimator(estimator, est_mod, adcs=None):
     if estimator is None:
         return None
     name = type(estimator).__name__
     cls = getattr(est_mod, name, None)
     if cls is None:
         raise TypeError(f"unsupported estimator {name!r}")
-    if isinstance(estimator, cls):
+    if isinstance(estimator, cls) and (
+        name not in _PLAIN_ESTIMATORS or estimator.control_noise is not None
+    ):
         return estimator
     record = set(getattr(estimator, "record", ()))
     if name == "AttitudeQUEST":
@@ -102,6 +157,7 @@ def _to_cpp_estimator(estimator, est_mod):
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
             estimator.acceleration_psd, record=record,
+            **_propagation_kwargs(estimator, adcs),
         )
     if name in ("AttitudeSequentialUKF", "AttitudeBatchedUKF", "AttitudeSequentialSRUKF"):
         kwargs = dict(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
@@ -111,6 +167,7 @@ def _to_cpp_estimator(estimator, est_mod):
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
             estimator.acceleration_psd, record=record, **kwargs,
+            **_propagation_kwargs(estimator, adcs),
         )
     if name in ("AugmentedAttitudeMEKF", "AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"):
         kwargs = dict(
@@ -169,7 +226,7 @@ def _as_cpp_adcs(adcs):
     def convert_estimator(source):
         key = id(source)
         if key not in converted:
-            converted[key] = _to_cpp_estimator(source, est_mod)
+            converted[key] = _to_cpp_estimator(source, est_mod, adcs)
         return converted[key]
 
     def convert_orbit_estimator(source):
@@ -254,6 +311,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
         resultsformat = ResultsFormat()
     if not isinstance(resultsformat, ResultsFormat):
         raise TypeError("resultsformat must be a ResultsFormat")
+    _check_adcs_estimators(satellite.adcs, environment)
     if isinstance(resultsformat.N, bool) or not isinstance(resultsformat.N, int) or resultsformat.N < 1:
         raise ValueError("ResultsFormat.N must be a positive integer")
     adcs = getattr(satellite, "adcs", None)

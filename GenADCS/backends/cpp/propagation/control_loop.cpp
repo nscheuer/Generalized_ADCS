@@ -393,6 +393,10 @@ bool ControlLoopContext::on_step_pre_record(
   }
 
   if (hw_dirty) {
+    // The plant has already integrated up to elapsed_now with the old mask.
+    // Snapshot commands before sync_actuator_enable can zero them.
+    if (sensor_every > 0 && runtime.thruster_enabled != thruster_enabled)
+      sampler.remember_thruster_switch(y, elapsed_now, thruster_enabled);
     sampler.set_sensor_enabled(sensor_enabled);
     for (std::size_t i = 0; i < ctrl_sensor_config.size() && i < sensor_enabled.size(); ++i) {
       ctrl_sensor_config[i].enabled = sensor_enabled[i];

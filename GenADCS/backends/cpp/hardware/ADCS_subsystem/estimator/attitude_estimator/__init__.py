@@ -93,64 +93,55 @@ __all__ = [
 import copyreg
 
 
-def _restore_estimator(cls, q, w, p, a, record):
-    return cls(q, w, p, a, record=record)
+def _options(value):
+    return (
+        value.propagation,
+        value.inertia,
+        tuple(value.disturbance_torques),
+        value.control_noise,
+    )
+
+
+def _restore_estimator(cls, q, w, p, a, record, options=("dynamics", None, (), None)):
+    propagation, inertia, disturbances, noise = options
+    return cls(
+        q, w, p, a, record=record, propagation=propagation, inertia=inertia,
+        disturbance_torques=list(disturbances), control_noise=noise,
+    )
 
 
 def _reduce_estimator(value):
-    return (_restore_estimator, (type(value), *value.prepare(), value.record))
+    return (_restore_estimator, (type(value), *value.prepare(), value.record, _options(value)))
 
 
-def _restore_ukf(
-    q, w, p, a, alpha, beta, kappa, record,
-    fine_sensor_underweighting=False, fine_sensor_no_reading_update=False,
-):
-    return AttitudeSequentialUKF(
+def _restore_ukf_kind(cls, q, w, p, a, alpha, beta, kappa, record, options, fine=None):
+    propagation, inertia, disturbances, noise = options
+    # The sequential UKF and SRUKF also carry the fine Sun/Earth sensor flags.
+    fine_kwargs = {}
+    if fine is not None:
+        fine_kwargs = {
+            "fine_sensor_underweighting": fine[0],
+            "fine_sensor_no_reading_update": fine[1],
+        }
+    return cls(
         q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record,
-        fine_sensor_underweighting=fine_sensor_underweighting,
-        fine_sensor_no_reading_update=fine_sensor_no_reading_update,
+        propagation=propagation, inertia=inertia,
+        disturbance_torques=list(disturbances), control_noise=noise,
+        **fine_kwargs,
     )
 
 
-def _reduce_ukf(value):
+def _reduce_ukf_kind(value):
+    fine = None
+    if hasattr(value, "fine_sensor_no_reading_update"):
+        fine = (value.fine_sensor_underweighting, value.fine_sensor_no_reading_update)
     return (
-        _restore_ukf,
+        _restore_ukf_kind,
         (
-            *value.prepare(), value.alpha, value.beta, value.kappa, value.record,
-            value.fine_sensor_underweighting,
-            value.fine_sensor_no_reading_update,
+            type(value), *value.prepare(), value.alpha, value.beta, value.kappa,
+            value.record, _options(value), fine,
         ),
     )
-
-
-def _restore_srukf(
-    q, w, p, a, alpha, beta, kappa, record,
-    fine_sensor_underweighting=False, fine_sensor_no_reading_update=False,
-):
-    return AttitudeSequentialSRUKF(
-        q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record,
-        fine_sensor_underweighting=fine_sensor_underweighting,
-        fine_sensor_no_reading_update=fine_sensor_no_reading_update,
-    )
-
-
-def _reduce_srukf(value):
-    return (
-        _restore_srukf,
-        (
-            *value.prepare(), value.alpha, value.beta, value.kappa, value.record,
-            value.fine_sensor_underweighting,
-            value.fine_sensor_no_reading_update,
-        ),
-    )
-
-
-def _restore_batched_ukf(q, w, p, a, alpha, beta, kappa, record):
-    return AttitudeBatchedUKF(q, w, p, a, alpha=alpha, beta=beta, kappa=kappa, record=record)
-
-
-def _reduce_batched_ukf(value):
-    return (_restore_batched_ukf, (*value.prepare(), value.alpha, value.beta, value.kappa, value.record))
 
 
 def _restore_augmented_mekf(
@@ -256,9 +247,9 @@ def _reduce_augmented_ukf(value):
 copyreg.pickle(AttitudeEstimator, _reduce_estimator)
 copyreg.pickle(AttitudeMEKF, _reduce_estimator)
 copyreg.pickle(AttitudeEKF, _reduce_estimator)
-copyreg.pickle(AttitudeSequentialUKF, _reduce_ukf)
-copyreg.pickle(AttitudeBatchedUKF, _reduce_batched_ukf)
-copyreg.pickle(AttitudeSequentialSRUKF, _reduce_srukf)
+copyreg.pickle(AttitudeSequentialUKF, _reduce_ukf_kind)
+copyreg.pickle(AttitudeBatchedUKF, _reduce_ukf_kind)
+copyreg.pickle(AttitudeSequentialSRUKF, _reduce_ukf_kind)
 copyreg.pickle(AugmentedAttitudeMEKF, _reduce_augmented_mekf)
 copyreg.pickle(AugmentedAttitudeUKF, _reduce_augmented_ukf)
 copyreg.pickle(AugmentedAttitudeSRUKF, _reduce_augmented_ukf)

@@ -27,6 +27,7 @@ from .attitude_sequential_ukf import (
     _state_deviations,
     _wrap_angles,
     predict,
+    predict_dynamics,
 )
 from .base import AttitudeFilter
 from .innovation import innovation_nis, innovation_solve
@@ -102,6 +103,10 @@ class AttitudeBatchedUKF(AttitudeFilter):
         beta: float = 2.0,
         kappa: float = 0.0,
         record: tuple[str, ...] = (),
+        propagation: str = "dynamics",
+        inertia: np.ndarray | None = None,
+        disturbance_torques: tuple[str, ...] = (),
+        control_noise: np.ndarray | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -109,6 +114,10 @@ class AttitudeBatchedUKF(AttitudeFilter):
             covariance,
             acceleration_psd,
             record=record,
+            propagation=propagation,
+            inertia=inertia,
+            disturbance_torques=disturbance_torques,
+            control_noise=control_noise,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -175,6 +184,8 @@ def step(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float = 0.0,
+    model=None,
+    inputs=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume all valid attitude sensor readings at one tick.
 
@@ -184,6 +195,10 @@ def step(
     # Avoid creating spurious attitude variance from roundoff at zero dt.
     if dt == 0.0:
         q, w, p = normalize_quaternion(q), w.copy(), p.copy()
+    elif model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(
+            q, w, p, acceleration_psd, dt, model, inputs, alpha, beta, kappa
+        )
     else:
         q, w, p = predict(q, w, p, acceleration_psd, dt, alpha, beta, kappa)
     (

@@ -47,7 +47,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::control_loop::ControlLoopContext;
-use super::sensor_sampling::estimate_state_from_py;
+use super::process_model::ProcessModel;
+use super::sensor_sampling::{estimate_state_from_py, process_model_for};
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
@@ -1247,6 +1248,8 @@ pub(super) fn build_control_loop_context(
     // The runtime state of every mode estimator, one slot per object (slot 0
     // is the subsystem estimator), and the recorded columns sized for all.
     let mut mode_states: Vec<Option<EstimateState>> = Vec::new();
+    // Each estimator's own dynamics process model, parallel to `mode_states`.
+    let mut mode_processes: Vec<Option<ProcessModel>> = Vec::new();
     let mut mode_slot: Vec<usize> = Vec::new();
     if has_adcs_sm {
         let subsystem = adcs.getattr("estimator")?;
@@ -1270,6 +1273,7 @@ pub(super) fn build_control_loop_context(
                     sensors_py,
                     inertia_py,
                 )?);
+                mode_processes.push(process_model_for(_py, est, runtime, Some(adcs))?);
                 mode_slot.push(objects.len());
             }
         }
@@ -1299,7 +1303,8 @@ pub(super) fn build_control_loop_context(
         thruster_enabled_init,
         mode_states,
         mode_slot,
-    );
+    )
+    .with_mode_processes(mode_processes);
     if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
         ctx.ephemeris = Some(eph.load()?);
     }
