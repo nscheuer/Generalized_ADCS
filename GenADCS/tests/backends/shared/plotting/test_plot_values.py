@@ -28,6 +28,8 @@ from GenADCS.backends.shared.plotting.plot import (
     KalmanGainPlot,
     MagnetometerPlot,
     MeasurementInnovationCovariancePlot,
+    MeasurementInnovationPlot,
+    MeasurementResidualPlot,
     StarTrackerPlot,
     plot,
 )
@@ -163,6 +165,90 @@ def test_covariance_eigenvalues_option_draws_principal_standard_deviations(panel
         np.testing.assert_allclose(line[[0, 1, 3]], expected, rtol=1e-12)
     trace, _ = _lines(panel_type(option="trace"), **{field: rows})
     np.testing.assert_allclose(trace[0][[0, 1, 3]], np.sqrt(4.25), rtol=1e-12)
+
+
+@pytest.mark.parametrize("panel_type, field", [
+    (MeasurementInnovationPlot, "measurement_innovation"),
+    (MeasurementResidualPlot, "measurement_residual"),
+])
+def test_measurement_norm_keeps_one_and_two_coordinate_updates(panel_type, field):
+    rows = [[-2, np.nan, np.nan], [3, 4, np.nan], [np.nan] * 3, [3, np.nan, 4]]
+    lines, ax = _lines(panel_type(option="trace"), **{field: rows})
+    np.testing.assert_allclose(lines[0], [2, 5, np.nan, np.nan])
+    assert "[rad]" not in ax.get_ylabel()  # Gyro updates use rad/s, for example.
+
+
+@pytest.mark.parametrize("mode", ["single", "spaghetti", "1sigma", "10-90"])
+def test_isolated_measurements_are_visible_without_bridging_missing_ticks(mode):
+    rows = [[3, 4, np.nan], [np.nan] * 3, [5, 12, np.nan], [np.nan] * 3]
+    run = _result(measurement_innovation=rows)
+    fig, ax = plot(run, MeasurementInnovationPlot(option="trace"), mode=mode)
+    line, = ax.lines
+    np.testing.assert_allclose(line.get_ydata(), [5, np.nan, 13, np.nan])
+    fig.canvas.draw()
+    visible = np.asarray(fig.canvas.buffer_rgba()).copy()
+    line.set_visible(False)
+    fig.canvas.draw()
+    assert np.any(visible != np.asarray(fig.canvas.buffer_rgba()))
+
+
+def test_only_isolated_measurements_get_default_markers():
+    rows = [[3, 4, np.nan], [0, 1, np.nan], [np.nan] * 3, [5, 12, np.nan]]
+    panel = MeasurementResidualPlot(option="trace")
+    _, ax = _lines(panel, measurement_residual=rows)
+    np.testing.assert_array_equal(ax.lines[0].get_markevery(), [3])
+    assert panel.plot_kwargs == {}
+    for override in ({"marker": "None"}, {"marker": "x", "markevery": 2}):
+        custom = MeasurementResidualPlot(option="trace", plot_kwargs=override)
+        _, ax = _lines(custom, measurement_residual=rows)
+        assert ax.lines[0].get_marker() == override["marker"]
+        assert ax.lines[0].get_markevery() == override.get("markevery")
+
+
+def test_padded_innovation_covariance_keeps_active_standard_deviations():
+    rows = np.full((len(TIMES), 3, 3), np.nan)
+    rows[0, 0, 0] = 4
+    rows[1, :2, :2] = [[5, 4], [4, 5]]  # Eigenvalues 9 and 1.
+    rows[3, 0, :2] = [4, 1]  # Broken two-coordinate block, not scalar padding.
+    fields = {"measurement_innovation_covariance": rows.reshape(len(TIMES), -1)}
+    trace, ax = _lines(MeasurementInnovationCovariancePlot(option="trace"), **fields)
+    np.testing.assert_allclose(trace[0], [2, np.sqrt(10), np.nan, np.nan])
+    assert "[rad]" not in ax.get_ylabel()
+    lines, ax = _lines(MeasurementInnovationCovariancePlot(option="eigenvalues"), **fields)
+    assert _labels(ax) == ["largest", "smallest"]
+    np.testing.assert_allclose(lines[0], [2, 3, np.nan, np.nan])
+    np.testing.assert_allclose(lines[1], [np.nan, 1, np.nan, np.nan])
+    assert np.isnan(lines[2]).all()
+
+
+def test_padded_gain_keeps_active_singular_values():
+    rows = np.full((len(TIMES), 6, 3), np.nan)
+    rows[0, :, 0] = [0, 0, 0, 0, -2, 0]
+    rows[1, :, :2] = 0
+    rows[1, 0, 0], rows[1, 5, 1] = 3, -4  # Orthogonal columns.
+    rows[3, 0, 0] = 7  # Incomplete column.
+    fields = {"kalman_gain": rows.reshape(len(TIMES), -1)}
+    trace, _ = _lines(KalmanGainPlot(option="trace"), **fields)
+    np.testing.assert_allclose(trace[0], [2, 5, np.nan, np.nan])
+    lines, ax = _lines(KalmanGainPlot(option="eigenvalues"), **fields)
+    assert _labels(ax) == ["largest singular value", "smallest singular value"]
+    np.testing.assert_allclose(lines[0], [2, 4, np.nan, np.nan])
+    np.testing.assert_allclose(lines[1], [np.nan, 3, np.nan, np.nan])
+    assert np.isnan(lines[2]).all()
+
+
+def test_mixed_measurement_widths_use_rank_labels_unless_overridden():
+    rows = np.full((len(TIMES), 3, 3), np.nan)
+    rows[0, :2, :2] = np.eye(2)
+    rows[1] = np.eye(3)
+    fields = {"measurement_innovation_covariance": rows.reshape(len(TIMES), -1)}
+    panel = MeasurementInnovationCovariancePlot(option="eigenvalues")
+    _, ax = _lines(panel, **fields)
+    assert _labels(ax) == ["largest", "second largest", "third largest"]
+    labels = ["first", "second", "third"]
+    custom = MeasurementInnovationCovariancePlot(option="eigenvalues", labels=labels)
+    _, ax = _lines(custom, **fields)
+    assert _labels(ax) == labels
 
 
 def test_kalman_gain_eigenvalues_option_draws_singular_values():
