@@ -1,6 +1,8 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
+import numpy as np
+
 from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
@@ -76,6 +78,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     validate_simulation_config(satellite, backend, solver, dynamics)
     model_kwargs = _model_kwargs(satellite, model_satellite, estimator_models, environment, backend)
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
+        raise ValueError("seed must be an unsigned 64-bit integer")
+    seed = int(seed)
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)

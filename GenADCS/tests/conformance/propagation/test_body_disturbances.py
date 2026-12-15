@@ -178,6 +178,23 @@ def test_noise_is_held_over_each_plant_step(backend: str, kind: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("bad_seed", (True, np.bool_(True), -1, 2**64, 1.5))
+def test_invalid_simulation_seed_is_rejected(backend: str, bad_seed: Any) -> None:
+    with pytest.raises(ValueError, match="seed"):
+        _run(backend, "coupled_rk4", inertia=np.eye(3), tf=0.5, seed=bad_seed)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("key", (np.int64(7), np.uint64(2**64 - 1)))
+def test_numpy_seed_preserves_the_philox_key(backend: str, key: Any) -> None:
+    sigma = 1e-6
+    model = ConstantTorqueModel(np.zeros(3), noise=GaussianWhiteNoise(sigma))
+    run = _run(backend, "coupled_rk4", inertia=np.eye(3), tf=0.5, seed=key, torques=[model])
+    expected = _held_draws(int(key), sigma, 1)[0]
+    np.testing.assert_allclose(run["disturbance_torque"][0], expected, rtol=0, atol=1e-21)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_noise_statistics(backend: str) -> None:
     sigma, n_steps = 1e-6, 2000
     nominal = np.array([3e-6, 0.0, -1e-6])
