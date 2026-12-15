@@ -4,7 +4,6 @@ from typing import NamedTuple, cast
 
 import numpy as np
 from numba import njit
-from numba.extending import register_jitable
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.dynamics.drag_model.projected_area import (
@@ -192,21 +191,6 @@ def refresh_body_disturbances(p: _Runtime, seed: int, tick: int) -> None:
     p.disturbance_force_b[:] = force
 
 
-@register_jitable(inline="always")
-def environment_requirements(p: _Runtime) -> tuple[bool, bool, bool, bool]:
-    """Lookups shared by Python stage selection and compiled dynamics.
-
-    Register new consumers here. An installed magnetorquer can receive a
-    command on any later tick, even if its initial command is zero.
-    """
-    return (
-        p.drag_force or p.drag_torque,
-        p.srp_force or p.srp_torque,
-        p.third_body,
-        p.residual_dipole or p.dipole_commands.size > 0,
-    )
-
-
 @njit(cache=True, nogil=True, inline="always")
 def _environment_conditions(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, p: _Runtime
@@ -224,12 +208,7 @@ def _environment_conditions(
     moon = position
     illumination = 0.0
     field = position
-    # Numba resolves this at compile time. The compact RK4 tuple omits all
-    # three sets of environment tables together when no stage consumes them.
-    if not hasattr(p, "atmosphere_kind"):
-        return density, relative_velocity, sun, moon, illumination, field
-    need_air, need_illumination, need_moon, need_field = environment_requirements(p)
-    if need_air:
+    if p.drag_force or p.drag_torque:
         if p.atmosphere_kind == ATMOSPHERE_SMAD:
             density = smad_density(
                 position,
@@ -251,12 +230,12 @@ def _environment_conditions(
         relative_velocity = velocity - co_rotating_atmosphere_velocity(
             position, epoch_jd
         )
-    if need_illumination or need_moon:
+    if p.srp_force or p.srp_torque or p.third_body:
         tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
         sun = 1000.0 * ephemeris_position(
             BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
         )
-        if need_moon:
+        if p.third_body:
             moon = 1000.0 * ephemeris_position(
                 BODY_MOON,
                 tdb_jd,
@@ -264,9 +243,9 @@ def _environment_conditions(
                 p.ephemeris_times,
                 p.ephemeris_data,
             )
-        if need_illumination:
+        if p.srp_force or p.srp_torque:
             illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
-    if need_field:
+    if p.residual_dipole or p.dipole_commands.size > 0:
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
@@ -873,9 +852,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris_data = (
         _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
     )
-    from GenADCS.backends.shared.space_weather import space_weather_runtime
+    from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 
-    space_weather = space_weather_runtime(atmosphere, include_record=has_drag)
+    space_weather = space_weather_runtime(
+        atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+    )
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))
