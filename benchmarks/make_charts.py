@@ -91,7 +91,7 @@ def gradient_bar(ax, x, h, w, c, t, log=False, bottom=None):
 
 
 def headline(runs, scenario):
-    last = max(r["fraction"] for r in runs if r.get("final"))
+    last = max((r["fraction"] for r in runs if r.get("final")), default=None)
     return {r["key"]: r for r in runs
             if r.get("final") and r["scenario"] == scenario and r["fraction"] == last}
 
@@ -118,7 +118,7 @@ def footer(fig, meta, t, extra=""):
     host = f"{m['cpu']} · {m['logical_cpus']} threads · {m['os']}" + (" (WSL2)" if m.get("wsl") else "")
     sc = m["scenario"]
     text = (f"500 km, {sc['inclination_deg']}° circular orbit, J2 gravity, torque-free 12 kg spacecraft · "
-            f"fixed-step RK4, dt = {sc['dt_s']} s, state recorded every step · median of ≥{m['repeats']} runs · "
+            f"RK4 orbit, dt = {sc['dt_s']} s · 2.x attitude uses RK45 · timings after warm-up · "
             f"{host} · {m['date_utc'][:10]} · commit {m.get('git_commit')}")
     import textwrap
     width = int(fig.get_figwidth() * 16)
@@ -143,6 +143,10 @@ def bar_panel(ax, data, value, t, title, subtitle, log=True, fmt=fmt_rate, lower
     xs = np.arange(len(keys))
     vals = [value(data[k]) if k in data else None for k in keys]
     present = [v for v in vals if v]
+    if not present:
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, f"{title}\nNo results", ha="center", va="center")
+        return
     if log:
         lo, hi = min(present), max(present)
         ax.set_yscale("log")
@@ -152,7 +156,7 @@ def bar_panel(ax, data, value, t, title, subtitle, log=True, fmt=fmt_rate, lower
     best = (min if lower_better else max)(present)
     for x, k, v in zip(xs, keys, vals):
         if v is None:
-            ax.text(x, ax.get_ylim()[0] * (1.6 if log else 1), "not\nsupported", ha="center",
+            ax.text(x, ax.get_ylim()[0] * (1.6 if log else 1), "not run", ha="center",
                     va="bottom", fontsize=8.5, color=t["faint"], style="italic")
             continue
         c = color(k, t)
@@ -188,15 +192,14 @@ def speed_chart(res, t, out):
     fig, axes = plt.subplots(1, 3, figsize=(15, 5.4))
     bar_panel(axes[0], coupled, lambda r: r["steps_per_s"], t, "Attitude + orbit",
               "Simulation steps per second · higher is better", unsupported=("orekit",))
-    bar_panel(axes[1], orbit, lambda r: r["steps_per_s"], t, "Orbit only",
+    bar_panel(axes[1], orbit, lambda r: r["steps_per_s"], t, "Orbit benchmark",
               "Simulation steps per second · higher is better")
     acc = {k: r for k, r in coupled.items() if r.get("errors")}
-    bar_panel(axes[2], acc, lambda r: max(r["errors"]["position_m"], 1e-12), t, "Accuracy after one orbit",
+    bar_panel(axes[2], acc, lambda r: max(r["errors"]["position_m"], 1e-12), t, "Final position accuracy",
               "Final position error vs. high-precision reference · lower is better",
               fmt=fmt_err, lower_better=True, unsupported=("orekit",))
     fig.subplots_adjust(left=0.045, right=0.985, top=0.84, bottom=0.27, wspace=0.2)
-    footer(fig, meta, t, "GenADCS 3.0 and Basilisk always integrate attitude with the orbit; Orekit has no "
-                         "rigid-body attitude dynamics; 2.x integrates attitude with SciPy RK45 (rtol 1e-7).")
+    footer(fig, meta, t, "The orbit benchmark includes attitude for 3.0 and Basilisk. The Orekit runner only propagates the orbit.")
     fig.savefig(out)
     plt.close(fig)
 
@@ -217,16 +220,22 @@ def scaling_chart(res, t, out):
         ours = k in OURS
         ax.plot(x, y, "-o", color=c, lw=3 if ours else 1.8, ms=7 if ours else 5,
                 markeredgecolor=t["bg"], markeredgewidth=1.5, zorder=3 if ours else 2,
-                label=f"{LEGEND[k]}  ·  {y[-1]:.3g} s per orbit")
-        if best_y is None or y[-1] < best_y:
+                label=f"{LEGEND[k]}  ·  {y[-1]:.3g} s at {pts[-1][0]:g} orbit")
+        if pts[-1][0] == max(meta["scenario"]["fractions"]) and (best_y is None or y[-1] < best_y):
             best_key, best_y = k, y[-1]
-    if "genadcs2" in [r["key"] for r in runs] and best_key:
+    if not ax.lines:
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, "No attitude + orbit results", ha="center", va="center")
+        fig.savefig(out)
+        plt.close(fig)
+        return
+    if best_key not in (None, "genadcs2"):
         slow = [r for r in runs if r["key"] == "genadcs2" and r["scenario"] == "coupled"
                 and r.get("final") and r["fraction"] == max(meta["scenario"]["fractions"])]
         if slow:
             factor = slow[0]["median_s"] / best_y
             ax.annotate(f"{LEGEND[best_key]}\n{factor:,.0f}× faster than 2.x",
-                        xy=(period / 60, best_y), xytext=(-230, 18), textcoords="offset points",
+                        xy=(max(meta["scenario"]["fractions"]) * period / 60, best_y), xytext=(-230, 18), textcoords="offset points",
                         fontsize=10.5, fontweight="bold", color=color(best_key, t),
                         arrowprops=dict(arrowstyle="->", color=color(best_key, t), lw=1.5))
     ax.set_xscale("log")
@@ -235,7 +244,7 @@ def scaling_chart(res, t, out):
     ax.set_xticks([f * period / 60 for f in fracs],
                   [f"{f * period / 60:.0f} min" for f in fracs])
     ax.minorticks_off()
-    ax.set_xlabel("Simulated time (1/8, 1/4, 1/2 and 1 orbit)")
+    ax.set_xlabel("Simulated time")
     ax.set_ylabel("Wall-clock time [s]")
     ax.grid(color=t["grid"], linestyle="--", linewidth=0.7, zorder=0)
     for s in ("top", "right"):
@@ -249,19 +258,21 @@ def scaling_chart(res, t, out):
             txt.set_fontweight("bold")
             txt.set_color(t["fg"])
     fig.subplots_adjust(left=0.07, right=0.64, top=0.9, bottom=0.22)
-    footer(fig, meta, t, "Lower is better. Each point is one run of the given length after warm-up.")
+    footer(fig, meta, t, "Lower is better. Each point uses the median duration (upper middle for even counts). Sample counts vary.")
     fig.savefig(out)
     plt.close(fig)
 
 
 def speedup_chart(res, t, out):
     runs, meta = res["runs"], res["meta"]
-    groups = [("coupled", "Attitude + orbit"), ("orbit", "Orbit only")]
+    groups = [("coupled", "Attitude + orbit"), ("orbit", "Orbit benchmark")]
     fig, axes = plt.subplots(1, 2, figsize=(14, 5.2))
     for ax, (scenario, title) in zip(axes, groups):
         data = headline(runs, scenario)
         base = data.get("genadcs2")
         if not base:
+            ax.set_axis_off()
+            ax.text(0.5, 0.5, f"{title}\nNo 2.x baseline", ha="center", va="center")
             continue
         keys = [k for k in ORDER if k in data]
         xs = np.arange(len(keys))
@@ -300,7 +311,7 @@ def speedup_chart(res, t, out):
         ax.set_title(title, loc="left", fontsize=13, fontweight="bold", color=t["fg"], pad=10)
     axes[0].set_ylabel("Speed-up over Generalized ADCS 2.x")
     fig.subplots_adjust(left=0.07, right=0.99, top=0.9, bottom=0.2, wspace=0.08)
-    footer(fig, meta, t, "Higher is better. 1× (dotted line) = Generalized ADCS 2.x.")
+    footer(fig, meta, t, "1× = Generalized ADCS 2.x. The orbit benchmark includes attitude for 3.0 and Basilisk.")
     fig.savefig(out)
     plt.close(fig)
 
@@ -318,8 +329,8 @@ def tables(res, outdir):
         row.append(f"{e['position_m']:.2e}" if "position_m" in e else "—")
         row.append(f"{e['attitude_deg']:.1e}" if "attitude_deg" in e else "—")
         rows.append(row)
-    head = ["Tool", "Attitude + orbit [steps/s]", "Orbit only [steps/s]",
-            "Position error, 1 orbit [m]", "Attitude error, 1 orbit [deg]"]
+    head = ["Tool", "Attitude + orbit [steps/s]", "Orbit benchmark [steps/s]",
+            "Final position error [m]", "Final attitude error [deg]"]
     md = ["| " + " | ".join(head) + " |", "|" + "|".join([":--"] + [":-:"] * 4) + "|"]
     for row in rows:
         cells = [f"**{c}**" if row[0].startswith("Generalized ADCS 3.0") else c for c in row]
