@@ -47,6 +47,16 @@ extensions built. The C++ and Rust recipes run that backend's own unit tests.
    just -f build.cpp.just test
    just -f build.rust.just test
 
+The Python recipe disables JIT compilation. After editing a shared Numba
+helper, also exercise its compiled callers in a fresh cache. A cached caller
+can retain the previous version of a helper imported from another module.
+For example, run the compiled simulation checks from the repository root
+in a POSIX shell.
+
+.. code-block:: bash
+
+   NUMBA_DISABLE_JIT=0 NUMBA_CACHE_DIR="$(mktemp -d)" python -m pytest GenADCS/tests/backends/python/propagation/test_compiled_simulate.py
+
 Before opening a pull request
 -----------------------------
 

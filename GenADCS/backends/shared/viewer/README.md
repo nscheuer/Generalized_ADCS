@@ -1,26 +1,26 @@
 # Godot orbit viewer
 
-Run the example with the repository venv:
+With the project environment active, run the OBC example from the repository root.
 
 ```bash
-.venv/bin/python debug/debug_helpers/debug_animations/debug_orbit_godot_simulation.py
+python GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py
 ```
 
-Python callers can pass a `RunResults` or `SimulationResults` to
-`ADCS.helpers.animations.animate_orbit_godot(results=...)`, or the three
-histories accepted by the Panda3D entry point. `output=` keeps the generated
-vizlog; otherwise it is deleted after the window closes. Low graphics is the
-default. On first run with missing planet textures, the viewer asks in the
-terminal whether to download 2K maps and then optional 8K maps. The Godot
-window displays a notice to check the terminal while those prompts are active.
-Downloads use `AssetManager`; declining leaves the viewer running with built-in
+In Python, import the viewer with `from GenADCS.backends.shared.viewer import viewer`.
+Pass a `SimulationResult` to `viewer(result)` to launch it in the background.
+Use `viewer(result, block=True)` to wait until the window closes.
+The viewer removes its temporary vizlog after playback. To keep a copy, use
+`results_to_vizlog(result, "run.vizlog")` from the same module.
+In an interactive terminal the viewer asks before downloading missing 2K
+and 8K planet maps. The Python entry point checks for these maps before launch.
+If you decline, the viewer uses built-in
 colors and any maps already cached.
 
 The HUD's `model:` menu switches between the simulation model, a box, and seven
 optional spacecraft from [NASA 3D Resources](https://science.nasa.gov/3d-resources/):
 CloudSat (C), generic 1 RU and 2 RU CubeSats, ICECube, MiRaTa, ICESat-2, and MMS (B).
-NASA models download only when selected, after a terminal y/n prompt, and are
-cached under `spacecraft_models` alongside the other visualization assets.
+Selecting an uncached NASA model in the HUD can trigger a download without a terminal
+prompt. The files are cached under `spacecraft_models` with the other assets.
 Their NASA GLBs use Draco mesh compression, so the viewer creates a separate
 Godot-compatible copy after download; the original file is kept unchanged.
 NASA requests attribution; see each linked NASA 3D Resources model page for
@@ -36,10 +36,10 @@ without the Python ephemeris service.
 
 Godot 4.7.2 is fetched from its official release for the detected operating
 system when the viewer is first launched. `AssetManager` asks before
-downloading; the archive and executable are kept in the per-user
-`generalized_adcs/godot` cache. Pass `binary=` or set `ADCS_VIEWER_BIN` to use another build.
-On Linux this cache is under `XDG_CACHE_HOME` or `~/.cache`; on macOS it is
-under `~/Library/Caches`; on Windows it is under `%LOCALAPPDATA%`. Under WSL,
+downloading. The binary lives in `godot/4.7.2` under the viewer root.
+Set `GENADCS_VIEWER_DIR` to choose the root. Choose a different executable with `binary=` or `ADCS_VIEWER_BIN`.
+The root defaults to `genADCS/viewer` under `$XDG_DATA_HOME` or `~/.local/share`
+on Linux, `~/Library/Application Support` on macOS, and `%LOCALAPPDATA%` on Windows. Under WSL,
 viewer assets and the copied Godot project use Windows LocalAppData so a Windows
 Godot executable can read them directly.
 On macOS, the full `Godot.app` bundle is extracted so its code signature and
@@ -47,16 +47,16 @@ resources remain intact; an older executable-only cache is replaced on the
 next launch.
 
 Optional textures and atmosphere data are placed under
-the per-user `generalized_adcs/viewer_assets` cache. The bundled Godot project
+`viewer_assets` under the viewer root unless `ADCS_VIZ_CACHE` overrides it. The bundled Godot project
 is copied to the per-user cache on launch so its import files stay writable.
 Prepare optional assets explicitly with:
 
 ```bash
-.venv/bin/python -m ADCS.helpers.animations.godot.assets list
-.venv/bin/python -m ADCS.helpers.animations.godot.assets fetch <source-id>
-.venv/bin/python -m ADCS.helpers.animations.godot.assets fetch-planets --lod 2k
-.venv/bin/python -m ADCS.helpers.animations.godot.assets fetch-planets --lod 8k
-.venv/bin/python -m ADCS.helpers.animations.godot.assets build
+python -m GenADCS.backends.shared.viewer.assets list
+python -m GenADCS.backends.shared.viewer.assets fetch bmng_topo_bathy_200407
+python -m GenADCS.backends.shared.viewer.assets fetch-planets --lod 2k
+python -m GenADCS.backends.shared.viewer.assets fetch-planets --lod 8k
+python -m GenADCS.backends.shared.viewer.assets build
 ```
 
 Each missing raw asset is resolved through `AssetManager`, which asks before
@@ -67,7 +67,7 @@ copied into `assets/models/` and `scene.json` uses paths relative to the
 vizlog, so the log remains usable after moving it to another machine.
 
 Planet maps, including Earth's day, night, cloud, normal, and specular maps, are stored
-in the per-user `generalized_adcs/viewer_assets/planet_textures` cache. Low graphics uses 2K maps;
+in the `planet_textures` directory under the asset root. Low graphics uses 2K maps,
 high graphics switches to the locally available 8K maps when a body's projected
 radius is at least 128 pixels. Solar System Scope offers Venus at 4K and Uranus
 and Neptune at 2K, so those use the closest available resolution.

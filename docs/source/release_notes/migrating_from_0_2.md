@@ -39,7 +39,11 @@ TT is 69.184 s ahead of UTC in 2026. Passing the TT date unchanged shifts the Ea
 
 ### Inertia is about the centre of mass
 
-0.2.2's `Satellite(J_0, COM)` took the inertia about the reference origin and shifted it to the centre of mass with the parallel-axis theorem. 3.0's `SatelliteGeometry.inertia` is taken as given, about the centre of mass. `center_of_mass` moves the panel and thruster lever arms only. If you set a non-zero centre of mass in 0.2.2, apply the parallel-axis shift to `J_0` yourself before you pass it to `SatelliteGeometry`: $J_\mathrm{COM} = J_0 - m\,(\|\mathbf{c}\|^2 I - \mathbf{c}\mathbf{c}^T)$. With the centre of mass at the origin nothing changes. See [Satellite geometry](../backends/hardware/satellite_geometry.md).
+In 0.2.2, `Satellite(mass, COM, J_0, ...)` shifted the inertia `J_0` from the reference origin to the centre of mass. In 3.0, pass the old satellite's `J_COM` directly as `SatelliteGeometry.inertia`. If you only have `J_0`, apply the shift once using the body-frame offset $\mathbf{c}$ from the origin to the centre of mass.
+
+$$J_\mathrm{COM} = J_0 - m\,(\|\mathbf{c}\|^2 I - \mathbf{c}\mathbf{c}^T).$$
+
+Set `center_of_mass` to the same offset. It determines the lever arms for panels, thrusters and body-fixed forces without changing the inertia. A [body-fixed force](../backends/dynamics/body_fixed_force_model.md) at `point_b` has lever arm `point_b - center_of_mass`. With `point_b=None` it acts through the centre of mass and produces no torque. See [Satellite geometry](../backends/hardware/satellite_geometry.md).
 
 ### Desaturation targets are per wheel
 
@@ -73,6 +77,13 @@ result = simulate(satellite, environment, dynamics, state, solver, backend="Pyth
 | Output | `SimulationResults` | `SimulationResult`: `result.satellites["sat_000"]`, with `times_s` and `fields[...]`. `ResultsFormat` selects what is recorded. |
 
 The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed on the seed, the tick and the sensor index, so a run does not depend on the recording interval.
+
+### Checking a port against an earlier run
+
+- **Orbit.** To reproduce an old circular orbit, pass its gravitational parameter in m³/s² as `mu` to `random_circular_orbital_state`. This sets the initial velocity. Check the gravity model used for propagation separately. For a J2 comparison, match both GM and $J_2 R^2$. The WGS 84 radius for altitude is 6,378,137 m and the EGM2008 reference radius is 6,378,136.3 m.
+- **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
+- **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
+- **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
 
 ## Names
 

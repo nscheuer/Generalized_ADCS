@@ -528,7 +528,7 @@ class CoupledRK4Propagator:
             model_satellite,
             estimator_models,
         )
-        live = est_table.allocate_live()
+        live = est_table.allocate_live(runtime.wheel_commands.size)
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),

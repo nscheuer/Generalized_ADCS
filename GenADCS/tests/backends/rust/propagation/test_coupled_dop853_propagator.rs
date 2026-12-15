@@ -97,6 +97,14 @@ fn coupled_dop853_attempt_and_short_integration_succeed() {
     assert!(err.is_finite() && err >= 0.0);
     assert!((next[0] - 0.025_f64.cos()).abs() < 1e-10);
 
+    // The SciPy reference in test_dop853_embedded_error_and_endpoint_derivative
+    // gives 0.0641769507 for 12 s. A fifth-order RMS alone would give 32.18.
+    let (trial, slope, error) =
+        dop853_vec(&initial, &deriv, 2_451_545.0, 12.0, &runtime, 1e-9, &atol).unwrap();
+    assert!((error - 0.0641769507).abs() < 1e-8);
+    assert!((slope[3] + 0.05 * trial[0]).abs() < 1e-12);
+    assert!((slope[7] - trial[10]).abs() < 1e-12);
+
     let (times, states) = integrate_dop853_native(
         initial,
         2_451_545.0,

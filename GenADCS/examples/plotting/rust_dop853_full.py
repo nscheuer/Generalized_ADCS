@@ -61,7 +61,7 @@ from GenADCS.backends.shared.plotting import (
 
 
 def main():
-    dt, steps = 100, 4_000_000
+    dt, steps = 0.25, 4_000_000
     panels = [
         SatellitePanel((0.5, 0.0, 0.0), (0.0, np.pi / 2, 0.0), (0.3, 0.4)),
         SatellitePanel((-0.5, 0.0, 0.0), (0.0, -np.pi / 2, 0.0), (0.3, 0.4)),

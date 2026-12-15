@@ -6,6 +6,12 @@ ADCS actuators convert commanded torques or dipole moments into physical spacecr
 - **Magnetorquer**: generates magnetic dipole moment $\mathbf{m} = m \, \hat{\mathbf{a}}_m$ ($|m| \le m_{\max}$), producing magnetic torque $\boldsymbol{\tau}_{\text{mtq}} = \mathbf{m} \times \mathbf{B}_{\text{body}}$.
 - **Thruster**: produces thrust force $\mathbf{F}_t = F_t \hat{\mathbf{d}}_t$ and moment-arm torque $\boldsymbol{\tau}_t = \mathbf{r}_t \times \mathbf{F}_t$ about the center of mass.
 
+For a tilted reaction wheel, set `orientation` to the **actual spin axis**
+in body coordinates. For example, a tilt of $\alpha$ radians from +Z toward
++X gives `orientation=(sin(alpha), 0, cos(alpha))`. Leave `misalignment` at
+`(0, 0, 0)`. Simulation setup rejects nonzero wheel offsets because the
+propagator and allocator use the same installed axis.
+
 ## Mathematical Model
 
 For a **ReactionWheel** $w$ with unit spin axis $\hat{\mathbf{a}}_w \in \mathbb{R}^3$, rotor inertia $I_w$, torque limit $\tau_{\max}$, and momentum limit $h_{\max}$, the commanded reaction torque $u_w$ applied to the spacecraft body is saturated to $|u_w| \le \tau_{\max}$:

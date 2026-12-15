@@ -23,7 +23,7 @@ class SimulationConfig:
     :type propagator: Propagator
     :param solver: Simulation solver configuration.
     :type solver: Solver
-    :param backend: Execution backend (``"Python"``, ``"C"``, ``"Rust"``, or ``"JAX"``; case-sensitive).
+    :param backend: Stored label (``"Python"``, ``"C"``, ``"Rust"``, or ``"JAX"``). Only the first three run in ``simulate()``.
     :type backend: str
 
     """

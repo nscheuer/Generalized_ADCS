@@ -541,17 +541,18 @@ def _rate_after_one_tick(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_augmented_filter_maps_wheel_commands_through_model_axes(backend: str) -> None:
-    """The filter's applied torque is ``A_model u``, not ``A_truth u``.
+@pytest.mark.parametrize("solver", ["coupled_rk4", "coupled_dop853", "split_rk4"])
+@pytest.mark.parametrize("limited", [False, True], ids=["free", "clipped"])
+def test_augmented_filter_maps_wheel_impulse_through_model_axes(
+    backend: str, solver: str, limited: bool
+) -> None:
+    """The augmented MEKF uses the wheel impulse and its assumed axes.
 
-    An augmented MEKF that estimates an external torque predicts the rate with
-    Euler's equation and the applied wheel torque. The controller commands
-    ``u_0`` at ``t = 0``; at the first sensor tick the filter predicts
-    ``w_1`` from ``tau = A_model u_0`` and ``h = A_model h_wheels(t_1)``. The
-    model's star tracker is given a huge noise, so its update barely moves
-    the rate and ``w_1`` is the prediction. The x wheel of the model is tilted
-    by 2 degrees, so ``A_truth u_0`` would differ from ``A_model u_0`` by
-    about 3.5 % of ``u_0,x`` (0.8 % of ``w_1`` here).
+    The plant starts at rest with three aligned wheels. Its motor torques
+    determine the relative momentum changes over the first interval. The
+    filter projects these through an axis set tilted by two degrees and
+    predicts with the full inertia. Large assumed tracker noise keeps the
+    first rate update negligible.
     """
     state = _state(0.2)
     q0 = np.asarray(state.attitude.quaternion_array, dtype=float)
@@ -572,20 +573,37 @@ def test_augmented_filter_maps_wheel_commands_through_model_axes(backend: str) -
 
     truth = _satellite(estimator=estimator, sensors=[tracker(1e-14)])
     model = _satellite(tilt_deg=2.0, sensors=[tracker(1e2)])
+    limits = np.array([10e-6, 12e-6, 80e-6]) if limited else np.full(3, 5e-3)
+    for wheel, limit in zip(truth.adcs.reaction_wheels, limits):
+        wheel.max_torque = float(limit)
     fmt = ResultsFormat(
         commanded_wheel_torque=True, estimated_rate=True, satellite_wheel_momenta=True
     )
-    run = _run(truth, model, backend, state=state, fmt=fmt, tf=0.2)
-    dt = float(run.times_s[1] - run.times_s[0])
-    u0 = np.asarray(run.commanded_wheel_torque[0])
-    a_model, a_truth = _wheel_axes(2.0).T, _wheel_axes(0.0).T
-    h1 = np.asarray(run.satellite_wheel_momenta[1])
-    expected = _rate_after_one_tick(INERTIA, a_model @ u0, a_model @ h1, dt)
-    wrong = _rate_after_one_tick(INERTIA, a_truth @ u0, a_truth @ h1, dt)
+    run = _run(truth, model, backend, solver, state=state, fmt=fmt, tf=0.2)
+    dt = 0.1
+    # The feedback law starts at rest. Solve the tilted three-wheel allocation.
+    a_model = _wheel_axes(2.0).T
+    sigma = -np.tan(0.2 / 4.0) * AXIS
+    nu = np.linalg.solve(_mrp_b(sigma), -4.0 * KP * sigma)
+    model_bus = INERTIA - ROTOR * (a_model @ a_model.T)
+    request = np.linalg.solve(a_model, model_bus @ nu)
+    assert np.count_nonzero(np.abs(request) > limits) == (2 if limited else 0)
+    np.testing.assert_allclose(run.commanded_wheel_torque[0], request, rtol=1e-8, atol=1e-15)
+
+    # The aligned plant conserves J w + h = 0. The motor torque u gives
+    # J_bus dw/dt = u, so the relative wheel impulse is -J dw.
+    delivered = np.clip(request, -limits, limits)
+    bus = INERTIA - ROTOR * np.eye(3)
+    loss_rate = INERTIA @ np.linalg.solve(bus, delivered)
+    h1 = -dt * loss_rate
+    np.testing.assert_allclose(run.satellite_wheel_momenta[1], h1, rtol=1e-8, atol=1e-15)
+
+    expected = _rate_after_one_tick(INERTIA, a_model @ loss_rate, a_model @ h1, dt)
+    wrong = _rate_after_one_tick(INERTIA, loss_rate, h1, dt)
     w1 = np.asarray(run.estimated_rate[1])
     scale = np.linalg.norm(expected)
     assert scale > 1e-5
-    # The two candidate maps differ by 5e5 times the tolerance.
+    # The physical axes must give a clearly distinguishable prediction.
     assert np.linalg.norm(wrong - expected) > 5e-3 * scale
     np.testing.assert_allclose(w1, expected, rtol=0.0, atol=1e-8 * scale)
 

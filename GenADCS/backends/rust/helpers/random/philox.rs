@@ -6,7 +6,7 @@
 
 const MASK32: u64 = 0xffff_ffff;
 const INVERSE_U32_RANGE: f64 = 1.0 / 4_294_967_296.0;
-const TWO_PI: f64 = 6.283_185_307_179_586_476_925_286_766_559;
+const TWO_PI: f64 = std::f64::consts::TAU;
 
 /// Generate the four output words for one Philox counter block.
 ///

@@ -1,7 +1,7 @@
-"""Run a 40,000-step DOP853 simulation and save the quaternion plot.
+"""Display WGS 84 geodetic altitude over 4,000 DOP853 intervals.
 
 Run from the repository root:
-    venv/bin/python GenADCS/examples/plotting/attitude/altitude.py
+    python GenADCS/examples/plotting/position/altitude.py
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
