@@ -181,3 +181,11 @@ def test_lvlh_and_geodetic_public_contract(frames: Any) -> None:
         result = np.asarray(frames.ecef_to_geodetic(position))
         assert result.shape == (3,)
         assert result[0] == pytest.approx(latitude, abs=2e-6)
+
+
+def test_geodetic_units_at_east_equator(frames: Any) -> None:
+    # At 90 degrees east the WGS84 surface lies on +Y, 6,378,137 m from Earth's center.
+    position_m = np.array([0.0, 6_378_137.0 + 500.0, 0.0])
+    np.testing.assert_allclose(
+        frames.ecef_to_geodetic(position_m), [0.0, 90.0, 0.5], rtol=0.0, atol=1e-9
+    )
