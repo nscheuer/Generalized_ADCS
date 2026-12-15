@@ -650,7 +650,6 @@ class CoupledRK4Propagator:
                 sensor_config,
                 estimates[0],
             )
-            goal_y = goal_state(y, orbit)
             kind = estimator_tick(
                 est_idx,
                 active_adcs_mode,

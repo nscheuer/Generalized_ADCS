@@ -63,7 +63,6 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
-    SECONDS_PER_DAY,
     prepare_runtime,
 )
 
