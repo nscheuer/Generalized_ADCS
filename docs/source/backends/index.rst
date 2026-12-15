@@ -17,6 +17,9 @@ or look up field units and coordinate frames, see :doc:`shared/simulationresult`
 Run a simulation
 ----------------
 
+See :doc:`limitations` for custom Python callbacks, supported controller
+stages and restrictions on force models and solvers.
+
 .. grid:: 1 2 2 2
    :gutter: 3
 
@@ -166,6 +169,7 @@ The whole configuration API
 .. toctree::
    :hidden:
 
+   limitations
    state/index
    config/index
    hardware/index
