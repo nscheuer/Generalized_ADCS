@@ -1,4 +1,4 @@
-"""Detailed C++ DOP853 run: four million 0.25-second intervals.
+"""Detailed C++ DOP853 run with 100,000 five-second intervals.
 
 Run from the repository root with:
     venv/bin/python GenADCS/examples/plotting/cpp_dop853_full.py
@@ -8,7 +8,7 @@ Plots are displayed and are not saved.
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".
-backend = "rust"
+backend = "cpp"
 
 if backend not in ("rust", "cpp", "python"):
     raise ValueError("backend must be rust, cpp, or python")

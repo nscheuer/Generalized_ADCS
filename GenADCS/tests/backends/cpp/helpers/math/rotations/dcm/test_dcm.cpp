@@ -40,7 +40,7 @@ int main() {
   r::Matrix3 reflected = r::Matrix3::Identity();
   reflected(0, 0) = -1;
   REJECT(r::DCM(reflected));
-  auto scaled = 2 * r::Matrix3::Identity().eval();
+  const r::Matrix3 scaled = 2 * r::Matrix3::Identity();
   REJECT(r::DCM(scaled));
   REJECT(r::axis_angle_to_dcm(v(0, 0, 0), 1));
   REJECT(r::axis_angle_to_dcm(v(1, 0, 0),

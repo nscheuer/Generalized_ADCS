@@ -18,7 +18,7 @@ from numba import njit
 
 @njit(cache=True, nogil=True, inline="always")
 def _philox4x32(
-    seed: int | np.integer, tick: int, sensor: int, block: int
+    seed: int | np.integer, tick: int | np.integer, sensor: int, block: int
 ) -> tuple[int, int, int, int]:
     mask = np.uint64(0xFFFFFFFF)
     c0 = np.uint64(tick) & mask

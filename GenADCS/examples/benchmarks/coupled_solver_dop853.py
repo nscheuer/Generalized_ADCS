@@ -1,6 +1,6 @@
-"""Benchmark 4,000,000 coupled dt intervals with cpp DOP853.
+"""Benchmark 4,000,000 coupled dt intervals with DOP853 on Python by default.
 
-Run from the repository root with ``venv/bin/python GenADCS/examples/benchmarks/cpp_dop853.py``.
+Run from the repository root with ``python GenADCS/examples/benchmarks/coupled_solver_dop853.py``.
 DOP853 may take additional adaptive substeps inside each dt interval.
 """
 
@@ -62,7 +62,7 @@ def main():
     result = simulate(satellite, environment, dynamics, state, solver, backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend])
     elapsed = perf_counter() - start
     print(f"Backend: {backend}; integrator: DOP853; elapsed: {elapsed:.2f} s")
-    print(f"Recorded samples: {len(result.satellites["sat_000"].times_s):,}; final time: {steps * dt:,.0f} s")
+    print(f"Recorded samples: {len(result.satellites['sat_000'].times_s):,}; final time: {steps * dt:,.0f} s")
     return result
 
 

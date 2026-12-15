@@ -118,8 +118,7 @@ inline Eigen::MatrixXd cholesky_psd_dyn(const Eigen::MatrixXd &p) {
   }
   const Eigen::MatrixXd p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    std::cerr << "WARNING: non-finite covariance in Cholesky; using diagonal fallback\n";
-    return 1.0e-7 * Eigen::MatrixXd::Identity(n, n);
+    throw std::invalid_argument("UKF covariance must be finite");
   }
   Eigen::VectorXd d = Eigen::VectorXd::Zero(n);
   bool has_positive = false;

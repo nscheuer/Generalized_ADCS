@@ -54,7 +54,13 @@ SENSOR_FIELDS = frozenset(name for name in RESULT_FIELDS if name.endswith(("_cle
 
 @dataclass(slots=True)
 class SatelliteResult:
-    """Samples for one satellite at elapsed times in seconds."""
+    """Samples for one satellite at elapsed times in seconds.
+
+    ``times_s`` is a one-dimensional array. Each array in ``fields`` has
+    one row per time, including scalar fields with a single column.
+    ``sat.satellite_position`` returns ``sat.fields["satellite_position"]``
+    when recorded and ``None`` otherwise.
+    """
 
     times_s: np.ndarray
     fields: dict[str, np.ndarray]
@@ -173,7 +179,7 @@ class SimulationResult:
     (``sat_999`` before ``sat_1000``), which is the order of the satellites
     and states of the call.
 
-    The epoch is a Julian date stored once for the run. Each satellite's
+    The epoch is a UTC Julian date stored once for the run. Each satellite's
     sample times are elapsed seconds from that epoch. Samples are taken at
     step zero and every ``N`` full ``dt`` intervals.
 

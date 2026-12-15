@@ -1,6 +1,6 @@
 # Simulation Configuration (`simulation_config`)
 
-The `simulation_config` module defines the top-level simulation configuration container, binding the spacecraft hardware, space environment, initial state, numerical propagator, solver, and execution backend (`"Python"`, `"C"`, `"Rust"`, or `"JAX"`).
+The `SimulationConfig` class stores configuration values. Pass the satellite, environment, dynamics, initial state and solver separately to `simulate()`. Its supported backends are Python (`"Python"`), C++ (`"C"` or `"cpp"`) and Rust (`"Rust"` or `"rust"`).
 
 ## API Reference
 

@@ -879,7 +879,7 @@ def simulate_uncoupled(
         model_satellite,
         estimator_models,
     )
-    live = est_table.allocate_live()
+    live = est_table.allocate_live(runtime.wheel_commands.size)
     est_work = new_estimator_work()
     cov_start, estimates = allocate_estimates(
         sensor_rows, est_table, sensor_config,

@@ -4,7 +4,7 @@ The top-level `Satellite` container binds together the spacecraft structural geo
 
 ## Mathematical Model
 
-The `Satellite` mass properties are encapsulated in its `geometry` (`SatelliteGeometry`), which defines the composite mass $m$, center of mass $\mathbf{r}_{\text{cm}}$, and body-frame inertia tensor $\mathbf{J} \in \mathbb{R}^{3 \times 3}$ assembled from rigid subcomponents $k$ with masses $m_k$, component centers of mass $\mathbf{c}_k$, and local CoM inertia tensors $\mathbf{J}_{\text{cm}, k}$:
+Pass the total mass $m$, center of mass $\mathbf{r}_{\text{cm}}$, and body-frame inertia $\mathbf{J}$ about that center to `SatelliteGeometry`. When starting from individual components $k$, compute these inputs before constructing the geometry. For component masses $m_k$, centers $\mathbf{c}_k$ and inertias $\mathbf{J}_{\text{cm}, k}$ about those centers in body axes, the parallel-axis theorem gives
 
 $$
 m = \sum_k m_k, \qquad \mathbf{r}_{\text{cm}} = \frac{1}{m} \sum_k m_k \mathbf{c}_k, \qquad \mathbf{J} = \sum_k \left[ \mathbf{J}_{\text{cm}, k} + m_k \left( \|\mathbf{d}_k\|_2^2 \mathbf{I}_3 - \mathbf{d}_k \mathbf{d}_k^T \right) \right]
@@ -28,7 +28,8 @@ when the controller has a separate model. Readers that only understand version 1
 can load the telemetry but reject a version 2 replay.
 
 - **Hardware assumptions** include total inertia, wheel axes and rotor inertias, wheel torque and magnetorquer dipole limits, and magnetorquer axes. Magnetic control laws use the model's mounting to interpret raw gyro and magnetometer readings.
-- **Actuator limits** apply twice. The controller allocates using its model and the active hardware masks. The `commanded_wheel_torque` and `commanded_magnetic_dipole` records and the attitude estimator's prediction use those requests. The plant then limits each wheel torque and each magnetic dipole to the actual device rating. For example, if the controller requests 20 µN·m from a 10 µN·m wheel, the command record shows 20 µN·m and the motor delivers at most 10 µN·m. Wheel momentum limits still apply.
+- **Actuator limits** apply twice. The controller allocates using its model and the active hardware masks. The `commanded_wheel_torque` and `commanded_magnetic_dipole` records keep those requests. The plant then limits each wheel torque and each magnetic dipole to the actual device rating. For example, if the controller requests 20 µN·m from a 10 µN·m wheel, the command record shows 20 µN·m and the motor delivers at most 10 µN·m. Wheel momentum limits still apply.
+- **Predicting actuator torque.** Plain attitude filters with `propagation="dynamics"` use the requested wheel torques. Augmented filters with rotational dynamics infer the average wheel torque from changes in simulated wheel momentum, using the wheel axes from the estimator’s model. Both use the requested magnetic dipoles and the assumed magnetorquer axes.
 - **Attitude filters** take their sensor mounting, misalignment, known bias, measurement noise $\mathbf{R}$, field of view, limits and `estimate_bias` flags from their model where applicable. An explicit estimator `inertia` or `control_noise` overrides the model defaults. The orbit estimator still uses the plant GNSS configuration.
 - **Device order** must agree. Count, class and `name` must match for sensors, reaction wheels, magnetorquers and thrusters. Readings, commands and hardware masks address devices by position and name. A mismatch raises `ValueError`.
 - **Flight software** always comes from the plant. This includes the controller, estimators, state machine, update period and OBC. The model's versions are ignored. Goals keep their own boresights.
