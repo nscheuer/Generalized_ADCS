@@ -32,6 +32,7 @@ from .conftest import (
     geometry,
     keplerian_state,
     load_backend,
+    make_estimator,
     module_of,
     satellite,
 )
@@ -104,6 +105,8 @@ def test_storm_indices_are_not_replaced_by_the_defaults(api, tmp_path) -> None:
     assert tuple(rebuilt.indices(STORM_START + 1.0)) == (223.4, 177.1, 271.0)
     assert tuple(rebuilt.indices(STORM_START + 0.5)) == (233.2, 176.2, 105.0)
     np.testing.assert_array_equal(rebuilt.space_weather.estimated, [True, False])
+    rebuilt.space_weather.estimated[0] = False
+    np.testing.assert_array_equal(record["estimated"], [True, False])
 
 
 def test_whole_environment_round_trips(api, tmp_path) -> None:
@@ -272,8 +275,8 @@ def test_every_environment_field_is_saved() -> None:
     assert tuple(f.name for f in fields(api.env.Environment)) == codecs.ENVIRONMENT_ROLES
 
 
-def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
-    """Account for every argument, including models the v1 run codec cannot store."""
+def test_every_simulate_argument_is_saved(api) -> None:
+    """Account for every argument, including v2 model satellite inputs."""
     saved = {"satellite", "environment", "dynamics", "state", "solver", "backend", "resultsformat", "seed"}
     assert set(inspect.signature(api.simulate).parameters) == saved | {"model_satellite", "estimator_models"}
     assert set(inspect.signature(api.simulate_constellation).parameters) == (
@@ -287,11 +290,12 @@ def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
 
 
 @pytest.mark.parametrize("argument", ["model_satellite", "estimator_models", "model_satellites"])
-def test_unstored_models_block_replay_without_consuming_overrides(api, argument) -> None:
+def test_each_model_input_is_stored(api, argument) -> None:
     """A model must not be silently replaced by the plant when a run is replayed."""
     fleet = argument == "model_satellites"
-    plant, model = satellite(api), satellite(api, sensors=False)
-    overrides = iter([(object(), model)])
+    plant, model = satellite(api), satellite(api)
+    plant.adcs.estimator = make_estimator(api, "AttitudeMEKF")
+    overrides = [(plant.adcs.estimator, model)]
     inputs = {
         "satellites" if fleet else "satellite": [plant] if fleet else plant,
         "states" if fleet else "state": [cartesian_state(api)] if fleet else cartesian_state(api),
@@ -303,13 +307,15 @@ def test_unstored_models_block_replay_without_consuming_overrides(api, argument)
         "seed": 9,
         argument: [model] if fleet else overrides if argument == "estimator_models" else model,
     }
-    header, blocks = run._snapshot(inputs, constellation=fleet)
-    assert header["rerunnable"] is False
-    assert "model satellite" in header["reason"]
-    assert "states" not in header
-    assert "geometry" in blocks[0]
-    if argument == "estimator_models":
-        assert next(overrides)[1] is model
+    config, blocks = run._snapshot(inputs, constellation=fleet)
+    assert config["version"] == 2 and config["rerunnable"]
+    assert "states" in config and "geometry" in blocks[0]
+    assert config["models"][argument] == {
+        "model_satellite": 1,
+        "model_satellites": [1],
+        "estimator_models": [{"index": 0, "model": 1}],
+    }[argument]
+    assert "geometry" in config["models"]["hardware"][0]
 
 
 def test_solver_and_container_constructor_arguments_are_saved() -> None:

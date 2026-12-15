@@ -279,7 +279,7 @@ def _decode_nrlmsise00(cls, config, backend):
         weather = resolve_class(backend, "atmosphere", "SpaceWeather")
         kwargs["space_weather"] = weather.from_arrays(
             record["start_jd"], _array(record["f107"]), _array(record["f107a"]),
-            _array(record["ap"]), np.asarray(record["estimated"], dtype=bool),
+            _array(record["ap"]), np.array(record["estimated"], dtype=bool, copy=True),
         )
     return cls(**kwargs)
 
