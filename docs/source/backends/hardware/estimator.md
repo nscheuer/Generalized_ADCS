@@ -8,7 +8,7 @@ Attitude estimators fuse gyroscope, magnetometer, Sun sensor, star tracker, and 
 
 $$\dot{\mathbf{q}} = -\frac{1}{2} \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{bmatrix} \otimes \mathbf{q}.$$
 
-The rate is a filter state and the gyroscope is a measurement of it, like any other sensor; there is no gyro-driven propagation.
+The rate is a filter state and the gyroscope is a measurement of it, like any other sensor; there is no gyro-driven propagation. The filters record `normalized_estimation_error_squared` from the attitude and rate block of the covariance; the innovation, gain and residual diagnostics stay NaN.
 
 Between sensor samples the plain filters (`AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF`) propagate with one of two models, chosen by the `propagation` argument:
 
@@ -24,6 +24,10 @@ For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **n
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
 The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model.
+
+For wheel axis $\mathbf{a}_i$ and signed wheel momentum $h_i$, the augmented filters use the average reaction torque
+$-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.
+The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
 
 The process model belongs to the estimator, not to the run: every estimator, including each ADCS mode's, carries its own propagation mode, inertia, disturbance torques and control noise, and its covariance prediction uses that model. When the state machine switches to another estimator, the new estimator's model takes over and starts without remembered inputs, so its first prediction uses the current inputs at both ends of the step.
 

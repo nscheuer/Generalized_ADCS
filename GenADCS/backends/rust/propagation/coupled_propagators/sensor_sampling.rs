@@ -1063,7 +1063,10 @@ pub fn sample_sensors(
                     let d = super::derivative_vec(y, jd, &r)?;
                     let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
                         .map_err(|e| e.to_string())?;
-                    super::sub3(super::vec3(&d[10..]), g)
+                    super::sub3(
+                super::vec3(&d[10..]),
+                super::add3(g, super::third_body_acceleration(pos, jd, &r)?),
+            )
                 } else {
                     [0.; 3]
                 };

@@ -1,4 +1,5 @@
 #include "sensor_sampling.hpp"
+#include "../../dynamics/third_body_model/lunisolar.hpp"
 #include "../../environment/gravity/j_gravity_model.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include "../../helpers/math/time/time_grid.hpp"
@@ -130,6 +131,17 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
     acceleration = array(derivative(y, jd, r).segment<3>(10));
     gravity = array(omni::environment::gravity_acceleration_inertial_m_s2(
         y.segment<3>(7), jd, r.mu, r.radius, r.zonals));
+    if (r.third_body) {
+      // Lunisolar attraction is gravitational: a free-falling accelerometer
+      // does not sense it, so it joins the gravity that is subtracted.
+      const double tdb = omni::time::utc_jd_to_tdb_jd(jd);
+      const Eigen::Vector3d third = omni::dynamics::lunisolar(
+          y.segment<3>(7), 1000. * r.ephemeris->position(0, tdb),
+          1000. * r.ephemeris->position(2, tdb), 1.32712440018e20,
+          4.902800076e12);
+      gravity = {gravity[0] + third[0], gravity[1] + third[1],
+                 gravity[2] + third[2]};
+    }
   }
   for (std::size_t i = 0; i < sensors.size(); ++i) {
     std::visit(

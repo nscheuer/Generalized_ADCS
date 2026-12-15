@@ -767,7 +767,7 @@ class CoupledDOP853Propagator:
             raise ValueError(
                 "ADCS controller requires sensor sampling (set adcs.N >= 1)"
             )
-        live = est_table.allocate_live()
+        live = est_table.allocate_live(p.wheel_commands.size)
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),

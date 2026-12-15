@@ -35,6 +35,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     prepare_orbit_runtime,
 )
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
+from GenADCS.backends.python.propagation.coupled_propagators._estimator_tick import (
+    _augmented_nees,
+)
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
     _estimator_actuator_state,
     _estimator_references,
@@ -159,6 +162,7 @@ def _init_uncoupled_step0(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
+    previous_wheel_momenta: np.ndarray,
     aug_state: np.ndarray,
     aug_psd: np.ndarray,
     aug_meta: np.ndarray,
@@ -270,7 +274,9 @@ def _init_uncoupled_step0(
             refs = _estimator_references(
                 orbit[0:3], initial_jd, runtime, sensor_config, aug_meta
             )
-            applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+            applied_t, wheel_h = _estimator_actuator_state(
+                y, estimate_q, runtime, refs, previous_wheel_momenta, 0.0
+            )
             update_augmented_estimator(
                 estimate_q,
                 estimate_w,
@@ -290,6 +296,8 @@ def _init_uncoupled_step0(
                 estimator_kind=estimator_kind,
                 ukf_params=ukf_params,
             )
+            if estimator_flags & 128:
+                estimates[0, 56] = _augmented_nees(estimate_q, estimate_w, estimate_p, y)
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
             if estimator_flags & 2:
@@ -508,6 +516,7 @@ def _simulate_uncoupled_loop(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
+    previous_wheel_momenta: np.ndarray,
     aug_state: np.ndarray,
     aug_psd: np.ndarray,
     aug_meta: np.ndarray,
@@ -682,7 +691,9 @@ def _simulate_uncoupled_loop(
                     sensor_config,
                     aug_meta,
                 )
-                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+                applied_t, wheel_h = _estimator_actuator_state(
+                    y, estimate_q, runtime, refs, previous_wheel_momenta, dt * sensor_every
+                )
                 update_augmented_estimator(
                     estimate_q,
                     estimate_w,
@@ -702,6 +713,10 @@ def _simulate_uncoupled_loop(
                     estimator_kind=estimator_kind,
                     ukf_params=ukf_params,
                 )
+                if estimator_flags & 128:
+                    estimates[index, 56] = _augmented_nees(
+                        estimate_q, estimate_w, estimate_p, y
+                    )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
                 if estimator_flags & 2:
@@ -1215,6 +1230,10 @@ def simulate_uncoupled(
     last_ff_w = np.full(3, np.nan, dtype=np.float64)
     last_ref_torque = np.full(3, np.nan, dtype=np.float64)
 
+    previous_wheel_momenta = np.zeros(
+        runtime.wheel_commands.size if estimator_kind in (6, 7, 8) else 0
+    )
+
     def _init_step0() -> None:
         _init_uncoupled_step0(
             y,
@@ -1257,6 +1276,7 @@ def simulate_uncoupled(
             last_ff_q,
             last_ff_w,
             last_ref_torque,
+            previous_wheel_momenta,
             aug_state,
             aug_psd,
             aug_meta,
@@ -1318,6 +1338,7 @@ def simulate_uncoupled(
             last_ff_q,
             last_ff_w,
             last_ref_torque,
+            previous_wheel_momenta,
             aug_state,
             aug_psd,
             aug_meta,
