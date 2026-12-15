@@ -107,6 +107,22 @@ Use a pair such as `("reaction_wheel", 0)` to select one actuator in a
 device mask. A bare integer can index a sensor but cannot identify which
 actuator list to use. Put a broad setting first and individual exceptions last.
 
+For `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF`, set `kappa=0.0`
+to reproduce the previous sigma-point scaling (#483). Leaving it at
+`None` now selects `3 - n`, even when you enable no additional state
+blocks. For example, a twelve-state filter uses `-9`. This option controls
+the sigma-point spread. It does not undo the covariance reset change.
+
+When comparing UKF runs, check acquisition separately from steady tracking.
+The new reset changes the covariance after a correction. It leaves that
+correction unchanged, but the next reading sees the transformed uncertainty.
+With a broad initial attitude distribution, a fine sensor can give a large
+first correction and leave the filter overconfident. Compare the time to
+acquire and the error against the reported uncertainty. If you have an
+independent initial attitude, use it. Otherwise, test
+`fine_sensor_underweighting=True` against your expected starting errors
+before enabling it. See the [estimator guide](../backends/hardware/estimator.md).
+
 ## Repeating a saved 3.0 run
 
 Load the file with a version that understands the HDF5 `configuration` groups.

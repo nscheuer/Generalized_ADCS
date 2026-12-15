@@ -65,6 +65,10 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 
 ### Estimation (3.0 series)
 
+- **UKF tuning.** The augmented UKF and SRUKF now interpret `kappa=None` as `3 - n`, where `n` is the error-state dimension (#483). The six-state sequential, square-root and batched filters still default to zero.
+- **UKF covariance reset.** After an attitude correction, the unscented filters use the exact SO(3) left Jacobian to transform the covariance, including cross-covariances with rate and any additional states (#482). A later correction can therefore give a different estimate, even at the same tick.
+- **Star tracker dropouts.** The recursive attitude filters skip a tracker quaternion of four zeros and still use other readings at that tick (#515). A zero scalar component alone can represent a valid half turn.
+- **Earth rotation.** C++ rounds the linear term in GMST82 before adding the offset, matching Python and Rust on platforms that fuse a multiply and an addition (#536).
 - **UKF sigma points.** The sequential UKF, SRUKF and batched UKF shrink the sigma-point spread when the attitude sigma exceeds 58.6 degrees instead of clipping the attitude part of long sigma columns (#284). The Rust UKFs solve for the gain instead of inverting the innovation covariance (#285).
 - **Sensor order.** The Python MEKF and EKF apply sensor updates in the order of the sensor list (#308).
 - **Fine Sun and Earth sensors.** Readings that are expected but missing are recorded (#304), and the filters can apply a no-reading update (#307) and a second-order underweighting (#306). Clipped coarse Sun sensor readings are treated as censored (#305). For fine sensors, the UKFs use the actual reading to decide visibility and take the circular mean of the predicted angles (#458). A sigma point outside the field of view no longer vetoes a valid reading.
