@@ -92,6 +92,10 @@ def test_body_transform_and_covariance_contract(frames: Any) -> None:
 def test_vector_argument_validation(frames: Any, bad: Any) -> None:
     with pytest.raises(ValueError):
         frames.convert_vector(bad, "GCRF", "GCRF")
+    with pytest.raises(ValueError):
+        frames.ecef_to_geodetic(bad)
+    with pytest.raises(ValueError):
+        frames.gcrf_position_to_geodetic(bad, 2451545.0, 2451545.0)
 
 
 def test_frame_rotation_context_and_inverse_contract(frames: Any) -> None:

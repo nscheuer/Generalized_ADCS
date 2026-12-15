@@ -79,6 +79,16 @@ PARAMETERS = {
 ERRORS = (np.zeros(3), np.array([0.05, -0.08, 0.11]))
 
 
+@pytest.mark.parametrize("kind", ("Gyroscope", "Magnetometer", "Accelerometer"))
+def test_vector_sensor_rejects_nan_saturation(adcs_api: Any, kind: str) -> None:
+    cls = getattr(adcs_api.sensors, kind)
+    args = (np.zeros(3), ORIENTATION, MISALIGNMENT)
+    noise, bias = 1e-12 * np.eye(3), np.zeros(3)
+    cls(*args, np.inf, noise, bias)
+    with pytest.raises(ValueError, match="saturation_value"):
+        cls(*args, np.nan, noise, bias)
+
+
 def _sensor(adcs_api: Any, kind: str) -> Any:
     cls = getattr(adcs_api.sensors, kind)
     return cls(np.zeros(3), ORIENTATION, MISALIGNMENT, 1e3, 1e-12 * np.eye(3), np.zeros(3))
