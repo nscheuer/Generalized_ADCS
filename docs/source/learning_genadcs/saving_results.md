@@ -148,8 +148,10 @@ Some runs cannot be stored whole. `reloaded.rerunnable` is then `False`,
   `simulate(**inputs)`.
 - A class you defined yourself (a subclass of a GenADCS model, for example)
   is not stored. The part is named in the reason.
-- A DE421 kernel other than the packaged one is stored by its file path on the
-  Python backend and refused on the others, which do not keep the path.
+
+A custom DE421 kernel is recorded by its resolved path on Python, C++ and
+Rust. The HDF5 file does not contain the kernel itself. Keep the same file at
+that path for replay. The bundled kernel needs no custom path.
 
 A `MonteCarloResult` file keeps its own schema (6). Its satellites carry their
 `configuration` group, so `to_satellite()` works on every run, but the file

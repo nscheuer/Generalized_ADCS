@@ -106,6 +106,60 @@ The 3.0 filters, sensors and models are new implementations. The table gives the
 | `StarCatalog` | `StarCatalogue` (import it from `GenADCS.backends.python.environment`) |
 | `MCConfig`, `simulate_mc` | `MonteCarloConfig` (`MCConfig` is an alias), `simulate_mc` |
 
+## Comparing outputs from earlier 3.0 builds
+
+To recover the former force total, request both `gravity_force` and
+`environmental_force` and add them. Use `environmental_torque` for the former
+torque total. If you use the new totals, remove any separate addition of
+actuator effort to avoid counting it twice. Use keyword arguments for
+`ResultsFormat`, including `N` for the recording interval.
+
+Use a pair such as `("reaction_wheel", 0)` to select one actuator in a
+device mask. A bare integer can index a sensor but cannot identify which
+actuator list to use. Put a broad setting first and individual exceptions last.
+
+When recreating an earlier 3.0 run in code, set `propagation="constant_rate"`
+on each `AttitudeEKF`, `AttitudeMEKF`, `AttitudeSequentialUKF`,
+`AttitudeBatchedUKF` or `AttitudeSequentialSRUKF` that used the old predictor.
+New instances default to `"dynamics"` (#425). This choice affects how the
+filter predicts motion between measurements. The simulation still propagates
+the spacecraft with its configured solver and dynamics.
+
+For a saved version 1 configuration that predates the predictor options,
+the loader restores constant rate automatically. This preserves the choice
+of predictor. The covariance reset and other numerical changes below can
+still affect the trajectory.
+
+For `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF`, set `kappa=0.0`
+to reproduce the previous sigma-point scaling (#483). Leaving it at
+`None` now selects `3 - n`, even when you enable no additional state
+blocks. For example, a twelve-state filter uses `-9`. This option controls
+the sigma-point spread. It does not undo the covariance reset change.
+
+When comparing UKF runs, check acquisition separately from steady tracking.
+The new reset changes the covariance after a correction. It leaves that
+correction unchanged, but the next reading sees the transformed uncertainty.
+With a broad initial attitude distribution, a fine sensor can give a large
+first correction and leave the filter overconfident. Compare the time to
+acquire and the error against the reported uncertainty. If you have an
+independent initial attitude, use it. Otherwise, test
+`fine_sensor_underweighting=True` against your expected starting errors
+before enabling it. See the [estimator guide](../backends/hardware/estimator.md).
+
+## Repeating a saved 3.0 run
+
+Load the file with a version that understands the HDF5 `configuration` groups.
+A file from an earlier 3.0 build can have the same schema number and contain
+only the recorded samples and hardware metadata. Check `result.rerunnable`
+before calling `result.rerun()`. When it is true, `result.to_inputs()` gives
+you the arguments to change for a new run.
+
+A saved [custom controller](../backends/hardware/controllers/custom.md) or
+[custom estimator](../backends/hardware/custom_estimator.md) keeps its settings
+but omits the callable. Reattach your original law to the inputs before
+running again. A Monte Carlo file retains satellite configurations but omits
+the run inputs for each member. See [Saving and loading results](../learning_genadcs/saving_results.md).
+
 ## Not in 3.0
 
 These 0.2.2 capabilities have no 3.0 equivalent today. Where a restore is planned or under review it is not listed as available until it is merged.

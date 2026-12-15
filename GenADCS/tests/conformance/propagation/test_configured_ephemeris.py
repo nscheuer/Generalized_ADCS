@@ -23,6 +23,7 @@ from GenADCS import (
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
+    SimulationResult,
     Solver,
     State,
     simulate,
@@ -245,3 +246,28 @@ def test_native_ephemeris_preserves_relative_path(
     ).satellites["sat_000"]
     w, x, y, z = row.satellite_attitude[0]
     assert 2 * (x * z - w * y) == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("module", ("python", "cpp", "rust"))
+def test_custom_ephemeris_survives_save_and_rerun(kernel: Path, module: str, tmp_path: Path) -> None:
+    """The saved configuration names the custom file, even for a native DE421."""
+    model = import_module(f"GenADCS.backends.{module}.environment").DE421(kernel)
+    backend = {"python": "Python", "cpp": "C", "rust": "Rust"}[module]
+    original = simulate(
+        Satellite(SatelliteGeometry(8.0, np.eye(3))),
+        Environment(ephemeris=model),
+        DynamicsConfig(forces=[], torques=[]),
+        _state(),
+        CoupledSolver(CoupledRK4Propagator(1.0), tf=1.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(relative_sun_vector=True),
+    )
+    loaded = SimulationResult.load(original.save(tmp_path / "custom.h5"))
+    assert loaded.rerunnable
+    entry = loaded.configuration["environment"]["ephemeris"]
+    assert Path(entry["config"]["filepath"]).samefile(kernel)
+    replay = loaded.rerun().satellites["sat_000"]
+    np.testing.assert_array_equal(
+        replay.relative_sun_vector, original.satellites["sat_000"].relative_sun_vector
+    )
+    np.testing.assert_allclose(replay.relative_sun_vector[0], SUN_M - POSITION, atol=1e-4, rtol=0)
