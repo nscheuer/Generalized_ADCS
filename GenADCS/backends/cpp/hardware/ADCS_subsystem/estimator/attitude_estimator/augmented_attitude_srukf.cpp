@@ -393,6 +393,9 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd observed = readings.segment(sensor.offset, obs_width);
+    if (sensor.code == 2 && (observed.array() == 0.0).all()) {
+      continue;
+    }
     if (!observed.allFinite()) {
       continue;
     }

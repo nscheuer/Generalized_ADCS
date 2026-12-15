@@ -176,6 +176,8 @@ def step(
         offset = offsets[i]
         width = 3 if kind == 0 else 4
         value = readings[offset : offset + width]
+        if kind == 2 and value.size == 4 and not np.any(value):
+            continue
         if not np.all(np.isfinite(value)):
             continue
         mounting_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
@@ -246,6 +248,8 @@ def step_with_diagnostics(
         if not enabled[i] or (kind != 0 and kind != 2):
             continue
         value = readings[offsets[i] : offsets[i] + (3 if kind == 0 else 4)]
+        if kind == 2 and value.size == 4 and not np.any(value):
+            continue
         if not np.all(np.isfinite(value)):
             continue
         mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))

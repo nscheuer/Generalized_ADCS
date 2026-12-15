@@ -26,6 +26,8 @@ The defaults $\alpha = 1$, $\beta = 2$, $\kappa = 0$ give $\lambda = 0$, $w^m_0 
 
 All filters skip readings that are unavailable: a NaN reading (for example a Sun sensor in eclipse or a direction outside a fine sensor's field of view) or a reading from a disabled sensor.
 
+A star tracker reading of `[0, 0, 0, 0]` has no attitude. The Kalman filters skip that reading and still process the other sensors at the same tick. A zero scalar component alone is valid for a half turn.
+
 ## Singular innovation covariance
 
 Every filter and backend uses one test before it solves with an innovation covariance $\mathbf{S}$. $\mathbf{S}$ is first scaled to a unit diagonal, $\hat{\mathbf{S}} = \mathbf{D}\mathbf{S}\mathbf{D}$ with $\mathbf{D} = \operatorname{diag}(\mathbf{S})^{-1/2}$, so the test does not depend on the units of the readings. $\mathbf{S}$ counts as singular when it is not finite, has a non-positive diagonal entry, or has a Cholesky pivot of $\hat{\mathbf{S}}$ at or below $10^{-12}$ (about 4500 machine epsilons). A sequential filter then skips that reading, and every backend prints a warning that ends in `update skipped (innovation covariance is singular)`. The batched UKF keeps the sensor blocks in sensor order while the kept rows pass the test, and drops only the blocks that fail, with the warning `batched UKF sensor <index> update skipped (innovation covariance is singular)`. The square-root filters apply the same test to their factor: $S_{z,ii}^2 / \sum_j S_{z,ij}^2$ is the same scaled pivot.

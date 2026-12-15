@@ -1023,6 +1023,9 @@ pub fn step_augmented(
             continue;
         }
         let value = &readings[off..off + width];
+        if kind == 2 && value == [0.0; 4] {
+            continue;
+        }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }

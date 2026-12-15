@@ -496,6 +496,9 @@ pub fn step_augmented_srukf(
             continue;
         }
         let observed = &readings[off..off + obs_width];
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }

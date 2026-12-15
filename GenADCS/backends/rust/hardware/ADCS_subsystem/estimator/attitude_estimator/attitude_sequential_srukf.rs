@@ -866,6 +866,9 @@ fn step_impl(
         let Some(observed) = readings.get(offset..offset + obs_width) else {
             continue;
         };
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             if no_reading_update
                 && observed.iter().all(|x| x.is_nan())

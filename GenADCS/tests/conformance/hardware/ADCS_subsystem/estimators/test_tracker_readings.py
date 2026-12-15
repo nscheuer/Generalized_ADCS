@@ -132,3 +132,12 @@ def test_scaled_tracker_quaternion(adcs_api: ModuleType, kind: str) -> None:
     identity = _step(adcs_api, kind, IDENTITY)
     np.testing.assert_allclose(identity[0], IDENTITY, rtol=0, atol=1e-13)
     assert 0.0 < identity[-1][index, index] < 1.1e-6
+
+
+@pytest.mark.parametrize("kind", FILTERS)
+def test_zero_tracker_contributes_no_information(
+    adcs_api: ModuleType, kind: str
+) -> None:
+    # A four-zero quaternion encodes no attitude. The simultaneous gyro
+    # update must survive, with its entire posterior covariance intact.
+    _check_gyro_only(kind, _step(adcs_api, kind, np.zeros(4)))
