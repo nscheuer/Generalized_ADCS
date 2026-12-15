@@ -182,6 +182,9 @@ fn cholesky_n<const N: usize>(a: [[f64; N]; N]) -> Result<[[f64; N]; N], &'stati
 }
 
 fn cholesky_psd_n<const N: usize>(p: [[f64; N]; N]) -> Result<[[f64; N]; N], &'static str> {
+    if p.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("UKF covariance must be finite");
+    }
     if N == 1 {
         let mut out = [[0.0; N]; N];
         out[0][0] = if p[0][0] > 0.0 { p[0][0].sqrt() } else { 0.0 };
