@@ -8,8 +8,8 @@ namespace omni::propagation {
 void set_interrupted(bool value);
 /// Whether the cooperative Ctrl-C flag is set.
 bool interrupted();
-/// Most DOP853 trial steps (accepted and rejected) one run may take. It matches
-/// the Python and Rust backends.
+/// Limit on accepted and rejected trials in one native DOP853 run.
+/// The Rust integrator uses the same limit.
 inline constexpr std::size_t kMaxDop853Trials = 2147483647;
 /// Throw std::invalid_argument unless every state component is finite and the
 /// position (components 7..9) is at least `radius` from the body centre.
