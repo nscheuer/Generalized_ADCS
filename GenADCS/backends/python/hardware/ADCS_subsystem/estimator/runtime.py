@@ -73,9 +73,9 @@ from .attitude_estimator.attitude_sequential_srukf import predict_dynamics as pr
 from .attitude_estimator.attitude_sequential_srukf import step as srukf_step
 from .attitude_estimator.attitude_sequential_ukf import predict_dynamics as predict_ukf
 from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
-from .attitude_estimator.augmented_attitude_mekf import step_augmented
-from .attitude_estimator.augmented_attitude_srukf import step_augmented_srukf
-from .attitude_estimator.augmented_attitude_ukf import step_augmented_ukf
+from .attitude_estimator.augmented_attitude_mekf import _step_augmented
+from .attitude_estimator.augmented_attitude_srukf import _step_augmented_srukf
+from .attitude_estimator.augmented_attitude_ukf import _step_augmented_ukf
 from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.process_model import (
     DRAG,
@@ -1195,12 +1195,14 @@ def update_augmented_estimator(
     references=None,
     estimator_kind: int = 6,
     ukf_params: np.ndarray | None = None,
+    flags: int = 0,
+    diagnostics: np.ndarray | None = None,
 ) -> None:
     if estimator_kind == 7:
         alpha = ukf_params[0] if ukf_params is not None else 1.0
         beta = ukf_params[1] if ukf_params is not None else 2.0
         kappa = ukf_params[2] if ukf_params is not None else 3.0 - covariance.shape[0]
-        q_new, w_new, aug_new, p_new = step_augmented_ukf(
+        q_new, w_new, aug_new, p_new = _step_augmented_ukf(
             q,
             w,
             aug_state,
@@ -1216,6 +1218,8 @@ def update_augmented_estimator(
             readings,
             sensor_config,
             references=references,
+            flags=flags,
+            diagnostics=diagnostics,
             alpha=alpha,
             beta=beta,
             kappa=kappa,
@@ -1224,7 +1228,7 @@ def update_augmented_estimator(
         alpha = ukf_params[0] if ukf_params is not None else 1.0
         beta = ukf_params[1] if ukf_params is not None else 2.0
         kappa = ukf_params[2] if ukf_params is not None else 3.0 - covariance.shape[0]
-        q_new, w_new, aug_new, p_new = step_augmented_srukf(
+        q_new, w_new, aug_new, p_new = _step_augmented_srukf(
             q,
             w,
             aug_state,
@@ -1240,12 +1244,14 @@ def update_augmented_estimator(
             readings,
             sensor_config,
             references=references,
+            flags=flags,
+            diagnostics=diagnostics,
             alpha=alpha,
             beta=beta,
             kappa=kappa,
         )
     else:
-        q_new, w_new, aug_new, p_new = step_augmented(
+        q_new, w_new, aug_new, p_new = _step_augmented(
             q,
             w,
             aug_state,
@@ -1261,6 +1267,8 @@ def update_augmented_estimator(
             readings,
             sensor_config,
             references=references,
+            flags=flags,
+            diagnostics=diagnostics,
         )
     q[:] = q_new
     w[:] = w_new

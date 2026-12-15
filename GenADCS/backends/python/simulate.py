@@ -46,6 +46,7 @@ from .propagation.orbital_propagators.sgp4_orbital_propagator import (
     SGP4OrbitalPropagator,
     bstar_from_dynamics,
 )
+from .propagation._sensor_history import history_stride
 from .propagation.uncoupled import simulate_uncoupled
 from GenADCS.backends.shared.split_solver import (
     ignore_thruster_force,
@@ -304,6 +305,7 @@ def simulate(
             progress_chunk_steps=solver.progress_chunk_steps,
             reference_mode=solver.attitude.propagator.mode if isinstance(solver.attitude.propagator, ReferenceAttitudePropagator) else -1,
             ctrl_log_flags=ctrl_log_flags,
+            output_every=resultsformat.N,
             ignore_thruster_force=ignore_force,
             sgp4_record=sgp4_record,
             **model_kwargs,
@@ -322,6 +324,7 @@ def simulate(
             seed=seed,
             estimator_flags=estimator_flags,
             ctrl_log_flags=ctrl_log_flags,
+            output_every=resultsformat.N,
             **model_kwargs,
         )
     times_s, state_vectors = integration[:2]
@@ -331,6 +334,7 @@ def simulate(
 
     config = prepare_sensors(satellite.adcs.sensors, environment)
     ticks = sensor_ticks(times_s, dt, sensor_every)
+    ticks //= history_stride(sensor_every, resultsformat.N)
     sensor_rows = _record_sensors(
         resultsformat,
         config,

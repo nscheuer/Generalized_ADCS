@@ -48,6 +48,8 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
     quaternion_to_rotation_vector,
 )
 
+from GenADCS.backends.python.propagation._sensor_history import history_index
+
 from ._coupled_dynamics import RuntimeParameters as _Runtime
 
 
@@ -175,6 +177,7 @@ def estimator_tick(
     cov_start: int,
     orbit_pos: np.ndarray,
     orbit_width: int,
+    history_every: int = 1,
 ) -> int:
     """Switch to table row ``est_idx``, update it with ``reading_row`` and record.
 
@@ -194,6 +197,8 @@ def estimator_tick(
     noise and limits of its model satellite). The selected row supplies
     actuator axes for both wheel momenta and command inputs.
     """
+    # Keep index on the physical sensor clock for callback timestamps.
+    row = history_index(index, history_every, estimates.shape[0])
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     changes = est_rt.thruster_changes
     augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
@@ -235,15 +240,17 @@ def estimator_tick(
             references=refs,
             estimator_kind=kind,
             ukf_params=est_rt.ukf_params[est_idx],
+            flags=estimator_flags,
+            diagnostics=estimates[row, 43:78],
         )
         if estimator_flags & 128:
-            estimates[index, 56] = _augmented_nees(live.q, live.w, covariance, y)
+            estimates[row, 56] = _augmented_nees(live.q, live.w, covariance, y)
         if estimator_flags & 4:
-            estimates[index, 78:87] = covariance[:3, :3].ravel()
+            estimates[row, 78:87] = covariance[:3, :3].ravel()
         if estimator_flags & 8:
-            estimates[index, 87:96] = np.ascontiguousarray(covariance[3:6, 3:6]).ravel()
+            estimates[row, 87:96] = np.ascontiguousarray(covariance[3:6, 3:6]).ravel()
         if aug_len > 0:
-            estimates[index, 96 : 96 + aug_len] = aug_state
+            estimates[row, 96 : 96 + aug_len] = aug_state
         live.aug[:aug_len] = aug_state
     else:
         # The row's own process model: its propagation mode, inertia,
@@ -265,7 +272,7 @@ def estimator_tick(
             estimator_flags,
             y[:4],
             y[4:7],
-            estimates[index, 43:],
+            estimates[row, 43:],
             references=attitude_references(orbit_pos, jd, p, sensor_config),
             custom=live.custom,
             # Sensor samples lie on a uniform grid, including DOP853 stops.
@@ -282,11 +289,11 @@ def estimator_tick(
     n = covariance.shape[0]
     live.p[: n * n] = covariance.ravel()
     if estimator_flags & 1:
-        estimates[index, :4] = live.q
+        estimates[row, :4] = live.q
     if estimator_flags & 2:
-        estimates[index, 4:7] = live.w
+        estimates[row, 4:7] = live.w
     if estimator_flags & 1024:
-        estimates[index, cov_start : cov_start + n * n] = covariance.ravel()
+        estimates[row, cov_start : cov_start + n * n] = covariance.ravel()
     if estimator_flags & EXPECTED_READING_FLAG:
         count_missing_expected_readings(
             kind,
@@ -299,6 +306,7 @@ def estimator_tick(
             sensor_config,
             # The orbit estimate keeps the last columns.
             estimates[:, : estimates.shape[1] - orbit_width],
-            index,
+            row,
+            history_index(index - 1, history_every, estimates.shape[0]) if index else -1,
         )
     return kind
