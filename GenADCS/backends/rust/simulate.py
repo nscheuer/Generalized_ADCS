@@ -6,7 +6,11 @@ from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import check_requested_fields
+from GenADCS.backends.shared.simulationresult.record import (
+    check_requested_fields,
+    drop_unrequested_fields,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
     resolve_estimator_models,
@@ -78,14 +82,19 @@ def simulate(satellite, environment, dynamics, state, solver, backend="Rust", re
     warn_if_j_gravity_unused(environment, dynamics, solver)
     # Before integrating: a field that cannot be recorded must not cost a run.
     check_requested_fields(resultsformat, satellite, environment, dynamics)
-    return _rust_simulate(
+    # The AOCS force and torque fields are rebuilt from the actuator logs.
+    logged_format = resultsformat
+    if resultsformat is not None:
+        logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
+    result = _rust_simulate(
         satellite,
         environment,
         dynamics,
         state,
         solver,
         backend=backend,
-        resultsformat=resultsformat,
+        resultsformat=logged_format,
         seed=seed,
         **model_kwargs,
     )
+    return result if resultsformat is None else drop_unrequested_fields(result, resultsformat, logged_format)

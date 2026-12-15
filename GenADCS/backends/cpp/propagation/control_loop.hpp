@@ -49,6 +49,7 @@ struct ControlLoopContext {
   bool record_obc_mode = false;
   bool record_adcs_mode = false;
   bool record_adcs_goal = false;
+  bool record_thruster_enabled = false;
 
   int active_obc_mode = 0;
   int active_adcs_mode = 0;
