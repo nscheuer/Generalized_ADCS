@@ -41,9 +41,9 @@ If you enable lunisolar gravity, pass the same `DE421` instance to `Environment`
 `LunisolarForceModel`.
 
 The Python package includes the kernel data. Build the native extensions separately.
-If you call the C++ `DE421()` constructor directly, its default path is relative to
-the source tree used to compile it. Pass a file path explicitly when deploying the
-extension elsewhere.
+Standalone C++ programs look for the default kernel relative to the source tree
+used to compile them. Pass an explicit file path when deploying a standalone
+program without that tree.
 
 ## API reference
 
