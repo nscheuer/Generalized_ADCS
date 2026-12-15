@@ -81,6 +81,7 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed 
 ### Checking a port against an earlier run
 
 - **Orbit.** To reproduce an old circular orbit, pass its gravitational parameter in m³/s² as `mu` to `random_circular_orbital_state`. This sets the initial velocity. Check the gravity model used for propagation separately. For a J2 comparison, match both GM and $J_2 R^2$. The WGS 84 radius for altitude is 6,378,137 m and the EGM2008 reference radius is 6,378,136.3 m.
+- **Ground pointing.** `Coordinate_Goal` left roll free and so does `CoordinateGoal` by default. Pass `constrain_roll=True` to put body +X along the projected velocity.
 - **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
