@@ -25,7 +25,7 @@ package "config" {
     state: State
     propagator: Propagator
     solver: Solver
-    backend: Python | C | Rust | JAX, any case
+    backend label: Python | C | Rust | JAX (stored only)
     state_record: structured NumPy array
     julian_date: float
   }
@@ -46,6 +46,8 @@ package "dynamics" {
   class SentmanDragTorqueModel <<torque>>
   class StaticGravityGradientModel <<torque>>
   class StaticResidualDipoleModel <<torque>>
+  class ConstantTorqueModel <<torque>>
+  class BodyFixedForceModel <<force>>
 }
 
 package "solver" {
@@ -54,6 +56,7 @@ package "solver" {
     orbital: OrbitalSolver | None
     attitude: AttitudeSolver | None
     coupled: CoupledSolver | None
+    ignore_thruster_force: bool
     tf: float | None
     progress: bool
     progress_chunk_steps: int
@@ -93,7 +96,7 @@ package "propagation" {
   class KeplerianOrbitalPropagator {
     dt
   }
-  class SGP4OrbitalPropagator <<not implemented>> {
+  class SGP4OrbitalPropagator {
     dt
     tle
   }
@@ -183,6 +186,8 @@ package "hardware" {
       sensors: list[Sensor]
       N: int
       estimator: AttitudeEstimator | None
+      orbit_estimator: OrbitEstimator | None
+      use_estimated_orbit: bool
       state_machine: ADCSStateMachine | None
       controller: Controller | None
     }
@@ -227,7 +232,8 @@ package "hardware" {
     abstract class Controller <<ABC>>
     note bottom of Controller
       Subclasses: NoController, BDot, BCross,
-      Lovera, MagSpin, Wisniewski, AttitudeController.
+      Lovera, MagSpin, Wisniewski, AttitudeController,
+      CustomController (Python backend).
       AttitudeController combines Feedback, Feedforward,
       Allocator and Desaturation parts.
     end note
@@ -236,8 +242,13 @@ package "hardware" {
       Subclasses: AttitudeEKF, AttitudeMEKF,
       AttitudeBatchedUKF, AttitudeSequentialUKF,
       AttitudeSequentialSRUKF, AugmentedAttitudeMEKF,
-      AugmentedAttitudeUKF, AugmentedAttitudeSRUKF
+      AugmentedAttitudeUKF, AugmentedAttitudeSRUKF,
+      AttitudeQUEST, AttitudeTRIAD, AttitudeREQUEST,
+      CustomEstimator (Python backend).
     end note
+    class OrbitEstimator
+    class OrbitGNSS
+    class OrbitEKF
     package "sensors" {
       class Sensor
       class Gyroscope
@@ -393,6 +404,8 @@ DynamicsConfig o-- SentmanDragForceModel : forces
 DynamicsConfig o-- SentmanDragTorqueModel : torques
 DynamicsConfig o-- StaticGravityGradientModel : torques
 DynamicsConfig o-- StaticResidualDipoleModel : torques
+DynamicsConfig o-- ConstantTorqueModel : torques
+DynamicsConfig o-- BodyFixedForceModel : forces
 
 Solver *-- DynamicsConfig
 Solver o-- OrbitalSolver : split mode
@@ -422,6 +435,9 @@ ADCSSubsystem *-- "0..*" Magnetorquer
 ADCSSubsystem *-- "0..*" Thruster
 ADCSSubsystem *-- "0..*" Sensor
 ADCSSubsystem o-- AttitudeEstimator
+ADCSSubsystem o-- OrbitEstimator
+OrbitEstimator <|-- OrbitGNSS
+OrbitEstimator <|-- OrbitEKF
 ADCSSubsystem o-- ADCSStateMachine
 ADCSSubsystem o-- Controller
 OBCSubsystem o-- OBCStateMachine

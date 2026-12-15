@@ -31,7 +31,7 @@ two integration paths:
 | `CoupledDOP853Propagator(dt, rtol, atol)` | coupled | Adaptive 8(5,3) Dormand-Prince integrator on the same coupled state. Uses `rtol` and `atol` to control local error between scheduled stops. |
 | `KeplerianOrbitalPropagator(dt)` | split, orbit | Exact, fast two-body Keplerian propagation when orbital perturbations (`J2`, drag, SRP, thrusters) are not needed. |
 | `SGP4OrbitalPropagator(dt, tle=None)` | split, orbit | SGP4/SDP4 from a two-line element set, or from a TLE fitted to the initial state. Includes WGS-72 `J2`-`J4` and B* drag, evaluated at absolute time; other orbit forces are rejected. |
-| `RK4AttitudePropagator(dt)` | split, attitude | Fixed-step RK4 for attitude and reaction-wheel momentum alongside a Keplerian orbit. |
+| `RK4AttitudePropagator(dt)` | split, attitude | Fixed-step RK4 for attitude and reaction-wheel momentum alongside a Keplerian or SGP4 orbit. |
 | `ReferenceAttitudePropagator(dt, mode)` | split, attitude | Prescribed attitude (`"nadir"`, `"along-track"`, or `"sun"`) without integrating Euler's equations — useful for orbit, power, or sensor-geometry studies. |
 
 `AdaptiveRK45AttitudePropagator` exists in the API but raises
@@ -39,19 +39,14 @@ two integration paths:
 
 ## Choosing between `Solver` (split) and `CoupledSolver`
 
-- **Use `CoupledSolver`** when anything other than two-body gravity acts on
-  the orbit:
-  - `DynamicsConfig.forces` holds `J2`–`J6`, drag, SRP, or third-body forces;
-  - the satellite has thrusters whose force on the orbit matters (coupled
-    propagation applies thruster forces divided by spacecraft mass to the
-    orbit as well as thruster torques to attitude);
-  - you want adaptive high-order error control (`CoupledDOP853Propagator`).
-- **Use `Solver(orbital=..., attitude=...)`** when a pure two-body Keplerian
-  orbit is sufficient. Every model in `DynamicsConfig.torques` (gravity
-  gradient, residual dipole, drag torque, SRP torque) still acts on the
-  attitude:
-  - fast ADCS controller, estimator, or state-machine trade studies;
-  - prescribed-attitude sweeps using `ReferenceAttitudePropagator`.
+- **Use `CoupledSolver`** to integrate orbit forces, including zonal gravity,
+  drag, solar radiation pressure, third-body gravity and thrust. Thrusters
+  apply both forces and torques in coupled mode. Choose
+  `CoupledDOP853Propagator` for adaptive error control.
+- **Use `Solver(orbital=..., attitude=...)`** for a Keplerian or SGP4 orbit.
+  Choose `RK4AttitudePropagator` to integrate the applied torques.
+  Choose `ReferenceAttitudePropagator` to prescribe the attitude and inspect
+  controller commands without letting those commands change the pointing.
 
 ### Closed-loop timing
 
@@ -96,11 +91,12 @@ backend: Rust  (Python times include Numba compilation on the first run)
   attitude.
 - The split path cannot apply a force to the orbit. On every backend,
   `simulate()` raises a `ValueError` before propagating if a split solver is
-  given zonal gravity terms, a drag, SRP, or third-body force model, or a
-  thruster with non-zero thrust (enabled or not, because a state machine could
-  enable it). With SGP4 a drag force or torque model is accepted as the B\*
-  source, since SGP4 carries its own drag. Models in `DynamicsConfig.torques`
-  are accepted. Use a `CoupledSolver` for those cases.
+  given zonal gravity terms, SRP or third-body forces, a nonzero body-fixed
+  force or, by default, a thruster with nonzero thrust. This includes a
+  disabled thruster because a state machine could enable it later.
+  A Keplerian orbit rejects a drag force model. When fitting a TLE for SGP4,
+  a projected-area drag force or torque model can supply B\*. SGP4 accounts
+  for drag internally. Use a `CoupledSolver` to integrate the drag force.
 - Thrusters used for attitude control can run on the split path with
   `Solver(orbital=..., attitude=..., tf=..., ignore_thruster_force=True)`:
   their torque acts on the attitude, their net force is not applied to the
