@@ -27,7 +27,7 @@ the coupled propagators (`coupled_rk4_propagator.py`,
 | `prepare_control_loop` | once | Builds the `GoalTable` and `ControllerTable`, compiles the ADCS and OBC state-machine runtimes, and records base wheel/MTQ limits. |
 | `init_control_loop_state` | once | Allocates `obc_work`, `adcs_work`, and `ctrl_work`, steps both state machines at `t = 0`, applies initial hardware masks, and syncs actuator enables. |
 | `step_control_and_sm` | on SM / ADCS ticks | Steps the OBC state machine every `obc.N` steps and the ADCS state machine every `adcs.N` steps, applies hardware masks, and runs the active controller. |
-| `record_control_row` | on record ticks | Writes `sm_trace`, goal/feedforward/reference torque logs, and commanded wheel/dipole logs into the output buffers. |
+| `record_control_row` | on record ticks | Writes `sm_trace`, goal/feedforward/reference torque logs, commanded wheel/dipole logs and thruster enable flags into the output buffers. |
 
 Before entering the main time loop, the propagator also samples sensors, runs
 the estimator, steps the state machines and controller, and records row `0` at

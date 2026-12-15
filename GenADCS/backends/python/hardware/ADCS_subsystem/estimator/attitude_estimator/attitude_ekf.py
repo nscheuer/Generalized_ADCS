@@ -132,6 +132,8 @@ def step(q, w, p, acceleration_psd, dt, readings, sensor_config,
             continue
         kind = code[i]
         value = readings[offsets[i]:offsets[i] + (3 if kind == 0 else 4)]
+        if kind == 2 and value.size == 4 and not np.any(value):
+            continue
         if not np.all(np.isfinite(value)):
             continue
         mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))

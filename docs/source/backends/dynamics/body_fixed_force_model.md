@@ -21,7 +21,7 @@ $$
 With `point_b=None` the force acts through the center of mass and gives no torque. The force and the torque share one draw, so the model is one object in `dynamics.forces`, not a force and torque pair.
 
 - **Solvers.** The coupled solvers apply both parts. The split (Keplerian) solver flies a two-body orbit, so it rejects a nonzero force; give the torque alone as a `ConstantTorqueModel` with value $(\mathbf{p} - \mathbf{c}) \times \mathbf{F}_0$. This differs from 0.2.2, which never applied the force to the orbit, so a leak there gave only its torque in every setup.
-- **Results.** `body_fixed_force` (inertial frame, like the other force fields) and `body_fixed_torque` (body frame) record the sums. They are included in `total_force` and `total_torque`.
+- **Results.** `body_fixed_force` (inertial frame, like the other force fields) and `body_fixed_torque` (body frame) record the sums. They are included in `environmental_force` and `environmental_torque`, and so in `total_force` and `total_torque`.
 - **Tests.** The conformance tests compare the orbit change with the Clohessy-Wiltshire solution for constant thrust (Clohessy and Wiltshire 1960).
 
 ## API Reference

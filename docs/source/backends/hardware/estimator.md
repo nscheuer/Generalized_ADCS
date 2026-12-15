@@ -74,6 +74,8 @@ The defaults $\alpha = 1$, $\beta = 2$, $\kappa = 0$ give $\lambda = 0$, $w^m_0 
 
 All filters skip readings that are unavailable: a NaN reading (for example a Sun sensor in eclipse or a direction outside a fine sensor's field of view) or a reading from a disabled sensor.
 
+A star tracker reading of `[0, 0, 0, 0]` has no attitude. The Kalman filters skip that reading and still process the other sensors at the same tick. A zero scalar component alone is valid for a half turn.
+
 A fine Sun or fine Earth sensor reading that is finite is always used by the UKFs (sequential, batched, square-root and augmented): the reading is the gate, and their sigma points are not tested against the field of view. A sensor with a finite reading that still cannot be used (a predicted measurement that is not finite, or a singular innovation covariance) is skipped with a warning.
 
 ## Singular innovation covariance

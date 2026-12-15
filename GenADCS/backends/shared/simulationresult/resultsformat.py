@@ -6,6 +6,36 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class ResultsFormat:
+    """Flags that select the recorded fields, and the recording interval ``N``.
+
+    Force fields are in newtons in the inertial (GCRS) frame. Torque fields are
+    in newton metres in the body frame, about the centre of mass. Each
+    ``DynamicsConfig`` model has its own field, and three aggregates sum them:
+
+    * ``gravity_force`` = two-body central gravity, a field of its own;
+    * ``environmental_force`` = the perturbing forces only: ``J2_force`` ...
+      ``J6_force`` + ``lunisolar_force`` + ``aerodynamic_force``
+      + ``solar_radiation_force`` + ``body_fixed_force``. Central gravity is
+      left out: in low Earth orbit it is about four orders of magnitude
+      larger than the rest, so a sum that included it would show gravity alone;
+    * ``AOCS_force`` = ``thruster_force``;
+    * ``total_force`` = ``gravity_force`` + ``environmental_force``
+      + ``AOCS_force``. When the solver integrates the orbit from these forces,
+      ``total_force / mass`` gives the acceleration of the centre of mass.
+      SGP4 prescribes the orbit independently, so the recorded force can
+      differ from mass times the trajectory's acceleration.
+    * ``environmental_torque`` = ``gravity_gradient_torque``
+      + ``aerodynamic_torque`` + ``solar_radiation_torque``
+      + ``magnetic_torque`` (residual dipole) + ``disturbance_torque``
+      (``ConstantTorqueModel``) + ``body_fixed_torque``;
+    * ``AOCS_torque`` = ``thruster_torque`` + ``magnetorquer_torque``
+      + ``reaction_wheel_torque`` (the motor torque of the wheels on the body);
+    * ``total_torque`` = ``environmental_torque`` + ``AOCS_torque``. Central
+      gravity exerts no torque, so the torque sums have no such split.
+
+    ``thruster_enabled`` has one column per thruster (1 firing, 0 off).
+    """
+
     satellite_attitude: bool = True
     satellite_rate: bool = True
     satellite_wheel_momenta: bool = True
@@ -33,6 +63,14 @@ class ResultsFormat:
     disturbance_torque: bool = False
     body_fixed_force: bool = False
     body_fixed_torque: bool = False
+    thruster_force: bool = False
+    thruster_torque: bool = False
+    magnetorquer_torque: bool = False
+    reaction_wheel_torque: bool = False
+    environmental_force: bool = False
+    environmental_torque: bool = False
+    AOCS_force: bool = False
+    AOCS_torque: bool = False
     total_force: bool = False
     total_torque: bool = False
     gyroscope_clean: bool = False
@@ -82,6 +120,7 @@ class ResultsFormat:
     reference_torque: bool = False
     commanded_wheel_torque: bool = False
     commanded_magnetic_dipole: bool = False
+    thruster_enabled: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:
