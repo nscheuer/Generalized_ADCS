@@ -7,6 +7,7 @@ from dataclasses import replace
 import math
 
 import numpy as np
+from numba import config, literal_unroll, njit, typed, typeof
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
@@ -78,18 +79,34 @@ from .state import State
 __all__ = ["simulate_constellation"]
 
 
-def _uses_python_callback(satellite: Satellite) -> bool:
-    """Check the subsystem and all selectable modes for from_python laws."""
+def _custom_groups(members):
+    """Group like Numba signatures without changing the tick order."""
+    groups = {}
+    route = np.empty((len(members), 2), dtype=np.int64)
+    for i, member in enumerate(members):
+        # With JIT off a single Python list can hold any mix of layouts.
+        key = None if config.DISABLE_JIT else typeof(member)
+        if key not in groups:
+            groups[key] = (len(groups), typed.List())
+        index, group = groups[key]
+        route[i] = index, len(group)
+        group.append(member)
+    return tuple(group for _, group in groups.values()), route
 
-    def marked(law: object) -> bool:
-        return getattr(getattr(law, "kernel", None), "_genadcs_python_callback", False) is True
 
-    adcs = satellite.adcs
-    if marked(adcs.estimator):
-        return True
-    if adcs.state_machine is None:
-        return marked(adcs.controller)
-    return any(marked(mode.controller) for mode in adcs.state_machine.modes)
+@njit(cache=True, nogil=True)
+def _integrate_custom_chunk(groups, route, stride, start, count):
+    """Visit custom laws in time order, breaking ties in satellite order."""
+    for row in range(start, start + count, stride):
+        size = min(stride, start + count - row)
+        for i in range(len(route)):
+            # Only distinct runtime types are unrolled, never the fleet size.
+            index = 0
+            for group in literal_unroll(groups):
+                if index == route[i, 0]:
+                    head, tail = group[route[i, 1]]
+                    head[0][:] = _integrate_chunk(*head, row, size, *tail)
+                index += 1  # noqa: SIM113 - Numba must unroll the heterogeneous tuple directly.
 
 
 def _integrate_constellation_chunk(members, start: int, count: int) -> None:
@@ -147,8 +164,9 @@ def simulate_constellation(
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
     ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
 
-    Regular Python controllers and estimators run in time order, with
-    simultaneous ticks in satellite order.
+    Custom controllers and estimators, including compiled kernels, run in
+    time order with simultaneous ticks in satellite order. For independent
+    random streams, keep generator state in each member's custom state.
 
     Requested estimates and diagnostics are sampled on each member's sensor
     ticks and are NaN between ticks. Control commands hold their last values
@@ -462,8 +480,10 @@ def simulate_constellation(
         lives.append(live)
         estimates_all.append(estimates)
         ctrl_rts.append(ctrl_rt)
-        adcs_sm_runtimes.append(adcs_sm_rt)
-        obc_runtimes.append(obc_rt)
+        # Name lookup is complete. Keep labels out of the compiled signature
+        # so varying mode counts do not create a layout per spacecraft.
+        adcs_sm_runtimes.append(adcs_sm_rt._replace(mode_names=(), goal_names=()))
+        obc_runtimes.append(obc_rt._replace(mode_names=()))
         obc_works.append(obc_work)
         adcs_works.append(adcs_work)
         ctrl_works.append(ctrl_work)
@@ -507,31 +527,33 @@ def simulate_constellation(
         for i in range(n_sats)
     ]
 
-    # Different laws can share a callback, closure or external resource.
-    # Both controller and estimator callbacks run only on their member's
-    # sensor ticks. Each interval (start, end] of this length contains at
-    # most one distinct tick time, even for a chunk that starts off-grid.
-    callbacks = {i for i, sat in enumerate(sat_list) if _uses_python_callback(sat)}
-    if len(callbacks) > 1:
-        stride = math.gcd(*(int(sensor_everys[i]) for i in callbacks))
-        ordered = [m for i, m in enumerate(members) if i in callbacks]
-        independent = [m for i, m in enumerate(members) if i not in callbacks]
+    # Different custom laws may share a callback or the thread's random
+    # stream. Check the prepared tables so selectable modes count too.
+    custom = {
+        i for i in range(n_sats)
+        if len(ctrl_rts[i].custom.kernels) or len(lives[i].custom.kernels)
+    }
+    if len(custom) > 1:
+        # An interval (start, end] this long contains at most one distinct
+        # sensor tick time, even when a progress chunk starts off-grid.
+        stride = math.gcd(*(int(sensor_everys[i]) for i in custom))
+        groups, route = _custom_groups([m for i, m in enumerate(members) if i in custom])
+        independent = [m for i, m in enumerate(members) if i not in custom]
     else:
-        stride, ordered, independent = 0, [], members
+        stride, groups, route, independent = 0, (), None, members
 
     def advance(start: int, count: int) -> None:
         if independent:
             _integrate_constellation_chunk(independent, start, count)
-        if ordered:
-            for row in range(start, start + count, stride):
-                _integrate_constellation_chunk(ordered, row, min(stride, start + count - row))
+        if groups:
+            _integrate_custom_chunk(groups, route, stride, start, count)
 
     if solver.progress and step_count:
         from tqdm import tqdm
 
         chunk = max(1, int(solver.progress_chunk_steps))
         with tqdm(total=1, desc="Compiling Numba constellation kernels", unit="stage") as bar:
-            _integrate_constellation_chunk(members, 0, 0)
+            advance(0, 0)
             bar.update(1)
         with tqdm(total=step_count, desc=f"Integrating {n_sats} satellites", unit="step") as bar:
             for start in range(0, step_count, chunk):

@@ -150,8 +150,6 @@ class CustomEstimator(AttitudeEstimator):
             with objmode():
                 invoke(inputs, state, attitude, rate, covariance)
 
-        # Mark the bridge itself. The saved hardware excludes the kernel.
-        bridge._genadcs_python_callback = True
         return cls(
             bridge,
             quaternion,

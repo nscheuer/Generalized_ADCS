@@ -127,8 +127,6 @@ class CustomController(Controller):
             with objmode():
                 invoke(inputs, state, wheel_torque, magnetic_dipole)
 
-        # Mark the bridge itself. The saved hardware excludes the kernel.
-        bridge._genadcs_python_callback = True
         return cls(bridge, params=params, state_size=state_size)
 
     def validate_sensors(self, sensors: Sequence[object]) -> None:
