@@ -157,6 +157,14 @@ def test_polar_motion_matches_skyfield(frames: Any) -> None:
     )
 
 
+def test_lvlh_excludes_radial_velocity_from_along_track(frames: Any) -> None:
+    # R is +Y, transverse velocity is +Z, and angular momentum is +X.
+    matrix = frames.gcrf_to_lvlh_matrix(
+        np.array([0.0, 7e6, 0.0]), np.array([0.0, 1000.0, 7500.0])
+    )
+    np.testing.assert_allclose(matrix, [[0, 1, 0], [0, 0, 1], [1, 0, 0]], atol=1e-14)
+
+
 def test_lvlh_and_geodetic_public_contract(frames: Any) -> None:
     np.testing.assert_allclose(
         frames.gcrf_to_lvlh_matrix(
