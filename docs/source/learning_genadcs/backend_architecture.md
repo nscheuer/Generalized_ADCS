@@ -40,7 +40,10 @@ components, and control loop, organized into parallel directory trees under
    sampled arrays to `record_samples()` in
    `GenADCS/backends/shared/simulationresult/record.py`, which packages them into
    a `SimulationResult`. From there, `plot()`, `viewer()`, and `.save()` work
-   identically regardless of which backend ran.
+   identically regardless of which backend ran. For all three backends, the
+   shared Python recorder reconstructs requested diagnostics such as zonal
+   gravity forces from the sampled states and model settings at each recording
+   time. The intermediate Runge–Kutta stages are omitted.
 
 ## Switching backends seamlessly
 

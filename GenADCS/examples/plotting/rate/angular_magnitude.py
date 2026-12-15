@@ -1,7 +1,7 @@
-"""Run a 40,000-step DOP853 simulation and save the quaternion plot.
+"""Display angular rate magnitude over 40,000 DOP853 intervals.
 
 Run from the repository root:
-    venv/bin/python GenADCS/examples/plotting/attitude/angular_magnitude.py
+    python GenADCS/examples/plotting/rate/angular_magnitude.py
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".

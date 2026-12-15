@@ -102,6 +102,9 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
 
 
 def _prepare(satellite, environment, dynamics):
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     geometry=satellite.geometry
     mass=float(geometry.mass)
     inertia=np.ascontiguousarray(geometry.inertia,dtype=np.float64)
@@ -109,7 +112,10 @@ def _prepare(satellite, environment, dynamics):
         raise ValueError("geometry requires positive finite mass and finite 3x3 inertia")
     if not np.allclose(inertia,inertia.T) or np.linalg.eigvalsh(inertia).min()<=0:
         raise ValueError("geometry.inertia must be symmetric positive definite")
+    from GenADCS.backends.shared.validation import validate_wheel_misalignment
+
     wheels = satellite.adcs.reaction_wheels
+    validate_wheel_misalignment(wheels)
     if any(wheel.bias or wheel.noise for wheel in wheels):
         raise NotImplementedError("compiled wheel torque bias and noise are not yet supported")
     wheel_axes=np.ascontiguousarray(np.array([reaction_wheel_axis(wheel.orientation) for wheel in wheels],dtype=np.float64).reshape((-1,3)))

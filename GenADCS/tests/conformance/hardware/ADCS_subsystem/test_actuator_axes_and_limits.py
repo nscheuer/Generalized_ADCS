@@ -223,6 +223,25 @@ def test_zero_or_non_finite_axis_is_rejected(backend: str, axis: tuple[float, ..
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_wheel_misalignment_is_not_silently_ignored(backend: str) -> None:
+    wheel = _wheel()
+    wheel.misalignment = (0.0, -0.001, 0.0)
+    adcs = ADCSSubsystem(reaction_wheels=[_wheel(), wheel])
+    with pytest.raises(NotImplementedError, match=r"ReactionWheel\[1\].*misalignment.*orientation"):
+        _run(backend, adcs, 1.0, 0.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("offset", ((0.0, 0.0, float("nan")), (1.0, 0.0, 0.0, 0.0)))
+def test_wheel_misalignment_requires_three_finite_angles(
+    backend: str, offset: tuple[float, ...]
+) -> None:
+    adcs = ADCSSubsystem(reaction_wheels=[_wheel(misalignment=offset)])
+    with pytest.raises(ValueError, match=r"ReactionWheel\[0\].*misalignment"):
+        _run(backend, adcs, 1.0, 0.5)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     (

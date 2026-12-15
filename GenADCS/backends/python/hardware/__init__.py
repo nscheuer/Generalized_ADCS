@@ -15,6 +15,8 @@ from .ADCS_subsystem import (
     HoganSchaubManagement as HoganSchaubManagement,
     L2Allocator as L2Allocator,
     LInfinityAllocator as LInfinityAllocator,
+    LPAllocator as LPAllocator,
+    QPAllocator as QPAllocator,
     Lovera as Lovera,
     MagSpin as MagSpin,
     MRPFeedbackLinearized as MRPFeedbackLinearized,
