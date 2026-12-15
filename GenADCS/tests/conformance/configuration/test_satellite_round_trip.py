@@ -414,3 +414,27 @@ def test_a_part_that_cannot_be_stored_is_reported_not_dropped(api) -> None:
     assert "state_machine" in block["unsaved"] and block["state_machine"] is None
     with pytest.raises(NotStoredError, match="state_machine"):
         satellite_codec.decode_satellite(block)
+
+
+def test_a_changed_bundled_catalogue_is_saved_as_arrays(tmp_path) -> None:
+    # Python only: the native catalogues return copies, so their bundled arrays cannot be changed in place.
+    from GenADCS.backends.python.environment import StarCatalogue
+    from GenADCS.backends.python.hardware import ADCSSubsystem, Satellite
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import AutonomousStarTracker
+
+    from .conftest import load_backend
+
+    api = load_backend("python")
+    for change in (True, False):
+        stars = StarCatalogue.default()
+        if change:
+            stars.directions[0] = [0.0, 0.0, 1.0]
+        sensor = AutonomousStarTracker(ZERO, IDENTITY, IDENTITY, 1.0, np.eye(3), ZERO, min_stars=1,
+                                       star_catalogue=stars)
+        sat = Satellite(geometry(api), ADCSSubsystem(sensors=[sensor]))
+        block = through_hdf5(satellite_codec.encode_satellite(sat), tmp_path)
+        stored_entry = block["sensors"][0]["config"]["star_catalogue"]["config"]
+        assert ("directions" in stored_entry) is change
+        restored = satellite_codec.decode_satellite(block).adcs.sensors[0].star_catalogue
+        np.testing.assert_array_equal(restored.directions, stars.directions)
+        assert restored.source == stars.source

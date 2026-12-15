@@ -289,3 +289,15 @@ def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
         file["configuration/solver"].attrs["name"] = "WarpSolver"
     with pytest.raises(ValueError, match="unknown solver type 'WarpSolver'"):
         SimulationResult.load(path).rerun()
+
+
+def test_changing_returned_inputs_does_not_change_the_next_rerun(api, tmp_path) -> None:
+    sat, env, dynamics, state, solver, results = RUNS[tuple(RUNS)[0]](api)
+    original = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=results, seed=7)
+    loaded = SimulationResult.load(original.save(tmp_path / "result.h5"))
+    first = loaded.to_inputs()
+    rates = np.array(first["state"].attitude.rates, dtype=float)
+    first["state"].attitude.rates[0] = rates[0] + 0.25
+    again = loaded.to_inputs()
+    np.testing.assert_array_equal(np.asarray(again["state"].attitude.rates, dtype=float), rates)
+    assert_identical(original, loaded.rerun())

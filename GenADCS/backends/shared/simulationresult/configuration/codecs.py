@@ -79,7 +79,9 @@ def _floats(value) -> np.ndarray:
 
 
 def _array(value, columns: int | None = None) -> np.ndarray:
-    array = np.asarray(value, dtype=np.float64)
+    # Always a fresh copy: decoded inputs must not share a buffer with the
+    # stored configuration or with another call's inputs.
+    array = np.array(value, dtype=np.float64)
     if columns is not None and array.size == 0:
         array = array.reshape(0, columns)
     return np.ascontiguousarray(array)

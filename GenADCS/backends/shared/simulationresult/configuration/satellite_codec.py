@@ -385,6 +385,30 @@ def _hashable(key):
 # Objects
 # --------------------------------------------------------------------------
 
+def _is_bundled_catalogue(obj) -> bool:
+    """Whether ``obj`` still holds exactly the bundled catalogue its ``source`` names."""
+    source = obj.source
+    if isinstance(source, dict) and source.get("kind") == "default":
+        reference = _PythonStarCatalogue().default()
+    elif isinstance(source, dict) and source.get("kind") == "bright_star" and set(source) == {"kind", "max_vmag"}:
+        reference = _PythonStarCatalogue().bright_star(source["max_vmag"])
+    else:
+        return False
+    for key in ("directions", "vmag", "ids"):
+        ours = np.asarray(getattr(obj, key))
+        theirs = np.asarray(getattr(reference, key))
+        if ours.shape != theirs.shape or not np.array_equal(ours, theirs):
+            return False
+    names = getattr(obj, "names", None)
+    return (None if names is None else list(names)) == reference.names
+
+
+def _PythonStarCatalogue():
+    from GenADCS.backends.python.environment.star_catalogue.star_catalogue import StarCatalogue
+
+    return StarCatalogue
+
+
 def encode_object(obj, ctx: _Context) -> dict:
     """Return the entry of one hardware object."""
     backend = _builtin_backend(obj)
@@ -394,9 +418,11 @@ def encode_object(obj, ctx: _Context) -> dict:
         except TypeError as exc:
             raise NotStoredError(str(exc)) from None
     name = type(obj).__name__
-    if name == "StarCatalogue" and obj.source is not None:
+    if name == "StarCatalogue" and obj.source is not None and (backend != "Python" or _is_bundled_catalogue(obj)):
         # A bundled catalogue is identified by its source and magnitude limit.
-        # User catalogues (including files) store their actual arrays below.
+        # User catalogues (including files) store their actual arrays below, and
+        # so does a Python bundled catalogue whose arrays were changed in place
+        # (the native catalogues return copies, so theirs cannot change).
         entry = codecs._entry(name, {"source": encode_value(obj.source, ctx)})
     elif backend == "Python" and type(obj).__module__.startswith(_SATELLITE_STATE_MACHINE):
         entry = codecs._entry(name, {"initial_mode": encode_value(obj.mode, ctx)})
@@ -415,6 +441,10 @@ def encode_object(obj, ctx: _Context) -> dict:
         for key, attribute in extra:
             if hasattr(obj, attribute):
                 config[key] = encode_value(getattr(obj, attribute), ctx)
+        if name == "StarCatalogue" and getattr(obj, "source", None) is not None:
+            # A bundled catalogue whose arrays were changed keeps its label;
+            # the arrays above are what the run used.
+            config["source"] = encode_value(obj.source, ctx)
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True
@@ -449,6 +479,7 @@ def decode_object(entry: dict, ctx: _Context):
     cls = resolve(backend, name)
     if cls is None or resolve("Python", name) is None:
         raise CodecError(f"unknown hardware type {name!r} for the {backend} backend")
+    catalogue_source = None
     if name == "StarCatalogue" and "source" in config:
         source = decode_value(config["source"], ctx)
         if set(config) == {"source"} and isinstance(source, dict):
@@ -456,7 +487,10 @@ def decode_object(entry: dict, ctx: _Context):
                 return cls.default()
             if set(source) == {"kind", "max_vmag"} and source["kind"] == "bright_star":
                 return cls.bright_star(source["max_vmag"])
-        raise CodecError("unknown StarCatalogue source")
+            raise CodecError("unknown StarCatalogue source")
+        # Arrays plus the label of the bundled catalogue they were changed from.
+        catalogue_source = source
+        config = {key: value for key, value in config.items() if key != "source"}
     fields, extra = _spec(name)
     known = {key for key, _ in fields} | {key for key, _ in extra}
     unknown = sorted(set(config) - known)
@@ -489,6 +523,8 @@ def decode_object(entry: dict, ctx: _Context):
     for key, attribute in extra:
         if key in config and (ctx.keep_backends or config[key] is not None):
             _set(obj, attribute, decode_value(config[key], inner))
+    if catalogue_source is not None:
+        _set(obj, "source", catalogue_source)
     return obj
 
 
