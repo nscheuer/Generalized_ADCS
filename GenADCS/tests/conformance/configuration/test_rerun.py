@@ -324,9 +324,9 @@ def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
     result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=results)
     path = result.save(tmp_path / "result.h5")
     with h5py.File(path, "r+") as file:
-        file["configuration"].attrs["version"] = 2
+        file["configuration"].attrs["version"] = 3
     loaded = SimulationResult.load(path)
-    with pytest.raises(ValueError, match="Unsupported run configuration version 2; this GenADCS reads version 1"):
+    with pytest.raises(ValueError, match="Unsupported run configuration version 3; this GenADCS reads versions 1 and 2"):
         loaded.rerun()
     with h5py.File(path, "r+") as file:
         file["configuration"].attrs["version"] = 1

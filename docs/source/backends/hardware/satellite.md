@@ -21,7 +21,11 @@ $$
 
 `simulate(..., model_satellite=...)` (and `simulate_constellation(..., model_satellites=...)`) gives the flight software its own description of the hardware, as the estimated satellite did in GenADCS 0.2.2. It is an ordinary `Satellite` of the same backend. The plant always integrates the truth `satellite`, and its sensors sample the truth. Each attitude estimator can use a different model.
 
-The saved configuration contains the plant hardware only. If you supply a separate model satellite, `model_satellites` or `estimator_models`, keep the original inputs to repeat the run. You can save and inspect the result, but `rerun()` and `to_inputs()` raise `NotStoredError` to prevent silently using the plant in place of the model.
+A run that supplies model hardware records those assumptions in version 2 of the run
+configuration. `to_inputs()` reconnects each estimator override to the corresponding
+object on the rebuilt satellite. An explicit `None` still selects the plant even
+when the controller has a separate model. Readers that only understand version 1
+can load the telemetry but reject a version 2 replay.
 
 - **Hardware assumptions** include total inertia, wheel axes and rotor inertias, wheel torque and magnetorquer dipole limits, and magnetorquer axes. Magnetic control laws use the model's mounting to interpret raw gyro and magnetometer readings.
 - **Actuator limits** apply twice. The controller allocates using its model and the active hardware masks. The `commanded_wheel_torque` and `commanded_magnetic_dipole` records and the attitude estimator's prediction use those requests. The plant then limits each wheel torque and each magnetic dipole to the actual device rating. For example, if the controller requests 20 µN·m from a 10 µN·m wheel, the command record shows 20 µN·m and the motor delivers at most 10 µN·m. Wheel momentum limits still apply.

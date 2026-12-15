@@ -4,7 +4,7 @@ A run is the argument set of ``simulate()`` (or ``simulate_constellation()``).
 Its configuration has two parts, both configuration trees (:mod:`.tree`):
 
 * the run part, ``SimulationResult.configuration``: environment, dynamics,
-  initial states, solver, results format, backend and seed;
+  initial states, solver, results format, backend, seed and any model satellites;
 * one satellite block per satellite, ``SatelliteResult.satellite_config``:
   geometry, actuators, sensors, estimators, controller, state machines, OBC.
 
@@ -22,12 +22,13 @@ from typing import Any
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 
-from . import codecs, satellite_codec
+from . import codecs, model_inputs, satellite_codec
 from .codecs import NotStoredError
 
 __all__ = ["ConfigurationWarning", "NotStoredError", "inputs", "records_configuration", "rerun"]
 
 VERSION = 1
+MODEL_VERSION = 2
 PARTS = ("environment", "dynamics", "states", "solver", "resultsformat")
 
 
@@ -99,11 +100,13 @@ def check(configuration: Any) -> dict:
     if not isinstance(configuration, dict):
         raise ValueError("this result holds no run configuration: it was not made by simulate(), "
                          "or its file was saved without one")
-    if configuration.get("version") != VERSION:
+    if type(configuration.get("version")) is not int or configuration["version"] not in (VERSION, MODEL_VERSION):
         raise ValueError(
             f"Unsupported run configuration version {configuration.get('version')!r}; "
-            f"this GenADCS reads version {VERSION}"
+            f"this GenADCS reads versions {VERSION} and {MODEL_VERSION}"
         )
+    if (configuration["version"] == MODEL_VERSION) != ("models" in configuration):
+        raise codecs.CodecError("model satellite configuration does not match the run version")
     return configuration
 
 
@@ -141,6 +144,9 @@ def inputs(result, backend: str | None = None) -> dict:
     common = {"environment": environment, "solver": solver, "backend": run_backend,
               "resultsformat": codecs.decode_resultsformat(configuration["resultsformat"]),
               "seed": int(configuration["seed"])}
+    if configuration["version"] == MODEL_VERSION:
+        common.update(model_inputs.decode(configuration["models"], satellites, target,
+                                          configuration["constellation"], len(states)))
     if not configuration["constellation"]:
         return {"satellite": satellites[0], "dynamics": dynamics[0], "state": states[0], **common}
     return {
@@ -211,26 +217,24 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
             arguments["solver"], backend, arguments["resultsformat"], arguments["seed"], constellation,
             one_satellite=not isinstance(given, (list, tuple)) or len(given) == 1,
         )
+        models = model_inputs.encode(arguments, _as_list(given), backend)
+        if models is not None:
+            # Readers that only support version 1 must reject a replay that
+            # would silently use the plant in place of a separate model.
+            run["version"] = MODEL_VERSION
+            run["models"] = models
     except NotStoredError as exc:
         return not_rerunnable(header, str(exc)), blocks
     except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation
         # Python's default warning filter shows each message once per call site.
         warnings.warn(f"simulate() did not record its configuration: {exc}", ConfigurationWarning, stacklevel=4)
         return not_rerunnable(header, f"unexpected error while recording: {exc}"), blocks
-    # Version 1 stores the plant only. Keep the satellite blocks for inspection
-    # but omit the run inputs so to_inputs() cannot rebuild the wrong model.
-    # Do not consume a one-shot iterator of estimator overrides here.
-    model = arguments.get("model_satellite")
-    if ((model is not None and model is not given)
-            or arguments.get("model_satellites") is not None
-            or arguments.get("estimator_models") is not None):
-        return not_rerunnable(header, "the model satellite inputs were not stored"), blocks
     if blocks is None:
         return not_rerunnable(run, "the satellite configuration could not be recorded"), blocks
     unsaved = [block["unsaved"] for block in blocks if "unsaved" in block]
     if unsaved:
         return not_rerunnable(run, f"the satellite holds a part that cannot be stored exactly: {unsaved[0]}"), blocks
-    callback = next((name for name in map(_needs_reattachment, blocks) if name), None)
+    callback = _needs_reattachment(blocks) or _needs_reattachment(models)
     if callback:
         return not_rerunnable(
             run, f"the {callback} law is Python code, which a result does not hold; attach the original "
@@ -278,10 +282,11 @@ def records_configuration(constellation: bool = False):
                 bound.apply_defaults()
             except TypeError:
                 return function(*args, **kwargs)  # the call itself reports its arguments
+            model_inputs.materialize(bound.arguments)
             configuration, blocks = _snapshot(bound.arguments, constellation)
             _ACTIVE.depth, _ACTIVE.taken = 1, blocks is not None
             try:
-                result = function(*args, **kwargs)
+                result = function(*bound.args, **bound.kwargs)
             finally:
                 _ACTIVE.depth, _ACTIVE.taken = 0, False
             if blocks is not None:

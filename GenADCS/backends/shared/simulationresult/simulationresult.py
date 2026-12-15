@@ -219,7 +219,9 @@ class SimulationResult:
         ``state``, ``solver``, ``backend``, ``resultsformat`` and ``seed``
         (``satellites`` and ``states`` for a constellation), as they were when
         ``simulate()`` was entered, built with the classes of the backend that
-        built the originals. ``backend`` asks for another backend's classes
+        built the originals. Runs with separate hardware assumptions also
+        restore ``model_satellite``, ``estimator_models`` or ``model_satellites``.
+        ``backend`` asks for another backend's classes
         and solver instead; the numbers of such a run can differ.
 
         Raises ``NotStoredError`` when the result does not hold the whole

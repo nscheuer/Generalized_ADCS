@@ -88,6 +88,7 @@ run_output.h5
 │   │                            magnetic_field, j_gravity, ephemeris, star_catalogue
 │   ├── dynamics/                forces and torques, one group per model
 │   ├── states/                  initial attitude, orbit and wheel momentum
+│   ├── models/                  optional assumed hardware and estimator assignments
 │   ├── solver/                  solver, propagators, tolerances, tf
 │   └── resultsformat/           the recorded fields and N
 └── sat_000/
@@ -138,6 +139,14 @@ objects instead. The numbers of such a run can differ in the last digits.
 A device object listed twice in a satellite (one gyro appended twice to
 `adcs.sensors`) is rebuilt as one object listed twice, so a mode, OBC mode or
 telecommand that names it switches both places, as in the original run.
+
+Runs with `model_satellite`, `estimator_models` or `model_satellites` use version 2 of
+the run configuration. The satellite groups still describe the physical hardware.
+The optional `configuration/models` group stores the assumed hardware and identifies
+the estimators that use it. `to_inputs()` can return a list of estimator and model
+pairs even when you supplied a mapping or a generator. Unchanged calls without
+model inputs keep version 1. Both versions use file schema 5. A version 1 reader
+can inspect the recorded fields but cannot replay a version 2 configuration.
 
 Some runs cannot be stored whole. `reloaded.rerunnable` is then `False`,
 `reloaded.configuration["reason"]` says why, and `rerun()` raises

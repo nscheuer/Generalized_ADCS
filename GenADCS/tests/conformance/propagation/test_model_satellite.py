@@ -242,7 +242,7 @@ def test_no_model_and_equal_model_are_bit_identical(backend: str, solver: str) -
 @pytest.mark.parametrize("source", ["plant", "controller", "estimator", "constellation"])
 def test_saved_run_never_silently_substitutes_plant_for_model(backend, source, tmp_path):
     from GenADCS.backends.shared.simulationresult import SimulationResult
-    from GenADCS.backends.shared.simulationresult.configuration import NotStoredError
+    from GenADCS.tests.conformance.configuration.conftest import assert_identical
 
     estimator = _mekf()
     truth = _satellite(estimator=estimator)
@@ -267,18 +267,22 @@ def test_saved_run_never_silently_substitutes_plant_for_model(backend, source, t
         result = simulate(truth, state=_state(), model_satellite=assumed, **common)
 
     loaded = SimulationResult.load(result.save(tmp_path / "model.h5"))
-    if source == "plant":
-        np.testing.assert_array_equal(
-            loaded.rerun().satellites["sat_000"].estimated_rate,
-            result.satellites["sat_000"].estimated_rate,
-        )
-        return
     for recorded in (result, loaded):
-        assert recorded.configuration["rerunnable"] is False
-        with pytest.raises(NotStoredError, match="model satellite"):
-            recorded.rerun()
-        with pytest.raises(NotStoredError, match="model satellite"):
-            recorded.to_inputs()
+        assert recorded.rerunnable, recorded.configuration.get("reason")
+        inputs = recorded.to_inputs()
+        if source == "plant":
+            assert inputs["model_satellite"] is inputs["satellite"]
+        elif source == "controller":
+            np.testing.assert_array_equal(inputs["model_satellite"].geometry.inertia, 1.1 * INERTIA)
+        elif source == "estimator":
+            [(owner, assumed)] = inputs["estimator_models"]
+            assert owner is inputs["satellite"].adcs.estimator
+            np.testing.assert_array_equal(assumed.geometry.inertia, 1.1 * INERTIA)
+        else:
+            first, second = inputs["model_satellites"]
+            assert first is None
+            np.testing.assert_array_equal(second.geometry.inertia, 1.1 * INERTIA)
+        assert_identical(result, recorded.rerun())
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
