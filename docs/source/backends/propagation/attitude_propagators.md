@@ -18,6 +18,18 @@ Here $\mathbf{q} = \mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ is the scalar-
 
 For nadir, along-track, or Sun-pointing modes, the body triad $\{\hat{\mathbf{b}}_x, \hat{\mathbf{b}}_y, \hat{\mathbf{b}}_z\}$ is constructed analytically from the instantaneous orbital position $\mathbf{r}$, velocity $\mathbf{v}$, and Sun vector $\mathbf{r}_\odot$, and the body angular rate is obtained from the time derivative of the triad.
 
+## Selecting an attitude propagator
+
+For portable runs, pass the propagator to the solver and call `simulate()`. The following table describes the Python interfaces exposed by the backend modules. A configuration object selects the native algorithm even when it has no standalone stepping method.
+
+| Class | Python | C++ | Rust |
+|---|---|---|---|
+| `RK4AttitudePropagator` | `step`, `integrate` | `step`, `integrate` | Configuration only |
+| `ReferenceAttitudePropagator` | Configuration only | Configuration only | Configuration only |
+| `AdaptiveRK45AttitudePropagator` | `step` | Unavailable | Unavailable |
+
+The two orbital propagators (Keplerian and SGP4) and both coupled propagators (RK4 and DOP853) expose `step` and `integrate` in all three backend modules.
+
 ## API Reference
 
 ::::{tab-set}
