@@ -505,7 +505,9 @@ def correct_augmented(
 
 @njit(cache=True, nogil=True)
 def _correct_augmented_detail(q, w, aug_state, p, residual, h, r_cov):
-    n_total = p.shape[0]
+    n_total, m = 6 + aug_state.size, residual.size
+    if m == 0 or (p.shape, h.shape, r_cov.shape) != ((n_total, n_total), (m, n_total), (m, m)):
+        raise ValueError("inconsistent augmented correction dimensions")
     innovation = h @ p @ h.T + r_cov
     solved, ok = innovation_solve(innovation, h @ p)
     if not ok:

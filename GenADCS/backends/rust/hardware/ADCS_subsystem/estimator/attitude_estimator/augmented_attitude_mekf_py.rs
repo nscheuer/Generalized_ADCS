@@ -573,6 +573,9 @@ fn correct_augmented(
         .call_method1("asarray", (h, "float64"))?
         .call_method0("tolist")?
         .extract()?;
+    if h_rows.len() != res_v.len() || h_rows.iter().any(|row| row.len() != n_total) {
+        return Err(PyValueError::new_err("invalid measurement Jacobian shape"));
+    }
     let mut h_flat = Vec::with_capacity(res_v.len() * n_total);
     for r in h_rows {
         h_flat.extend_from_slice(&r);
