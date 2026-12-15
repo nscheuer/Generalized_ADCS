@@ -36,10 +36,10 @@ without the Python ephemeris service.
 
 Godot 4.7.2 is fetched from its official release for the detected operating
 system when the viewer is first launched. `AssetManager` asks before
-downloading; the archive and executable are kept in the per-user
-`generalized_adcs/godot` cache. Pass `binary=` or set `ADCS_VIEWER_BIN` to use another build.
-On Linux this cache is under `XDG_CACHE_HOME` or `~/.cache`; on macOS it is
-under `~/Library/Caches`; on Windows it is under `%LOCALAPPDATA%`. Under WSL,
+downloading. The binary lives in `godot/4.7.2` under the viewer root.
+Set `GENADCS_VIEWER_DIR` to choose the root. Choose a different executable with `binary=` or `ADCS_VIEWER_BIN`.
+The root defaults to `genADCS/viewer` under `$XDG_DATA_HOME` or `~/.local/share`
+on Linux, `~/Library/Application Support` on macOS, and `%LOCALAPPDATA%` on Windows. Under WSL,
 viewer assets and the copied Godot project use Windows LocalAppData so a Windows
 Godot executable can read them directly.
 On macOS, the full `Godot.app` bundle is extracted so its code signature and
@@ -47,16 +47,16 @@ resources remain intact; an older executable-only cache is replaced on the
 next launch.
 
 Optional textures and atmosphere data are placed under
-the per-user `generalized_adcs/viewer_assets` cache. The bundled Godot project
+`viewer_assets` under the viewer root unless `ADCS_VIZ_CACHE` overrides it. The bundled Godot project
 is copied to the per-user cache on launch so its import files stay writable.
 Prepare optional assets explicitly with:
 
 ```bash
-.venv/bin/python -m ADCS.helpers.animations.godot.assets list
-.venv/bin/python -m ADCS.helpers.animations.godot.assets fetch <source-id>
-.venv/bin/python -m ADCS.helpers.animations.godot.assets fetch-planets --lod 2k
-.venv/bin/python -m ADCS.helpers.animations.godot.assets fetch-planets --lod 8k
-.venv/bin/python -m ADCS.helpers.animations.godot.assets build
+python -m GenADCS.backends.shared.viewer.assets list
+python -m GenADCS.backends.shared.viewer.assets fetch bmng_topo_bathy_200407
+python -m GenADCS.backends.shared.viewer.assets fetch-planets --lod 2k
+python -m GenADCS.backends.shared.viewer.assets fetch-planets --lod 8k
+python -m GenADCS.backends.shared.viewer.assets build
 ```
 
 Each missing raw asset is resolved through `AssetManager`, which asks before
@@ -67,7 +67,7 @@ copied into `assets/models/` and `scene.json` uses paths relative to the
 vizlog, so the log remains usable after moving it to another machine.
 
 Planet maps, including Earth's day, night, cloud, normal, and specular maps, are stored
-in the per-user `generalized_adcs/viewer_assets/planet_textures` cache. Low graphics uses 2K maps;
+in the `planet_textures` directory under the asset root. Low graphics uses 2K maps,
 high graphics switches to the locally available 8K maps when a body's projected
 radius is at least 128 pixels. Solar System Scope offers Venus at 4K and Uranus
 and Neptune at 2K, so those use the closest available resolution.
