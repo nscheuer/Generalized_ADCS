@@ -44,6 +44,8 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
 
     Propagates and updates the lower-triangular Cholesky factor ``S``
     (``P = S @ S.T``) via QR decompositions and rank-1 Cholesky updates/downdates.
+    Each step factors the input covariance and returns the full covariance
+    for the next step. The factor is used within that step only.
     The augmented state layout is that of ``AugmentedAttitudeUKF``.
 
     The constructor takes the same arguments as ``AugmentedAttitudeMEKF``

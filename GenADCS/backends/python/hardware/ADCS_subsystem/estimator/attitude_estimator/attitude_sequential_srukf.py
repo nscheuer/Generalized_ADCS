@@ -55,6 +55,8 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
     with 13 sigma points, propagating and updating the lower-triangular
     Cholesky factor ``S`` (``P = S @ S.T``) via QR decompositions and rank-1
     Cholesky updates/downdates across all attitude sensors.
+    Each step factors the input covariance and returns the full covariance
+    for the next step. The factor is used within that step only.
 
     A fine Sun or Earth sensor reading is fused whenever it is finite (the
     sensor saw the target). Sigma points are not tested against the sensor's

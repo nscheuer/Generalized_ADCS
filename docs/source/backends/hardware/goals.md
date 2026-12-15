@@ -8,6 +8,15 @@ Each controller forms its own error from the reference, and none of them rotates
 - `QuaternionPD` uses $\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}} \otimes \mathbf{q}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
 - `MRPFeedbackLinearized` uses the difference of modified Rodrigues parameters, $\boldsymbol{\sigma} - \boldsymbol{\sigma}_{\text{ref}}$.
 
+For a specified attitude, the magnetic controllers and `QuaternionPD` choose
+the sign of their error quaternion so its scalar part is nonnegative. The
+magnetic controllers use the negative of its vector part for feedback.
+`QuaternionPD` uses the vector part directly, with the factors in the
+opposite order as shown above. For MRP feedback the controller negates
+the output of `quaternion_to_mrp` for both attitudes. It uses the shadow
+reference when the squared norm of the reference MRP exceeds $10^{-12}$
+and the shadow reference lies closer to the current MRP.
+
 ## Sun pointing and roll
 
 `SunGoal()` aligns the boresight with the Sun by the shortest rotation and leaves roll free. Use this default when only the pointing direction matters.
