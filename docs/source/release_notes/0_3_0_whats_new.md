@@ -7,7 +7,7 @@ GenADCS 3.0 is version 0.3.0 of the package. It is a rewrite of the 0.2.x `ADCS`
 - **One configuration, three backends.** `simulate(satellite, environment, dynamics, state, solver, backend="Python" | "C" | "Rust")` runs the same configuration on each backend. See {doc}`Learning GenADCS <../learning_genadcs/index>`.
 - **Mission logic.** OBC and ADCS state machines with transition conditions (conditions on the estimate, the covariance, eclipse, Sun angle, timers and hold-for-duration) and FDIR monitors (#312, #328, #369). A mode can switch the estimator, and the estimate and covariance carry across the switch (#371).
 - **Attitude determination.** QUEST and TRIAD as per-mode start-up estimators (#311, #344) and recursive QUEST, `AttitudeREQUEST` (#368).
-- **Monte Carlo.** `simulate_mc` and `MonteCarloConfig` (#313).
+- **Monte Carlo.** `simulate_mc` and `MonteCarloConfig` (#313). Concurrent runs now keep their own inputs and recording intervals (#406).
 - **Your own controller.** `CustomController` takes a Numba function or, with `CustomController.from_python`, an ordinary Python callable on the Python backend (#314). See [custom controllers](../backends/hardware/controllers/custom.md).
 - **Environment.** IGRF-14, WMM2025 (#288) and CHAOS-8.7 magnetic fields, NRLMSISE-00 driven by recorded space-weather indices (#333), the tabulated SMAD atmosphere (#332) and DE421.
 - **Star trackers.** Star catalogues, a Moon exclusion cone and a minimum star count (#341), and an Earth-limb clearance on every backend (#310).
@@ -50,6 +50,8 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 | Lunar GM in `LunisolarForceModel` | 4.902800076e12 m³/s², the DE421 value (4.9048695e12 before) | #362 |
 | TDB - TT series | 0.001657 sin g + 0.000014 sin 2g seconds; the second coefficient was 0.000022 | #360 |
 
+The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (#419). The circular orbit factory uses the simulation's Earth GM by default (#420). The benchmark checks GM and the product $J_2 R^2$ before timing (#421). Archived runs used an earlier reference field.
+
 ### Dynamics and actuators (3.0 series)
 
 - **Reaction-wheel saturation.** The momentum of a saturated wheel is conserved in the split RK4 solver and at the end-of-step wheel clip. An initial wheel momentum above its limit becomes body rate instead of being dropped (#273). `CoupledDOP853Propagator` treats saturation as an event (#286).
@@ -62,18 +64,20 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 
 ### Estimation (3.0 series)
 
+- **Singular measurements.** The filters scale the innovation covariance to unit diagonal before testing the Cholesky pivots. A sequential filter skips a singular reading and warns. The batched UKF drops the failing sensor block and retains the usable blocks (#415).
+- **Magnetometer bias.** For an unsaturated magnetometer with a fixed bias and a nonzero predicted field, the EKF and MEKF condition the two direction components on the radial reading. When the augmented MEKF estimates that bias it uses all three components. UKFs predict all three at each sigma point (#415). See [Attitude estimator](../backends/hardware/estimator.md).
 - **UKF sigma points.** The sequential UKF, SRUKF and batched UKF shrink the sigma-point spread when the attitude sigma exceeds 58.6 degrees instead of clipping the attitude part of long sigma columns (#284). The Rust UKFs solve for the gain instead of inverting the innovation covariance (#285).
 - **Sensor order.** The Python MEKF and EKF apply sensor updates in the order of the sensor list (#308).
 - **Fine Sun and Earth sensors.** Readings that are expected but missing are recorded (#304), and the filters can apply a no-reading update (#307) and a second-order underweighting (#306). Clipped coarse Sun sensor readings are treated as censored (#305).
 
 ### Mission logic (3.0 series)
 
-- **t = 0.** The OBC state machine steps first at t = 0, then the ADCS state machine, then the masks and the controller, on every backend and solver (#328). The Python separate solver runs the controller at step 0 (#269).
+- **t = 0.** The OBC state machine steps first at t = 0, then the ADCS state machine, then the masks and the controller, on every backend and solver (#328). The Python separate solver runs the controller at step 0 (#269). An OBC event can change the ADCS mode and the sensors sampled on that same tick. If both machines switch a device, the entering ADCS mode applies its mask last (#426).
 - **Timers.** A timed transition has its own clock, and a hold timer restarts when the state changes unless it is active in both states (#369, #328).
 
 ### Plots and viewer (3.0 series)
 
-Body-frame error plots, the vector option, eigenvalue plots and the Close All window were fixed (#347). Viewer frames, UTC timestamps, vizlog channels and timeline boresights were fixed (#348).
+Body-frame error plots, the vector option, eigenvalue plots and the Close All window were fixed (#347). Viewer frames, UTC timestamps, vizlog channels and timeline boresights were fixed (#348). Viewer exports preserve the recorded eclipse fraction when available (#422).
 
 ## Not in 3.0
 
