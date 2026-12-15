@@ -4,7 +4,7 @@
 
 The API below is generated from the module and function docstrings, including any equations they contain.
 
-`model_satellites` is one model satellite (broadcast), or one per state with `None` for "no model"; see {ref}`the model satellite <model-satellite>`.
+Pass one shared model to `model_satellites` or one model per state. A `None` entry uses that satellite's actual hardware. See {ref}`the model satellite <model-satellite>`.
 
 ## API
 
