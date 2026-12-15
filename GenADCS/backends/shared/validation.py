@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 import warnings
+from collections.abc import Collection
 from typing import Any
 
 import numpy as np
@@ -217,7 +218,7 @@ def validate_simulation_config(
             _validate_native_goal(goal, backend)
 
 
-def is_builtin_dynamics_model(model: object, supported: frozenset[str]) -> bool:
+def _is_builtin_model(model: object, package: str, supported: Collection[str]) -> bool:
     """Accept an exact built-in class from any available backend.
 
     Native dispatch uses the same names for Python, C++ and Rust. Check
@@ -225,9 +226,17 @@ def is_builtin_dynamics_model(model: object, supported: frozenset[str]) -> bool:
     """
     cls = type(model)
     return cls.__name__ in supported and any(
-        getattr(sys.modules.get(f"GenADCS.backends.{backend}.dynamics"), cls.__name__, None) is cls
+        getattr(sys.modules.get(f"GenADCS.backends.{backend}.{package}"), cls.__name__, None) is cls
         for backend in ("python", "cpp", "rust")
     )
+
+
+def is_builtin_dynamics_model(model: object, supported: frozenset[str]) -> bool:
+    return _is_builtin_model(model, "dynamics", supported)
+
+
+def is_builtin_environment_model(model: object, supported: Collection[str]) -> bool:
+    return _is_builtin_model(model, "environment", supported)
 
 
 def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None) -> None:
