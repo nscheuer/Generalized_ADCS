@@ -594,6 +594,8 @@ def step(
             continue
         obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
         observed = readings[offsets[i] : offsets[i] + obs_width]
+        if kind == 2 and observed.size == 4 and not np.any(observed):
+            continue
         if not np.all(np.isfinite(observed)):
             if (
                 no_reading_update

@@ -228,6 +228,9 @@ State AttitudeEKF::step(const State &state,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }
@@ -355,6 +358,9 @@ void AttitudeEKF::update_sample(State &current,
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
+    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+      continue;
+    }
     if (!value.allFinite()) {
       continue;
     }

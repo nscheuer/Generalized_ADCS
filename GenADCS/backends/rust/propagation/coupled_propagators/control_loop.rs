@@ -184,6 +184,9 @@ pub struct ControlLoopContext {
     pub ctrl_log: Vec<f64>,
     pub cmd_rw_log: Vec<f64>,
     pub cmd_mtq_log: Vec<f64>,
+    /// Thruster enable flags (1 or 0) per recorded row, when flag 512 is set.
+    pub thruster_log: Vec<f64>,
+    pub n_thrusters: usize,
     pub recorded_rows: usize,
 
     wheel_commands: Vec<f64>,
@@ -298,6 +301,8 @@ impl ControlLoopContext {
             ctrl_log: Vec::new(),
             cmd_rw_log: Vec::new(),
             cmd_mtq_log: Vec::new(),
+            thruster_log: Vec::new(),
+            n_thrusters: thruster_enabled.len(),
             recorded_rows: 0,
             wheel_commands: vec![0.0; n_wheels],
             dipole_commands: vec![0.0; n_mtqs],
@@ -769,6 +774,10 @@ impl ControlLoopContext {
         }
         if (self.ctrl_log_flags & 128) != 0 {
             self.cmd_mtq_log.extend_from_slice(&self.dipole_commands);
+        }
+        if (self.ctrl_log_flags & 512) != 0 {
+            self.thruster_log
+                .extend(self.thruster_enabled.iter().map(|&on| if on { 1.0 } else { 0.0 }));
         }
         Ok(())
     }
