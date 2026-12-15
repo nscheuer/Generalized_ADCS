@@ -7,10 +7,10 @@ $$\tilde{\mathbf{y}} = \mathbf{R}_{\mathcal S \leftarrow \mathcal B} \, \mathbf{
 `GNSS` readings feed the {doc}`orbit estimators <orbit_estimator>`; the
 attitude estimators do not use them.
 
-An `Accelerometer` reads the specific force: the acceleration from drag, solar
-radiation pressure, thrust and body-fixed forces divided by the mass. Central,
-zonal and Sun and Moon gravity are not sensed, so a satellite in free fall reads
-zero.
+An `Accelerometer` measures specific force in m/s². Divide the sum of the
+non-gravitational forces (drag, solar radiation pressure, thrust and body-fixed
+forces) by the spacecraft mass. A clean sample in free fall is zero, even with
+zonal gravity and the gravity of the Sun and Moon enabled.
 
 Each discovered sensor module has its own API page in the list below. Sphinx
 renders its public classes, methods, and mathematical docstrings from source.

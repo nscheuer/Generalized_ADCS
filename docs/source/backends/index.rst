@@ -31,7 +31,7 @@ Run a simulation
       :link: propagation/index
       :link-type: doc
 
-      Coupled RK4 and DOP853, Keplerian orbits, RK4 and reference attitude,
+      Coupled RK4 and DOP853, Keplerian and SGP4 orbits, RK4 and reference attitude,
       and the closed control loop they all run.
 
    .. grid-item-card:: State

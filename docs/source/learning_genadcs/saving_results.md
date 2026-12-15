@@ -34,10 +34,23 @@ print(reloaded.backend, reloaded.epoch_jd, sat.times_s.shape)
 
 ## Recording every `N` steps with `ResultsFormat`
 
-By default, `ResultsFormat` records every physics step (`N=1`) and enables only
-`satellite_attitude`, `satellite_rate`, and `satellite_wheel_momenta`. For long
-simulations, set `ResultsFormat(N=...)` to downsample what is stored in memory
-and on disk without changing the physics integrator step size `dt`.
+With `simulate()`, the default `ResultsFormat(N=1)` saves the initial
+state and every full `dt` interval. The default fields are
+`satellite_attitude`, `satellite_rate` and `satellite_wheel_momenta`.
+Increase `N` to store fewer rows. The output spacing is `N * dt` seconds.
+DOP853 can take several internal steps between outputs and must stop for
+scheduled measurements even when no row is due.
+
+Check `sat.times_s` before comparing two runs. With `dt=0.25` s, `N=2`
+and `tf=1.375` s, the saved times are 0, 0.5 and 1 s. The solver still
+advances to the requested end time. A final partial interval adds no
+extra row. See [solver timing](../backends/solver/index.md)
+for endpoints near the grid.
+
+Use `"atmospheric_density" in sat.fields` to check whether a run recorded
+density. If the field was omitted, `sat.atmospheric_density` returns `None`.
+Use that check to distinguish missing data from a recorded zero. An unknown attribute raises
+`AttributeError`.
 
 ```{image} /_static/diagrams/save_every_n_steps-light.svg
 :class: only-light
