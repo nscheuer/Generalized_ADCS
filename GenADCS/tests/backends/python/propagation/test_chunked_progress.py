@@ -12,6 +12,8 @@ from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
+    CustomController,
+    CustomEstimator,
     NoController,
     Satellite,
     SatelliteGeometry,
@@ -268,6 +270,48 @@ def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> No
             "commanded_wheel_torque",
         ),
     )
+
+
+@pytest.mark.parametrize("role", ["controller", "mode", "estimator"])
+@pytest.mark.parametrize("progress", [False, True])
+def test_constellation_preserves_python_callback_order(role: str, progress: bool) -> None:
+    fleet = import_module("GenADCS.backends.python.simulate_constellation")
+    env, state, sat, dyn, _ = _make_setup()
+    ticks: list[float] = []
+
+    def control(inputs, memory, torque, dipole):
+        ticks.append(inputs.time_s)
+        torque[0] = 0.001 * len(ticks)
+
+    def estimate(inputs, memory, attitude, rate, covariance):
+        ticks.append(inputs.time_s)
+        rate[2] = 0.001 * len(ticks)
+
+    if role == "estimator":
+        sat.adcs.estimator = CustomEstimator.from_python(
+            estimate, np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), np.eye(6)
+        )
+    elif role == "mode":
+        mode = ADCSMode("track", controller=CustomController.from_python(control))
+        sat.adcs.state_machine = ADCSStateMachine(initial="track", modes=[mode])
+    else:
+        sat.adcs.controller = CustomController.from_python(control)
+
+    result = fleet.simulate_constellation(
+        sat, env, dyn, [state, state],
+        CoupledSolver(
+            CoupledRK4Propagator(0.25), tf=1.5, progress=progress, progress_chunk_steps=3
+        ),
+        resultsformat=ResultsFormat(N=2, commanded_wheel_torque=True, estimated_rate=True),
+    )
+    assert ticks == [0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5]
+    for i, member in enumerate(result.satellites.values()):
+        values = (
+            member.estimated_rate[:, 2]
+            if role == "estimator"
+            else member.commanded_wheel_torque[:, 0]
+        )
+        np.testing.assert_allclose(values, 0.001 * np.arange(i + 1, 9, 2), rtol=0, atol=1e-15)
 
 
 def test_quiet_constellation_returns_to_python_between_chunks(monkeypatch) -> None:

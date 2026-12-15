@@ -78,16 +78,25 @@ from .state import State
 __all__ = ["simulate_constellation"]
 
 
-def _integrate_constellation_chunk(members, start: int, count: int) -> None:
-    """Advance every satellite over output rows ``start`` to ``start + count``.
+def _uses_python_callback(satellite: Satellite) -> bool:
+    """Check the subsystem and all selectable modes for from_python laws."""
 
-    ``members`` holds one argument tuple per satellite for the compiled
-    ``_integrate_chunk``. The satellites share no state, so integrating each
-    one over the whole chunk in turn gives the same numbers as stepping the
-    fleet row by row. The fleet is never passed to Numba as one object: a
-    tuple of 1,000 or more members is refused, and each fleet size and member
-    mix would compile its own specialisation. Each member compiles (or loads
-    from the cache) the specialisation of its own types instead.
+    def marked(law: object) -> bool:
+        return getattr(getattr(law, "kernel", None), "_genadcs_python_callback", False) is True
+
+    adcs = satellite.adcs
+    if marked(adcs.estimator):
+        return True
+    if adcs.state_machine is None:
+        return marked(adcs.controller)
+    return any(marked(mode.controller) for mode in adcs.state_machine.modes)
+
+
+def _integrate_constellation_chunk(members, start: int, count: int) -> None:
+    """Advance each member by ``count`` integration steps from ``start``.
+
+    Numba specialises the compiled kernel for individual member types,
+    avoiding a separate signature for every fleet size and member mix.
     """
     for head, tail in members:
         y = head[0]
@@ -137,6 +146,9 @@ def simulate_constellation(
     ``satellites`` and ``dynamics`` may each be a single instance (broadcast to
     all spacecraft) or a sequence matching ``states``.  ``backend`` may be
     ``"Python"``, ``"C"`` (also ``"cpp"``/``"C++"``), or ``"Rust"``.
+
+    Regular Python controllers and estimators run in time order, with
+    simultaneous ticks in satellite order.
 
     Requested estimates and diagnostics are sampled on each member's sensor
     ticks and are NaN between ticks. Control commands hold their last values
@@ -495,6 +507,25 @@ def simulate_constellation(
         for i in range(n_sats)
     ]
 
+    # Different laws can share a callback, closure or external resource.
+    # Both controller and estimator callbacks run only on their member's
+    # sensor ticks. Each interval (start, end] of this length contains at
+    # most one distinct tick time, even for a chunk that starts off-grid.
+    callbacks = {i for i, sat in enumerate(sat_list) if _uses_python_callback(sat)}
+    if len(callbacks) > 1:
+        stride = math.gcd(*(int(sensor_everys[i]) for i in callbacks))
+        ordered = [m for i, m in enumerate(members) if i in callbacks]
+        independent = [m for i, m in enumerate(members) if i not in callbacks]
+    else:
+        stride, ordered, independent = 0, [], members
+
+    def advance(start: int, count: int) -> None:
+        if independent:
+            _integrate_constellation_chunk(independent, start, count)
+        if ordered:
+            for row in range(start, start + count, stride):
+                _integrate_constellation_chunk(ordered, row, min(stride, start + count - row))
+
     if solver.progress and step_count:
         from tqdm import tqdm
 
@@ -505,13 +536,13 @@ def simulate_constellation(
         with tqdm(total=step_count, desc=f"Integrating {n_sats} satellites", unit="step") as bar:
             for start in range(0, step_count, chunk):
                 count = min(chunk, step_count - start)
-                _integrate_constellation_chunk(members, start, count)
+                advance(start, count)
                 bar.update(count)
     else:
         # Return from Numba periodically so Python can deliver pending Ctrl-C.
         for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
             count = min(SIGNAL_CHUNK_STEPS, step_count - start)
-            _integrate_constellation_chunk(members, start, count)
+            advance(start, count)
 
     sat_results: dict[str, SatelliteResult] = {}
     on_grid = recorded_rows(elapsed, dt, resultsformat.N)
