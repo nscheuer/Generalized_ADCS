@@ -10,7 +10,12 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
-from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
+from GenADCS.backends.shared.simulationresult.record import (
+    check_requested_fields,
+    drop_unrequested_fields,
+    record_samples,
+    with_actuator_logs,
+)
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
@@ -38,6 +43,7 @@ _DIAGNOSTIC_FIELDS = (
     "goal_attitude", "goal_rate",
     "feedforward_torque", "feedforward_attitude", "feedforward_rate",
     "reference_torque", "commanded_wheel_torque", "commanded_magnetic_dipole",
+    "thruster_enabled",
 )
 
 
@@ -127,6 +133,10 @@ def simulate_constellation(
 
         dt = float(coupled_solver.propagator.dt)
         tf = float(coupled_solver.tf)
+        # The AOCS force and torque fields are rebuilt from the actuator logs.
+        requested_format = resultsformat
+        for sat in sat_list:
+            resultsformat = with_actuator_logs(resultsformat, sat, environment, "C")
         diagnostic_fields = {name for name in _DIAGNOSTIC_FIELDS if getattr(resultsformat, name)}
 
         initials, runtimes, adcss, seeds, obcs = [], [], [], [], []
@@ -176,7 +186,10 @@ def simulate_constellation(
         from .propagation._separate import recorded_rows
         sat_results: dict[str, SatelliteResult] = {}
         for i, ((sat, dyn), (times, vectors, sensor_rows)) in enumerate(zip(zip(sat_list, dyn_list), raw_results)):
-            member_format = with_orbit_record(resultsformat, sat)
+            # Integration collects the union of logs. Each member needs only its own.
+            member_format = with_orbit_record(
+                with_actuator_logs(requested_format, sat, environment, "C"), sat
+            )
             times_arr = np.asarray(times, dtype=float)
             vectors_arr = np.asarray(vectors, dtype=float)
             on_grid = recorded_rows(times_arr, dt, resultsformat.N)
@@ -190,11 +203,15 @@ def simulate_constellation(
             )
             sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 
-        return SimulationResult(
-            epoch_jd=epoch_jd,
-            N=resultsformat.N,
-            backend="C",
-            satellites=sat_results,
+        return drop_unrequested_fields(
+            SimulationResult(
+                epoch_jd=epoch_jd,
+                N=resultsformat.N,
+                backend="C",
+                satellites=sat_results,
+            ),
+            requested_format,
+            resultsformat,
         )
 
     # Fallback for adaptive DOP853 or split Solver

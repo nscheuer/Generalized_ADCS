@@ -2,7 +2,10 @@
 from types import SimpleNamespace
 import numpy as np
 from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
-from GenADCS.backends.shared.validation import is_builtin_dynamics_model
+from GenADCS.backends.shared.validation import (
+    is_builtin_dynamics_model,
+    is_builtin_environment_model,
+)
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
 from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
@@ -22,7 +25,7 @@ def _atmosphere_fields(atmosphere, has_drag):
             raise ValueError("drag requires environment.atmosphere")
         return {"atmosphere_kind":0,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
     kind=_ATMOSPHERE_KINDS.get(type(atmosphere).__name__,0)
-    if has_drag and kind==0:
+    if has_drag and not is_builtin_environment_model(atmosphere, _ATMOSPHERE_KINDS):
         raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
     if kind==2:
         return {
@@ -84,11 +87,14 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
             raise ValueError(f"{flag}_model geometry differs from satellite.geometry")
     if gravity_gradient is not None and not _same_array(gravity_gradient.inertia_b, inertia):
         raise ValueError("gravity_gradient_model inertia differs from satellite.geometry")
+    if third_body is not None or any(
+        flag.startswith("srp") and model is not None for flag, model in panel_models
+    ):
+        if not is_builtin_environment_model(ephemeris, ("DE421",)):
+            raise ValueError("compiled SRP and third-body forces require environment.ephemeris=DE421()")
     if third_body is not None:
-        model_ephemeris = getattr(third_body, "ephemeris", None)
-        if third_body.mass != mass or (
-            model_ephemeris is not None
-            and type(model_ephemeris).__name__ != type(ephemeris).__name__
+        if third_body.mass != mass or not is_builtin_environment_model(
+            third_body.ephemeris, ("DE421",)
         ):
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"

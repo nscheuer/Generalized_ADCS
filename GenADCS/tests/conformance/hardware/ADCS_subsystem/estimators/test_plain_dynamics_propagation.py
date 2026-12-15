@@ -45,7 +45,7 @@ from ._plain_propagation_scenarios import (
 IT, I3 = 0.10, 0.05
 W0 = np.array([0.03, -0.01, 0.04])
 DT, EVERY, TF = 0.25, 4, 200.0
-FIXTURE = Path(__file__).parent / "data" / "constant_rate_11f37d8d.npz"
+FIXTURE = Path(__file__).parent / "data" / "constant_rate_47d3e155.npz"
 # Floating-point noise between builds stays near 1e-12 over this 100 s run
 # (up to 1.4e-12 between macOS arm64 builds alone). The
 # dynamics model moves the same arrays by 2.9e-5 (attitude) and 7.6e-5 rad/s

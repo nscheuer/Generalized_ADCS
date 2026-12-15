@@ -132,11 +132,6 @@ def _stage_runtime(runtime: _Runtime):
 
 @njit(cache=True, nogil=True)
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
-    # Guard a mismatched stage once per step, before any derivative can use it.
-    if not hasattr(p, "atmosphere_kind"):
-        for needed in environment_requirements(p):
-            if needed:
-                raise ValueError("RK4 stage is missing required environment tables")
     k1 = _derivative(y, epoch_jd, p)
     trial = y + 0.5 * dt * k1
     k2 = _derivative(trial, epoch_jd + 0.5 * dt / SECONDS_PER_DAY, p)
@@ -598,9 +593,9 @@ class CoupledRK4Propagator:
         last_ff_w = np.full(3, np.nan, dtype=np.float64)
         last_ref_torque = np.full(3, np.nan, dtype=np.float64)
         sm_trace = (
-            np.full((len(elapsed), 3), -1, dtype=np.int64)
+            np.full((len(elapsed), 4), -1, dtype=np.int64)
             if (obc_every > 0 or adcs_sm_every > 0)
-            else np.empty((0, 3), dtype=np.int64)
+            else np.empty((0, 4), dtype=np.int64)
         )
         ctrl_log = (
             np.full((len(elapsed), 20), np.nan, dtype=np.float64)
