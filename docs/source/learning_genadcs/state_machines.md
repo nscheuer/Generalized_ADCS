@@ -28,8 +28,9 @@ propagator's base step `dt`:
 | Recording | `ResultsFormat(N=...)` | `N_save` steps | Saves a state and telemetry row to `SimulationResult` |
 
 Between ADCS ticks, actuator commands (wheel torques and magnetorquer dipoles)
-are held constant. With `CoupledDOP853Propagator`, adaptive internal substeps
-still stop cleanly on every `adcs.N`, `obc.N`, and `ResultsFormat.N` boundary.
+are held constant. In `simulate()`, `CoupledDOP853Propagator` stops at
+scheduled ADCS updates and result rows. The `obc.N` clock adds stops when
+the OBC has a state machine.
 
 ```{image} /_static/diagrams/every_n_steps-light.svg
 :class: only-light

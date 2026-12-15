@@ -1,7 +1,7 @@
-"""Run a 40,000-step DOP853 simulation and save the quaternion plot.
+"""Display velocity relative to the atmosphere over 2,000 DOP853 intervals.
 
 Run from the repository root:
-    venv/bin/python GenADCS/examples/plotting/attitude/relative_atmospheric_velocity.py
+    python GenADCS/examples/plotting/atmosphere/relative_atmospheric_velocity.py
 """
 
 # Select the backend for this example: "rust", "cpp", or "python".

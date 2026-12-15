@@ -1,4 +1,5 @@
 #include "sensor_sampling.hpp"
+#include "../../dynamics/third_body_model/lunisolar.hpp"
 #include "../../environment/gravity/j_gravity_model.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include "../../helpers/math/time/time_grid.hpp"
@@ -130,6 +131,17 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
     acceleration = array(derivative(y, jd, r).segment<3>(10));
     gravity = array(omni::environment::gravity_acceleration_inertial_m_s2(
         y.segment<3>(7), jd, r.mu, r.radius, r.zonals));
+    if (r.third_body) {
+      // Lunisolar attraction is gravitational: a free-falling accelerometer
+      // does not sense it, so it joins the gravity that is subtracted.
+      const double tdb = omni::time::utc_jd_to_tdb_jd(jd);
+      const Eigen::Vector3d third = omni::dynamics::lunisolar(
+          y.segment<3>(7), 1000. * r.ephemeris->position(0, tdb),
+          1000. * r.ephemeris->position(2, tdb), 1.32712440018e20,
+          4.902800076e12);
+      gravity = {gravity[0] + third[0], gravity[1] + third[1],
+                 gravity[2] + third[2]};
+    }
   }
   for (std::size_t i = 0; i < sensors.size(); ++i) {
     std::visit(
@@ -171,16 +183,17 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                     s.noisy_biased_measurement(q));
             }
           } else if constexpr (std::is_same_v<T, CoarseSunSensor>) {
+            // A shaded photodiode still measures bias, noise and any
+            // earthshine. Only eclipse removes the sample of an enabled CSS.
+            if (!visible) {
+              return;
+            }
             if (s.albedo > 0.0) {
-              // Earthshine reaches a sensor whatever the Sun's angle, so
-              // gate on illumination only, as Python and Rust do.
-              if (visible) {
-                store(std::array<double, 1>{
-                          s.noiseless_biasfree_measurement(sun, q, pos)},
-                      std::array<double, 1>{
-                          s.noisy_biased_measurement(sun, q, pos)});
-              }
-            } else if (s.availability(sun_dir, q, visible)) {
+              store(std::array<double, 1>{
+                        s.noiseless_biasfree_measurement(sun, q, pos)},
+                    std::array<double, 1>{
+                        s.noisy_biased_measurement(sun, q, pos)});
+            } else {
               store(
                   std::array<double, 1>{
                       s.noiseless_biasfree_measurement(sun_dir, q)},

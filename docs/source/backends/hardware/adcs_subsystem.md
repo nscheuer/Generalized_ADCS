@@ -2,6 +2,22 @@
 
 The `ADCSSubsystem` aggregates the spacecraft's attitude sensors, actuators (reaction wheels and magnetorquers), attitude estimator, attitude/detumbling controllers, pointing goals, and ADCS mode state machine.
 
+## Choosing an orientation
+
+The meaning of `orientation` depends on the object. Quaternions use Hamilton
+order `[w, x, y, z]`. Positions on the spacecraft are in body axes in metres.
+
+| Object | What to pass |
+| --- | --- |
+| `AttitudeState` | A quaternion taking inertial components into body axes. |
+| Mounted sensor | A body-to-sensor quaternion. The misalignment quaternion acts after it. A GNSS receiver reports inertial vectors directly. |
+| Wheel, magnetorquer or thruster | A finite nonzero body-frame direction vector. Setup normalizes it. For a thruster, the three misalignment angles in radians then rotate that direction by `Rz @ Ry @ Rx`. |
+| `SatellitePanel` | Extrinsic XYZ angles `(roll, pitch, yaw)` in radians. The outward normal is `Rz @ Ry @ Rx` applied to local +Z. |
+
+For example, `(0, 0, 0)` puts a panel normal along body +Z. A wheel spinning
+about that axis needs a direction such as `(0, 0, 1)`. A sensor aligned
+with the body uses `[1, 0, 0, 0]`.
+
 ## API Reference
 
 ::::{tab-set}

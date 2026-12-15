@@ -265,6 +265,8 @@ SimulationSampler::SimulationSampler(
     shared = config;
   }
   any_augmented_ = shared.has_value();
+  if (any_augmented_)
+    previous_wheel_momenta_.setZero(runtime_.wheel_commands.size());
   if (!all.empty() || !est_fields_.empty()) {
     // Widths: those of a six-state filter, then the widest covariance and
     // the shared augmented blocks.
@@ -574,6 +576,9 @@ void SimulationSampler::allocate(Eigen::Index rows) {
 }
 void SimulationSampler::sample(const Vector &state, double time,
                                std::uint64_t tick) {
+  if (previous_wheel_momenta_.size() > 0 &&
+      state.size() < 13 + previous_wheel_momenta_.size())
+    throw std::invalid_argument("missing wheel momenta in estimator state");
   for (auto &[name, values] : scratch_)
     values.setConstant(std::numeric_limits<double>::quiet_NaN());
   sensors_.sample(state, time, tick, scratch_, 0);
@@ -588,6 +593,11 @@ void SimulationSampler::sample(const Vector &state, double time,
   }
   if (orbit_estimator_)
     update_orbit(time);
+  // Keep the last relative momentum per wheel, even in modes without an
+  // augmented filter. After a switch both samples use the new model's axes.
+  const bool augmented = aug_mekf_ || aug_ukf_ || aug_srukf_;
+  if (!augmented && previous_wheel_momenta_.size() > 0)
+    previous_wheel_momenta_ = state.segment(13, previous_wheel_momenta_.size());
   if (!estimator_) {
     // A mode without an estimator still advances the clock, so the next
     // estimator predicts over one sensor interval, as in Python.
@@ -666,8 +676,9 @@ void SimulationSampler::sample(const Vector &state, double time,
   const est::ProcessModel *model = process_ ? &*process_ : nullptr;
   const est::ProcessInputs *process_inputs = inputs ? &*inputs : nullptr;
   try {
-    if (aug_mekf_ || aug_ukf_ || aug_srukf_) {
-      // The commands map through the actuator axes the estimator assumes.
+    if (augmented) {
+      // With full inertia, the wheel contribution is -delta h / dt. This
+      // includes the part of the interval before a wheel saturates.
       const ModelSatellite *hardware = model_of(estimator_);
       const Eigen::MatrixXd &wheel_axes =
           hardware ? hardware->wheel_axes : runtime_.wheel_axes;
@@ -675,12 +686,14 @@ void SimulationSampler::sample(const Vector &state, double time,
           hardware ? hardware->mtq_axes : runtime_.mtq_axes;
       Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
       Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
-      for (Eigen::Index w_i = 0; w_i < runtime_.wheel_commands.size(); ++w_i) {
-        applied_torque +=
-            wheel_axes.row(w_i).transpose() * runtime_.wheel_commands[w_i];
-        if (13 + w_i < state.size()) {
-          wheel_momentum += wheel_axes.row(w_i).transpose() * state[13 + w_i];
-        }
+      const double dt = time - previous_time_;
+      for (Eigen::Index i = 0; i < previous_wheel_momenta_.size(); ++i) {
+        const Eigen::Vector3d axis = wheel_axes.row(i).transpose();
+        const double h = state[13 + i];
+        if (dt > 0.0)
+          applied_torque += axis * ((previous_wheel_momenta_[i] - h) / dt);
+        wheel_momentum += axis * h;
+        previous_wheel_momenta_[i] = h;
       }
       if (runtime_.dipole_commands.size() > 0 && field.allFinite()) {
         Eigen::Vector3d mtq_dipole = Eigen::Vector3d::Zero();
@@ -698,18 +711,18 @@ void SimulationSampler::sample(const Vector &state, double time,
       if (aug_mekf_) {
         est::AugmentedAttitudeMEKF::update_sample(
             aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            applied_torque, wheel_momentum, field, dt, state,
             readings_, devices_, scratch_, 0);
       } else if (aug_ukf_) {
         est::AugmentedAttitudeUKF::update_sample(
             aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            applied_torque, wheel_momentum, field, dt, state,
             readings_, devices_, scratch_, 0, aug_ukf_->alpha, aug_ukf_->beta,
             aug_ukf_->kappa);
       } else {
         est::AugmentedAttitudeSRUKF::update_sample(
             aug_estimate_, estimator_->acceleration_psd, aug_config_,
-            applied_torque, wheel_momentum, field, time - previous_time_, state,
+            applied_torque, wheel_momentum, field, dt, state,
             readings_, devices_, scratch_, 0, aug_srukf_->alpha,
             aug_srukf_->beta, aug_srukf_->kappa);
       }

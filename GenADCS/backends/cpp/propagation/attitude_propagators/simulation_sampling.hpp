@@ -128,6 +128,8 @@ private:
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;
   double previous_time_ = 0.0;
+  // Relative momentum per wheel at the last sensor tick, before projection.
+  Eigen::VectorXd previous_wheel_momenta_;
   // Measurement models of the live estimator: its own model satellite's
   // sensors, or the plant's. Enable flags always follow the plant.
   std::vector<omni::hardware::estimator::Sensor> devices_;

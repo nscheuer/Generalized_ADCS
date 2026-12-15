@@ -12,10 +12,42 @@ $$\dot{\mathbf{r}} = \mathbf{v}, \qquad \dot{\mathbf{v}} = \mathbf{a}_{\text{gra
 
 The wheel terms are as in [Attitude Propagators](attitude_propagators.md), with $\mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T$ and $u_w$ the torque wheel $w$ applies to the body. Here $\mathbf{q} = \mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$ is the scalar-first Hamilton quaternion that maps inertial components to body components, and $\boldsymbol{\omega}$ is the body rate expressed in the body frame; equivalently $\dot{\mathbf{q}} = \tfrac{1}{2}\,\mathbf{q} \otimes [0;\, -\boldsymbol{\omega}^{\mathcal{I}}]$.
 
-- **RK4**: Fixed step $\Delta t$ with 4 stages per step.
-- **DOP853**: Adaptive 12-stage 8(5,3) Dormand-Prince method with componentwise error control:
-  $$\text{err} = \sqrt{\frac{1}{N}\sum_{i=1}^N \left(\frac{e_i}{\text{atol}_i + \text{rtol}\cdot\max(|y_i|, |y_{\text{next},i}|)}\right)^2} \le 1.$$
-  A wheel reaching its momentum limit is an event: no step crosses it. The step ends just short of the predicted crossing, the wheel is set onto its limit with its momentum moved to the body rate, and the next step starts with the wheel held.
+RK4 uses four stages per fixed step. DOP853 uses twelve stages to
+propose a step and evaluates one more derivative at the candidate state.
+
+(dop853-error-control)=
+## DOP853 error control
+
+Let $h$ be the trial step in seconds, $n$ the number of state components
+(including wheel momenta), and $K_j$ the stage derivatives, with $K_0$
+the initial derivative and $K_{12}$ the derivative at the candidate
+$y^+$. The candidate includes quaternion normalization and wheel momentum
+projection. For the embedded fifth- and third-order coefficient vectors
+$E^{(5)}$ and $E^{(3)}$, compute
+
+$$
+s_i = \mathrm{atol}_i + \mathrm{rtol}\max(|y_i|, |y_i^+|),\qquad
+S_p = \sum_{i=1}^{n}\left(
+\frac{\sum_{j=0}^{12}E^{(p)}_j K_{j,i}}{s_i}
+\right)^2,\quad p\in\{5,3\}.
+$$
+
+The dimensionless error estimate combines both sums.
+
+$$
+\mathrm{err} =
+\frac{|h| S_5}{\sqrt{n(S_5 + 0.01 S_3)}}.
+$$
+
+When both sums vanish, the error is zero. The solver accepts a trial
+when $\mathrm{err}\leq 1$. This is a local test over the whole state.
+Individual components and the final trajectory can exceed their tolerance
+scales.
+
+A wheel reaching its momentum limit is an event. The solver shortens the
+step to approach the predicted crossing, moves the wheel onto its limit
+within tolerance, and transfers the momentum difference to the body.
+The next step starts with the wheel held.
 
 ## API Reference
 
@@ -52,15 +84,17 @@ The wheel terms are as in [Attitude Propagators](attitude_propagators.md), with 
 
    Advance coupled 6-DOF state by one fixed RK4 step.
 
-.. cpp:function:: std::tuple<Vector, Vector, double> dop853_attempt(const Vector &y, double epoch_jd, double dt, const Runtime &p)
+.. cpp:function:: std::tuple<Vector, Vector, double> dop853_attempt(const Vector &y, const Vector &f, double jd, double h, const Runtime &p, double rtol, const Vector &atol)
 
-   Perform one DOP853 trial step, returning (next_state, error_estimate, step_size).
+   Supply the derivative ``f`` at ``(y, jd)``, a trial step ``h`` in seconds
+   and one absolute tolerance per state component. Returns
+   ``(candidate, endpoint_derivative, error_norm)``.
 
-.. cpp:function:: Trajectory integrate_rk4(Vector initial, double epoch_jd, double dt, double tf, const Runtime &runtime, const Progress &progress, std::size_t chunk_steps, const Observer &observer = {}, const SignalCheck &signal_check = {})
+.. cpp:function:: Trajectory integrate_rk4(Vector initial, double epoch_jd, double dt, double tf, const Runtime &runtime, const Progress &progress, std::size_t record_every, const Observer &observer = {}, const SignalCheck &signal_check = {})
 
    Integrate coupled 6-DOF dynamics with fixed-step RK4.
 
-.. cpp:function:: Trajectory integrate_dop853(Vector initial, double epoch_jd, double dt, double tf, const Runtime &runtime, double rtol, Vector atol, double max_step, double min_step, const Progress &progress, std::size_t chunk_steps, const Observer &observer = {}, const SignalCheck &signal_check = {})
+.. cpp:function:: Trajectory integrate_dop853(Vector initial, double epoch_jd, double dt, double tf, const Runtime &runtime, double rtol, Vector atol, double max_step, double min_step, const Progress &progress, std::size_t record_every, const Observer &observer = {}, const SignalCheck &signal_check = {})
 
    Integrate coupled 6-DOF dynamics with adaptive DOP853.
 ```
@@ -75,9 +109,11 @@ The wheel terms are as in [Attitude Propagators](attitude_propagators.md), with 
 
    Advance coupled 6-DOF state by one fixed RK4 step.
 
-.. describe:: fn dop853_vec(y: &[f64], jd: f64, dt: f64, p: &Runtime) -> Result<(Vec<f64>, Vec<f64>, f64), String>
+.. describe:: fn dop853_vec(y: &[f64], f: &[f64], jd: f64, h: f64, p: &Runtime, rtol: f64, atol: &[f64]) -> Result<(Vec<f64>, Vec<f64>, f64), String>
 
-   Perform one DOP853 trial step, returning ``(next_state, error_estimate, dt)``.
+   Supply the derivative ``f`` at ``(y, jd)``, a trial step ``h`` in seconds
+   and one absolute tolerance per state component. On success the tuple is
+   ``(candidate, endpoint_derivative, error_norm)``.
 
 .. describe:: enum IntegrationError<E>
 
