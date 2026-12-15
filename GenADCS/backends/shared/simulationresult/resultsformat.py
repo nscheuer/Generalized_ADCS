@@ -20,8 +20,10 @@ class ResultsFormat:
       larger than the rest, so a sum that included it would show gravity alone;
     * ``AOCS_force`` = ``thruster_force``;
     * ``total_force`` = ``gravity_force`` + ``environmental_force``
-      + ``AOCS_force``, so that ``total_force / mass`` is the acceleration of
-      the centre of mass;
+      + ``AOCS_force``. When the solver integrates the orbit from these forces,
+      ``total_force / mass`` gives the acceleration of the centre of mass.
+      SGP4 prescribes the orbit independently, so the recorded force can
+      differ from mass times the trajectory's acceleration.
     * ``environmental_torque`` = ``gravity_gradient_torque``
       + ``aerodynamic_torque`` + ``solar_radiation_torque``
       + ``magnetic_torque`` (residual dipole) + ``disturbance_torque``

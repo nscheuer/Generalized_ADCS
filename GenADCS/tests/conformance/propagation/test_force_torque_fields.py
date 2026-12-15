@@ -82,6 +82,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import VelocityGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope, Magnetometer
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.python.state import WheelMomentumState
+from GenADCS.backends.shared.split_solver import ThrusterForceIgnoredWarning
 
 BACKENDS = ("Python", "C", "Rust")
 COUPLED = ("coupled_rk4", "coupled_dop853")
@@ -437,8 +438,7 @@ WHEEL_AXES = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8]])
 WHEEL_INERTIA = 1e-4
 
 
-def _wheel_run(backend: str, kind: str, *, limit: float = 0.5, momentum=(0.0, 0.0, 0.0), dt: float = 0.5,
-               n_steps: int = 20) -> dict:
+def _wheel_case(limit: float, momentum) -> tuple[Satellite, State]:
     wheels = [ReactionWheel((0.0, 0.0, 0.0), tuple(axis), WHEEL_INERTIA, 0.02, limit) for axis in WHEEL_AXES]
     controller = AttitudeController(feedback=MRPFeedbackLinearized(kp=np.diag((0.05,) * 3), kd=np.diag((0.08,) * 3)),
                                     allocator=L2Allocator())
@@ -446,6 +446,12 @@ def _wheel_run(backend: str, kind: str, *, limit: float = 0.5, momentum=(0.0, 0.
                                                           controller=controller, N=1))
     state = State(AttitudeState((0.98, 0.1, -0.1, 0.1), (0.03, -0.02, 0.04)), _orbit(),
                   WheelMomentumState(wheel_momentum=np.asarray(momentum, dtype=float)))
+    return satellite, state
+
+
+def _wheel_run(backend: str, kind: str, *, limit: float = 0.5, momentum=(0.0, 0.0, 0.0), dt: float = 0.5,
+               n_steps: int = 20) -> dict:
+    satellite, state = _wheel_case(limit, momentum)
     result = simulate(
         satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
         _solver(kind, dt, n_steps * dt), backend=backend,
@@ -565,6 +571,30 @@ def test_thruster_log_is_dropped_unless_requested_and_static_without_a_state_mac
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("extra", [None, "goal_attitude", "thruster_enabled"])
+def test_split_initial_mode_enables_thruster_before_first_record(backend: str, extra: str | None) -> None:
+    """The first row must describe the burn even without a goal or actuator log."""
+    machine = ADCSStateMachine(modes=[ADCSMode("ON", actuators={"main": True})], initial="ON")
+    adcs = ADCSSubsystem(state_machine=machine, thrusters=[_thruster(enabled=False, name="main")], N=1)
+    state = State(AttitudeState(IDENTITY, (0.0, 0.0, 0.0)), _orbit())
+    with pytest.warns(ThrusterForceIgnoredWarning):
+        result = simulate(
+            Satellite(_geometry(False), adcs), Environment(planetary_body=Earth()), DynamicsConfig(), state,
+            _solver("split", 0.1, 0.2, ignore_thruster_force=True), backend=backend,
+            resultsformat=ResultsFormat(N=1, total_torque=True, goal_attitude=extra == "goal_attitude",
+                                        thruster_enabled=extra == "thruster_enabled"))
+    out = _fields(result)
+    position, direction, thrust, bias = THRUSTER
+    torque = np.cross(position, (thrust + bias) * direction)
+    np.testing.assert_allclose(out["total_torque"], np.tile(torque, (3, 1)), rtol=1e-12)
+    assert np.linalg.norm(out["satellite_rate"][1]) > 0.0
+    if extra == "thruster_enabled":
+        np.testing.assert_array_equal(out["thruster_enabled"], np.ones((3, 1)))
+    else:
+        assert "thruster_enabled" not in out
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_split_solver_reports_the_thruster_torque_and_no_thruster_force(backend: str) -> None:
     """With ``ignore_thruster_force=True`` the thrust turns the body and leaves the orbit alone."""
     dt = 0.5
@@ -610,6 +640,37 @@ def test_magnetorquer_torque_without_a_magnetic_model_raises_before_integrating(
         simulate(satellite, Environment(planetary_body=Earth()), DynamicsConfig(), state,
                  _solver("coupled_rk4", 0.1, 3.2e7), backend=backend,
                  resultsformat=ResultsFormat(N=1, total_torque=True))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("actuator", ["wheels", "magnetorquers"])
+@pytest.mark.parametrize("passive_first", [False, True])
+def test_constellation_total_torque_uses_only_each_members_actuator_logs(
+    backend: str, actuator: str, passive_first: bool
+) -> None:
+    """Only the controlled member has the commands needed to reconstruct its torque."""
+    if actuator == "wheels":
+        active, state = _wheel_case(0.5, (0.0, 0.0, 0.0))
+    else:
+        mtqs = [Magnetorquer((0.0, 0.0, 0.0), tuple(axis), 0.5) for axis in MTQ_AXES]
+        adcs = ADCSSubsystem(sensors=[_magnetometer()], magnetorquers=mtqs, controller=BDot(1e4), N=1)
+        active = Satellite(_geometry(False), adcs)
+        state = State(AttitudeState(IDENTITY, (0.03, -0.02, 0.04)), _orbit())
+    satellites = [active, Satellite(_geometry(False), ADCSSubsystem(N=1))]
+    states = [state, State(AttitudeState(IDENTITY, (0.0, 0.0, 0.0)), _orbit())]
+    if passive_first:
+        satellites.reverse()
+        states.reverse()
+    result = simulate_constellation(
+        satellites, Environment(planetary_body=Earth(), magnetic_field=IGRF14()), DynamicsConfig(), states,
+        _solver("coupled_rk4", 0.5, 1.0), backend=backend, resultsformat=ResultsFormat(N=1, total_torque=True))
+    passive = result.satellites["sat_000" if passive_first else "sat_001"]
+    controlled = result.satellites["sat_001" if passive_first else "sat_000"]
+    np.testing.assert_array_equal(passive.fields["total_torque"], np.zeros((3, 3)))
+    assert np.linalg.norm(controlled.fields["total_torque"][1]) > 0.0
+    for member in (passive, controlled):
+        assert "commanded_wheel_torque" not in member.fields
+        assert "commanded_magnetic_dipole" not in member.fields
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

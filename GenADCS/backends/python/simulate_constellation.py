@@ -697,21 +697,20 @@ def simulate_constellation(
             sensor_rows["adcs_mode"] = sm_traces[i][on_grid, 1:2].astype(np.float64)
         if getattr(resultsformat, "adcs_goal", False):
             sensor_rows["adcs_goal"] = sm_traces[i][on_grid, 2:3].astype(np.float64)
-        if resultsformat.commanded_wheel_torque and cmd_wheel_logs[i].shape[0]:
-            sensor_rows["commanded_wheel_torque"] = cmd_wheel_logs[i][on_grid]
-        if resultsformat.commanded_magnetic_dipole and cmd_dipole_logs[i].shape[0]:
-            sensor_rows["commanded_magnetic_dipole"] = cmd_dipole_logs[i][on_grid]
-        if resultsformat.thruster_enabled and sm_traces[i].shape[0]:
+        # Integration collects the union of logs. Each member needs only its own.
+        member_format = with_orbit_record(
+            with_actuator_logs(requested_format, sat, environment, "Python"), sat
+        )
+        if member_format.thruster_enabled and sm_traces[i].shape[0]:
             sensor_rows["thruster_enabled"] = thruster_enabled_rows(
                 sm_traces[i][on_grid, 3], len(sat.adcs.thrusters)
             )
 
-        member_format = with_orbit_record(resultsformat, sat)
         if getattr(sat.adcs, "orbit_estimator", None) is not None:
             _record_orbit_estimates(sensor_rows, member_format, estimates_all[i], ticks)
         if ctrl_log_flags:
             _record_controls(
-                sensor_rows, resultsformat, on_grid, ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i]
+                sensor_rows, member_format, on_grid, ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i]
             )
         single = record_samples(
             times_out,

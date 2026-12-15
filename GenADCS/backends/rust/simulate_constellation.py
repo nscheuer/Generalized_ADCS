@@ -181,7 +181,10 @@ def simulate_constellation(
         from ._simulate import recorded_rows
         sat_results: dict[str, SatelliteResult] = {}
         for i, ((sat, dyn), (times, vectors, sensor_rows)) in enumerate(zip(zip(sat_list, dyn_list), raw_results)):
-            member_format = with_orbit_record(resultsformat, sat)
+            # Integration collects the union of logs. Each member needs only its own.
+            member_format = with_orbit_record(
+                with_actuator_logs(requested_format, sat, environment, "Rust"), sat
+            )
             times_arr = np.asarray(times, dtype=float)
             vectors_arr = np.asarray(vectors, dtype=float)
             on_grid = recorded_rows(times_arr, dt, resultsformat.N)

@@ -74,7 +74,7 @@ field of zeros.
      - Inertial
      - N
    * - ``total_force``
-     - ``gravity_force + environmental_force + AOCS_force``. ``total_force / mass`` is the acceleration of the centre of mass.
+     - ``gravity_force + environmental_force + AOCS_force``.
      - Inertial
      - N
    * - ``gravity_gradient_torque``
@@ -137,9 +137,11 @@ Notes:
   force, so a sum that included it would be gravity to four digits and would
   say nothing about the disturbances, or how they compare with what the
   actuators can deliver. It has its own field, ``gravity_force``.
-* ``total_force`` does include central gravity, as it always did. That keeps
-  Newton's law for the recorded total: ``total_force / mass`` is the
-  acceleration of the centre of mass.
+* When the solver integrates the orbit from the recorded forces,
+  ``total_force / mass`` gives the acceleration of the centre of mass.
+  SGP4 prescribes the trajectory independently. In an SGP4 run the force
+  fields describe the configured models evaluated along that trajectory,
+  so dividing by mass can give a different acceleration.
 * The torques have no such split. Central gravity exerts no torque about the
   centre of mass; ``gravity_gradient_torque`` is a disturbance like the
   others and is part of ``environmental_torque``.

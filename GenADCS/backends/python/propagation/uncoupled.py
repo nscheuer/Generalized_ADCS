@@ -212,8 +212,6 @@ def _init_uncoupled_step0(
             pending_cmd_mode, pending_cmd_goal, cm, cg
         )
         sm_trace[0, 0] = active_obc_mode
-    if obc_every > 0 or adcs_sm_every > 0:
-        sm_trace[0, 3] = enabled_bitmask(runtime.thruster_enabled)
     if adcs_sm_every > 0:
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
             0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
@@ -227,6 +225,8 @@ def _init_uncoupled_step0(
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
+    if obc_every > 0 or adcs_sm_every > 0:
+        sm_trace[0, 3] = enabled_bitmask(runtime.thruster_enabled)
     sync_actuator_enable(
         rw_enabled,
         mtq_enabled,
