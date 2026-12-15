@@ -28,6 +28,8 @@ from GenADCS.backends.shared.plotting.plot import (
     KalmanGainPlot,
     MagnetometerPlot,
     MeasurementInnovationCovariancePlot,
+    MeasurementInnovationPlot,
+    MeasurementResidualPlot,
     StarTrackerPlot,
     plot,
 )
@@ -163,6 +165,47 @@ def test_covariance_eigenvalues_option_draws_principal_standard_deviations(panel
         np.testing.assert_allclose(line[[0, 1, 3]], expected, rtol=1e-12)
     trace, _ = _lines(panel_type(option="trace"), **{field: rows})
     np.testing.assert_allclose(trace[0][[0, 1, 3]], np.sqrt(4.25), rtol=1e-12)
+
+
+@pytest.mark.parametrize("panel_type, field", [
+    (MeasurementInnovationPlot, "measurement_innovation"),
+    (MeasurementResidualPlot, "measurement_residual"),
+])
+def test_measurement_norm_keeps_one_and_two_coordinate_updates(panel_type, field):
+    rows = [[-2, np.nan, np.nan], [3, 4, np.nan], [np.nan] * 3, [3, np.nan, 4]]
+    lines, ax = _lines(panel_type(option="trace"), **{field: rows})
+    np.testing.assert_allclose(lines[0], [2, 5, np.nan, np.nan])
+    assert "[rad]" not in ax.get_ylabel()  # Gyro updates use rad/s, for example.
+
+
+def test_padded_innovation_covariance_keeps_active_standard_deviations():
+    rows = np.full((len(TIMES), 3, 3), np.nan)
+    rows[0, 0, 0] = 4
+    rows[1, :2, :2] = [[5, 4], [4, 5]]  # Eigenvalues 9 and 1.
+    rows[3, 0, :2] = [4, 1]  # Broken two-coordinate block, not scalar padding.
+    fields = {"measurement_innovation_covariance": rows.reshape(len(TIMES), -1)}
+    trace, ax = _lines(MeasurementInnovationCovariancePlot(option="trace"), **fields)
+    np.testing.assert_allclose(trace[0], [2, np.sqrt(10), np.nan, np.nan])
+    assert "[rad]" not in ax.get_ylabel()
+    lines, _ = _lines(MeasurementInnovationCovariancePlot(option="eigenvalues"), **fields)
+    np.testing.assert_allclose(lines[0], [2, 3, np.nan, np.nan])
+    np.testing.assert_allclose(lines[1], [np.nan, 1, np.nan, np.nan])
+    assert np.isnan(lines[2]).all()
+
+
+def test_padded_gain_keeps_active_singular_values():
+    rows = np.full((len(TIMES), 6, 3), np.nan)
+    rows[0, :, 0] = [0, 0, 0, 0, -2, 0]
+    rows[1, :, :2] = 0
+    rows[1, 0, 0], rows[1, 5, 1] = 3, -4  # Orthogonal columns.
+    rows[3, 0, 0] = 7  # Incomplete column.
+    fields = {"kalman_gain": rows.reshape(len(TIMES), -1)}
+    trace, _ = _lines(KalmanGainPlot(option="trace"), **fields)
+    np.testing.assert_allclose(trace[0], [2, 5, np.nan, np.nan])
+    lines, _ = _lines(KalmanGainPlot(option="eigenvalues"), **fields)
+    np.testing.assert_allclose(lines[0], [2, 4, np.nan, np.nan])
+    np.testing.assert_allclose(lines[1], [np.nan, 3, np.nan, np.nan])
+    assert np.isnan(lines[2]).all()
 
 
 def test_kalman_gain_eigenvalues_option_draws_singular_values():
