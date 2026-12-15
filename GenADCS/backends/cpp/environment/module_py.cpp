@@ -1,3 +1,5 @@
+#include "native_helpers.hpp"
+#include <exception>
 #include <pybind11/pybind11.h>
 namespace py = pybind11;
 void bind_planetary_body_planetary_body(py::module_ &module);
@@ -24,6 +26,14 @@ void bind_star_catalogue_star_catalogue(py::module_ &module);
 
 PYBIND11_MODULE(_environment, module) {
   module.doc() = "Native C/C++ environmental models with pybind11 bindings";
+  py::register_local_exception_translator([](std::exception_ptr error) {
+    try {
+      if (error)
+        std::rethrow_exception(error);
+    } catch (const omni::environment::ModelCoverageError &failure) {
+      PyErr_SetString(PyExc_ValueError, failure.what());
+    }
+  });
   bind_planetary_body_planetary_body(module);
   bind_planetary_body_earth(module);
   bind_gravity_j_gravity_model(module);

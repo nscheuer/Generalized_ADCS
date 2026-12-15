@@ -20,7 +20,7 @@ Eigen::Vector3d IGRF14::field_inertial_tesla(const Eigen::Vector3d &p,
     throw std::invalid_argument("position and epoch must be finite");
   }
   if (jd < times_.front() || jd > times_.back()) {
-    throw std::out_of_range(
+    throw ModelCoverageError(
         "IGRF-14 coefficients cover 1900-01-01 to 2030-01-01");
   }
   auto upper = std::upper_bound(times_.begin(), times_.end(), jd);
