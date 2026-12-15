@@ -60,7 +60,7 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
     sensor saw the target). Sigma points are not tested against the sensor's
     field of view.
 
-    ``fine_sensor_underweighting=True`` (default off) underweights such an
+    ``fine_sensor_underweighting`` (on by default) underweights such an
     update from a wide prior, as in ``AttitudeSequentialUKF``: the computed
     second-order covariance is added to ``R`` and the square-root noise factor
     is refactored.
@@ -89,7 +89,8 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
         kappa: Secondary scaling parameter of the scaled unscented transform.
             Default 0.0. ``alpha**2 * (6 + kappa)`` must be positive.
         fine_sensor_underweighting: Add the computed second-order covariance
-            to the noise of fine Sun/Earth updates (see above). Default False.
+            to the noise of fine Sun/Earth updates (see above). Default True. Pass
+            False for the plain unscented update.
         fine_sensor_no_reading_update: Use a missing fine Sun/Earth reading
             as a non-detection update (see above). Default False.
         propagation, inertia, disturbance_torques, control_noise: The
@@ -110,7 +111,7 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float = 0.0,
-        fine_sensor_underweighting: bool = False,
+        fine_sensor_underweighting: bool = True,
         fine_sensor_no_reading_update: bool = False,
         record: tuple[str, ...] = (),
         propagation: str = "dynamics",
@@ -449,7 +450,7 @@ def step(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float = 0.0,
-    fine_sensor_underweighting: bool = False,
+    fine_sensor_underweighting: bool = True,
     no_reading_update: bool = False,
     sun_lit: bool = False,
     model=None,

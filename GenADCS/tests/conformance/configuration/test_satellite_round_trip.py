@@ -321,7 +321,10 @@ def test_whole_satellite_rebuilds_and_runs_on_every_backend(api, tmp_path) -> No
 
 
 def test_options_added_after_a_file_was_written_take_their_defaults(api) -> None:
-    """A block without the star tracker's limb margin or the fine-sensor options rebuilds with them off."""
+    """A block without the star tracker's limb margin or the fine-sensor options rebuilds with them off.
+
+    Underweighting is on by default now, but such a block was written while it was off.
+    """
     block = copy.deepcopy(satellite_codec.encode_satellite(rich_satellite(api, "AttitudeSequentialUKF")))
     assert block["sensors"][2]["config"].pop("earth_limb_margin") == LIMB_MARGIN
     assert block["estimator"]["config"].pop("fine_sensor_underweighting") is True

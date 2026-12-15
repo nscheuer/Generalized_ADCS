@@ -1,4 +1,5 @@
 #include "star_catalogue.hpp"
+#include "../kernel_directory.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -242,6 +243,10 @@ StarCatalogue StarCatalogue::default_catalogue() {
 }
 
 std::filesystem::path StarCatalogue::bright_star_path() {
+  const auto &bundled = package_kernel_directory();
+  if (!bundled.empty()) {
+    return bundled / "star_catalogue/bsc5/bsc5_catalog.dat";
+  }
   // GenADCS/backends/cpp/environment/star_catalogue -> GenADCS/kernels.
   return std::filesystem::path(__FILE__)
              .parent_path()

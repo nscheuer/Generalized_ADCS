@@ -24,7 +24,7 @@ pub struct AttitudeSequentialSRUKF {
     pub kappa: f64,
     /// `true`: a fine Sun/Earth update adds the computed second-order
     /// covariance to its noise, as in `AttitudeSequentialUKF`, and refactors
-    /// the square-root noise factor. Default `false`.
+    /// the square-root noise factor. Default `true`.
     pub fine_sensor_underweighting: bool,
     /// Off by default. When set, a fine Sun or fine Earth sensor that returns
     /// no reading is used as "target outside the field of view".
@@ -46,7 +46,7 @@ impl AttitudeSequentialSRUKF {
             alpha,
             beta,
             kappa,
-            fine_sensor_underweighting: false,
+            fine_sensor_underweighting: true,
             fine_sensor_no_reading_update: false,
         })
     }

@@ -22,7 +22,7 @@ $$
 \mathbf{m}_{\text{cmd}} = \operatorname{clip}\!\left(A_{\text{mtq}}^+ \mathbf{m}_{\text{body}},\, -\mathbf{m}_{\max},\, \mathbf{m}_{\max}\right)
 $$
 
-On the initial step (when no prior measurement is stored), or if $\Delta t_{\text{ctrl}} \le 0$ or no valid magnetometer reading is available, $\mathbf{m}_{\text{cmd}} = \mathbf{0}$.
+On the initial step (when no prior measurement is stored), or if $\Delta t_{\text{ctrl}} \le 0$ or no valid magnetometer reading is available, $\mathbf{m}_{\text{cmd}} = \mathbf{0}$. After a missing reading, the first valid sample starts a new pair and also commands zero.
 
 ## API Reference
 

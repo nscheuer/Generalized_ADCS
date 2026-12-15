@@ -1,0 +1,358 @@
+"""Conformance: every estimator measures through its own model satellite.
+
+The plant's gyroscope is mounted with the quaternion ``o_t`` and has the bias
+``b_t``. The body is a sphere without torques, so its rate ``w`` never
+changes and the gyroscope reads ``z = C(o_t) w + b_t`` (the noise is 1e-7
+rad/s). An ``AttitudeMEKF`` that believes the gyroscope is mounted with
+``o_m`` and has the bias ``b_m`` solves ``z = C(o_m) w_est + b_m``. Its prior
+rate variance (1e-4) and its process noise per tick (1e-6) are far above the
+gyroscope's variance (1e-14), so every update leaves
+
+    w_est = C(o_m)^T (C(o_t) w + b_t - b_m).
+
+``C(q) = (q0^2 - v.v) I + 2 v v^T + 2 q0 [v x]`` is the direction cosine
+matrix of a scalar-first quaternion ``(q0, v)``, coded here by hand; a sensor
+mounted with ``o`` reads the body vector ``u`` as ``C(o) u``. Expected values are this formula, never GenADCS output.
+
+* Without a model the estimator is given the plant's own mounting and bias
+  and reports ``w`` (the behaviour before model satellites existed).
+* With ``model_satellite`` the estimator follows the model, not the truth.
+* ``estimator_models`` gives each estimator of the estimator table its own
+  model: an ADCS state machine switches between three ``AttitudeMEKF`` modes
+  and each reports the rate its own model implies. If the sensor parameters
+  belonged to the run instead of to the table entry, at least two of the
+  three modes would report another mode's rate.
+
+"""
+
+from __future__ import annotations
+
+import copy
+
+import numpy as np
+import pytest
+
+from GenADCS import (
+    ADCSSubsystem,
+    AttitudeSolver,
+    AttitudeState,
+    CoupledDOP853Propagator,
+    CoupledRK4Propagator,
+    CoupledSolver,
+    DynamicsConfig,
+    Earth,
+    Environment,
+    KeplerianOrbitalPropagator,
+    OrbitalSolver,
+    OrbitalState,
+    ResultsFormat,
+    RK4AttitudePropagator,
+    Satellite,
+    SatelliteGeometry,
+    Solver,
+    State,
+    simulate,
+    simulate_constellation,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
+from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
+    ADCSMode,
+    ADCSStateMachine,
+)
+
+IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
+SINGLE_RUNS = tuple(
+    (backend, solver)
+    for backend in ("Python", "C", "Rust")
+    for solver in ("split", "rk4", "dop853")
+)
+DT = 1.0
+W0 = np.array([0.03, -0.01, 0.04])
+INERTIA = 0.05 * np.eye(3)  # a sphere: the torque-free rate is constant
+GYRO_VARIANCE = 1e-14
+FIRST_SWITCH, SECOND_SWITCH, TICKS = 4, 8, 11
+# 10 sigma of the gyroscope noise; the models below differ by 1e-3 rad/s and more.
+ATOL = 1e-6
+# Rate process noise per tick (1e-6 rad^2/s^2), far above the gyroscope's
+# variance: every update, also the first after a switch, lands on the reading.
+ACCELERATION_PSD = 1e-6
+
+
+def _rotation(axis: tuple[float, float, float], angle: float) -> np.ndarray:
+    unit = np.asarray(axis, dtype=float) / np.linalg.norm(axis)
+    return np.concatenate(([np.cos(angle / 2.0)], np.sin(angle / 2.0) * unit))
+
+
+def _dcm(q: np.ndarray) -> np.ndarray:
+    q = np.asarray(q, dtype=float) / np.linalg.norm(q)
+    w, v = q[0], q[1:]
+    skew = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    return (w * w - v @ v) * np.eye(3) + 2.0 * np.outer(v, v) + 2.0 * w * skew
+
+
+# The plant's gyroscope, and what three estimators believe about it.
+TRUTH = (_rotation((0.0, 0.0, 1.0), 0.30), np.array([2.0e-3, -1.0e-3, 3.0e-3]))
+MODEL_A = (_rotation((0.0, 0.0, 1.0), 0.30), np.zeros(3))  # right mounting, no bias
+MODEL_B = (_rotation((1.0, 0.0, 0.0), 0.10), np.array([2.0e-3, -1.0e-3, 3.0e-3]))  # wrong mounting
+MODEL_C = (_rotation((0.0, 1.0, 0.0), -0.20), np.array([-1.0e-3, 4.0e-3, 0.5e-3]))  # both wrong
+
+
+def _expected_rate(model: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """``C(o_m)^T (C(o_t) w + b_t - b_m)``."""
+    reading = _dcm(TRUTH[0]) @ W0 + TRUTH[1]
+    return _dcm(model[0]).T @ (reading - model[1])
+
+
+def _gyroscope(
+    parameters: tuple[np.ndarray, np.ndarray], variance: float = GYRO_VARIANCE
+) -> Gyroscope:
+    orientation, bias = parameters
+    return Gyroscope(
+        np.zeros(3), orientation, IDENTITY, 10.0, variance * np.eye(3), bias.copy()
+    )
+
+
+def _mekf() -> AttitudeMEKF:
+    return AttitudeMEKF(
+        IDENTITY, np.zeros(3), np.diag([1e-2, 1e-2, 1e-2, 1e-4, 1e-4, 1e-4]), ACCELERATION_PSD
+    )
+
+
+def _satellite(parameters, estimator=None, machine=None, *, variance=GYRO_VARIANCE) -> Satellite:
+    return Satellite(
+        SatelliteGeometry(4.0, INERTIA, []),
+        ADCSSubsystem(
+            sensors=[_gyroscope(parameters, variance)], estimator=estimator, state_machine=machine
+        ),
+    )
+
+
+def _solver(name: str) -> object:
+    tf = float(TICKS) * DT
+    if name == "split":
+        return Solver(
+            orbital=OrbitalSolver(KeplerianOrbitalPropagator(DT)),
+            attitude=AttitudeSolver(RK4AttitudePropagator(DT)),
+            tf=tf,
+            progress=False,
+        )
+    propagator = CoupledRK4Propagator if name == "rk4" else CoupledDOP853Propagator
+    return CoupledSolver(propagator(DT), tf=tf, progress=False)
+
+
+def _state() -> State:
+    return State(
+        AttitudeState(IDENTITY, tuple(W0)),
+        OrbitalState.from_cartesian((6_878_137.0, 0.0, 0.0), (0.0, 5_383.0, 5_383.0), 2_461_000.5),
+    )
+
+
+def _run(satellite: Satellite, backend: str, solver: str, **models) -> dict:
+    result = simulate(
+        satellite,
+        Environment(planetary_body=Earth()),
+        DynamicsConfig(forces=[], torques=[]),
+        _state(),
+        _solver(solver),
+        backend=backend,
+        seed=1,
+        resultsformat=ResultsFormat(
+            N=1, estimated_attitude=True, estimated_rate=True, estimated_covariance=True,
+            adcs_mode=satellite.adcs.state_machine is not None, gyroscope_reading=True,
+        ),
+        **models,
+    )
+    return result.satellites["sat_000"].fields
+
+
+def test_the_models_can_be_told_apart() -> None:
+    """The expected rates differ from the truth and from each other by > 1e3 ATOL."""
+    rates = [W0, *(_expected_rate(m) for m in (MODEL_A, MODEL_B, MODEL_C))]
+    for i, first in enumerate(rates):
+        for second in rates[i + 1 :]:
+            assert np.linalg.norm(first - second) > 1e-3
+    # The plant's own parameters give back the true rate.
+    np.testing.assert_allclose(_expected_rate(TRUTH), W0, rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+def test_without_a_model_the_estimator_is_given_the_plant_parameters(
+    backend: str, solver: str
+) -> None:
+    fields = _run(_satellite(TRUTH, estimator=_mekf()), backend, solver)
+    rate = np.asarray(fields["estimated_rate"])
+    np.testing.assert_allclose(rate, np.tile(W0, (TICKS + 1, 1)), rtol=0, atol=ATOL)
+    # The body rate is constant and the reading carries the plant's bias.
+    reading = np.asarray(fields["gyroscope_reading"])[:, :3]
+    np.testing.assert_allclose(
+        reading, np.tile(_dcm(TRUTH[0]) @ W0 + TRUTH[1], (TICKS + 1, 1)), rtol=0, atol=ATOL
+    )
+
+
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+@pytest.mark.parametrize("model", [MODEL_A, MODEL_B, MODEL_C], ids=["bias", "mounting", "both"])
+def test_the_estimate_follows_the_model_satellite(backend: str, solver: str, model) -> None:
+    """A wrong bias or mounting in the model moves the estimate by the closed form."""
+    fields = _run(
+        _satellite(TRUTH, estimator=_mekf()), backend, solver, model_satellite=_satellite(model)
+    )
+    rate = np.asarray(fields["estimated_rate"])
+    np.testing.assert_allclose(
+        rate, np.tile(_expected_rate(model), (TICKS + 1, 1)), rtol=0, atol=ATOL
+    )
+    # The plant's sensor still samples the truth.
+    reading = np.asarray(fields["gyroscope_reading"])[:, :3]
+    np.testing.assert_allclose(
+        reading, np.tile(_dcm(TRUTH[0]) @ W0 + TRUTH[1], (TICKS + 1, 1)), rtol=0, atol=ATOL
+    )
+
+
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+def test_assumed_noise_changes_gain_but_not_plant_draws(backend: str, solver: str) -> None:
+    """At t=0 the prior rate variance and assumed R match, so the gain is 1/2."""
+    satellite = _satellite(TRUTH, estimator=_mekf())
+    truth = _run(satellite, backend, solver)
+    model = _satellite(MODEL_C, variance=1e-4)
+    fields = _run(satellite, backend, solver, model_satellite=model)
+    np.testing.assert_array_equal(fields["gyroscope_reading"], truth["gyroscope_reading"])
+    reading = np.asarray(fields["gyroscope_reading"])[0, :3]
+    corrected = _dcm(MODEL_C[0]).T @ (reading - MODEL_C[1])
+    np.testing.assert_allclose(fields["estimated_rate"][0], 0.5 * corrected, rtol=0, atol=1e-12)
+    posterior = np.asarray(fields["estimated_covariance"])[0].reshape(6, 6)
+    np.testing.assert_allclose(posterior[3:, 3:], 5e-5 * np.eye(3), rtol=0, atol=1e-12)
+
+
+def _switching_satellite() -> tuple[Satellite, list[AttitudeMEKF]]:
+    estimators = [_mekf(), _mekf(), _mekf()]
+    machine = ADCSStateMachine(
+        initial="first",
+        modes=[
+            ADCSMode(name="first", estimator=estimators[0]),
+            ADCSMode(name="second", estimator=estimators[1]),
+            ADCSMode(name="third", estimator=estimators[2]),
+        ],
+        timeline=[(FIRST_SWITCH * DT, "second"), (SECOND_SWITCH * DT, "third")],
+    )
+    return _satellite(TRUTH, machine=machine), estimators
+
+
+def _expected_by_mode(models) -> np.ndarray:
+    counts = (FIRST_SWITCH, SECOND_SWITCH - FIRST_SWITCH, TICKS - SECOND_SWITCH + 1)
+    return np.vstack(
+        [np.tile(_expected_rate(model), (count, 1)) for model, count in zip(models, counts)]
+    )
+
+
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+def test_each_table_entry_measures_through_its_own_model(backend: str, solver: str) -> None:
+    satellite, estimators = _switching_satellite()
+    fields = _run(
+        satellite,
+        backend,
+        solver,
+        estimator_models=[
+            (estimators[0], _satellite(MODEL_A)),
+            (estimators[1], _satellite(MODEL_B)),
+            (estimators[2], _satellite(MODEL_C)),
+        ],
+    )
+    modes = np.asarray(fields["adcs_mode"])[:, 0]
+    expected_modes = (
+        [0] * FIRST_SWITCH + [1] * (SECOND_SWITCH - FIRST_SWITCH) + [2] * (TICKS - SECOND_SWITCH + 1)
+    )
+    np.testing.assert_array_equal(modes, expected_modes)
+    np.testing.assert_allclose(
+        np.asarray(fields["estimated_rate"]),
+        _expected_by_mode((MODEL_A, MODEL_B, MODEL_C)),
+        rtol=0,
+        atol=ATOL,
+    )
+
+
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+@pytest.mark.parametrize("as_generator", [False, True], ids=["mapping", "generator"])
+def test_unnamed_entries_take_the_model_satellite_and_none_is_the_truth(
+    backend: str, solver: str, as_generator: bool
+) -> None:
+    """``model_satellite`` is the default; a pair overrides it, ``None`` means the plant."""
+    satellite, estimators = _switching_satellite()
+    overrides = {estimators[1]: _satellite(MODEL_C), estimators[2]: None}
+    fields = _run(
+        satellite,
+        backend,
+        solver,
+        model_satellite=_satellite(MODEL_A),
+        estimator_models=(pair for pair in overrides.items()) if as_generator else overrides,
+    )
+    np.testing.assert_allclose(
+        np.asarray(fields["estimated_rate"]),
+        _expected_by_mode((MODEL_A, MODEL_C, TRUTH)),
+        rtol=0,
+        atol=ATOL,
+    )
+
+
+@pytest.mark.parametrize("backend", ("C", "Rust"))
+def test_constellation_model_applies_to_every_mode_estimator(backend: str) -> None:
+    """The native constellation loops support mode switches even without a subsystem filter."""
+    satellite, _ = _switching_satellite()
+    result = simulate_constellation(
+        satellite,
+        Environment(planetary_body=Earth()),
+        DynamicsConfig(forces=[], torques=[]),
+        [_state(), _state()],
+        _solver("rk4"),
+        backend=backend,
+        seed=1,
+        resultsformat=ResultsFormat(N=1, estimated_rate=True),
+        model_satellites=[_satellite(MODEL_C), None],
+    )
+    for name, model in (("sat_000", MODEL_C), ("sat_001", TRUTH)):
+        np.testing.assert_allclose(
+            result.satellites[name].fields["estimated_rate"],
+            np.tile(_expected_rate(model), (TICKS + 1, 1)),
+            rtol=0,
+            atol=ATOL,
+        )
+
+
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
+def test_models_equal_to_the_truth_change_nothing(backend: str, solver: str) -> None:
+    """No model, a copy of the satellite and per-entry copies give the same bits."""
+    satellite, estimators = _switching_satellite()
+    plain = _run(satellite, backend, solver)
+    cases = (
+        {"model_satellite": copy.deepcopy(satellite)},
+        {"estimator_models": [(e, _satellite(TRUTH)) for e in estimators]},
+        {"estimator_models": [(estimators[1], None)]},
+    )
+    for models in cases:
+        other = _run(satellite, backend, solver, **models)
+        for name in ("estimated_attitude", "estimated_rate", "estimated_covariance", "adcs_mode"):
+            assert np.array_equal(
+                np.asarray(other[name]), np.asarray(plain[name]), equal_nan=True
+            ), (name, sorted(models))
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+def test_estimator_models_must_name_estimators_of_the_run(backend: str) -> None:
+    satellite, estimators = _switching_satellite()
+    with pytest.raises(ValueError, match="not adcs.estimator or the estimator of an ADCS mode"):
+        _run(satellite, backend, "rk4", estimator_models=[(_mekf(), _satellite(MODEL_A))])
+    with pytest.raises(ValueError, match="names the same estimator twice"):
+        _run(
+            satellite,
+            backend,
+            "rk4",
+            estimator_models=[
+                (estimators[0], _satellite(MODEL_A)),
+                (estimators[0], _satellite(MODEL_B)),
+            ],
+        )
+    two_gyroscopes = Satellite(
+        SatelliteGeometry(4.0, INERTIA, []),
+        ADCSSubsystem(sensors=[_gyroscope(MODEL_A), _gyroscope(MODEL_A)]),
+    )
+    with pytest.raises(ValueError, match="model_satellite has 2 sensors; the satellite has 1"):
+        _run(satellite, backend, "rk4", estimator_models=[(estimators[0], two_gyroscopes)])

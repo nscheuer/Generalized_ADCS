@@ -506,6 +506,10 @@ def decode_object(entry: dict, ctx: _Context):
                  "AttitudeSequentialSRUKF", "AttitudeBatchedUKF"}
             and not {"propagation", "inertia", "disturbance_torques", "control_noise"}.intersection(config)):
         config = {**config, "propagation": "constant_rate"}
+    # Fine-sensor underweighting became the default later. A block without
+    # the option was written when it was off.
+    if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:
+        config = {**config, "fine_sensor_underweighting": False}
     inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
     kwargs = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
               for key, _ in fields if key in config}

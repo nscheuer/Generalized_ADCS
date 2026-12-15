@@ -24,9 +24,6 @@ backend or from GenADCS estimator code:
   degrees of freedom).
 - A direction's sigma comes from its sensor's noise: ``std / |B|`` for an
   isotropic magnetometer, and the 1e-6 rad floor for a noise-free one.
-
-Python has no per-mode estimators in the split solver, so the state machine
-cases cover the coupled solvers there.
 """
 
 import math
@@ -393,8 +390,8 @@ def test_request_error_matches_its_covariance_and_beats_one_frame(backend: str, 
     assert ratio < 0.25
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_request_history_follows_estimator_identity(backend: str) -> None:
+@pytest.mark.parametrize(("backend", "solver"), RUNS)
+def test_request_history_follows_estimator_identity(backend: str, solver: str) -> None:
     # Use the subsystem estimator, reuse it in two modes, then select a
     # different instance with identical settings. Only the last switch
     # starts a new observation history.
@@ -412,15 +409,15 @@ def test_request_history_follows_estimator_identity(backend: str) -> None:
     adcs = ADCSSubsystem(
         sensors=[_magnetometer(), *_cube()], estimator=request, state_machine=machine
     )
-    fields = _run(adcs, _state(Q0, AT_REST), 5.0, backend)
+    fields = _run(adcs, _state(Q0, AT_REST), 5.0, backend, solver)
     history = History(fields)
     for tick, covariance in enumerate(_covariances(fields)):
         expected = history.expected(tick, 1.0, since=0 if tick < 4 else 4)[1]
         _assert_close(covariance[:3, :3], expected, rtol=1e-4)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_request_in_a_state_machine_hands_over_and_restarts_empty(backend: str) -> None:
+@pytest.mark.parametrize(("backend", "solver"), RUNS)
+def test_request_in_a_state_machine_hands_over_and_restarts_empty(backend: str, solver: str) -> None:
     # REQUEST for 10 s, a MEKF that only predicts for 4 s, then REQUEST again
     # (the same object), on a satellite at rest.
     #   - The MEKF takes REQUEST's attitude block (the covariance of all ten
@@ -441,7 +438,7 @@ def test_request_in_a_state_machine_hands_over_and_restarts_empty(backend: str) 
         timeline=[(10.0, "fine"), (14.0, "again")],
     )
     adcs = ADCSSubsystem(sensors=[_magnetometer(), *_cube()], state_machine=machine)
-    fields = _run(adcs, _state(Q0, AT_REST), 18.0, backend)
+    fields = _run(adcs, _state(Q0, AT_REST), 18.0, backend, solver)
     history = History(fields)
     covariances = _covariances(fields)
     for tick in range(10):

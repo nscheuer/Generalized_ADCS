@@ -7,7 +7,9 @@ use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
 };
 use super::dynamics_py::{numbers, py_array};
-use super::sensor_sampling::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
+use super::sensor_sampling::{
+    attach_orbit_estimator, build_sampler_and_runtime, run_estimators, sampler_to_pydict,
+};
 use super::{
     check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
     integrate_rk4_observed, rk4_vec, tick_index, IntegrationError, Runtime,
@@ -174,7 +176,7 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
 }
 
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,model_runtime=None,model_adcs=None,estimator_models=None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_coupled(
     py: Python<'_>,
@@ -201,6 +203,9 @@ pub(super) fn simulate_coupled(
     obc: Option<&PyAny>,
     ctrl_log_flags: u32,
     mu: f64,
+    model_runtime: Option<&PyAny>,
+    model_adcs: Option<&PyAny>,
+    estimator_models: Option<&PyAny>,
 ) -> PyResult<PyObject> {
     let y = numbers(py, y)?;
     let atol_vec = match atol {
@@ -221,6 +226,9 @@ pub(super) fn simulate_coupled(
         nees,
         false,
         adcs,
+        model_runtime,
+        model_adcs,
+        estimator_models,
         &mut ephemerides,
     )?;
     attach_orbit_estimator(py, &mut sampler, adcs)?;
@@ -242,6 +250,7 @@ pub(super) fn simulate_coupled(
         ctrl_log_flags,
         mu,
         runtime_py,
+        estimator_models,
         &mut ephemerides,
     )?;
     let result = py.allow_threads(move || {
@@ -269,7 +278,8 @@ pub(super) fn simulate_coupled(
                     }
                 }
                 if let Some(tick) = sensor_tick {
-                    sampler.sample(state, t, tick, rt)?;
+                    let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
+                    sampler.sample_with_requests(state, t, tick, rt, requests)?;
                     if let Some(ctx) = ctrl_ctx.as_mut() {
                         ctx.step_control(t, state, &sampler, rt)?;
                         mutated = true;
@@ -339,7 +349,7 @@ pub(super) fn simulate_coupled(
 }
 
 #[pyfunction]
-#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004415e14))]
+#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004415e14,model_runtimes=None,model_adcss=None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_constellation_coupled(
     py: Python<'_>,
@@ -361,6 +371,8 @@ pub(super) fn simulate_constellation_coupled(
     obcs: Option<Vec<Option<&PyAny>>>,
     ctrl_log_flags: u32,
     mu: f64,
+    model_runtimes: Option<Vec<Option<&PyAny>>>,
+    model_adcss: Option<Vec<Option<&PyAny>>>,
 ) -> PyResult<PyObject> {
     let n_sats = ys.len();
     if n_sats == 0 {
@@ -383,6 +395,11 @@ pub(super) fn simulate_constellation_coupled(
     if adcs_list.len() != n_sats || obc_list.len() != n_sats {
         return Err(PyValueError::new_err("adcss/obcs lengths must match"));
     }
+    let model_runtime_list = model_runtimes.unwrap_or_else(|| vec![None; n_sats]);
+    let model_adcs_list = model_adcss.unwrap_or_else(|| vec![None; n_sats]);
+    if model_runtime_list.len() != n_sats || model_adcs_list.len() != n_sats {
+        return Err(PyValueError::new_err("model_runtimes/model_adcss lengths must match"));
+    }
 
     let mut state_vecs = Vec::with_capacity(n_sats);
     let mut samplers = Vec::with_capacity(n_sats);
@@ -393,6 +410,19 @@ pub(super) fn simulate_constellation_coupled(
 
     for i in 0..n_sats {
         let y = numbers(py, ys[i])?;
+        // One model per member: its controllers and its estimator assume it.
+        let member_models: Option<&PyAny> = match (
+            model_runtime_list[i].filter(|m| !m.is_none()),
+            model_adcs_list[i].filter(|m| !m.is_none()),
+        ) {
+            (Some(hardware), Some(model_adcs)) => {
+                let entries = run_estimators(estimators[i], adcs_list[i])?
+                    .into_iter()
+                    .map(|e| pyo3::types::PyTuple::new(py, [e, hardware, model_adcs]));
+                Some(pyo3::types::PyList::new(py, entries).as_ref())
+            }
+            _ => None,
+        };
         let (mut sampler, runtime) = build_sampler_and_runtime(
             py,
             jd,
@@ -404,6 +434,9 @@ pub(super) fn simulate_constellation_coupled(
             nees,
             false,
             adcs_list[i],
+            model_runtime_list[i],
+            model_adcs_list[i],
+            member_models,
             &mut ephemerides,
         )?;
         attach_orbit_estimator(py, &mut sampler, adcs_list[i])?;
@@ -433,6 +466,7 @@ pub(super) fn simulate_constellation_coupled(
             ctrl_log_flags,
             mu,
             runtimes[i],
+            member_models,
             &mut ephemerides,
         )?;
         state_vecs.push(y);
@@ -463,8 +497,9 @@ pub(super) fn simulate_constellation_coupled(
                 }
             }
             if on_sensor {
+                let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                 samplers[s]
-                    .sample(&state_vecs[s], 0.0, 0, &mut rt_vec[s])
+                    .sample_with_requests(&state_vecs[s], 0.0, 0, &rt_vec[s], requests)
                     .map_err(IntegrationError::Native)?;
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                     ctx.step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
@@ -507,8 +542,9 @@ pub(super) fn simulate_constellation_coupled(
                     }
                 }
                 if let Some(tick) = sensor_tick {
+                    let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
                     samplers[s]
-                        .sample(&state_vecs[s], t, tick, &mut rt_vec[s])
+                        .sample_with_requests(&state_vecs[s], t, tick, &rt_vec[s], requests)
                         .map_err(IntegrationError::Native)?;
                     if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                         ctx.step_control(t, &state_vecs[s], &samplers[s], &mut rt_vec[s])

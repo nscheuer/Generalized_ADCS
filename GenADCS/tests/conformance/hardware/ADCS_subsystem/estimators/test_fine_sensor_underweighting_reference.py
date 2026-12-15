@@ -4,7 +4,7 @@ With the switch on, a fine Sun/Earth sensor update adds to its noise covariance
 ``R`` the covariance of the angle curvature that the sigma points cannot see:
 the cross terms ``sum_{i<j} M_a,ij M_b,ij`` of the Gaussian second-order term
 ``(1/2) tr(H_a P H_b P)``, with ``P = C C^T`` and ``M_a = C^T H_a C``. There is
-no tuning parameter and the switch is off by default.
+no tuning parameter and the switch is on by default.
 
 The oracle is the small numpy filter in this file (no GenADCS estimator
 code): a textbook scaled unscented transform on the 6-state error
@@ -33,7 +33,7 @@ Measurements from the Python sequential UKF with underweighting enabled
 
 * targets 35 to 58 deg off boresight, 1 rad prior: 17 runs are below 1 deg
   within 6 ticks, the others after 16, 46 and 214 ticks; two runs are above
-  the 99% NEES bound at tick 30. With the switch off (the default) it is 17
+  the 99% NEES bound at tick 30. With the switch off it is 17
   runs within 5 ticks and the others after 57, 88 and 254 ticks, four above
   the bound;
 * targets near boresight, 1 rad prior: slowest run 5 ticks, median 3; no run
@@ -324,12 +324,15 @@ def _scenario(seed: int, sigma: float, ticks: int, off_boresight: bool = False):
 # ---------------------------------------------------------------------------
 
 
-def _package_step(backend: str, kind: str, with_gyro: bool, underweighting: bool = False):
+def _package_step(
+    backend: str, kind: str, with_gyro: bool, underweighting: bool | None = False
+):
     """Return f(q, w, P, reading_row, sun, nadir) -> (q, w, P) for one backend and filter.
 
-    ``underweighting`` is passed as ``fine_sensor_underweighting`` when it is on.
+    ``underweighting`` is passed as ``fine_sensor_underweighting``. ``None``
+    passes nothing, so the step uses its default setting.
     """
-    extra = {"fine_sensor_underweighting": True} if underweighting else {}
+    extra = {} if underweighting is None else {"fine_sensor_underweighting": underweighting}
     base = f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator.attitude_estimator"
     fov = np.array([FOV, FOV])
     sensors: list[Sensor] = [
@@ -587,8 +590,10 @@ def test_two_sensor_acquisition_from_one_radian_is_quick_and_consistent(
 
 @pytest.mark.parametrize("kind", FILTERS)
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_default_setting_acquisition_from_one_radian_off_boresight(backend: str, kind: str) -> None:
-    """The same 20 off-boresight runs with every setting at its default (switch off).
+def test_acquisition_without_underweighting_from_one_radian_off_boresight(
+    backend: str, kind: str
+) -> None:
+    """The same 20 off-boresight runs with ``fine_sensor_underweighting=False``.
 
     Measured: 17 runs below 1 deg within 5 ticks, the others after 57, 88 and 254
     ticks; four runs above the 99% bound at tick 30. This is the tail a 1 rad
@@ -618,10 +623,10 @@ def test_run_that_starts_160_deg_off_acquires_quickly_with_underweighting(
     The numpy test below shows where the overconfidence of this run comes from.
 
     With the switch on the run is below 1 deg after 4 ticks, with 0.096 deg and a
-    NEES of 12.2 at tick 30. With the default setting it needs 105 ticks (39.7 deg
+    NEES of 12.2 at tick 30. With the switch off it needs 105 ticks (39.7 deg
     and a NEES of 6e6 at tick 30) and is at 0.13 deg after 150: slow, but it
-    recovers. Underweighting, or an initial attitude from QUEST or TRIAD, is the
-    supported way to start from a prior this wide.
+    recovers. Underweighting (the default), or an initial attitude from QUEST or
+    TRIAD, is the supported way to start from a prior this wide.
     """
     scenario = _scenario(58, 1.0, 300, True)
     on = _package_step(backend, kind, with_gyro=True, underweighting=True)
@@ -639,6 +644,39 @@ def test_run_that_starts_160_deg_off_acquires_quickly_with_underweighting(
     assert 0.0 <= history[29, 1] < 6.5e6
     assert np.max(history[129:, 0]) < 1.0
     assert history[-1, 0] < 0.5
+
+
+@pytest.mark.parametrize("kind", FILTERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_default_setting_acquires_the_160_deg_run_quickly(backend: str, kind: str) -> None:
+    """Seed 58 off boresight with every setting at its default.
+
+    The sequential UKF and SRUKF underweight fine-sensor updates by default, in
+    the estimator classes and in the standalone step functions alike. The NEES
+    bound is the 99% point of chi-square with 6 dof. Without underweighting the
+    run first gets below 1 deg at tick 105; ``fine_sensor_underweighting=False``
+    must still give that slow acquisition.
+    """
+    base = import_module(
+        f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.estimator.attitude_estimator"
+    )
+    cls = getattr(base, "AttitudeSequentialUKF" if kind == "ukf" else "AttitudeSequentialSRUKF")
+    args = (IDENTITY, np.zeros(3), np.eye(6) * 0.1, 1e-5)
+    assert cls(*args).fine_sensor_underweighting is True
+    assert cls(*args, fine_sensor_underweighting=False).fine_sensor_underweighting is False
+
+    scenario = _scenario(58, 1.0, 300, True)
+    default = _package_step(backend, kind, with_gyro=True, underweighting=None)
+    history, _ = _run(default, scenario, 30)
+    assert _first_tick_below(history, 0, 1.0) <= 20
+    assert history[29, 0] < 1.0
+    assert history[29, 1] < CHI2_6_99
+
+    plain = _package_step(backend, kind, with_gyro=True, underweighting=False)
+    history, _ = _run(plain, scenario, 30)
+    assert _first_tick_below(history, 0, 1.0) > 30
+    assert history[29, 0] > 10.0
+    assert history[29, 1] > 1e3 * CHI2_6_99
 
 
 def test_wide_prior_update_is_overconfident_before_any_reset() -> None:

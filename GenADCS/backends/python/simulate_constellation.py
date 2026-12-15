@@ -20,11 +20,17 @@ from GenADCS.backends.shared.simulationresult.record import (
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
+from GenADCS.backends.shared.validation import (
+    normalize_model_satellites,
+    resolve_estimator_models,
+    validate_simulation_config,
+    warn_if_j_gravity_unused,
+)
 
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
+from .propagation._sensor_history import history_rows, history_stride
 from .propagation._control_loop import (
     init_control_loop_state,
     prepare_control_loop,
@@ -157,6 +163,7 @@ def simulate_constellation(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
+    model_satellites: Satellite | Sequence[Satellite | None] | None = None,
 ) -> SimulationResult:
     """Simulate a constellation of satellites synchronously.
 
@@ -171,8 +178,15 @@ def simulate_constellation(
     Requested estimates and diagnostics are sampled on each member's sensor
     ticks and are NaN between ticks. Control commands hold their last values
     on the output grid until the next update.
+
+    ``model_satellites`` (one, broadcast, or one per state; ``None`` entries
+    allowed) is the hardware each spacecraft's controller and estimator
+    assume, as ``model_satellite`` in :func:`simulate`.
     """
     backend = normalize_backend(backend)
+    native_kwargs = (
+        {} if model_satellites is None else {"model_satellites": model_satellites}
+    )
     if backend == "C":
         from GenADCS.backends.cpp.simulate_constellation import (
             simulate_constellation as cpp_simulate_constellation,
@@ -187,6 +201,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            **native_kwargs,
         )
     if backend == "Rust":
         from GenADCS.backends.rust.simulate_constellation import (
@@ -202,6 +217,7 @@ def simulate_constellation(
             backend=backend,
             resultsformat=resultsformat,
             seed=seed,
+            **native_kwargs,
         )
     configured_solver = solver
     if isinstance(solver, Solver):
@@ -213,6 +229,7 @@ def simulate_constellation(
 
     sat_list, dyn_list, state_list = _normalize_inputs(satellites, dynamics, states)
     n_sats = len(sat_list)
+    model_list = normalize_model_satellites(model_satellites, sat_list)
 
     epoch_jd = float(state_list[0].orbit.julian_date)
     for idx, st in enumerate(state_list):
@@ -268,6 +285,7 @@ def simulate_constellation(
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []
     sensor_everys = np.zeros(n_sats, dtype=np.int64)
+    history_everys = np.ones(n_sats, dtype=np.int64)
     sensor_configs, cleans, readings = [], [], []
     seeds = np.zeros(n_sats, dtype=np.uint64)
     est_rts, est_inherits, est_works = [], np.zeros(n_sats, dtype=np.int64), []
@@ -285,6 +303,9 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
+    entries_by_satellite = [
+        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
+    ]
     # Check the entire fleet before sampling or controlling its first member.
     for sat, dyn, st in zip(sat_list, dyn_list, state_list):
         rt = _prepare(sat, environment, dyn)
@@ -296,6 +317,8 @@ def simulate_constellation(
         runtimes.append(rt)
 
     for i, (sat, y, rt) in enumerate(zip(sat_list, ys, runtimes)):
+        model_sat = None if model_list[i] is sat else model_list[i]
+        entry_models = entries_by_satellite[i]
         out = np.empty((len(elapsed), y.size), dtype=np.float64)
         out[0, :] = y
 
@@ -313,7 +336,8 @@ def simulate_constellation(
             sat.adcs.sensors if s_every else [], dt * s_every, environment
         )
         width = max(1, int(np.sum(s_cfg[-2])))
-        s_rows = full_steps // s_every + 1 if s_every else 1
+        history_everys[i] = history_stride(s_every, record_every)
+        s_rows = history_rows(full_steps, s_every, history_everys[i])
         clean = np.full((s_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
         sat_seed = validate_seed((base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF)
@@ -341,7 +365,16 @@ def simulate_constellation(
             est_inherit,
             est_table,
             rt,
-        ) = prepare_control_loop(sat, rt, wheel_torque_limits, bus_inertia)
+        ) = prepare_control_loop(
+            sat,
+            rt,
+            wheel_torque_limits,
+            bus_inertia,
+            s_cfg,
+            environment,
+            model_sat,
+            entry_models if model_sat is not None else None,
+        )
         if sat.adcs.state_machine is not None and any(
             m.estimator is not None for m in sat.adcs.state_machine.modes
         ):
@@ -522,6 +555,7 @@ def simulate_constellation(
                 sm_traces[i], ctrl_logs[i], cmd_wheel_logs[i], cmd_dipole_logs[i],
                 sensor_errorss[i],
                 orbit_rts[i],
+                int(history_everys[i]),
             ),
         )
         for i in range(n_sats)
@@ -573,6 +607,7 @@ def simulate_constellation(
     for i, (sat, dyn) in enumerate(zip(sat_list, dyn_list)):
         s_every = int(sensor_everys[i])
         ticks = sensor_ticks(times_out, dt, s_every)
+        ticks //= history_everys[i]
         sensor_rows = _record_sensors(
             resultsformat,
             sensor_configs[i],

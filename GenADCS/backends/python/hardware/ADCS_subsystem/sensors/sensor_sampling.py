@@ -654,6 +654,7 @@ def count_missing_expected_readings(
     config: SensorConfig,
     estimates: np.ndarray,
     index: int,
+    previous_index: int = -1,
 ) -> None:
     """Count consecutive ticks on which an expected fine-sensor reading is missing.
 
@@ -711,7 +712,8 @@ def count_missing_expected_readings(
             illumination > 0 if kind == 4 else True,
         )
         arrived = np.all(np.isfinite(reading[offsets[i] : offsets[i] + 2]))
-        previous = estimates[index - 1, column] if index > 0 else 0.0
+        prior = index - 1 if previous_index < 0 else previous_index
+        previous = estimates[prior, column] if prior >= 0 else 0.0
         if not np.isfinite(previous):
             previous = 0.0
         estimates[index, column] = previous + 1.0 if expected and not arrived else 0.0

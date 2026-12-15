@@ -56,6 +56,7 @@ enum class OrbitGoalMode {
   CrossTrack = 3,
   Velocity = 4,
   Sun = 5,
+  SunOrbitNormal = 6,
 };
 
 class OrbitGoal : public Goal {
@@ -68,6 +69,8 @@ public:
   bool constrain_roll() const { return constrain_roll_; }
 
 protected:
+  OrbitGoalMode mode() const { return mode_; }
+
   explicit OrbitGoal(OrbitGoalMode mode,
                      std::optional<Vector3> boresight = std::nullopt,
                      bool constrain_roll = false);
