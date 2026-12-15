@@ -315,7 +315,7 @@ pub(super) fn simulate_coupled(
         states.into_iter().flatten().collect(),
     )
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let samples_dict = sampler_to_pydict(py, &sampler)?;
+    let samples_dict = sampler_to_pydict(py, sampler)?;
     if let Some(ctx) = ctrl_ctx.as_ref() {
         attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
     }
@@ -533,7 +533,7 @@ pub(super) fn simulate_constellation_coupled(
 
     let (times, recorded_states, samplers, ctrl_ctxs) = result.map_err(integration_error)?;
     let out = pyo3::types::PyList::empty(py);
-    for s in 0..n_sats {
+    for (s, sampler) in samplers.into_iter().enumerate() {
         let states = &recorded_states[s];
         let width = states.first().map_or(0, Vec::len);
         let array = Array2::from_shape_vec(
@@ -541,7 +541,7 @@ pub(super) fn simulate_constellation_coupled(
             states.iter().flat_map(|v| v.iter().copied()).collect(),
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let samples_dict = sampler_to_pydict(py, &samplers[s])?;
+        let samples_dict = sampler_to_pydict(py, sampler)?;
         if let Some(ctx) = ctrl_ctxs[s].as_ref() {
             attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
         }
