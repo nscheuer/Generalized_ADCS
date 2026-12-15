@@ -30,8 +30,8 @@ impl<E> From<String> for IntegrationError<E> {
         Self::Native(error)
     }
 }
-/// Most DOP853 trial steps (accepted and rejected) one run may take. It matches
-/// the Python and C++ backends.
+/// Limit on accepted and rejected trials in one native DOP853 run.
+/// The C++ integrator uses the same limit.
 pub const MAX_DOP853_TRIALS: usize = 2_147_483_647;
 
 /// Fail unless every state component is finite and the position (components

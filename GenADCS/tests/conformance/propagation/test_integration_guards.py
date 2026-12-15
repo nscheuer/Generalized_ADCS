@@ -142,7 +142,7 @@ def test_overflowing_state_is_refused_not_returned(backend, kind):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_dop853_run_with_more_than_ten_million_trials_completes(backend):
+def test_dop853_sparse_grid_over_ten_million_nominal_intervals(backend):
     dt, every, tf = 0.01, 1000, 100_100.0
     radius = 7.0e6
     speed = math.sqrt(Earth().gravitational_parameter / radius)
@@ -153,8 +153,42 @@ def test_dop853_run_with_more_than_ten_million_trials_completes(backend):
         N=every,
     )
     times = np.asarray(result.satellites["sat_000"].times_s, dtype=float)
-    assert times.size == round(tf / (every * dt)) + 1
-    assert times[-1] == tf
+    np.testing.assert_array_equal(times, np.arange(10_011) * 10.0)
+
+
+@pytest.mark.parametrize(
+    ("backend", "intervals"),
+    [
+        ("Python", 1),
+        ("C", 1),
+        ("Rust", 1),
+        ("C", 1221),
+        ("Rust", 1221),
+    ],
+)
+def test_dop853_capped_steps_between_sparse_outputs(backend, intervals):
+    # dt alone only proposes the first step. Bound every accepted step.
+    # Even a single 64 s gap spans several 2000-step Python signal checks.
+    # Both native loops used to abort at 10 million attempts. With binary
+    # steps the long cases need at least 1221 * 8192 = 10,002,432 steps.
+    dt, every = 1.0 / 128.0, 8192
+    tf = intervals * 64.0
+    radius = 7.0e6
+    speed = math.sqrt(Earth().gravitational_parameter / radius)
+    result = _run(
+        backend,
+        _state((radius, 0.0, 0.0), (0.0, speed, 0.0)),
+        CoupledSolver(
+            CoupledDOP853Propagator(dt=dt, max_step=dt), tf=tf, progress=False
+        ),
+        N=every,
+    )
+    satellite = result.satellites["sat_000"]
+    times = np.arange(intervals + 1) * 64.0
+    np.testing.assert_array_equal(satellite.times_s, times)
+    # Torque-free spin about the principal z axis, independent of quaternion sign.
+    q = np.asarray(satellite.satellite_attitude)
+    np.testing.assert_allclose(q[:, 0] ** 2, np.cos(0.005 * times) ** 2, atol=1e-8, rtol=0.0)
 
 
 def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(propagation_backend):
