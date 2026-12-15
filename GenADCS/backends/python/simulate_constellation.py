@@ -321,7 +321,7 @@ def simulate_constellation(
             )
         est_rts.append(est_rt)
         est_inherits[i] = est_inherit
-        live = est_table.allocate_live()
+        live = est_table.allocate_live(rt.wheel_commands.size)
         orbit_rt = prepare_orbit_runtime(
             getattr(sat.adcs, "orbit_estimator", None),
             getattr(sat.adcs, "use_estimated_orbit", True),

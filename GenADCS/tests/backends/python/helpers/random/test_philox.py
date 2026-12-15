@@ -20,6 +20,20 @@ def test_philox4x32_10_reference_vector() -> None:
     )
 
 
+def test_nonzero_counters_and_keys() -> None:
+    # https://github.com/DEShawResearch/random123/blob/main/tests/kat_vectors#L27-L28
+    full = 0xFFFFFFFFFFFFFFFF
+    words = _philox4x32(np.uint64(full), np.uint64(full), 0xFFFFFFFF, 0xFFFFFFFF)
+    assert tuple(map(int, words)) == (0x408F276D, 0x41C83B0E, 0xA20BC7C6, 0x6D5451FD)
+    words = _philox4x32(
+        np.uint64(0x299F31D0A4093822),
+        np.uint64(0x85A308D3243F6A88),
+        0x13198A2E,
+        0x03707344,
+    )
+    assert tuple(map(int, words)) == (0xD16CFE09, 0x94FDCCEB, 0x5001E420, 0x24126EA1)
+
+
 def test_normals_are_repeatable_and_counter_separated() -> None:
     seed = validate_seed(123456789)
     a = standard_normals(seed, 7, 2, 6)

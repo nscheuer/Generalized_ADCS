@@ -17,7 +17,13 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     prepare_augmented_estimator,
     prepare_determination_weights,
     prepare_estimator,
+    prepare_estimator_model,
     prepare_ukf_params,
+    estimator_inputs,
+    end_thruster_interval,
+    prediction_interval,
+    snapshot_thrusters,
+    thruster_history,
     update_augmented_estimator,
     update_estimator,
 )
@@ -29,6 +35,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     prepare_orbit_runtime,
 )
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
+from GenADCS.backends.python.propagation.coupled_propagators._estimator_tick import (
+    _augmented_nees,
+)
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_rk4_propagator import (
     _estimator_actuator_state,
     _estimator_references,
@@ -153,6 +162,7 @@ def _init_uncoupled_step0(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
+    previous_wheel_momenta: np.ndarray,
     aug_state: np.ndarray,
     aug_psd: np.ndarray,
     aug_meta: np.ndarray,
@@ -160,6 +170,7 @@ def _init_uncoupled_step0(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     weights: np.ndarray,
+    est_model,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
 ) -> None:
@@ -263,7 +274,9 @@ def _init_uncoupled_step0(
             refs = _estimator_references(
                 orbit[0:3], initial_jd, runtime, sensor_config, aug_meta
             )
-            applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+            applied_t, wheel_h = _estimator_actuator_state(
+                y, estimate_q, runtime, refs, previous_wheel_momenta, 0.0
+            )
             update_augmented_estimator(
                 estimate_q,
                 estimate_w,
@@ -283,6 +296,8 @@ def _init_uncoupled_step0(
                 estimator_kind=estimator_kind,
                 ukf_params=ukf_params,
             )
+            if estimator_flags & 128:
+                estimates[0, 56] = _augmented_nees(estimate_q, estimate_w, estimate_p, y)
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
             if estimator_flags & 2:
@@ -316,6 +331,8 @@ def _init_uncoupled_step0(
                 time_s=0.0,
                 ukf_params=ukf_params,
                 weights=weights,
+                model=est_model,
+                inputs=estimator_inputs(est_model, y, initial_jd, runtime),
             )
             if estimator_flags & 1:
                 estimates[0, :4] = estimate_q
@@ -499,6 +516,7 @@ def _simulate_uncoupled_loop(
     last_ff_q: np.ndarray,
     last_ff_w: np.ndarray,
     last_ref_torque: np.ndarray,
+    previous_wheel_momenta: np.ndarray,
     aug_state: np.ndarray,
     aug_psd: np.ndarray,
     aug_meta: np.ndarray,
@@ -506,6 +524,8 @@ def _simulate_uncoupled_loop(
     nom_inertia: np.ndarray,
     ukf_params: np.ndarray,
     weights: np.ndarray,
+    est_model,
+    changes: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
     sgp4_record: np.ndarray,
@@ -557,7 +577,12 @@ def _simulate_uncoupled_loop(
         entered_obc = -1
         fired_tc = -1
         hw_changed = False
-        if obc_every > 0 and completed <= full_steps and completed % obc_every == 0:
+        on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+        on_adcs = adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+        old_torque = runtime.thruster_thrust[:0]
+        if on_obc or on_adcs:
+            old_torque = snapshot_thrusters(changes, runtime)
+        if on_obc:
             elapsed_now = completed * dt
             cur_jd_obc = initial_jd + elapsed_now / SECONDS_PER_DAY
             ace_rad, cov_tr, in_ecl, rate_err, sun_x, sun_y, sun_z, est_valid = compute_obc_cond_inputs(
@@ -604,7 +629,7 @@ def _simulate_uncoupled_loop(
             pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
                 pending_cmd_mode, pending_cmd_goal, cm, cg
             )
-        if adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0:
+        if on_adcs:
             prev_adcs_mode = active_adcs_mode
             active_adcs_mode, active_adcs_goal = step_adcs_sm(
                 completed * dt,
@@ -622,6 +647,7 @@ def _simulate_uncoupled_loop(
                 apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
                 hw_changed = True
         if hw_changed:
+            end_thruster_interval(changes, old_torque, completed * dt, y, runtime)
             sync_actuator_enable(
                 rw_enabled,
                 mtq_enabled,
@@ -665,7 +691,9 @@ def _simulate_uncoupled_loop(
                     sensor_config,
                     aug_meta,
                 )
-                applied_t, wheel_h = _estimator_actuator_state(y, estimate_q, runtime, refs)
+                applied_t, wheel_h = _estimator_actuator_state(
+                    y, estimate_q, runtime, refs, previous_wheel_momenta, dt * sensor_every
+                )
                 update_augmented_estimator(
                     estimate_q,
                     estimate_w,
@@ -685,6 +713,10 @@ def _simulate_uncoupled_loop(
                     estimator_kind=estimator_kind,
                     ukf_params=ukf_params,
                 )
+                if estimator_flags & 128:
+                    estimates[index, 56] = _augmented_nees(
+                        estimate_q, estimate_w, estimate_p, y
+                    )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
                 if estimator_flags & 2:
@@ -700,13 +732,20 @@ def _simulate_uncoupled_loop(
                 if aug_state.size > 0:
                     estimates[index, 96 : 96 + aug_state.size] = aug_state
             elif estimator_kind:
+                span, inputs = prediction_interval(
+                    changes, estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd,
+                    ukf_params, est_model, y, completed * dt, initial_jd + completed * dt / SECONDS_PER_DAY,
+                    dt * sensor_every, runtime,
+                )
+                if changes.size:
+                    changes[0, 0] = 0
                 update_estimator(
                     estimator_kind,
                     estimate_q,
                     estimate_w,
                     estimate_p,
                     acceleration_psd,
-                    dt * sensor_every,
+                    span,
                     reading[index],
                     sensor_config,
                     estimator_flags,
@@ -718,6 +757,8 @@ def _simulate_uncoupled_loop(
                     time_s=completed * dt,
                     ukf_params=ukf_params,
                     weights=weights,
+                    model=est_model,
+                    inputs=inputs,
                 )
                 if estimator_flags & 1:
                     estimates[index, :4] = estimate_q
@@ -1067,6 +1108,7 @@ def simulate_uncoupled(
         )
     )
     ukf_params = prepare_ukf_params(satellite.adcs.estimator)
+    est_model = prepare_estimator_model(satellite.adcs.estimator, satellite, runtime)
     determination_weights = prepare_determination_weights(
         satellite.adcs.estimator, len(satellite.adcs.sensors)
     )
@@ -1178,6 +1220,7 @@ def simulate_uncoupled(
         if (ctrl_log_flags & 64)
         else np.empty((0, 0), dtype=np.float64)
     )
+    changes = thruster_history((est_model,), runtime, sensor_every, obc_every)
     has_sm = obc_every > 0 or adcs_sm_every > 0
     base_wheel_max = ctrl_rt.wheel_max_torque.copy()
     base_mtq_max = ctrl_rt.mtq_max_dipole.copy()
@@ -1186,6 +1229,10 @@ def simulate_uncoupled(
     last_ff_q = np.full(4, np.nan, dtype=np.float64)
     last_ff_w = np.full(3, np.nan, dtype=np.float64)
     last_ref_torque = np.full(3, np.nan, dtype=np.float64)
+
+    previous_wheel_momenta = np.zeros(
+        runtime.wheel_commands.size if estimator_kind in (6, 7, 8) else 0
+    )
 
     def _init_step0() -> None:
         _init_uncoupled_step0(
@@ -1229,6 +1276,7 @@ def simulate_uncoupled(
             last_ff_q,
             last_ff_w,
             last_ref_torque,
+            previous_wheel_momenta,
             aug_state,
             aug_psd,
             aug_meta,
@@ -1236,6 +1284,7 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             determination_weights,
+            est_model,
             sensor_errors,
             orbit_rt,
         )
@@ -1289,6 +1338,7 @@ def simulate_uncoupled(
             last_ff_q,
             last_ff_w,
             last_ref_torque,
+            previous_wheel_momenta,
             aug_state,
             aug_psd,
             aug_meta,
@@ -1296,6 +1346,8 @@ def simulate_uncoupled(
             nom_inertia,
             ukf_params,
             determination_weights,
+            est_model,
+            changes,
             sensor_errors,
             orbit_rt,
             sgp4_record,

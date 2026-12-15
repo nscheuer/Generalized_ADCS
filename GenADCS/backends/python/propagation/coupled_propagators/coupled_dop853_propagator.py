@@ -469,6 +469,7 @@ def _integrate_adaptive_chunk(
                         base_wheel_max,
                         base_mtq_max,
                         ctrl_rt,
+                        est_rt.thruster_changes,
                         live_trace(est_rt, live, est_work),
                     )
                 if on_ctrl:
@@ -766,7 +767,7 @@ class CoupledDOP853Propagator:
             raise ValueError(
                 "ADCS controller requires sensor sampling (set adcs.N >= 1)"
             )
-        live = est_table.allocate_live()
+        live = est_table.allocate_live(p.wheel_commands.size)
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),

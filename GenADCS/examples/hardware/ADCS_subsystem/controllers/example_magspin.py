@@ -6,7 +6,7 @@ and residual magnetic dipole disturbances, and ``SunGoal`` as the pointing
 target.
 
 Run from the repository root with:
-``venv/bin/python GenADCS/examples/hardware/ADCS_subsystem/controllers/example_magsunspin.py``
+``venv/bin/python GenADCS/examples/hardware/ADCS_subsystem/controllers/example_magspin.py``
 """
 
 from pathlib import Path

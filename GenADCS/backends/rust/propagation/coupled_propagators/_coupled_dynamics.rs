@@ -305,6 +305,40 @@ pub fn project_wheel_momentum(y: &mut [f64], p: &Runtime) -> Result<(), String> 
     Ok(())
 }
 
+/// Solar and lunar third-body acceleration at ``pos`` for inertial Sun and
+/// Moon positions [m]; a free-falling accelerometer does not sense it.
+// GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
+// Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
+fn lunisolar_acceleration(pos: [f64; 3], sun: [f64; 3], moon: [f64; 3]) -> Result<[f64; 3], String> {
+    let mut accel = [0.; 3];
+    for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.902800076e12)] {
+        let rel = sub3(body, pos);
+        let d = norm3(body);
+        let r = norm3(rel);
+        if d == 0. || r == 0. {
+            return Err("third-body distance must be nonzero".to_owned());
+        }
+        accel = add3(
+            accel,
+            sub3(scale3(rel, mu / r.powi(3)), scale3(body, mu / d.powi(3))),
+        );
+    }
+    Ok(accel)
+}
+
+/// Third-body acceleration of a run with the third-body model, from the
+/// run's ephemeris at ``jd``; zero without it.
+pub fn third_body_acceleration(pos: [f64; 3], jd: f64, p: &Runtime) -> Result<[f64; 3], String> {
+    if !p.third_body {
+        return Ok([0.; 3]);
+    }
+    let tdb = magnetic_native::native_tdb_jd(jd).map_err(|error| error.to_string())?;
+    let eph = p.ephemeris.as_ref().ok_or_else(|| "third-body model requires an ephemeris".to_owned())?;
+    let sun = scale3(eph.position_km(0, tdb).map_err(|error| error.to_string())?, 1000.);
+    let moon = scale3(eph.position_km(2, tdb).map_err(|error| error.to_string())?, 1000.);
+    lunisolar_acceleration(pos, sun, moon)
+}
+
 pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, String> {
     let expected = p.state_len();
     if y.len() != expected {
@@ -382,20 +416,7 @@ pub fn derivative_vec(y: &[f64], jd: f64, p: &Runtime) -> Result<Vec<f64>, Strin
                 eph.position_km(2, tdb).map_err(|error| error.to_string())?,
                 1000.,
             );
-            // GM of the Sun (DE405) and of the Moon (DE421: Folkner, Williams and
-            // Boggs, IPN Progress Report 42-178, 2009, Table 1), in m^3/s^2.
-            for (body, mu) in [(sun, 1.32712440018e20), (moon, 4.902800076e12)] {
-                let rel = sub3(body, pos);
-                let d = norm3(body);
-                let r = norm3(rel);
-                if d == 0. || r == 0. {
-                    return Err("third-body distance must be nonzero".to_owned());
-                }
-                accel = add3(
-                    accel,
-                    sub3(scale3(rel, mu / r.powi(3)), scale3(body, mu / d.powi(3))),
-                );
-            }
+            accel = add3(accel, lunisolar_acceleration(pos, sun, moon)?);
         }
         if p.srp_force || p.srp_torque {
             let delta = sub3(sun, pos);

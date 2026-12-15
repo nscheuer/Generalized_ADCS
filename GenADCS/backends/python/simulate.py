@@ -137,7 +137,12 @@ def simulate(
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
 ) -> SimulationResult:
-    """Integrate orbit and attitude, sampling sensors in Numba.
+    """Integrate orbit and attitude on the selected backend.
+
+    Set ``state.orbit.julian_date`` to the initial Julian date in UTC.
+    The solver uses seconds from that epoch. The returned ``SimulationResult``
+    stores it as ``epoch_jd`` and gives each satellite's elapsed times in
+    ``times_s``. Use ``resultsformat`` to select fields and a recording interval.
 
     ``seed`` is a 64-bit Philox key.  A sensor's draw is identified by its
     subsystem tick and position in ``satellite.adcs.sensors``; adaptive solver

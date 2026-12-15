@@ -64,7 +64,14 @@
 
 <!-- benchmarks:end -->
 
-Every tool runs the same scenario on the same machine. The scenario, method and reproduction scripts are in [`benchmarks/`](benchmarks).
+**Reading the errors.** The archived run used a nominal comparison time. A 29 ns
+offset in the 2.x orbit accounts for about 0.22 mm of travel. The roughly
+0.2 µm differences among the other tools are near the precision of that
+reference. These numbers cannot rank the integrators by accuracy.
+
+The [current benchmark scripts](benchmarks) compare each tool at its actual
+final epoch and use the updated gravity constants. Regenerate all rows
+together when comparing versions.
 
 ## What you can do with Generalized ADCS
 

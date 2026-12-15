@@ -15,12 +15,14 @@ from GenADCS.backends.shared.simulationresult.configuration import Configuration
 from ._compare import differences
 from .conftest import (
     ESTIMATORS,
+    IDENTITY,
     RUNS,
     assert_identical,
     cartesian_state,
     environment,
     results_format,
     load_backend,
+    module_of,
     random_walk_gyro_run,
     rich_satellite,
     run_rich,
@@ -105,6 +107,48 @@ def test_one_satellite_for_every_state_is_passed_as_one_again(api) -> None:
     inputs = original.to_inputs()
     assert not isinstance(inputs["satellites"], (list, tuple)) and len(inputs["states"]) == 2
     assert_identical(original, original.rerun())
+
+
+def _plain_filter_run(api, kind, **options):
+    estimators = module_of(api, "hardware.ADCS_subsystem.estimator.attitude_estimator")
+    sat = satellite(api, sensors=False)
+    cov = np.eye(7 if kind == "AttitudeEKF" else 6) * 1e-5
+    sat.adcs.estimator = getattr(estimators, kind)(IDENTITY, np.array([0.1, -0.05, 0.07]), cov, 0.0, **options)
+    solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.25), tf=0.5, progress=False)
+    results = api.ResultsFormat(estimated_attitude=True, estimated_rate=True, estimated_covariance=True)
+    env = api.env.Environment(magnetic_field=api.env.IGRF14())
+    return api.simulate(sat, env, api.config.DynamicsConfig(), cartesian_state(api), solver,
+                        backend=api.backend, resultsformat=results, seed=101)
+
+
+@pytest.mark.parametrize("kind", ("AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF",
+                                  "AttitudeSequentialSRUKF", "AttitudeBatchedUKF"))
+def test_plain_filter_before_dynamics_keeps_constant_rate(api, kind, tmp_path) -> None:
+    original = _plain_filter_run(api, kind, propagation="constant_rate")
+    # Version 1 files written before the dynamics predictor had none of these fields.
+    config = original.satellites["sat_000"].satellite_config["estimator"]["config"]
+    for key in ("propagation", "inertia", "disturbance_torques", "control_noise"):
+        del config[key]
+    loaded = SimulationResult.load(original.save(tmp_path / "legacy.h5"))
+    assert loaded.to_inputs()["satellite"].adcs.estimator.propagation == "constant_rate"
+    assert_identical(original, loaded.rerun())
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_plain_filter_dynamics_round_trip(api, custom, tmp_path) -> None:
+    options = {}
+    if custom:
+        options = {"inertia": np.diag([0.027, 0.031, 0.011]), "disturbance_torques": ("gravity_gradient", "thruster"),
+                   "control_noise": np.arange(6.0) * 1e-8}
+    original = _plain_filter_run(api, "AttitudeMEKF", **options)
+    loaded = SimulationResult.load(original.save(tmp_path / "dynamics.h5"))
+    estimator = loaded.to_inputs()["satellite"].adcs.estimator
+    assert estimator.propagation == "dynamics"
+    if custom:
+        assert tuple(estimator.disturbance_torques) == options["disturbance_torques"]
+        np.testing.assert_array_equal(estimator.inertia, options["inertia"])
+        np.testing.assert_array_equal(estimator.control_noise, options["control_noise"])
+    assert_identical(original, loaded.rerun())
 
 
 @pytest.mark.parametrize("estimator", ESTIMATORS)

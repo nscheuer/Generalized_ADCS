@@ -107,38 +107,31 @@ Eigen::Vector3d tracker_residual(const Eigen::Vector4d &q,
 
 AttitudeEKF::AttitudeEKF(Eigen::Vector4d q, Eigen::Vector3d w,
                          Eigen::MatrixXd p, Eigen::Matrix3d a,
-                         std::set<std::string> record)
+                         std::set<std::string> record,
+                         PropagationOptions options)
     : AttitudeEstimator(std::move(q), std::move(w), std::move(p), std::move(a),
-                        std::move(record)) {
+                        std::move(record), std::move(options)) {
   if (covariance.rows() != 7) {
     throw std::invalid_argument("EKF covariance must be 7x7");
   }
 }
 
-State AttitudeEKF::predict(const State &state,
-                           const Eigen::Matrix3d &acceleration_psd, double dt) {
-  require_seven_state(state);
-  if (!std::isfinite(dt) || dt < 0.0) {
-    throw std::invalid_argument("dt must be finite and nonnegative");
-  }
+namespace {
+/// Seven-state prediction shared by the constant-rate and dynamics models:
+/// central-difference transition of `step` and the lifted error noise `q6`.
+template <typename Step>
+State predict_general(const State &state, Step step, const Matrix6d &q6) {
   Vector7d x;
   x << state.quaternion, state.rate;
-  const Vector7d xp = transition(x, dt);
+  const Vector7d xp = step(x);
   Eigen::Matrix<double, 7, 7> f;
   constexpr double epsilon = 1e-7;
   for (Eigen::Index column = 0; column < 7; ++column) {
     Vector7d plus = x, minus = x;
     plus[column] += epsilon;
     minus[column] -= epsilon;
-    f.col(column) =
-        (transition(plus, dt) - transition(minus, dt)) / (2.0 * epsilon);
+    f.col(column) = (step(plus) - step(minus)) / (2.0 * epsilon);
   }
-
-  Matrix6d q6 = Matrix6d::Zero();
-  q6.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
-  q6.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
-  q6.bottomLeftCorner<3, 3>() = q6.topRightCorner<3, 3>();
-  q6.bottomRightCorner<3, 3>() = acceleration_psd * dt;
   Matrix7x6 lift = Matrix7x6::Zero();
   lift.topLeftCorner<1, 3>() = -0.5 * xp.segment<3>(1).transpose();
   lift.block<3, 3>(1, 0) =
@@ -148,6 +141,50 @@ State AttitudeEKF::predict(const State &state,
       f * state.covariance * f.transpose() + lift * q6 * lift.transpose();
   p = tangent_covariance(xp.head<4>(), p);
   return {xp.head<4>(), xp.tail<3>(), p};
+}
+} // namespace
+
+State AttitudeEKF::predict(const State &state,
+                           const Eigen::Matrix3d &acceleration_psd, double dt) {
+  require_seven_state(state);
+  if (!std::isfinite(dt) || dt < 0.0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  Matrix6d q6 = Matrix6d::Zero();
+  q6.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
+  q6.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
+  q6.bottomLeftCorner<3, 3>() = q6.topRightCorner<3, 3>();
+  q6.bottomRightCorner<3, 3>() = acceleration_psd * dt;
+  return predict_general(
+      state, [dt](const Vector7d &x) { return transition(x, dt); }, q6);
+}
+
+State AttitudeEKF::predict_dynamics(const State &state,
+                                    const Eigen::Matrix3d &acceleration_psd,
+                                    double dt, const ProcessModel &model,
+                                    const ProcessInputs &inputs) {
+  require_seven_state(state);
+  if (!std::isfinite(dt) || dt < 0.0) {
+    throw std::invalid_argument("dt must be finite and nonnegative");
+  }
+  const Matrix6d q6 = discrete_noise(state.quaternion.normalized(), state.rate,
+                                     acceleration_psd, model, inputs, dt)
+                          .second;
+  // Fixed substep count so the central differences see one smooth map.
+  const int steps = substeps(state.rate, dt);
+  return predict_general(
+      state,
+      [&](const Vector7d &x) {
+        const auto [q, w] = propagate(Eigen::Vector4d(x.head<4>()).normalized(),
+                                      x.tail<3>(), model, inputs, dt, steps);
+        Vector7d out;
+        out << q, w;
+        if (out.head<4>().dot(x.head<4>()) < 0.0) {
+          out.head<4>() *= -1.0;
+        }
+        return out;
+      },
+      q6);
 }
 
 EKFCorrection AttitudeEKF::correct(const State &state,
@@ -326,8 +363,11 @@ void AttitudeEKF::update_sample(State &current,
                                 const Eigen::VectorXd &readings,
                                 const std::vector<Sensor> &sensors,
                                 std::map<std::string, Eigen::MatrixXd> &output,
-                                Eigen::Index row) {
-  current = predict(current, acceleration_psd, dt);
+                                Eigen::Index row, const ProcessModel *model,
+                                const ProcessInputs *inputs) {
+  current = model != nullptr ? predict_dynamics(current, acceleration_psd, dt,
+                                                *model, *inputs)
+                             : predict(current, acceleration_psd, dt);
   auto store = [&](const std::string &name, const auto &value) {
     const auto found = output.find(name);
     if (found == output.end()) {

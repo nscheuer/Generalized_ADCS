@@ -59,6 +59,18 @@ jobs:
         with:
           name: rust-extensions-${{ inputs.runner }}
           path: GenADCS/backends/rust
+      - name: Install the checksum-pinned Godot build for the headless viewer test
+        if: inputs.runner == 'ubuntu-latest'
+        shell: bash
+        run: |
+          python - <<'PYTHON'
+          import os
+          from GenADCS.backends.shared.viewer.binary_manager import install_viewer
+
+          binary = install_viewer(allow_download=True)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"ADCS_VIEWER_BIN={binary}", file=env)
+          PYTHON
       - name: Test Python backend and shared components
         shell: bash
         run: python -m pytest GenADCS/tests/backends/python GenADCS/tests/backends/shared -n auto --dist loadfile

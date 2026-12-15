@@ -5,8 +5,8 @@
 coupled DOP853 solvers. Two checks, neither of which uses one backend as the
 reference for another:
 
-* Gyro only. The filters model a constant rate with white angular
-  acceleration, and a body-aligned gyroscope reads the rate, so the rate
+* Gyro only. The filters run with ``propagation="constant_rate"``: a constant
+  rate with white angular acceleration, and a body-aligned gyroscope reads the rate, so the rate
   estimate and its covariance follow the linear Kalman recursion exactly: the
   unscented transform is exact for a linear map. The recursion is written in
   NumPy from the configured prior, noise and the recorded readings.

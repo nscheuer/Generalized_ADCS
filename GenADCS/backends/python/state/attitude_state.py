@@ -12,7 +12,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.quaternion import
 class AttitudeState:
     r"""Spacecraft attitude state consisting of orientation quaternion and angular rates.
 
-    :param orientation: Attitude orientation as a ``Quaternion`` or 4-element Hamilton quaternion array.
+    :param orientation: Scalar-first Hamilton quaternion rotating inertial coordinates into body coordinates.
     :type orientation: Quaternion | np.ndarray
     :param rates: Body angular velocity vector in rad/s with shape ``(3,)``.
     :type rates: np.ndarray

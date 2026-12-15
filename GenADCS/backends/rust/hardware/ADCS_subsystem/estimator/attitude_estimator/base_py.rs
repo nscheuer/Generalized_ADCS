@@ -2,6 +2,40 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::base::{AttitudeEstimator, Mat3};
+use super::process_model::PropagationOptions;
+
+/// Convert the plain filters' propagation keyword arguments.
+pub(crate) fn propagation_options(
+    py: Python<'_>,
+    propagation: &str,
+    inertia: Option<&PyAny>,
+    disturbance_torques: Option<&PyAny>,
+    control_noise: Option<&PyAny>,
+) -> PyResult<PropagationOptions> {
+    let inertia = match inertia.filter(|v| !v.is_none()) {
+        Some(value) => Some(matrix::<3>(py, value, "inertia")?),
+        None => None,
+    };
+    let names = match disturbance_torques.filter(|v| !v.is_none()) {
+        Some(value) => value.extract::<Vec<String>>()?,
+        None => Vec::new(),
+    };
+    let noise = match control_noise.filter(|v| !v.is_none()) {
+        Some(value) => {
+            let array = py
+                .import("numpy")?
+                .call_method1("asarray", (value, "float64"))?;
+            if array.getattr("ndim")?.extract::<usize>()? != 1 {
+                return Err(PyValueError::new_err(
+                    "control_noise must be a finite nonnegative 1-D array",
+                ));
+            }
+            Some(array.call_method0("tolist")?.extract::<Vec<f64>>()?)
+        }
+        None => None,
+    };
+    PropagationOptions::new(propagation, inertia, names, noise).map_err(PyValueError::new_err)
+}
 
 fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let array = py
@@ -46,7 +80,8 @@ pub struct PyAttitudeEstimator {
 #[pymethods]
 impl PyAttitudeEstimator {
     #[new]
-    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None))]
+    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None,propagation="dynamics",inertia=None,disturbance_torques=None,control_noise=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -54,7 +89,13 @@ impl PyAttitudeEstimator {
         covariance: &PyAny,
         acceleration_psd: &PyAny,
         record: Option<&PyAny>,
+        propagation: &str,
+        inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
     ) -> PyResult<Self> {
+        let options =
+            propagation_options(py, propagation, inertia, disturbance_torques, control_noise)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6>(py, covariance, "covariance")?;
@@ -71,9 +112,33 @@ impl PyAttitudeEstimator {
             Some(r) => r.extract::<Vec<String>>()?,
             None => Vec::new(),
         };
-        let inner =
-            AttitudeEstimator::new(q, w, p, acceleration, record).map_err(PyValueError::new_err)?;
+        let inner = AttitudeEstimator::new(q, w, p, acceleration, record)
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         Ok(Self { inner })
+    }
+    /// ``"dynamics"`` or ``"constant_rate"`` mean propagation (plain filters).
+    #[getter]
+    fn propagation(&self) -> &'static str {
+        self.inner.options.propagation.name()
+    }
+    #[getter]
+    fn inertia(&self, py: Python<'_>) -> PyResult<PyObject> {
+        match self.inner.options.inertia {
+            Some(j) => as_array(py, j.to_vec()),
+            None => Ok(py.None()),
+        }
+    }
+    #[getter]
+    fn disturbance_torques(&self, py: Python<'_>) -> PyObject {
+        pyo3::types::PyTuple::new(py, self.inner.options.disturbance_torques.clone()).into()
+    }
+    #[getter]
+    fn control_noise(&self, py: Python<'_>) -> PyResult<PyObject> {
+        match &self.inner.options.control_noise {
+            Some(noise) => as_array(py, noise.clone()),
+            None => Ok(py.None()),
+        }
     }
     #[getter]
     fn quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {

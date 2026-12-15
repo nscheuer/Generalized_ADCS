@@ -116,7 +116,7 @@ inline double chart_limited_alpha(double alpha, double kappa,
 inline Matrix6 cholesky_psd(const Matrix6 &p) {
   const Matrix6 p_sym = 0.5 * (p + p.transpose());
   if (!p_sym.allFinite()) {
-    return 1.0e-7 * Matrix6::Identity();
+    throw std::invalid_argument("UKF covariance must be finite");
   }
   Vector6 d = Vector6::Zero();
   bool has_positive = false;
@@ -254,7 +254,9 @@ void state_deviations(const SigmaQuats &q_pts, const SigmaRates &w_pts,
 
 void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                    const Eigen::Matrix3d &acceleration_psd, double dt,
-                   double alpha, double beta, double kappa) {
+                   double alpha, double beta, double kappa,
+                   const ProcessModel *model = nullptr,
+                   const ProcessInputs *inputs = nullptr) {
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
@@ -272,23 +274,36 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   sigma_points(q, w, p, alpha, beta, kappa, q_pts, w_pts, w_m, w_c);
 
   SigmaQuats q_prop;
-  for (int k = 0; k < kSigmaCount; ++k) {
-    const Eigen::Vector3d w_k = w_pts.row(k).transpose();
-    const Q increment = expmap(-w_k * dt);
-    q_prop[k] = (increment * q_pts[k]).normalized();
+  SigmaRates w_prop = w_pts;
+  Matrix6 noise = Matrix6::Zero();
+  if (model != nullptr) {
+    // Rigid-body process model; additive Van Loan noise at the prior mean
+    // plus the held actuator-noise term.
+    for (int k = 0; k < kSigmaCount; ++k) {
+      const auto [q_k, w_k] =
+          propagate(vec(q_pts[k]), w_pts.row(k).transpose(), *model, *inputs, dt);
+      q_prop[k] = quat(q_k);
+      w_prop.row(k) = w_k.transpose();
+    }
+    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt)
+                .second;
+  } else {
+    for (int k = 0; k < kSigmaCount; ++k) {
+      const Eigen::Vector3d w_k = w_pts.row(k).transpose();
+      const Q increment = expmap(-w_k * dt);
+      q_prop[k] = (increment * q_pts[k]).normalized();
+    }
+    noise.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
+    noise.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
+    noise.bottomLeftCorner<3, 3>() = noise.topRightCorner<3, 3>();
+    noise.bottomRightCorner<3, 3>() = acceleration_psd * dt;
   }
 
   const Q q_mean = quaternion_mean(q_prop, w_m);
-  const Eigen::Vector3d w_mean = (w_m.transpose() * w_pts).transpose();
+  const Eigen::Vector3d w_mean = (w_m.transpose() * w_prop).transpose();
 
   SigmaDeviations deviations;
-  state_deviations(q_prop, w_pts, q_mean, w_mean, deviations);
-
-  Matrix6 noise = Matrix6::Zero();
-  noise.topLeftCorner<3, 3>() = acceleration_psd * (dt * dt * dt / 3.0);
-  noise.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
-  noise.bottomLeftCorner<3, 3>() = noise.topRightCorner<3, 3>();
-  noise.bottomRightCorner<3, 3>() = acceleration_psd * dt;
+  state_deviations(q_prop, w_prop, q_mean, w_mean, deviations);
 
   const Matrix6 p_pred =
       deviations.transpose() * w_c.asDiagonal() * deviations + noise;
@@ -528,8 +543,10 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                         const std::vector<Sensor> &sensors, double alpha,
                         double beta, double kappa,
                         std::map<std::string, Eigen::MatrixXd> *output,
-                        Eigen::Index row, Eigen::Index max_meas) {
-  predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa);
+                        Eigen::Index row, Eigen::Index max_meas,
+                        const ProcessModel *model, const ProcessInputs *inputs) {
+  predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa, model,
+                inputs);
 
   if (sensors.empty()) {
     return;
@@ -776,16 +793,17 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
                const Eigen::VectorXd &readings,
                const std::vector<Sensor> &sensors, double alpha, double beta,
                double kappa, std::map<std::string, Eigen::MatrixXd> *output,
-               Eigen::Index row) {
+               Eigen::Index row, const ProcessModel *model = nullptr,
+               const ProcessInputs *inputs = nullptr) {
   const Eigen::Index max_meas = 3 * static_cast<Eigen::Index>(sensors.size());
   if (max_meas <= kStackMaxMeas) {
     step_impl_capacity<kStackMaxMeas>(q, w, p, acceleration_psd, dt, readings,
                                       sensors, alpha, beta, kappa, output, row,
-                                      max_meas);
+                                      max_meas, model, inputs);
   } else {
     step_impl_capacity<Eigen::Dynamic>(q, w, p, acceleration_psd, dt, readings,
                                        sensors, alpha, beta, kappa, output, row,
-                                       max_meas);
+                                       max_meas, model, inputs);
   }
   fine_sensor_updates(q, w, p, readings, sensors, alpha, beta, kappa, output,
                       row);
@@ -799,10 +817,12 @@ AttitudeBatchedUKF::AttitudeBatchedUKF(Eigen::Vector4d quaternion_in,
                                        Eigen::Matrix3d acceleration_psd_in,
                                        double alpha_in, double beta_in,
                                        double kappa_in,
-                                       std::set<std::string> record_in)
+                                       std::set<std::string> record_in,
+                         PropagationOptions options_in)
     : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
                         std::move(covariance_in),
-                        std::move(acceleration_psd_in), std::move(record_in)),
+                        std::move(acceleration_psd_in), std::move(record_in),
+                        std::move(options_in)),
       alpha(alpha_in), beta(beta_in), kappa(kappa_in),
       ukf_params(alpha_in, beta_in, kappa_in) {
   if (covariance.rows() != COVARIANCE_SIZE) {
@@ -819,10 +839,30 @@ State AttitudeBatchedUKF::predict(const State &state,
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
   }
+  if (!state.covariance.allFinite()) {
+    throw std::invalid_argument("UKF covariance must be finite");
+  }
   Q q = quat(state.quaternion);
   Eigen::Vector3d w = state.rate;
   Matrix6 p = state.covariance;
   predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa);
+  return {vec(q), w, p};
+}
+
+State AttitudeBatchedUKF::predict_dynamics(const State &state,
+                                const Eigen::Matrix3d &acceleration_psd,
+                                double dt, const ProcessModel &model,
+                                const ProcessInputs &inputs, double alpha,
+                                double beta, double kappa) {
+  if (state.covariance.rows() != COVARIANCE_SIZE ||
+      state.covariance.cols() != COVARIANCE_SIZE) {
+    throw std::invalid_argument("UKF covariance must be 6x6");
+  }
+  Q q = quat(state.quaternion);
+  Eigen::Vector3d w = state.rate;
+  Matrix6 p = state.covariance;
+  predict_fixed(q, w, p, acceleration_psd, dt, alpha, beta, kappa, &model,
+                &inputs);
   return {vec(q), w, p};
 }
 
@@ -854,7 +894,8 @@ void AttitudeBatchedUKF::update_sample(
     const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
     const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-    double alpha, double beta, double kappa) {
+    double alpha, double beta, double kappa, const ProcessModel *model,
+    const ProcessInputs *inputs) {
   if (current.covariance.rows() != COVARIANCE_SIZE ||
       current.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -863,7 +904,7 @@ void AttitudeBatchedUKF::update_sample(
   Eigen::Vector3d w = current.rate;
   Matrix6 p = current.covariance;
   step_impl(q, w, p, acceleration_psd, dt, readings, sensors, alpha, beta,
-            kappa, &output, row);
+            kappa, &output, row, model, inputs);
 
   current.quaternion = vec(q);
   current.rate = w;

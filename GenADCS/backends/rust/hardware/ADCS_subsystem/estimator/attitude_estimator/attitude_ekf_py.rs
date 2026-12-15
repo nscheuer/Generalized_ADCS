@@ -108,14 +108,17 @@ impl PyAttitudeEKF {
             inner.acceleration_psd,
             inner.record.clone(),
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        // The copy keeps the propagation options of the source.
+        .with_options(inner.options.clone());
         let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base })
             .add_subclass(Self { inner });
         handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
     }
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -123,7 +126,18 @@ impl PyAttitudeEKF {
         covariance: &PyAny,
         acceleration_psd: &PyAny,
         record: Option<&PyAny>,
+        propagation: &str,
+        inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
+        let options = super::base_py::propagation_options(
+            py,
+            propagation,
+            inertia,
+            disturbance_torques,
+            control_noise,
+        )?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<7, 7>(py, covariance, "covariance")?;
@@ -132,9 +146,12 @@ impl PyAttitudeEKF {
             Some(value) => value.extract::<Vec<String>>()?,
             None => Vec::new(),
         };
-        let inner = AttitudeEKF::new(q, w, p, a, record.clone()).map_err(PyValueError::new_err)?;
+        let inner = AttitudeEKF::new(q, w, p, a, record.clone())
+            .map_err(PyValueError::new_err)?
+            .with_options(options.clone());
         let base = AttitudeEstimator::new(q, w, [[0.0; 6]; 6], a, record)
-            .map_err(PyValueError::new_err)?;
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         Ok((Self { inner }, PyAttitudeEstimator { inner: base }))
     }
 

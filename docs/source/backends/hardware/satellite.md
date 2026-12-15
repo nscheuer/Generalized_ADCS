@@ -4,7 +4,7 @@ The top-level `Satellite` container binds together the spacecraft structural geo
 
 ## Mathematical Model
 
-The `Satellite` mass properties are encapsulated in its `geometry` (`SatelliteGeometry`), which defines the composite mass $m$, center of mass $\mathbf{r}_{\text{cm}}$, and body-frame inertia tensor $\mathbf{J} \in \mathbb{R}^{3 \times 3}$ assembled from rigid subcomponents $k$ with masses $m_k$, component centers of mass $\mathbf{c}_k$, and local CoM inertia tensors $\mathbf{J}_{\text{cm}, k}$:
+Pass the total mass $m$, center of mass $\mathbf{r}_{\text{cm}}$, and body-frame inertia $\mathbf{J}$ about that center to `SatelliteGeometry`. When starting from individual components $k$, compute these inputs before constructing the geometry. For component masses $m_k$, centers $\mathbf{c}_k$ and inertias $\mathbf{J}_{\text{cm}, k}$ about those centers in body axes, the parallel-axis theorem gives
 
 $$
 m = \sum_k m_k, \qquad \mathbf{r}_{\text{cm}} = \frac{1}{m} \sum_k m_k \mathbf{c}_k, \qquad \mathbf{J} = \sum_k \left[ \mathbf{J}_{\text{cm}, k} + m_k \left( \|\mathbf{d}_k\|_2^2 \mathbf{I}_3 - \mathbf{d}_k \mathbf{d}_k^T \right) \right]
