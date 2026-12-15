@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import replace
 
 import numpy as np
 
@@ -16,17 +15,18 @@ from GenADCS.backends.shared.simulationresult.record import (
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
+    with_estimator_records,
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat, with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     normalize_model_satellites,
-    validate_model_satellite,
+    resolve_estimator_models,
     validate_simulation_config,
     warn_if_j_gravity_unused,
 )
 
-from .simulate import _prepare_model, simulate as _rust_simulate
+from .simulate import _prepare_model, _simulate_validated
 
 __all__ = ["simulate_constellation"]
 
@@ -88,21 +88,19 @@ def simulate_constellation(
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
     model_list = normalize_model_satellites(model_satellites, sat_list)
+    entries_by_satellite = []
     for sat, dyn, model_sat in zip(sat_list, dyn_list, model_list, strict=True):
         validate_simulation_config(sat, "Rust", solver, dyn)
-        validate_model_satellite(sat, model_sat, "Rust")
+        entries_by_satellite.append(resolve_estimator_models(sat, model_sat, backend="Rust"))
 
     if resultsformat is None:
         resultsformat = ResultsFormat()
-    for sat in sat_list:
-        est = getattr(getattr(sat, "adcs", None), "estimator", None)
-        if est is not None and est.record:
-            resultsformat = replace(resultsformat, **{name: True for name in est.record})
+    resultsformat = with_estimator_records(resultsformat, sat_list, fleet=True)
 
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**64:
         raise ValueError("seed must be an unsigned 64-bit integer")
     # Before integrating: a field that cannot be recorded must not cost a run.
-    check_constellation_bias_request(resultsformat, sat_list)
+    check_constellation_bias_request(resultsformat, sat_list, model_list)
     for sat, dyn in zip(sat_list, dyn_list):
         check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(seed)
@@ -235,10 +233,10 @@ def simulate_constellation(
         zip(sat_list, dyn_list, state_list, model_list)
     ):
         sat_seed = (base_seed + i * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
-        single = _rust_simulate(
+        single = _simulate_validated(
             sat, environment, dyn, st, solver, backend="Rust",
             resultsformat=with_orbit_record(resultsformat, sat), seed=sat_seed,
-            **({} if model_sat is None else {"model_satellite": model_sat}),
+            model_satellite=model_sat, entry_models=entries_by_satellite[i], fleet_member=True,
         )
         sat_results[f"sat_{i:03d}"] = single.satellites["sat_000"]
 

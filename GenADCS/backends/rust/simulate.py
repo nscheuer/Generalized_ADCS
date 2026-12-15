@@ -11,6 +11,7 @@ from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
     drop_unrequested_fields,
     with_actuator_logs,
+    with_estimator_records,
 )
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
@@ -92,20 +93,25 @@ def _simulate_validated(
     seed: SupportsIndex,
     model_satellite: Any,
     entry_models: list[tuple[Any, Any]],
+    *,
+    fleet_member: bool = False,
 ) -> SimulationResult:
     """Run with the configuration and model overrides checked at the public entry point."""
     model_kwargs = _model_kwargs(satellite, model_satellite, entry_models, environment)
     split = type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is None
     if split and ignore_thruster_force(solver):
         warn_thruster_force_ignored(satellite)
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
-    warn_if_j_gravity_unused(environment, dynamics, solver)
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
+    if not fleet_member:
+        warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+        warn_if_j_gravity_unused(environment, dynamics, solver)
+    if resultsformat is None:
+        resultsformat = ResultsFormat()
+    # The fleet already validated the shared fields, including zero-width members.
+    if not fleet_member:
+        resultsformat = with_estimator_records(resultsformat, (satellite,))
+        check_requested_fields(resultsformat, satellite, environment, dynamics, entry_models=entry_models)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
-    logged_format = resultsformat
-    if resultsformat is not None:
-        logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
+    logged_format = with_actuator_logs(resultsformat, satellite, environment, backend)
     result = _rust_simulate(
         satellite,
         environment,
@@ -117,4 +123,4 @@ def _simulate_validated(
         seed=seed,
         **model_kwargs,
     )
-    return result if resultsformat is None else drop_unrequested_fields(result, resultsformat, logged_format)
+    return drop_unrequested_fields(result, resultsformat, logged_format)

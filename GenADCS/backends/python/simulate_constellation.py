@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import replace
 import math
 
 from numba import njit
@@ -18,6 +17,7 @@ from GenADCS.backends.shared.simulationresult.record import (
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
+    with_estimator_records,
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import with_orbit_record
 from GenADCS.backends.shared.space_weather import warn_if_constellation_leaves_space_weather
@@ -304,20 +304,19 @@ def simulate_constellation(
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
 
+    entries_by_satellite = [
+        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
+    ]
     if resultsformat is None:
         resultsformat = ResultsFormat()
-    for sat in sat_list:
-        if sat.adcs.estimator is not None and sat.adcs.estimator.record:
-            resultsformat = replace(
-                resultsformat, **{name: True for name in sat.adcs.estimator.record}
-            )
+    resultsformat = with_estimator_records(resultsformat, sat_list, fleet=True)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     for sat in sat_list:
         resultsformat = with_actuator_logs(resultsformat, sat, environment, "Python")
 
     # Before integrating: a field that cannot be recorded must not cost a run.
-    check_constellation_bias_request(resultsformat, sat_list)
+    check_constellation_bias_request(resultsformat, sat_list, model_list)
     for sat, dyn in zip(sat_list, dyn_list):
         check_requested_fields(resultsformat, sat, environment, dyn, hardware=False)
     base_seed = int(validate_seed(seed))
@@ -363,9 +362,6 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
-    entries_by_satellite = [
-        resolve_estimator_models(sat, model) for sat, model in zip(sat_list, model_list, strict=True)
-    ]
     # Check the entire fleet before sampling or controlling its first member.
     for sat, dyn, st in zip(sat_list, dyn_list, state_list):
         rt = _prepare(sat, environment, dyn)

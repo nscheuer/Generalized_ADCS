@@ -20,6 +20,18 @@ select which fields are recorded.
    :undoc-members: false
    :show-inheritance:
 
+Recording estimator fields
+--------------------------
+
+The fields in an attitude estimator's ``record`` are added to
+``ResultsFormat``, including those requested by estimators in later ADCS modes.
+For ``estimated_sensor_biases``, at least one augmented estimator must use a
+sensor with ``estimate_bias=True`` that provides bias states. This flag comes
+from the estimator's model satellite, or from the simulated satellite when
+the estimator uses the true hardware. A constellation shares these field
+requests. Each member needs an augmented estimator for bias output, but a
+member without bias states can have zero bias columns.
+
 Force and torque fields
 -----------------------
 

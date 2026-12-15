@@ -1,7 +1,8 @@
 """Simulation entry point for the Numba backend."""
 
 import math
-from dataclasses import replace
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 import numpy as np
 
@@ -13,6 +14,7 @@ from GenADCS.backends.shared.simulationresult.record import (
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
+    with_estimator_records,
 )
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
@@ -141,7 +143,7 @@ def simulate(
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
     model_satellite: Satellite | None = None,
-    estimator_models=None,
+    estimator_models: Mapping[Any, Satellite | None] | Iterable[tuple[Any, Satellite | None]] | None = None,
 ) -> SimulationResult:
     """Integrate orbit and attitude, sampling sensors in Numba.
 
@@ -234,22 +236,15 @@ def simulate(
     warn_if_j_gravity_unused(environment, dynamics, solver)
     if resultsformat is None:
         resultsformat = ResultsFormat()
-    if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in satellite.adcs.estimator.record}
-        )
+    resultsformat = with_estimator_records(resultsformat, (satellite,))
     orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in orbit_estimator.record}
-        )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
     # int64 specialization, while np.uint64 compiles a uint64 kernel.
     seed = validate_seed(seed)
     # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
+    check_requested_fields(resultsformat, satellite, environment, dynamics, entry_models=entry_models)
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, backend)

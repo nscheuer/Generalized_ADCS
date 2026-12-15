@@ -1,7 +1,6 @@
 """Python-facing orchestration for the compiled C++ propagators."""
 
 import math
-from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, SupportsIndex
 
@@ -17,6 +16,7 @@ from GenADCS.backends.shared.simulationresult.record import (
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
+    with_estimator_records,
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
@@ -408,10 +408,13 @@ def _simulate_validated(
     seed: SupportsIndex,
     model_satellite: Any,
     entry_models: list[tuple[Any, Any]],
+    *,
+    fleet_member: bool = False,
 ) -> SimulationResult:
     """Run with the configuration and model overrides checked at the public entry point."""
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
-    warn_if_j_gravity_unused(environment, dynamics, solver)
+    if not fleet_member:
+        warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+        warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 
@@ -431,12 +434,8 @@ def _simulate_validated(
     if isinstance(resultsformat.N, bool) or not isinstance(resultsformat.N, int) or resultsformat.N < 1:
         raise ValueError("ResultsFormat.N must be a positive integer")
     adcs = getattr(satellite, "adcs", None)
-    estimator = getattr(adcs, "estimator", None)
-    if estimator is not None and estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in estimator.record})
-    orbit_estimator = getattr(adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(resultsformat, **{name: True for name in orbit_estimator.record})
+    if not fleet_member:
+        resultsformat = with_estimator_records(resultsformat, (satellite,))
     # The AOCS force and torque fields are rebuilt from the actuator logs.
     requested_format = resultsformat
     resultsformat = with_actuator_logs(resultsformat, satellite, environment, "C")
@@ -449,8 +448,9 @@ def _simulate_validated(
     seed = int(seed)
     if any(type(s).__name__ in ("CoarseSunSensor", "FineSunSensor", "AutonomousStarTracker") for s in sensors) and environment.ephemeris is None:
         raise ValueError("Sun and star tracker sensors require an ephemeris")
-    # Before integrating: a field that cannot be recorded must not cost a run.
-    check_requested_fields(resultsformat, satellite, environment, dynamics)
+    # The fleet already validated the shared fields, including zero-width members.
+    if not fleet_member:
+        check_requested_fields(resultsformat, satellite, environment, dynamics, entry_models=entry_models)
 
     is_solver = isinstance(solver, Solver) or type(solver).__name__ == "Solver"
     separate = is_solver and getattr(solver, "coupled", None) is None

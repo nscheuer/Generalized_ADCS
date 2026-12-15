@@ -7,6 +7,7 @@ import numpy as np
 from typing import Any
 
 from .._sensor_bias import sensor_bias_width
+from .resultsformat import ResultsFormat, with_orbit_record
 from .satellite_configuration import from_satellite
 from .simulationresult import SatelliteResult, SimulationResult, RESULT_FIELDS, SENSOR_FIELDS
 
@@ -230,7 +231,28 @@ def _estimator_error(name: str) -> ValueError:
     return ValueError(f"{name} requires an estimator")
 
 
-def check_constellation_bias_request(format: Any, satellites: Sequence[Any]) -> None:
+def with_estimator_records(
+    format: ResultsFormat, satellites: Sequence[Any], *, fleet: bool = False
+) -> ResultsFormat:
+    """Include subsystem and mode requests without changing the caller's format.
+
+    A fleet shares attitude fields, but each member adds its own orbit fields
+    separately so that other members need not have an orbit estimator.
+    """
+    fields = {
+        name: True
+        for satellite in satellites
+        for estimator in _estimators_of(satellite, "estimator")
+        for name in getattr(estimator, "record", ()) or ()
+    }
+    if fields:
+        format = replace(format, **fields)
+    return format if fleet else with_orbit_record(format, satellites[0])
+
+
+def check_constellation_bias_request(
+    format: Any, satellites: Sequence[Any], models: Sequence[Any]
+) -> None:
     """The shared format may legitimately give some members zero bias columns."""
     if not getattr(format, "estimated_sensor_biases", False):
         return
@@ -238,12 +260,16 @@ def check_constellation_bias_request(format: Any, satellites: Sequence[Any]) -> 
     for index, sat in enumerate(satellites):
         if not any(_records_augmented_block(e, name) for e in _estimators_of(sat, "estimator")):
             raise ValueError(f"{name} requires an augmented estimator on sat_{index:03d}")
-    if not any(_has_bias_sensor(sat) for sat in satellites):
+    if not any(
+        _has_bias_sensor(sat if model is None else model)
+        for sat, model in zip(satellites, models, strict=True)
+    ):
         raise _estimator_error(name)
 
 
 def check_requested_fields(
-    format: Any, satellite: Any, environment: Any, dynamics: Any, *, hardware: bool = True
+    format: Any, satellite: Any, environment: Any, dynamics: Any, *, hardware: bool = True,
+    entry_models: Sequence[tuple[Any, Any]] | None = None,
 ) -> None:
     """Raise for a requested field that this configuration cannot record.
 
@@ -283,8 +309,16 @@ def check_requested_fields(
             raise _estimator_error(name)
         if name in _AUGMENTED_BLOCKS and not any(_records_augmented_block(e, name) for e in pool):
             raise _estimator_error(name)
-        if hardware and name == "estimated_sensor_biases" and not _has_bias_sensor(satellite):
-            raise _estimator_error(name)
+        if hardware and name == "estimated_sensor_biases":
+            # A plain estimator's model cannot supply bias states for an
+            # augmented estimator that uses a different model.
+            entries = entry_models if entry_models is not None else [(e, None) for e in estimators]
+            if not any(
+                _records_augmented_block(e, name)
+                and _has_bias_sensor(satellite if model is None else model)
+                for e, model in entries
+            ):
+                raise _estimator_error(name)
     obc = getattr(satellite, "obc", None)
     obc_machine = getattr(obc, "state_machine", None)
     if "obc_mode" in requested and obc_machine is None:
