@@ -8,6 +8,7 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
@@ -67,6 +68,7 @@ def _normalize_inputs(
     return sat_list, dyn_list, state_list
 
 
+@records_configuration(constellation=True)
 def simulate_constellation(
     satellites,
     environment,
@@ -90,8 +92,8 @@ def simulate_constellation(
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat in sat_list:
-        validate_simulation_config(sat, "C")
+    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+        validate_simulation_config(sat, "C", solver, dyn)
 
     if resultsformat is None:
         resultsformat = ResultsFormat()

@@ -206,11 +206,9 @@ def _mode_sensor_map(sat_res: SatelliteResult) -> Optional[list[dict[str, bool]]
     if not encoded or "adcs_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        sm = _unpacked(encoded)
+        sm = saved_part(sat_res.satellite_config, "adcs_state_machine")
         return [dict(getattr(m, "sensors", None) or {}) for m in sm.modes]
     except Exception:
         return None
@@ -222,11 +220,9 @@ def _obc_mode_sensor_map(sat_res: SatelliteResult) -> Optional[list[dict[str, bo
     if not encoded or "obc_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        obc = _unpacked(encoded)
+        obc = saved_part(sat_res.satellite_config, "obc")
         sm = getattr(obc, "state_machine", None)
         if sm is None:
             return None
@@ -386,7 +382,14 @@ def _sat_columns(
     r_sun = env["r_sun"]
     r_moon = env["r_moon"]
     q_itrs_gcrs = env["q_itrs_gcrs"]
-    shadow = np.asarray(shadow_factor(r_sc, r_sun), dtype=float).reshape(-1, 1)
+    if "eclipse_state" in fields:
+        # The run can have a custom occulting radius. Preserve the recorded
+        # visible fraction, including penumbra, for lighting and sensor flags.
+        shadow = np.asarray(fields["eclipse_state"], dtype=float).reshape(-1, 1)
+        if not np.all(np.isfinite(shadow)) or np.any((shadow < 0.0) | (shadow > 1.0)):
+            raise ValueError("eclipse_state must contain visible fractions in [0, 1]")
+    else:
+        shadow = np.asarray(shadow_factor(r_sc, r_sun), dtype=float).reshape(-1, 1)
 
     cols: Dict[str, np.ndarray] = {
         "t_s": t_s.reshape(-1, 1),
@@ -489,11 +492,9 @@ def _obc_mode_actuator_map(sat_res: SatelliteResult) -> Optional[list[dict[objec
     if not encoded or "obc_mode" not in sat_res.fields:
         return None
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        obc = _unpacked(encoded)
+        obc = saved_part(sat_res.satellite_config, "obc")
         sm = getattr(obc, "state_machine", None)
         if sm is None:
             return None
@@ -564,12 +565,10 @@ def _extract_mode_names(sat_res: SatelliteResult, goals: Optional[List[Any]] = N
     out: Dict[str, List[str]] = {"obc": [], "adcs": [], "goal": ["NoGoal"]}
     cfg = sat_res.satellite_config or {}
     try:
-        from GenADCS.backends.shared.simulationresult.satellite_configuration import (
-            _unpacked,
-        )
+        from GenADCS.backends.shared.simulationresult.satellite_configuration import saved_part
 
-        adcs_sm = _unpacked(cfg["adcs_state_machine"]) if cfg.get("adcs_state_machine") else None
-        obc = _unpacked(cfg["obc"]) if cfg.get("obc") else None
+        adcs_sm = saved_part(cfg, "adcs_state_machine") if cfg.get("adcs_state_machine") else None
+        obc = saved_part(cfg, "obc") if cfg.get("obc") else None
     except Exception:
         adcs_sm = None
         obc = None
@@ -634,8 +633,8 @@ def results_to_vizlog(
         ephem = DE421()
 
     sat_items = list(sim.satellites.items())
-    first_sat = sat_items[0][1].to_satellite()
-    per_run = [_sat_columns(sat_res, sat_res.to_satellite(), sim.epoch_jd, ephem) for _, sat_res in sat_items]
+    first_sat = sat_items[0][1].to_satellite(partial=True)
+    per_run = [_sat_columns(sat_res, sat_res.to_satellite(partial=True), sim.epoch_jd, ephem) for _, sat_res in sat_items]
 
     for name, arr in (extra_channels or {}).items():
         arr = np.asarray(arr, dtype=float)
@@ -671,7 +670,7 @@ def results_to_vizlog(
     sat_scenes: Dict[str, Any] = {}
     if len(sat_items) > 1:
         for sid, sres in sat_items:
-            sat_scenes[sid] = build_scene(sres.to_satellite(), model=model)
+            sat_scenes[sid] = build_scene(sres.to_satellite(partial=True), model=model)
         scene["satellites"] = sat_scenes
     modes_info = _extract_mode_names(sat_items[0][1])
     if any(k in specs for k in ("user_obc_mode", "user_adcs_mode", "user_adcs_goal")):
@@ -710,6 +709,17 @@ def results_to_vizlog(
         scene["timeline"] = validate_timeline(bookmarks, sites, t_range=(0.0, t_last))
 
     metadata = manifest_metadata(ephem)
+    recorded = [key for key, sat in sat_items if "eclipse_state" in sat.fields]
+    if recorded:
+        # Saved samples do not identify the occulting radius. Keep the
+        # display ellipsoid separate from the simulated shadow.
+        earth = metadata["earth"]
+        fallback_radius = earth.pop("R_e_sim_km")
+        metadata["shadow_model"] = "recorded eclipse_state where available"
+        metadata["recorded_shadow_runs"] = recorded
+        if len(recorded) < len(sat_items):
+            metadata["shadow_model"] += ", conical fallback for other runs"
+            earth["fallback_occulter_radius_km"] = fallback_radius
     all_synthesized = sorted({ch for _, _, synth in per_run for ch in synth})
     if all_synthesized:
         metadata["synthesized_channels"] = all_synthesized

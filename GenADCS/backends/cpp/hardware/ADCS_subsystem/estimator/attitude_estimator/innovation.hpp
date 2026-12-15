@@ -68,6 +68,12 @@ innovation_solve(const Eigen::Ref<const Eigen::MatrixXd> &s,
   return x;
 }
 
+// With no right-hand sides the solve performs only the relative pivot
+// test. Run it before a covariance fallback can add diagonal jitter.
+inline bool innovation_singular(const Eigen::Ref<const Eigen::MatrixXd> &s) {
+  return !innovation_solve(s, Eigen::MatrixXd(s.rows(), 0));
+}
+
 // residual^T S^-1 residual, or NaN when S fails the shared test.
 inline double innovation_nis(const Eigen::Ref<const Eigen::MatrixXd> &s,
                              const Eigen::Ref<const Eigen::VectorXd> &residual) {

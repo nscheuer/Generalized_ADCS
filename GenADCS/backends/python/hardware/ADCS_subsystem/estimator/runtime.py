@@ -27,6 +27,13 @@ from .attitude_estimator.attitude_determination import (
     step_request,
 )
 from .attitude_estimator.attitude_ekf import step as ekf_step
+from .attitude_estimator.custom import (
+    CUSTOM_ESTIMATOR,
+    CustomEstimator,
+    CustomEstimatorRuntime,
+    prepare_custom_estimator,
+    step_custom_estimator,
+)
 from .attitude_estimator.handoff import carry_estimate_arrays, recenter_ekf_covariance
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_with_diagnostics
@@ -62,6 +69,8 @@ def prepare_estimator(
             np.zeros((6, 6)),
             np.zeros((3, 3)),
         )
+    if isinstance(estimator, CustomEstimator):
+        return (CUSTOM_ESTIMATOR, *estimator.prepare())
     if isinstance(estimator, AttitudeMEKF):
         return (1, *estimator.prepare())
     if isinstance(estimator, AttitudeEKF):
@@ -121,6 +130,7 @@ class EstimatorLive(NamedTuple):
     aug: np.ndarray  # augmented state, first aug_len entries
     psd: np.ndarray  # 3x3 angular acceleration PSD
     mem: np.ndarray  # REQUEST memory [m, n, B, F, U, G, N, X]
+    custom: CustomEstimatorRuntime
 
 
 def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
@@ -306,6 +316,11 @@ class EstimatorTable:
     def allocate_live(self) -> EstimatorLive:
         """Live state buffers for the largest row (loaded by the first switch)."""
         p_max = self.max_covariance_size
+        # Custom estimators belong to the subsystem. Modes may inherit it
+        # or select built-in filters via the existing handoff mechanism.
+        custom = next(
+            (obj for obj in self.objects if isinstance(obj, CustomEstimator)), None
+        )
         return EstimatorLive(
             q=np.array([1.0, 0.0, 0.0, 0.0]),
             w=np.zeros(3),
@@ -313,6 +328,7 @@ class EstimatorTable:
             aug=np.zeros(self.max_augmented_size),
             psd=np.zeros((3, 3)),
             mem=np.zeros(REQUEST_MEMORY_SIZE),
+            custom=prepare_custom_estimator(custom),
         )
 
     def record_layout(self) -> tuple[int, int]:
@@ -475,6 +491,9 @@ def switch_estimator(
     live.aug[:] = 0.0
     live.aug[:a_len] = aug
     live.psd[:, :] = est_rt.psds[est_idx]
+    if kind == CUSTOM_ESTIMATOR:
+        # Private filter memory does not carry across estimator handoffs.
+        live.custom.state[:] = 0.0
     # A REQUEST memory starts empty whenever a row is loaded.
     live.mem[:] = 0.0
     est_work[0] = est_idx
@@ -562,10 +581,19 @@ def update_estimator(
     diagnostics: np.ndarray | None = None,
     references=None,
     ukf_params: np.ndarray | None = None,
+    custom: CustomEstimatorRuntime | None = None,
+    time_s: float = 0.0,
     weights: np.ndarray | None = None,
     memory: np.ndarray | None = None,
 ) -> None:
-    if kind == 1:
+    if kind == CUSTOM_ESTIMATOR:
+        if custom is None or references is None or diagnostics is None:
+            raise ValueError("CustomEstimator requires a prepared sensor update")
+        step_custom_estimator(
+            custom, time_s, dt, readings, sensor_config, references,
+            q, w, covariance, flags, diagnostics,
+        )
+    elif kind == 1:
         if flags & 1020:
             if truth_q is None or truth_w is None or diagnostics is None:
                 raise ValueError("diagnostic updates require truth state and storage")

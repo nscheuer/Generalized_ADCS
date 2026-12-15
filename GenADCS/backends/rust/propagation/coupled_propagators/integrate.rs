@@ -30,6 +30,27 @@ impl<E> From<String> for IntegrationError<E> {
         Self::Native(error)
     }
 }
+/// Most DOP853 trial steps (accepted and rejected) one run may take. It matches
+/// the Python and C++ backends.
+pub const MAX_DOP853_TRIALS: usize = 2_147_483_647;
+
+/// Fail unless every state component is finite and the position (components
+/// 7..9) is at least `radius` from the body centre. `elapsed_s` is only
+/// reported in the message.
+pub fn check_integration_state(y: &[f64], radius: f64, elapsed_s: f64) -> Result<(), String> {
+    if let Some(k) = y.iter().position(|v| !v.is_finite()) {
+        return Err(format!(
+            "non-finite state: the integration diverged (state component {k} is NaN or infinite at t = {elapsed_s} s)"
+        ));
+    }
+    if y.len() >= 10 && y[7] * y[7] + y[8] * y[8] + y[9] * y[9] < radius * radius {
+        return Err(format!(
+            "orbit is inside the central body: the position magnitude is below the body radius (t = {elapsed_s} s)"
+        ));
+    }
+    Ok(())
+}
+
 impl NativeProgress {
     fn new(
         label: &'static str,
@@ -260,6 +281,7 @@ where
     if !runtime.as_ref().wheel_commands.is_empty() {
         project_wheel_momentum(&mut y, runtime.as_ref())?;
     }
+    check_integration_state(&y, runtime.as_ref().radius, 0.)?;
     observe(0.0, &y, true, Some(0), &mut runtime).map_err(IntegrationError::Native)?;
     let mut times = vec![0.];
     let mut states = vec![y.clone()];
@@ -290,6 +312,7 @@ where
         } else {
             ((i + 1) as f64 * dt).min(tf)
         };
+        check_integration_state(&y, runtime.as_ref().radius, t_now)?;
         let step = (i < full).then_some(i + 1);
         observe(t_now, &y, recorded, step, &mut runtime).map_err(IntegrationError::Native)?;
         if recorded {
@@ -339,6 +362,7 @@ where
         progress,
         progress_chunk_steps,
         record_every,
+        record_every,
         poll,
         |_, _, _, _, _| Ok(false),
     )
@@ -363,6 +387,35 @@ pub fn integrate_dop853_observed<E, F, O>(
     progress_chunk_steps: usize,
     record_every: usize,
     poll: F,
+    observe: O,
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
+where
+    F: FnMut() -> Result<(), E>,
+    O: FnMut(f64, &[f64], bool, Option<usize>, &mut Runtime) -> Result<bool, String>,
+{
+    integrate_dop853_scheduled(
+        y, jd, dt, tf, runtime, rtol, atol, max_step, min_step, progress,
+        progress_chunk_steps, record_every, record_every, poll, observe,
+    )
+}
+
+/// Keep the observer clock independent of which rows the caller retains.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn integrate_dop853_scheduled<E, F, O>(
+    y: Vec<f64>,
+    jd: f64,
+    dt: f64,
+    tf: f64,
+    runtime: &mut Runtime,
+    rtol: f64,
+    atol: Vec<f64>,
+    max_step: f64,
+    min_step: f64,
+    progress: bool,
+    progress_chunk_steps: usize,
+    stop_every: usize,
+    record_every: usize,
+    poll: F,
     mut observe: O,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), IntegrationError<E>>
 where
@@ -381,6 +434,7 @@ where
         min_step,
         progress,
         progress_chunk_steps,
+        stop_every,
         record_every,
         poll,
         |t, state, recorded, step, rt| match rt {
@@ -403,6 +457,7 @@ fn integrate_dop853_core<E, F, O>(
     min_step: f64,
     progress: bool,
     progress_chunk_steps: usize,
+    stop_every: usize,
     record_every: usize,
     mut poll: F,
     mut observe: O,
@@ -455,6 +510,7 @@ where
             "atol length differs from state size".to_owned(),
         ));
     }
+    check_integration_state(&y, runtime.as_ref().radius, 0.)?;
     observe(0.0, &y, true, Some(0), &mut runtime).map_err(IntegrationError::Native)?;
     let mut times = vec![0.];
     let mut states = vec![y.clone()];
@@ -462,10 +518,10 @@ where
         return Ok((times, states));
     }
     let mut t = 0.;
-    let sample_interval = if record_every == 0 {
+    let sample_interval = if stop_every == 0 {
         0.
     } else {
-        dt * record_every as f64
+        dt * stop_every as f64
     };
     let mut sample_idx: usize = 1;
     let mut next_sample = sample_interval;
@@ -499,7 +555,7 @@ where
             poll().map_err(IntegrationError::Callback)?;
         }
         trials += 1;
-        if trials > 10_000_000 {
+        if trials > MAX_DOP853_TRIALS {
             return Err(IntegrationError::Native(
                 "DOP853 exceeded maximum trials".to_owned(),
             ));
@@ -567,9 +623,11 @@ where
             };
             y = candidate;
             f = next_f;
-            let recorded = sample_interval == 0. || hit_sample;
-            // Stop sample_idx ends whole step sample_idx * record_every.
-            let stop_step = hit_sample.then_some(sample_idx * record_every);
+            check_integration_state(&y, runtime.as_ref().radius, t)?;
+            let stop_step = hit_sample.then_some(sample_idx * stop_every);
+            // Keep the native endpoint, even if the caller will later drop it.
+            let recorded = record_every == 0
+                || stop_step.is_some_and(|k| k % record_every == 0 || t == tf);
             let mutated = observe(t, &y, recorded, stop_step, &mut runtime)
                 .map_err(IntegrationError::Native)?;
             if mutated && t < tf {
@@ -578,10 +636,10 @@ where
             if recorded {
                 times.push(t);
                 states.push(y.clone());
-                if sample_interval > 0. {
-                    sample_idx += 1;
-                    next_sample = (sample_idx * record_every) as f64 * dt;
-                }
+            }
+            if hit_sample {
+                sample_idx += 1;
+                next_sample = (sample_idx * stop_every) as f64 * dt;
             }
             if hit_hold {
                 hold_tick += 1;

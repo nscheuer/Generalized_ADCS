@@ -10,6 +10,7 @@ from numba import njit
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
@@ -51,6 +52,10 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import split_duration
 from .helpers.random.philox import validate_seed
+from .propagation.coupled_propagators._coupled_dynamics import (
+    SIGNAL_CHUNK_STEPS,
+    check_integration_state,
+)
 from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
@@ -207,6 +212,7 @@ def _normalize_inputs(
     return sat_list, dyn_list, state_list
 
 
+@records_configuration(constellation=True)
 def simulate_constellation(
     satellites: Satellite | Sequence[Satellite],
     environment: Environment,
@@ -258,6 +264,7 @@ def simulate_constellation(
             resultsformat=resultsformat,
             seed=seed,
         )
+    configured_solver = solver
     if isinstance(solver, Solver):
         if solver.coupled is None:
             raise TypeError("simulate_constellation requires a CoupledSolver with CoupledRK4Propagator")
@@ -275,8 +282,8 @@ def simulate_constellation(
     warn_if_constellation_leaves_space_weather(environment, dyn_list, epoch_jd, solver)
     warn_if_j_gravity_unused(environment, dyn_list, solver)
 
-    for sat in sat_list:
-        validate_simulation_config(sat, "Python")
+    for sat, dyn in zip(sat_list, dyn_list, strict=True):
+        validate_simulation_config(sat, "Python", configured_solver, dyn)
         if isinstance(sat.adcs.N, bool) or sat.adcs.N < 1:
             raise ValueError("ADCSSubsystem.N must be a positive integer")
 
@@ -317,7 +324,7 @@ def simulate_constellation(
     else:
         elapsed[-1] = tf
 
-    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
 
     # Per-satellite workspaces
     ys, runtimes, outputs = [], [], []
@@ -339,11 +346,17 @@ def simulate_constellation(
     sensor_errorss = []
     orbit_rts = []
 
-    for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list)):
+    # Check the entire fleet before sampling or controlling its first member.
+    for sat, dyn, st in zip(sat_list, dyn_list, state_list):
         rt = _prepare(sat, environment, dyn)
         y = pack_state(st, rt.wheel_commands.size)
         if rt.wheel_commands.size:
             _project_wheel_momentum(y, rt)
+        check_integration_state(y, rt.radius)
+        ys.append(y)
+        runtimes.append(rt)
+
+    for i, (sat, y, rt) in enumerate(zip(sat_list, ys, runtimes)):
         out = np.empty((len(elapsed), y.size), dtype=np.float64)
         out[0, :] = y
 
@@ -520,8 +533,7 @@ def simulate_constellation(
                 last_ff_t, last_ff_q, last_ff_w, last_ref_t,
             )
 
-        ys.append(y)
-        runtimes.append(rt)
+        runtimes[i] = rt
         outputs.append(out)
         sensor_configs.append(s_cfg)
         cleans.append(clean)
@@ -584,7 +596,10 @@ def simulate_constellation(
                 _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
                 bar.update(count)
     else:
-        _integrate_constellation_chunk(*chunk_args, 0, step_count, *tail_args)
+        # Return from Numba periodically so Python can deliver pending Ctrl-C.
+        for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
+            count = min(SIGNAL_CHUNK_STEPS, step_count - start)
+            _integrate_constellation_chunk(*chunk_args, start, count, *tail_args)
 
     sat_results: dict[str, SatelliteResult] = {}
     on_grid = recorded_rows(elapsed, dt, resultsformat.N)

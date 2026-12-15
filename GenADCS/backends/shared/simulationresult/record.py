@@ -227,17 +227,21 @@ def check_requested_fields(
     ``format`` may be ``None`` (the default fields). Fields listed in an
     estimator's ``record`` count as requested.
 
-    ``hardware=False`` skips the estimator and state-machine checks. The
-    constellation entry points use it because they share one format between
-    satellites with different hardware.
+    ``hardware=False`` skips checks on which hardware can record each field.
+    Fleets share one format, but every member still needs the environment
+    models used by its estimators.
     """
     requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
     adcs = getattr(satellite, "adcs", None)
+    estimators = _estimators_of(satellite, "estimator")
+    if getattr(environment, "magnetic_field", None) is None and any(
+        getattr(estimator, "estimate_residual_dipole", False) for estimator in estimators
+    ):
+        raise ValueError("estimate_residual_dipole=True requires environment.magnetic_field")
     if hardware:
         # Any mode of an ADCS or OBC state machine may bring an estimator, and
         # until it does the estimate fields record NaN, so a field is only
         # unsatisfiable when no estimator can ever be present.
-        estimators = _estimators_of(satellite, "estimator")
         orbit_estimators = _estimators_of(satellite, "orbit_estimator")
         for source in (*estimators, *orbit_estimators):
             requested |= set(getattr(source, "record", None) or ())

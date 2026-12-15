@@ -8,6 +8,12 @@ Each controller forms its own error from the reference, and none of them rotates
 - `QuaternionPD` uses $\mathbf{q}_{\text{err}} = \mathbf{q}_{\text{ref}} \otimes \mathbf{q}^{-1}$ and $\boldsymbol{\omega}_{\text{err}} = \boldsymbol{\omega} - \boldsymbol{\omega}_{\text{ref}}$.
 - `MRPFeedbackLinearized` uses the difference of modified Rodrigues parameters, $\boldsymbol{\sigma} - \boldsymbol{\sigma}_{\text{ref}}$.
 
+## Sun pointing and roll
+
+`SunGoal()` aligns the boresight with the Sun by the shortest rotation and leaves roll free. Use this default when only the pointing direction matters.
+
+With `constrain_roll=True`, the goal projects the along-track unit vector onto the plane perpendicular to the Sun line to set roll. At low solar beta angles the two directions can become nearly parallel or antiparallel. The projected vector then becomes small, so normalizing it can produce a rapid roll or a flip even while the Sun direction barely moves. Below a projected length of $10^{-10}$ the goal uses the radial direction instead. This fallback handles exact alignment but does not ensure a continuous roll reference. Check `goal_rate` and the available wheel torque through these crossings if your mission requires fixed roll.
+
 ## Magnetic-field goals
 
 `BFieldGoal`, `AntiBFieldGoal` and `PerpBFieldGoal` point body +Z (or the

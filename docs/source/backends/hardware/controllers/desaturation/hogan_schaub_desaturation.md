@@ -25,6 +25,8 @@ $$
 \mathbf{m}_{\text{cmd}} = \operatorname{clip}\!\left(A_{\text{mtq}}^+ \mathbf{m}_{\text{body}},\, -\mathbf{m}_{\max},\, \mathbf{m}_{\max}\right)
 $$
 
+The [attitude controller](../attitude_controller.md) subtracts the predicted torque from this limited dipole before allocating wheel torques. With `LPAllocator` or `QPAllocator` the magnetorquers are reserved for dumping while it is active. All four allocators support the wheel nullspace correction even when `mtq_gain=0`. A nonzero correction requires redundant wheel axes and room within the torque limits.
+
 ## Targets and validation
 
 The constructor checks that the target is finite and, for a sequence, one-dimensional and non-empty. When the simulation is set up, every backend also checks, for the default controller and every state-machine mode controller:

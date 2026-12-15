@@ -65,9 +65,13 @@ fmt = ResultsFormat(
 ## HDF5 file structure
 
 `SimulationResult.save()` stores run metadata as root HDF5 attributes and
-creates one HDF5 group per satellite (`sat_000`, `sat_001`, ...). Each
-satellite group holds `satellite_config` (JSON) as a group attribute, a 1-D
-`times_s` dataset, and one 2-D `float64` dataset per recorded field:
+creates one HDF5 group per satellite (`sat_000`, `sat_001`, ..., `sat_1000`,
+...). `load()` orders them by number, not by name, so `sat_1000` follows
+`sat_999` and the satellites stay paired with their states. Each
+satellite group holds a 1-D `times_s` dataset, one 2-D `float64` dataset per
+recorded field, and a `configuration` group with the satellite's hardware.
+A second `configuration` group beside the satellite groups holds the rest of
+what `simulate()` was given:
 
 ```text
 run_output.h5
@@ -77,9 +81,18 @@ run_output.h5
 │   ├── N              = 4
 │   ├── epoch_jd       = 2461000.5
 │   └── sampling       = "initial and every Nth full dt interval"
+├── configuration/               the run, as simulate() received it
+│   ├── attrs: version, genadcs_version, backend, object_backend,
+│   │          constellation, one_satellite, seed, rerunnable (and reason)
+│   ├── environment/             one group per model: planetary_body, atmosphere,
+│   │                            magnetic_field, j_gravity, ephemeris, star_catalogue
+│   ├── dynamics/                forces and torques, one group per model
+│   ├── states/                  initial attitude, orbit and wheel momentum
+│   ├── solver/                  solver, propagators, tolerances, tf
+│   └── resultsformat/           the recorded fields and N
 └── sat_000/
-    ├── attrs:
-    │   └── satellite_config = "<JSON string>"
+    ├── configuration/           geometry, wheels, magnetorquers, thrusters, sensors,
+    │                            estimators, controller, state machines, OBC
     ├── times_s                  shape (M,)      float64
     ├── satellite_attitude       shape (M, 4)    float64
     ├── satellite_rate           shape (M, 3)    float64
@@ -87,13 +100,68 @@ run_output.h5
     └── ...                      (any other enabled ResultsFormat fields)
 ```
 
+Inside a `configuration` group every object is a group with the attributes
+`kind` and `name` (its class) and a `config` subgroup. Numbers, flags and text
+are HDF5 attributes; arrays are datasets of their own dtype and shape; a list
+of objects is a group with the attribute `list_length` and members `000000`,
+`000001`, and so on. Floats are stored in binary, so every value reads back
+with the same bits. Nothing in the file is pickled or a JSON document, and
+loading never imports a class named in the file.
+
+The file's schema version stays 5. A schema-5 file written before the
+`configuration` groups existed still loads: its satellites keep the old
+`satellite_config` dictionary, `configuration` is `None`, and `to_satellite()`
+and `rerun()` say that the file does not hold what they need. A GenADCS that
+predates the `configuration` groups cannot read a file that has them: it takes
+the group for samples and raises `TypeError` ("Accessing a group is done with
+bytes or str").
+
+## Rebuilding the inputs and running again
+
+The result knows how to rebuild what made it:
+
+```python
+reloaded = SimulationResult.load("run_output.h5")
+
+satellite = reloaded.satellites["sat_000"].to_satellite()   # the satellite that ran
+inputs = reloaded.to_inputs()     # satellite, environment, dynamics, state, solver,
+                                  # backend, resultsformat, seed
+again = reloaded.rerun()          # the same call, made again
+```
+
+`to_inputs()` returns the keyword arguments of the original call, as they were
+when `simulate()` was entered, built with the same backend's classes. Change
+one and pass them to `simulate(**inputs)` to run a variation. `rerun()` on the
+same backend, GenADCS version and machine gives the saved samples bit for bit.
+`to_inputs(backend="Rust")` and `rerun(backend="Rust")` build another backend's
+objects instead. The numbers of such a run can differ in the last digits.
+A device object listed twice in a satellite (one gyro appended twice to
+`adcs.sensors`) is rebuilt as one object listed twice, so a mode, OBC mode or
+telecommand that names it switches both places, as in the original run.
+
+Some runs cannot be stored whole. `reloaded.rerunnable` is then `False`,
+`reloaded.configuration["reason"]` says why, and `rerun()` raises
+`NotStoredError` with that reason. Nothing is dropped silently:
+
+- A custom controller or estimator law is Python code. Its settings are
+  stored; attach the original law to the satellite from `to_inputs()` and call
+  `simulate(**inputs)`.
+- A class you defined yourself (a subclass of a GenADCS model, for example)
+  is not stored. The part is named in the reason.
+- A DE421 kernel other than the packaged one is stored by its file path on the
+  Python backend and refused on the others, which do not keep the path.
+
+A `MonteCarloResult` file keeps its own schema (6). Its satellites carry their
+`configuration` group, so `to_satellite()` works on every run, but the file
+does not hold the run part: a run loaded from it cannot `rerun()`. A run still
+in memory can.
+
 ## Reading the HDF5 file directly with `h5py`
 
 Because the file uses standard HDF5 groups and datasets, you can inspect or
 extract arrays in any language or with `h5py` directly:
 
 ```python
-import json
 import h5py
 
 with h5py.File("run_output.h5", "r") as f:
@@ -104,5 +172,9 @@ with h5py.File("run_output.h5", "r") as f:
     times_s = sat_group["times_s"][:]
     quaternions = sat_group["satellite_attitude"][:]
     rates = sat_group["satellite_rate"][:]
-    config = json.loads(sat_group.attrs["satellite_config"])
+    mass = sat_group["configuration/geometry"].attrs["mass"]
+    inertia = sat_group["configuration/geometry/inertia"][:]
+
+    seed = f["configuration"].attrs["seed"]
+    field_model = f["configuration/environment/magnetic_field"].attrs["name"]
 ```

@@ -1,13 +1,16 @@
 """Prepare the fixed model data used by native coupled integration."""
 from types import SimpleNamespace
-from pathlib import Path
 import numpy as np
 from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
-from GenADCS.backends.shared.validation import is_builtin_dynamics_model
+from GenADCS.backends.shared.validation import (
+    is_builtin_dynamics_model,
+    is_builtin_environment_model,
+)
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
-from GenADCS.backends.shared.space_weather import space_weather_runtime
+from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
 from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
+from GenADCS.backends.shared.ephemeris import ephemeris_path
 SECONDS_PER_DAY=86400.0
 _FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","SentmanDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel","BodyFixedForceModel"})
 _TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","SentmanDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel","ConstantTorqueModel"})
@@ -22,7 +25,7 @@ def _atmosphere_fields(atmosphere, has_drag):
             raise ValueError("drag requires environment.atmosphere")
         return {"atmosphere_kind":0,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
     kind=_ATMOSPHERE_KINDS.get(type(atmosphere).__name__,0)
-    if has_drag and kind==0:
+    if has_drag and not is_builtin_environment_model(atmosphere, _ATMOSPHERE_KINDS):
         raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
     if kind==2:
         return {
@@ -84,11 +87,14 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
             raise ValueError(f"{flag}_model geometry differs from satellite.geometry")
     if gravity_gradient is not None and not _same_array(gravity_gradient.inertia_b, inertia):
         raise ValueError("gravity_gradient_model inertia differs from satellite.geometry")
+    if third_body is not None or any(
+        flag.startswith("srp") and model is not None for flag, model in panel_models
+    ):
+        if not is_builtin_environment_model(ephemeris, ("DE421",)):
+            raise ValueError("compiled SRP and third-body forces require environment.ephemeris=DE421()")
     if third_body is not None:
-        model_ephemeris = getattr(third_body, "ephemeris", None)
-        if third_body.mass != mass or (
-            model_ephemeris is not None
-            and type(model_ephemeris).__name__ != type(ephemeris).__name__
+        if third_body.mass != mass or not is_builtin_environment_model(
+            third_body.ephemeris, ("DE421",)
         ):
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
@@ -156,6 +162,7 @@ def _prepare(satellite, environment, dynamics):
     if any(type(m).__name__=="StaticResidualDipoleModel" for m in torques) and environment.magnetic_field is None:
         raise ValueError("residual dipole requires environment.magnetic_field")
     pick=lambda models,name:next((m for m in models if type(m).__name__==name),None)
+    tb=pick(forces,"LunisolarForceModel")
     zm=pick(forces,"ZonalForceModel")
     rd=pick(torques,"StaticResidualDipoleModel")
     normals,arms,areas,coefficients=prepare_panels(geometry)
@@ -205,14 +212,16 @@ def _prepare(satellite, environment, dynamics):
         drag_torque=dt is not None,
         **_sentman_fields(df,dt),
         **atmosphere_fields,
-        **space_weather_runtime(environment.atmosphere, include_record=has_drag),
+        **space_weather_runtime(
+            environment.atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+        ),
         srp_force=bool(pick(forces,"ProjectedAreaSRPForceModel")),
         srp_torque=bool(pick(torques,"ProjectedAreaSRPTorqueModel")),
         gravity_gradient=bool(pick(torques,"StaticGravityGradientModel")),
-        residual_dipole=bool(rd),third_body=bool(pick(forces,"LunisolarForceModel")),
+        residual_dipole=bool(rd),third_body=bool(tb),
         magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 3 if type(magnetic).__name__=="WMM" else 0,
         magnetic_include_static=bool(getattr(magnetic,"include_static",True)),
-        ephemeris_path=str(Path(__file__).resolve().parents[4] / "kernels/environment/ephemeris/de421/de421.bsp"),
+        ephemeris_path=ephemeris_path(environment.ephemeris, tb, mass),
         wheel_axes=wheel_axes,wheel_inertias=wheel_inertias,inverse_bus_inertia=inverse_bus_inertia,
         wheel_commands=commands,wheel_max_momentum=np.ascontiguousarray(wheel_max_momentum),
         mtq_axes=mtq_axes,mtq_max_dipole=mtq_max_dipole,dipole_commands=dipole_commands,

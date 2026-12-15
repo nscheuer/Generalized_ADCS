@@ -97,12 +97,6 @@ pub fn simulate(
             .into_py(py);
     }
     let n: usize = format.as_ref(py).getattr("N")?.extract()?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("progress", solver_ref.getattr("progress")?)?;
-    kwargs.set_item(
-        "progress_chunk_steps",
-        solver_ref.getattr("progress_chunk_steps")?,
-    )?;
     if n == 0 {
         return Err(PyValueError::new_err("ResultsFormat.N must be positive"));
     }
@@ -117,29 +111,7 @@ pub fn simulate(
     };
     // An OBC without a state machine has no modes and takes no part in the loop.
     let has_obc = !obc.is_none() && !obc.getattr("state_machine")?.is_none();
-    let obc_n: usize = if has_obc && obc.hasattr("N")? {
-        obc.getattr("N")?.extract::<usize>()?
-    } else {
-        0
-    };
     let has_control_or_sm = has_ctrl || has_adcs_sm || has_obc;
-    let gcd = |mut a: usize, mut b: usize| -> usize {
-        while b != 0 {
-            let r = a % b;
-            a = b;
-            b = r;
-        }
-        a
-    };
-    let mut stride = if has_sensor || !estimator.is_none(py) || has_ctrl || has_adcs_sm {
-        gcd(n, sensor_n)
-    } else {
-        n
-    };
-    if obc_n > 0 {
-        stride = gcd(stride, obc_n);
-    }
-    kwargs.set_item("record_every", stride)?;
     let environment_for_record = environment.clone_ref(py);
     let dynamics_for_record = dynamics.clone_ref(py);
     let satellite_for_record = satellite.clone_ref(py);
@@ -242,7 +214,7 @@ pub fn simulate(
                 epoch_jd.into_py(py),
                 dt.into_py(py),
                 tf.into_py(py),
-                stride.into_py(py),
+                n.into_py(py),
                 eff_sensor_every.into_py(py),
                 prepared.into_py(py),
                 adcs.getattr("sensors")?.into_py(py),
@@ -343,7 +315,7 @@ pub fn simulate(
                 epoch_jd.into_py(py),
                 dt.into_py(py),
                 tf.into_py(py),
-                stride.into_py(py),
+                n.into_py(py),
                 eff_sensor_every.into_py(py),
                 prepared.into_py(py),
                 adcs.getattr("sensors")?.into_py(py),

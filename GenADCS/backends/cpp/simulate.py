@@ -8,7 +8,7 @@ import numpy as np
 
 from GenADCS.backends.shared._sgp4_time import start_epoch
 from GenADCS.backends.shared.backend_names import normalize_backend
-from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult, SatelliteResult
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.simulationresult.record import (
@@ -19,7 +19,7 @@ from GenADCS.backends.shared.simulationresult.record import (
 )
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
-from GenADCS.backends.shared.validation import validate_simulation_config
+from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
 
 
 def _sensor_bias(sensor):
@@ -235,13 +235,13 @@ def _as_cpp_adcs(adcs):
     )
 
 
+@records_configuration()
 def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0):
     """Integrate with the C++ propagator and assemble the sampled result in Python."""
     backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive
     if backend != "C":
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
-    validate_simulation_config(satellite, backend)
-    validate_simulation_config(satellite, backend)
+    validate_simulation_config(satellite, backend, solver, dynamics)
     warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
     warn_if_j_gravity_unused(environment, dynamics, solver)
     from .solver import CoupledSolver, Solver

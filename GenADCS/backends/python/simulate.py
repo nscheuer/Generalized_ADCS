@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import (
     check_requested_fields,
@@ -18,7 +19,7 @@ from GenADCS.backends.shared.validation import validate_simulation_config, warn_
 
 from .config import DynamicsConfig
 from .environment import Environment
-from .hardware import Satellite
+from .hardware import CustomEstimator, Satellite
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.base import ORBIT_RECORD_WIDTH
 from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SENSOR_NAMES,
@@ -125,6 +126,7 @@ def thruster_enabled_rows(masks: np.ndarray, count: int) -> np.ndarray:
     return ((masks[:, None] >> np.arange(count, dtype=np.int64)) & 1).astype(np.float64)
 
 
+@records_configuration()
 def simulate(
     satellite: Satellite,
     environment: Environment,
@@ -145,7 +147,7 @@ def simulate(
     ``"rust"``); names are case-sensitive.
     """
     backend = normalize_backend(backend)
-    validate_simulation_config(satellite, backend)
+    validate_simulation_config(satellite, backend, solver, dynamics)
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 
@@ -237,7 +239,7 @@ def simulate(
         and satellite.obc.state_machine is not None
     ):
         record_every = math.gcd(record_every, satellite.obc.N)
-    estimator_flags, ctrl_log_flags = _log_flags(resultsformat)
+    estimator_flags, ctrl_log_flags = _log_flags(resultsformat, (satellite,))
     if separate:
         assert tf is not None
         sgp4_record = None
@@ -428,7 +430,7 @@ def simulate(
     return drop_unrequested_fields(result, requested_format, resultsformat)
 
 
-def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
+def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     diagnostic_names = (
         "estimated_attitude",
@@ -449,6 +451,11 @@ def _log_flags(resultsformat: ResultsFormat) -> tuple[int, int]:
         for i, name in enumerate(diagnostic_names)
         if getattr(resultsformat, name)
     )
+    # Validate the full set before any member of a constellation gets its first tick.
+    if estimator_flags & 0x3F0 and any(
+        isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
+    ):
+        raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")
     ctrl_log_flags = (
         (1 if (resultsformat.goal_attitude or resultsformat.goal_rate) else 0)
         | (2 if resultsformat.feedforward_torque else 0)

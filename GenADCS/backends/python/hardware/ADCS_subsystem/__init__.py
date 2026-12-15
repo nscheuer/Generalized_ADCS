@@ -21,6 +21,8 @@ from .estimator import OrbitEKF as OrbitEKF
 from .estimator import OrbitEstimate as OrbitEstimate
 from .estimator import OrbitEstimator as OrbitEstimator
 from .estimator import OrbitGNSS as OrbitGNSS
+from .estimator import CustomEstimator as CustomEstimator
+from .estimator import EstimatorInput as EstimatorInput
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
 from .actuators import Thruster as Thruster
