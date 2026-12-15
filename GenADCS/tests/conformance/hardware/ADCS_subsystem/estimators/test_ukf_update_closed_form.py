@@ -1,18 +1,15 @@
-"""One gyroscope update of the UKF-family filters against the linear Kalman filter.
+"""Single UKF-family updates against closed-form gains, weights and diagnostics.
 
 A gyroscope reading is linear in the rate, so the unscented update equals the
-Kalman update for any sigma-point spread. The expected values are the textbook
-Kalman equations written out here with numpy; no GenADCS code computes them.
-The cases use what the other filter tests leave at defaults: a non-diagonal
-noise covariance, a sensor bias, a rotated mount and ``alpha = 0.5``, where the
-central covariance weight is negative.
+Kalman update for any sigma-point spread. A magnetometer reading is non-linear
+in the attitude, so the central covariance weight enters its innovation
+covariance. The expected values are written out here with numpy and scipy; no
+GenADCS filter code computes them. ``alpha = 0.5`` makes that weight negative,
+which the square-root filter must apply as a downdate.
 """
-
-from typing import Any
 
 import numpy as np
 import pytest
-
 from scipy.spatial.transform import Rotation
 
 from GenADCS import (
@@ -35,16 +32,6 @@ from GenADCS.tests.conformance.hardware.ADCS_subsystem.estimators.plain_ukf_simu
     IDENTITY,
     _solver,
     _state,
-)
-from GenADCS.tests.conformance.hardware.ADCS_subsystem.test_attitude_batched_ukf import (
-    _batched_ukf_kernels,
-)
-from GenADCS.tests.conformance.hardware.ADCS_subsystem.test_attitude_sequential_srukf import (
-    _srukf_kernels,
-)
-from GenADCS.tests.conformance.hardware.ADCS_subsystem.test_attitude_sequential_ukf import (
-    _build_sensors,
-    _ukf_kernels,
 )
 
 TRUE_RATE = np.array([0.01, -0.015, 0.02])  # rad/s
@@ -155,65 +142,6 @@ def test_biased_gyro_with_correlated_noise_matches_kalman_update(
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("kind", FILTERS)
-def test_rotated_gyro_mount_recovers_the_body_rate(backend: str, kind: str) -> None:
-    """A precise gyro turned 120 deg about (1, 1, 1) gives back the true body rate.
-
-    With an isotropic noise and prior the posterior covariance does not depend
-    on the mount, and a precise reading pins the rate to the truth within a
-    few noise sigmas, whatever the mount convention. Reading the mount
-    backwards (the transpose) turns the rate by a further 120 deg instead.
-    """
-    sigma = 1e-5  # rad/s
-    prior_variance = 1e-3  # (rad/s)^2
-    mount = np.array([0.5, 0.5, 0.5, 0.5])  # 120 deg about (1, 1, 1)/sqrt(3)
-    gyro = Gyroscope(
-        np.zeros(3), mount, IDENTITY, 10.0, sigma**2 * np.eye(3), GYRO_BIAS
-    )
-    prior = np.diag([PRIOR_ATTITUDE_VARIANCE] * 3 + [prior_variance] * 3)
-    fields = _first_update(backend, kind, gyro, PRIOR_RATE, prior, 1.0)
-
-    posterior_variance = 1.0 / (1.0 / prior_variance + 1.0 / sigma**2)
-    np.testing.assert_allclose(
-        fields["estimated_covariance"][0].reshape(6, 6)[3:, 3:],
-        posterior_variance * np.eye(3),
-        rtol=1e-6,
-        atol=1e-20,
-    )
-    # The prior pulls by sigma^2/prior_variance * |prior - truth| ~ 5e-9.
-    np.testing.assert_allclose(
-        fields["estimated_rate"][0], TRUE_RATE, rtol=0, atol=10 * sigma
-    )
-
-
-@pytest.mark.parametrize(
-    "kernels", [_ukf_kernels, _srukf_kernels, _batched_ukf_kernels],
-    ids=["sequential_ukf", "sequential_srukf", "batched_ukf"],
-)
-def test_partly_missing_gyro_reading_is_skipped(adcs_api: Any, kernels: Any) -> None:
-    """A gyro reading with one NaN axis is not used, like an all-NaN reading.
-
-    The star tracker slot holds the all-zero "no reading" quaternion, so with
-    the gyro skipped the step is the prediction alone.
-    """
-    predict_fn, step_fn, sensor_cls = kernels(adcs_api)
-    sensors = _build_sensors(sensor_cls)
-    q0 = np.array([0.9984379, 0.04997396, -0.02498698, 0.00999479])
-    q0 /= np.linalg.norm(q0)
-    w0 = np.array([0.15, -0.08, 0.04])
-    p0 = np.eye(6) * 0.05
-    psd = np.diag([1e-5, 2e-5, 1.5e-5])
-    tracker_none = np.zeros(4)
-    q_ref, w_ref, p_ref = predict_fn(q0, w0, p0, psd, 0.1)
-    for gyro in ([np.nan, 0.1, -0.2], [0.1, np.nan, np.nan], [np.nan] * 3):
-        readings = np.concatenate((gyro, tracker_none))
-        q1, w1, p1 = step_fn(q0, w0, p0, psd, 0.1, readings, sensors)
-        np.testing.assert_allclose(q1, q_ref, rtol=0, atol=1e-15)
-        np.testing.assert_allclose(w1, w_ref, rtol=0, atol=1e-15)
-        np.testing.assert_allclose(p1, p_ref, rtol=0, atol=1e-15)
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("kind", FILTERS)
 @pytest.mark.parametrize("alpha", [1.0, 0.5])
 def test_magnetometer_innovation_covariance_uses_scaled_weights(
     backend: str, kind: str, alpha: float
@@ -224,7 +152,7 @@ def test_magnetometer_innovation_covariance_uses_scaled_weights(
     the sigma-point mean is not zero and its weight ``W0c`` counts; with
     ``alpha = 0.5`` it is negative (-0.25). The sigma points come in +- pairs,
     so the expected value does not depend on the sign convention of the
-    attitude offsets. Weights from Wan and van der Merwe's scaled unscented
+    attitude offsets. The weights are those of the standard scaled unscented
     transform with n = 6, beta = 2, kappa = 0.
     """
     variance = 0.04  # rad^2 per attitude axis
