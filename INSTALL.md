@@ -15,12 +15,16 @@ python GenADCS/examples/quickstart.py
 
 The first simulation on the Python backend compiles its Numba kernels before it starts, under a progress bar labelled "Compiling Numba kernels". The compiled code is cached, so this happens once per solver configuration. Measured on an Apple M5 Pro laptop (Python 3.12, Numba 0.68): the first quickstart run took 158 s and the second 1 s.
 
-For a pinned development/CI environment (including docs and C++ build tooling), use Python 3.12 or newer and install `requirements.txt` first:
+## Development setup
+
+For the test recipes below, use an activated Python 3.12 environment in the repository root. This version supports both the pinned dependencies and the Rust bindings. Install the test runner, parallel workers and C++ build tools with the following commands.
 
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install --no-deps -e .
 ```
+
+For documentation builds, also run `python -m pip install -r docs/requirements.txt` and build both native backends so Sphinx can import them.
 
 ## C++ and Rust backends (optional)
 
@@ -36,6 +40,8 @@ just -f build.rust.just build   # needs Cargo (rustup) and sccache
 Build the simulation with `from GenADCS import ...`, then pass `backend="Python"`, `backend="C"` or `backend="Rust"` to `simulate()`. The C++ and Rust backends must be built first (see above).
 
 ## Tests
+
+Run the [development setup](#development-setup) and both native builds above before running all three test recipes. The Python recipe includes bindings, conformance and differential tests that load both sets of extensions.
 
 ```bash
 just -f build.python.just test

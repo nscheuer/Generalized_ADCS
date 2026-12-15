@@ -34,9 +34,7 @@ If you are new to the project, these are good first contributions:
 
 ## Development Setup
 
-Before contributing, follow the installation instructions to ensure a compatible development environment:
-
-- [Installation Guide](https://nscheuer.github.io/Generalized_ADCS/installation/index.html)
+Follow the [development setup](INSTALL.md#development-setup) for the test tools and native backends. The [installation guide](https://nscheuer.github.io/Generalized_ADCS/installation/index.html) covers the Python runtime.
 
 ## Testing & Documentation
 
