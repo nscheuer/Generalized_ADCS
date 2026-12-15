@@ -4,7 +4,7 @@
 
 ## DE421
 
-`DE421(filepath=None)` reads the JPL DE421 planetary ephemeris from its SPK kernel (Chebyshev types 2 and 3) with compiled kernels. With no argument it loads the kernel bundled with the package. The kernel covers 1899-12-04 through 2053. The parsed kernel is cached per path, and an instance pickles by its path so multiprocessing workers share one copy.
+`DE421(filepath=None)` reads the JPL DE421 planetary ephemeris from its SPK kernel (Chebyshev types 2 and 3) with compiled kernels. With no argument it loads the kernel bundled with the package. The bundled kernel spans 1899-07-29 00:00 to 2053-10-09 00:00 TDB (JD 2414864.5 to 2471184.5). The parsed kernel is cached per path, and an instance pickles by its path so multiprocessing workers share one copy.
 
 | Method | Returns |
 | --- | --- |
