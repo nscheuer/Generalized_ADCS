@@ -184,6 +184,8 @@ SimulationSampler::SimulationSampler(
     shared = config;
   }
   any_augmented_ = shared.has_value();
+  if (any_augmented_)
+    previous_wheel_momenta_.setZero(runtime_.wheel_commands.size());
   if (!all.empty() || !est_fields_.empty()) {
     // Widths: those of a six-state filter, then the widest covariance and
     // the shared augmented blocks.
@@ -330,6 +332,9 @@ void SimulationSampler::allocate(Eigen::Index rows) {
 }
 void SimulationSampler::sample(const Vector &state, double time,
                                std::uint64_t tick) {
+  if (previous_wheel_momenta_.size() > 0 &&
+      state.size() < 13 + previous_wheel_momenta_.size())
+    throw std::invalid_argument("missing wheel momenta in estimator state");
   for (auto &[name, values] : scratch_)
     values.setConstant(std::numeric_limits<double>::quiet_NaN());
   sensors_.sample(state, time, tick, scratch_, 0);
@@ -344,6 +349,17 @@ void SimulationSampler::sample(const Vector &state, double time,
   }
   if (orbit_estimator_)
     update_orbit(time);
+  // The body receives -delta h, including the impulse before saturation.
+  // Sample even in other modes so a switch uses just the last interval.
+  Eigen::Vector3d wheel_torque = Eigen::Vector3d::Zero();
+  const double dt = time - previous_time_;
+  for (Eigen::Index i = 0; i < previous_wheel_momenta_.size(); ++i) {
+    const double h = state[13 + i];
+    if (dt > 0.0)
+      wheel_torque += runtime_.wheel_axes.row(i).transpose() *
+                      ((previous_wheel_momenta_[i] - h) / dt);
+    previous_wheel_momenta_[i] = h;
+  }
   if (!estimator_) {
     // A mode without an estimator still advances the clock, so the next
     // estimator predicts over one sensor interval, as in Python.
@@ -385,24 +401,10 @@ void SimulationSampler::sample(const Vector &state, double time,
   }
   try {
     if (aug_mekf_ || aug_ukf_ || aug_srukf_) {
-      Eigen::Vector3d applied_torque = Eigen::Vector3d::Zero();
+      Eigen::Vector3d applied_torque = wheel_torque;
       Eigen::Vector3d wheel_momentum = Eigen::Vector3d::Zero();
-      for (Eigen::Index w_i = 0; w_i < runtime_.wheel_commands.size(); ++w_i) {
-        const double command = runtime_.wheel_commands[w_i];
-        const bool have_momentum = 13 + w_i < state.size();
-        const double momentum = have_momentum ? state[13 + w_i] : 0.0;
-        const double limit = runtime_.wheel_max_momentum[w_i];
-        // A wheel held at its momentum limit, with its command pushing it
-        // further out, delivers no torque to the body (the plant holds it).
-        const bool held = have_momentum && ((momentum >= limit && command < 0.0) ||
-                                            (momentum <= -limit && command > 0.0));
-        if (!held) {
-          applied_torque += runtime_.wheel_axes.row(w_i).transpose() * command;
-        }
-        if (have_momentum) {
-          wheel_momentum += runtime_.wheel_axes.row(w_i).transpose() * momentum;
-        }
-      }
+      for (Eigen::Index i = 0; i < previous_wheel_momenta_.size(); ++i)
+        wheel_momentum += runtime_.wheel_axes.row(i).transpose() * state[13 + i];
       if (runtime_.dipole_commands.size() > 0 && field.allFinite()) {
         Eigen::Vector3d mtq_dipole = Eigen::Vector3d::Zero();
         for (Eigen::Index m_i = 0; m_i < runtime_.dipole_commands.size();

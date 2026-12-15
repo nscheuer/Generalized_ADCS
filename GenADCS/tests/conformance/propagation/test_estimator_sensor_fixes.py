@@ -119,7 +119,15 @@ WHEEL_LIMIT = 2e-4
 Z_INERTIA = 0.00667
 
 
-def _wheel_estimator_run(backend: str, estimator: Any) -> dict:
+def _wheel_estimator_run(
+    backend: str,
+    estimator: Any,
+    *,
+    every: int = 1,
+    solver: Solver | CoupledSolver | None = None,
+    initial_h: float = 0.0,
+    start_at: float = 0.0,
+) -> dict:
     """The slew of the wheel-saturation conformance test with a predict-only filter."""
     inertia = np.diag((0.0333, 0.0333, Z_INERTIA))
     wheel = ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 5e-6, 3e-5, WHEEL_LIMIT)
@@ -129,38 +137,58 @@ def _wheel_estimator_run(backend: str, estimator: Any) -> dict:
         allocator=L2Allocator(),
     )
     target = (np.cos(np.pi / 4), 0.0, 0.0, np.sin(np.pi / 4))
+    goal = QuaternionGoal(target)
+    modes = [ADCSMode("slew", goal=goal, controller=controller)]
+    timeline = []
+    if start_at:
+        modes.append(
+            ADCSMode(
+                "estimate",
+                goal=goal,
+                controller=controller,
+                estimator=estimator,
+                reset_estimator=True,
+            )
+        )
+        timeline.append((start_at, "estimate"))
+        estimator = None
     adcs = ADCSSubsystem(
         reaction_wheels=[wheel],
-        N=1,
+        N=every,
         estimator=estimator,
         state_machine=ADCSStateMachine(
             initial="slew",
-            modes=[ADCSMode("slew", goal=QuaternionGoal(target), controller=controller)],
+            modes=modes,
+            timeline=timeline,
         ),
     )
     satellite = Satellite(SatelliteGeometry(4.0, inertia), adcs=adcs)
     state = State(
         AttitudeState(IDENTITY, ZERO),
         _orbit(),
-        WheelMomentumState(wheel_momentum=[0.0]),
+        WheelMomentumState(wheel_momentum=[initial_h]),
     )
+    if solver is None:
+        solver = CoupledSolver(CoupledRK4Propagator(0.1), tf=60.0, progress=False)
     result = simulate(
         satellite,
         Environment(),
         DynamicsConfig(forces=[], torques=[]),
         state,
-        CoupledSolver(CoupledRK4Propagator(0.1), tf=60.0, progress=False),
+        solver,
         backend=backend,
         resultsformat=ResultsFormat(
-            N=1, commanded_wheel_torque=True, estimated_rate=True, estimated_attitude=True
+            N=1,
+            commanded_wheel_torque=True,
+            estimated_rate=True,
+            estimated_attitude=True,
         ),
     )
     return dict(next(iter(result.satellites.values())).fields)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_augmented_filter_drops_the_command_of_a_held_wheel(backend: str) -> None:
-    estimator = AugmentedAttitudeMEKF(
+def _wheel_estimator() -> AugmentedAttitudeMEKF:
+    return AugmentedAttitudeMEKF(
         IDENTITY,
         ZERO,
         np.eye(9) * 1e-6,
@@ -169,6 +197,11 @@ def test_augmented_filter_drops_the_command_of_a_held_wheel(backend: str) -> Non
         external_torque_psd=1e-30,
         inertia=np.diag((0.0333, 0.0333, Z_INERTIA)),
     )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_augmented_filter_drops_the_command_of_a_held_wheel(backend: str) -> None:
+    estimator = _wheel_estimator()
     fields = _wheel_estimator_run(backend, estimator)
     momentum = np.asarray(fields["satellite_wheel_momenta"])[:, 0]
     command = np.asarray(fields["commanded_wheel_torque"])[:, 0]
@@ -183,6 +216,62 @@ def test_augmented_filter_drops_the_command_of_a_held_wheel(backend: str) -> Non
     # (the command acts on J_zz for the rest of the run); without it, it holds it.
     assert np.abs(est_rate_z).max() <= cap * 1.05
     np.testing.assert_allclose(est_rate_z[-1], true_rate_z[-1], rtol=0, atol=0.05 * cap)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", ["rk4", "split", "dop853"])
+@pytest.mark.parametrize("initial_h", [0.0, 0.25 * WHEEL_LIMIT])
+def test_augmented_filter_keeps_impulse_before_wheel_saturates(
+    backend: str, kind: str, initial_h: float
+) -> None:
+    """The wheel fills between t=0 and the first sample at 10 s."""
+    from GenADCS.tests.conformance.propagation.test_analytical_simulations import (
+        _solver,
+    )
+
+    estimator = _wheel_estimator()
+    fields = _wheel_estimator_run(
+        backend,
+        estimator,
+        every=100,
+        solver=_solver(kind, 0.1, 20.0),
+        initial_h=initial_h,
+    )
+    # No external torque. J_zz*w_z + h stays equal to the initial wheel
+    # momentum. The second interval starts full and adds no further impulse.
+    samples = [0, 100, 200]
+    np.testing.assert_allclose(
+        fields["satellite_wheel_momenta"][samples, 0],
+        [initial_h, WHEEL_LIMIT, WHEEL_LIMIT],
+        rtol=0,
+        atol=1e-12,
+    )
+    cap = (initial_h - WHEEL_LIMIT) / Z_INERTIA
+    for name in ("satellite_rate", "estimated_rate"):
+        np.testing.assert_allclose(
+            fields[name][samples, 2], [0.0, cap, cap], rtol=0, atol=1e-9
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_enabling_filter_does_not_replay_wheel_impulse(backend: str) -> None:
+    """A reset at 20 s sees only the held wheel over the preceding 10 s."""
+    fields = _wheel_estimator_run(
+        backend,
+        _wheel_estimator(),
+        every=100,
+        solver=CoupledSolver(CoupledRK4Propagator(0.1), tf=20.0, progress=False),
+        initial_h=0.25 * WHEEL_LIMIT,
+        start_at=20.0,
+    )
+    np.testing.assert_allclose(
+        fields["satellite_wheel_momenta"][[100, 200], 0],
+        WHEEL_LIMIT,
+        rtol=0,
+        atol=1e-12,
+    )
+    assert np.isnan(fields["estimated_rate"][100, 2])
+    np.testing.assert_allclose(fields["estimated_rate"][200], ZERO, rtol=0, atol=1e-10)
 
 
 # --- NEES of the augmented filters -------------------------------------------

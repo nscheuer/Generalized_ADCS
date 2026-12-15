@@ -470,7 +470,7 @@ class CoupledRK4Propagator:
             est_table,
             runtime,
         ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
-        live = est_table.allocate_live()
+        live = est_table.allocate_live(runtime.wheel_commands.size)
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),
             getattr(satellite.adcs, "use_estimated_orbit", True),

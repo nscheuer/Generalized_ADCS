@@ -78,6 +78,7 @@ private:
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;
   double previous_time_ = 0.0;
+  Eigen::VectorXd previous_wheel_momenta_;
   std::vector<omni::hardware::estimator::Sensor> devices_;
   struct Reading {
     std::string field;

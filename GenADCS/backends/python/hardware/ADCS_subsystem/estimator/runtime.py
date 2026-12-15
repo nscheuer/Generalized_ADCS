@@ -121,6 +121,7 @@ class EstimatorLive(NamedTuple):
     aug: np.ndarray  # augmented state, first aug_len entries
     psd: np.ndarray  # 3x3 angular acceleration PSD
     mem: np.ndarray  # REQUEST memory [m, n, B, F, U, G, N, X]
+    previous_wheel_momenta: np.ndarray  # shared across estimator switches
 
 
 def _entry_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
@@ -303,7 +304,7 @@ class EstimatorTable:
             nom_inertias=nom_inertias,
         )
 
-    def allocate_live(self) -> EstimatorLive:
+    def allocate_live(self, wheel_count: int = 0) -> EstimatorLive:
         """Live state buffers for the largest row (loaded by the first switch)."""
         p_max = self.max_covariance_size
         return EstimatorLive(
@@ -313,6 +314,9 @@ class EstimatorTable:
             aug=np.zeros(self.max_augmented_size),
             psd=np.zeros((3, 3)),
             mem=np.zeros(REQUEST_MEMORY_SIZE),
+            previous_wheel_momenta=np.zeros(
+                wheel_count if self.augmented_meta() is not None else 0
+            ),
         )
 
     def record_layout(self) -> tuple[int, int]:

@@ -104,19 +104,23 @@ def _estimator_actuator_state(
     q_est: np.ndarray,
     p: _Runtime,
     references,
+    previous_wheel_momenta: np.ndarray,
+    dt: float,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Use the interval-average wheel torque in the full-inertia rate equation.
+
+    The body receives the opposite change in wheel momentum, including the
+    part before a wheel fills. A wheel held for the whole interval contributes
+    zero. The initial sample only seeds the next interval.
+    """
     applied_torque = np.zeros(3)
     wheel_momentum = np.zeros(3)
     for w_i in range(p.wheel_commands.size):
         momentum = y[13 + w_i]
-        limit = p.wheel_max_momentum[w_i]
-        # A wheel held at its momentum limit, with its command pushing it
-        # further out, delivers no torque to the body (the plant holds it).
-        held = (momentum >= limit and p.wheel_commands[w_i] < 0.0) or (
-            momentum <= -limit and p.wheel_commands[w_i] > 0.0
-        )
-        if not held:
-            applied_torque += p.wheel_axes[w_i] * p.wheel_commands[w_i]
+        if dt > 0.0:
+            torque = (previous_wheel_momenta[w_i] - momentum) / dt
+            applied_torque += p.wheel_axes[w_i] * torque
+        previous_wheel_momenta[w_i] = momentum
         wheel_momentum += p.wheel_axes[w_i] * momentum
     if p.dipole_commands.size > 0 and references is not None:
         mag_i = references[0]
@@ -180,15 +184,21 @@ def estimator_tick(
     the orbit estimate and stay untouched.
     """
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
+    augmented = kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF)
+    if not augmented and live.previous_wheel_momenta.size:
+        # A later switch to an augmented filter predicts over just one tick.
+        live.previous_wheel_momenta[:] = y[13 : 13 + p.wheel_commands.size]
     if kind == EST_NONE:
         return kind
     covariance = live_covariance(est_rt, live, est_idx)
-    if kind == EST_AUGMENTED_MEKF or kind == EST_AUGMENTED_UKF or kind == EST_AUGMENTED_SRUKF:
+    if augmented:
         aug_state = live_augmented(est_rt, live, est_idx)
         aug_len = est_rt.aug_lens[est_idx]
         aug_meta = est_rt.aug_metas[est_idx]
         refs = _estimator_references(orbit_pos, jd, p, sensor_config, aug_meta)
-        applied_t, wheel_h = _estimator_actuator_state(y, live.q, p, refs)
+        applied_t, wheel_h = _estimator_actuator_state(
+            y, live.q, p, refs, live.previous_wheel_momenta, dt
+        )
         update_augmented_estimator(
             live.q,
             live.w,
