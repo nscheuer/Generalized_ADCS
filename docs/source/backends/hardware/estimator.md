@@ -23,7 +23,12 @@ For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **n
 
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
-The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model.
+The augmented filters switch to RK4 integration of Euler's equations (with the known inertia, applied actuator torque and wheel momentum) when an inertia, residual-dipole or external-torque block is enabled, and otherwise use the constant-rate model. During each augmented dynamics prediction, the filter uses the current
+sample's inertial magnetic field and stored wheel momentum at all four
+RK4 stages. The predicted attitude still rotates the field into the body
+frame at each stage. If the field changes quickly or a wheel saturates
+between updates, compare the predicted attitude and rate at a shorter
+estimator interval.
 
 For the assumed wheel axis $\mathbf{a}_i$ and the simulated momentum $h_i$ relative to the body, the augmented filters use the full inertia with average reaction torque
 $-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.

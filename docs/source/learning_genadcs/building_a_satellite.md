@@ -58,9 +58,12 @@ estimated final rate: 0.0085 rad/s
 - **Quaternions are scalar-first**, `(w, x, y, z)`, in the Hamilton convention.
   The attitude quaternion `q` maps inertial (GCRF) components to body
   components ($q_{B \leftarrow I}$).
-- **Units are SI**: meters, kilograms, seconds, radians, tesla, A·m². The
-  exception is `CoordinateGoal`, which takes latitude and longitude in degrees
-  and altitude in kilometers.
+- **Units.** Use meters, kilograms, seconds and radians for spacecraft
+  dynamics, tesla for magnetic field and A·m² for magnetic dipole.
+  The geodetic helpers `ecef_to_geodetic` and
+  `gcrf_position_to_geodetic` take positions in meters and return latitude
+  and longitude in degrees and height in kilometers. Use those same output
+  units for `CoordinateGoal` and `CoordinateFMCGoal`.
 - **`ADCSSubsystem.N`** sets how often the ADCS runs: sensors, estimator and
   controller run every `N` integrator steps. See {doc}`simulation_loop`.
 - **Sensor arguments** are, in order: position, orientation (quaternion),

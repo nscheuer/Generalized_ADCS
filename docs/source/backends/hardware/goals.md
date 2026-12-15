@@ -54,6 +54,10 @@ named boresight.
 
 At level $n$ (`fmc_level`, at least 1), `CoordinateFMCGoal` advances an imaging footprint along the ground track using a clock slowed by a factor of $n$. This reduces image smear during exposure.
 
+On all three backends, `CoordinateGoal` and `CoordinateFMCGoal` take WGS84
+geodetic latitude and longitude in degrees and height above the ellipsoid
+in kilometers. In the example below, `alt=0.4` means 400 meters.
+
 The sub-satellite point $P(t)$ is where geocentric nadir intersects WGS84. In Earth-fixed coordinates, let $T$ be the target at zero altitude. The centre of this pass minimizes the straight-line distance between those two surface points.
 
 $$t_c = \arg\min_t \|P(t)-T\|^2, \qquad \tau = t_c + \frac{t-t_c}{n}.$$

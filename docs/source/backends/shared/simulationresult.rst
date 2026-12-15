@@ -209,7 +209,14 @@ Modes and commands
      - Meaning and units
    * - ``obc_mode``, ``adcs_mode``, ``adcs_goal``
      - Active on-board computer mode, ADCS mode and goal indices.
-       Each is a single numeric column.
+       Each is a single numeric column. To read ``obc_mode``, number the
+       leaf modes from zero in declaration order. A parent contributes
+       its submodes in order and has no index of its own. For example,
+       ``safe`` followed by ``science`` with submodes ``point`` and ``image``
+       gives 0 for ``safe``, 1 for ``science.point`` and 2 for ``science.image``.
+       ADCS mode indices follow the ADCS mode list. Goal index 0 means
+       ``NoGoal``. Keep the configuration with the traces to interpret
+       the other indices.
    * - ``goal_attitude``, ``goal_rate``
      - Requested inertial-to-body quaternion and target body rate (rad/s).
    * - ``feedforward_attitude``, ``feedforward_rate``, ``feedforward_torque``
