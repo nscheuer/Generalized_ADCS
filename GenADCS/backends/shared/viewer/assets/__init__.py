@@ -1,6 +1,8 @@
 """Visualization asset pipeline: raw public datasets -> viewer-ready cube maps and tables.
 
-Run ``python -m GenADCS.backends.shared.viewer.assets --help``. Needs Pillow (``pip install "generalized-adcs[viz-assets]"``).
+From the repository root, install Pillow with
+``python -m pip install ".[viewer]"``. For usage, run
+``python -m GenADCS.backends.shared.viewer.assets --help``.
 """
 
 from .fetch import cache_dir, fetch, load_sources

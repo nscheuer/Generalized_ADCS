@@ -153,6 +153,33 @@ def test_restored_channels_are_declared_with_their_schema(log):
     assert "recomputed from the recorded commands" in log.channels["tau_act_body"].provenance
 
 
+def test_export_prefers_recorded_sunlit_fraction(tmp_path):
+    fractions = np.array([[1.0], [0.0], [0.5], [0.125]])
+    log = _vizlog(tmp_path, eclipse_state=fractions)
+    np.testing.assert_array_equal(log.read("sat_000", "shadow_factor"), fractions)
+    assert log.manifest["recorded_shadow_runs"] == ["sat_000"]
+    assert "R_e_sim_km" not in log.manifest["earth"]
+
+
+def test_export_keeps_shadow_fallback_per_satellite(tmp_path):
+    config = from_satellite(_satellite(), "Python")
+    fractions = np.array([[1.0], [0.0], [0.5], [0.125]])
+    sat = SatelliteResult(TIMES, _fields(eclipse_state=fractions), config)
+    other = SatelliteResult(TIMES, _fields(), config)
+    sim = SimulationResult(EPOCH_UTC_JD, 1, "Python", {"sat_000": sat, "sat_001": other})
+    log = VizLog.open(results_to_vizlog(sim, tmp_path / "log", ephem=DE421()), mmap=False)
+    np.testing.assert_array_equal(log.read("sat_000", "shadow_factor"), fractions)
+    assert log.manifest["recorded_shadow_runs"] == ["sat_000"]
+    assert log.manifest["earth"]["fallback_occulter_radius_km"] == 6378.137
+    assert np.isfinite(log.read("sat_001", "shadow_factor")).all()
+
+
+@pytest.mark.parametrize("bad", [np.nan, -0.1, 1.1])
+def test_export_rejects_invalid_sunlit_fraction(tmp_path, bad):
+    with pytest.raises(ValueError, match="eclipse_state"):
+        _vizlog(tmp_path, eclipse_state=np.full((4, 1), bad))
+
+
 def test_pointing_error_is_the_angle_between_attitude_and_goal(log):
     error = log.read("sat_000", "pointing_err")[:, 0]
     np.testing.assert_allclose(error[:3], np.deg2rad(ERROR_DEG), atol=1e-12)

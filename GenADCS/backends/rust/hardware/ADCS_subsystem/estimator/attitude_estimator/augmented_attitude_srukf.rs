@@ -1,9 +1,9 @@
 //! Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
-use super::innovation::sqrt_factor_singular;
+use super::innovation::{innovation_solve, sqrt_factor_singular};
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, rotation_to_q, skew, sym_dyn,
+    identity_dyn, matmul_nt_dyn, mul, normalize, rotation_to_q, so3_left_jacobian, sym_dyn,
     AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
@@ -179,19 +179,26 @@ pub(crate) fn cholupdate_dyn(
     vec: &[f64],
     n: usize,
     sign: f64,
+    innovation: bool,
 ) -> Result<Vec<f64>, &'static str> {
+    let fallback = || {
+        let raw = rank1_fallback_dyn(s_mat, vec, n, sign);
+        // Test the raw innovation before the state covariance repair adds jitter.
+        if innovation {
+            innovation_solve(&raw, n, &mut [], 0).ok_or("innovation covariance is singular")?;
+        }
+        cholesky_psd_dyn(&raw, n)
+    };
     let mut out = s_mat.to_vec();
     let mut x = vec.to_vec();
     for k in 0..n {
         let diag = out[k * n + k];
         if diag.abs() < 1.0e-15 {
-            let p_fallback = rank1_fallback_dyn(s_mat, vec, n, sign);
-            return cholesky_psd_dyn(&p_fallback, n);
+            return fallback();
         }
         let r2 = diag * diag + sign * x[k] * x[k];
         if r2 <= 1.0e-30 {
-            let p_fallback = rank1_fallback_dyn(s_mat, vec, n, sign);
-            return cholesky_psd_dyn(&p_fallback, n);
+            return fallback();
         }
         let r = r2.sqrt();
         let c = r / diag;
@@ -228,6 +235,7 @@ fn predict_sqrt_augmented(
         return Err("dt must be nonnegative");
     }
     if dt == 0.0 {
+        validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), s_mat.to_vec()));
     }
     let pts = sigma_points_from_factor_augmented(
@@ -269,7 +277,7 @@ fn predict_sqrt_augmented(
     let sign0 = if pts.w_c[0] >= 0.0 { 1.0 } else { -1.0 };
     let scale0 = pts.w_c[0].abs().sqrt();
     let v0: Vec<f64> = (0..n_total).map(|j| scale0 * deviations[j]).collect();
-    let s_pred = cholupdate_dyn(&s_pred, &v0, n_total, sign0)?;
+    let s_pred = cholupdate_dyn(&s_pred, &v0, n_total, sign0, false)?;
     Ok((q_mean, w_mean, aug_mean, s_pred))
 }
 
@@ -348,7 +356,7 @@ fn correct_srukf_augmented(
     let sign0 = if w_c[0] >= 0.0 { 1.0 } else { -1.0 };
     let scale0 = w_c[0].abs().sqrt();
     let v0: Vec<f64> = (0..m).map(|a| scale0 * dz_pts[a]).collect();
-    let s_z = cholupdate_dyn(&s_z, &v0, m, sign0)?;
+    let s_z = cholupdate_dyn(&s_z, &v0, m, sign0, true)?;
 
     if sqrt_factor_singular(&s_z, m) {
         return Err("innovation covariance is singular");
@@ -414,14 +422,14 @@ fn correct_srukf_augmented(
             }
             u_col[a] = sum;
         }
-        s_raw = cholupdate_dyn(&s_raw, &u_col, n_total, -1.0)?;
+        s_raw = cholupdate_dyn(&s_raw, &u_col, n_total, -1.0, false)?;
     }
 
     let mut reset = identity_dyn(n_total);
-    let sk = skew([delta[0], delta[1], delta[2]]);
+    let jl = so3_left_jacobian([delta[0], delta[1], delta[2]]);
     for i in 0..3 {
         for j in 0..3 {
-            reset[i * n_total + j] += 0.5 * sk[i][j];
+            reset[i * n_total + j] = jl[i][j];
         }
     }
     let mut a_post = vec![0.0; n_total * n_total];
@@ -496,6 +504,9 @@ pub fn step_augmented_srukf(
             continue;
         }
         let observed = &readings[off..off + obs_width];
+        if kind == 2 && observed == [0.0; 4] {
+            continue;
+        }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
@@ -528,7 +539,7 @@ pub fn step_augmented_srukf(
             }
         }
 
-        let Some((dz_pts, residual)) = compute_measurement_sigma_points(
+        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -537,8 +548,20 @@ pub fn step_augmented_srukf(
             sensor_config,
             sensor_bias_map,
         ) else {
+            eprintln!(
+                "WARNING: augmented SRUKF sensor {i} update skipped (predicted measurement is not finite)"
+            );
             continue;
         };
+
+        if extra[0] > 0.0 || extra[1] > 0.0 {
+            let noise = super::attitude_sequential_srukf::noise_sqrt_plus(
+                [[s_r[0], s_r[1]], [s_r[2], s_r[3]]],
+                [[extra[0], 0.0], [0.0, extra[1]]],
+            );
+            s_r[..2].copy_from_slice(&noise[0]);
+            s_r[2..].copy_from_slice(&noise[1]);
+        }
 
         if let Ok((qn, wn, an, sn)) = correct_srukf_augmented(
             q,

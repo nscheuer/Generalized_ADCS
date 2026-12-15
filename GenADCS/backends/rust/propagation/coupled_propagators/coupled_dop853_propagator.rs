@@ -1,4 +1,4 @@
-/// Perform one DOP853 trial step, returning `(next_state, error_estimate, dt)`.
+/// Perform one DOP853 trial step, returning `(candidate, endpoint derivative, error norm)`.
 pub fn dop853_vec(
     y: &[f64],
     f: &[f64],

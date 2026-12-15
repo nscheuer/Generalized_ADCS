@@ -29,7 +29,8 @@ public:
       std::optional<Eigen::Vector3d> initial_external_torque = std::nullopt,
       Eigen::Vector3d external_torque_psd = Eigen::Vector3d::Zero(),
       std::optional<Eigen::Matrix3d> inertia = std::nullopt,
-      double alpha = 1.0, double beta = 2.0, double kappa = 0.0,
+      double alpha = 1.0, double beta = 2.0,
+      std::optional<double> kappa = std::nullopt,
       std::set<std::string> record = {});
 
   AugmentedConfig build_augmented_config(
@@ -44,7 +45,8 @@ public:
       const Eigen::Matrix3d &nominal_inertia,
       const Eigen::Vector3d &applied_torque,
       const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-      double dt, double alpha = 1.0, double beta = 2.0, double kappa = 0.0);
+      double dt, double alpha = 1.0, double beta = 2.0,
+      std::optional<double> kappa = std::nullopt);
 
   static AugmentedState step_augmented_ukf(
       const Eigen::Vector4d &q, const Eigen::Vector3d &w,
@@ -57,7 +59,8 @@ public:
       const Eigen::Vector3d &wheel_momentum, double dt,
       const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
       const Eigen::Vector3d *mag_field_i_override = nullptr,
-      double alpha = 1.0, double beta = 2.0, double kappa = 0.0);
+      double alpha = 1.0, double beta = 2.0,
+      std::optional<double> kappa = std::nullopt);
 
   static std::map<std::string, Eigen::MatrixXd>
   allocate_samples(Eigen::Index rows, const std::set<std::string> &fields,
@@ -70,7 +73,8 @@ public:
       double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
       const std::vector<Sensor> &sensors,
       std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row,
-      double alpha = 1.0, double beta = 2.0, double kappa = 0.0);
+      double alpha = 1.0, double beta = 2.0,
+      std::optional<double> kappa = std::nullopt);
 
   static std::map<std::string, Eigen::MatrixXd> sample_augmented_ukf(
       const AugmentedAttitudeUKF &estimator, const Eigen::VectorXd &times,

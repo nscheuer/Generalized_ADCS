@@ -46,7 +46,7 @@ def main() -> None:
     percent = float(ET.parse(report).getroot().get("line-rate", 0.0)) * 100
     colour = next(c for threshold, c in COLOURS if percent >= threshold)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(badge("coverage", f"{percent:.0f}%", colour))
+    out.write_text(badge("coverage (excl. JIT)", f"{percent:.0f}%", colour))
     print(f"coverage {percent:.1f}% -> {out}")
 
 

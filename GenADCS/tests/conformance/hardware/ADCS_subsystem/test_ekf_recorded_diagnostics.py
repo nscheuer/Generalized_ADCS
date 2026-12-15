@@ -69,7 +69,10 @@ def _run(backend: str, name: str, covariance: bool) -> dict[str, np.ndarray]:
     prior[4:, 4:] = PRIOR_RATE_COVARIANCE
     gyro = Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 10.0, GYRO_COVARIANCE, np.zeros(3))
     satellite = Satellite(
-        SatelliteGeometry(4.0, np.diag([0.03, 0.04, 0.05]), []),
+        # Spherical inertia: the filter now propagates the rate with Euler's
+        # equations, and only a spherical body keeps it constant between ticks
+        # (zero gyroscopic term and zero rate Jacobian), as the closed form needs.
+        SatelliteGeometry(4.0, 0.04 * np.eye(3), []),
         ADCSSubsystem(
             sensors=[gyro],
             estimator=AttitudeEKF(IDENTITY, PRIOR_RATE, prior, ACCELERATION_PSD),

@@ -79,6 +79,10 @@ func poll_messages() -> Array:
 		var got: Array = tcp.get_data(n)
 		if got[0] == OK:
 			_buf.append_array(got[1])
+	return _parse_buffer()
+
+
+func _parse_buffer() -> Array:
 	var out: Array = _pending
 	_pending = []
 	var off := 0

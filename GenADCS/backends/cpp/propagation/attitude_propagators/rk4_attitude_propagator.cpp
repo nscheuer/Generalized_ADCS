@@ -71,6 +71,11 @@ Vector rk4_attitude_step_on_orbit(const Vector &input, double jd, double dt,
   const Vector k4 =
       attitude_derivative(stage, jd + dt / seconds_per_day, runtime);
   Vector result = state + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+  if (!result.allFinite()) {
+    throw std::invalid_argument(
+        "non-finite state: the integration diverged (a state component is "
+        "NaN or infinite)");
+  }
   return normalized(std::move(result), runtime);
 }
 
