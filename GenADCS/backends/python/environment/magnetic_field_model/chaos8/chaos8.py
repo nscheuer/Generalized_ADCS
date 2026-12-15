@@ -6,6 +6,7 @@ import numpy as np
 from numba import njit
 
 from ..magnetic_field_model import (
+    _check_field_inputs,
     MagneticFieldModel,
     _field_kernel,
     read_shc,
@@ -75,8 +76,10 @@ class CHAOS8(MagneticFieldModel):
     def field_inertial_tesla(
         self, position_inertial_m: np.ndarray, epoch_jd: float
     ) -> np.ndarray:
+        position = np.asarray(position_inertial_m, dtype=np.float64)
+        _check_field_inputs(position, float(epoch_jd))
         return chaos8_field_inertial_tesla(
-            np.asarray(position_inertial_m, dtype=np.float64),
+            position,
             float(epoch_jd),
             self._times,
             self._g,

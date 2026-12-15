@@ -36,31 +36,54 @@ fn gcrf_to_lvlh_matrix(py: Python<'_>, p: &PyAny, v: &PyAny) -> PyResult<PyObjec
         .map_err(PyValueError::new_err)?;
     Ok(pymat(py, &result))
 }
+fn finite_argument(value: f64, name: &str) -> PyResult<()> {
+    if !value.is_finite() {
+        return Err(PyValueError::new_err(format!("{name} must be finite")));
+    }
+    Ok(())
+}
+
 #[pyfunction]
 #[pyo3(signature=(jd_ut1,jd_tt,xp=0.0,yp=0.0))]
 fn gcrf_to_ecef_matrix(py: Python<'_>, jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> PyResult<PyObject> {
+    finite_argument(jd_ut1, "jd_ut1")?;
+    finite_argument(jd_tt, "jd_tt")?;
+    finite_argument(xp, "xp")?;
+    finite_argument(yp, "yp")?;
     Ok(pymat(py, &gcrf_to_ecef_matrix_native(jd_ut1, jd_tt, xp, yp)))
 }
 #[pyfunction]
 #[pyo3(signature=(jd_ut1,jd_tt,xp=0.0,yp=0.0))]
 fn ecef_to_gcrf_matrix(py: Python<'_>, jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> PyResult<PyObject> {
+    finite_argument(jd_ut1, "jd_ut1")?;
+    finite_argument(jd_tt, "jd_tt")?;
+    finite_argument(xp, "xp")?;
+    finite_argument(yp, "yp")?;
     Ok(pymat(py, &ecef_to_gcrf_matrix_native(jd_ut1, jd_tt, xp, yp)))
 }
 #[pyfunction]
 fn gcrf_to_teme_matrix(py: Python<'_>, jd_tt: f64) -> PyResult<PyObject> {
+    finite_argument(jd_tt, "jd_tt")?;
     Ok(pymat(py, &gcrf_to_teme_matrix_native(jd_tt)))
 }
 #[pyfunction]
 fn teme_to_gcrf_matrix(py: Python<'_>, jd_tt: f64) -> PyResult<PyObject> {
+    finite_argument(jd_tt, "jd_tt")?;
     Ok(pymat(py, &teme_to_gcrf_matrix_native(jd_tt)))
 }
 #[pyfunction]
 #[pyo3(signature=(jd_ut1,xp=0.0,yp=0.0))]
 fn teme_to_ecef_matrix(py: Python<'_>, jd_ut1: f64, xp: f64, yp: f64) -> PyResult<PyObject> {
+    finite_argument(jd_ut1, "jd_ut1")?;
+    finite_argument(xp, "xp")?;
+    finite_argument(yp, "yp")?;
     Ok(pymat(py, &teme_to_ecef_matrix_native(jd_ut1, xp, yp)))
 }
 #[pyfunction]
 #[pyo3(signature=(jd_ut1,xp=0.0,yp=0.0))]
 fn ecef_to_teme_matrix(py: Python<'_>, jd_ut1: f64, xp: f64, yp: f64) -> PyResult<PyObject> {
+    finite_argument(jd_ut1, "jd_ut1")?;
+    finite_argument(xp, "xp")?;
+    finite_argument(yp, "yp")?;
     Ok(pymat(py, &ecef_to_teme_matrix_native(jd_ut1, xp, yp)))
 }
