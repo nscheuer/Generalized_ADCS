@@ -295,6 +295,10 @@ impl PyAugmentedAttitudeUKF {
         }
     }
     #[getter]
+    fn sensor_bias_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+        super::augmented_attitude_mekf_py::psd_spec_to_py(py, &self.inner.base.sensor_bias_psd)
+    }
+    #[getter]
     fn initial_sensor_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         match &self.inner.base.initial_sensor_bias {
             Some(v) => out(py, v.clone()),

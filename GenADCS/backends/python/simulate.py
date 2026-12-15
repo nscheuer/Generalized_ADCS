@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
@@ -114,6 +115,7 @@ def recorded_rows(times_s: np.ndarray, dt: float, every: int) -> np.ndarray:
     return np.flatnonzero(whole & (steps % every == 0))
 
 
+@records_configuration()
 def simulate(
     satellite: Satellite,
     environment: Environment,

@@ -1,6 +1,7 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from ._simulate import simulate as _rust_simulate
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SatelliteResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import check_requested_fields
@@ -11,6 +12,7 @@ from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_spac
 __all__ = ["MonteCarloResult", "ResultsFormat", "SatelliteResult", "SimulationResult", "simulate"]
 
 
+@records_configuration()
 def simulate(satellite, environment, dynamics, state, solver, backend="Rust", resultsformat=None, seed=0):
     """Validate configuration and run the Rust simulation entrypoint."""
     backend = normalize_backend(backend)
