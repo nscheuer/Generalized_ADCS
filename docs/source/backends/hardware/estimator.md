@@ -1,5 +1,9 @@
 # Attitude Estimator
 
+To supply your own update function, see the [custom estimator guide](custom_estimator.md).
+Use `CustomEstimator.from_python` for ordinary Python or `CustomEstimator` for
+a Numba-compatible update. The filters below are the built-in implementations.
+
 Attitude estimators fuse gyroscope, magnetometer, Sun sensor, star tracker, and Earth sensor measurements to estimate the attitude quaternion $\hat{\mathbf{q}}$ (scalar first, Hamilton product, mapping inertial vectors into the body frame) and the body rate $\hat{\boldsymbol{\omega}}$. The kinematics are
 
 $$\dot{\mathbf{q}} = -\frac{1}{2} \begin{bmatrix} 0 \\ \boldsymbol{\omega} \end{bmatrix} \otimes \mathbf{q}.$$
@@ -551,7 +555,7 @@ covariance over all blocks, including cross terms.
 | `rate` | 3 | Body rate [rad/s] |
 | `sensor_bias:<i>` | sensor bias width | Bias of sensor `i`, its position in `ADCSSubsystem.sensors` |
 | `inertia` | 6 | $[J_{xx}, J_{yy}, J_{zz}, J_{xy}, J_{xz}, J_{yz}]$ [kg m²] |
-| `residual_dipole` | 3 | Body residual dipole [A m²] |
+| `residual_dipole` | 3 | Body residual dipole [A m²]. Set `Environment.magnetic_field` when estimating this block, even without a magnetometer or magnetorquer. |
 | `external_torque` | 3 | Body external torque [N m] |
 
 The attitude error $\delta\boldsymbol{\theta}$ is the left (body-frame)

@@ -253,12 +253,12 @@ def _environment_conditions(
         relative_velocity = velocity - co_rotating_atmosphere_velocity(
             position, epoch_jd
         )
-    if need_illumination or need_moon:
+    if p.srp_force or p.srp_torque or p.third_body:
         tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
         sun = 1000.0 * ephemeris_position(
             BODY_SUN, tdb_jd, p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
         )
-        if need_moon:
+        if p.third_body:
             moon = 1000.0 * ephemeris_position(
                 BODY_MOON,
                 tdb_jd,
@@ -266,9 +266,9 @@ def _environment_conditions(
                 p.ephemeris_times,
                 p.ephemeris_data,
             )
-        if need_illumination:
+        if p.srp_force or p.srp_torque:
             illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
-    if need_field:
+    if p.residual_dipole or p.dipole_commands.size > 0:
         if p.magnetic_kind == 1:
             field = igrf14_field_inertial_tesla(
                 position, epoch_jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
@@ -603,6 +603,29 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         raise ValueError("dynamics.forces may contain at most one drag force model")
     if sum(isinstance(m, drag_torque_types) for m in torque_models) > 1:
         raise ValueError("dynamics.torques may contain at most one drag torque model")
+    # The kernels apply one instance of each model type, so a second one
+    # would be dropped. Constant torques and body-fixed forces are summed.
+    for label, models, single_types in (
+        (
+            "forces",
+            force_models,
+            (ZonalForceModel, LunisolarForceModel, ProjectedAreaSRPForceModel),
+        ),
+        (
+            "torques",
+            torque_models,
+            (
+                StaticGravityGradientModel,
+                StaticResidualDipoleModel,
+                ProjectedAreaSRPTorqueModel,
+            ),
+        ),
+    ):
+        for single_type in single_types:
+            if sum(isinstance(m, single_type) for m in models) > 1:
+                raise ValueError(
+                    f"dynamics.{label} may contain at most one {single_type.__name__}"
+                )
     drag_force_model = next(
         (m for m in force_models if isinstance(m, drag_force_types)), None
     )
@@ -737,8 +760,13 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         ConstantTorqueModel,
         BodyFixedForceModel,
     )
-    if any(not isinstance(model, supported) for model in all_models):
-        raise TypeError("dynamics lists contain an unsupported force or torque model")
+    # Exact types only: the compiled kernels evaluate the built-in physics,
+    # so a subclass with its own evaluate() would be ignored without a word.
+    if any(type(model) not in supported for model in all_models):
+        raise TypeError(
+            "dynamics lists contain an unsupported force or torque model "
+            "(subclasses of the built-in models are not supported)"
+        )
     if any(
         isinstance(
             model,
@@ -875,9 +903,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     ephemeris_data = (
         _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
     )
-    from GenADCS.backends.shared.space_weather import space_weather_runtime
+    from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 
-    space_weather = space_weather_runtime(environment.atmosphere)
+    space_weather = space_weather_runtime(
+        atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+    )
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))

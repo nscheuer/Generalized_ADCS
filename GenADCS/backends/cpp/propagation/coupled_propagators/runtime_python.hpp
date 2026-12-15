@@ -4,6 +4,7 @@
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -12,7 +13,7 @@
 namespace omni::propagation {
 inline Runtime runtime_from_python(
     const pybind11::object &p,
-    std::shared_ptr<DefaultEphemeris> constellation_ephemeris = {}) {
+    std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
   Runtime r;
   r.mu = p.attr("mu").cast<double>();
   r.radius = p.attr("radius").cast<double>();
@@ -128,6 +129,8 @@ inline Runtime runtime_from_python(
   if (pybind11::hasattr(p, "disturbance_seed")) {
     r.disturbance_seed = p.attr("disturbance_seed").cast<std::uint64_t>();
   }
+  if (pybind11::hasattr(p, "ephemeris_path"))
+    r.ephemeris_path = p.attr("ephemeris_path").cast<std::filesystem::path>();
   r.constellation_ephemeris = std::move(constellation_ephemeris);
   r.initialize_models();
   return r;
