@@ -7,6 +7,9 @@ use super::{
     },
     Runtime,
 };
+use super::process_model::{
+    ProcessModel, Propagation, PropagationOptions, RESIDUAL_DIPOLE, SRP,
+};
 use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
@@ -65,6 +68,174 @@ fn extract_augmented_runtime_state(
         sensor_bias_map,
         nominal_inertia,
     })
+}
+
+/// Read the plain filters' propagation options from an estimator object.
+fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<PropagationOptions> {
+    let propagation: String = e.getattr("propagation")?.extract()?;
+    let inertia_value = e.getattr("inertia")?;
+    let inertia = if inertia_value.is_none() {
+        None
+    } else {
+        let rows: Vec<Vec<f64>> = py
+            .import("numpy")?
+            .call_method1("asarray", (inertia_value, "float64"))?
+            .call_method0("tolist")?
+            .extract()?;
+        if rows.len() != 3 || rows.iter().any(|r| r.len() != 3) {
+            return Err(PyValueError::new_err("inertia must be a 3x3 matrix"));
+        }
+        Some(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
+    };
+    let names: Vec<String> = e.getattr("disturbance_torques")?.extract()?;
+    let noise_value = e.getattr("control_noise")?;
+    let noise = if noise_value.is_none() {
+        None
+    } else {
+        Some(
+            py.import("numpy")?
+                .call_method1("asarray", (noise_value, "float64"))?
+                .call_method1("reshape", (-1,))?
+                .call_method0("tolist")?
+                .extract::<Vec<f64>>()?,
+        )
+    };
+    PropagationOptions::new(&propagation, inertia, names, noise).map_err(PyValueError::new_err)
+}
+
+/// Build the plain filter's process model from the runtime, the options and
+/// the actuators' noise.
+fn build_process_model(
+    r: &Runtime,
+    options: &PropagationOptions,
+    adcs: Option<&PyAny>,
+) -> PyResult<ProcessModel> {
+    let noise = match &options.control_noise {
+        Some(noise) => noise.clone(),
+        None => {
+            let mut noise = Vec::new();
+            match adcs.filter(|a| !a.is_none()) {
+                Some(adcs) => {
+                    for name in ["reaction_wheels", "magnetorquers"] {
+                        for actuator in adcs.getattr(name)?.iter()? {
+                            noise.push(actuator?.getattr("noise")?.extract::<f64>()?);
+                        }
+                    }
+                }
+                None => noise.resize(r.wheel_axes.len() + r.mtq_axes.len(), 0.0),
+            }
+            noise
+        }
+    };
+    ProcessModel::new(
+        options.flags(),
+        options.inertia.unwrap_or(r.inertia),
+        r.wheel_axes.clone(),
+        r.wheel_inertias.clone(),
+        r.mtq_axes.clone(),
+        &noise,
+        r.normals.clone(),
+        r.arms.clone(),
+        r.areas.clone(),
+        r.drag_coefficients.clone(),
+        r.optical_coefficients.clone(),
+        r.dipole,
+        r.mu,
+    )
+    .map_err(PyValueError::new_err)
+}
+
+/// The propagation options of a plain filter (EKF, MEKF and the UKF family);
+/// `None` for the augmented filters and the determinations, which keep their
+/// own model.
+fn plain_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<PropagationOptions>> {
+    Ok(match e.get_type().name()? {
+        "AttitudeMEKF" | "AttitudeEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF"
+        | "AttitudeSequentialSRUKF" => Some(extract_propagation_options(py, e)?),
+        _ => None,
+    })
+}
+
+/// The dynamics process model of one estimator object: its own propagation
+/// mode, inertia, disturbance torques and control noise. `None` predicts at
+/// constant rate.
+pub(super) fn process_model_for(
+    py: Python<'_>,
+    e: &PyAny,
+    r: &Runtime,
+    adcs: Option<&PyAny>,
+) -> PyResult<Option<ProcessModel>> {
+    match plain_options(py, e)? {
+        Some(options) if options.propagation == Propagation::Dynamics => {
+            Ok(Some(build_process_model(r, &options, adcs)?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Load what an estimator's disturbance torques need (the ephemeris for the
+/// Sun, a magnetic field for the residual dipole), or reject the estimator.
+fn load_process_environment(
+    r: &mut Runtime,
+    runtime_py: &PyAny,
+    environment: &PyAny,
+    options: &PropagationOptions,
+) -> PyResult<()> {
+    let flags = options.flags();
+    if flags & SRP != 0 && r.ephemeris.is_none() {
+        if environment.getattr("ephemeris")?.is_none() {
+            return Err(PyValueError::new_err(
+                "the srp disturbance torque requires environment.ephemeris=DE421()",
+            ));
+        }
+        let path: String = runtime_py.getattr("ephemeris_path")?.extract()?;
+        r.ephemeris = Some(
+            ephemeris_native::NativeEphemeris::from_path(std::path::Path::new(&path))
+                .map_err(PyValueError::new_err)?,
+        );
+    }
+    if flags & RESIDUAL_DIPOLE != 0 && r.magnetic.is_none() {
+        r.magnetic = Some(match runtime_py.getattr("magnetic_kind")?.extract::<i32>()? {
+            1 => magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?,
+            2 => magnetic_native::NativeMagneticField::chaos8(
+                runtime_py.getattr("magnetic_include_static")?.extract()?,
+            )
+            .map_err(PyValueError::new_err)?,
+            3 => magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "the residual_dipole disturbance torque requires a magnetic field model",
+                ))
+            }
+        });
+    }
+    Ok(())
+}
+
+/// The attitude estimator objects of a run: the subsystem's, then each ADCS
+/// mode's (an object once).
+pub(super) fn run_estimators<'py>(
+    estimator: Option<&'py PyAny>,
+    adcs: Option<&'py PyAny>,
+) -> PyResult<Vec<&'py PyAny>> {
+    let mut all: Vec<&PyAny> = Vec::new();
+    if let Some(e) = estimator.filter(|e| !e.is_none()) {
+        all.push(e);
+    }
+    if let Some(adcs) = adcs.filter(|a| !a.is_none()) {
+        if adcs.hasattr("state_machine")? {
+            let machine = adcs.getattr("state_machine")?;
+            if !machine.is_none() {
+                for mode in machine.getattr("modes")?.iter()? {
+                    let e = mode?.getattr("estimator")?;
+                    if !e.is_none() && !all.iter().any(|known| known.is(e)) {
+                        all.push(e);
+                    }
+                }
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Read one sensor's configuration for the in-loop and post-hoc samplers.
@@ -436,6 +607,7 @@ pub(super) fn build_sampler_and_runtime(
     estimator: Option<&PyAny>,
     nees: bool,
     force_ephemeris: bool,
+    adcs: Option<&PyAny>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<(SimulationSampler, Runtime)> {
     let mut counts = [0; 8];
@@ -482,7 +654,22 @@ pub(super) fn build_sampler_and_runtime(
         .as_ref()
         .and_then(|e| e.aug_meta())
         .is_some_and(|m| m.estimate_residual_dipole);
-    let mut sampler = SimulationSampler::new(specs, counts, estimate, epoch, seed, nees);
+    // Every plain filter the run may use (the subsystem's and each mode's)
+    // needs its disturbance-torque models loaded now; the subsystem
+    // estimator's own model starts the run.
+    for e in run_estimators(estimator, adcs)? {
+        if let Some(options) = plain_options(py, e)? {
+            if options.propagation == Propagation::Dynamics {
+                load_process_environment(&mut r, runtime_py, environment, &options)?;
+            }
+        }
+    }
+    let process = match estimator.filter(|e| !e.is_none()) {
+        Some(e) => process_model_for(py, e, &r, adcs)?,
+        None => None,
+    };
+    let mut sampler =
+        SimulationSampler::with_process(specs, counts, estimate, process, epoch, seed, nees);
     sampler.sampling_magnetic =
         sampling_magnetic_model(runtime_py, &r, counts[1] > 0, need_aug_mag)?;
     sampler.star_gates = star_gates;
@@ -737,187 +924,10 @@ pub fn sample_sensors(
         star_gates.push(if kind == 2 { star_gate(py, s, environment)? } else { None });
         counts[kind] += WIDTH[kind];
     }
-    enum EstimateState {
-        Mekf(super::base::AttitudeEstimator),
-        Ekf(super::attitude_ekf::AttitudeEKF),
-        Ukf(super::attitude_sequential_ukf::AttitudeSequentialUKF),
-        BatchedUkf(super::attitude_batched_ukf::AttitudeBatchedUKF),
-        Srukf(super::attitude_sequential_srukf::AttitudeSequentialSRUKF),
-        Quest(super::attitude_determination::AttitudeQUEST),
-        Triad(super::base::AttitudeEstimator),
-        AugmentedMekf(super::augmented_attitude_mekf::AugmentedRuntimeState),
-        AugmentedUkf(super::augmented_attitude_ukf::AugmentedUkfRuntimeState),
-        AugmentedSrukf(super::augmented_attitude_srukf::AugmentedSrukfRuntimeState),
-    }
+    // Keep post-hoc and in-loop sampling on the same estimator constructors.
     let mut estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
-        Some(e) => match e.get_type().name()? {
-            "AttitudeQUEST" | "AttitudeTRIAD" => {
-                let name = e.get_type().name()?;
-                if name == "AttitudeQUEST" {
-                    let weights = optional_f64_vec(py, e, "weights")?;
-                    if let Some(ref w) = weights {
-                        if w.len() != config.len() {
-                            return Err(PyValueError::new_err(format!(
-                                "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
-                                config.len(),
-                                w.len()
-                            )));
-                        }
-                    }
-                    Some(EstimateState::Quest(
-                        super::attitude_determination::AttitudeQUEST::new(weights, Vec::new())
-                            .map_err(PyValueError::new_err)?,
-                    ))
-                } else {
-                    Some(EstimateState::Triad(
-                        super::base::AttitudeEstimator::new(
-                            [1.0, 0.0, 0.0, 0.0],
-                            [0.0; 3],
-                            [[0.0; 6]; 6],
-                            [[0.0; 3]; 3],
-                            Vec::new(),
-                        )
-                        .map_err(PyValueError::new_err)?,
-                    ))
-                }
-            }
-            "AttitudeMEKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                Some(EstimateState::Mekf(
-                    super::base::AttitudeEstimator::new(
-                        array(py, e, "quaternion")?,
-                        array(py, e, "rate")?,
-                        std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
-                        std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                        Vec::new(),
-                    )
-                    .map_err(PyValueError::new_err)?,
-                ))
-            }
-            "AttitudeEKF" => {
-                let p = array::<49>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                Some(EstimateState::Ekf(
-                    super::attitude_ekf::AttitudeEKF::new(
-                        array(py, e, "quaternion")?,
-                        array(py, e, "rate")?,
-                        std::array::from_fn(|i| std::array::from_fn(|j| p[7 * i + j])),
-                        std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                        Vec::new(),
-                    )
-                    .map_err(PyValueError::new_err)?,
-                ))
-            }
-            "AttitudeSequentialUKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let base = super::base::AttitudeEstimator::new(
-                    array(py, e, "quaternion")?,
-                    array(py, e, "rate")?,
-                    std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
-                    std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                    Vec::new(),
-                )
-                .map_err(PyValueError::new_err)?;
-                Some(EstimateState::Ukf(
-                    super::attitude_sequential_ukf::AttitudeSequentialUKF::new(
-                        base,
-                        e.getattr("alpha")?.extract()?,
-                        e.getattr("beta")?.extract()?,
-                        e.getattr("kappa")?.extract()?,
-                    )
-                    .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
-                    .with_fine_sensor_no_reading_update(
-                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
-                    ),
-                ))
-            }
-            "AttitudeBatchedUKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let base = super::base::AttitudeEstimator::new(
-                    array(py, e, "quaternion")?,
-                    array(py, e, "rate")?,
-                    std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
-                    std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                    Vec::new(),
-                )
-                .map_err(PyValueError::new_err)?;
-                Some(EstimateState::BatchedUkf(
-                    super::attitude_batched_ukf::AttitudeBatchedUKF::new(
-                        base,
-                        e.getattr("alpha")?.extract()?,
-                        e.getattr("beta")?.extract()?,
-                        e.getattr("kappa")?.extract()?,
-                    )
-                    .map_err(PyValueError::new_err)?,
-                ))
-            }
-            "AttitudeSequentialSRUKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let base = super::base::AttitudeEstimator::new(
-                    array(py, e, "quaternion")?,
-                    array(py, e, "rate")?,
-                    std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
-                    std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                    Vec::new(),
-                )
-                .map_err(PyValueError::new_err)?;
-                Some(EstimateState::Srukf(
-                    super::attitude_sequential_srukf::AttitudeSequentialSRUKF::new(
-                        base,
-                        e.getattr("alpha")?.extract()?,
-                        e.getattr("beta")?.extract()?,
-                        e.getattr("kappa")?.extract()?,
-                    )
-                    .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
-                    .with_fine_sensor_no_reading_update(
-                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
-                    ),
-                ))
-            }
-            "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
-                extract_augmented_runtime_state(py, e, sensors, runtime.getattr("inertia")?)?,
-            )),
-            "AugmentedAttitudeUKF" => {
-                let base = extract_augmented_runtime_state(
-                    py,
-                    e,
-                    sensors,
-                    runtime.getattr("inertia")?,
-                )?;
-                Some(EstimateState::AugmentedUkf(
-                    super::augmented_attitude_ukf::AugmentedUkfRuntimeState {
-                        base,
-                        alpha: e.getattr("alpha")?.extract()?,
-                        beta: e.getattr("beta")?.extract()?,
-                        kappa: e.getattr("kappa")?.extract()?,
-                    },
-                ))
-            }
-            "AugmentedAttitudeSRUKF" => {
-                let base = extract_augmented_runtime_state(
-                    py,
-                    e,
-                    sensors,
-                    runtime.getattr("inertia")?,
-                )?;
-                Some(EstimateState::AugmentedSrukf(
-                    super::augmented_attitude_srukf::AugmentedSrukfRuntimeState {
-                        base,
-                        alpha: e.getattr("alpha")?.extract()?,
-                        beta: e.getattr("beta")?.extract()?,
-                        kappa: e.getattr("kappa")?.extract()?,
-                    },
-                ))
-            }
-            _ => return Err(PyValueError::new_err("unsupported Rust estimator")),
-        },
+        Some(e) => estimate_state_from_py(py, e, config.len(), sensors, runtime.getattr("inertia")?)?,
     };
     let is_ekf = matches!(estimate, Some(EstimateState::Ekf(_)));
     let mut estimator_config = super::attitude_mekf::SensorConfig::default();
@@ -1286,6 +1296,40 @@ pub fn sample_sensors(
                             for i in 0..6 {
                                 for j in 0..6 {
                                     out[[row, 7 + 6 * i + j]] = est.base.covariance[i][j];
+                                }
+                            }
+                        }
+                        EstimateState::Request(est) => {
+                            super::attitude_determination::step_request(
+                                &mut est.base.quaternion,
+                                &mut est.base.rate,
+                                &mut est.base.covariance,
+                                &mut est.memory,
+                                est.rho,
+                                dt,
+                                &readings,
+                                &estimator_config,
+                                field,
+                                sun,
+                                earth,
+                                est.weights.as_deref().unwrap_or(&[]),
+                            );
+                            let out = estimates.as_mut().unwrap();
+                            for j in 0..4 {
+                                out[[row, j]] = est.base.quaternion[j];
+                            }
+                            for j in 0..3 {
+                                out[[row, 4 + j]] = est.base.rate[j];
+                            }
+                            for i in 0..6 {
+                                for j in 0..6 {
+                                    out[[row, 7 + 6 * i + j]] = est.base.covariance[i][j];
+                                }
+                            }
+                            for i in 0..3 {
+                                for j in 0..3 {
+                                    out[[row, 78 + 3 * i + j]] = est.base.covariance[i][j];
+                                    out[[row, 87 + 3 * i + j]] = est.base.covariance[3 + i][3 + j];
                                 }
                             }
                         }

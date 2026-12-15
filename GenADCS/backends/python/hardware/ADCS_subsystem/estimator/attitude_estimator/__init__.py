@@ -34,6 +34,7 @@ from .augmented_attitude_ukf import (
     step_augmented_ukf,
 )
 from .base import AttitudeEstimator
+from .custom import CustomEstimator, EstimatorInput
 from .handoff import (
     AttitudeEstimate,
     EstimateHandoffReport,
@@ -47,16 +48,18 @@ __all__ = [
     "AttitudeEKF",
     "AttitudeEstimate",
     "AttitudeEstimator",
+    "AttitudeMEKF",
     "AttitudeQUEST",
     "AttitudeREQUEST",
-    "AttitudeTRIAD",
-    "AttitudeMEKF",
     "AttitudeSequentialSRUKF",
     "AttitudeSequentialUKF",
+    "AttitudeTRIAD",
     "AugmentedAttitudeMEKF",
     "AugmentedAttitudeSRUKF",
     "AugmentedAttitudeUKF",
+    "CustomEstimator",
     "EstimateHandoffReport",
+    "EstimatorInput",
     "correct",
     "correct_augmented",
     "correct_gyro",

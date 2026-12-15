@@ -22,18 +22,24 @@ from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
+from .process_model import discrete_noise, propagate
 from .innovation import innovation_nis, innovation_solve
 
 
 class AttitudeMEKF(AttitudeFilter):
-    """Constant-rate MEKF with gyro, magnetic, Sun, Earth and tracker corrections.
+    """MEKF with gyro, magnetic, Sun, Earth and tracker corrections.
+
+    The mean is propagated with the rigid-body dynamics model (default,
+    ``propagation="dynamics"``) or at constant rate
+    (``propagation="constant_rate"``).
 
     ``acceleration_psd`` is continuous white angular-acceleration spectral
     density in rad²/s³. Tracker noise is a rotation-vector covariance in its
     sensor frame. Gyro noise is a rate covariance in its sensor frame.
 
-    The state transition includes the finite rotation over the prediction
-    interval. The added process covariance uses the zero-rate approximation.
+    In constant-rate mode the state transition includes the finite rotation over
+    the prediction interval. The added process covariance uses the zero-rate
+    approximation.
     For a step of length h and acceleration density S, its attitude,
     attitude–rate and rate blocks are respectively S h³/3, −S h²/2 and S h.
     The minus sign follows from the left/body attitude error convention.
@@ -64,6 +70,30 @@ def predict(
     noise[3:6, 3:6] = acceleration_psd * dt
     result = phi @ p @ phi.T + noise
     return q_next, w.copy(), 0.5 * (result + result.T)
+
+
+@njit(cache=True, nogil=True)
+def predict_dynamics(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    model,
+    inputs,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Propagate with the rigid-body process model (v0.2.2 behaviour).
+
+    The mean follows normalized RK4 of the estimator dynamics; ``Phi`` and
+    ``Qd`` come from Van Loan on the left-error Jacobian at the prior mean,
+    plus the held actuator-noise term.
+    """
+    if dt < 0.0:
+        raise ValueError("dt must be nonnegative")
+    phi, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    q_next, w_next = propagate(q, w, model, inputs, dt)
+    result = phi @ p @ phi.T + noise
+    return q_next, w_next, 0.5 * (result + result.T)
 
 
 @njit(cache=True, nogil=True)
@@ -138,6 +168,8 @@ def step(
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
     references=None,
+    model=None,
+    inputs=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
@@ -145,9 +177,13 @@ def step(
     References contain inertial magnetic, Sun and Earth vectors (three rows).
     Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
     estimators, whose estimate can supply the references.
-    NaN readings, including occulted trackers, are skipped.
+    NaN readings, including occulted trackers, are skipped. Without a
+    dynamics ``model`` (see ``process_model``) the prediction is constant rate.
     """
-    q, w, p = predict(q, w, p, acceleration_psd, dt)
+    if model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt)
     (
         code,
         orientation,
@@ -176,6 +212,8 @@ def step(
         offset = offsets[i]
         width = 3 if kind == 0 else 4
         value = readings[offset : offset + width]
+        if kind == 2 and value.size == 4 and not np.any(value):
+            continue
         if not np.all(np.isfinite(value)):
             continue
         mounting_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
@@ -214,6 +252,8 @@ def step_with_diagnostics(
     truth_w: np.ndarray,
     diagnostics: np.ndarray,
     references=None,
+    model=None,
+    inputs=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compiled update; diagnostics describe the last valid measurement at a tick.
 
@@ -221,7 +261,10 @@ def step_with_diagnostics(
     sensor in that list. A tick with no valid measurement leaves measurement
     fields as NaN.
     """
-    q, w, p = predict(q, w, p, acceleration_psd, dt)
+    if model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt)
     (
         code,
         orientation,
@@ -246,6 +289,8 @@ def step_with_diagnostics(
         if not enabled[i] or (kind != 0 and kind != 2):
             continue
         value = readings[offsets[i] : offsets[i] + (3 if kind == 0 else 4)]
+        if kind == 2 and value.size == 4 and not np.any(value):
+            continue
         if not np.all(np.isfinite(value)):
             continue
         mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))

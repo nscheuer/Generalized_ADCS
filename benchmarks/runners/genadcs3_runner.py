@@ -41,8 +41,9 @@ def make_run_factory(variant: str):
         satellite = hardware.Satellite(geometry=geometry)
         environment = env.Environment(planetary_body=env.Earth(), atmosphere=env.NRLMSISE00(),
                                       ephemeris=env.DE421())
-        dyn = config.DynamicsConfig(
-            forces=[dynamics.ZonalForceModel(geometry, environment, degrees=(2,))], torques=[])
+        gravity = dynamics.ZonalForceModel(geometry, environment, degrees=(2,))
+        S.check_gravity(gravity)
+        dyn = config.DynamicsConfig(forces=[gravity], torques=[])
         state = states.State(
             attitude=states.AttitudeState(orientation=S.Q0, rates=S.W0),
             orbit=states.OrbitalState.from_cartesian(position=S.R0, velocity=S.V0,

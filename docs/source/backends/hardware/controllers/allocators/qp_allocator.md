@@ -2,6 +2,8 @@
 
 `QPAllocator` jointly allocates reaction-wheel torques and magnetorquer dipole moments via box-constrained quadratic programming (primal active-set).
 
+With [Hogan–Schaub desaturation](../desaturation/hogan_schaub_desaturation.md), the controller applies the bounded wheel nullspace correction after the solve. When magnetic dumping is active, the controller reserves the magnetorquers for dumping. The solve below then has only wheel columns and uses the [compensated torque request](../attitude_controller.md).
+
 ## Mathematical Model
 
 Given desired body torque $\boldsymbol{\tau}_{\text{ref}} \in \mathbb{R}^3$, reaction-wheel axis matrix $A_{\text{rw}} \in \mathbb{R}^{3 \times n_{\text{rw}}}$, magnetorquer axis matrix $A_{\text{mtq}} \in \mathbb{R}^{3 \times n_{\text{mtq}}}$, and measured body magnetic field $\mathbf{B}_b \in \mathbb{R}^3$, the allocator minimizes the squared torque error:
