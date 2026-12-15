@@ -27,7 +27,7 @@ use super::desaturation::{
 };
 use super::feedback::{
     mrp_feedback_linearized_step as native_mrp_feedback_linearized_step,
-    quaternion_pd_step as native_quaternion_pd_step, to_gain_matrix,
+    quaternionpd::try_quaternion_pd_step, to_gain_matrix,
     Feedback as NativeFeedbackTrait, GainInput, MRPFeedbackLinearized as NativeMRPFeedbackLinearized,
     Mat3, QuaternionPD as NativeQuaternionPD, FB_MRP_FEEDBACK_LINEARIZED, FB_QUATERNION_PD,
 };
@@ -975,7 +975,7 @@ fn quaternion_pd_step<'py>(
     }
     let kp_m = extract_mat3(py, kp)?;
     let kd_m = extract_mat3(py, kd)?;
-    let out = native_quaternion_pd_step(
+    let out = try_quaternion_pd_step(
         q_v,
         w_v,
         qd_v,
@@ -986,7 +986,8 @@ fn quaternion_pd_step<'py>(
         &wa,
         &kp_m,
         &kd_m,
-    );
+    )
+    .map_err(PyValueError::new_err)?;
     Ok(out.to_pyarray(py))
 }
 

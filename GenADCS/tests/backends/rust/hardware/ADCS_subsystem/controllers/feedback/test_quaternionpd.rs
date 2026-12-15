@@ -108,3 +108,21 @@ fn test_noncommuting_quarter_turns_and_target_sign() {
         }
     }
 }
+
+#[test]
+fn invalid_attitude_never_produces_a_finite_pd_command() {
+    use crate::controllers::feedback::quaternionpd::try_quaternion_pd_step;
+
+    let eye = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let zero = [0.; 3];
+    let target = [1., 0., 0., 0.];
+    for value in [0., f64::NAN, f64::INFINITY, 1e200] {
+        let q = [value, value, 0., 0.];
+        let checked = try_quaternion_pd_step(
+            q, zero, target, zero, zero, &[], &eye, &[], &eye, &eye,
+        );
+        assert!(checked.is_err());
+        let command = quaternion_pd_step(q, zero, target, zero, zero, &[], &eye, &[], &eye, &eye);
+        assert!(command.iter().all(|x| x.is_nan()));
+    }
+}

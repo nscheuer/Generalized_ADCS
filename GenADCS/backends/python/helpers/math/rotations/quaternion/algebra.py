@@ -5,6 +5,8 @@ from numba import njit
 @njit(cache=True, nogil=True)
 def normalize_quaternion(q: np.ndarray) -> np.ndarray:
     magnitude = np.sqrt(np.dot(q, q))
+    if not np.isfinite(magnitude):
+        raise ValueError("quaternion must have finite norm")
     if magnitude == 0.0:
         raise ValueError("quaternion must have nonzero norm")
     return q / magnitude

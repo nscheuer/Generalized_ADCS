@@ -3,6 +3,7 @@
 #include "rotations/_parameter_base.hpp"
 #include "rotations/dcm/dcm.hpp"
 #include "rotations/dcm/kernels.hpp"
+#include "rotations/factory_inputs_py.hpp"
 #include "rotations/mrp/kernels.hpp"
 #include "rotations/mrp/modified_rodrigues_parameters.hpp"
 #include "rotations/quaternion/algebra.hpp"
@@ -22,6 +23,7 @@
 namespace py = pybind11;
 namespace math = omni::math;
 namespace rotations = omni::rotations;
+namespace factory = omni::rotations::bindings;
 
 namespace {
 py::object numpy_array(py::object value, py::object dtype) {
@@ -45,7 +47,8 @@ mrp_relative_to(const rotations::ModifiedRodriguesParameters &self,
 }
 } // namespace
 void bind_rotations_mrp_modified_rodrigues_parameters(py::module_ &module) {
-  py::class_<rotations::ModifiedRodriguesParameters,
+  using Rotation = rotations::ModifiedRodriguesParameters;
+  py::class_<Rotation,
              rotations::RotationParameter>(module,
                                            "Modified_Rodriguez_Parameters")
       .def(py::init<const rotations::Vector3 &>(),
@@ -57,9 +60,9 @@ void bind_rotations_mrp_modified_rodrigues_parameters(py::module_ &module) {
           "from_quaternion_array",
           &rotations::ModifiedRodriguesParameters::from_quaternion_array)
       .def_static("from_axis_angle",
-                  &rotations::ModifiedRodriguesParameters::from_axis_angle)
+                  &factory::from_axis_angle<Rotation>)
       .def_static("from_rotation_vector",
-                  &rotations::ModifiedRodriguesParameters::from_rotation_vector)
+                  &factory::from_rotation_vector<Rotation>)
       .def_static("from_dcm", &rotations::ModifiedRodriguesParameters::from_dcm)
       .def("switch_shadow_set",
            &rotations::ModifiedRodriguesParameters::switch_shadow_set)
