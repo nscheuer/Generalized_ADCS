@@ -1,5 +1,7 @@
 //! Validated initial state shared by attitude estimators.
 
+use super::process_model::PropagationOptions;
+
 pub type Mat6 = [[f64; 6]; 6];
 pub type Mat3 = [[f64; 3]; 3];
 
@@ -24,6 +26,8 @@ pub struct AttitudeEstimator {
     pub covariance: Mat6,
     pub acceleration_psd: Mat3,
     pub record: Vec<String>,
+    /// Mean propagation of the plain filters (default: rigid-body dynamics).
+    pub options: PropagationOptions,
 }
 
 impl AttitudeEstimator {
@@ -62,7 +66,14 @@ impl AttitudeEstimator {
             covariance,
             acceleration_psd,
             record,
+            options: PropagationOptions::default(),
         })
+    }
+
+    /// Set the propagation options of a plain filter.
+    pub fn with_options(mut self, options: PropagationOptions) -> Self {
+        self.options = options;
+        self
     }
 
     pub fn prepare(&self) -> ([f64; 4], [f64; 3], Mat6, Mat3) {

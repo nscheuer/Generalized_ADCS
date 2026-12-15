@@ -2,7 +2,7 @@
 #include "_coupled_dynamics.hpp"
 #include <tuple>
 namespace omni::propagation {
-/// Perform one DOP853 trial step, returning (next_state, error_estimate, step_size).
+/// Perform one DOP853 trial step, returning (candidate, endpoint derivative, error norm).
 std::tuple<Vector, Vector, double> dop853_attempt(const Vector &,
                                                   const Vector &, double,
                                                   double, const Runtime &,

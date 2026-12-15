@@ -81,6 +81,21 @@ def space_weather_file(
     )
 
 
+def estimator_needs_drag(adcs: Any) -> bool:
+    """Include all possible ADCS modes when preparing the weather record."""
+
+    def uses_drag(estimator: Any) -> bool:
+        return (
+            getattr(estimator, "propagation", None) == "dynamics"
+            and "drag" in getattr(estimator, "disturbance_torques", ())
+        )
+
+    if uses_drag(getattr(adcs, "estimator", None)):
+        return True
+    machine = getattr(adcs, "state_machine", None)
+    return any(uses_drag(getattr(mode, "estimator", None)) for mode in getattr(machine, "modes", ()))
+
+
 def space_weather_runtime(atmosphere: Any, *, include_record: bool = True) -> dict[str, Any]:
     r"""Arrays that carry an atmosphere's index settings into compiled loops.
 
@@ -89,8 +104,9 @@ def space_weather_runtime(atmosphere: Any, *, include_record: bool = True) -> di
 
     :param atmosphere: Atmosphere model.
     :type atmosphere: Any
-    :param include_record: Pass False for dynamics without drag to leave the
-        daily columns empty. Density diagnostics use the original atmosphere.
+    :param include_record: Leave daily columns empty by passing False when
+        neither the plant nor its estimators need drag. Density diagnostics
+        use the original atmosphere.
     :type include_record: bool
     :return: ``sw_start_jd`` (float) and the float64 arrays ``sw_f107``,
         ``sw_f107a``, ``sw_ap`` (per record day), ``sw_pinned`` (three

@@ -10,7 +10,7 @@ class SatelliteGeometry:
 
     :param mass: Total spacecraft mass in kilograms.
     :type mass: float
-    :param inertia: 3x3 inertia tensor in the body frame in :math:`\text{kg}\cdot\text{m}^2`.
+    :param inertia: Total 3x3 inertia tensor about the spacecraft center of mass in body axes, in :math:`\text{kg}\cdot\text{m}^2`.
     :type inertia: object
     :param panels: Surface panels used for aerodynamic and SRP force/torque models.
     :type panels: list[SatellitePanel]

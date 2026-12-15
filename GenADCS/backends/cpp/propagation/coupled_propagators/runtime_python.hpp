@@ -1,18 +1,40 @@
 #pragma once
 #include "_coupled_dynamics.hpp"
+#include "integrate.hpp"
 #include "../../environment/star_catalogue/star_catalogue_py.hpp"
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 namespace omni::propagation {
+/// Signal check for the native loops. It raises KeyboardInterrupt when the
+/// cooperative flag is set (Monte Carlo) or when Python has a pending signal
+/// such as Ctrl-C. Python is polled at most every 50 ms per thread, so the
+/// loops do not take the GIL on every check.
+inline SignalCheck python_signal_check() {
+  return [] {
+    if (interrupted()) {
+      pybind11::gil_scoped_acquire acquire;
+      PyErr_SetString(PyExc_KeyboardInterrupt, "simulation interrupted");
+      throw pybind11::error_already_set();
+    }
+    thread_local auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::milliseconds(50)) return;
+    last = now;
+    pybind11::gil_scoped_acquire acquire;
+    if (PyErr_CheckSignals() != 0) throw pybind11::error_already_set();
+  };
+}
 inline Runtime runtime_from_python(
     const pybind11::object &p,
-    std::shared_ptr<DefaultEphemeris> constellation_ephemeris = {}) {
+    std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
   Runtime r;
   r.mu = p.attr("mu").cast<double>();
   r.radius = p.attr("radius").cast<double>();
@@ -128,6 +150,8 @@ inline Runtime runtime_from_python(
   if (pybind11::hasattr(p, "disturbance_seed")) {
     r.disturbance_seed = p.attr("disturbance_seed").cast<std::uint64_t>();
   }
+  if (pybind11::hasattr(p, "ephemeris_path"))
+    r.ephemeris_path = p.attr("ephemeris_path").cast<std::filesystem::path>();
   r.constellation_ephemeris = std::move(constellation_ephemeris);
   r.initialize_models();
   return r;

@@ -113,7 +113,7 @@ impl PyAttitudeSequentialUKF {
     const COVARIANCE_SIZE: usize = AttitudeSequentialUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=false, fine_sensor_no_reading_update=false))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=false, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -127,7 +127,18 @@ impl PyAttitudeSequentialUKF {
         record: Option<&PyAny>,
         fine_sensor_underweighting: bool,
         fine_sensor_no_reading_update: bool,
+        propagation: &str,
+        inertia: Option<&PyAny>,
+        disturbance_torques: Option<&PyAny>,
+        control_noise: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
+        let options = super::base_py::propagation_options(
+            py,
+            propagation,
+            inertia,
+            disturbance_torques,
+            control_noise,
+        )?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
@@ -136,7 +147,9 @@ impl PyAttitudeSequentialUKF {
             Some(value) => value.extract::<Vec<String>>()?,
             None => Vec::new(),
         };
-        let base = AttitudeEstimator::new(q, w, p, a, record).map_err(PyValueError::new_err)?;
+        let base = AttitudeEstimator::new(q, w, p, a, record)
+            .map_err(PyValueError::new_err)?
+            .with_options(options);
         let inner =
             AttitudeSequentialUKF::new(base.clone(), alpha, beta, kappa)
             .map(|filter| {

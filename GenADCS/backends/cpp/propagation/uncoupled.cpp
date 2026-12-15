@@ -91,6 +91,11 @@ SeparateTrajectory integrate_uncoupled(
   if (sampler && sensor_every < 1)
     throw std::invalid_argument("sensor_every must be positive");
   const bool rk4 = mode == "rk4";
+  // Prescribed attitude still runs and records the ADCS loop. Only RK4
+  // integrates the actuator commands into the spacecraft state.
+  const bool run_control = ctrl_ctx && ctrl_ctx->active;
+  if (run_control && (!runtime || !sampler))
+    throw std::invalid_argument("control requires a prepared runtime and sampler");
   if (rk4 && !runtime)
     throw std::invalid_argument("RK4 requires a prepared runtime");
   if (runtime) {
@@ -114,10 +119,11 @@ SeparateTrajectory integrate_uncoupled(
       ? ReferenceAttitudeMode::Nadir
       : ReferenceAttitudePropagator::parse_mode(mode);
   const ReferenceAttitudePropagator reference(dt, reference_mode);
-  const std::unique_ptr<omni::environment::DE421> ephemeris =
-      !rk4 && reference_mode == ReferenceAttitudeMode::Sun
-          ? std::make_unique<omni::environment::DE421>()
-          : nullptr;
+  std::shared_ptr<const omni::environment::DE421> ephemeris;
+  if (!rk4 && reference_mode == ReferenceAttitudeMode::Sun) {
+    ephemeris = runtime ? runtime->load_ephemeris()
+                        : std::make_shared<const omni::environment::DE421>();
+  }
   auto apply_reference = [&](Eigen::VectorXd &state, double elapsed) {
     Eigen::Vector3d sun_position = Eigen::Vector3d::Zero();
     Eigen::Vector3d sun_velocity = Eigen::Vector3d::Zero();
@@ -167,6 +173,7 @@ SeparateTrajectory integrate_uncoupled(
   if (rk4 && runtime->wheel_commands.size() != 0)
     project(state, *runtime);
   if (!rk4) apply_reference(state, 0.0);
+  check_integration_state(state, runtime ? runtime->radius : 0.0, 0.0);
 
   const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
@@ -180,7 +187,7 @@ SeparateTrajectory integrate_uncoupled(
   trajectory.second.row(0) = state.transpose();
   if (sampler) {
     sampler->allocate(static_cast<Eigen::Index>(sample_count));
-    if (ctrl_ctx && ctrl_ctx->active && rk4) {
+    if (run_control) {
       ctrl_ctx->on_init(state, initial_julian_date, dt, sensor_every, *runtime,
                         *sampler);
       ctrl_ctx->record_row(0, state, initial_julian_date, *runtime);
@@ -210,12 +217,13 @@ SeparateTrajectory integrate_uncoupled(
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
     const double elapsed = std::min(static_cast<double>(step + 1) * dt, tf);
+    check_integration_state(state, runtime ? runtime->radius : 0.0, elapsed);
     if (!rk4) apply_reference(state, elapsed);
 
     const std::size_t completed = step + 1;
     const bool sensor_tick = sampler && completed <= full_steps &&
         completed % static_cast<std::size_t>(sensor_every) == 0;
-    if (ctrl_ctx && ctrl_ctx->active && rk4 && sampler) {
+    if (run_control) {
       ctrl_ctx->on_step_pre_record(state, completed, full_steps, dt,
                                    initial_julian_date, sensor_every,
                                    sensor_tick, *runtime, *sampler);
@@ -226,7 +234,7 @@ SeparateTrajectory integrate_uncoupled(
       const auto row = static_cast<Eigen::Index>(trajectory.first.size());
       trajectory.second.row(row) = state.transpose();
       if (sensor_tick) sampler->record(row);
-      if (ctrl_ctx && ctrl_ctx->active && rk4) {
+      if (run_control) {
         const double t_now = completed == total_steps
             ? tf : std::min(static_cast<double>(completed) * dt, tf);
         ctrl_ctx->record_row(row, state, initial_julian_date + t_now / 86400.0,
@@ -283,6 +291,7 @@ SeparateTrajectory integrate_separate_rk4(
   if (runtime.wheel_commands.size() != 0) {
     project(state, runtime);
   }
+  check_integration_state(state, runtime.radius, 0.0);
 
   const auto [full_steps, remainder] = split_duration(tf, dt);
   const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
@@ -324,6 +333,8 @@ SeparateTrajectory integrate_separate_rk4(
         next_velocity);
     state.segment<3>(7) = next_position;
     state.segment<3>(10) = next_velocity;
+    check_integration_state(state, runtime.radius,
+                            std::min(static_cast<double>(step + 1) * dt, tf));
 
     const std::size_t completed = step + 1;
     const bool sensor_tick = sampler && completed <= full_steps &&
@@ -426,16 +437,22 @@ SeparateSimulation simulate_coupled(
       record_every < 1 || sensor_every < 0 ||
       (ctrl_ctx && ctrl_ctx->active && sensor_every < 1) || chunk_steps == 0)
     throw std::invalid_argument("invalid coupled simulation interval");
-  int stride = sensor_every > 0 ? std::gcd(record_every, sensor_every)
-                                : record_every;
-  if (ctrl_ctx && ctrl_ctx->active) {
-    if (ctrl_ctx->obc_every > 0)
-      stride = std::gcd(stride, ctrl_ctx->obc_every);
-    if (ctrl_ctx->adcs_sm_every > 0)
-      stride = std::gcd(stride, ctrl_ctx->adcs_sm_every);
+  // Only DOP853 needs extra stops for the flight-computer clocks.
+  // Every RK4 step already reaches the observer, recorded or not.
+  int stop_every = record_every;
+  if (adaptive) {
+    if (sensor_every > 0) stop_every = std::gcd(stop_every, sensor_every);
+    if (ctrl_ctx && ctrl_ctx->active) {
+      if (ctrl_ctx->obc_every > 0)
+        stop_every = std::gcd(stop_every, ctrl_ctx->obc_every);
+      if (ctrl_ctx->adcs_sm_every > 0)
+        stop_every = std::gcd(stop_every, ctrl_ctx->adcs_sm_every);
+    }
   }
+  const auto full_steps = split_duration(tf, dt).first;
+  // Include t=0 and reserve one extra row for a possible off-grid end.
   const Eigen::Index alloc_rows =
-      static_cast<Eigen::Index>(std::ceil(tf / (dt * stride))) + 2;
+      static_cast<Eigen::Index>(full_steps / record_every) + 2;
   if (ctrl_ctx && ctrl_ctx->active) {
     ctrl_ctx->allocate(alloc_rows, runtime.wheel_commands.size(),
                        runtime.dipole_commands.size(), fields);
@@ -446,7 +463,6 @@ SeparateSimulation simulate_coupled(
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
       orbit_estimator, use_estimated_orbit);
   sampler.allocate(alloc_rows);
-  const auto full_steps = split_duration(tf, dt).first;
   Eigen::Index row = 0;
   long long last_tick = -1;
   Observer observe = [&](double time, const Vector &state, bool recorded,
@@ -518,10 +534,10 @@ SeparateSimulation simulate_coupled(
   };
   auto trajectory = adaptive
       ? integrate_dop853(initial, epoch, dt, tf, runtime, rtol, atol,
-                        max_step, min_step, update, stride, observe,
-                        check_signal)
-      : integrate_rk4(initial, epoch, dt, tf, runtime, update, stride, observe,
-                      check_signal);
+                        max_step, min_step, update, record_every, observe,
+                        check_signal, stop_every)
+      : integrate_rk4(initial, epoch, dt, tf, runtime, update, record_every,
+                      observe, check_signal);
   if (progress) std::cerr << '\n';
   Eigen::MatrixXd states(trajectory.states.size(), initial.size());
   for (Eigen::Index i = 0; i < states.rows(); ++i)
@@ -546,19 +562,15 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       record_every < 1 || chunk_steps == 0)
     throw std::invalid_argument("invalid constellation simulation interval");
 
-  int stride = record_every;
   for (const auto &m : members) {
     if (m.sensor_every < 0 || (m.ctrl_ctx && m.ctrl_ctx->active && m.sensor_every < 1))
       throw std::invalid_argument("invalid sensor_every for constellation member");
-    if (m.sensor_every > 0) stride = std::gcd(stride, m.sensor_every);
-    if (m.ctrl_ctx && m.ctrl_ctx->active) {
-      if (m.ctrl_ctx->obc_every > 0) stride = std::gcd(stride, m.ctrl_ctx->obc_every);
-      if (m.ctrl_ctx->adcs_sm_every > 0) stride = std::gcd(stride, m.ctrl_ctx->adcs_sm_every);
-    }
   }
 
+  const auto [full_steps, remainder] = split_duration(tf, dt);
+  const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
   const Eigen::Index alloc_rows =
-      static_cast<Eigen::Index>(std::ceil(tf / (dt * stride))) + 2;
+      static_cast<Eigen::Index>(full_steps / record_every) + 2;
   const std::size_t n_sats = members.size();
 
   std::vector<SimulationSampler> samplers;
@@ -582,12 +594,10 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
     project(y, m.runtime);
+    check_integration_state(y, m.runtime.radius, 0.0);
     states.push_back(std::move(y));
     recorded_states[s].reserve(static_cast<std::size_t>(alloc_rows));
   }
-
-  const auto [full_steps, remainder] = split_duration(tf, dt);
-  const std::size_t total_steps = full_steps + (remainder > 0.0 ? 1 : 0);
 
   std::vector<double> times;
   times.reserve(static_cast<std::size_t>(alloc_rows));
@@ -615,7 +625,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
     const double h = (step == full_steps) ? remainder : dt;
     const double jd_step = epoch + elapsed / 86400.0;
     const double next_time = std::min(static_cast<double>(step + 1) * dt, tf);
-    const bool recorded = ((step + 1) % static_cast<std::size_t>(stride) == 0) || (step + 1 == total_steps);
+    const bool recorded = (step + 1) % record_every == 0 || step + 1 == total_steps;
     // Ticks follow the whole step count, never next_time / dt, which matches it
     // only to within an ulp (more than 1e-9 past 2^23 steps). The tf remainder
     // step ends off the dt grid.
@@ -626,6 +636,7 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
       auto &m = members[s];
       refresh_body_disturbances(m.runtime, step);
       states[s] = rk4_step(states[s], jd_step, h, m.runtime);
+      check_integration_state(states[s], m.runtime.radius, next_time);
 
       long long tick = 0;
       bool is_sensor_grid = false;

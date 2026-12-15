@@ -144,3 +144,158 @@ def test_circular_orbit_and_spin_at_every_saved_sample() -> None:
     np.testing.assert_allclose(
         rows[:, :4] * signs[:, None], expected, atol=1e-9, rtol=0
     )
+
+
+def test_held_disturbances_reach_rk_stages_across_chunks() -> None:
+    from GenADCS.backends.python.dynamics import (
+        BodyFixedForceModel,
+        ConstantTorqueModel,
+    )
+    from GenADCS.backends.python.helpers.random.philox import standard_normals
+    from GenADCS.backends.python.noise import GaussianWhiteNoise
+
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    arm = np.array([0.0, 0.1, 0.0])
+    force = np.array([1e-4, 0.0, 0.0])
+    torque = np.array([1e-6, -2e-6, 0.0])
+    dynamics = DynamicsConfig(
+        forces=[BodyFixedForceModel(force, arm, GaussianWhiteNoise(1e-5))],
+        torques=[
+            ConstantTorqueModel(torque),
+            ConstantTorqueModel(np.zeros(3), noise=GaussianWhiteNoise(1e-6)),
+        ],
+    )
+    inertia = 0.2
+    seed = 17
+    times, rows = CoupledRK4Propagator(0.25).integrate(
+        state, Satellite(SatelliteGeometry(10.0, inertia * np.eye(3))),
+        Environment(), dynamics, tf=1.125, progress=True, progress_chunk_steps=2,
+        record_every=2, seed=seed,
+    )
+    # For spherical inertia, J dw = (T + r x F) dt over each held draw.
+    # The noiseless torque still occupies a stream between the two draws.
+    expected = [np.zeros(3)]
+    for tick, dt in enumerate([0.25, 0.25, 0.25, 0.25, 0.125]):
+        f = force + 1e-5 * standard_normals(np.uint64(seed), tick, 0x60000000, 3)
+        t = torque + 1e-6 * standard_normals(np.uint64(seed), tick, 0x60000002, 3)
+        expected.append(expected[-1] + (t + np.cross(arm, f)) * dt / inertia)
+    np.testing.assert_array_equal(times, [0.0, 0.5, 1.0, 1.125])
+    np.testing.assert_allclose(rows[:, 4:7], np.array(expected)[[0, 2, 4, 5]], atol=1e-17, rtol=0)
+
+
+def test_rk4_step_refreshes_stage_parameters_on_reset() -> None:
+    from GenADCS.backends.python.dynamics import ConstantTorqueModel
+
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
+    )
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    environment = Environment()
+    dynamics = DynamicsConfig()
+    solver = CoupledRK4Propagator(0.5)
+    initial = solver.step(state, satellite, environment, dynamics)
+    np.testing.assert_array_equal(initial.attitude.rates, np.zeros(3))
+    dynamics.torques.append(ConstantTorqueModel([0.0, 0.0, 2e-5]))
+    solver.reset_runtime()
+    updated = solver.step(state, satellite, environment, dynamics)
+    np.testing.assert_allclose(updated.attitude.rates, [0.0, 0.0, 1e-5], rtol=1e-14)
+
+
+def test_rk4_stage_tables_follow_dynamics_even_with_sensor_models() -> None:
+    from GenADCS.backends.python.environment import DE421, IGRF14, SMADAtmosphere
+    from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        _coupled_dynamics as dynamics,
+    )
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk,
+    )
+
+    air, eph, magnetic = SMADAtmosphere(), DE421(), IGRF14()
+    runtime = rk._prepare(
+        Satellite(SatelliteGeometry(10.0, np.eye(3))),
+        Environment(atmosphere=air, ephemeris=eph, magnetic_field=magnetic),
+        DynamicsConfig(),
+    )
+    tables = ("atmosphere_log_density", "sw_ap", "ephemeris_data", "magnetic_g")
+    compact = rk._stage_runtime(runtime)
+    assert runtime.magnetic_g.size and runtime.ephemeris_data.size
+    assert all(not hasattr(compact, name) for name in tables)
+
+    # A sunward position gives full illumination and nonzero density at 500 km.
+    jd = 2461000.5
+    tdb = utc_jd_to_tdb_jd(jd)
+    sun = 1000.0 * eph.position_eci("sun", tdb)
+    moon = 1000.0 * eph.position_eci("moon", tdb)
+    pos = 6_878_137.0 * sun / np.linalg.norm(sun)
+    vel = np.array([0.0, 7600.0, 0.0])
+    field = magnetic.field_inertial_tesla(pos, jd)
+    rho = air.density(pos, jd)
+
+    # Check the values against the individual models, independently of the
+    # shared selector. Torque alone can require a lookup.
+    y = np.concatenate(([1.0, 0.0, 0.0, 0.0], np.zeros(3), pos, vel))
+    for flag in (
+        "drag_force", "drag_torque", "srp_force", "srp_torque", "third_body",
+        "residual_dipole",
+    ):
+        stage = rk._stage_runtime(runtime._replace(**{flag: True}))
+        for name in tables:
+            assert getattr(stage, name) is getattr(runtime, name), flag
+        density, _, s, m, illumination, b = dynamics._environment_conditions(
+            pos, vel, jd, stage
+        )
+        if flag in ("drag_force", "drag_torque"):
+            np.testing.assert_allclose(density, rho, rtol=1e-12, atol=0.0)
+        elif flag == "residual_dipole":
+            np.testing.assert_allclose(b, field, rtol=1e-12, atol=0.0)
+        else:
+            np.testing.assert_allclose(s, sun, rtol=1e-12)
+            if flag == "third_body":
+                np.testing.assert_allclose(m, moon, rtol=1e-12)
+            else:
+                assert illumination == 1.0
+
+        # Direct callers can bypass the RK4 step. Reject missing tables at
+        # the lookup itself, before a derivative can consume placeholders.
+        invalid = compact._replace(**{flag: True})
+        with pytest.raises(ValueError, match="missing required environment tables"):
+            dynamics._environment_conditions(pos, vel, jd, invalid)
+        with pytest.raises(ValueError, match="missing required environment tables"):
+            rk._rk4_step(y, jd, 0.1, invalid)
+
+    # Even a zero command can change on a later tick.
+    with pytest.raises(ValueError, match="missing required environment tables"):
+        dynamics._environment_conditions(
+            pos, vel, jd, compact._replace(dipole_commands=np.zeros(1))
+        )
+
+
+def test_rk4_stage_sees_later_magnetorquer_commands() -> None:
+    from GenADCS.backends.python.environment import IGRF14
+    from GenADCS.backends.python.hardware import Magnetorquer
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk,
+    )
+
+    field = IGRF14()
+    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)))
+    satellite.adcs.magnetorquers = [
+        Magnetorquer((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1.0)
+    ]
+    runtime = rk._prepare(satellite, Environment(magnetic_field=field), DynamicsConfig())
+    stage = rk._stage_runtime(runtime)
+    jd = 2461000.5
+    y = np.zeros(13)
+    y[0], y[7], y[11] = 1.0, 6_878_137.0, 7600.0
+    np.testing.assert_array_equal(rk._derivative(y, jd, stage)[4:7], np.zeros(3))
+
+    # Identity attitude, unit inertia and zero rate give d(omega)/dt = m x B.
+    runtime.dipole_commands[0] = 0.3
+    expected = np.cross([0.3, 0.0, 0.0], field.field_inertial_tesla(y[7:10], jd))
+    assert np.linalg.norm(expected) > 0.0
+    np.testing.assert_allclose(rk._derivative(y, jd, stage)[4:7], expected, rtol=1e-12)

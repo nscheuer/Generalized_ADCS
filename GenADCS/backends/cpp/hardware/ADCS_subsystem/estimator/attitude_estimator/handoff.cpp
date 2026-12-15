@@ -596,14 +596,14 @@ std::pair<AttitudeMEKF, EstimateHandoffReport>
 import_estimate(const AttitudeMEKF &e, const AttitudeEstimate &estimate) {
   return import_plain(e, estimate, [&](const State &s) {
     return AttitudeMEKF(s.quaternion, s.rate, s.covariance, e.acceleration_psd,
-                        e.record);
+                        e.record, e.options);
   });
 }
 std::pair<AttitudeEKF, EstimateHandoffReport>
 import_estimate(const AttitudeEKF &e, const AttitudeEstimate &estimate) {
   return import_plain(e, estimate, [&](const State &s) {
     return AttitudeEKF(s.quaternion, s.rate, s.covariance, e.acceleration_psd,
-                       e.record);
+                       e.record, e.options);
   });
 }
 std::pair<AttitudeSequentialUKF, EstimateHandoffReport>
@@ -613,7 +613,7 @@ import_estimate(const AttitudeSequentialUKF &e,
     return AttitudeSequentialUKF(s.quaternion, s.rate, s.covariance,
                                  e.acceleration_psd, e.alpha, e.beta, e.kappa,
                                  e.record, e.fine_sensor_underweighting,
-                                 e.fine_sensor_no_reading_update);
+                                 e.fine_sensor_no_reading_update, e.options);
   });
 }
 std::pair<AttitudeBatchedUKF, EstimateHandoffReport>
@@ -621,7 +621,7 @@ import_estimate(const AttitudeBatchedUKF &e, const AttitudeEstimate &estimate) {
   return import_plain(e, estimate, [&](const State &s) {
     return AttitudeBatchedUKF(s.quaternion, s.rate, s.covariance,
                               e.acceleration_psd, e.alpha, e.beta, e.kappa,
-                              e.record);
+                              e.record, e.options);
   });
 }
 std::pair<AttitudeSequentialSRUKF, EstimateHandoffReport>
@@ -631,7 +631,7 @@ import_estimate(const AttitudeSequentialSRUKF &e,
     return AttitudeSequentialSRUKF(s.quaternion, s.rate, s.covariance,
                                    e.acceleration_psd, e.alpha, e.beta,
                                    e.kappa, e.record, e.fine_sensor_underweighting,
-                                   e.fine_sensor_no_reading_update);
+                                   e.fine_sensor_no_reading_update, e.options);
   });
 }
 std::pair<AugmentedAttitudeMEKF, EstimateHandoffReport>
