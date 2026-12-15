@@ -369,7 +369,12 @@ def test_wheel_plant_limits_after_model_allocation(
     truth.adcs.reaction_wheels[1].enabled = not disable_y
 
     fmt = ResultsFormat(
-        commanded_wheel_torque=True, satellite_wheel_momenta=True, estimated_rate=True
+        commanded_wheel_torque=True,
+        satellite_wheel_momenta=True,
+        estimated_rate=True,
+        reaction_wheel_torque=True,
+        AOCS_torque=True,
+        total_torque=True,
     )
     run = _run(truth, model, backend, solver, tf=0.2, state=state, fmt=fmt)
     torque = _expected_torque(INERTIA, angle, np.zeros(3))
@@ -388,8 +393,37 @@ def test_wheel_plant_limits_after_model_allocation(
     np.testing.assert_allclose(-(dh + ROTOR * dw) / dt, applied, rtol=1e-10, atol=1e-15)
     bus = INERTIA - ROTOR * np.eye(3)
     np.testing.assert_allclose(bus @ dw / dt, applied, rtol=1e-10, atol=1e-15)
+    for field in ("reaction_wheel_torque", "AOCS_torque", "total_torque"):
+        np.testing.assert_allclose(run.fields[field][0], applied, rtol=1e-10, atol=1e-15)
     # The sensorless MEKF predicts with the controller's request from the same rest state.
     np.testing.assert_allclose(bus @ run.estimated_rate[1] / dt, request, rtol=1e-10, atol=1e-15)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_constellation_records_delivered_torque_without_exposing_requests(backend: str) -> None:
+    """An identical flight model drives two sets of wheels with different limits."""
+    truth = [_satellite(sensors=[]), _satellite(sensors=[])]
+    for wheel in truth[1].adcs.reaction_wheels:
+        wheel.max_torque = 1e-5
+    run = simulate_constellation(
+        truth,
+        _environment(),
+        DynamicsConfig(forces=[], torques=[]),
+        [_state(), _state()],
+        _solver("coupled_rk4", tf=0.1),
+        backend=backend,
+        resultsformat=ResultsFormat(total_torque=True),
+        model_satellites=_satellite(sensors=[]),
+    )
+    request = _expected_torque(INERTIA, 0.2, np.zeros(3))
+    assert np.min(np.abs(request)) > 1e-5
+    bus = INERTIA - ROTOR * np.eye(3)
+    for name, limit in (("sat_000", 5e-3), ("sat_001", 1e-5)):
+        member = run.satellites[name]
+        assert "commanded_wheel_torque" not in member.fields
+        expected = np.clip(request, -limit, limit)
+        np.testing.assert_allclose(member.total_torque[0], expected, rtol=1e-10, atol=1e-15)
+        np.testing.assert_allclose(bus @ member.satellite_rate[1] / 0.1, expected, rtol=1e-10, atol=1e-15)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -583,7 +617,16 @@ def _mtq_axes(tilt_deg: float = 0.0) -> np.ndarray:
     return axes
 
 
-def _run_bdot(truth: Satellite, model: Satellite, backend: str, solver: str, tf: float, dt: float):
+def _run_bdot(
+    truth: Satellite,
+    model: Satellite,
+    backend: str,
+    solver: str,
+    tf: float,
+    dt: float,
+    *,
+    record_torques: bool = False,
+):
     state = State(
         AttitudeState([1.0, 0.0, 0.0, 0.0], [0.06, -0.05, 0.04]),
         OrbitalState.from_cartesian(
@@ -598,7 +641,12 @@ def _run_bdot(truth: Satellite, model: Satellite, backend: str, solver: str, tf:
         _solver(solver, tf=tf, dt=dt),
         backend=backend,
         resultsformat=ResultsFormat(
-            commanded_magnetic_dipole=True, magnetometer_reading=True, magnetometer_clean=True
+            commanded_magnetic_dipole=True,
+            magnetometer_reading=True,
+            magnetometer_clean=True,
+            magnetorquer_torque=record_torques,
+            AOCS_torque=record_torques,
+            total_torque=record_torques,
         ),
         seed=7,
         model_satellite=model,
@@ -661,7 +709,7 @@ def test_magnetorquer_plant_limits_after_model_allocation(
     truth.adcs.magnetorquers[1].enabled = not disable_y
 
     dt = 0.05
-    run = _run_bdot(truth, model, backend, solver, tf=2 * dt, dt=dt)
+    run = _run_bdot(truth, model, backend, solver, tf=2 * dt, dt=dt, record_torques=True)
 
     # B-dot starts at zero and uses the first two noisy readings for the next interval.
     target = -BDOT_GAIN * (run.magnetometer_reading[1] - run.magnetometer_reading[0]) / dt
@@ -675,6 +723,11 @@ def test_magnetorquer_plant_limits_after_model_allocation(
     # m x B by the trapezoid rule using the noiseless body field. The body
     # turns less than 0.005 rad per interval, giving a few ppm of error.
     applied = np.clip(request, -actual, actual)
+    # The record is instantaneous at the start of the interval. The rate
+    # change below uses the mean torque over the same interval.
+    instantaneous = np.cross(applied, run.magnetometer_clean[1])
+    for name in ("magnetorquer_torque", "AOCS_torque", "total_torque"):
+        np.testing.assert_allclose(run.fields[name][1], instantaneous, rtol=1e-9, atol=1e-17)
     field = 0.5 * (run.magnetometer_clean[1] + run.magnetometer_clean[2])
     expected = np.cross(applied, field)
     measured = inertia * (run.satellite_rate[2] - run.satellite_rate[1]) / dt

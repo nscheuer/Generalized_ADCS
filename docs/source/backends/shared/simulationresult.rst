@@ -110,11 +110,11 @@ field of zeros.
      - Body
      - N m
    * - ``magnetorquer_torque``
-     - :math:`\mathbf m \times \mathbf B`, with :math:`\mathbf m` the sum of the commanded dipoles along the magnetorquer axes.
+     - :math:`\mathbf m \times \mathbf B`, with :math:`\mathbf m` the sum of the delivered dipoles along the physical magnetorquer axes.
      - Body
      - N m
    * - ``reaction_wheel_torque``
-     - Motor torque of the wheels on the body: the sum of ``axis * commanded_wheel_torque``. A wheel held at its momentum limit applies none.
+     - Sum of the delivered motor torques along the physical wheel axes. A wheel held at its momentum limit applies none.
      - Body
      - N m
    * - ``AOCS_torque``
@@ -152,9 +152,13 @@ Notes:
   inertias. The gyroscopic term of the stored wheel momentum is not part of
   ``reaction_wheel_torque``. Momentum that the saturation clip moves from a
   wheel to the body between steps is an impulse and is not in it either.
-* The actuator fields use the commands and thruster enable flags held over
-  the step that starts at each sample, like ``commanded_wheel_torque`` and
-  ``commanded_magnetic_dipole``. ``thruster_enabled`` records the flags, one
+* ``commanded_wheel_torque`` and ``commanded_magnetic_dipole`` record the
+  controller's request for each device over the step starting at that
+  sample. The plant clips each request to the device's actual rating.
+  For example, if the controller model allows 20 µN m and the physical
+  wheel can deliver only 10 µN m, a 20 µN m request contributes at most
+  10 µN m to ``reaction_wheel_torque``, ``AOCS_torque`` and ``total_torque``.
+* ``thruster_enabled`` records the flags held over the same step, one
   column per thruster (1 firing, 0 off).
 * With the split solver and ``ignore_thruster_force=True`` the thruster force
   does not act on the orbit, and ``thruster_force`` is zero. ``thruster_torque``
