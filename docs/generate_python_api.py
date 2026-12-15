@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from pathlib import Path
-
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "GenADCS" / "backends" / "python"
@@ -19,15 +19,33 @@ def module_name(path: Path) -> str:
 
 def title_for(path: Path) -> str:
     words = path.stem.replace("_", " ").split()
-    return " ".join(word.upper() if word.lower() in {"gnss", "ekf", "ukf", "srukf", "mrp", "dcm", "j2", "j3", "j4", "j5", "j6"}
+    return " ".join(word.upper() if word.lower() in {"srp", "obc", "gnss", "ekf", "ukf", "srukf", "mrp", "dcm", "j2", "j3", "j4", "j5", "j6"}
                     else word.capitalize() for word in words)
 
 
-def write_module_page(source: Path) -> None:
+def _write_changed(path: Path, text: str) -> None:
+    if not path.exists() or path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8")
+
+
+START = "<!-- Python module pages: generated start -->"
+END = "<!-- Python module pages: generated end -->"
+ROOT_START = ".. Auto-discovered API pages"
+ROOT_END = ".. End auto-discovered API pages"
+GENERATED = "The API below is generated from the module and function docstrings, including any equations they contain."
+
+
+def _is_generated(page: Path) -> bool:
+    lines = page.read_text(encoding="utf-8").splitlines()
+    return len(lines) >= 5 and lines[2].startswith("`GenADCS.backends.python.") and lines[4] == GENERATED
+
+
+def write_module_page(source: Path, title: str) -> None:
     target = OUTPUT / source.relative_to(SOURCE).with_suffix(".md")
+    if target.exists() and not _is_generated(target):
+        raise ValueError(f"Refusing to overwrite a handwritten page at {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     module = module_name(source)
-    title = title_for(source)
     text = f"# {title}\n\n`{module}`\n\n"
     text += "The API below is generated from the module and function docstrings, including any equations they contain.\n\n"
     if module == "GenADCS.backends.python.simulate":
@@ -55,7 +73,7 @@ def write_module_page(source: Path) -> None:
                  "   :no-index:\n"
                  "```\n\n:::\n\n")
     text += "::::\n"
-    target.write_text(text, encoding="utf-8")
+    _write_changed(target, text)
 
 
 def topic_for(source: Path) -> Path:
@@ -71,64 +89,86 @@ def topic_for(source: Path) -> Path:
     return category / "index.md"
 
 
-def write_topic_navigation(modules: list[Path]) -> None:
-    start = "<!-- Python module pages: generated start -->"
-    end = "<!-- Python module pages: generated end -->"
-    topics: dict[Path, list[Path]] = {}
-    for source in modules:
-        topic = topic_for(source)
-        if topic.stem == source.stem:
-            continue
-        topics.setdefault(topic, []).append(OUTPUT / source.relative_to(SOURCE).with_suffix(".md"))
+def _update_navigation(path: Path, block: str, *, root: bool = False) -> None:
+    """Replace only the generated block, preserving the rest of the guide."""
+    start, end = (ROOT_START, ROOT_END) if root else (START, END)
+    text = path.read_text(encoding="utf-8")
+    before, marker, rest = text.partition(start)
+    if marker:
+        _, closed, after = rest.partition(end)
+        if not closed:
+            raise ValueError(f"Missing end marker for generated navigation in {path}")
+        if not block:
+            before = before.rstrip() + "\n"
+            after = after.removeprefix("\n")
+        text = before + block + after
+    elif block:
+        text = text.rstrip() + "\n\n" + block + "\n"
+    _write_changed(path, text)
+
+
+def write_topic_navigation(topics: dict[Path, list[Path]], titles: dict[Path, str]) -> None:
     root_index = OUTPUT.parent / "index.rst"
-    root_text = root_index.read_text()
-    root_marker = ".. Auto-discovered API pages"
-    if root_marker in root_text:
-        root_index.write_text(root_text[:root_text.index(root_marker)].rstrip() + "\n")
-    for topic in (OUTPUT.parent).rglob("*.md"):
-        if OUTPUT in topic.parents:
-            continue
-        text = topic.read_text()
-        if start in text:
-            text = text[:text.index(start)].rstrip() + "\n"
-            topic.write_text(text)
+    root_text = root_index.read_text(encoding="utf-8").split(ROOT_START)[0]
     root_entries: list[Path] = []
     for topic, pages in topics.items():
-        if not topic.exists():
-            topic.parent.mkdir(parents=True, exist_ok=True)
-            topic.write_text(f"# {topic.parent.name.replace('_', ' ').title()}\n\n")
-        if topic.name == "index.md" and topic.parent.parent == OUTPUT.parent:
-            if f"{topic.parent.name}/index" not in root_index.read_text():
-                root_entries.append(topic)
-        if topic.suffix == ".rst":
+        if topic == root_index:
             root_entries.extend(pages)
             continue
-        lines = [start, "", "## Python modules", "", "```{toctree}", ":maxdepth: 1", ""]
+        if not topic.exists():
+            topic.parent.mkdir(parents=True, exist_ok=True)
+            _write_changed(topic, f"# {topic.parent.name.replace('_', ' ').title()}\n")
+        if (topic.name == "index.md" and topic.parent.parent == OUTPUT.parent
+                and f"{topic.parent.name}/index" not in root_text):
+            root_entries.append(topic)
+        lines = [START, "", "## Python modules", "", "```{toctree}", ":maxdepth: 1", ""]
         for page in sorted(pages):
             link = Path(os.path.relpath(page, topic.parent)).with_suffix("").as_posix()
-            label = "Python module" if page.stem == topic.stem else title_for(page)
+            label = "Python module" if page.stem == topic.stem else titles[page]
             lines.append(f"{label} <{link}>")
-        lines.extend(["```", "", end, ""])
-        with topic.open("a") as out:
-            out.write("\n" + "\n".join(lines))
+        lines.extend(["```", "", END])
+        _update_navigation(topic, "\n".join(lines))
+    for path in OUTPUT.parent.rglob("*.md"):
+        if OUTPUT not in path.parents and path not in topics and START in path.read_text(encoding="utf-8"):
+            _update_navigation(path, "")
+    lines = []
     if root_entries:
-        lines = [root_marker, "", ".. toctree::", "   :hidden:", ""]
-        lines.extend("   " + Path(os.path.relpath(p, root_index.parent)).with_suffix("").as_posix() for p in sorted(root_entries))
-        root_index.write_text(root_index.read_text().rstrip() + "\n\n" + "\n".join(lines) + "\n")
+        lines = [ROOT_START, "", ".. toctree::", "   :hidden:", ""]
+        for page in sorted(root_entries):
+            lines.append("   " + Path(os.path.relpath(page, root_index.parent)).with_suffix("").as_posix())
+        lines.extend(["", ROOT_END])
+    _update_navigation(root_index, "\n".join(lines), root=True)
 
 
 def main() -> None:
-    if OUTPUT.exists():
-        for path in sorted(OUTPUT.rglob("*.md"), reverse=True):
-            path.unlink()
-        for path in sorted((p for p in OUTPUT.rglob("*") if p.is_dir()), reverse=True):
-            path.rmdir()
-    modules = sorted(path for path in SOURCE.rglob("*.py") if path.name != "__init__.py")
-    for source in modules:
-        if topic_for(source).stem != source.stem:
-            write_module_page(source)
-    write_topic_navigation(modules)
-    print(f"Generated {len(list(OUTPUT.rglob('*.md')))} Python module pages under {OUTPUT.relative_to(ROOT)}")
+    topics: dict[Path, list[Path]] = {}
+    sources: dict[Path, Path] = {}
+    for source in sorted(SOURCE.rglob("*.py")):
+        if source.name == "__init__.py":
+            continue
+        topic = topic_for(source)
+        relative = source.relative_to(SOURCE)
+        # This concept guide describes the base class. Keep the existing
+        # reference page for the standalone field functions and native tabs.
+        if topic.stem == source.stem and relative.as_posix() != "environment/magnetic_field_model/magnetic_field_model.py":
+            continue
+        page = OUTPUT / relative.with_suffix(".md")
+        topics.setdefault(topic, []).append(page)
+        sources[page] = source
+
+    counts = Counter(title_for(page) for page in sources)
+    titles = {}
+    for page, source in sources.items():
+        title = title_for(page)
+        if counts[title] > 1:
+            title = f"{title_for(page.parent)} {title}"
+        titles[page] = title
+        write_module_page(source, title)
+    write_topic_navigation(topics, titles)
+    for page in OUTPUT.rglob("*.md"):
+        if page not in sources and _is_generated(page):
+            page.unlink()
+    print(f"Generated {len(sources)} Python module pages under {OUTPUT.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

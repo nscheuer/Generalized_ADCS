@@ -73,3 +73,17 @@ magnetic_field_model
 ephemeris
 star_catalogue
 ```
+
+<!-- Python module pages: generated start -->
+
+## Python modules
+
+```{toctree}
+:maxdepth: 1
+
+Environment <../python_reference/environment/environment>
+Earth <../python_reference/environment/planetary_body/earth>
+Planetary Body <../python_reference/environment/planetary_body/planetary_body>
+```
+
+<!-- Python module pages: generated end -->

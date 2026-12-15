@@ -63,7 +63,7 @@ $$
 ```{toctree}
 :maxdepth: 1
 
-Static <../python_reference/dynamics/residual_dipole_model/static>
+Residual Dipole Model Static <../python_reference/dynamics/residual_dipole_model/static>
 ```
 
 <!-- Python module pages: generated end -->

@@ -174,7 +174,7 @@ orbit the along-track axis follows the transverse part of velocity alone.
 ```{toctree}
 :maxdepth: 1
 
-Conversions <../../python_reference/helpers/math/frames/conversions>
+Frames Conversions <../../python_reference/helpers/math/frames/conversions>
 ```
 
 <!-- Python module pages: generated end -->

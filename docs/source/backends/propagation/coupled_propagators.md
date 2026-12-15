@@ -133,6 +133,7 @@ The next step starts with the wheel held.
 
 Coupled Dynamics <../python_reference/propagation/coupled_propagators/_coupled_dynamics>
 Dop853 Coefficients <../python_reference/propagation/coupled_propagators/_dop853_coefficients>
+Estimator Tick <../python_reference/propagation/coupled_propagators/_estimator_tick>
 State Layout <../python_reference/propagation/coupled_propagators/_state_layout>
 Coupled Dop853 Propagator <../python_reference/propagation/coupled_propagators/coupled_dop853_propagator>
 Coupled Rk4 Propagator <../python_reference/propagation/coupled_propagators/coupled_rk4_propagator>

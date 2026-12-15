@@ -273,7 +273,7 @@ Fine Earth Sensor <../python_reference/hardware/ADCS_subsystem/sensors/fine_eart
 Fine Sun Sensor <../python_reference/hardware/ADCS_subsystem/sensors/fine_sun_sensor>
 GNSS <../python_reference/hardware/ADCS_subsystem/sensors/gnss>
 Gyroscope <../python_reference/hardware/ADCS_subsystem/sensors/gyroscope>
-Kernels <../python_reference/hardware/ADCS_subsystem/sensors/kernels>
+Sensors Kernels <../python_reference/hardware/ADCS_subsystem/sensors/kernels>
 Magnetometer <../python_reference/hardware/ADCS_subsystem/sensors/magnetometer>
 Sensor <../python_reference/hardware/ADCS_subsystem/sensors/sensor>
 Sensor Sampling <../python_reference/hardware/ADCS_subsystem/sensors/sensor_sampling>

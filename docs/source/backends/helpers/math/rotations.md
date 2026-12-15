@@ -71,14 +71,14 @@ $$
 
 Parameter Base <../../python_reference/helpers/math/rotations/_parameter_base>
 DCM <../../python_reference/helpers/math/rotations/dcm/dcm>
-Kernels <../../python_reference/helpers/math/rotations/dcm/kernels>
-Kernels <../../python_reference/helpers/math/rotations/mrp/kernels>
+DCM Kernels <../../python_reference/helpers/math/rotations/dcm/kernels>
+MRP Kernels <../../python_reference/helpers/math/rotations/mrp/kernels>
 Modified Rodrigues Parameters <../../python_reference/helpers/math/rotations/mrp/modified_rodrigues_parameters>
 Algebra <../../python_reference/helpers/math/rotations/quaternion/algebra>
-Conversions <../../python_reference/helpers/math/rotations/quaternion/conversions>
+Quaternion Conversions <../../python_reference/helpers/math/rotations/quaternion/conversions>
 Interpolation <../../python_reference/helpers/math/rotations/quaternion/interpolation>
 Quaternion <../../python_reference/helpers/math/rotations/quaternion/quaternion>
-Kernels <../../python_reference/helpers/math/rotations/rodrigues/kernels>
+Rodrigues Kernels <../../python_reference/helpers/math/rotations/rodrigues/kernels>
 Rodrigues Parameters <../../python_reference/helpers/math/rotations/rodrigues/rodrigues_parameters>
 Sensor Kernels <../../python_reference/helpers/math/rotations/sensor_kernels>
 ```

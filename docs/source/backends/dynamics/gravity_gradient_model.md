@@ -64,7 +64,7 @@ $$
 ```{toctree}
 :maxdepth: 1
 
-Static <../python_reference/dynamics/gravity_gradient_model/static>
+Gravity Gradient Model Static <../python_reference/dynamics/gravity_gradient_model/static>
 ```
 
 <!-- Python module pages: generated end -->

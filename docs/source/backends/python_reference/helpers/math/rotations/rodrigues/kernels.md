@@ -1,4 +1,4 @@
-# Kernels
+# Rodrigues Kernels
 
 `GenADCS.backends.python.helpers.math.rotations.rodrigues.kernels`
 
