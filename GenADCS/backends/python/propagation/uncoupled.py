@@ -107,6 +107,12 @@ from GenADCS.backends.python.propagation.orbital_propagators._sgp4_kernel import
     error_message,
     sgp4_gcrf_tsince,
 )
+from GenADCS.backends.python.propagation._sensor_history import (
+    history_index,
+    history_rows,
+    history_stride,
+    prepare_history_row,
+)
 from GenADCS.backends.python.state import State
 from GenADCS.backends.python.propagation.attitude_propagators.reference_attitude_propagator import set_reference_attitude
 
@@ -512,6 +518,7 @@ def _simulate_uncoupled_loop(
     orbit_rt: OrbitRuntime,
     sgp4_record: np.ndarray,
     sgp4_residual_s: float,
+    history_every: int = 1,
 ) -> np.ndarray:
     """Advance consecutive uncoupled steps without returning to Python between them.
 
@@ -638,7 +645,8 @@ def _simulate_uncoupled_loop(
             and completed <= full_steps
             and completed % sensor_every == 0
         ):
-            index = completed // sensor_every
+            tick = completed // sensor_every
+            index = prepare_history_row(tick, history_every, clean, reading, estimates)
             sample_sensors(
                 y,
                 initial_jd + completed * dt / SECONDS_PER_DAY,
@@ -647,7 +655,7 @@ def _simulate_uncoupled_loop(
                 clean[index],
                 reading[index],
                 seed,
-                index,
+                tick,
                 sensor_errors,
             )
             orbit = orbit_tick(
@@ -745,6 +753,7 @@ def _simulate_uncoupled_loop(
                     # The orbit estimate keeps the last columns.
                     estimates[:, : estimates.shape[1] - orbit_record_width(orbit_rt)],
                     index,
+                    history_index(tick - 1, history_every, estimates.shape[0]),
                 )
             if ctrl_rt.enabled:
                 ctrl_idx = (
@@ -963,6 +972,7 @@ def simulate_uncoupled(
     ctrl_log_flags: int = 0,
     ignore_thruster_force: bool = False,
     sgp4_record: np.ndarray | None = None,
+    output_every: int = 1,
 ) -> tuple[np.ndarray, ...]:
     r"""Run an uncoupled orbital + attitude simulation in JIT chunks.
 
@@ -1059,7 +1069,8 @@ def simulate_uncoupled(
         satellite.adcs.sensors if sensor_every else [], dt * sensor_every, environment
     )
     width = max(1, int(np.sum(sensor_config[-2])))
-    sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
+    history_every = history_stride(sensor_every, output_every)
+    sensor_rows = history_rows(full_steps, sensor_every, history_every)
     clean = np.full((sensor_rows, width), np.nan)
     reading = np.full_like(clean, np.nan)
     estimator_kind, estimate_q, estimate_w, estimate_p, acceleration_psd = (
@@ -1304,6 +1315,7 @@ def simulate_uncoupled(
             orbit_rt,
             sgp4_record,
             sgp4_residual_s,
+            history_every,
         )
 
     if progress and total_steps:

@@ -45,7 +45,8 @@ RATE = np.array([0.01, -0.02, 0.03])
 
 
 def _run(
-    backend: str, cls: Any, solver: str, diagnostics: bool, two: bool
+    backend: str, cls: Any, solver: str, diagnostics: bool, two: bool,
+    *, output_every: int = 1, tf: float = 0.5,
 ) -> dict[str, np.ndarray]:
     noise = np.array([[3.0, 1.0, 0.0], [1.0, 5.0, -1.0], [0.0, -1.0, 7.0]]) * 1e-6
     gyros = [
@@ -74,10 +75,11 @@ def _run(
         Environment(),
         DynamicsConfig(forces=[], torques=[]),
         _state(RATE),
-        _solver(solver, 0.25, 0.5),
+        _solver(solver, 0.25, tf),
         backend=backend,
         seed=101,
         resultsformat=ResultsFormat(
+            N=output_every,
             gyroscope_reading=True,
             estimated_rate=True,
             estimated_attitude=True,
@@ -244,3 +246,17 @@ def test_augmented_mekf_reports_three_axis_magnetic_statistics(
     np.testing.assert_allclose(
         run["normalized_innovation_squared"][0, 0], r @ np.linalg.solve(s, r), rtol=1e-7
     )
+
+
+@pytest.mark.parametrize("solver", ("rk4", "dop853", "split"))
+@pytest.mark.parametrize("cls", FILTERS)
+def test_sparse_augmented_diagnostics_record_sensor_intersections(
+    solver: str, cls: Any
+) -> None:
+    """Sampling every 2 steps and saving every 5 coincide only at 0, 10 and 20."""
+    fields = _run("Python", cls, solver, True, False, output_every=5, tf=5.0)
+    dense = _run("Python", cls, solver, True, False, tf=5.0)
+    for field in MEASUREMENTS:
+        assert np.isfinite(fields[field][::2].reshape(3, -1)[:, 0]).all()
+        assert np.isnan(fields[field][1::2]).all()
+        np.testing.assert_array_equal(fields[field], dense[field][::5])

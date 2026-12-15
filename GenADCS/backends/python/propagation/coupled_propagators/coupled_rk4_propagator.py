@@ -37,6 +37,11 @@ from GenADCS.backends.python.propagation._control_loop import (
     step_ctrl,
     step_obc_and_sm,
 )
+from GenADCS.backends.python.propagation._sensor_history import (
+    history_rows,
+    history_stride,
+    prepare_history_row,
+)
 from GenADCS.backends.python.state import State
 
 from ._coupled_dynamics import (
@@ -196,6 +201,7 @@ def _integrate_chunk(
     cmd_dipole_log: np.ndarray,
     sensor_errors: SensorErrors,
     orbit_rt: OrbitRuntime,
+    history_every: int = 1,
     stages=None,
 ) -> np.ndarray:
     """Advance consecutive RK4 steps without returning to Python between them."""
@@ -265,7 +271,8 @@ def _integrate_chunk(
                 live_trace(est_rt, live, est_work),
             )
         if on_sensor:
-            index = completed // sensor_every
+            tick = completed // sensor_every
+            index = prepare_history_row(tick, history_every, clean, reading, estimates)
             sample_sensors(
                 y,
                 jd_now,
@@ -274,7 +281,7 @@ def _integrate_chunk(
                 clean[index],
                 reading[index],
                 seed,
-                index,
+                tick,
                 sensor_errors,
             )
             orbit = orbit_tick(
@@ -313,10 +320,11 @@ def _integrate_chunk(
                 reading[index],
                 estimator_flags,
                 estimates,
-                index,
+                tick,
                 cov_start,
                 orbit[0:3],
                 orbit_record_width(orbit_rt),
+                history_every,
             )
             if ctrl_rt.enabled:
                 (
@@ -445,6 +453,7 @@ class CoupledRK4Propagator:
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
+        output_every: int = 1,
     ) -> tuple[np.ndarray, ...]:
         """Return elapsed seconds and numeric states for the complete interval.
 
@@ -488,7 +497,8 @@ class CoupledRK4Propagator:
             satellite.adcs.sensors if sensor_every else [], self.dt * sensor_every, environment
         )
         width = max(1, int(np.sum(sensor_config[-2])))
-        sensor_rows = full_steps // sensor_every + 1 if sensor_every else 1
+        history_every = history_stride(sensor_every, output_every)
+        sensor_rows = history_rows(full_steps, sensor_every, history_every)
         clean = np.full((sensor_rows, width), np.nan)
         reading = np.full_like(clean, np.nan)
         wheel_torque_limits = np.asarray(
@@ -760,6 +770,7 @@ class CoupledRK4Propagator:
                     cmd_dipole_log,
                     sensor_errors,
                     orbit_rt,
+                    history_every,
                     stages,
                 )
                 bar.update(1)
@@ -814,6 +825,7 @@ class CoupledRK4Propagator:
                         cmd_dipole_log,
                         sensor_errors,
                         orbit_rt,
+                        history_every,
                         stages,
                     )
                     bar.update(count)
@@ -869,6 +881,7 @@ class CoupledRK4Propagator:
                     cmd_dipole_log,
                     sensor_errors,
                     orbit_rt,
+                    history_every,
                     stages,
                 )
         base_out = (
