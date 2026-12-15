@@ -153,7 +153,10 @@ def prepare_control_loop(
         wheel_torque_limits = np.asarray(
             [w.max_torque for w in model_satellite.adcs.reaction_wheels], dtype=np.float64
         )
-        bus_inertia = model_bus_inertia(ctrl_runtime)
+        # Preserve the solver's own rounding when the bus is unchanged.
+        # Split propagation recovers J_bus from its precomputed inverse.
+        if not np.array_equal(ctrl_runtime.inverse_bus_inertia, runtime.inverse_bus_inertia):
+            bus_inertia = model_bus_inertia(ctrl_runtime)
     # One table row per estimator (subsystem and modes), each with its own
     # covariance size and its own model satellite; prepare_adcs_sm looks the
     # mode estimators up again.

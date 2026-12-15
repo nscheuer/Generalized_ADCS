@@ -23,7 +23,6 @@ mounted with ``o`` reads the body vector ``u`` as ``C(o) u``. Expected values ar
   belonged to the run instead of to the table entry, at least two of the
   three modes would report another mode's rate.
 
-Python runs per-mode estimators in the coupled solvers only.
 """
 
 from __future__ import annotations
@@ -68,8 +67,6 @@ SINGLE_RUNS = tuple(
     for backend in ("Python", "C", "Rust")
     for solver in ("split", "rk4", "dop853")
 )
-# Python switches estimators with the mode in the coupled solvers only.
-MODE_RUNS = tuple(run for run in SINGLE_RUNS if run != ("Python", "split"))
 DT = 1.0
 W0 = np.array([0.03, -0.01, 0.04])
 INERTIA = 0.05 * np.eye(3)  # a sphere: the torque-free rate is constant
@@ -247,7 +244,7 @@ def _expected_by_mode(models) -> np.ndarray:
     )
 
 
-@pytest.mark.parametrize(("backend", "solver"), MODE_RUNS)
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
 def test_each_table_entry_measures_through_its_own_model(backend: str, solver: str) -> None:
     satellite, estimators = _switching_satellite()
     fields = _run(
@@ -273,7 +270,7 @@ def test_each_table_entry_measures_through_its_own_model(backend: str, solver: s
     )
 
 
-@pytest.mark.parametrize(("backend", "solver"), MODE_RUNS)
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
 @pytest.mark.parametrize("as_generator", [False, True], ids=["mapping", "generator"])
 def test_unnamed_entries_take_the_model_satellite_and_none_is_the_truth(
     backend: str, solver: str, as_generator: bool
@@ -320,7 +317,7 @@ def test_constellation_model_applies_to_every_mode_estimator(backend: str) -> No
         )
 
 
-@pytest.mark.parametrize(("backend", "solver"), MODE_RUNS)
+@pytest.mark.parametrize(("backend", "solver"), SINGLE_RUNS)
 def test_models_equal_to_the_truth_change_nothing(backend: str, solver: str) -> None:
     """No model, a copy of the satellite and per-entry copies give the same bits."""
     satellite, estimators = _switching_satellite()
