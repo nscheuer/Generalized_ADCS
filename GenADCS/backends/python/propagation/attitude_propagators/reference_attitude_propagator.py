@@ -86,7 +86,7 @@ class ReferenceAttitudePropagator:
 
     :param dt: Reference evaluation step size in seconds.
     :type dt: float
-    :param mode: Pointing mode name (``"nadir"``, ``"along_track"``, or ``"sun"``).
+    :param mode: Pointing mode name (``"nadir"``, ``"along-track"``, or ``"sun"``).
     :type mode: str
 
     """
