@@ -14,7 +14,11 @@ from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_spac
 from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
-from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
+from GenADCS.backends.shared.validation import (
+    resolve_estimator_models,
+    validate_simulation_config,
+    warn_if_j_gravity_unused,
+)
 
 
 def _sensor_bias(sensor):
@@ -214,7 +218,14 @@ def _to_cpp_orbit_estimator(estimator, orbit_mod):
     )
 
 
-def _as_cpp_adcs(adcs):
+def _as_cpp_adcs(adcs, estimator_adcs=None, native_estimators=None):
+    """Native view of ``adcs``.
+
+    ``estimator_adcs`` maps ``id(estimator)`` to the ADCS of that estimator's
+    model satellite: its actuators' ``noise`` is the estimator's default
+    control noise. ``native_estimators``, when given, is filled with
+    ``id(estimator) -> native estimator`` for every estimator converted.
+    """
     from .hardware.ADCS_subsystem import sensors as sensors_mod
     from .hardware.ADCS_subsystem.estimator import attitude_estimator as est_mod
     from .hardware.ADCS_subsystem.estimator import orbit_estimator as orbit_mod
@@ -226,7 +237,10 @@ def _as_cpp_adcs(adcs):
     def convert_estimator(source):
         key = id(source)
         if key not in converted:
-            converted[key] = _to_cpp_estimator(source, est_mod, adcs)
+            owner = (estimator_adcs or {}).get(key, adcs)
+            converted[key] = _to_cpp_estimator(source, est_mod, owner)
+            if native_estimators is not None and source is not None:
+                native_estimators[key] = converted[key]
         return converted[key]
 
     def convert_orbit_estimator(source):
@@ -287,9 +301,83 @@ def _as_cpp_adcs(adcs):
     )
 
 
+def _prepare_model(satellite, model_satellite, environment):
+    """Prepared hardware and native ADCS of a model satellite, or ``(None, None)``.
+
+    The model's own dynamics are not prepared: only its geometry and devices
+    are read, so it is not checked against the truth dynamics models.
+    """
+    if model_satellite is None or model_satellite is satellite:
+        return None, None
+    from .propagation.coupled_propagators._coupled_dynamics import _prepare
+
+    hardware = _prepare(model_satellite, environment, SimpleNamespace(forces=(), torques=()))
+    adcs = model_satellite.adcs
+    # Only the devices are read: the model's own flight software is ignored.
+    devices = SimpleNamespace(
+        N=adcs.N,
+        sensors=adcs.sensors,
+        reaction_wheels=adcs.reaction_wheels,
+        magnetorquers=adcs.magnetorquers,
+        thrusters=getattr(adcs, "thrusters", ()),
+        estimator=None,
+        controller=None,
+        state_machine=None,
+        orbit_estimator=None,
+        use_estimated_orbit=True,
+    )
+    return hardware, _as_cpp_adcs(devices)
+
+
+def _native_models(satellite, model_satellite, estimator_models, environment, backend="C"):
+    """The native ADCS and the keyword arguments that carry the models.
+
+    Returns ``(native_adcs, kwargs)``. ``kwargs`` is empty without a model,
+    so the default call is the one made before model satellites existed.
+    Each estimator owns its model: ``estimator_models`` in ``kwargs`` holds
+    one ``(native estimator, model hardware, model ADCS)`` triple per
+    estimator with a model.
+    """
+    entries = resolve_estimator_models(satellite, model_satellite, estimator_models, backend)
+    if model_satellite is satellite:
+        model_satellite = None
+    if model_satellite is None and all(model is None for _, model in entries):
+        return _as_cpp_adcs(satellite.adcs), {}
+    native_estimators = {}
+    native_adcs = _as_cpp_adcs(
+        satellite.adcs,
+        {id(e): model.adcs for e, model in entries if model is not None},
+        native_estimators,
+    )
+    prepared = {}
+
+    def prepare(model):
+        if id(model) not in prepared:
+            prepared[id(model)] = _prepare_model(satellite, model, environment)
+        return prepared[id(model)]
+
+    model_runtime, model_adcs = (
+        prepare(model_satellite) if model_satellite is not None else (None, None)
+    )
+    triples = [
+        (native_estimators[id(e)], *prepare(model))
+        for e, model in entries
+        if model is not None
+    ]
+    return native_adcs, dict(
+        model_runtime=model_runtime, model_adcs=model_adcs, estimator_models=triples
+    )
+
+
 @records_configuration()
-def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0):
-    """Integrate with the C++ propagator and assemble the sampled result in Python."""
+def simulate(satellite, environment, dynamics, state, solver, backend="C", resultsformat=None, seed=0,
+             model_satellite=None, estimator_models=None):
+    """Integrate with the C++ propagator and assemble the sampled result in Python.
+
+    ``model_satellite`` is the hardware the controllers and estimators assume
+    and ``estimator_models`` gives single estimators their own model; see the
+    Python backend's ``simulate``.
+    """
     backend = normalize_backend(backend)  # "C" or "cpp"; case-sensitive
     if backend != "C":
         raise NotImplementedError(f"backend {backend!r} is not implemented for GenADCS C++")
@@ -419,7 +507,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             attitude_mode = {0: "nadir", 1: "along-track", 2: "sun"}[attitude.mode]
         from .propagation.coupled_propagators._coupled_dynamics import _prepare
         runtime = _prepare(satellite, environment, dynamics)
-        native_adcs = _as_cpp_adcs(satellite.adcs)
+        native_adcs, model_kwargs = _native_models(
+            satellite, model_satellite, estimator_models, environment
+        )
         sgp4_tle = None
         sgp4_residual_s = 0.0
         if sgp4_source is not None:
@@ -430,6 +520,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             native_adcs, seed, diagnostic_fields, attitude_mode,
             solver.progress, solver.progress_chunk_steps,
             getattr(satellite, "obc", None), ignore_force, sgp4_tle, sgp4_residual_s,
+            **model_kwargs,
         )
         dt = orbital.dt
     else:
@@ -446,7 +537,9 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             raise TypeError("native coupled simulation requires RK4 or DOP853")
         adaptive = prop_name == "CoupledDOP853Propagator"
         runtime = _prepare(satellite, environment, dynamics)
-        native_adcs = _as_cpp_adcs(satellite.adcs)
+        native_adcs, model_kwargs = _native_models(
+            satellite, model_satellite, estimator_models, environment
+        )
         initial = pack_state(state, runtime.wheel_commands.size)
         atol = (np.array([propagator.atol[0]]) if propagator._scalar_atol else propagator.atol) if adaptive else np.array([1e-12])
         times, vectors, sensor_rows = simulate_coupled(
@@ -457,6 +550,7 @@ def simulate(satellite, environment, dynamics, state, solver, backend="C", resul
             propagator.min_step if adaptive else 1e-6,
             solver.progress, solver.progress_chunk_steps,
             getattr(satellite, "obc", None),
+            **model_kwargs,
         )
     times = np.asarray(times, dtype=float)
     vectors = np.asarray(vectors, dtype=float)

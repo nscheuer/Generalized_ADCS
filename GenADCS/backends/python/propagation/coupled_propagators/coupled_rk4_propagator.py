@@ -82,6 +82,10 @@ _STEP_ONLY = {
     "disturbance_is_force",
     "disturbance_streams",
     "mtq_max_dipole",
+    "requested_wheel",
+    "requested_dipole",
+    "wheel_max_torque",
+    "limit_commands",
 }
 _StageRuntime = namedtuple(
     "_StageRuntime", [name for name in _Runtime._fields if name not in _STEP_ONLY]
@@ -446,12 +450,16 @@ class CoupledRK4Propagator:
         seed: int = 0,
         estimator_flags: int = 0,
         ctrl_log_flags: int = 0,
+        model_satellite: Satellite | None = None,
+        estimator_models=None,
     ) -> tuple[np.ndarray, ...]:
         """Return elapsed seconds and numeric states for the complete interval.
 
         Numeric state columns are quaternion (0:4), body rates (4:7),
         inertial position (7:10), inertial velocity (10:13), and wheel momenta
-        (13:).
+        (13:). ``model_satellite`` is the hardware the controllers assume and
+        ``estimator_models`` one ``(estimator, model satellite or None)``
+        pair per estimator (``None``: everything assumes ``satellite``).
         """
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
@@ -515,7 +523,16 @@ class CoupledRK4Propagator:
             est_inherit,
             est_table,
             runtime,
-        ) = prepare_control_loop(satellite, runtime, wheel_torque_limits, bus_inertia)
+        ) = prepare_control_loop(
+            satellite,
+            runtime,
+            wheel_torque_limits,
+            bus_inertia,
+            sensor_config,
+            environment,
+            model_satellite,
+            estimator_models,
+        )
         live = est_table.allocate_live()
         orbit_rt = prepare_orbit_runtime(
             getattr(satellite.adcs, "orbit_estimator", None),

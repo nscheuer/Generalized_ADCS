@@ -145,7 +145,13 @@ class _Runtime(NamedTuple):
     wheel_axes: np.ndarray
     wheel_inertias: np.ndarray
     inverse_bus_inertia: np.ndarray
+    # The derivative consumes the commands delivered by the hardware.
+    # Requests alias those arrays unless the controller can exceed a limit.
     wheel_commands: np.ndarray
+    requested_wheel: np.ndarray
+    requested_dipole: np.ndarray
+    wheel_max_torque: np.ndarray
+    limit_commands: bool
     wheel_max_momentum: np.ndarray
     mtq_axes: np.ndarray
     mtq_max_dipole: np.ndarray
@@ -731,8 +737,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         or np.any(wheel_max_momentum <= 0.0)
     ):
         raise ValueError("wheel axes, inertias and limits must be finite and valid")
-    # The ADCS controller interface is not connected yet. Wheels are passive
-    # for now, and every Runge-Kutta stage sees a zero motor torque.
+    # Before the first control update all motor torques are zero.
     commands = np.zeros(len(wheels), dtype=np.float64)
     bus_inertia = inertia.copy()
     for wheel in range(len(wheels)):
@@ -1016,6 +1021,10 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         wheel_inertias,
         np.ascontiguousarray(np.linalg.inv(bus_inertia)),
         commands,
+        commands,
+        dipole_commands,
+        wheel_torque_limits,
+        False,
         np.ascontiguousarray(wheel_max_momentum),
         mtq_axes,
         mtq_max_dipole,

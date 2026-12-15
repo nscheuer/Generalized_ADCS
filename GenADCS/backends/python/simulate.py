@@ -10,7 +10,11 @@ from GenADCS.backends.shared.simulationresult.configuration import records_confi
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.record import check_requested_fields, record_samples
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
-from GenADCS.backends.shared.validation import validate_simulation_config, warn_if_j_gravity_unused
+from GenADCS.backends.shared.validation import (
+    resolve_estimator_models,
+    validate_simulation_config,
+    warn_if_j_gravity_unused,
+)
 
 from .config import DynamicsConfig
 from .environment import Environment
@@ -125,6 +129,8 @@ def simulate(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
+    model_satellite: Satellite | None = None,
+    estimator_models=None,
 ) -> SimulationResult:
     """Integrate orbit and attitude, sampling sensors in Numba.
 
@@ -134,15 +140,45 @@ def simulate(
 
     ``backend`` is ``"Python"``, ``"C"`` (or ``"cpp"``) or ``"Rust"`` (or
     ``"rust"``); names are case-sensitive.
+
+    ``model_satellite`` is the hardware the flight software assumes (0.2.2's
+    estimated satellite). The plant always integrates ``satellite`` and its
+    sensors sample the truth. From the model come the inertia, the wheel and
+    magnetorquer axes, rotor inertias and limits, and every sensor's
+    mounting, misalignment, bias, noise and limits. The flight software
+    (``adcs.controller``, ``estimator``, ``state_machine``, ``N`` and
+    ``obc``) always comes from ``satellite``; the model's are ignored. The
+    model must list the same devices (count, class and name, in order).
+
+    Each estimator owns its model. ``estimator_models`` is a mapping or an
+    iterable of ``(estimator, model satellite)`` pairs naming
+    ``adcs.estimator`` or a mode's ``estimator`` by the object itself; an
+    estimator it does not name assumes ``model_satellite``. A ``None`` model
+    is the truth satellite. The controllers always assume
+    ``model_satellite``. With neither argument the result is unchanged.
     """
     backend = normalize_backend(backend)
     validate_simulation_config(satellite, backend, solver, dynamics)
+    entry_models = resolve_estimator_models(
+        satellite, model_satellite, estimator_models, backend
+    )
+    if model_satellite is satellite:
+        model_satellite = None
+    # Forward the resolved pairs. A generator has already been exhausted
+    # by validation, and a None entry must still override the default.
+    has_model = model_satellite is not None or any(m is not None for _, m in entry_models)
+    model_kwargs = (
+        {"model_satellite": model_satellite, "estimator_models": entry_models}
+        if has_model
+        else {}
+    )
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 
         return cpp_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
+            **model_kwargs,
         )
     if backend == "Rust":
         from GenADCS.backends.rust.simulate import simulate as rust_simulate
@@ -150,6 +186,7 @@ def simulate(
         return rust_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
+            **model_kwargs,
         )
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:
@@ -250,6 +287,7 @@ def simulate(
             ctrl_log_flags=ctrl_log_flags,
             ignore_thruster_force=ignore_force,
             sgp4_record=sgp4_record,
+            **model_kwargs,
         )
     else:
         integration = solver.propagator.integrate(
@@ -265,6 +303,7 @@ def simulate(
             seed=seed,
             estimator_flags=estimator_flags,
             ctrl_log_flags=ctrl_log_flags,
+            **model_kwargs,
         )
     times_s, state_vectors = integration[:2]
     on_grid = recorded_rows(times_s, dt, resultsformat.N)
@@ -293,7 +332,9 @@ def simulate(
         # One layout for every estimator of the run (subsystem and modes):
         # the covariance columns fit the largest one, the augmented columns
         # the shared augmented layout.
-        est_table, _ = build_estimator_table(satellite.adcs, satellite.geometry.inertia)
+        est_table, _ = build_estimator_table(
+            satellite.adcs, satellite.geometry.inertia, entry_models
+        )
         cov_start, cov_width = est_table.record_layout()
         cov_stop = cov_start + cov_width
         aug_meta = est_table.augmented_meta()

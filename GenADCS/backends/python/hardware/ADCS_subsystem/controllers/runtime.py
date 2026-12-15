@@ -112,6 +112,7 @@ class ControllerRuntime(NamedTuple):
     bus_inertia: np.ndarray
     desat_targets: np.ndarray
     custom: CustomRuntime
+    sensor_orientation: np.ndarray
 
 
 @njit(cache=True, nogil=True)
@@ -168,6 +169,7 @@ def prepare_controllers(
     wheel_max_torque: np.ndarray | None = None,
     total_inertia: np.ndarray | None = None,
     bus_inertia: np.ndarray | None = None,
+    sensor_orientation: np.ndarray | None = None,
 ) -> ControllerRuntime:
     """Validate sensor requirements, precompute allocation matrices, and compile tables."""
     if table is None:
@@ -248,6 +250,9 @@ def prepare_controllers(
         bus_inertia=b_iner,
         desat_targets=desat_targets,
         custom=prepare_custom(table.objects),
+        sensor_orientation=(
+            np.empty((0, 4)) if sensor_orientation is None else sensor_orientation
+        ),
     )
 
 
@@ -390,6 +395,11 @@ def step_controller(
         for i in range(wheel_commands.size):
             wheel_commands[i] = 0.0
         return nan_3, nan_q, nan_3, nan_3
+
+    # Only the mounting changes for the raw gyro and magnetometer reads.
+    # Keep the plant's offsets, readings and live hardware mask.
+    if ctrl_rt.sensor_orientation.size:
+        sensor_config = (sensor_config[0], ctrl_rt.sensor_orientation) + sensor_config[2:]
 
     if kind == CTRL_BDOT:
         for i in range(wheel_commands.size):

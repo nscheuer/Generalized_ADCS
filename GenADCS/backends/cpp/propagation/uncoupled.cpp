@@ -391,7 +391,8 @@ SeparateSimulation simulate_uncoupled(
       runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-      orbit_estimator, use_estimated_orbit);
+      orbit_estimator, use_estimated_orbit,
+      ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr);
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
@@ -456,7 +457,8 @@ SeparateSimulation simulate_coupled(
       runtime, std::move(sensors), estimator, epoch, seed, std::move(fields),
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-      orbit_estimator, use_estimated_orbit);
+      orbit_estimator, use_estimated_orbit,
+      ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr);
   sampler.allocate(alloc_rows);
   Eigen::Index row = 0;
   long long last_tick = -1;
@@ -585,7 +587,8 @@ std::vector<SeparateSimulation> simulate_constellation_coupled(
         m.runtime, std::move(m.sensors), m.estimator, epoch, m.seed, fields,
         m.ctrl_ctx ? m.ctrl_ctx->mode_estimators()
                    : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
-        m.orbit_estimator, m.use_estimated_orbit);
+        m.orbit_estimator, m.use_estimated_orbit,
+        m.ctrl_ctx ? &m.ctrl_ctx->estimator_models : nullptr);
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;
     project(y, m.runtime);

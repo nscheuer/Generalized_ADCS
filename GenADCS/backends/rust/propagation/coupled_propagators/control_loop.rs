@@ -10,7 +10,7 @@ use adcs_subsystem::state_machine::{
 use obc_subsystem::runtime::{init_obc_work, merge_adcs_command, step_obc_core, OBCRuntime};
 
 use super::process_model::{ProcessModel, THRUSTER};
-use super::simulation_sampling::{EstimateState, SimulationSampler};
+use super::simulation_sampling::{EstimateState, ModelSatellite, SimulationSampler};
 use super::Runtime;
 
 #[allow(clippy::too_many_arguments)]
@@ -195,6 +195,8 @@ pub struct ControlLoopContext {
     thruster_enabled: Vec<bool>,
     base_wheel_max: Vec<f64>,
     base_mtq_max: Vec<f64>,
+    plant_wheel_max: Vec<f64>,
+    plant_mtq_max: Vec<f64>,
     scratch_sm: [i64; 3],
     scratch_ctrl: [f64; 20],
     active_obc_mode: i64,
@@ -210,6 +212,9 @@ pub struct ControlLoopContext {
     /// The dynamics process model of each slot's estimator (each estimator
     /// carries its own); a switch loads a fresh clone of the slot's model.
     slot_processes: Vec<Option<ProcessModel>>,
+    /// The model satellite of each slot's estimator (each estimator owns its
+    /// model; `None` is the plant). A switch loads the slot's model.
+    slot_models: Vec<Option<ModelSatellite>>,
     /// The slot of each ADCS mode.
     mode_slot: Vec<usize>,
     /// The slot loaded in the sampler (None before the first switch).
@@ -263,18 +268,21 @@ impl ControlLoopContext {
         let base_wheel_max = ctrl_rt.wheel_max_torque.clone();
         let base_mtq_max = ctrl_rt.mtq_max_dipole.clone();
         let sensor_enabled = sampler.estimator_config.enabled.clone();
+        // The controllers read the sensors through the mounting their own
+        // model satellite gives (the plant's without one).
+        let assumed = sampler.sensor_config_of(sampler.controller_model.as_ref());
         let sensor_config = AdcsSensorConfig {
-            code: sampler.estimator_config.code.clone(),
-            orientation: sampler.estimator_config.orientation.clone(),
-            misalignment: sampler.estimator_config.misalignment.clone(),
-            bias: sampler.estimator_config.bias.clone(),
-            noise_cholesky: sampler.estimator_config.noise_cholesky.clone(),
-            normal: sampler.estimator_config.normal.clone(),
-            fov: sampler.estimator_config.fov.clone(),
-            scalars: sampler.estimator_config.scalars.clone(),
+            code: assumed.code,
+            orientation: assumed.orientation,
+            misalignment: assumed.misalignment,
+            bias: assumed.bias,
+            noise_cholesky: assumed.noise_cholesky,
+            normal: assumed.normal,
+            fov: assumed.fov,
+            scalars: assumed.scalars,
             reference: sampler.estimator_config.reference.clone(),
-            enabled: sampler.estimator_config.enabled.clone(),
-            offsets: sampler.estimator_config.offsets.clone(),
+            enabled: assumed.enabled,
+            offsets: assumed.offsets,
         };
         Self {
             has_obc,
@@ -311,6 +319,8 @@ impl ControlLoopContext {
             thruster_enabled,
             base_wheel_max,
             base_mtq_max,
+            plant_wheel_max: Vec::new(),
+            plant_mtq_max: Vec::new(),
             scratch_sm: [-1, -1, -1],
             scratch_ctrl: [f64::NAN; 20],
             active_obc_mode: -1,
@@ -324,6 +334,7 @@ impl ControlLoopContext {
                 .chain(mode_estimators)
                 .collect(),
             slot_processes: vec![sampler.process.clone()],
+            slot_models: vec![sampler.estimator_model.clone()],
             mode_slot,
             active_slot: None,
             initialized: false,
@@ -336,6 +347,47 @@ impl ControlLoopContext {
     pub fn with_mode_processes(mut self, mode_processes: Vec<Option<ProcessModel>>) -> Self {
         self.slot_processes.extend(mode_processes);
         self
+    }
+
+    /// Set the model satellites of the mode estimators, one per slot after
+    /// the subsystem estimator's (`None`: that estimator assumes the plant).
+    pub fn with_mode_models(mut self, mode_models: Vec<Option<ModelSatellite>>) -> Self {
+        self.slot_models.extend(mode_models);
+        self
+    }
+
+    /// Keep separate limits only when the model can overdrive a device.
+    pub(super) fn with_plant_limits(mut self, wheels: Vec<f64>, dipoles: &[f64]) -> Self {
+        if self.base_wheel_max.iter().zip(&wheels).any(|(m, p)| m > p) {
+            self.plant_wheel_max = wheels;
+        }
+        if self.base_mtq_max.iter().zip(dipoles).any(|(m, p)| m > p) {
+            self.plant_mtq_max = dipoles.to_vec();
+        }
+        self
+    }
+
+    pub(super) fn requested_commands(&self) -> Option<(&[f64], &[f64])> {
+        if self.has_ctrl {
+            Some((&self.wheel_commands, &self.dipole_commands))
+        } else {
+            None
+        }
+    }
+
+    fn apply_plant_limits(&self, runtime: &mut Runtime) {
+        fn deliver(request: &[f64], limits: &[f64], applied: &mut [f64]) {
+            let n = request.len().min(applied.len());
+            if limits.is_empty() {
+                applied[..n].copy_from_slice(&request[..n]);
+            } else {
+                for i in 0..n {
+                    applied[i] = request[i].clamp(-limits[i], limits[i]);
+                }
+            }
+        }
+        deliver(&self.wheel_commands, &self.plant_wheel_max, &mut runtime.wheel_commands);
+        deliver(&self.dipole_commands, &self.plant_mtq_max, &mut runtime.dipole_commands);
     }
 
     fn sync_hardware(
@@ -361,10 +413,7 @@ impl ControlLoopContext {
                 &mut self.wheel_commands,
                 &mut self.dipole_commands,
             );
-            let n_rw = runtime.wheel_commands.len().min(self.wheel_commands.len());
-            runtime.wheel_commands[..n_rw].copy_from_slice(&self.wheel_commands[..n_rw]);
-            let n_mtq = runtime.dipole_commands.len().min(self.dipole_commands.len());
-            runtime.dipole_commands[..n_mtq].copy_from_slice(&self.dipole_commands[..n_mtq]);
+            self.apply_plant_limits(runtime);
         }
     }
 
@@ -599,7 +648,9 @@ impl ControlLoopContext {
                 && runtime.thruster_enabled != self.thruster_enabled
                 && self.slot_processes.iter().flatten().any(|m| m.flags & THRUSTER != 0)
             {
-                sampler.end_thruster_interval(t, y, runtime, &self.thruster_enabled);
+                sampler.end_thruster_interval(
+                    t, y, runtime, &self.thruster_enabled, self.requested_commands(),
+                );
             }
             self.sync_hardware(sampler, runtime);
         }
@@ -620,6 +671,8 @@ impl ControlLoopContext {
                     .unwrap_or(false);
             let first = self.active_slot.is_none();
             if first || self.active_slot != Some(slot) || reset {
+                // The estimator brings its own model satellite.
+                sampler.set_estimator_model(self.slot_models.get(slot).cloned().flatten());
                 sampler.switch_estimator(
                     self.estimator_slots[slot].clone(),
                     self.slot_processes.get(slot).cloned().flatten(),
@@ -744,10 +797,7 @@ impl ControlLoopContext {
                 self.scratch_ctrl[17..20].copy_from_slice(&tau_ref);
             }
 
-            let n_rw = runtime.wheel_commands.len().min(self.wheel_commands.len());
-            runtime.wheel_commands[..n_rw].copy_from_slice(&self.wheel_commands[..n_rw]);
-            let n_mtq = runtime.dipole_commands.len().min(self.dipole_commands.len());
-            runtime.dipole_commands[..n_mtq].copy_from_slice(&self.dipole_commands[..n_mtq]);
+            self.apply_plant_limits(runtime);
         }
         Ok(())
     }

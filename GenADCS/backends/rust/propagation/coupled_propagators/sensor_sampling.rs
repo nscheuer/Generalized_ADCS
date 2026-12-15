@@ -2,8 +2,8 @@
 use super::{
     sensor_kernels as k,
     simulation_sampling::{
-        advance_biases, earthshine, scaled_bias, EstimateState, SensorSpec, SimulationSampler, SENSOR_CLASSES,
-        SENSOR_NAMES, SENSOR_WIDTH,
+        advance_biases, earthshine, scaled_bias, EstimateState, ModelSatellite, SensorSpec,
+        SimulationSampler, SENSOR_CLASSES, SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -104,11 +104,14 @@ fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<Propagatio
 }
 
 /// Build the plain filter's process model from the runtime, the options and
-/// the actuators' noise.
+/// the actuators' noise. With the estimator's own `model` satellite the
+/// inertia and the actuator geometry are the model's (`adcs` is then the
+/// model's ADCS, whose actuators give the default control noise).
 fn build_process_model(
     r: &Runtime,
     options: &PropagationOptions,
     adcs: Option<&PyAny>,
+    model: Option<&ModelSatellite>,
 ) -> PyResult<ProcessModel> {
     let noise = match &options.control_noise {
         Some(noise) => noise.clone(),
@@ -127,12 +130,26 @@ fn build_process_model(
             noise
         }
     };
+    let (inertia, wheel_axes, wheel_inertias, mtq_axes) = match model {
+        Some(m) => (
+            m.inertia,
+            m.wheel_axes.clone(),
+            m.wheel_inertias.clone(),
+            m.mtq_axes.clone(),
+        ),
+        None => (
+            r.inertia,
+            r.wheel_axes.clone(),
+            r.wheel_inertias.clone(),
+            r.mtq_axes.clone(),
+        ),
+    };
     ProcessModel::new(
         options.flags(),
-        options.inertia.unwrap_or(r.inertia),
-        r.wheel_axes.clone(),
-        r.wheel_inertias.clone(),
-        r.mtq_axes.clone(),
+        options.inertia.unwrap_or(inertia),
+        wheel_axes,
+        wheel_inertias,
+        mtq_axes,
         &noise,
         r.normals.clone(),
         r.arms.clone(),
@@ -164,10 +181,11 @@ pub(super) fn process_model_for(
     e: &PyAny,
     r: &Runtime,
     adcs: Option<&PyAny>,
+    model: Option<&ModelSatellite>,
 ) -> PyResult<Option<ProcessModel>> {
     match plain_options(py, e)? {
         Some(options) if options.propagation == Propagation::Dynamics => {
-            Ok(Some(build_process_model(r, &options, adcs)?))
+            Ok(Some(build_process_model(r, &options, adcs, model)?))
         }
         _ => Ok(None),
     }
@@ -597,6 +615,94 @@ fn sampling_magnetic_model(
     model.map(Some).map_err(PyValueError::new_err)
 }
 
+
+/// Sensor specs of a sensor list and the reading width of each sensor kind.
+fn sensor_specs(py: Python<'_>, sensors: &PyAny) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
+    let mut counts = [0; 8];
+    let mut specs = Vec::new();
+    for item in sensors.iter()? {
+        let s = item?;
+        let name = s.get_type().name()?;
+        let kind = SENSOR_CLASSES
+            .iter()
+            .position(|x| *x == name)
+            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
+        specs.push(sensor_spec(py, s, kind, counts[kind])?);
+        counts[kind] += SENSOR_WIDTH[kind];
+    }
+    Ok((specs, counts))
+}
+
+/// Read a model satellite from its prepared hardware and its ADCS.
+pub(super) fn model_satellite(
+    py: Python<'_>,
+    model_runtime: &PyAny,
+    model_adcs: &PyAny,
+) -> PyResult<ModelSatellite> {
+    let rows = |name: &str| -> PyResult<Vec<[f64; 3]>> {
+        let values: Vec<Vec<f64>> = py
+            .import("numpy")?
+            .call_method1("asarray", (model_runtime.getattr(name)?, "float64"))?
+            .call_method0("tolist")?
+            .extract()?;
+        values
+            .into_iter()
+            .map(|row| {
+                <[f64; 3]>::try_from(row.as_slice())
+                    .map_err(|_| PyValueError::new_err(format!("{name} rows must have 3 values")))
+            })
+            .collect()
+    };
+    let values = |name: &str| -> PyResult<Vec<f64>> {
+        py.import("numpy")?
+            .call_method1("asarray", (model_runtime.getattr(name)?, "float64"))?
+            .call_method0("tolist")?
+            .extract()
+    };
+    let inertia = rows("inertia")?;
+    if inertia.len() != 3 {
+        return Err(PyValueError::new_err("inertia must be a 3x3 matrix"));
+    }
+    let mut wheel_max_torque = Vec::new();
+    for wheel in model_adcs.getattr("reaction_wheels")?.iter()? {
+        wheel_max_torque.push(wheel?.getattr("max_torque")?.extract::<f64>()?);
+    }
+    Ok(ModelSatellite {
+        specs: sensor_specs(py, model_adcs.getattr("sensors")?)?.0,
+        inertia: [inertia[0], inertia[1], inertia[2]],
+        wheel_axes: rows("wheel_axes")?,
+        wheel_inertias: values("wheel_inertias")?,
+        wheel_max_torque,
+        mtq_axes: rows("mtq_axes")?,
+        mtq_max_dipole: values("mtq_max_dipole")?,
+    })
+}
+
+/// The model satellite one estimator owns: the `(estimator, model hardware,
+/// model ADCS)` triple of `estimator_models` that names `e` by identity.
+/// Returns the model and its ADCS; `None` when `e` assumes the plant.
+pub(super) fn estimator_model_for<'py>(
+    py: Python<'py>,
+    e: &PyAny,
+    estimator_models: Option<&'py PyAny>,
+) -> PyResult<Option<(ModelSatellite, &'py PyAny)>> {
+    let Some(entries) = estimator_models.filter(|m| !m.is_none()) else {
+        return Ok(None);
+    };
+    for entry in entries.iter()? {
+        let (owner, hardware, adcs): (&PyAny, &PyAny, &PyAny) = entry?.extract()?;
+        if owner.is(e) && !hardware.is_none() {
+            return Ok(Some((model_satellite(py, hardware, adcs)?, adcs)));
+        }
+    }
+    Ok(None)
+}
+
+/// Build the in-loop sampler and the native runtime. `model_runtime` (a
+/// model satellite's prepared hardware) and `model_adcs` are what the
+/// controllers assume; `estimator_models` holds the model each estimator
+/// owns. The plant sensors always sample the truth.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_sampler_and_runtime(
     py: Python<'_>,
     epoch: f64,
@@ -608,31 +714,56 @@ pub(super) fn build_sampler_and_runtime(
     nees: bool,
     force_ephemeris: bool,
     adcs: Option<&PyAny>,
+    model_runtime: Option<&PyAny>,
+    model_adcs: Option<&PyAny>,
+    estimator_models: Option<&PyAny>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<(SimulationSampler, Runtime)> {
-    let mut counts = [0; 8];
-    let mut specs = Vec::new();
+    let (specs, counts) = sensor_specs(py, sensors)?;
     let mut star_gates = Vec::new();
-    for item in sensors.iter()? {
+    for (item, spec) in sensors.iter()?.zip(specs.iter()) {
         let s = item?;
-        let name = s.get_type().name()?;
-        let kind = SENSOR_CLASSES
-            .iter()
-            .position(|x| *x == name)
-            .ok_or_else(|| PyValueError::new_err(format!("unsupported sensor {name}")))?;
-        specs.push(sensor_spec(py, s, kind, counts[kind])?);
-        star_gates.push(if kind == 2 { star_gate(py, s, environment)? } else { None });
-        counts[kind] += SENSOR_WIDTH[kind];
+        star_gates.push(if spec.kind == 2 { star_gate(py, s, environment)? } else { None });
     }
+    let controller_model = match (
+        model_runtime.filter(|m| !m.is_none()),
+        model_adcs.filter(|m| !m.is_none()),
+    ) {
+        (Some(hardware), Some(model_adcs)) => Some(model_satellite(py, hardware, model_adcs)?),
+        (None, None) => None,
+        _ => {
+            return Err(PyValueError::new_err(
+                "model_runtime and model_adcs must be given together",
+            ))
+        }
+    };
+    // The subsystem estimator's own model: its nominal inertia, its bias
+    // states and its measurement models follow it.
+    let subsystem_model = match estimator.filter(|e| !e.is_none()) {
+        Some(e) => estimator_model_for(py, e, estimator_models)?,
+        None => None,
+    };
     let estimate = match estimator.filter(|e| !e.is_none()) {
         None => None,
-        Some(e) => estimate_state_from_py(
-            py,
-            e,
-            specs.len(),
-            sensors,
-            runtime_py.getattr("inertia")?,
-        )?,
+        Some(e) => match subsystem_model.as_ref() {
+            Some((model, entry_adcs)) => estimate_state_from_py(
+                py,
+                e,
+                specs.len(),
+                entry_adcs.getattr("sensors")?,
+                pyo3::types::PyList::new(
+                    py,
+                    model.inertia.iter().map(|row| pyo3::types::PyList::new(py, row)),
+                ),
+            )?,
+            None => estimate_state_from_py(
+                py,
+                e,
+                specs.len(),
+                sensors,
+                runtime_py.getattr("inertia")?,
+            )?,
+        },
     };
     let mut r = Runtime::from_py_with_ephemerides(py, runtime_py, ephemerides)?;
     r.body_disturbances.seed = seed;
@@ -665,7 +796,12 @@ pub(super) fn build_sampler_and_runtime(
         }
     }
     let process = match estimator.filter(|e| !e.is_none()) {
-        Some(e) => process_model_for(py, e, &r, adcs)?,
+        Some(e) => match subsystem_model.as_ref() {
+            Some((model, entry_adcs)) => {
+                process_model_for(py, e, &r, Some(*entry_adcs), Some(model))?
+            }
+            None => process_model_for(py, e, &r, adcs, None)?,
+        },
         None => None,
     };
     let mut sampler =
@@ -673,6 +809,14 @@ pub(super) fn build_sampler_and_runtime(
     sampler.sampling_magnetic =
         sampling_magnetic_model(runtime_py, &r, counts[1] > 0, need_aug_mag)?;
     sampler.star_gates = star_gates;
+    if let Some(model) = controller_model {
+        sampler.check_model(&model, &r).map_err(PyValueError::new_err)?;
+        sampler.controller_model = Some(model);
+    }
+    if let Some((model, _)) = subsystem_model {
+        sampler.check_model(&model, &r).map_err(PyValueError::new_err)?;
+        sampler.set_estimator_model(Some(model));
+    }
     Ok((sampler, r))
 }
 
