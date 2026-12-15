@@ -1,9 +1,18 @@
 """Native capability checks must visit the same goal sources as the runtimes."""
 
+import warnings
+
 import numpy as np
 import pytest
 
-from GenADCS import ADCSSubsystem, Goal, NadirGoal, Satellite, SatelliteGeometry, ZenithGoal
+from GenADCS import (
+    ADCSSubsystem,
+    Goal,
+    NadirGoal,
+    Satellite,
+    SatelliteGeometry,
+    ZenithGoal,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSMode,
     ADCSStateMachine,
@@ -87,3 +96,35 @@ def test_adcs_mode_and_command_names_are_not_goals(backend: str) -> None:
     sat = _satellite("overridden", NadirGoal())
     sat.obc.timeline = [(0.0, "command"), (1.0, "another", None)]
     validate_simulation_config(sat, backend)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("binding", [123, ("hold",), (42, NadirGoal()), ("hold", 123)])
+def test_malformed_obc_binding_fails_before_dispatch(backend: str, binding: object) -> None:
+    sat = _satellite("inherited", NadirGoal())
+    sat.obc.state_machine.modes[0].bindings["adcs"] = binding
+    with pytest.raises(ValueError, match="parent.*adcs"):
+        validate_simulation_config(sat, backend)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("key", ["actuator", "sensor", "goal", "ADCS"])
+def test_likely_binding_typos_warn_without_changing_metadata(backend: str, key: str) -> None:
+    sat = _satellite("inherited", NadirGoal())
+    child = sat.obc.state_machine.modes[0].submodes[0]
+    child.bindings = {"payload": {"camera": False}, key: {}}
+    with pytest.warns(UserWarning, match=f"leaf.*{key}") as warnings_seen:
+        validate_simulation_config(sat, backend)
+    assert len(warnings_seen) == 1
+    assert child.bindings == {"payload": {"camera": False}, key: {}}
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_extra_obc_metadata_is_preserved_without_warnings(backend: str) -> None:
+    sat = _satellite("pair", NadirGoal())
+    parent = sat.obc.state_machine.modes[0]
+    parent.bindings = {"payload": {"camera": False}, "description": "Coast"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        validate_simulation_config(sat, backend)
+    assert parent.bindings == {"payload": {"camera": False}, "description": "Coast"}
