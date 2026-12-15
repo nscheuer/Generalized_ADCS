@@ -409,15 +409,15 @@ Notes:
   10 µN m to ``reaction_wheel_torque``, ``AOCS_torque`` and ``total_torque``.
 * ``thruster_enabled`` records the flags held over the same step, one
   column per thruster (1 firing, 0 off).
-* Without a controller or an ADCS or OBC state machine, requested goal,
-  feedforward and reference fields contain ``NaN``. Wheel and magnetic commands
-  are zero, with one column per installed device. Thrusters keep their
-  configured flags.
 * With the split solver and ``ignore_thruster_force=True`` the thruster force
   does not act on the orbit, and ``thruster_force`` is zero. ``thruster_torque``
   still acts.
 * Magnetorquer torque fields with a controller need an environment magnetic
   model; without one, ``simulate`` raises before integrating.
+* Without a controller or an ADCS or OBC state machine, requested goal,
+  feedforward and reference fields contain ``NaN``. Wheel and magnetic commands
+  are zero, with one column per installed device. Thrusters keep their
+  configured flags.
 * Any field can be drawn with ``Subplot("environmental_torque")``.
   ``ForcePlot`` and ``TorquePlot`` draw the totals.
 
