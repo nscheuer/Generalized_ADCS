@@ -207,7 +207,7 @@ def test_augmented_estimators_reject_star_tracker_bias(adcs_api: Any, estimator_
         est.build_augmented_config(sensors=[tracker])
 
 
-@pytest.mark.parametrize(
+_direct_filters = pytest.mark.parametrize(
     ("suffix", "model"),
     [
         ("", "AugmentedAttitudeMEKF"),
@@ -215,6 +215,9 @@ def test_augmented_estimators_reject_star_tracker_bias(adcs_api: Any, estimator_
         ("_srukf", "AugmentedAttitudeSRUKF"),
     ],
 )
+
+
+@_direct_filters
 def test_direct_augmented_input_dimensions(adcs_api: Any, suffix: str, model: str) -> None:
     module = _estimator_module(adcs_api)
     sensors, config = _build_sensors(adcs_api)
@@ -266,3 +269,39 @@ def test_direct_augmented_input_dimensions(adcs_api: Any, suffix: str, model: st
     ):
         with pytest.raises(ValueError, match="sensor_bias_map"):
             step(*state, invalid_map, *control, *obs)
+
+
+@_direct_filters
+def test_direct_augmented_bias_rows(adcs_api: Any, suffix: str, model: str) -> None:
+    gyros = [_build_sensors(adcs_api)[0][0] for _ in range(2)]
+    if _backend_name(adcs_api) == "cpp":
+        gyros[1].offset = 3
+        config = gyros
+    else:
+        config = prepare_sensors(gyros, Environment(ephemeris=cast(EphemerisModel, object())))
+
+    estimator = getattr(adcs_api, model)(
+        IDENTITY, np.zeros(3), np.eye(12) * 0.05, 1e-5, sensor_bias_psd=1e-7
+    )
+    aug, psd, meta, bias, inertia = estimator.build_augmented_config(gyros)
+    q, w, p, acc = estimator.prepare()
+    step = getattr(_estimator_module(adcs_api), "step_augmented" + suffix)
+    readings = np.array([0.1, 0.0, 0.0, -0.1, 0.0, 0.0])
+
+    def update(rows: np.ndarray) -> np.ndarray:
+        return step(
+            q.copy(), w.copy(), aug.copy(), p.copy(), acc, psd, meta, rows,
+            inertia, np.zeros(3), np.zeros(3), 0.1, readings, config,
+        )[2]
+
+    # Opposite gyro readings cancel in the common rate. Each bias follows its own reading.
+    np.testing.assert_allclose(update(bias), readings, atol=5e-6)
+    np.testing.assert_allclose(update(bias[::-1].copy()), -readings, atol=5e-6)
+    for invalid in (
+        [[0, 3], [0, 3]],
+        [[0, 3], [2, 3]],
+        [[2, 3], [0, 3]],
+        [[0, 3], [np.iinfo(np.int64).max, 3]],
+    ):
+        with pytest.raises(ValueError, match="sensor_bias_map"):
+            update(np.array(invalid))

@@ -22,6 +22,12 @@ inline void check_bias_map(
     if (expected == 0 || width != expected || offset < 0 || offset > n_bias - width) {
       throw std::invalid_argument("sensor_bias_map entry outside the configured bias block");
     }
+    for (Eigen::Index j = 0; j < i; ++j) {
+      const auto other = map(j, 0);
+      if (other >= 0 && offset < other + map(j, 1) && other < offset + width) {
+        throw std::invalid_argument("overlapping sensor_bias_map rows");
+      }
+    }
   }
 }
 } // namespace omni::hardware::estimator

@@ -266,7 +266,10 @@ def step_augmented_srukf(
     beta: float = 2.0,
     kappa: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF."""
+    """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented_srukf(

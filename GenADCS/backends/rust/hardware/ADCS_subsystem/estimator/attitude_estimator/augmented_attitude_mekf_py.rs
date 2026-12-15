@@ -493,7 +493,7 @@ pub(crate) fn parse_bias_map(
         ));
     }
     let rows: Vec<[isize; 2]> = array.call_method0("tolist")?.extract()?;
-    for (&[offset, width], code) in rows.iter().zip(codes) {
+    for (i, (&[offset, width], code)) in rows.iter().zip(codes).enumerate() {
         if offset == -1 && width == -1 {
             continue;
         }
@@ -507,6 +507,11 @@ pub(crate) fn parse_bias_map(
             return Err(PyValueError::new_err(
                 "sensor_bias_map entry outside the configured bias block",
             ));
+        }
+        for &[other, size] in &rows[..i] {
+            if other >= 0 && offset < other + size && other < offset + width {
+                return Err(PyValueError::new_err("overlapping sensor_bias_map rows"));
+            }
         }
     }
     Ok(rows)

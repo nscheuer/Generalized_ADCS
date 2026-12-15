@@ -439,6 +439,12 @@ def _check_bias_map(sensor_bias_map, codes, n_bias):
         expected = 3 if code in (0, 1) else 1 if code == 3 else 2 if code in (4, 5) else 0
         if not expected or width != expected or offset < 0 or offset > n_bias - width:
             raise ValueError("sensor_bias_map entry outside the configured bias block")
+        # Widen narrow integer maps before adding endpoints with JIT disabled.
+        end = int(offset) + int(width)
+        for j in range(i):
+            other, size = sensor_bias_map[j, 0], sensor_bias_map[j, 1]
+            if other >= 0 and other < end and offset < int(other) + int(size):
+                raise ValueError("overlapping sensor_bias_map rows")
     if rows < codes.size:
         padded = np.full((codes.size, 2), -1, dtype=sensor_bias_map.dtype)
         padded[:rows] = sensor_bias_map
@@ -645,7 +651,10 @@ def step_augmented(
     sensor_config: tuple[np.ndarray, ...],
     references=None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF."""
+    """Predict and consume valid attitude sensor readings for AugmentedAttitudeMEKF.
+
+    Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    """
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
     return _step_augmented(
