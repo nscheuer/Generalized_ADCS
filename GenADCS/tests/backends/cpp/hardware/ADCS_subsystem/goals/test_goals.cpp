@@ -607,8 +607,14 @@ void test_coordinate_goals_free_roll() {
     const Eigen::Vector3d z = direction(t);
     CHECK((dcm.transpose() * b - z).norm() < 1e-6);
     const Eigen::Matrix3d now = rot::quaternion_to_dcm(state.head<4>());
-    const Eigen::Matrix3d turn =
-        Eigen::Quaterniond::FromTwoVectors(now * z, b).toRotationMatrix();
+    // Shortest rotation from the current line of sight to the boresight,
+    // I + [v] + [v]^2 / (1 + c) with v = from x b and c = from . b.
+    const Eigen::Vector3d from = now * z;
+    const Eigen::Vector3d v = from.cross(b);
+    Eigen::Matrix3d skew;
+    skew << 0.0, -v(2), v(1), v(2), 0.0, -v(0), -v(1), v(0), 0.0;
+    const Eigen::Matrix3d turn = Eigen::Matrix3d::Identity() + skew +
+                                 skew * skew / (1.0 + from.dot(b));
     CHECK((dcm - turn * now).norm() < 1e-5);
     const Eigen::Vector3d z_dot = (direction(t + 0.1) - direction(t - 0.1)) / 0.2;
     CHECK(std::abs(w->dot(b)) < 1e-15);
